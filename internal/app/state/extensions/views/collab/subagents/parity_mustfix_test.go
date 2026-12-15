@@ -152,7 +152,7 @@ func TestPanelChildLiveMetaEmptyShellQueuedLabelZeroCallsAndOnSelectedTask(t *te
 	if len(hEmpty.builtIDs) == 0 || hEmpty.builtIDs[0] != "" || !hEmpty.lastChildCfg.ComposerDisabled || hEmpty.lastChildCfg.EmptySlot == nil {
 		t.Fatalf("empty panel must delegate to BuildChild(\"\", ComposerDisabled=true, EmptySlot!=nil), got builtIDs=%v cfg=%+v", hEmpty.builtIDs, hEmpty.lastChildCfg)
 	}
-	if !ttEmpty.HasText("还没有派出子 Agent") {
+	if !ttEmpty.HasText("还没有派出子智能体") {
 		t.Fatalf("expected empty slot rendered inside BuildChild shell; texts=%q", ttEmpty.Texts())
 	}
 
@@ -293,7 +293,7 @@ func TestTaskCardFallbackErrorAndDeliveryRowModes(t *testing.T) {
 	}, 460, 80)
 	ttMulti.SetLocale("zh-Hans")
 	ttMulti.Frame()
-	if !ttMulti.HasText("消息来自 2 个子 Agent") || !ttMulti.HasText("@explore · @verify") || !ttMulti.HasText("1 个出错") {
+	if !ttMulti.HasText("消息来自 2 个子智能体") || !ttMulti.HasText("@explore · @verify") || !ttMulti.HasText("1 个出错") {
 		t.Fatalf("expected legacy multi delivery row with role list & failed badge; texts=%q", ttMulti.Texts())
 	}
 
@@ -314,7 +314,7 @@ func TestTaskCardFallbackErrorAndDeliveryRowModes(t *testing.T) {
 	}, 460, 80)
 	ttGen.SetLocale("zh-Hans")
 	ttGen.Frame()
-	if !ttGen.HasText("Build completed") || strings.Contains(strings.Join(ttGen.Texts(), " "), "子 Agent") {
+	if !ttGen.HasText("Build completed") || strings.Contains(strings.Join(ttGen.Texts(), " "), "子智能体") {
 		t.Fatalf("expected generic non-subagent delivery fallback; texts=%q", ttGen.Texts())
 	}
 

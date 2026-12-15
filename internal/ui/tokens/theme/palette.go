@@ -147,9 +147,9 @@ func Compute(dark bool, accent s.Color, contrast float64) Palette {
 			Ok:             s.Hex("#3ecf8e"),
 			Warning:        s.Hex("#fbbf24"),
 			Danger:         s.Hex("#f2555a"),
-			Chart2:         s.Hex("#34d399"),
-			Chart3:         s.Hex("#fbbf24"),
-			Chart5:         s.Hex("#f472b6"),
+			Chart2:         s.Hex("#42CFAF"),
+			Chart3:         s.Hex("#F0BC56"),
+			Chart5:         s.Hex("#EC8BB7"),
 			BubbleUserBg:   bg.Mix(fg, 0.03),
 			ComposerTray:   fg.Alpha(0.05),
 			CodeBg:         bg.Mix(s.RGB(0, 0, 0), 0.18),
@@ -201,9 +201,9 @@ func Compute(dark bool, accent s.Color, contrast float64) Palette {
 		Ok:             s.Hex("#3ecf8e"),
 		Warning:        s.Hex("#d97706"),
 		Danger:         s.Hex("#c92a30"),
-		Chart2:         s.Hex("#10b981"),
-		Chart3:         s.Hex("#f59e0b"),
-		Chart5:         s.Hex("#ec4899"),
+		Chart2:         s.Hex("#2BB69B"),
+		Chart3:         s.Hex("#E5A93B"),
+		Chart5:         s.Hex("#E272A4"),
 		BubbleUserBg:   fg.Alpha(0.05),
 		ComposerTray:   fg.Alpha(0.03),
 		CodeBg:         bg.Mix(s.RGB(0, 0, 0), 0.04),
@@ -219,6 +219,119 @@ func Compute(dark bool, accent s.Color, contrast float64) Palette {
 		RDialog:        rDialog,
 		RBubble:        rDialog,
 		RPill:          999,
+	}
+}
+
+// lightChartColors 与 darkChartColors 定义感知明度均衡的 8 阶 Satin 数据可视化色板，
+// 替代高饱和语义告警/危险色（避免浅色下出现暗土棕橙与猪肝红），供全仓原生图表统一消费。
+var (
+	lightChartColors = [8]s.Color{
+		s.Hex("#4F7CFF"), // 沉稳靛蓝
+		s.Hex("#2BB69B"), // 清润海沫青
+		s.Hex("#8B7CF6"), // 柔雅薰衣草紫
+		s.Hex("#F08A6C"), // 明快暖珊瑚桃
+		s.Hex("#38A8D8"), // 清透晴空蓝
+		s.Hex("#E5A93B"), // 柔亮暖琥珀金
+		s.Hex("#E272A4"), // 柔蔷薇粉
+		s.Hex("#68B984"), // 柔鼠尾草绿
+	}
+	darkChartColors = [8]s.Color{
+		s.Hex("#6B93FF"),
+		s.Hex("#42CFAF"),
+		s.Hex("#A495FF"),
+		s.Hex("#F59B80"),
+		s.Hex("#52BCE8"),
+		s.Hex("#F0BC56"),
+		s.Hex("#EC8BB7"),
+		s.Hex("#7CC998"),
+	}
+)
+
+// ChartColors 返回随 Palette.DarkMix 在 Oklab 色彩空间平滑插值的 8 阶原生数据可视化柔和色板。
+func ChartColors(p Palette) [8]s.Color {
+	if p.DarkMix <= SnapEpsilon {
+		return lightChartColors
+	}
+	if p.DarkMix >= 1-SnapEpsilon {
+		return darkChartColors
+	}
+	var out [8]s.Color
+	for i := range out {
+		out[i] = lightChartColors[i].MixOklab(darkChartColors[i], p.DarkMix)
+	}
+	return out
+}
+
+var (
+	lightChartExtColors = [2]s.Color{
+		s.Hex("#A78BFA"), // 浅薰衣草紫
+		s.Hex("#9CA3AF"), // 柔冷灰
+	}
+	darkChartExtColors = [2]s.Color{
+		s.Hex("#B8A2FF"),
+		s.Hex("#7C8594"),
+	}
+)
+
+// ChartColors10 返回随 Palette.DarkMix 在 Oklab 空间平滑插值的 10 阶 Satin 数据可视化柔和色板，
+// 前 8 阶与 ChartColors 完全一致，第 9/10 阶用于 10 类 Token 构成等宽维度图表。
+func ChartColors10(p Palette) [10]s.Color {
+	base := ChartColors(p)
+	var out [10]s.Color
+	copy(out[:8], base[:])
+	if p.DarkMix <= SnapEpsilon {
+		out[8], out[9] = lightChartExtColors[0], lightChartExtColors[1]
+		return out
+	}
+	if p.DarkMix >= 1-SnapEpsilon {
+		out[8], out[9] = darkChartExtColors[0], darkChartExtColors[1]
+		return out
+	}
+	out[8] = lightChartExtColors[0].MixOklab(darkChartExtColors[0], p.DarkMix)
+	out[9] = lightChartExtColors[1].MixOklab(darkChartExtColors[1], p.DarkMix)
+	return out
+}
+
+// ChartTones 定义数据可视化专用的柔和 KPI / 状态徽标与单色比例条色板，避免高饱和荧光或深暗土棕色。
+type ChartTones struct {
+	Success s.Color
+	Accent  s.Color
+	Amber   s.Color
+	Coral   s.Color
+	MissBar s.Color
+}
+
+var (
+	lightChartTones = ChartTones{
+		Success: s.Hex("#23A389"),
+		Accent:  s.Hex("#4F7CFF"),
+		Amber:   s.Hex("#C98A2B"),
+		Coral:   s.Hex("#DC6A56"),
+		MissBar: s.Hex("#E59F52"),
+	}
+	darkChartTones = ChartTones{
+		Success: s.Hex("#42CFAF"),
+		Accent:  s.Hex("#6B93FF"),
+		Amber:   s.Hex("#F0BC56"),
+		Coral:   s.Hex("#F59B80"),
+		MissBar: s.Hex("#E9AD64"),
+	}
+)
+
+// ChartSoftTones 返回随 Palette.DarkMix 在 Oklab 空间平滑插值的数据可视化柔和状态色板。
+func ChartSoftTones(p Palette) ChartTones {
+	if p.DarkMix <= SnapEpsilon {
+		return lightChartTones
+	}
+	if p.DarkMix >= 1-SnapEpsilon {
+		return darkChartTones
+	}
+	return ChartTones{
+		Success: lightChartTones.Success.MixOklab(darkChartTones.Success, p.DarkMix),
+		Accent:  lightChartTones.Accent.MixOklab(darkChartTones.Accent, p.DarkMix),
+		Amber:   lightChartTones.Amber.MixOklab(darkChartTones.Amber, p.DarkMix),
+		Coral:   lightChartTones.Coral.MixOklab(darkChartTones.Coral, p.DarkMix),
+		MissBar: lightChartTones.MissBar.MixOklab(darkChartTones.MissBar, p.DarkMix),
 	}
 }
 

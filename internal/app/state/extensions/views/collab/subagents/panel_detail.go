@@ -175,7 +175,7 @@ func buildTaskBrief(r ui.Reader[theme.Palette], idKey, body string, expandedMap 
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 			buildSmallIcon(icons.CornerRightDown, 13, palFaint(r))
-			buildFaintLabel(r, func() string { return localeText("主 Agent 交代的任务", "Task from the main agent") })
+			buildFaintLabel(r, func() string { return localeText("主智能体交代的任务", "Task from the main agent") })
 		})
 		clipBox := ui.Box().Key(keyBase+"-body").Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
 			if expandedSig.Get() {
@@ -315,9 +315,9 @@ func buildReportSection(r ui.Reader[theme.Palette], key string, detail panelTask
 			return localeText("未完成的回报", "Incomplete report")
 		}
 		if detail.Reported != nil && !*detail.Reported {
-			return localeText("已保存，未送达主 Agent", "Saved, not delivered to the main agent")
+			return localeText("已保存，未送达主智能体", "Saved, not delivered to the main agent")
 		}
-		return localeText("回报给主 Agent", "Reported to the main agent")
+		return localeText("回报给主智能体", "Reported to the main agent")
 	}
 
 	copyText := BuildReportCopyText(detail.Yielded, detail.ResultText, detail.Error)

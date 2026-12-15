@@ -1,12 +1,11 @@
 // panel.go 实现内置浏览器主面板唯一导出入口 BuildPanel(v pluginsurface.View, deps Deps)（V23）：
-// 1:1 还原 c9e681b7 会话多标签条（含休眠标识与异步唤醒）、常驻工具栏、2px 顶部加载进度条、
-// 跨源审批与验证墙提示条、受控视口挂载与崩溃恢复态。
+// 1:1 还原 origin/main 单行一体化顶栏模式、Chrome Modern 工具栏、重定向熔断横幅、
+// 持久 WebView 栈、Apple Safari / iTab 起始页、崩溃与加载错误恢复态及跨源审批/验证墙提示条。
 package browser
 
 import (
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -21,18 +20,14 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-type browserViewportKey struct {
-	hasTab        bool
-	crashed       bool
-	loadingStage  bool
-	shown         bool
-	canMountLive  bool
-	tabID         string
-	fallbackTitle string
-	fallbackURL   string
-	vpPreset      string
-	vpW, vpH      int
-	mountSeq      uint64
+type browserViewportOverlayKey struct {
+	mode                 string // "" | "empty" | "crashed" | "loaderr" | "loading" | "fallback"
+	tabID, fallbackTitle string
+	fallbackURL          string
+	loadErr, loadErrURL  string
+	vpPreset             string
+	vpW, vpH             int
+	mountSeq             uint64
 }
 
 type browserBarsKey struct {
@@ -43,7 +38,7 @@ type browserBarsKey struct {
 
 // BuildPanel 渲染内置浏览器右侧主面板或独立弹出窗正文（V23）。
 // 须在 MyGo UI 主线程调用；所有控制与状态同步均经 v.Call("web_surface.*", ...) 与 v.Subscribe 完成，
-// 受控网页视口仅经 deps.BuildViewport(resourceID) 挂载，严禁接触底层 WebView 工厂或脚本句柄。
+// 受控网页视口仅经 deps.BuildViewportStack / deps.BuildViewport 挂载，严禁接触底层 WebView 工厂或脚本句柄。
 func BuildPanel(v pluginsurface.View, deps Deps) {
 	c := ui.Current()
 	r := theme.Reader()
@@ -53,12 +48,29 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 	if v.Subscribe != nil {
 		unsub = v.Subscribe(st.handleEvent)
 	}
+	var unsubLocal func()
+	if deps.WatchLocal != nil && c != nil {
+		unsubLocal = deps.WatchLocal(c, st.bumpLocal)
+	}
+	if deps.OnVisibilityChange != nil {
+		deps.OnVisibilityChange(panelPeekShown(v))
+	}
+
 	ui.OnCleanup(func() {
 		st.disposed = true
 		st.viewportMenuOpen = false
 		st.moreMenuOpen = false
+		if st.startPage != nil {
+			st.startPage.resetTransient()
+		}
 		if unsub != nil {
 			unsub()
+		}
+		if unsubLocal != nil {
+			unsubLocal()
+		}
+		if st.deps.OnVisibilityChange != nil {
+			st.deps.OnVisibilityChange(false)
 		}
 		clear(st.reloadingTabs)
 		// 因为 MyGo ui.Shortcut 卸载尾槽可能暂留最后一次闭包引用，所以清理时置空 view/deps 断开宿主引用链。
@@ -67,7 +79,7 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 		st.ctx = nil
 	})
 
-	// 监听可见性与窗口焦点变化（首帧跳过），同步 web_surface.sync_mount 并在恢复可见时唤醒休眠标签。
+	// 监听可见性与窗口焦点变化（首帧跳过），同步 web_surface.sync_mount、媒体静音并在恢复可见时唤醒休眠标签。
 	firstVisSync := true
 	ui.Watch(func() [2]bool {
 		vis := panelReadShown(v)
@@ -87,6 +99,9 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 		if st.disposed {
 			return
 		}
+		if cur[0] != prev[0] && st.deps.OnVisibilityChange != nil {
+			st.deps.OnVisibilityChange(cur[0])
+		}
 		st.syncMount(cur[0], cur[1] && st.isFocused())
 		if cur[0] && !prev[0] {
 			st.ensureDormantActiveTabWakeup()
@@ -105,6 +120,7 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 
 	stateMemo := ui.NewMemo(func() *browserPanelSnap {
 		_ = st.panelRev.Get()
+		_ = st.localRev.Get()
 		return st.samplePanelSnap()
 	})
 
@@ -130,7 +146,8 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 	inspectEscMemo := ui.NewMemo(func() bool {
 		_ = st.inspectRev.Get()
 		_ = st.overlayRev.Get()
-		locked := stateMemo.Get().agentLock.Locked
+		snap := stateMemo.Get()
+		locked := snap.activeTabLock.Locked || (snap.activeTab == nil && snap.agentLock.Locked)
 		return !locked && !st.viewportMenuOpen && !st.moreMenuOpen && st.surfaceState.InspectActive && panelReadShown(v)
 	})
 	ui.Show(inspectEscMemo.Get, func() {
@@ -142,33 +159,60 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 		})
 	})
 
-	vpMemo := ui.NewMemo(func() browserViewportKey {
+	overlayMemo := ui.NewMemo(func() browserViewportOverlayKey {
 		snap := stateMemo.Get()
 		shown := panelReadShown(v)
 		if snap.activeTab == nil {
-			return browserViewportKey{shown: shown}
+			return browserViewportOverlayKey{mode: "empty"}
 		}
-		wvAvail := deps.BuildViewport != nil && (deps.WebViewAvailable == nil || deps.WebViewAvailable())
-		canMountLive := wvAvail && snap.loaded && shown && !snap.crashed
-		loadingStage := wvAvail && !snap.crashed && !snap.loaded && (snap.loading || snap.creating || shown)
-		vk := browserViewportKey{
-			hasTab:       true,
-			crashed:      snap.crashed,
-			loadingStage: loadingStage,
-			shown:        shown,
-			canMountLive: canMountLive,
-			tabID:        snap.activeTab.ID,
-			vpPreset:     snap.curVP.Preset,
-			vpW:          snap.curVP.Width,
-			vpH:          snap.curVP.Height,
-			mountSeq:     snap.mountSeq,
+		if snap.crashed {
+			return browserViewportOverlayKey{mode: "crashed", tabID: snap.activeTab.ID}
 		}
-		// 活视口已挂载时绝不把标题/URL 放入结构键，防止网页元数据变化触发 WebView 重建。
-		if !canMountLive {
-			vk.fallbackTitle = snap.activeTab.Title
-			vk.fallbackURL = snap.activeTab.URL
+		if snap.loadErr != "" {
+			return browserViewportOverlayKey{
+				mode: "loaderr", tabID: snap.activeTab.ID,
+				loadErr: snap.loadErr, loadErrURL: snap.loadErrURL,
+			}
 		}
-		return vk
+		wvAvail := (deps.BuildViewportStack != nil || deps.BuildViewport != nil) &&
+			(deps.WebViewAvailable == nil || deps.WebViewAvailable())
+		if deps.BuildViewportStack != nil {
+			if wvAvail && snap.hasLiveWebView && shown {
+				// 已加载且可见的正常网页由底层单一持久 WebView 栈直接承载，零状态覆层重建。
+				return browserViewportOverlayKey{}
+			}
+		} else if wvAvail && snap.loaded && shown {
+			return browserViewportOverlayKey{
+				mode:     "live",
+				tabID:    snap.activeTab.ID,
+				vpPreset: snap.curVP.Preset,
+				vpW:      snap.curVP.Width,
+				vpH:      snap.curVP.Height,
+				mountSeq: snap.mountSeq,
+			}
+		}
+		mode := "fallback"
+		if wvAvail && (snap.creating || (!snap.loaded && shown)) {
+			mode = "loading"
+		}
+		return browserViewportOverlayKey{
+			mode:          mode,
+			tabID:         snap.activeTab.ID,
+			fallbackTitle: snap.activeTab.Title,
+			fallbackURL:   snap.activeTab.URL,
+		}
+	})
+
+	activeTabIDMemo := ui.NewMemo(func() string {
+		snap := stateMemo.Get()
+		if snap.activeTab == nil {
+			return ""
+		}
+		return snap.activeTab.ID
+	})
+	stackSuppressedMemo := ui.NewMemo(func() bool {
+		snap := stateMemo.Get()
+		return !panelReadShown(v) || snap.activeTab == nil || snap.crashed || snap.loadErr != ""
 	})
 
 	ui.Column().Key(st.kp).Style(
@@ -176,154 +220,229 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 		s.Background(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })),
 		s.Overflow(s.Clip),
 	).Children(func() {
-		st.buildInnerTabStrip(stateMemo)
+		if !st.deps.InlineHeaderTabs {
+			st.buildInnerTabStrip(stateMemo)
+		}
 		st.buildToolbar(stateMemo)
-		// 跳转/建页/休眠懒重载中展示顶部 2px 细进度条。
-		ui.Show(func() bool {
-			snap := stateMemo.Get()
-			wvAvail := deps.BuildViewport != nil && (deps.WebViewAvailable == nil || deps.WebViewAvailable())
-			return wvAvail && snap.activeTab != nil && (snap.loading || snap.creating || (!snap.loaded && panelReadShown(v)))
-		}, func() {
-			ui.Row().Key(st.kp+"-loading").Style(
-				s.Width(s.Fill), s.Height(2), s.NoShrink(true),
-				s.Background(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent.Alpha(0.75) })),
-			)
+		// 重定向循环熔断提示条置于工具栏与原生视口之间（零重叠，绝不被 WKWebView 盖住）。
+		ui.Show(func() bool { return stateMemo.Get().redirectLoopBlocked }, func() {
+			ui.Row().Key(st.kp+"-loop-banner").Style(
+				s.Width(s.Fill), s.NoShrink(true),
+				s.Margin(theme.Space4, theme.Space10, theme.Space4, theme.Space10),
+				s.Padding(theme.Space6, theme.Space10), s.Gap(theme.Space8), s.Align(s.Center),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					return s.Of(
+						s.Radius(cur.RSM), s.BorderWidth(0.5),
+						s.Background(cur.Card), s.BorderColor(cur.Warning.Alpha(0.45)),
+					)
+				}),
+			).Children(func() {
+				ui.Icon(icons.TriangleAlert).Style(
+					s.Width(14), s.Height(14), s.NoShrink(true),
+					s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning })),
+				)
+				ui.Text(panelLocFn(locales.Messages.BrowserRedirectLoopNotice)).Style(
+					s.FontSize(theme.FontCaption), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"),
+					s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+				)
+				action.Button(action.ButtonSpec{
+					Key:     st.kp + "-loop-retry",
+					Label:   panelLocFn(locales.Messages.BrowserRedirectLoopRetry),
+					Tone:    action.ToneOutline,
+					Size:    action.SizeXS,
+					OnClick: func() { st.navigate("reload", "") },
+				})
+			})
 		})
 		st.buildApprovalAndNoticeBars(stateMemo)
-		ui.DynamicOn(vpMemo.Get, func(vk browserViewportKey) {
-			if !vk.hasTab {
-				st.buildEmptyStartView()
-				return
+
+		// 视口容器：宿主提供 BuildViewportStack 时承载单一持久 WebView 栈（ZIndex 0/1/2）与非网页状态覆层（ZIndex 3）。
+		viewportHost := ui.Box().Key(st.kp+"-viewport-host").Style(
+			s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
+		)
+		stageSize := viewportHost.Size()
+		viewportHost.Children(func() {
+			if st.deps.BuildViewportStack != nil {
+				st.deps.BuildViewportStack(stageSize, activeTabIDMemo, stackSuppressedMemo)
 			}
-			st.buildViewportStage(vk)
+			ui.DynamicOn(overlayMemo.Get, func(ok browserViewportOverlayKey) {
+				if ok.mode == "" {
+					return
+				}
+				if ok.mode == "live" {
+					st.buildFallbackSingleViewport(ok)
+					return
+				}
+				ui.Column().Key(st.kp+"-viewport-overlay-"+ok.mode).Style(
+					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill), s.ZIndex(3),
+					s.Background(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })),
+				).Children(func() {
+					if ok.mode == "empty" {
+						st.buildEmptyStartView()
+						return
+					}
+					st.buildViewportStateOverlay(ok)
+				})
+			})
 		})
 		st.buildBottomActionDock(stateMemo)
 	})
 }
 
-func (st *browserPanelState) buildInnerTabStrip(stateMemo *ui.Memo[*browserPanelSnap]) {
-	r := st.r
-	controlCursor := theme.ControlCursor()
-	lockedMemo := ui.NewMemo(func() bool { return stateMemo.Get().agentLock.Locked })
-	tabIDsMemo := ui.NewMemoFunc(func() []string {
-		tabs := stateMemo.Get().tabs
-		ids := make([]string, len(tabs))
-		for i, t := range tabs {
-			ids[i] = t.ID
+func (st *browserPanelState) buildEmptyStartView() {
+	autoFocus := st.addrFocused
+	if autoFocus {
+		st.addrFocused = false
+	}
+	firstEmptyFocus := true
+	ui.Watch(st.focusRev.Get, func(_, _ uint64) {
+		if firstEmptyFocus {
+			firstEmptyFocus = false
+			return
 		}
-		return ids
-	}, slices.Equal)
-	ink := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	inkFaint := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-
-	ui.Row().Key(st.kp+"-tabs").Style(
-		s.Width(s.Fill), s.Height(32), s.NoShrink(true),
-		s.Padding(0, theme.Space8), s.Gap(theme.Space4), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.BorderColor(cur.LineSoft), s.Background(cur.Sidebar))
-		}),
-	).Children(func() {
-		ui.For(tabIDsMemo, func(id string) string { return id }, func(tabID string) {
-			findTab := func(tabs []pluginapi.BrowserTabView) (pluginapi.BrowserTabView, bool) {
-				for _, t := range tabs {
-					if t.ID == tabID {
-						return t, true
-					}
-				}
-				return pluginapi.BrowserTabView{}, false
+		if !st.addrFocused {
+			return
+		}
+		st.addrFocused = false
+		st.postUI(func() {
+			if st.emptyAddrEl != nil && st.emptyAddrEl.Valid() {
+				st.emptyAddrEl.Focus()
 			}
-			isActiveMemo := ui.NewMemo(func() bool {
-				snap := stateMemo.Get()
-				return snap.activeTab != nil && snap.activeTab.ID == tabID
-			})
-			isDormantMemo := ui.NewMemo(func() bool {
-				if t, ok := findTab(stateMemo.Get().tabs); ok {
-					return !t.Loaded && !t.Loading && !t.Creating
-				}
-				return false
-			})
-			seg := panelSanitizeKey(tabID)
-			pill := ui.Row().Key(st.kp+"-tab-"+seg).Style(
-				s.Height(24), s.MaxWidth(160), s.Padding(0, theme.Space6), s.Gap(theme.Space4),
-				s.Align(s.Center), s.BorderWidth(1),
-				s.Dynamic(func() s.Attr {
-					cur, active, locked := r.Get(), isActiveMemo.Get(), lockedMemo.Get()
-					bg, border := s.Transparent, s.Transparent
-					if active {
-						bg, border = cur.Card, cur.LineSoft
-					}
-					cursor := controlCursor()
-					if locked {
-						cursor = s.CursorDefault
-					}
-					parts := []s.Attr{
-						s.Radius(cur.RBtn), s.BorderColor(border), s.Background(bg),
-						s.Cursor(cursor), theme.HoverAttr(cur.Animating),
-					}
-					if !active && !locked {
-						parts = append(parts, s.Hover(s.Background(cur.CardHover)))
-					}
-					return s.Of(parts...)
-				}),
-			)
-			pill.Children(func() {
-				// 休眠（LRU 淘汰未加载）标签显示微弱圆点标识，保持 24px 胶囊精简几何。
-				ui.Show(isDormantMemo.Get, func() {
-					ui.Box().Key(st.kp+"-tab-dormant-"+seg).Style(
-						s.Width(5), s.Height(5), s.Radius(999), s.NoShrink(true), s.Background(inkFaint),
-					)
-				})
-				ui.Text(func() string {
-					if t, ok := findTab(stateMemo.Get().tabs); ok {
-						return panelTabTitle(t)
-					}
-					return ""
-				}).Style(
-					s.FontSize(theme.FontLabel),
-					s.TextColor(func() s.Color {
-						if isDormantMemo.Get() && !isActiveMemo.Get() {
-							return inkMuted()
-						}
-						return ink()
-					}),
-					s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
-				)
-				action.IconButton(action.IconSpec{
-					Key:        st.kp + "-tab-close-" + seg,
-					Icon:       icons.Close,
-					Label:      panelLocFn(locales.Messages.BrowserCloseTab),
-					Size:       16,
-					IconSize:   10,
-					NoTooltip:  true,
-					ShrinkZero: true,
-					Disabled:   lockedMemo.Get,
-					OnClick: func() {
-						st.closeTab(tabID)
-					},
-				})
-			})
-			pill.OnClick(func() {
-				if stateMemo.Peek().agentLock.Locked {
-					return
-				}
-				if t, ok := findTab(stateMemo.Peek().tabs); ok {
-					st.switchTab(t)
-				}
-			})
-		})
-		action.IconButton(action.IconSpec{
-			Key:        st.kp + "-new-tab",
-			Icon:       icons.Plus,
-			Label:      panelLocFn(locales.Messages.BrowserNewTab),
-			Tooltip:    panelLocFn(locales.Messages.BrowserNewTab),
-			Size:       24,
-			IconSize:   13,
-			ShrinkZero: true,
-			Disabled:   lockedMemo.Get,
-			OnClick:    func() { st.startNewBlankTab() },
 		})
 	})
+
+	st.startPage.build(st.r, st.ctx, startPageBuildParams{
+		PanelKey:    st.kp,
+		InitPanelH:  float32(panelPeekFloat(st.view.Height)),
+		BookmarkRev: st.bookmarkRev,
+		MatchBookmarks: func(query string, limit int) []pluginapi.BrowserBookmarkView {
+			if st.surfaceState.Settings != nil && len(st.surfaceState.Settings.Bookmarks) > 0 {
+				return panelMatchBookmarks(st.surfaceState.Settings, query, limit)
+			}
+			if st.deps.StartPage != nil && st.deps.StartPage.Snapshot != nil {
+				bms := st.deps.StartPage.Snapshot().Bookmarks
+				if len(bms) > 0 {
+					return panelMatchBookmarks(&pluginapi.BrowserSettingsView{Bookmarks: bms}, query, limit)
+				}
+			}
+			return nil
+		},
+		InputEl:   st.emptyAddrEl,
+		AutoFocus: autoFocus,
+		OnSubmit: func(query string) {
+			st.consumePendingNewTab()
+			st.navigateFromOmnibox(query, true)
+		},
+	})
+}
+
+func (st *browserPanelState) buildFallbackSingleViewport(ok browserViewportOverlayKey) {
+	if st.deps.BuildViewport == nil {
+		return
+	}
+	r := st.r
+	seg := panelSanitizeKey(ok.tabID)
+	ui.Column().Key(st.kp+"-wv-stage-"+seg).Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center),
+		s.Background(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Sidebar })),
+	).Children(func() {
+		frame := ui.Column().Key(st.kp + "-wv-frame-" + seg)
+		if ok.vpPreset != "" && ok.vpPreset != panelViewportResponsive && ok.vpW > 0 && ok.vpH > 0 {
+			frame.Style(
+				s.Width(float32(ok.vpW)), s.Height(float32(ok.vpH)), s.BorderWidth(0.5),
+				s.BorderColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.LineFloat.Alpha(0.75) })),
+				s.Overflow(s.Clip),
+			)
+		} else {
+			frame.Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+		}
+		frame.Children(func() {
+			st.deps.BuildViewport(ok.tabID)
+		})
+	})
+}
+
+func (st *browserPanelState) buildViewportStateOverlay(ok browserViewportOverlayKey) {
+	r := st.r
+	seg := panelSanitizeKey(ok.tabID)
+	if ok.mode == "crashed" {
+		ui.Column().Key(st.kp+"-crash-"+seg).Style(
+			s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+			s.Justify(s.Center), s.Align(s.Center), s.Gap(theme.Space12), s.Padding(theme.Space24),
+		).Children(func() {
+			ui.Icon(icons.TriangleAlert).Style(
+				s.Width(24), s.Height(24),
+				s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })),
+			)
+			ui.Text(panelLocFn(locales.Messages.BrowserCrashTitle)).Style(
+				s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
+				s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+			)
+			action.Button(action.ButtonSpec{
+				Key:     st.kp + "-crash-reload-" + seg,
+				Label:   panelLocFn(locales.Messages.BrowserCrashReload),
+				Icon:    icons.RefreshCw,
+				Tone:    action.TonePrimary,
+				Size:    action.SizeSM,
+				OnClick: func() { st.recoverCrash() },
+			})
+		})
+		return
+	}
+	if ok.mode == "loaderr" {
+		ui.Column().Key(st.kp+"-loaderr-"+seg).Style(
+			s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+			s.Justify(s.Center), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(theme.Space24),
+		).Children(func() {
+			ui.Icon(icons.TriangleAlert).Style(
+				s.Width(24), s.Height(24),
+				s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning })),
+			)
+			ui.Text(panelLocFn(locales.Messages.BrowserLoadErrorTitle)).Style(
+				s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
+				s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+			)
+			detail := ok.loadErr
+			if ok.loadErrURL != "" {
+				detail = ok.loadErrURL + "\n" + ok.loadErr
+			}
+			ui.Text(detail).Style(
+				s.FontSize(theme.FontCaption),
+				s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+			)
+			action.Button(action.ButtonSpec{
+				Key:     st.kp + "-loaderr-reload-" + seg,
+				Label:   panelLocFn(locales.Messages.BrowserCrashReload),
+				Icon:    icons.RefreshCw,
+				Tone:    action.TonePrimary,
+				Size:    action.SizeSM,
+				OnClick: func() { st.navigate("reload", "") },
+			})
+		})
+		return
+	}
+
+	// 后台建页中或休眠懒重载中展示加载占位，无受控视口或隐藏态优雅降级占位（零阻塞、零 panic）。
+	colKey := st.kp + "-fallback-" + seg
+	spec := feedback.EmptySpec{
+		Key:      st.kp + "-fallback-empty-" + seg,
+		Icon:     icons.Compass,
+		Title:    func() string { return ok.fallbackTitle },
+		Subtitle: func() string { return ok.fallbackURL + "\n" + locales.BrowserWebViewUnavailable() },
+	}
+	if ok.mode == "loading" {
+		colKey = st.kp + "-loading-stage-" + seg
+		spec = feedback.EmptySpec{
+			Key:      st.kp + "-loading-empty-" + seg,
+			Icon:     icons.Compass,
+			Title:    func() string { return panelFirstNonEmpty(ok.fallbackTitle, ok.fallbackURL) },
+			Subtitle: locales.CommonLoading,
+		}
+	}
+	ui.Column().Key(colKey).Style(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+		s.Justify(s.Center), s.Align(s.Center), s.Padding(theme.Space24),
+	).Children(func() { feedback.EmptyState(spec) })
 }
 
 func (st *browserPanelState) buildApprovalAndNoticeBars(stateMemo *ui.Memo[*browserPanelSnap]) {
@@ -451,77 +570,4 @@ func (st *browserPanelState) buildApprovalAndNoticeBars(stateMemo *ui.Memo[*brow
 			})
 		}
 	})
-}
-
-func (st *browserPanelState) buildViewportStage(vk browserViewportKey) {
-	r := st.r
-	seg := panelSanitizeKey(vk.tabID)
-	if vk.crashed {
-		ui.Column().Key(st.kp+"-crash-"+seg).Style(
-			s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
-			s.Justify(s.Center), s.Align(s.Center), s.Gap(theme.Space12), s.Padding(theme.Space24),
-		).Children(func() {
-			ui.Icon(icons.TriangleAlert).Style(
-				s.Width(24), s.Height(24),
-				s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })),
-			)
-			ui.Text(panelLocFn(locales.Messages.BrowserCrashTitle)).Style(
-				s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
-				s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-			)
-			action.Button(action.ButtonSpec{
-				Key:     st.kp + "-crash-reload-" + seg,
-				Label:   panelLocFn(locales.Messages.BrowserCrashReload),
-				Icon:    icons.RefreshCw,
-				Tone:    action.TonePrimary,
-				Size:    action.SizeSM,
-				OnClick: func() { st.recoverCrash() },
-			})
-		})
-		return
-	}
-
-	if vk.canMountLive && st.deps.BuildViewport != nil {
-		ui.Column().Key(st.kp+"-wv-stage-"+seg).Style(
-			s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Center),
-			s.Background(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Sidebar })),
-		).Children(func() {
-			frame := ui.Column().Key(st.kp + "-wv-frame-" + seg)
-			if vk.vpPreset != "" && vk.vpPreset != panelViewportResponsive && vk.vpW > 0 && vk.vpH > 0 {
-				frame.Style(
-					s.Width(float32(vk.vpW)), s.Height(float32(vk.vpH)), s.BorderWidth(1),
-					s.BorderColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.LineSoft })),
-					s.Overflow(s.Clip),
-				)
-			} else {
-				frame.Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
-			}
-			frame.Children(func() {
-				st.deps.BuildViewport(vk.tabID)
-			})
-		})
-		return
-	}
-
-	// 后台建页中或休眠懒重载中展示加载占位，无受控视口或隐藏态优雅降级占位（零阻塞、零 panic）。
-	colKey := st.kp + "-fallback-" + seg
-	spec := feedback.EmptySpec{
-		Key:      st.kp + "-fallback-empty-" + seg,
-		Icon:     icons.Compass,
-		Title:    func() string { return vk.fallbackTitle },
-		Subtitle: func() string { return vk.fallbackURL + "\n" + locales.BrowserWebViewUnavailable() },
-	}
-	if vk.loadingStage {
-		colKey = st.kp + "-loading-stage-" + seg
-		spec = feedback.EmptySpec{
-			Key:      st.kp + "-loading-empty-" + seg,
-			Icon:     icons.Compass,
-			Title:    func() string { return panelFirstNonEmpty(vk.fallbackTitle, vk.fallbackURL) },
-			Subtitle: locales.CommonLoading,
-		}
-	}
-	ui.Column().Key(colKey).Style(
-		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
-		s.Justify(s.Center), s.Align(s.Center), s.Padding(theme.Space24),
-	).Children(func() { feedback.EmptyState(spec) })
 }

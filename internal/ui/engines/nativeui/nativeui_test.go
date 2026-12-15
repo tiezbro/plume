@@ -3,11 +3,18 @@ package nativeui
 import (
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"plume/internal/ui/tokens/theme"
 )
 
 func assertCleanReactive(t *testing.T, tt *ui.Tester) {
@@ -492,4 +499,153 @@ func TestChartNaNInfNonInteractiveTabsAndPaneIsolation(t *testing.T) {
 	}
 	assertCleanReactive(t, tMain)
 	assertCleanReactive(t, tSplit)
+}
+
+func chartImagesDiffer(a, b *image.RGBA) bool {
+	if a == nil || b == nil || a.Bounds() != b.Bounds() {
+		return true
+	}
+	for i := 0; i < len(a.Pix); i += 4 {
+		if a.Pix[i] != b.Pix[i] || a.Pix[i+1] != b.Pix[i+1] || a.Pix[i+2] != b.Pix[i+2] {
+			return true
+		}
+	}
+	return false
+}
+
+func saveChartQAImage(t *testing.T, dir, name string, img *image.RGBA) {
+	t.Helper()
+	if dir == "" || img == nil {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create chart snapshot dir: %v", err)
+	}
+	f, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatalf("create chart snapshot %s: %v", name, err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		t.Fatalf("encode chart snapshot %s: %v", name, err)
+	}
+}
+
+func TestChartPaletteMotionHoverAndReducedMotion(t *testing.T) {
+	src := `<Stack gap="12">
+  <Chart kind="bar" title="模型消耗趋势" x="day" y='["Claude","GPT","Gemini"]' unit="M" height="170"
+    data='[{"day":"Mon","Claude":3.2,"GPT":2.1,"Gemini":1.4},{"day":"Tue","Claude":4.6,"GPT":2.8,"Gemini":2.0},{"day":"Wed","Claude":5.4,"GPT":3.5,"Gemini":2.4},{"day":"Thu","Claude":4.1,"GPT":3.1,"Gemini":1.8}]' />
+  <Chart kind="area" title="吞吐速率" x="day" y='["主链路","子智能体"]' unit=" t/s" height="160"
+    data='[{"day":"09:00","主链路":48,"子智能体":32},{"day":"11:00","主链路":74,"子智能体":52},{"day":"13:00","主链路":66,"子智能体":58},{"day":"15:00","主链路":92,"子智能体":70}]' />
+  <Chart kind="pie" title="Token 占比" x="name" y="val" unit="M" height="168"
+    data='[{"name":"系统提示","val":42},{"name":"用户消息","val":28},{"name":"助手回复","val":19},{"name":"工具结果","val":11}]' />
+</Stack>`
+
+	snapDir := os.Getenv("PLUME_CHART_SNAPSHOT_DIR")
+
+	// 1. 正常动效模式：首帧启动平滑入场动画，450ms 内完全收敛并严格停钟（0fps），且悬停交互生效。
+	t.Run("animated_entrance_0fps_settle_and_hover", func(t *testing.T) {
+		st := NewBlockState()
+		lightPal := theme.Compute(false, s.Hex("#339cff"), 0.6)
+		tt := ui.NewTester(func() {
+			theme.With(lightPal, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(lightPal.Shell)).Children(func() {
+					if _, err := Render(src, st, RenderOptions{Key: "charts-anim", ReducedMotion: false}); err != nil {
+						t.Fatalf("render failed: %v", err)
+					}
+				})
+			})
+		}, 760, 760)
+
+		tt.Frame()
+		if !tt.FrameRequested() {
+			t.Fatal("正常动效模式首帧应启动入场动画帧循环")
+		}
+		firstImg := tt.Image()
+
+		// 推进 480ms 使 bar(320ms)、area(380ms)、pie(380ms) 全部落定并自动停钟。
+		tt.Advance(480 * time.Millisecond)
+		tt.Frame()
+		if tt.FrameRequested() {
+			t.Fatal("入场动画播完后应立刻返回 false 停钟（稳态必须 0fps）")
+		}
+		settledImg := tt.Image()
+		if !chartImagesDiffer(firstImg, settledImg) {
+			t.Fatal("入场首帧与动画落定帧应存在真实视觉绘制进展")
+		}
+		saveChartQAImage(t, snapDir, "01_native_charts_light_settled.png", settledImg)
+
+		// 悬停饼图图例项「用户消息」：应触发双向高亮联动，顶栏出现动态占比提示且饼图扇区像素变化。
+		legendRect, ok := tt.Find("用户消息")
+		if !ok {
+			t.Fatalf("未找到饼图图例项「用户消息」，texts=%q", tt.Texts())
+		}
+		tt.MoveTo(ui.Point{X: legendRect.X + legendRect.W/2, Y: legendRect.Y + legendRect.H/2})
+		tt.Frame()
+		if !tt.HasText("用户消息 · 28M (28%)") {
+			t.Fatalf("悬停饼图图例后应显示动态占比提示，实际 texts=%q", tt.Texts())
+		}
+		hoverPieImg := tt.Image()
+		if !chartImagesDiffer(settledImg, hoverPieImg) {
+			t.Fatal("悬停饼图图例后饼图与图例应产生可见高亮重绘")
+		}
+		saveChartQAImage(t, snapDir, "02_native_charts_light_pie_hover.png", hoverPieImg)
+
+		// 悬停面积图画布区：应吸附数据点并显示动态汇总提示；并等待颜色过渡收敛，验证饼图图例无 Hover 底色残留！
+		areaTitleRect, ok := tt.Find("吞吐速率")
+		if !ok {
+			t.Fatal("未找到面积图标题")
+		}
+		tt.MoveTo(ui.Point{X: 360, Y: areaTitleRect.Y + 95})
+		tt.Advance(180 * time.Millisecond)
+		tt.Frame()
+		hoverAreaImg := tt.Image()
+		if !chartImagesDiffer(hoverPieImg, hoverAreaImg) {
+			t.Fatal("悬停面积图后应渲染垂直引导虚线与节点高亮")
+		}
+		// 严格像素防回归：鼠标离开饼图后，「用户消息」图例行右侧留白底色必须 100% 归零回到 lightPal.Card，绝无 Hover 残留。
+		legendBgPx := hoverAreaImg.RGBAAt(int(legendRect.X+legendRect.W-20), int(legendRect.Y+legendRect.H/2))
+		if legendBgPx.R != lightPal.Card.R || legendBgPx.G != lightPal.Card.G || legendBgPx.B != lightPal.Card.B {
+			t.Fatalf("离开饼图后图例行存在 Hover 底色残留：got=%v want=%+v", legendBgPx, lightPal.Card)
+		}
+		saveChartQAImage(t, snapDir, "03_native_charts_light_area_hover.png", hoverAreaImg)
+
+		// 悬停柱状图区域：触发单柱提亮与动态提示。
+		barTitleRect, ok := tt.Find("模型消耗趋势")
+		if !ok {
+			t.Fatal("未找到柱状图标题")
+		}
+		tt.MoveTo(ui.Point{X: 290, Y: barTitleRect.Y + 110})
+		tt.Advance(180 * time.Millisecond)
+		tt.Frame()
+		saveChartQAImage(t, snapDir, "04_native_charts_light_bar_hover.png", tt.Image())
+
+		// 移出图表区域复位，确认零泄漏。
+		tt.MoveTo(ui.Point{X: 4, Y: 4})
+		tt.Frame()
+		assertCleanReactive(t, tt)
+	})
+
+	// 2. 暗色主题 + 减弱动效瞬切：首帧直接落定完整形态，零帧循环残留。
+	t.Run("dark_theme_and_reduced_motion_instant", func(t *testing.T) {
+		st := NewBlockState()
+		darkPal := theme.Compute(true, s.Hex("#339cff"), 0.6)
+		darkPal.Reduced = true
+		tt := ui.NewTester(func() {
+			theme.With(darkPal, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(darkPal.Shell)).Children(func() {
+					if _, err := Render(src, st, RenderOptions{Key: "charts-dark-rm", ReducedMotion: true}); err != nil {
+						t.Fatalf("render failed: %v", err)
+					}
+				})
+			})
+		}, 760, 760)
+
+		tt.Frame()
+		if tt.FrameRequested() {
+			t.Fatal("ReduceMotion 开启时原生图表应单帧瞬切到位，不得启动 OnFrame 循环")
+		}
+		saveChartQAImage(t, snapDir, "05_native_charts_dark_settled.png", tt.Image())
+		assertCleanReactive(t, tt)
+	})
 }

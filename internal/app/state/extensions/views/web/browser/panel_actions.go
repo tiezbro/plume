@@ -54,6 +54,7 @@ func (st *browserPanelState) switchTab(tab pluginapi.BrowserTabView) {
 	if st.disposed || st.isLocked() {
 		return
 	}
+	st.setUserPinned(true)
 	st.pendingNewTab = false
 	st.addrDirty = false
 	st.awaitingNavSync = false

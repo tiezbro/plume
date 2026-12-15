@@ -86,6 +86,20 @@ func PlumeSwapContentOnBg[K ui.StringValue, W motion.Float32Value](
 	fadeBg func() s.Color,
 	draw func(moving ui.Reader[bool]),
 ) {
+	plumeSwapContentCore(key, swapKey, contentW, nil, boxH, st, reduced, fadeBg, draw)
+}
+
+func plumeSwapContentCore[K ui.StringValue, W motion.Float32Value](
+	key string,
+	swapKey K,
+	contentW W,
+	capped func() bool,
+	boxH float32,
+	st SwapStyle,
+	reduced bool,
+	fadeBg func() s.Color,
+	draw func(moving ui.Reader[bool]),
+) {
 	readKey, _, _ := stringValueReader(swapKey)
 	readW, _, _ := motion.Float32ValueReader(contentW)
 	readRed := reducedReader(reduced)
@@ -173,7 +187,7 @@ func PlumeSwapContentOnBg[K ui.StringValue, W motion.Float32Value](
 			inner := ui.Row().Key(key+"-in-"+k).Style(
 				s.Height(boxH),
 				s.Align(s.Center),
-				s.When(func() bool { return !moving.Get() }, s.Width(s.Fill)),
+				s.When(func() bool { return !moving.Get() || (capped != nil && capped()) }, s.Width(s.Fill)),
 				s.Dynamic(func() s.Attr {
 					if readRed() {
 						return s.Attr{}
@@ -202,6 +216,7 @@ func plumeAnimatedText[K, T ui.StringValue, BC, LC ColorValue](
 	glide bool,
 	st SwapStyle,
 	reduced bool,
+	maxW func() float32,
 ) {
 	readKey, _, keyStatic := stringValueReader(swapKey)
 	readText, _, textStatic := stringValueReader(text)
@@ -226,8 +241,24 @@ func plumeAnimatedText[K, T ui.StringValue, BC, LC ColorValue](
 		}
 		return c.ShapeText(str, fontStyle, 0).Width
 	})
+	clampedW := ui.NewMemo(func() float32 {
+		w := textW.Get()
+		if maxW != nil {
+			if capW := maxW(); capW > 0 && w > capW {
+				return capW
+			}
+		}
+		return w
+	})
+	var isCapped func() bool
+	if maxW != nil {
+		isCapped = func() bool {
+			capW := maxW()
+			return capW > 0 && textW.Get() > capW
+		}
+	}
 
-	PlumeSwapContent(key, swapKey, textW, boxH, st, reduced, func(moving ui.Reader[bool]) {
+	plumeSwapContentCore(key, swapKey, clampedW, isCapped, boxH, st, reduced, nil, func(moving ui.Reader[bool]) {
 		// 为当前 swapKey 实例建立独立文案快照：仅同键期间跟随非空文案更新，切键退场期严格冻结旧句文案防止窜入新句或瞬态空串。
 		scopedText := readSafeText
 		if !keyStatic && !textStatic {
@@ -265,10 +296,10 @@ func plumeAnimatedText[K, T ui.StringValue, BC, LC ColorValue](
 			s.FontFeatures("tnum"),
 			textColorAttr(baseCol),
 			s.Dynamic(func() s.Attr {
-				if moving.Get() {
+				if moving.Get() && (isCapped == nil || !isCapped()) {
 					return s.NoWrap(true)
 				}
-				return s.Of(s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				return s.Of(s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 			}),
 		)
 		if textStatic {
@@ -281,18 +312,27 @@ func plumeAnimatedText[K, T ui.StringValue, BC, LC ColorValue](
 
 // PlumeRollText 对齐旧 Plume RollWords：rollKey 换了才错峰滚动切换，同一 rollKey 里字变了只缓宽度。
 func PlumeRollText[K, T ui.StringValue, BC, LC ColorValue](key string, rollKey K, text T, fontSize float32, baseCol BC, litCol LC, glide, reduced bool) {
-	plumeAnimatedText(key, rollKey, text, fontSize, baseCol, litCol, glide, SwapStyleRoll, reduced)
+	plumeAnimatedText(key, rollKey, text, fontSize, baseCol, litCol, glide, SwapStyleRoll, reduced, nil)
 }
 
 // PlumeSwapTextContinuous 与 PlumeSwapText 相同，但采用并行微错位交叉切句（零 0% 空白死区帧），适用于星标后的流式运行状态词。
 func PlumeSwapTextContinuous[K, T ui.StringValue, BC, LC ColorValue](key string, swapKey K, text T, fontSize float32, baseCol BC, litCol LC, glide, reduced bool) {
-	plumeAnimatedText(key, swapKey, text, fontSize, baseCol, litCol, glide, SwapStyleContinuous, reduced)
+	plumeAnimatedText(key, swapKey, text, fontSize, baseCol, litCol, glide, SwapStyleContinuous, reduced, nil)
+}
+
+// PlumeSwapTextContinuousMax 与 PlumeSwapTextContinuous 相同，但受动态 maxW 上限钳制（<=0 表示不限宽），
+// 用于严格单行容器中防止长短语撑爆右侧读数并保持流畅单行截断。
+func PlumeSwapTextContinuousMax[K, T ui.StringValue, BC, LC ColorValue](
+	key string, swapKey K, text T, fontSize float32,
+	baseCol BC, litCol LC, glide, reduced bool, maxW func() float32,
+) {
+	plumeAnimatedText(key, swapKey, text, fontSize, baseCol, litCol, glide, SwapStyleContinuous, reduced, maxW)
 }
 
 // PlumeSwapText 渲染可平滑换句的单行文字：swapKey 变更时旧句冻结快照 70ms 净滚出后新句 150ms 净滚入（零原地叠字），
 // 同一 swapKey 内文字增减仅缓动容器宽度；glide 控制扫光效果，reduced 控制减弱动效瞬切。
 func PlumeSwapText[K, T ui.StringValue, BC, LC ColorValue](key string, swapKey K, text T, fontSize float32, baseCol BC, litCol LC, glide, reduced bool) {
-	plumeAnimatedText(key, swapKey, text, fontSize, baseCol, litCol, glide, SwapStyleSwap, reduced)
+	plumeAnimatedText(key, swapKey, text, fontSize, baseCol, litCol, glide, SwapStyleSwap, reduced, nil)
 }
 
 const (

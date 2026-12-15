@@ -253,7 +253,7 @@ func resumeNoteForStoppedTurn(m locales.Messages, view *state.SessionView, last 
 			if strings.TrimSpace(view.LastStop.Error) != "" {
 				return view.LastStop.Error
 			}
-			return m.LoopOutputLimit()
+			return m.LoopMaxStepsLimit()
 		case session.StopReasonStalled:
 			if hasBgWork {
 				return ""

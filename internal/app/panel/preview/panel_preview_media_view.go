@@ -40,6 +40,8 @@ func (a *view) buildVideoPreviewPane(tabID int, st *TabState) {
 		a.buildMediaFallbackPane(tabID, st, icons.Film)
 		return
 	}
+	// 视图卸载时（折叠面板、切走标签页、切会话、关 Tab、弹出/收回）立即暂停视频解码与音频输出，杜绝后台续播。
+	ui.OnCleanup(func() { vp.Pause() })
 	ui.Column().Key(fmt.Sprintf("prev-video-wrap-%d", tabID)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
 	).Children(func() {
@@ -118,6 +120,7 @@ func (a *view) buildAudioPreviewPane(tabID int, st *TabState) {
 	ui.OnCleanup(func() {
 		alive = false
 		stopPoll()
+		ap.Pause()
 	})
 	if ap.Playing() {
 		schedulePoll()

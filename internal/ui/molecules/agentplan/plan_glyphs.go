@@ -100,13 +100,14 @@ func buildStepGlyph(
 		switch curState {
 		case StepDone:
 			doneDiscCol := cur.Ok.MixOklab(s.RGB(0, 0, 0), theme.Lerp(0.34, 0.22, cur.DarkMix))
-			paintDoneGlyph(painter, cx, cy, doneDiscCol, cur.OnAccent, checkAnim.Peek())
+			// 对勾笔画色必须按绿盘自身背景算，不能用 OnAccent（那是强调色上的可读墨色，亮强调色下会变暗勾）。
+			paintDoneGlyph(painter, cx, cy, doneDiscCol, theme.GlyphInk(doneDiscCol), checkAnim.Peek())
 		case StepActive:
 			paintActivePulseMatrixGlyph(painter, cx, cy, cur.Ink, !curReduced && curOpen)
 		case StepPaused:
 			paintPausedGlyph(painter, cx, cy, cur.InkMuted)
 		case StepFailed:
-			paintFailedGlyph(painter, cx, cy, cur.Danger, cur.OnAccent)
+			paintFailedGlyph(painter, cx, cy, cur.Danger, theme.GlyphInk(cur.Danger))
 		case StepSkipped:
 			paintSkippedGlyph(painter, cx, cy, cur.InkFaint)
 		default:

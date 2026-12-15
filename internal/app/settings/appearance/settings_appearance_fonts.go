@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/tokens/icons"
 )
 
 const defaultSystemMonoStack = `ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace`
@@ -164,7 +165,7 @@ func (a *view) buildUIFontRow(m locales.Messages, darkMemo *ui.Memo[bool]) {
 		}
 	})
 
-	kit.SettingsRow(m.SettingsAppearanceUIFontTitle(), "", func() {
+	kit.SettingsRowIcon(icons.Type, m.SettingsAppearanceUIFontTitle(), "", func() {
 		ui.Box().Style(s.Width(280)).Children(func() {
 			_, input := form.TextField(form.TextFieldSpec{
 				BoxKey:      "set-uifont-box",

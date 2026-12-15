@@ -39,9 +39,13 @@ func (s *subagentsService) publishPanel(ctx context.Context, host *pluginsdk.Hos
 	parentID := strings.TrimSpace(panel.SessionID)
 	tasks := s.listTasksForSession(ctx, host, parentID)
 	approvals := s.queryPendingApprovals(ctx, host, tasks)
-	payload := s.buildPanelPayloadWithApprovals(ctx, host, parentID, tasks, approvals)
+	payload := s.buildPanelPayloadWithApprovals(ctx, host, parentID, panel.TaskID, tasks, approvals)
 
-	s.syncPanelUnread(ctx, host, panel.SurfaceID, len(approvals) > 0)
+	unread := len(approvals) > 0
+	if strings.TrimSpace(panel.TaskID) != "" {
+		unread = payload.WaitingApproval
+	}
+	s.syncPanelUnread(ctx, host, panel.SurfaceID, unread)
 
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -170,24 +174,33 @@ func (s *subagentsService) buildPanelPayload(
 	parentID string,
 	tasks []pluginapi.CollabTaskSnapshot,
 ) panelPayload {
+	return s.buildPanelPayloadForTask(ctx, host, parentID, "", tasks)
+}
+
+func (s *subagentsService) buildPanelPayloadForTask(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	parentID, preferredTaskID string,
+	tasks []pluginapi.CollabTaskSnapshot,
+) panelPayload {
 	approvals := s.queryPendingApprovals(ctx, host, tasks)
-	return s.buildPanelPayloadWithApprovals(ctx, host, parentID, tasks, approvals)
+	return s.buildPanelPayloadWithApprovals(ctx, host, parentID, preferredTaskID, tasks, approvals)
 }
 
 func (s *subagentsService) buildPanelPayloadWithApprovals(
 	ctx context.Context,
 	host *pluginsdk.Host,
-	parentID string,
+	parentID, preferredTaskID string,
 	tasks []pluginapi.CollabTaskSnapshot,
 	approvals map[string]pendingApprovalSummary,
 ) panelPayload {
-	state := s.buildChildSessionViewStateWithApprovals(ctx, host, parentID, tasks, approvals)
+	state := s.buildChildSessionViewStateWithApprovals(ctx, host, parentID, preferredTaskID, tasks, approvals)
 	out := panelPayload{
 		ChildSessionViewState: state,
 		Tasks:                 tasks,
 	}
 	if len(tasks) > 0 {
-		sel := s.pickSelectedTask(parentID, tasks)
+		sel := s.pickSelectedTask(parentID, preferredTaskID, tasks)
 		out.Resumable = sel.Resumable
 		out.ResumedCount = sel.ResumedCount
 		out.StopReason = sel.StopReason
@@ -215,13 +228,13 @@ func (s *subagentsService) buildChildSessionViewState(
 	tasks []pluginapi.CollabTaskSnapshot,
 ) pluginapi.ChildSessionViewState {
 	approvals := s.queryPendingApprovals(ctx, host, tasks)
-	return s.buildChildSessionViewStateWithApprovals(ctx, host, parentID, tasks, approvals)
+	return s.buildChildSessionViewStateWithApprovals(ctx, host, parentID, "", tasks, approvals)
 }
 
 func (s *subagentsService) buildChildSessionViewStateWithApprovals(
 	ctx context.Context,
 	host *pluginsdk.Host,
-	parentID string,
+	parentID, preferredTaskID string,
 	tasks []pluginapi.CollabTaskSnapshot,
 	approvals map[string]pendingApprovalSummary,
 ) pluginapi.ChildSessionViewState {
@@ -241,7 +254,7 @@ func (s *subagentsService) buildChildSessionViewStateWithApprovals(
 		return base
 	}
 
-	sel := s.pickSelectedTask(parentID, tasks)
+	sel := s.pickSelectedTask(parentID, preferredTaskID, tasks)
 	selAppr := approvals[strings.TrimSpace(sel.ChildSessionID)]
 	tabs := make([]pluginapi.ChildSessionTabItem, 0, len(tasks))
 	for _, t := range tasks {
@@ -340,7 +353,14 @@ func (s *subagentsService) buildChildSessionViewStateWithApprovals(
 	return base
 }
 
-func (s *subagentsService) pickSelectedTask(parentID string, tasks []pluginapi.CollabTaskSnapshot) pluginapi.CollabTaskSnapshot {
+func (s *subagentsService) pickSelectedTask(parentID, preferredTaskID string, tasks []pluginapi.CollabTaskSnapshot) pluginapi.CollabTaskSnapshot {
+	if pref := strings.TrimSpace(preferredTaskID); pref != "" {
+		for _, t := range tasks {
+			if t.ID == pref {
+				return t
+			}
+		}
+	}
 	s.mu.Lock()
 	selectedID := s.selectedTasks[parentID]
 	s.mu.Unlock()
@@ -381,4 +401,54 @@ func mascotStateForPanel(st pluginapi.CollabTaskState, waiting bool, liveActivit
 	default:
 		return "idle"
 	}
+}
+
+func parsePanelMountContext(raw json.RawMessage) (taskID, parentSessionID string) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", ""
+	}
+	var env struct {
+		TaskID          string `json:"taskId"`
+		TabKey          string `json:"tabKey"`
+		ParentSessionID string `json:"parentSessionId"`
+		SessionID       string `json:"sessionId"`
+		Payload         struct {
+			TaskID          string `json:"taskId"`
+			ParentSessionID string `json:"parentSessionId"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(trimmed, &env) != nil {
+		return "", ""
+	}
+	taskID = firstNonEmpty(env.TaskID, env.Payload.TaskID)
+	if taskID == "" {
+		taskID = extractTaskIDFromPanelTabKey(env.TabKey)
+	}
+	return taskID, firstNonEmpty(env.ParentSessionID, env.Payload.ParentSessionID, env.SessionID)
+}
+
+func extractTaskIDFromPanelTabKey(tabKey string) string {
+	key := strings.TrimSpace(tabKey)
+	prefix := "ext:" + PluginID + ":" + PanelSlotID + ":"
+	if !strings.HasPrefix(key, prefix) {
+		return ""
+	}
+	suffix := strings.TrimSpace(strings.TrimPrefix(key, prefix))
+	if suffix == "" || isAllDigits(suffix) {
+		return ""
+	}
+	return suffix
+}
+
+func isAllDigits(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

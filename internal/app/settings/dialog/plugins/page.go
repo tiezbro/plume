@@ -13,6 +13,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -62,9 +63,6 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 	}
 	st.ensureSignals()
 	c := ui.Current()
-	r := theme.Reader()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
 	ui.DynamicOn(func() string {
 		sel := st.selectedSig.Get()
@@ -91,10 +89,12 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 			}
 		}
 
-		ui.Column().Key("plugins-page").Style(s.Width(s.Fill), s.Gap(theme.Space24)).Children(func() {
-			ui.Column().Key("plugins-header").Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-				ui.Text(m.SettingsPluginsTitle()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
-				ui.Text(m.SettingsPluginsSubtitle()).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
+		ui.Column().Key("plugins-page").Style(s.Width(s.Fill), s.Gap(22)).Children(func() {
+			table.PageHeader(table.PageHeaderSpec{
+				Key:      "plugins-header",
+				Icon:     icons.Box,
+				Title:    func() string { return m.SettingsPluginsTitle() },
+				Subtitle: func() string { return m.SettingsPluginsSubtitle() },
 			})
 
 			ui.DynamicOn(st.errSig.Get, func(errMsg string) {
@@ -185,7 +185,9 @@ func buildPluginGroup(key, title string, countFn func() int, body func()) {
 		ui.Column().Key("plugins-card-"+key).Style(
 			s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
+				bg := s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
+				bd := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
+				return s.Of(s.Radius(14), s.Background(bg), s.BorderColor(bd), theme.CardShadowAttr(cur.DarkMix))
 			}),
 		).Children(body)
 	})

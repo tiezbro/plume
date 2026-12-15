@@ -185,6 +185,7 @@ func TestAnimatedIconHoverMotionAndReducedMode(t *testing.T) {
 		{"briefcase", icons.Briefcase, true},
 		{"zoom_in", icons.ZoomIn, true},
 		{"zoom_out", icons.ZoomOut, true},
+		{"activity", icons.Activity, true},
 		{"fallback_eraser", icons.Eraser, false},
 	}
 

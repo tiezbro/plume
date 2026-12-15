@@ -18,6 +18,8 @@ import (
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
@@ -42,14 +44,12 @@ func BuildIndexPage(st *IndexState, host IndexHost) {
 		return ws
 	})
 
-	r := theme.Reader()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-
 	ui.Column().Key("index-settings-page").Style(s.Width(s.Fill), s.Gap(theme.Space20)).Children(func() {
-		ui.Column().Key("index-header").Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-			ui.Text(locales.SidxIndexTitle).Style(s.FontSize(theme.FontH2), s.FontWeight(s.Weight(theme.WeightSemibold)), s.TextColor(ink))
-			ui.Text(locales.SidxIndexSubtitle).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
+		table.PageHeader(table.PageHeaderSpec{
+			Key:      "index-header",
+			Icon:     icons.Code2,
+			Title:    locales.SidxIndexTitle,
+			Subtitle: locales.SidxIndexSubtitle,
 		})
 
 		ui.DynamicOn(wsMemo.Get, func(wsRoot string) {
@@ -104,10 +104,11 @@ func BuildIndexPage(st *IndexState, host IndexHost) {
 
 func buildSectionTitle(r ui.Reader[theme.Palette], title func() string) {
 	ui.Text(title).Style(
-		s.FontSize(theme.FontSmall),
+		s.FontSize(theme.FontLabel),
 		s.FontWeight(s.Weight(theme.WeightMedium)),
+		s.LetterSpacing(0.32),
 		s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
-		s.Padding(0, theme.Space2),
+		s.Padding(0, theme.Space4),
 	)
 }
 

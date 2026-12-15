@@ -16,6 +16,8 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -28,15 +30,14 @@ func BuildPage(st *statediag.ScriptsSettingsState, host Host) {
 	sig := bindSignals(st)
 	ic := host.Icons.Resolve()
 	r := theme.Reader()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
 	ui.Column().Key("scripts-settings-page").Style(s.Width(s.Fill), s.Gap(theme.Space16)).Children(func() {
-		// 标题与说明
-		ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-			ui.Text(locales.ScriptsTitle).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
-			ui.Text(locales.ScriptsSubtitle).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
+		table.PageHeader(table.PageHeaderSpec{
+			Key:      "scripts-header",
+			Icon:     icons.PlayOutline,
+			Title:    locales.ScriptsTitle,
+			Subtitle: locales.ScriptsSubtitle,
 		})
 
 		// 顶部作用域切换栏保持常驻，稳定 ScopeAnchor 引用。

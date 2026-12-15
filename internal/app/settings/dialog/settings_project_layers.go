@@ -231,7 +231,6 @@ func (a *view) buildChatWorkspaceRootRow(m locales.Messages) {
 	r := theme.Reader()
 	ss := a.settingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
 	isEN := strings.EqualFold(strings.TrimSpace(m.SettingsTitle()), "Settings")
 	rowTitle, detailPrefix, resetLbl, pickLbl, resetToast := "聊天临时工作区",
@@ -241,15 +240,20 @@ func (a *view) buildChatWorkspaceRootRow(m locales.Messages) {
 			"Default sandbox folder for standalone chats without a project: ", "Reset default", "Choose folder", "Reset to default scratch workspace"
 	}
 	ui.Row().Key("set-chat-ws-row").Style(
-		s.Width(s.Fill), s.Wrap(true), s.Padding(14, theme.Space16),
-		s.GapX(theme.Space16), s.GapY(theme.Space10), s.Align(s.Center),
+		s.Width(s.Fill), s.Wrap(true), s.Padding(12, theme.Space16),
+		s.GapX(theme.Space16), s.GapY(theme.Space8), s.Align(s.Center),
 	).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(3)).Children(func() {
-			ui.Text(rowTitle).Style(s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
-			ui.Text(func() string {
-				_ = ss.ChatWorkspaceRoot.Get()
-				return detailPrefix + a.chatWorkspaceRoot()
-			}).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint)).Selectable()
+		ui.Row().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Align(s.Start), s.Gap(theme.Space12)).Children(func() {
+			ui.Box().Style(s.Width(18), s.Height(18), s.Margin(2, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Icon(icons.FolderOpen).Style(s.Width(16), s.Height(16), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.IconMuted })))
+			})
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Text(rowTitle).Style(s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
+				ui.Text(func() string {
+					_ = ss.ChatWorkspaceRoot.Get()
+					return detailPrefix + a.chatWorkspaceRoot()
+				}).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.48), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted }))).Selectable()
+			})
 		})
 		ui.Box().Style(s.NoShrink(true), s.MaxWidth(s.Percent(100))).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -359,11 +363,16 @@ func (a *view) buildAlwaysAllowRow(m locales.Messages) {
 		if len(grants) > 0 {
 			detail = m.SettingsAlwaysAllowDetail()
 		}
-		ui.Column().Key("set-always-allow").Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(10)).Children(func() {
+		ui.Column().Key("set-always-allow").Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(10)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.GapX(16), s.GapY(8), s.Align(s.Center)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(3)).Children(func() {
-					ui.Text(m.SettingsAlwaysAllowTitle()).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(ink))
-					ui.Text(detail).Style(s.FontSize(11.5), s.TextColor(inkFaint)).Selectable()
+				ui.Row().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Align(s.Start), s.Gap(theme.Space12)).Children(func() {
+					ui.Box().Style(s.Width(18), s.Height(18), s.Margin(2, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+						ui.Icon(icons.Lock).Style(s.Width(16), s.Height(16), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.IconMuted })))
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text(m.SettingsAlwaysAllowTitle()).Style(s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
+						ui.Text(detail).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.48), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted }))).Selectable()
+					})
 				})
 				if len(grants) > 0 {
 					action.Button(action.ButtonSpec{

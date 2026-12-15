@@ -252,8 +252,8 @@ func (st *replyGrowth) addFlow(now time.Time, grew float64) {
 	if !st.flowAt.IsZero() {
 		kept = st.flow * math.Exp(-float64(now.Sub(st.flowAt))/float64(time.Millisecond)/followFlowTauMs)
 	}
-	if grew >= 1 && grew <= followChaseMax {
-		added = grew
+	if grew >= 1 {
+		added = min(grew, followChaseMax)
 	}
 	if added > 0 {
 		if kept < 1 {

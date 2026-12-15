@@ -96,6 +96,8 @@ type Deps struct {
 	DraftInParent func(parentSessionID, text, toast string)
 	// OnSelectedTask 在面板解析或切换选中子任务时通知宿主高亮主对话状态胶囊。
 	OnSelectedTask func(parentSessionID, taskID string)
+	// BoundTaskID 查询当前顶层多标签面板 tabID 唯一绑定的子任务 ID（空串表示尚未指定）。
+	BoundTaskID func(tabID int) string
 	// SettingsCatalog 读取设置页所需的实时项目、模型、默认思考与工具目录快照。
 	SettingsCatalog func() SettingsCatalog
 	// ChildLiveMeta 查询指定本地子会话的实时审批、重连、写入与当前工具活动元数据。

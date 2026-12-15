@@ -19,15 +19,22 @@ var allowedBrowserActions = []string{
 }
 
 type openToolInput struct {
-	URL    string `json:"url"`
-	NewTab bool   `json:"newTab,omitempty"`
+	URL        string `json:"url"`
+	NewTab     bool   `json:"newTab,omitempty"`
+	Viewport   string `json:"viewport,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	AgentLabel string `json:"agentLabel,omitempty"`
 }
 
 type readToolInput struct {
-	TabID    string `json:"tabId,omitempty"`
-	Selector string `json:"selector,omitempty"`
-	Offset   int    `json:"offset,omitempty"`
-	MaxChars int    `json:"maxChars,omitempty"`
+	TabID      string `json:"tabId,omitempty"`
+	Selector   string `json:"selector,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+	MaxChars   int    `json:"maxChars,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	AgentLabel string `json:"agentLabel,omitempty"`
 }
 
 type actStepInput struct {
@@ -53,6 +60,8 @@ type actStepInput struct {
 
 type actToolInput struct {
 	TabID      string         `json:"tabId,omitempty"`
+	AgentID    string         `json:"agentId,omitempty"`
+	AgentLabel string         `json:"agentLabel,omitempty"`
 	Action     string         `json:"action,omitempty"`
 	Ref        string         `json:"ref,omitempty"`
 	Selector   string         `json:"selector,omitempty"`
@@ -78,24 +87,31 @@ type actToolInput struct {
 }
 
 type tabsToolInput struct {
-	Action string  `json:"action"`
-	TabID  string  `json:"tabId,omitempty"`
-	Preset string  `json:"preset,omitempty"`
-	Width  int     `json:"width,omitempty"`
-	Height int     `json:"height,omitempty"`
-	Zoom   float64 `json:"zoom,omitempty"`
+	Action     string  `json:"action"`
+	TabID      string  `json:"tabId,omitempty"`
+	AgentID    string  `json:"agentId,omitempty"`
+	AgentLabel string  `json:"agentLabel,omitempty"`
+	Preset     string  `json:"preset,omitempty"`
+	Width      int     `json:"width,omitempty"`
+	Height     int     `json:"height,omitempty"`
+	Zoom       float64 `json:"zoom,omitempty"`
 }
 
 type viewportToolInput struct {
-	TabID  string  `json:"tabId,omitempty"`
-	Preset string  `json:"preset,omitempty"`
-	Width  int     `json:"width,omitempty"`
-	Height int     `json:"height,omitempty"`
-	Zoom   float64 `json:"zoom,omitempty"`
+	TabID      string  `json:"tabId,omitempty"`
+	AgentID    string  `json:"agentId,omitempty"`
+	AgentLabel string  `json:"agentLabel,omitempty"`
+	Preset     string  `json:"preset,omitempty"`
+	Width      int     `json:"width,omitempty"`
+	Height     int     `json:"height,omitempty"`
+	Zoom       float64 `json:"zoom,omitempty"`
 }
 
 type screenshotToolInput struct {
-	TabID string `json:"tabId,omitempty"`
+	TabID      string `json:"tabId,omitempty"`
+	SavePath   string `json:"savePath,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	AgentLabel string `json:"agentLabel,omitempty"`
 }
 
 func (p *browserPlugin) handleOpenTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
@@ -109,9 +125,7 @@ func (p *browserPlugin) handleOpenTool(ctx context.Context, run pluginsdk.ToolRu
 	var in openToolInput
 	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
 		return pluginapi.ToolResult{
-			Content:    "invalid browser_open input: " + err.Error(),
-			IsError:    true,
-			Uneventful: true,
+			Content: "invalid browser_open input: " + err.Error(), IsError: true, Uneventful: true,
 		}, nil
 	}
 	if run.Call.ReadOnly {
@@ -139,12 +153,19 @@ func (p *browserPlugin) handleOpenTool(ctx context.Context, run pluginsdk.ToolRu
 		p.markTargetApproved(sid, target)
 	}
 
-	resp, err := run.WebBrowser().Open(ctx, pluginapi.WebBrowserOpenRequest{
-		SessionID: sid,
-		URL:       target.normalizedURL,
-		NewTab:    in.NewTab,
-		FromAgent: true,
-	})
+	openReq := pluginapi.WebBrowserOpenRequest{
+		SessionID:  sid,
+		URL:        target.normalizedURL,
+		NewTab:     in.NewTab,
+		FromAgent:  true,
+		AgentID:    strings.TrimSpace(in.AgentID),
+		AgentLabel: strings.TrimSpace(in.AgentLabel),
+	}
+	if strings.TrimSpace(in.Viewport) != "" || in.Width > 0 || in.Height > 0 {
+		vp := normalizeViewportInput(in.Viewport, in.Width, in.Height, 0)
+		openReq.Viewport = &vp
+	}
+	resp, err := run.WebBrowser().Open(ctx, openReq)
 	if err != nil {
 		p.recordShortCircuit(sid, err.Error())
 		return pluginapi.ToolResult{Content: "browser_open failed: " + err.Error(), IsError: true, Summary: "browser_open 失败"}, nil
@@ -165,12 +186,8 @@ func (p *browserPlugin) handleOpenTool(ctx context.Context, run pluginsdk.ToolRu
 				return errRes, nil
 			}
 			p.markTargetApproved(sid, retryTarget)
-			resp, err = run.WebBrowser().Open(ctx, pluginapi.WebBrowserOpenRequest{
-				SessionID: sid,
-				URL:       retryTarget.normalizedURL,
-				NewTab:    in.NewTab,
-				FromAgent: true,
-			})
+			openReq.URL = retryTarget.normalizedURL
+			resp, err = run.WebBrowser().Open(ctx, openReq)
 			if err != nil {
 				p.recordShortCircuit(sid, err.Error())
 				return pluginapi.ToolResult{Content: "browser_open retry failed: " + err.Error(), IsError: true}, nil
@@ -202,20 +219,20 @@ func (p *browserPlugin) handleReadTool(ctx context.Context, run pluginsdk.ToolRu
 	if len(bytes.TrimSpace(run.Call.Input)) > 0 {
 		if err := json.Unmarshal(run.Call.Input, &in); err != nil {
 			return pluginapi.ToolResult{
-				Content:    "invalid browser_read input: " + err.Error(),
-				IsError:    true,
-				Uneventful: true,
+				Content: "invalid browser_read input: " + err.Error(), IsError: true, Uneventful: true,
 			}, nil
 		}
 	}
 	offset, maxChars := clampReadParams(in.Offset, in.MaxChars)
 	resp, err := run.WebBrowser().Act(ctx, pluginapi.WebBrowserActRequest{
-		TabID:    strings.TrimSpace(in.TabID),
-		Action:   "read",
-		Selector: strings.TrimSpace(in.Selector),
-		Offset:   offset,
-		MaxChars: maxChars,
-		Read:     true,
+		TabID:      strings.TrimSpace(in.TabID),
+		AgentID:    strings.TrimSpace(in.AgentID),
+		AgentLabel: strings.TrimSpace(in.AgentLabel),
+		Action:     "read",
+		Selector:   strings.TrimSpace(in.Selector),
+		Offset:     offset,
+		MaxChars:   maxChars,
+		Read:       true,
 	})
 	if err != nil {
 		return pluginapi.ToolResult{Content: "browser_read failed: " + err.Error(), IsError: true}, nil
@@ -241,15 +258,15 @@ func (p *browserPlugin) handleActTool(ctx context.Context, run pluginsdk.ToolRun
 	var in actToolInput
 	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
 		return pluginapi.ToolResult{
-			Content:    "invalid browser_act input: " + err.Error(),
-			IsError:    true,
-			Uneventful: true,
+			Content: "invalid browser_act input: " + err.Error(), IsError: true, Uneventful: true,
 		}, nil
 	}
 	actReq, firstAction, isSingleRead, err := buildWebBrowserActRequest(in)
 	if err != nil {
 		return pluginapi.ToolResult{Content: err.Error(), IsError: true, Uneventful: true}, nil
 	}
+	actReq.AgentID = strings.TrimSpace(in.AgentID)
+	actReq.AgentLabel = strings.TrimSpace(in.AgentLabel)
 
 	sid := strings.TrimSpace(run.Call.SessionID)
 	if !isSingleRead {
@@ -299,16 +316,9 @@ func (p *browserPlugin) handleActTool(ctx context.Context, run pluginsdk.ToolRun
 			p.recordShortCircuit(sid, msg)
 		}
 		rawErr, _ := json.Marshal(map[string]any{
-			"tabId":            resp.TabID,
-			"action":           firstNonEmpty(resp.Action, firstAction),
-			"ok":               false,
-			"occluded":         resp.Occluded,
-			"occludedBy":       resp.OccludedBy,
-			"occludedSelector": resp.OccludedSelector,
-			"completedSteps":   resp.CompletedSteps,
-			"totalSteps":       resp.TotalSteps,
-			"dialogs":          resp.Dialogs,
-			"error":            msg,
+			"tabId": resp.TabID, "action": firstNonEmpty(resp.Action, firstAction), "ok": false,
+			"occluded": resp.Occluded, "occludedBy": resp.OccludedBy, "occludedSelector": resp.OccludedSelector,
+			"completedSteps": resp.CompletedSteps, "totalSteps": resp.TotalSteps, "dialogs": resp.Dialogs, "error": msg,
 		})
 		return pluginapi.ToolResult{Content: string(rawErr), Details: rawErr, IsError: true, Summary: msg}, nil
 	}
@@ -342,9 +352,7 @@ func (p *browserPlugin) handleTabsTool(ctx context.Context, run pluginsdk.ToolRu
 	var in tabsToolInput
 	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
 		return pluginapi.ToolResult{
-			Content:    "invalid browser_tabs input: " + err.Error(),
-			IsError:    true,
-			Uneventful: true,
+			Content: "invalid browser_tabs input: " + err.Error(), IsError: true, Uneventful: true,
 		}, nil
 	}
 	sid := strings.TrimSpace(run.Call.SessionID)
@@ -353,8 +361,7 @@ func (p *browserPlugin) handleTabsTool(ctx context.Context, run pluginsdk.ToolRu
 	switch action {
 	case "list":
 		resp, err := run.WebBrowser().Tabs(ctx, pluginapi.WebBrowserTabsRequest{
-			SessionID: sid,
-			Op:        "list",
+			SessionID: sid, Op: "list", AgentID: strings.TrimSpace(in.AgentID), AgentLabel: strings.TrimSpace(in.AgentLabel),
 		})
 		if err != nil {
 			return pluginapi.ToolResult{Content: err.Error(), IsError: true}, nil
@@ -364,11 +371,8 @@ func (p *browserPlugin) handleTabsTool(ctx context.Context, run pluginsdk.ToolRu
 			maxTabs = pluginapi.MaxWebBrowserTabs
 		}
 		raw, _ := json.Marshal(map[string]any{
-			"tabs":      resp.Tabs,
-			"count":     len(resp.Tabs),
-			"maxTabs":   maxTabs,
-			"activeTab": resp.ActiveTab,
-			"agentLock": resp.AgentLock,
+			"tabs": resp.Tabs, "count": len(resp.Tabs), "maxTabs": maxTabs,
+			"activeTab": resp.ActiveTab, "agentLock": resp.AgentLock,
 		})
 		return pluginapi.ToolResult{Content: string(raw), Details: raw, Summary: fmt.Sprintf("共 %d 个标签页", len(resp.Tabs))}, nil
 
@@ -381,10 +385,8 @@ func (p *browserPlugin) handleTabsTool(ctx context.Context, run pluginsdk.ToolRu
 			return pluginapi.ToolResult{Content: "browser_tabs " + action + " requires tabId", IsError: true, Uneventful: true}, nil
 		}
 		resp, err := run.WebBrowser().Tabs(ctx, pluginapi.WebBrowserTabsRequest{
-			SessionID: sid,
-			Op:        action,
-			TabID:     tabID,
-			FromAgent: true,
+			SessionID: sid, Op: action, TabID: tabID, FromAgent: true,
+			AgentID: strings.TrimSpace(in.AgentID), AgentLabel: strings.TrimSpace(in.AgentLabel),
 		})
 		if err != nil {
 			p.recordShortCircuit(sid, err.Error())
@@ -404,18 +406,13 @@ func (p *browserPlugin) handleTabsTool(ctx context.Context, run pluginsdk.ToolRu
 
 	case "viewport":
 		return p.executeViewport(ctx, run, viewportToolInput{
-			TabID:  in.TabID,
-			Preset: in.Preset,
-			Width:  in.Width,
-			Height: in.Height,
-			Zoom:   in.Zoom,
+			TabID: in.TabID, AgentID: in.AgentID, AgentLabel: in.AgentLabel,
+			Preset: in.Preset, Width: in.Width, Height: in.Height, Zoom: in.Zoom,
 		})
 
 	default:
 		return pluginapi.ToolResult{
-			Content:    fmt.Sprintf("unknown browser_tabs action: %q", in.Action),
-			IsError:    true,
-			Uneventful: true,
+			Content: fmt.Sprintf("unknown browser_tabs action: %q", in.Action), IsError: true, Uneventful: true,
 		}, nil
 	}
 }
@@ -427,9 +424,7 @@ func (p *browserPlugin) handleViewportTool(ctx context.Context, run pluginsdk.To
 	var in viewportToolInput
 	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
 		return pluginapi.ToolResult{
-			Content:    "invalid browser_viewport input: " + err.Error(),
-			IsError:    true,
-			Uneventful: true,
+			Content: "invalid browser_viewport input: " + err.Error(), IsError: true, Uneventful: true,
 		}, nil
 	}
 	return p.executeViewport(ctx, run, in)
@@ -442,19 +437,18 @@ func (p *browserPlugin) executeViewport(ctx context.Context, run pluginsdk.ToolR
 	}
 	vp := normalizeViewportInput(in.Preset, in.Width, in.Height, in.Zoom)
 	tab, err := run.WebBrowser().Viewport(ctx, pluginapi.WebBrowserViewportRequest{
-		TabID:     strings.TrimSpace(in.TabID),
-		Viewport:  vp,
-		FromAgent: true,
+		TabID:      strings.TrimSpace(in.TabID),
+		AgentID:    strings.TrimSpace(in.AgentID),
+		AgentLabel: strings.TrimSpace(in.AgentLabel),
+		Viewport:   vp,
+		FromAgent:  true,
 	})
 	if err != nil {
 		p.recordShortCircuit(sid, err.Error())
 		return pluginapi.ToolResult{Content: err.Error(), IsError: true}, nil
 	}
 	_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceUpdated, map[string]any{
-		"sessionId": sid,
-		"tabId":     tab.ID,
-		"viewport":  tab.Viewport,
-		"refresh":   true,
+		"sessionId": sid, "tabId": tab.ID, "viewport": tab.Viewport, "refresh": true,
 	})
 	raw, _ := json.Marshal(map[string]any{"tabId": tab.ID, "viewport": tab.Viewport})
 	zoomPct := tab.Viewport.Zoom * 100
@@ -462,8 +456,7 @@ func (p *browserPlugin) executeViewport(ctx context.Context, run pluginsdk.ToolR
 		zoomPct = 100
 	}
 	return pluginapi.ToolResult{
-		Content: string(raw),
-		Details: raw,
+		Content: string(raw), Details: raw,
 		Summary: fmt.Sprintf("视口 %s %.0f%%", firstNonEmpty(tab.Viewport.Preset, "responsive"), zoomPct),
 	}, nil
 }
@@ -476,38 +469,40 @@ func (p *browserPlugin) handleScreenshotTool(ctx context.Context, run pluginsdk.
 	if len(bytes.TrimSpace(run.Call.Input)) > 0 {
 		if err := json.Unmarshal(run.Call.Input, &in); err != nil {
 			return pluginapi.ToolResult{
-				Content:    "invalid browser_screenshot input: " + err.Error(),
-				IsError:    true,
-				Uneventful: true,
+				Content: "invalid browser_screenshot input: " + err.Error(), IsError: true, Uneventful: true,
 			}, nil
 		}
 	}
+	savePath := strings.TrimSpace(in.SavePath)
+	if savePath != "" && run.Call.ReadOnly {
+		return pluginapi.ToolResult{
+			Content: "计划模式（只读）下禁止将浏览器截图写入本地文件。", IsError: true, Summary: "计划只读模式已拒绝保存截图",
+		}, nil
+	}
 	resp, err := run.WebBrowser().Screenshot(ctx, pluginapi.WebBrowserScreenshotRequest{
-		TabID: strings.TrimSpace(in.TabID),
+		TabID:      strings.TrimSpace(in.TabID),
+		SavePath:   savePath,
+		AgentID:    strings.TrimSpace(in.AgentID),
+		AgentLabel: strings.TrimSpace(in.AgentLabel),
 	})
 	if err != nil {
 		return pluginapi.ToolResult{Content: err.Error(), IsError: true}, nil
 	}
 	mime := firstNonEmpty(resp.MIME, "image/png")
-	raw, _ := json.Marshal(map[string]any{
-		"tabId":    resp.TabID,
-		"url":      resp.URL,
-		"title":    resp.Title,
-		"mediaRef": resp.MediaRef,
-		"mime":     mime,
-		"width":    resp.Width,
-		"height":   resp.Height,
-		"bytes":    resp.Bytes,
-	})
+	payload := map[string]any{
+		"tabId": resp.TabID, "url": resp.URL, "title": resp.Title,
+		"mediaRef": resp.MediaRef, "mime": mime, "width": resp.Width, "height": resp.Height, "bytes": resp.Bytes,
+	}
+	if resp.SavedPath != "" {
+		payload["savedPath"] = resp.SavedPath
+	}
+	raw, _ := json.Marshal(payload)
 	return pluginapi.ToolResult{
-		Content: string(raw),
-		Details: raw,
+		Content: string(raw), Details: raw,
 		Images: []pluginapi.MediaRef{
 			{
-				URI:      resp.MediaRef,
-				MediaURI: resp.MediaRef,
-				MimeType: mime,
-				Alt:      sanitizeSingleLine(firstNonEmpty(resp.Title, resp.URL, "Browser screenshot"), 120),
+				URI: resp.MediaRef, MediaURI: resp.MediaRef, MimeType: mime,
+				Alt: sanitizeSingleLine(firstNonEmpty(resp.Title, resp.URL, "Browser screenshot"), 120),
 			},
 		},
 		Summary: fmt.Sprintf("页面截图 %dx%d", resp.Width, resp.Height),

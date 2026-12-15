@@ -82,24 +82,11 @@ func (s *subagentsService) handleTogglePanelCommand(
 	txt := textsForLocale(s.currentLocale(targetHost))
 	sid := strings.TrimSpace(req.SessionID)
 
-	s.mu.Lock()
-	hasOpenPanel := len(s.mountedPanels) > 0
-	s.mu.Unlock()
-
-	if hasOpenPanel && targetHost != nil {
-		_ = targetHost.HostAction(ctx, uischema.HostAction{
-			Kind:   uischema.HostActionClosePanel,
-			Target: PanelSlotID,
-		})
-		return pluginapi.CommandExecResponse{
-			Handled: true,
-			Output:  txt.cmdPanelToggled,
-		}, nil
-	}
-
+	// 挂载中的标签可能位于后台，只有宿主知道应聚焦哪一个或收起整个面板。
 	data, _ := json.Marshal(map[string]any{
 		"panelSlotId": PanelSlotID,
 		"sessionId":   sid,
+		"togglePanel": true,
 	})
 	return pluginapi.CommandExecResponse{
 		Handled: true,

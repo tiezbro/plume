@@ -10,7 +10,6 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
@@ -112,7 +111,7 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 		)
 		topRow.DrawOver(func(painter *ui.Painter, r ui.Rect) {
 			if a := metricsMemo.Peek().dividerAlpha; a > 0.005 {
-				painter.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-20)/2, W: 1, H: 20}, pal.Peek().LineFloat.Alpha(a), 0)
+				painter.Fill(ui.Rect{X: r.X, Y: r.Y + (r.H-18)/2, W: 0.5, H: 18}, pal.Peek().LineFloat.Alpha(0.70*a), 0)
 			}
 		})
 		firstDiv := true
@@ -169,35 +168,116 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 	isReduced := func() bool { return reducedFn() || c.reduceMotion() }
 	scrollSt := kit.EnsureScroll(&c.tabScroll)
 	animatingMemo := ui.NewMemo(func() bool { return maxMoving != nil && maxMoving() })
+	inlineVer := ui.NewSignal(uint64(0))
 
-	type panelTabForKey struct {
-		id   int
-		kind string
+	pluginWatchSigMemo := ui.NewMemo(func() uint64 {
+		_, _ = c.signals.Watch(kit.DomainPanel), c.signals.Watch(kit.DomainPlugins)
+		h := uint64(14695981039346656037)
+		if layout := c.layouts[c.activeScope.SessionID]; layout != nil {
+			for _, ref := range layout.Tabs {
+				if ref.Valid() && !isBuiltinPanelKind(state.PanelTabKind(ref.Kind)) {
+					h = kit.FnvMixUint64(h, uint64(ref.ID))
+					h = kit.FnvMixString(h, ref.Kind)
+				}
+			}
+		}
+		return h
+	})
+
+	// 订阅带局部通知的插件（如内置浏览器）的高频元信息变更，仅局部刷新顶栏芯片而不触发 DomainPanel 全窗重排。
+	var inlineUnsubs []func()
+	clearInlineSubs := func() {
+		for _, off := range inlineUnsubs {
+			if off != nil {
+				off()
+			}
+		}
+		inlineUnsubs = nil
 	}
+	uiCtx := currentUIContext()
+	bindInlineSubs := func() {
+		clearInlineSubs()
+		if uiCtx == nil {
+			return
+		}
+		m := locales.In(ui.Untrack(locales.ActiveLocale))
+		if layout := c.layouts[c.activeScope.SessionID]; layout != nil {
+			for _, ref := range layout.Tabs {
+				if !ref.Valid() || isBuiltinPanelKind(state.PanelTabKind(ref.Kind)) {
+					continue
+				}
+				if meta, ok := c.panelTabMeta(ref, m); ok && meta.Watch != nil {
+					off := meta.Watch(uiCtx, func() {
+						inlineVer.Set(inlineVer.Peek() + 1)
+					})
+					if off != nil {
+						inlineUnsubs = append(inlineUnsubs, off)
+					}
+				}
+			}
+		}
+	}
+	// 因为 ui.Watch 首次挂载不触发回调，所以挂载当下即对已有插件标签建立局部通知订阅。
+	bindInlineSubs()
+	ui.Watch(pluginWatchSigMemo.Get, func(_, _ uint64) { bindInlineSubs() })
+	ui.OnCleanup(clearInlineSubs)
+
 	type revealTrigger struct {
-		panelVer, pluginVer uint64
-		animating           bool
-		locale              string
+		panelVer, pluginVer, inlineVer uint64
+		activeKey                      panelHeaderSlotKey
+		animating                      bool
+		locale                         string
 	}
-	tabsMemo := ui.NewMemoFunc(func() []statewf.PanelTabRef {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
+	slotsMemo := ui.NewMemoFunc(func() []panelHeaderSlot {
+		_, _, _ = c.signals.Watch(kit.DomainPanel), c.signals.Watch(kit.DomainPlugins), inlineVer.Get()
 		layout := c.layouts[c.activeScope.SessionID]
 		if layout == nil || len(layout.Tabs) == 0 {
 			return nil
 		}
-		return slices.Clone(layout.Tabs)
-	}, func(x, y []statewf.PanelTabRef) bool { return slices.Equal(x, y) })
-	activeIDMemo := ui.NewMemo(func() int {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
-		if act, ok := c.ActiveTab(); ok {
-			return act.ID
+		m := locales.In(locales.ActiveLocale())
+		out := make([]panelHeaderSlot, 0, len(layout.Tabs))
+		for _, ref := range layout.Tabs {
+			if !ref.Valid() {
+				continue
+			}
+			if !isBuiltinPanelKind(state.PanelTabKind(ref.Kind)) {
+				if meta, ok := c.panelTabMeta(ref, m); ok && len(meta.InlineTabs) > 0 {
+					for _, inline := range meta.InlineTabs {
+						out = append(out, panelHeaderSlot{
+							key: panelHeaderSlotKey{id: ref.ID, kind: ref.Kind, inlineID: inline.ID},
+							ref: ref,
+						})
+					}
+					continue
+				}
+			}
+			out = append(out, panelHeaderSlot{
+				key: panelHeaderSlotKey{id: ref.ID, kind: ref.Kind},
+				ref: ref,
+			})
 		}
-		return 0
+		return out
+	}, func(x, y []panelHeaderSlot) bool { return slices.Equal(x, y) })
+	activeKeyMemo := ui.NewMemo(func() panelHeaderSlotKey {
+		_, _, _ = c.signals.Watch(kit.DomainPanel), c.signals.Watch(kit.DomainPlugins), inlineVer.Get()
+		act, ok := c.ActiveTab()
+		if !ok {
+			return panelHeaderSlotKey{}
+		}
+		if !isBuiltinPanelKind(state.PanelTabKind(act.Kind)) {
+			if meta, ok := c.panelTabMeta(act, locales.In(locales.ActiveLocale())); ok && len(meta.InlineTabs) > 0 {
+				for _, inline := range meta.InlineTabs {
+					if inline.Active {
+						return panelHeaderSlotKey{id: act.ID, kind: act.Kind, inlineID: inline.ID}
+					}
+				}
+				return panelHeaderSlotKey{id: act.ID, kind: act.Kind, inlineID: meta.InlineTabs[0].ID}
+			}
+		}
+		return panelHeaderSlotKey{id: act.ID, kind: act.Kind}
 	})
-	activeSel := ui.NewSelector[int](activeIDMemo)
-	multiTabMemo := ui.NewMemo(func() bool { return len(tabsMemo.Get()) > 1 })
+	activeSel := ui.NewSelector[panelHeaderSlotKey](activeKeyMemo)
+	multiTabMemo := ui.NewMemo(func() bool { return len(slotsMemo.Get()) > 1 })
 	revealSeq := ui.NewSignal(uint64(0))
 	initNeedReveal := false
 	firstReveal := true
@@ -205,17 +285,19 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 		return revealTrigger{
 			panelVer:  c.signals.Watch(kit.DomainPanel),
 			pluginVer: c.signals.Watch(kit.DomainPlugins),
+			inlineVer: inlineVer.Get(),
+			activeKey: activeKeyMemo.Get(),
 			animating: animatingMemo.Get(),
 			locale:    locales.ActiveLocale(),
 		}
-	}, func(cur, _ revealTrigger) {
+	}, func(cur, prev revealTrigger) {
 		_, need := c.syncPanelHeaderRevealState(locales.In(cur.locale), cur.animating)
 		if firstReveal {
 			firstReveal = false
 			initNeedReveal = need
 			return
 		}
-		if need {
+		if need || (cur.activeKey != prev.activeKey && !cur.animating) {
 			revealSeq.Set(revealSeq.Peek() + 1)
 		}
 	})
@@ -243,16 +325,20 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 					}),
 				)
 				inner.Children(func() {
-					ui.For(tabsMemo.Get, func(ref statewf.PanelTabRef) panelTabForKey {
-						return panelTabForKey{id: ref.ID, kind: ref.Kind}
-					}, func(ref statewf.PanelTabRef) {
-						tabID := ref.ID
-						isCurrent := func() bool { return activeSel.Is(tabID) }
+					ui.For(slotsMemo.Get, func(ent panelHeaderSlot) panelHeaderSlotKey {
+						return ent.key
+					}, func(ent panelHeaderSlot) {
+						slotKey := ent.key
+						isCurrent := func() bool { return activeSel.Is(slotKey) }
 						edgePos := func() (bool, bool) {
-							ts := tabsMemo.Peek()
-							return len(ts) > 0 && ts[0].ID == tabID, len(ts) > 0 && ts[len(ts)-1].ID == tabID
+							ts := slotsMemo.Peek()
+							return len(ts) > 0 && ts[0].key == slotKey, len(ts) > 0 && ts[len(ts)-1].key == slotKey
 						}
-						c.buildPanelTabChip(ref, isCurrent, initNeedReveal, revealSeq, multiTabMemo.Get, edgePos, scroll, scrollSt, wrapSize)
+						if slotKey.inlineID != "" {
+							c.buildPanelInlineTabChip(ent.ref, slotKey.inlineID, inlineVer, isCurrent, initNeedReveal, revealSeq, multiTabMemo.Get, edgePos, scroll, scrollSt, wrapSize)
+							return
+						}
+						c.buildPanelTabChip(ent.ref, isCurrent, initNeedReveal, revealSeq, multiTabMemo.Get, edgePos, scroll, scrollSt, wrapSize)
 					})
 				})
 			})

@@ -296,7 +296,7 @@ func attachBrandMarkMotion[A, H ui.BoolValue](
 	}
 	ui.OnCleanup(loop.Stop)
 
-	if activeStatic && hoveredStatic && (!theme.IsBound() || (!initActive && !initHovered)) {
+	if activeStatic && hoveredStatic && (reduced || !theme.IsBound() || (!initActive && !initHovered)) {
 		return
 	}
 	type stateTri struct{ active, hovered, red bool }

@@ -160,7 +160,13 @@ func (p *panelController) bindLifecycle() {
 	if isPanelModelEmpty(*p.stateSig.Peek()) && p.v.Call != nil {
 		// 经 postToUI 延后到挂载帧外发起首帧拉取，避免 StaticEffects 与同步回调引起的 OwnedWrites。
 		postToUI(p.c, &p.alive, func() {
-			args := marshalJSON(map[string]any{"surfaceId": p.v.SurfaceID, "sessionId": p.v.SessionID})
+			reqArgs := map[string]any{"surfaceId": p.v.SurfaceID, "sessionId": p.v.SessionID}
+			if p.deps.BoundTaskID != nil && p.v.TabID > 0 {
+				if tid := strings.TrimSpace(p.deps.BoundTaskID(p.v.TabID)); tid != "" {
+					reqArgs["taskId"] = tid
+				}
+			}
+			args := marshalJSON(reqArgs)
 			p.v.Call(topicChildSessionState, args, func(res json.RawMessage, err error) {
 				if err == nil && len(bytes.TrimSpace(res)) > 0 {
 					if next, ok := parsePanelPayload(res, p.v.SessionID); ok {
@@ -296,7 +302,7 @@ func (p *panelController) buildSingleAgentHeader() {
 				Tone: action.IconToneDangerHover, ShrinkZero: true, Disabled: func() bool { return snapMemo.Get().Stopping },
 				Label: locales.CommonStop,
 				Tooltip: func() string {
-					return localeText("停止这个子 Agent（不会影响主对话）", "Stop this sub-agent (main chat continues)")
+					return localeText("停止这个子智能体（不会影响主对话）", "Stop this sub-agent (main chat continues)")
 				},
 				OnClick: func() {
 					if sn := snapMemo.Peek(); sn.TaskID != "" && sn.CanStop && !sn.Stopping {

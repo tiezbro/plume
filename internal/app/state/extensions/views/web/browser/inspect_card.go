@@ -31,7 +31,8 @@ type browserBottomDockKey struct {
 func (st *browserPanelState) buildBottomActionDock(stateMemo *ui.Memo[*browserPanelSnap]) {
 	r := st.r
 	dockMemo := ui.NewMemo(func() browserBottomDockKey {
-		locked := stateMemo.Get().agentLock.Locked
+		snap := stateMemo.Get()
+		locked := snap.activeTabLock.Locked || (snap.activeTab == nil && snap.agentLock.Locked)
 		_ = st.inspectRev.Get()
 		if locked {
 			return browserBottomDockKey{locked: true}
@@ -73,9 +74,9 @@ func (st *browserPanelState) buildBottomActionDock(stateMemo *ui.Memo[*browserPa
 						Label:    panelLocFn(locales.Messages.CommonStop),
 						Tooltip:  panelLocFn(locales.Messages.BrowserAgentStopTakeover),
 						Icon:     icons.Stop,
-						IconSize: 13,
+						IconSize: 15,
 						Tone:     action.ToneDanger,
-						Size:     action.SizeXL,
+						Size:     action.SizeLG,
 						Pill:     true,
 						OnClick:  func() { st.stopTakeover() },
 					})
@@ -87,7 +88,7 @@ func (st *browserPanelState) buildBottomActionDock(stateMemo *ui.Memo[*browserPa
 	})
 }
 
-// buildInspectDockPill 在浏览器视口底部正中渲染 1:1 复刻 c9e681b7 的圆角选取浮囊。
+// buildInspectDockPill 在浏览器视口底部正中渲染 1:1 复刻 origin/main 的圆角选取浮囊。
 func (st *browserPanelState) buildInspectDockPill(active bool, card *pluginapi.BrowserInspectCaptureView) {
 	r := st.r
 	ink := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })

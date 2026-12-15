@@ -94,7 +94,7 @@ func (a *ExternalUIAdapter) BuildPluginSettingsBody(pluginID string) {
 			}
 			desc := descriptorFromEntry(e, sid, uischema.SlotSettings, sessionID)
 			desc.WindowID = winID
-			a.buildHTMLSurface(desc, 0, 0, defaultSettingsHeight, true, nil)
+			a.buildHTMLSurface(desc, 0, 0, settingsFallbackHeight(e.PluginID), true, nil)
 		}
 	})
 }

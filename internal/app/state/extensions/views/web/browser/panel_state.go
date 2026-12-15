@@ -1,10 +1,9 @@
 // panel_state.go 管理内置浏览器主面板单挂载实例状态、web_surface.state/sync_mount 状态同步、
-// 地址栏草稿与保焦策略、访问历史记录及 LRU 休眠标签去重唤醒逻辑（纯 UI 线程零锁）。
+// 宿主局部合并快照、多 Agent 非抢焦视角、地址栏保焦策略、访问历史与 LRU 休眠标签唤醒（纯 UI 线程零锁）。
 package browser
 
 import (
 	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -16,23 +15,29 @@ import (
 )
 
 type browserPanelSnap struct {
-	tabs      []pluginapi.BrowserTabView
-	activeTab *pluginapi.BrowserTabView
-	curURL    string
-	curTitle  string
-	curVP     pluginapi.BrowserViewportSpec
-	agentLock pluginapi.BrowserAgentLockView
-	approvals []pluginapi.WebSurfaceApprovalView
-	wall      *pluginapi.BrowserWallInfo
-	canBack   bool
-	canFwd    bool
-	loading   bool
-	loaded    bool
-	creating  bool
-	crashed   bool
-	notice    string
-	lastErr   string
-	mountSeq  uint64
+	tabs                []pluginapi.BrowserTabView
+	activeTab           *pluginapi.BrowserTabView
+	curURL              string
+	curTitle            string
+	curVP               pluginapi.BrowserViewportSpec
+	agentLock           pluginapi.BrowserAgentLockView
+	activeTabLock       pluginapi.BrowserAgentLockView
+	activeAgentCount    int
+	approvals           []pluginapi.WebSurfaceApprovalView
+	wall                *pluginapi.BrowserWallInfo
+	canBack             bool
+	canFwd              bool
+	loading             bool
+	loaded              bool
+	creating            bool
+	crashed             bool
+	loadErr             string
+	loadErrURL          string
+	redirectLoopBlocked bool
+	hasLiveWebView      bool
+	notice              string
+	lastErr             string
+	mountSeq            uint64
 }
 
 type browserPanelState struct {
@@ -45,8 +50,9 @@ type browserPanelState struct {
 	cwd       string
 	disposed  bool
 
-	// 细粒度响应式信号：拆分面板/书签/检视/弹层/聚焦更新域，防止书签或网页加载重建地址栏。
+	// 细粒度响应式信号：拆分面板/宿主局部/书签/检视/弹层/聚焦更新域，防止书签或网页加载重建地址栏。
 	panelRev    *ui.Signal[uint64]
+	localRev    *ui.Signal[uint64]
 	bookmarkRev *ui.Signal[uint64]
 	inspectRev  *ui.Signal[uint64]
 	overlayRev  *ui.Signal[uint64]
@@ -61,11 +67,14 @@ type browserPanelState struct {
 	viewportAnchor ui.Element
 	moreAnchor     ui.Element
 
+	startPage *startPageController
+
 	// 地址栏草稿与新建标签焦点状态（主线程独占）。
 	addrFocused     bool
 	pendingNewTab   bool
 	addrDirty       bool
 	awaitingNavSync bool
+	userPinnedLocal bool
 	lastSyncedTabID string
 	lastSyncedURL   string
 
@@ -101,6 +110,7 @@ func newBrowserPanelState(v pluginsurface.View, deps Deps, ctx *ui.Context, r ui
 		sessionID:     panelFirstNonEmpty(v.SessionID, v.OwnerSessionID),
 		cwd:           strings.TrimSpace(initCtx.CWD),
 		panelRev:      ui.NewSignal[uint64](0),
+		localRev:      ui.NewSignal[uint64](0),
 		bookmarkRev:   ui.NewSignal[uint64](0),
 		inspectRev:    ui.NewSignal[uint64](0),
 		overlayRev:    ui.NewSignal[uint64](0),
@@ -116,6 +126,10 @@ func newBrowserPanelState(v pluginsurface.View, deps Deps, ctx *ui.Context, r ui
 		reloadingTabs: make(map[string]bool),
 		surfaceState:  initState,
 	}
+	st.startPage = newStartPageController(deps.StartPage, func(raw string) {
+		st.consumePendingNewTab()
+		st.navigateFromOmnibox(raw, true)
+	})
 	st.crashed = isCrashNotice(initState.Notice)
 	for _, tab := range initState.Tabs {
 		st.recordHistory(tab.Title, tab.URL)
@@ -124,17 +138,17 @@ func newBrowserPanelState(v pluginsurface.View, deps Deps, ctx *ui.Context, r ui
 		if active.IsCrashed {
 			st.crashed = true
 		}
-	}
-	if active := st.resolveActiveTab(); active != nil && !st.pendingNewTab {
-		st.addrDraftSig = ui.NewSignal(active.URL)
-		st.lastSyncedTabID = active.ID
-		st.lastSyncedURL = active.URL
-		vp := panelNormalizeViewport(active.Viewport)
-		if vp.Width > 0 {
-			st.vpCustomWSig = ui.NewSignal(strconv.Itoa(vp.Width))
-		}
-		if vp.Height > 0 {
-			st.vpCustomHSig = ui.NewSignal(strconv.Itoa(vp.Height))
+		if !st.pendingNewTab {
+			st.addrDraftSig = ui.NewSignal(active.URL)
+			st.lastSyncedTabID = active.ID
+			st.lastSyncedURL = active.URL
+			vp := panelNormalizeViewport(active.Viewport)
+			if vp.Width > 0 {
+				st.vpCustomWSig = ui.NewSignal(strconv.Itoa(vp.Width))
+			}
+			if vp.Height > 0 {
+				st.vpCustomHSig = ui.NewSignal(strconv.Itoa(vp.Height))
+			}
 		}
 	}
 	return st
@@ -179,13 +193,29 @@ func (st *browserPanelState) bumpSig(sig *ui.Signal[uint64]) {
 }
 
 func (st *browserPanelState) bumpPanel()    { st.bumpSig(st.panelRev) }
+func (st *browserPanelState) bumpLocal()    { st.bumpSig(st.localRev) }
 func (st *browserPanelState) bumpBookmark() { st.bumpSig(st.bookmarkRev) }
 func (st *browserPanelState) bumpInspect()  { st.bumpSig(st.inspectRev) }
 func (st *browserPanelState) bumpOverlay()  { st.bumpSig(st.overlayRev) }
 func (st *browserPanelState) bumpFocus()    { st.bumpSig(st.focusRev) }
 
+func (st *browserPanelState) isUserPinned() bool {
+	if st.deps.UserPinnedTab != nil {
+		return st.deps.UserPinnedTab()
+	}
+	return st.userPinnedLocal
+}
+
+func (st *browserPanelState) setUserPinned(pinned bool) {
+	st.userPinnedLocal = pinned
+	if st.deps.SetUserPinnedTab != nil {
+		st.deps.SetUserPinnedTab(pinned)
+	}
+}
+
 func (st *browserPanelState) isLocked() bool {
-	return st.surfaceState.AgentLock != nil && st.surfaceState.AgentLock.Locked
+	snap := st.samplePanelSnap()
+	return snap.activeTabLock.Locked || (snap.activeTab == nil && snap.agentLock.Locked)
 }
 
 func (st *browserPanelState) isFocused() bool {
@@ -199,32 +229,96 @@ func (st *browserPanelState) isAddrEditing() bool {
 	if st.addrDirty || st.pendingNewTab {
 		return true
 	}
-	if st.addrEl != nil && st.addrEl.Valid() && st.addrEl.Focused() {
+	if st.addrEl != nil && st.addrEl.Valid() && ui.Untrack(st.addrEl.Focused) {
 		return true
 	}
-	if st.emptyAddrEl != nil && st.emptyAddrEl.Valid() && st.emptyAddrEl.Focused() {
+	if st.emptyAddrEl != nil && st.emptyAddrEl.Valid() && ui.Untrack(st.emptyAddrEl.Focused) {
 		return true
 	}
 	return false
 }
 
-func (st *browserPanelState) resolveActiveTab() *pluginapi.BrowserTabView {
-	tabs := st.surfaceState.Tabs
-	if len(tabs) == 0 {
-		return nil
+func (st *browserPanelState) resolveTabLock(tabs []pluginapi.BrowserTabView, active *pluginapi.BrowserTabView, agg pluginapi.BrowserAgentLockView) pluginapi.BrowserAgentLockView {
+	if active == nil {
+		if agg.Locked && strings.TrimSpace(agg.TabID) == "" {
+			return agg
+		}
+		return pluginapi.BrowserAgentLockView{}
 	}
-	// Agent 独占操作锁定期间优先跟随 Agent 正在操作的标签页，让用户实时看到虚拟光标轨迹。
-	if st.isLocked() {
-		if lockTabID := strings.TrimSpace(st.surfaceState.AgentLock.TabID); lockTabID != "" {
-			for i := range tabs {
-				if tabs[i].ID == lockTabID {
-					cp := tabs[i]
-					return &cp
-				}
+	if st.deps.TabLockState != nil {
+		return st.deps.TabLockState(active.ID)
+	}
+	if len(active.ActiveAgents) > 0 {
+		lead := active.ActiveAgents[0]
+		queued := 0
+		for _, ag := range active.ActiveAgents {
+			if ag.Phase == "queued" {
+				queued++
+			}
+		}
+		return pluginapi.BrowserAgentLockView{
+			Locked:      true,
+			Phase:       lead.Phase,
+			TabID:       active.ID,
+			AgentID:     lead.AgentID,
+			AgentLabel:  lead.AgentLabel,
+			ColorIndex:  lead.ColorIndex,
+			ActionLabel: lead.ActionLabel,
+			StepIndex:   lead.StepIndex,
+			StepTotal:   lead.StepTotal,
+			ActiveCount: len(active.ActiveAgents),
+			QueuedCount: queued,
+		}
+	}
+	if agg.Locked && (strings.TrimSpace(agg.TabID) == "" || agg.TabID == active.ID) {
+		return agg
+	}
+	_ = tabs
+	return pluginapi.BrowserAgentLockView{}
+}
+
+func countActiveAgents(tabs []pluginapi.BrowserTabView, agg pluginapi.BrowserAgentLockView) int {
+	seen := map[string]struct{}{}
+	for _, t := range tabs {
+		for _, ag := range t.ActiveAgents {
+			if id := strings.TrimSpace(ag.AgentID); id != "" {
+				seen[id] = struct{}{}
 			}
 		}
 	}
-	if want := strings.TrimSpace(st.surfaceState.ActiveID); want != "" {
+	n := max(len(seen), agg.ActiveCount)
+	if n > 0 {
+		return n
+	}
+	if agg.Locked {
+		return 1
+	}
+	return 0
+}
+
+func (st *browserPanelState) resolveActiveTabFrom(
+	tabs []pluginapi.BrowserTabView,
+	preferredID string,
+	lock pluginapi.BrowserAgentLockView,
+	activeAgentCount int,
+) *pluginapi.BrowserTabView {
+	if len(tabs) == 0 {
+		return nil
+	}
+	if !lock.Locked && activeAgentCount == 0 {
+		st.setUserPinned(false)
+	}
+	// 仅在用户未主动手动切页（且单 Agent 独占）时自动跟随展示 Agent 正在操作的标签页，
+	// 多 Agent 并发或用户主动切换查看其他标签页时绝不强行抢焦跳页。
+	if lock.Locked && strings.TrimSpace(lock.TabID) != "" && !st.isUserPinned() && activeAgentCount <= 1 {
+		for i := range tabs {
+			if tabs[i].ID == lock.TabID {
+				cp := tabs[i]
+				return &cp
+			}
+		}
+	}
+	if want := strings.TrimSpace(preferredID); want != "" {
 		for i := range tabs {
 			if tabs[i].ID == want {
 				cp := tabs[i]
@@ -242,6 +336,20 @@ func (st *browserPanelState) resolveActiveTab() *pluginapi.BrowserTabView {
 	return &cp
 }
 
+func (st *browserPanelState) resolveActiveTab() *pluginapi.BrowserTabView {
+	if st.deps.LocalSnapshot != nil {
+		if ls := st.deps.LocalSnapshot(); ls != nil {
+			return st.resolveActiveTabFrom(ls.Tabs, ls.ActiveTabID, ls.AgentLock, ls.ActiveAgentCount)
+		}
+	}
+	var lock pluginapi.BrowserAgentLockView
+	if st.surfaceState.AgentLock != nil {
+		lock = *st.surfaceState.AgentLock
+	}
+	agCount := countActiveAgents(st.surfaceState.Tabs, lock)
+	return st.resolveActiveTabFrom(st.surfaceState.Tabs, st.surfaceState.ActiveID, lock, agCount)
+}
+
 func (st *browserPanelState) activeResourceID() string {
 	if tab := st.resolveActiveTab(); tab != nil {
 		return tab.ID
@@ -250,19 +358,72 @@ func (st *browserPanelState) activeResourceID() string {
 }
 
 func (st *browserPanelState) samplePanelSnap() *browserPanelSnap {
-	active := st.resolveActiveTab()
-	snap := &browserPanelSnap{
-		tabs:      append([]pluginapi.BrowserTabView(nil), st.surfaceState.Tabs...),
-		activeTab: active,
-		approvals: append([]pluginapi.WebSurfaceApprovalView(nil), st.surfaceState.Approvals...),
-		wall:      st.surfaceState.Wall,
-		crashed:   st.crashed,
-		notice:    strings.TrimSpace(st.surfaceState.Notice),
-		lastErr:   strings.TrimSpace(st.lastErr),
-		mountSeq:  st.mountSeq,
+	if st.deps.LocalSnapshot != nil {
+		if ls := st.deps.LocalSnapshot(); ls != nil {
+			if ls.SessionID != "" {
+				st.sessionID = ls.SessionID
+			}
+			active := st.resolveActiveTabFrom(ls.Tabs, ls.ActiveTabID, ls.AgentLock, ls.ActiveAgentCount)
+			activeLock := ls.ActiveTabLock
+			if active != nil && activeLock.TabID != active.ID {
+				activeLock = st.resolveTabLock(ls.Tabs, active, ls.AgentLock)
+			}
+			snap := &browserPanelSnap{
+				tabs:                append([]pluginapi.BrowserTabView(nil), ls.Tabs...),
+				activeTab:           active,
+				agentLock:           ls.AgentLock,
+				activeTabLock:       activeLock,
+				activeAgentCount:    ls.ActiveAgentCount,
+				approvals:           append([]pluginapi.WebSurfaceApprovalView(nil), st.surfaceState.Approvals...),
+				wall:                st.surfaceState.Wall,
+				crashed:             ls.Crashed || st.crashed,
+				loadErr:             ls.LoadErr,
+				loadErrURL:          ls.LoadErrURL,
+				redirectLoopBlocked: ls.RedirectLoopBlocked,
+				hasLiveWebView:      ls.HasLiveWebView,
+				notice:              strings.TrimSpace(st.surfaceState.Notice),
+				lastErr:             strings.TrimSpace(st.lastErr),
+				mountSeq:            st.mountSeq,
+			}
+			if active != nil {
+				snap.curURL = active.URL
+				snap.curTitle = active.Title
+				snap.curVP = panelNormalizeViewport(active.Viewport)
+				snap.canBack = active.CanGoBack
+				snap.canFwd = active.CanGoForward
+				snap.loading = active.Loading
+				snap.loaded = active.Loaded
+				snap.creating = active.Creating
+				if active.IsCrashed {
+					snap.crashed = true
+				}
+			} else {
+				snap.curVP = panelNormalizeViewport(pluginapi.BrowserViewportSpec{})
+			}
+			return snap
+		}
 	}
+
+	var lock pluginapi.BrowserAgentLockView
 	if st.surfaceState.AgentLock != nil {
-		snap.agentLock = *st.surfaceState.AgentLock
+		lock = *st.surfaceState.AgentLock
+	}
+	agCount := countActiveAgents(st.surfaceState.Tabs, lock)
+	active := st.resolveActiveTabFrom(st.surfaceState.Tabs, st.surfaceState.ActiveID, lock, agCount)
+	activeLock := st.resolveTabLock(st.surfaceState.Tabs, active, lock)
+
+	snap := &browserPanelSnap{
+		tabs:             append([]pluginapi.BrowserTabView(nil), st.surfaceState.Tabs...),
+		activeTab:        active,
+		agentLock:        lock,
+		activeTabLock:    activeLock,
+		activeAgentCount: agCount,
+		approvals:        append([]pluginapi.WebSurfaceApprovalView(nil), st.surfaceState.Approvals...),
+		wall:             st.surfaceState.Wall,
+		crashed:          st.crashed,
+		notice:           strings.TrimSpace(st.surfaceState.Notice),
+		lastErr:          strings.TrimSpace(st.lastErr),
+		mountSeq:         st.mountSeq,
 	}
 	if active != nil {
 		snap.curURL = active.URL
@@ -273,6 +434,15 @@ func (st *browserPanelState) samplePanelSnap() *browserPanelSnap {
 		snap.loading = active.Loading
 		snap.loaded = active.Loaded
 		snap.creating = active.Creating
+		if active.IsCrashed {
+			snap.crashed = true
+		}
+		if st.deps.TabErrorState != nil {
+			snap.loadErr, snap.loadErrURL, snap.redirectLoopBlocked = st.deps.TabErrorState(active.ID)
+		}
+		wvAvail := (st.deps.BuildViewportStack != nil || st.deps.BuildViewport != nil) &&
+			(st.deps.WebViewAvailable == nil || st.deps.WebViewAvailable())
+		snap.hasLiveWebView = wvAvail && snap.loaded && !snap.crashed && snap.loadErr == ""
 	} else {
 		snap.curVP = panelNormalizeViewport(pluginapi.BrowserViewportSpec{})
 	}
@@ -370,6 +540,7 @@ func (st *browserPanelState) startNewBlankTab() {
 	st.pendingNewTab = true
 	st.addrDirty = true
 	st.addrFocused = true
+	st.setUserPinned(true)
 	if st.addrDraftSig.Peek() != "" {
 		st.addrDraftSig.Set("")
 	}
@@ -380,220 +551,4 @@ func (st *browserPanelState) consumePendingNewTab() bool {
 	openNew := st.pendingNewTab
 	st.pendingNewTab = false
 	return openNew
-}
-
-func (st *browserPanelState) postUI(fn func()) {
-	if st.disposed || fn == nil {
-		return
-	}
-	if st.ctx != nil {
-		st.ctx.Post(func() {
-			if !st.disposed {
-				fn()
-			}
-		})
-		return
-	}
-	fn()
-}
-
-func (st *browserPanelState) callRPC(method string, payload any, done func(json.RawMessage, error)) {
-	if st.disposed || st.view.Call == nil {
-		return
-	}
-	reqSeq := st.mountSeq
-	st.view.Call(method, panelMarshalJSON(payload), func(raw json.RawMessage, err error) {
-		if st.disposed || reqSeq != st.mountSeq {
-			return
-		}
-		if done != nil {
-			done(raw, err)
-		}
-	})
-}
-
-func (st *browserPanelState) syncMount(visible, focused bool) {
-	if st.disposed || st.view.Call == nil {
-		return
-	}
-	req := pluginapi.WebSurfaceSyncMountRequest{
-		ResourceID: st.activeResourceID(),
-		MountSeq:   st.mountSeq,
-		WindowID:   strings.TrimSpace(st.view.WindowID),
-		Popout:     st.view.Popout,
-		IsPanel:    true,
-		Visible:    visible,
-		Focused:    focused,
-		Width:      panelPeekFloat(st.view.Width),
-		Height:     panelPeekFloat(st.view.Height),
-	}
-	st.callRPC(panelRPCSyncMount, req, func(raw json.RawMessage, err error) {
-		if err != nil {
-			return
-		}
-		var resp pluginapi.WebSurfaceSyncMountResponse
-		if !panelDecodeJSON(raw, &resp) {
-			return
-		}
-		if resp.MountSeq > 0 && resp.MountSeq != st.mountSeq {
-			return
-		}
-		if resp.ResourceID != "" && st.surfaceState.ActiveID == "" {
-			st.surfaceState.ActiveID = resp.ResourceID
-			st.bumpPanel()
-		}
-		if resp.ReloadNeeded {
-			st.loadState()
-		}
-	})
-}
-
-func (st *browserPanelState) loadState() {
-	if st.disposed || st.view.Call == nil {
-		return
-	}
-	st.stateGen++
-	gen := st.stateGen
-	req := pluginapi.WebSurfaceStateRequest{
-		ResourceID: st.activeResourceID(),
-		MountSeq:   st.mountSeq,
-		Limit:      pluginapi.MaxViewListLimit,
-	}
-	st.callRPC(panelRPCState, req, func(raw json.RawMessage, err error) {
-		if gen != st.stateGen {
-			return
-		}
-		if err != nil {
-			st.lastErr = err.Error()
-			st.bumpPanel()
-			return
-		}
-		var next pluginapi.WebSurfaceStateResponse
-		if !panelDecodeJSON(raw, &next) {
-			return
-		}
-		if next.MountSeq > 0 && next.MountSeq != st.mountSeq {
-			return
-		}
-		st.applyStateSnapshot(next)
-	})
-}
-
-func (st *browserPanelState) applyStateSnapshot(next pluginapi.WebSurfaceStateResponse) {
-	prevSettings := st.surfaceState.Settings
-	prevInspectActive := st.surfaceState.InspectActive
-	prevInspect := st.surfaceState.Inspect
-	prevLocked := st.isLocked()
-
-	if next.Mode == "" {
-		next.Mode = "browser"
-	}
-	if next.Settings == nil && prevSettings != nil {
-		next.Settings = prevSettings
-	}
-	st.lastErr = ""
-	st.surfaceState = next
-	active := st.resolveActiveTab()
-	st.crashed = isCrashNotice(next.Notice) || (active != nil && active.IsCrashed)
-
-	for _, tab := range next.Tabs {
-		if tab.Loaded {
-			delete(st.reloadingTabs, tab.ID)
-		}
-		st.recordHistory(tab.Title, tab.URL)
-	}
-
-	curLocked := st.isLocked()
-	// 刚进入 Agent 锁定时强制把地址栏对齐为当前页，收起冲突的视口/更多浮层并退出元素检视模式。
-	if !prevLocked && curLocked {
-		st.syncAddrFromState(true)
-		if st.viewportMenuOpen || st.moreMenuOpen {
-			st.viewportMenuOpen = false
-			st.moreMenuOpen = false
-			st.bumpOverlay()
-		}
-		if st.surfaceState.InspectActive || st.surfaceState.Inspect != nil {
-			st.surfaceState.InspectActive = false
-			st.surfaceState.Inspect = nil
-			st.bumpInspect()
-			st.sendAction("toggle_inspect", "", "", map[string]string{"active": "false"}, false, nil)
-		}
-	} else {
-		st.syncAddrFromState(false)
-	}
-	if active == nil && (st.viewportMenuOpen || st.moreMenuOpen) {
-		st.viewportMenuOpen = false
-		st.moreMenuOpen = false
-		st.bumpOverlay()
-	}
-
-	if !panelSettingsBookmarksEqual(prevSettings, next.Settings) {
-		st.bumpBookmark()
-	}
-	if prevInspectActive != next.InspectActive || !panelInspectEqual(prevInspect, next.Inspect) {
-		st.bumpInspect()
-	}
-	st.bumpPanel()
-	st.ensureDormantActiveTabWakeup()
-}
-
-// ensureDormantActiveTabWakeup 对 LRU 淘汰休眠的当前可见标签去重派发异步重载，主线程零阻塞。
-func (st *browserPanelState) ensureDormantActiveTabWakeup() {
-	if st.disposed || st.view.Call == nil || !panelPeekShown(st.view) || st.crashed {
-		return
-	}
-	if st.deps.WebViewAvailable != nil && !st.deps.WebViewAvailable() {
-		return
-	}
-	active := st.resolveActiveTab()
-	if active == nil || active.Loaded || active.Loading || active.Creating {
-		return
-	}
-	if st.reloadingTabs[active.ID] {
-		return
-	}
-	tabID := active.ID
-	st.reloadingTabs[tabID] = true
-	req := pluginapi.WebSurfaceNavigateRequest{
-		ResourceID: tabID,
-		MountSeq:   st.mountSeq,
-		Op:         "reload",
-	}
-	st.callRPC(panelRPCNavigate, req, func(raw json.RawMessage, err error) {
-		delete(st.reloadingTabs, tabID)
-		if err != nil {
-			st.lastErr = err.Error()
-			st.bumpPanel()
-			return
-		}
-		var resp pluginapi.WebSurfaceActionResponse
-		if panelDecodeJSON(raw, &resp) && resp.Refresh {
-			st.loadState()
-		}
-	})
-}
-
-func panelSettingsBookmarksEqual(a, b *pluginapi.BrowserSettingsView) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return slices.Equal(a.Bookmarks, b.Bookmarks)
-}
-
-func panelInspectEqual(a, b *pluginapi.BrowserInspectCaptureView) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return a.TabID == b.TabID &&
-		a.URL == b.URL &&
-		a.Selector == b.Selector &&
-		a.Tag == b.Tag &&
-		a.MediaRef == b.MediaRef &&
-		panelFormatInspectDimensions(a.Styles) == panelFormatInspectDimensions(b.Styles)
 }

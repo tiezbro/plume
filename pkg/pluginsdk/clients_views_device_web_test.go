@@ -104,7 +104,9 @@ func TestWebPreviewAndBrowserClientsAllActionsAndValidation(t *testing.T) {
 
 		// 覆盖全部 7 项 web.browser 动作。
 		br := run.WebBrowser()
-		openResp, err := br.Open(ctx, pluginapi.WebBrowserOpenRequest{URL: "https://example.com", FromAgent: true})
+		openResp, err := br.Open(ctx, pluginapi.WebBrowserOpenRequest{
+			URL: "https://example.com", FromAgent: true, Viewport: &pluginapi.BrowserViewportSpec{Preset: "desktop"},
+		})
 		if err != nil || openResp.Elements == nil || openResp.Dialogs == nil {
 			t.Fatalf("Open failed or nil slices: %+v err=%v", openResp, err)
 		}
@@ -186,6 +188,10 @@ func TestWebPreviewAndBrowserClientsAllActionsAndValidation(t *testing.T) {
 			}
 			switch req.Action {
 			case pluginapi.WebBrowserActionOpen:
+				var open pluginapi.WebBrowserOpenRequest
+				if err := json.Unmarshal(req.Payload, &open); err != nil || open.Viewport == nil || open.Viewport.Preset != "desktop" {
+					t.Errorf("打开请求未透传首屏视口：%s", req.Payload)
+				}
 				b, _ := json.Marshal(pluginapi.WebBrowserOpenResponse{Tab: sampleBrowserTab()})
 				return pluginapi.CapabilityResult{Data: b}, nil
 			case pluginapi.WebBrowserActionAct:

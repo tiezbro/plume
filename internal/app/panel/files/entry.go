@@ -289,3 +289,15 @@ func RunFilesSearch(a *state.App, h *Host, st *TabState) {
 func StartFilesRename(a *state.App, h *Host, st *TabState, target string) {
 	newView(a, h).startFilesRename(st, target)
 }
+
+// InspectContext 返回指定文件树标签页的只读上下文摘要（根目录、当前选中路径与搜索词）。
+func InspectContext(h *Host, tabID int) (rootPath, selectedPath, query string, ok bool) {
+	if h == nil || tabID <= 0 {
+		return "", "", "", false
+	}
+	st := h.tabs[tabID]
+	if st == nil {
+		return "", "", "", false
+	}
+	return st.RootPath, st.SelectedPath, st.Query, true
+}

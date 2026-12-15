@@ -59,6 +59,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/llm/anthropic"
 	"plume/internal/core/llm/ops"
+	"plume/internal/core/providers"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
 	"plume/internal/core/skinstudio"
@@ -73,13 +74,15 @@ import (
 )
 
 type panelHosts struct {
-	files      panelfiles.Host
-	preview    panelpreview.Host
-	git        panelgit.Host
-	plan       panelplan.Host
-	terminal   panelterminal.Host
-	skinstudio panelskinstudio.Host
-	frame      panelframe.Host
+	files        panelfiles.Host
+	preview      panelpreview.Host
+	git          panelgit.Host
+	plan         panelplan.Host
+	terminal     panelterminal.Host
+	skinstudio   panelskinstudio.Host
+	frame        panelframe.Host
+	subagentTabs *turnhost.SubagentTabBinder
+	browserCtrl  *turnhost.BrowserPanelController
 }
 
 type settingsHosts struct {
@@ -244,6 +247,8 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 	a.AgentRuntime.Workflow.FileChanges = rt.Data.FileChanges
 	a.sessions = sessionctl.New(&a.App)
 	a.turns = turnctl.New(&a.App, a.sessions)
+	a.panels.subagentTabs = turnhost.NewSubagentTabBinder()
+	a.panels.browserCtrl = turnhost.NewBrowserPanelController()
 	a.claimStewardFn = func(string) error { return errors.New("plugin runtime unavailable") }
 	a.stopStewardFn = func() { a.AgentRuntime.Steward = state.StewardBannerState{} }
 	a.initCollabWorktreeServices()
@@ -339,13 +344,23 @@ func (a *app) close() {
 }
 
 func anthropicModel(gateway magpie.Gateway, modelID string) agent.Model {
+	gm := magpie.Model{ID: modelID}
+	for _, item := range gateway.Models {
+		if item.ID == modelID {
+			gm = item
+			break
+		}
+	}
+	maxOut := providers.ResolveMagpieProviderModel(gateway.BaseURL, gm).MaxOutputTokens
 	if api := llm.APIFormat(gateway.API); api == llm.APIOpenAIResponses || api == llm.APIOpenAIChat {
 		return ops.NewProviderClient(llm.ProviderConfig{
 			ID: "magpie", Name: "Magpie", API: api, BaseURL: gateway.BaseURL, APIKey: gateway.APIKey, Enabled: true,
-		}, modelID, llm.DefaultMaxOutputTokens, nil)
+		}, modelID, maxOut, nil)
 	}
 	// Magpie 的网关替 Chat Completions、Responses、Anthropic Messages 都做翻译，默认走 Messages 协议。
-	return anthropic.NewAnthropic(anthropic.AnthropicConfig{BaseURL: gateway.BaseURL, APIKey: gateway.APIKey, Model: modelID, Provider: "magpie"})
+	return anthropic.NewAnthropic(anthropic.AnthropicConfig{
+		BaseURL: gateway.BaseURL, APIKey: gateway.APIKey, Model: modelID, Provider: "magpie", MaxTokens: maxOut,
+	})
 }
 
 func installScrollGestureBridge() func() {
@@ -414,7 +429,7 @@ func (a *app) startPluginSessionStatusObserver(pluginRT *pluginruntime.Runtime) 
 			firstSync = false
 			return
 		}
-		emitter.SyncDiff(a.collectSessionStatusSnaps(), func(sid string) (int64, int64) { return sessionViewTimestamps(a.Views[sid], false) })
+		emitter.SyncDiff(a.collectSessionStatusSnaps(), func(sid string) (int64, int64) { return turnhost.SessionViewTimestamps(a.Views[sid], false) })
 	})
 	syncReady = func() {
 		if !disposed.Load() {
@@ -452,39 +467,12 @@ func (a *app) collectSessionStatusSnaps() map[string]pluginruntime.SessionStatus
 			st, exists := out[sid]
 			if v.Cancel != nil || exists {
 				st.Running = v.Cancel != nil
-				st.StartedAtMs, st.FinishedAtMs = sessionViewTimestamps(v, st.Running)
+				st.StartedAtMs, st.FinishedAtMs = turnhost.SessionViewTimestamps(v, st.Running)
 				out[sid] = st
 			}
 		}
 	}
 	return out
-}
-
-func sessionViewTimestamps(v *state.SessionView, running bool) (startedAtMs, finishedAtMs int64) {
-	if v == nil {
-		return 0, 0
-	}
-	if !v.TurnRun.StartedAt.IsZero() {
-		startedAtMs = v.TurnRun.StartedAt.UnixMilli()
-	}
-	for i := len(v.Messages) - 1; i >= 0; i-- {
-		msg := v.Messages[i]
-		if msg == nil || (msg.Done && running) {
-			continue
-		}
-		if startedAtMs == 0 {
-			if !msg.RunStartedAt.IsZero() {
-				startedAtMs = msg.RunStartedAt.UnixMilli()
-			} else if !msg.StartedAt.IsZero() {
-				startedAtMs = msg.StartedAt.UnixMilli()
-			}
-		}
-		if msg.Done && !msg.FinishedAt.IsZero() {
-			finishedAtMs = msg.FinishedAt.UnixMilli()
-			break
-		}
-	}
-	return startedAtMs, finishedAtMs
 }
 
 type webInspectPollerEntry struct {

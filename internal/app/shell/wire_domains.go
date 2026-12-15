@@ -277,6 +277,12 @@ func (a *app) wireSidebarHosts() {
 			if deleted {
 				turnhost.OnSessionDeletedUI(s, sid)
 				a.turns.SyncBarrier().ForgetSessionOnUI(sid)
+				a.panels.subagentTabs.ClearSessionBindings(sid, func(tabID int) string {
+					if ref, ok := a.panelCtrl.TabByID(tabID); ok {
+						return ref.Owner.SessionID
+					}
+					return ""
+				}, a.RT.Collab.Tasks())
 			} else if !wasArchived {
 				turnhost.OnSessionArchivedRuntime(s, sid)
 			}

@@ -5,15 +5,16 @@ package web
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"plume/internal/app/state/extensions/browserdata"
+	"plume/internal/core/workspace"
 )
 
 const (
@@ -367,101 +368,268 @@ func (p *browserPage) shouldAllowNavigation(rawURL string) (bool, string) {
 		curURL = LocalHTMLURL(st.localToken)
 	}
 	return CheckAgentNavigation(curURL, trimmed, func(origin string) bool {
-		return p.driver != nil && p.driver.isOriginApproved(p.binding.SessionID, origin)
+		return p.driver != nil && p.driver.isOriginApproved(p.SessionID(), origin)
 	})
 }
 
 // IsCloudMetadataHost 判断主机名或 IP（含 WHATWG IPv4 编码）是否命中云元数据/高危 SSRF 黑名单。
 func IsCloudMetadataHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]"))), ".")
-	if h == "" {
-		return false
-	}
-	switch h {
-	case "metadata", "metadata.google.internal", "metadata.goog",
-		"instance-data", "instance-data.ec2.internal",
-		"metadata.azure.internal", "metadata.tencentyun.com", "metadata.aliyun.internal":
-		return true
-	}
-	if strings.HasSuffix(h, ".metadata.internal") || strings.HasSuffix(h, ".metadata.google.internal") {
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		return isCloudMetadataAddr(addr)
-	}
-	if addr, ok := parseWHATWGIPv4(h); ok {
-		return isCloudMetadataAddr(addr)
-	}
-	return false
+	return browserdata.IsCloudMetadataHost(host)
 }
 
 // IsCloudMetadataURL 判断 http/https URL 的目标主机是否命中云元数据/SSRF 黑名单。
 func IsCloudMetadataURL(rawURL string) bool {
 	_, _, host, ok := NormalizeOrigin(rawURL)
-	return ok && IsCloudMetadataHost(host)
+	return ok && browserdata.IsCloudMetadataHost(host)
 }
 
-func parseWHATWGIPv4(host string) (netip.Addr, bool) {
-	parts := strings.Split(host, ".")
-	if len(parts) == 0 || len(parts) > 4 {
-		return netip.Addr{}, false
+// ApproveOrigin 将已审批的 http/https 站点 origin 记入指定会话工作区白名单。
+func (m *BrowserManager) ApproveOrigin(sessionID, rawURL string) {
+	_, origin, _, ok := NormalizeOrigin(rawURL)
+	if !ok {
+		return
 	}
-	nums := make([]uint64, len(parts))
-	for i, part := range parts {
-		n, ok := parseWHATWGIPv4Number(part)
-		if !ok {
-			return netip.Addr{}, false
+	sid := m.resolvePoolSID(sessionID)
+	m.mutate(func(next *browserManagerState) bool {
+		if next.approvedOrigins[sid] == nil {
+			next.approvedOrigins[sid] = map[string]struct{}{}
 		}
-		nums[i] = n
-	}
-	lastIdx := len(nums) - 1
-	for i := 0; i < lastIdx; i++ {
-		if nums[i] > 255 {
-			return netip.Addr{}, false
-		}
-	}
-	if nums[lastIdx] >= uint64(1)<<(8*uint(5-len(nums))) {
-		return netip.Addr{}, false
-	}
-	var ip uint32
-	for i := 0; i < lastIdx; i++ {
-		ip += uint32(nums[i]) << (8 * uint(3-i))
-	}
-	ip += uint32(nums[lastIdx])
-	return netip.AddrFrom4([4]byte{byte(ip >> 24), byte(ip >> 16), byte(ip >> 8), byte(ip)}), true
+		next.approvedOrigins[sid][origin] = struct{}{}
+		return true
+	})
 }
 
-func parseWHATWGIPv4Number(part string) (uint64, bool) {
-	if part == "" {
-		return 0, false
+// IsOriginApproved 判断给定 URL 或 origin 是否位于指定会话工作区的已获批站点集合（兼容规范镜像站）。
+func (m *BrowserManager) IsOriginApproved(sessionID, rawURL string) bool {
+	_, origin, _, ok := NormalizeOrigin(rawURL)
+	if !ok {
+		return false
 	}
-	base, digits := 10, part
-	if strings.HasPrefix(part, "0x") {
-		base, digits = 16, part[2:]
-		if digits == "" {
-			return 0, true
-		}
-	} else if len(part) > 1 && part[0] == '0' {
-		base, digits = 8, part[1:]
-	}
-	v, err := strconv.ParseUint(digits, base, 64)
-	if err != nil {
-		return 0, false
-	}
-	return v, true
-}
-
-func isCloudMetadataAddr(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() {
+	set := m.loadState().approvedOrigins[m.resolvePoolSID(sessionID)]
+	if _, allowed := set[origin]; allowed {
 		return true
 	}
-	if addr.Is4() {
-		b := addr.As4()
-		if (b[0] == 100 && b[1] == 100 && b[2] == 100 && b[3] == 200) ||
-			(b[0] == 192 && b[1] == 0 && b[2] == 0 && b[3] == 192) {
+	for approved := range set {
+		if isCanonicalMirrorOrigin(approved, origin) {
 			return true
 		}
 	}
-	return addr.String() == "fd00:ec2::254"
+	return false
+}
+
+// ApproveFile 将已审批的本地单 .html 规范路径记入指定会话工作区白名单。
+func (m *BrowserManager) ApproveFile(sessionID, localPath string) {
+	canon := workspace.CanonicalizePath(localPath)
+	if canon == "" {
+		return
+	}
+	sid := m.resolvePoolSID(sessionID)
+	m.mutate(func(next *browserManagerState) bool {
+		if next.approvedFiles[sid] == nil {
+			next.approvedFiles[sid] = map[string]struct{}{}
+		}
+		next.approvedFiles[sid][canon] = struct{}{}
+		return true
+	})
+}
+
+// IsFileApproved 判断本地文件路径是否已位于指定会话工作区获批集合中。
+func (m *BrowserManager) IsFileApproved(sessionID, localPath string) bool {
+	canon := workspace.CanonicalizePath(localPath)
+	if canon == "" {
+		return false
+	}
+	_, ok := m.loadState().approvedFiles[m.resolvePoolSID(sessionID)][canon]
+	return ok
+}
+
+// ApproveEvalOrigin 记录指定会话工作区内已获批执行 eval 的站点标识。
+func (m *BrowserManager) ApproveEvalOrigin(sessionID, siteLabel string) {
+	key := normalizeEvalSiteKey(siteLabel)
+	if key == "" {
+		return
+	}
+	sid := m.resolvePoolSID(sessionID)
+	m.mutate(func(next *browserManagerState) bool {
+		if next.approvedEvalOrigins[sid] == nil {
+			next.approvedEvalOrigins[sid] = map[string]struct{}{}
+		}
+		next.approvedEvalOrigins[sid][key] = struct{}{}
+		return true
+	})
+}
+
+// IsEvalApproved 判断指定会话工作区是否已授予目标站点会话级脚本执行授权。
+func (m *BrowserManager) IsEvalApproved(sessionID, siteLabel string) bool {
+	key := normalizeEvalSiteKey(siteLabel)
+	if key == "" {
+		return false
+	}
+	set := m.loadState().approvedEvalOrigins[m.resolvePoolSID(sessionID)]
+	if _, ok := set[key]; ok {
+		return true
+	}
+	if _, _, _, isHTTP := NormalizeOrigin(key); isHTTP {
+		for approved := range set {
+			if isCanonicalMirrorOrigin(approved, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CheckPageApproved 统一复核当前页面是否处于会话获批集合并返回规范页面标识。
+func (m *BrowserManager) CheckPageApproved(sessionID, curURL, infoLocalPath string) (string, bool) {
+	trimmed := strings.TrimSpace(curURL)
+	if _, origin, _, isHTTP := NormalizeOrigin(trimmed); isHTTP {
+		return origin, m.IsOriginApproved(sessionID, origin)
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "file://") {
+		if extracted, ok := extractFileURLPath(trimmed); ok {
+			canon := workspace.CanonicalizePath(extracted)
+			return canon, canon != "" && m.IsFileApproved(sessionID, canon)
+		}
+		return trimmed, false
+	}
+	if strings.TrimSpace(infoLocalPath) != "" && (trimmed == "" || strings.HasPrefix(lower, LocalScheme+"://")) {
+		canon := workspace.CanonicalizePath(infoLocalPath)
+		return canon, canon != "" && m.IsFileApproved(sessionID, canon)
+	}
+	return trimmed, false
+}
+
+func normalizeEvalSiteKey(siteLabel string) string {
+	trimmed := strings.TrimSpace(siteLabel)
+	if trimmed == "" {
+		return ""
+	}
+	if _, origin, _, isHTTP := NormalizeOrigin(trimmed); isHTTP {
+		return origin
+	}
+	return workspace.CanonicalizePath(trimmed)
+}
+
+// SetDriver 替换或延迟绑定底层页面驱动。
+func (m *BrowserManager) SetDriver(driver PageDriver) {
+	if driver == nil {
+		m.driverPtr.Store(nil)
+		return
+	}
+	d := driver
+	m.driverPtr.Store(&d)
+}
+
+func (m *BrowserManager) driver() PageDriver {
+	if ptr := m.driverPtr.Load(); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// SetOnChange 注册标签集合或状态变更通知回调。
+func (m *BrowserManager) SetOnChange(fn func()) {
+	if fn == nil {
+		m.onChangePtr.Store(nil)
+		return
+	}
+	cp := fn
+	m.onChangePtr.Store(&cp)
+}
+
+func (m *BrowserManager) notifyChange() {
+	if ptr := m.onChangePtr.Load(); ptr != nil && *ptr != nil {
+		(*ptr)()
+	}
+}
+
+// SetOnActivityChange 注册高频状态变更（Agent 锁态/动作步进/排队/静音）的轻量本地刷新回调，
+// 避免高频操作通知外层面板域触发主窗口全局重排。
+func (m *BrowserManager) SetOnActivityChange(fn func()) {
+	if fn == nil {
+		m.onActivityPtr.Store(nil)
+		return
+	}
+	cp := fn
+	m.onActivityPtr.Store(&cp)
+}
+
+func (m *BrowserManager) notifyActivity() {
+	if ptr := m.onActivityPtr.Load(); ptr != nil && *ptr != nil {
+		(*ptr)()
+		return
+	}
+	m.notifyChange()
+}
+
+// SetSessionPoolResolver 注册会话到共享浏览器标签池的路由解析器（如让子 Agent 共享父会话的浏览器标签池）。
+func (m *BrowserManager) SetSessionPoolResolver(fn SessionPoolResolver) {
+	if fn == nil {
+		m.poolResolver.Store(nil)
+		return
+	}
+	cp := fn
+	m.poolResolver.Store(&cp)
+}
+
+// ResolveActor 解析调用方 sessionID 与可选显式 Agent 标识对应的共享标签池 ID 与规范化 AgentActor。
+func (m *BrowserManager) ResolveActor(sessionID, explicitAgentID, explicitLabel string) (string, AgentActor) {
+	rawSID := normalizeSessionID(sessionID)
+	poolSID := rawSID
+	actor := AgentActor{ID: rawSID, ColorIndex: AgentColorIndex(rawSID)}
+	if ptr := m.poolResolver.Load(); ptr != nil && *ptr != nil {
+		if resolvedPool, resolvedActor := (*ptr)(strings.TrimSpace(sessionID)); strings.TrimSpace(resolvedPool) != "" {
+			poolSID = normalizeSessionID(resolvedPool)
+			if id := strings.TrimSpace(resolvedActor.ID); id != "" {
+				actor.ID = id
+			}
+			if lbl := strings.TrimSpace(resolvedActor.Label); lbl != "" {
+				actor.Label = lbl
+			}
+			actor.ColorIndex = AgentColorIndex(actor.ID)
+		}
+	}
+	if id := strings.TrimSpace(explicitAgentID); id != "" {
+		actor.ID = id
+		actor.ColorIndex = AgentColorIndex(id)
+	}
+	if lbl := strings.TrimSpace(explicitLabel); lbl != "" {
+		actor.Label = lbl
+	}
+	if actor.ID == "" {
+		actor.ID = poolSID
+		actor.ColorIndex = AgentColorIndex(poolSID)
+	}
+	return poolSID, actor
+}
+
+func (m *BrowserManager) resolvePoolSID(sessionID string) string {
+	poolSID, _ := m.ResolveActor(sessionID, "", "")
+	return poolSID
+}
+
+// SetRevokeCallbacks 注册在关闭标签、删除会话或全量关闭时的额外吊销回调。
+func (m *BrowserManager) SetRevokeCallbacks(onTab func(sessionID, tabID string), onSession func(sessionID string), onAll func()) {
+	storeOpt := func(dst *atomic.Pointer[func(string, string)], fn func(string, string)) {
+		if fn == nil {
+			dst.Store(nil)
+			return
+		}
+		cp := fn
+		dst.Store(&cp)
+	}
+	storeOpt(&m.onTabRevoke, onTab)
+	if onSession == nil {
+		m.onSessionRevoke.Store(nil)
+	} else {
+		cp := onSession
+		m.onSessionRevoke.Store(&cp)
+	}
+	if onAll == nil {
+		m.onAllRevoke.Store(nil)
+	} else {
+		cp := onAll
+		m.onAllRevoke.Store(&cp)
+	}
 }

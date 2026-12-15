@@ -39,16 +39,24 @@ func (s *subagentsService) handleUIMount(ctx context.Context, req pluginapi.UIMo
 	case req.Kind == pluginapi.UISlotPanel || req.SlotID == PanelSlotID:
 		mountTaskID, mountParentID := parsePanelMountContext(req.Context)
 		parentID := firstNonEmpty(mountParentID, req.SessionID)
+		multiPrefix := "ext:" + PluginID + ":" + PanelSlotID + ":"
 		panel := mountedPanel{
 			SurfaceID: req.SurfaceID,
 			SlotID:    firstNonEmpty(req.SlotID, PanelSlotID),
 			SessionID: parentID,
+			TaskID:    mountTaskID,
+			MultiTab:  strings.HasPrefix(strings.TrimSpace(req.SurfaceID), multiPrefix),
 			MountSeq:  req.MountSeq,
 		}
 		s.mu.Lock()
-		if prev, ok := s.mountedPanels[req.SurfaceID]; ok && req.MountSeq > 0 && prev.MountSeq > req.MountSeq {
-			s.mu.Unlock()
-			return nil
+		if prev, ok := s.mountedPanels[req.SurfaceID]; ok {
+			if req.MountSeq > 0 && prev.MountSeq > req.MountSeq {
+				s.mu.Unlock()
+				return nil
+			}
+			if panel.TaskID == "" && prev.SessionID == parentID {
+				panel.TaskID = prev.TaskID
+			}
 		}
 		s.mountedPanels[req.SurfaceID] = panel
 		if mountTaskID != "" && parentID != "" {
@@ -157,6 +165,7 @@ func (s *subagentsService) handleChildSessionStateRPC(
 	var args struct {
 		SurfaceID string `json:"surfaceId"`
 		SessionID string `json:"sessionId"`
+		TaskID    string `json:"taskId"`
 	}
 	if raw := bytes.TrimSpace(req.Args); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
 		if err := json.Unmarshal(raw, &args); err != nil {
@@ -165,15 +174,24 @@ func (s *subagentsService) handleChildSessionStateRPC(
 	}
 	surfID := firstNonEmpty(args.SurfaceID, req.SurfaceID)
 	parentID := firstNonEmpty(args.SessionID, req.SessionID)
-	if parentID == "" && surfID != "" {
+	preferredTaskID := strings.TrimSpace(args.TaskID)
+	if surfID != "" {
 		s.mu.Lock()
 		if p, ok := s.mountedPanels[surfID]; ok {
-			parentID = p.SessionID
+			if parentID == "" {
+				parentID = p.SessionID
+			}
+			if preferredTaskID == "" {
+				preferredTaskID = p.TaskID
+			} else if p.TaskID != preferredTaskID {
+				p.TaskID = preferredTaskID
+				s.mountedPanels[surfID] = p
+			}
 		}
 		s.mu.Unlock()
 	}
 	tasks := s.listTasksForSession(ctx, host, parentID)
-	return encodeRPCResult(s.buildPanelPayload(ctx, host, parentID, tasks))
+	return encodeRPCResult(s.buildPanelPayloadForTask(ctx, host, parentID, preferredTaskID, tasks))
 }
 
 func (s *subagentsService) handleSlotInvokeRPC(
@@ -265,26 +283,6 @@ func encodeRPCResult(v any) (pluginapi.UIRPCResponse, error) {
 	return pluginapi.UIRPCResponse{Result: raw}, nil
 }
 
-func parsePanelMountContext(raw json.RawMessage) (taskID, parentSessionID string) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "", ""
-	}
-	var env struct {
-		TaskID          string `json:"taskId"`
-		ParentSessionID string `json:"parentSessionId"`
-		SessionID       string `json:"sessionId"`
-		Payload         struct {
-			TaskID          string `json:"taskId"`
-			ParentSessionID string `json:"parentSessionId"`
-		} `json:"payload"`
-	}
-	if json.Unmarshal(trimmed, &env) != nil {
-		return "", ""
-	}
-	return firstNonEmpty(env.TaskID, env.Payload.TaskID), firstNonEmpty(env.ParentSessionID, env.Payload.ParentSessionID, env.SessionID)
-}
-
 func (s *subagentsService) handleSelectTaskRPC(
 	ctx context.Context,
 	host *pluginsdk.Host,
@@ -314,9 +312,26 @@ func (s *subagentsService) handleSelectTaskRPC(
 	}
 
 	effectiveParent := firstNonEmpty(task.ParentSessionID, parentID)
-	s.selectTaskAndRebindPanels(effectiveParent, task.ID)
-
-	s.refreshPanelsForParent(ctx, host, effectiveParent)
+	surfID := strings.TrimSpace(req.SurfaceID)
+	var targeted *mountedPanel
+	if surfID != "" {
+		s.mu.Lock()
+		if p, ok := s.mountedPanels[surfID]; ok {
+			p.SessionID = effectiveParent
+			p.TaskID = task.ID
+			s.mountedPanels[surfID] = p
+			s.selectedTasks[effectiveParent] = task.ID
+			cp := p
+			targeted = &cp
+		}
+		s.mu.Unlock()
+	}
+	if targeted != nil {
+		_ = s.publishPanel(ctx, host, *targeted)
+	} else {
+		s.selectTaskAndRebindPanels(effectiveParent, task.ID)
+		s.refreshPanelsForParent(ctx, host, effectiveParent)
+	}
 	if args.OpenPanel && host != nil {
 		if tok := strings.TrimSpace(args.GestureToken); tok != "" {
 			_ = host.HostAction(ctx, uischema.HostAction{
@@ -468,8 +483,12 @@ func (s *subagentsService) handleUIAction(ctx context.Context, req pluginapi.UIA
 		if ref != "" {
 			if task, ok := s.lookupTaskByRef(ctx, targetHost, parentID, ref); ok {
 				effParent := firstNonEmpty(task.ParentSessionID, parentID)
-				s.selectTaskAndRebindPanels(effParent, task.ID)
-				s.refreshPanelsForParent(ctx, targetHost, effParent)
+				if targeted := s.selectTaskForSurface(req.SurfaceID, effParent, task.ID); targeted != nil {
+					_ = s.publishPanel(ctx, targetHost, *targeted)
+				} else {
+					s.selectTaskAndRebindPanels(effParent, task.ID)
+					s.refreshPanelsForParent(ctx, targetHost, effParent)
+				}
 				if targetHost != nil && strings.TrimSpace(body.GestureToken) != "" {
 					_ = targetHost.HostAction(ctx, uischema.HostAction{
 						Kind:         uischema.HostActionOpenPanel,
@@ -508,20 +527,59 @@ func (s *subagentsService) refreshAllPanels(ctx context.Context, host *pluginsdk
 	}
 }
 
-// selectTaskAndRebindPanels 将单实例右侧面板重绑到目标主会话，并在指定任务时更新选中任务。
-// 因为 ext:plume.subagents:subagents 共享固定 surfaceID 且切会话时不重发 ui.mount，必须先更新 p.SessionID 再刷新面板。
+// selectTaskForSurface 在明确指向某个已挂载多标签表面时，仅更新该表面绑定，不扰动兄弟标签。
+func (s *subagentsService) selectTaskForSurface(surfaceID, parentID, taskID string) *mountedPanel {
+	surfID := strings.TrimSpace(surfaceID)
+	if surfID == "" {
+		return nil
+	}
+	pid, tid := strings.TrimSpace(parentID), strings.TrimSpace(taskID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.mountedPanels[surfID]
+	if !ok {
+		return nil
+	}
+	if pid != "" {
+		p.SessionID = pid
+		if tid != "" {
+			s.selectedTasks[pid] = tid
+		}
+	}
+	if tid != "" {
+		p.TaskID = tid
+	}
+	s.mountedPanels[surfID] = p
+	cp := p
+	return &cp
+}
+
+// selectTaskAndRebindPanels 更新会话选中任务：对单实例或常规面板表面同步重绑会话与任务，
+// 对多实例独立标签表面（带 ext:plume.subagents:subagents:<tabID> 前缀）保留既有专属任务绑定，避免跨标签串扰。
 func (s *subagentsService) selectTaskAndRebindPanels(parentID, taskID string) {
 	pid := strings.TrimSpace(parentID)
 	if pid == "" {
 		return
 	}
+	tid := strings.TrimSpace(taskID)
 	s.mu.Lock()
-	if tid := strings.TrimSpace(taskID); tid != "" {
+	if tid != "" {
 		s.selectedTasks[pid] = tid
 	}
 	for surfID, p := range s.mountedPanels {
-		p.SessionID = pid
-		s.mountedPanels[surfID] = p
+		if !p.MultiTab {
+			p.SessionID = pid
+			if tid != "" {
+				p.TaskID = tid
+			}
+			s.mountedPanels[surfID] = p
+		} else if p.SessionID == "" {
+			p.SessionID = pid
+			if p.TaskID == "" && tid != "" {
+				p.TaskID = tid
+			}
+			s.mountedPanels[surfID] = p
+		}
 	}
 	s.mu.Unlock()
 }

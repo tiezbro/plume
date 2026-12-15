@@ -17,6 +17,8 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -85,6 +87,12 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 	}
 
 	r := theme.Reader()
+	kit.SettingsPageHeader(table.PageHeaderSpec{
+		Key:      "about-header",
+		Icon:     icons.Info,
+		Title:    func() string { return m.SettingsNavAbout() },
+		Subtitle: func() string { return m.SettingsAboutSubtitle() },
+	})
 	kit.SettingsSectionBlock("Plume", func() {
 		ui.Row().Key("about-brand-row").Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(12), s.Align(s.Center)).Children(func() {
 			if logo := AboutBrandLogoBitmap(); logo != nil {
@@ -110,7 +118,7 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 
 		a.buildAboutUpdateRows(m, curVersion, locale)
 
-		kit.SettingsRow(m.UpdaterChannelTitle(), m.UpdaterChannelDetail(), func() {
+		kit.SettingsRowIcon(icons.GitBranch, m.UpdaterChannelTitle(), m.UpdaterChannelDetail(), func() {
 			sel := form.Select(form.SelectSpec{
 				Key:   "set-update-channel",
 				Label: m.UpdaterChannelTitle(),
@@ -138,7 +146,7 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 			})
 		})
 
-		kit.SettingsRow(m.SettingsAboutUpdateFreqTitle(), m.SettingsAboutUpdateFreqDetail(), func() {
+		kit.SettingsRowIcon(icons.Clock, m.SettingsAboutUpdateFreqTitle(), m.SettingsAboutUpdateFreqDetail(), func() {
 			sel := form.Select(form.SelectSpec{
 				Key:   "set-update-freq",
 				Label: m.SettingsAboutUpdateFreqTitle(),
@@ -161,7 +169,7 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 			})
 		})
 
-		kit.SettingsRow(m.SettingsAboutReleasesTitle(), m.SettingsAboutReleasesDetail(), func() {
+		kit.SettingsRowIcon(icons.ExternalLink, m.SettingsAboutReleasesTitle(), m.SettingsAboutReleasesDetail(), func() {
 			kit.SettingsButton("open-releases", m.SettingsAboutReleasesButton(), func() {
 				if err := mygo.Shell.OpenExternal("https://github.com/wJiaaa/plume/releases"); err != nil {
 					a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})

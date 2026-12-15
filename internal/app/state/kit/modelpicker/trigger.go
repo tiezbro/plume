@@ -86,15 +86,21 @@ func BuildTrigger(st *State, spec TriggerSpec) ui.Element {
 		Ref:      &st.Anchor,
 		ExtraStyle: []s.Attr{
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				lightBg := s.RGB(247, 248, 250)
+				darkBg := cur.Card.Mix(cur.Ink, 0.055)
+				bg := lightBg.Mix(darkBg, cur.DarkMix)
+				lightBd := s.RGBA(15, 23, 42, 0.085)
+				darkBd := cur.Line.Mix(cur.Ink, 0.08)
+				bd := lightBd.Mix(darkBd, cur.DarkMix)
 				return s.Of(
-					s.BorderWidth(1), s.Radius(cur.RBtn), s.BorderColor(cur.Line), s.Background(cur.Card),
+					s.BorderWidth(1), s.Radius(cur.RBtn), s.BorderColor(bd), s.Background(bg),
 					s.Hover(s.Background(cur.CardHover)),
 					s.Pressed(s.Background(cur.Elevated)),
 					s.When(openSig,
 						s.Background(cur.CardHover),
 						s.BorderColor(cur.Accent.Alpha(theme.Lerp(0.45, 0.55, cur.DarkMix))),
 					),
-					s.Disabled(s.Opacity(0.45), s.Background(cur.Card), s.BorderColor(cur.Line), s.Cursor(s.CursorDefault)),
+					s.Disabled(s.Opacity(0.45), s.Background(bg), s.BorderColor(bd), s.Cursor(s.CursorDefault)),
 					theme.HoverAttr(cur.Animating),
 				)
 			}),

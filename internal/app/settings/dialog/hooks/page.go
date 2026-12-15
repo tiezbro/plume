@@ -13,6 +13,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -87,18 +88,12 @@ func BuildPage(st *State, host Host) {
 }
 
 func buildHeader(host Host, ic Icons) {
-	r := theme.Reader()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	ui.Row().Key("hooks-header").Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(theme.Space12), s.Wrap(true)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(220), s.Gap(theme.Space4)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-				ui.Icon(ic.Hook).Style(s.Width(17), s.Height(17), s.TextColor(inkMuted), s.NoShrink(true))
-				ui.Text(locales.HooksTitle).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
-			})
-			ui.Text(locales.HooksSubtitle).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
-		})
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
+	table.PageHeader(table.PageHeaderSpec{
+		Key:      "hooks-header",
+		Icon:     ic.Hook,
+		Title:    locales.HooksTitle,
+		Subtitle: locales.HooksSubtitle,
+		Actions: func() {
 			recordsLabel := locales.HooksViewRecords
 			if host.RecentRecordsCount > 0 {
 				cnt := host.RecentRecordsCount
@@ -117,7 +112,7 @@ func buildHeader(host Host, ic Icons) {
 					}
 				},
 			})
-		})
+		},
 	})
 }
 
@@ -218,7 +213,7 @@ func buildEmptyCard(st *State, ic Icons) {
 		s.Width(s.Fill), s.Padding(theme.Space20, theme.Space16),
 		s.BorderWidth(1), s.Align(s.Center), s.Gap(theme.Space8),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
+			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft), theme.CardShadowAttr(cur.DarkMix))
 		}),
 	).Children(func() {
 		ui.Text(title).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })))

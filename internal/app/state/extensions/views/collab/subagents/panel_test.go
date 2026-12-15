@@ -165,7 +165,7 @@ func TestPanelEmptyStateDualThemeAndLocale(t *testing.T) {
 	darkSig.Set(true)
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("还没有派出子 Agent") {
+	if !tt.HasText("还没有派出子智能体") {
 		t.Fatalf("expected Chinese empty prompt after dark+zh hot switch, got texts=%q", tt.Texts())
 	}
 	if outerBuilds != 1 {

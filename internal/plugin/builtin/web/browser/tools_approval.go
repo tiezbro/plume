@@ -170,7 +170,8 @@ func (p *browserPlugin) syncOpenPageState(ctx context.Context, host *pluginsdk.H
 	if err == nil && len(tabsResp.Tabs) > 0 {
 		tabs = tabsResp.Tabs
 	}
-	p.recordSessionTabsAndPublish(ctx, host, sessionID, tabs, tab.ID, true)
+	// 宿主已按当前焦点和本轮关闭记录决定是否展开，工具完成后只刷新网页状态。
+	p.recordSessionTabsAndPublish(ctx, host, sessionID, tabs, tab.ID, false)
 }
 
 func buildWebBrowserActRequest(in actToolInput) (pluginapi.WebBrowserActRequest, string, bool, error) {
@@ -329,6 +330,14 @@ func formatOpenSnapshotResult(resp pluginapi.WebBrowserOpenResponse, summary str
 		"offset":     resp.Offset,
 		"elements":   els,
 	}
+	vpOut := map[string]any{"preset": resp.Tab.Viewport.Preset, "zoom": resp.Tab.Viewport.Zoom}
+	if resp.Tab.Viewport.Width > 0 {
+		vpOut["targetWidth"], vpOut["targetHeight"] = resp.Tab.Viewport.Width, resp.Tab.Viewport.Height
+	}
+	if resp.ViewportWidth > 0 && resp.ViewportHeight > 0 {
+		vpOut["innerWidth"], vpOut["innerHeight"] = resp.ViewportWidth, resp.ViewportHeight
+	}
+	payload["viewport"] = vpOut
 	if resp.NextOffset > 0 {
 		payload["nextOffset"] = resp.NextOffset
 	}

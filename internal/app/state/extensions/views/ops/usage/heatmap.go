@@ -1,14 +1,23 @@
-// heatmap.go 自绘 53 周按天活动热力图（月份刻度、跳过未来日期、悬停单日读数与 L0–L4 本地层级筛选）。
+// heatmap.go 自绘 53 周按天活动热力图：清透 5 档靛蓝梯度、双语月份刻度、按周错峰淡入、
+// 悬停 1.24 倍中心微缩放、防遮挡智能毛玻璃浮窗、顶栏读数及 L0–L4 本地层级筛选。
 package usage
 
 import (
 	"fmt"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
+)
+
+const (
+	heatmapCellFadeDuration = 160 * time.Millisecond
+	heatmapMaxWeekStagger   = 48 * time.Millisecond
+	heatmapCellRadius       = float32(2.2)
+	heatmapHoverScale       = float32(1.24)
 )
 
 type shapedMonthLabel struct {
@@ -25,7 +34,7 @@ type heatmapGeom struct {
 	originY   float32
 }
 
-// computeHeatmapGeom 按 6dc16f93 的 10×10 格子与 2.5px 间隙比例（cell:gap = 4:1）统一计算绘制与命中几何，
+// computeHeatmapGeom 按 10×10 格子与 2.5px 间隙比例（cell:gap = 4:1）统一计算绘制与命中几何，
 // 确保格子严格正方形且悬停命中与真实格框像素级对齐。
 func computeHeatmapGeom(rect ui.Rect, weeks int) (heatmapGeom, bool) {
 	const (
@@ -57,13 +66,14 @@ func computeHeatmapGeom(rect ui.Rect, weeks int) (heatmapGeom, bool) {
 
 func buildHeatmapCard(st *usageViewState, c *ui.Context) {
 	r := theme.Reader()
+	var cardEl, canvasEl ui.Element
 
-	ui.Column().Key("usage-heatmap-card").Style(
-		s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space10), s.BorderWidth(1),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
-		}),
-	).Children(func() {
+	cardEl = ui.Column().Key("usage-heatmap-card").Style(
+		s.Width(s.Fill), s.Position(s.Relative),
+		s.Padding(14, 16), s.Gap(theme.Space10), s.BorderWidth(1),
+		usageCardStyle(r),
+	)
+	cardEl.Children(func() {
 		ui.Row().Key("usage-heatmap-hdr").Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Wrap(true),
 		).Children(func() {
@@ -99,12 +109,96 @@ func buildHeatmapCard(st *usageViewState, c *ui.Context) {
 		})
 
 		ui.DynamicOn(st.heatmapLegendRevSig.Get, func(uint64) {
-			buildHeatmapBody(st, c, st.report.Heatmap)
+			buildHeatmapBody(st, c, st.report.Heatmap, &canvasEl)
+		})
+
+		// 紧贴毛玻璃单日提示浮窗：以热力图网格上沿为安全天花板，前几行悬停时自动向下弹出绝不遮挡标题与月份轴。
+		ui.DynamicOn(st.hoveredHeatSig.Get, func(idx int) {
+			hm := st.report.Heatmap
+			if idx < 0 || idx >= len(hm.Cells) || hm.Cells[idx].InFuture {
+				return
+			}
+			buildHeatmapPopover(r, c, hm, idx, cardEl, canvasEl)
 		})
 	})
 }
 
-func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData) {
+func buildHeatmapPopover(
+	r ui.Reader[theme.Palette],
+	c *ui.Context,
+	hm heatmapData,
+	idx int,
+	cardEl, canvasEl ui.Element,
+) {
+	cell := hm.Cells[idx]
+	weeks := hm.Weeks
+	if weeks <= 0 {
+		weeks = defaultHeatmapWeeks
+	}
+	cw, ch := float32(928), float32(210)
+	canvasOffX, canvasOffY := float32(16), float32(58)
+	canvasW, canvasH := float32(896), float32(112)
+	if cb := cardEl.Bounds(); cb.W > 0 && cb.H > 0 {
+		cw, ch = cb.W, cb.H
+		if cvb := canvasEl.Bounds(); cvb.W > 0 && cvb.H > 0 {
+			canvasOffX = cvb.X - cb.X
+			canvasOffY = cvb.Y - cb.Y
+			canvasW = cvb.W
+			canvasH = cvb.H
+		}
+	}
+	g, ok := computeHeatmapGeom(ui.Rect{X: canvasOffX, Y: canvasOffY, W: canvasW, H: canvasH}, weeks)
+	if !ok {
+		return
+	}
+
+	const (
+		popEstW = float32(182)
+		popEstH = float32(54)
+		pad     = float32(8)
+	)
+	anchorX := g.originX + float32(cell.Week)*g.step + g.cellSize*0.5
+	anchorY := g.originY + float32(cell.Weekday)*g.step
+	gridTopY := g.originY
+
+	left := anchorX - popEstW*0.5
+	left = max(pad, min(left, max(pad, cw-popEstW-pad)))
+
+	aboveTop := anchorY - popEstH - 10
+	belowTop := anchorY + g.cellSize + 10
+	top := belowTop
+	if aboveTop >= gridTopY {
+		top = aboveTop
+	}
+	if top+popEstH > ch-pad {
+		top = max(gridTopY, ch-popEstH-pad)
+	}
+
+	buildChartPopover("usage-heatmap-popover", left, top, func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space10),
+			s.Padding(0, 0, theme.Space4, 0), s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineSoft })),
+		).Children(func() {
+			ui.Text(cell.Date).Style(
+				s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightSemibold), s.FontFeatures("tnum"), s.NoWrap(true),
+				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+			)
+			ui.Text(formatCompactInt(cell.Tokens)+" tok").Style(
+				s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightSemibold), s.FontFeatures("tnum"), s.NoWrap(true),
+				s.TextColor(theme.ColorOf(r, usageToneAccent)),
+			)
+		})
+		ui.Text(func() string {
+			return fmt.Sprintf("%s · %d %s", formatCost(cell.Cost, false), cell.Requests, liveMsgs(c).UsageReqUnit())
+		}).Style(
+			s.FontSize(theme.FontMicro), s.FontFeatures("tnum"), s.NoWrap(true),
+			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+		)
+	})
+}
+
+func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData, canvasRef *ui.Element) {
 	r := theme.Reader()
 	controlCursor := theme.ControlCursor()
 	weeks := hm.Weeks
@@ -115,6 +209,9 @@ func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData) {
 	canvas := ui.Box().Key("usage-heatmap-canvas").Style(
 		s.Width(s.Fill), s.Height(112), s.Cursor(controlCursor),
 	)
+	if canvasRef != nil {
+		*canvasRef = canvas
+	}
 	canvas.OnPointerMove(func(px, py float32) {
 		b := canvas.Bounds()
 		if b.W <= 0 || b.H <= 0 {
@@ -144,24 +241,29 @@ func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData) {
 	})
 	theme.RepaintOn(canvas, r)
 
+	// 按当前语言惰性塑形月份刻度（"1月"…"12月" / "Jan"…"Dec"），语言热切时原位重绘零重建。
+	var cachedLocale string
+	var monthLayouts []shapedMonthLabel
+	if c != nil {
+		firstLocWatch := true
+		ui.Watch(c.Locale, func(_, _ string) {
+			if firstLocWatch {
+				firstLocWatch = false
+				return
+			}
+			cachedLocale = ""
+			monthLayouts = nil
+			canvas.Repaint()
+		})
+	}
+
 	hiddenLevels := make(map[int]bool, len(st.hiddenHeatLevels))
 	for lvl, hidden := range st.hiddenHeatLevels {
 		hiddenLevels[lvl] = hidden
 	}
 
-	monthLayouts := make([]shapedMonthLabel, 0, len(hm.MonthLabels))
-	if c != nil {
-		labelStyle := s.FontSize(theme.FontMicro)
-		for _, ml := range hm.MonthLabels {
-			layout := c.ShapeText(fmt.Sprintf("%dM", ml.Month), labelStyle, 0)
-			monthLayouts = append(monthLayouts, shapedMonthLabel{
-				week: ml.Week,
-				draw: func(pt *ui.Painter, x, y float32, col s.Color) {
-					pt.Text(layout, x, y, col)
-				},
-			})
-		}
-	}
+	totalDur := heatmapCellFadeDuration + heatmapMaxWeekStagger
+	readProg := startEntranceProgress(canvas, totalDur, !st.lastHeatmapAnimate, theme.ReducedOf(r))
 
 	canvas.Draw(func(pt *ui.Painter, rect ui.Rect) {
 		if len(hm.Cells) == 0 {
@@ -176,27 +278,88 @@ func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData) {
 		monthInk := cur.InkFaint
 		hoverRing := cur.Ink
 
+		if c != nil {
+			curLoc := ui.Untrack(c.Locale)
+			if curLoc != cachedLocale || (len(hm.MonthLabels) > 0 && len(monthLayouts) == 0) {
+				cachedLocale = curLoc
+				lm := peekMsgs(c)
+				labelStyle := s.FontSize(theme.FontMicro)
+				monthLayouts = make([]shapedMonthLabel, 0, len(hm.MonthLabels))
+				for _, ml := range hm.MonthLabels {
+					layout := pt.ShapeText(formatMonthLabel(lm, ml.Month), labelStyle, 0)
+					monthLayouts = append(monthLayouts, shapedMonthLabel{
+						week: ml.Week,
+						draw: func(p *ui.Painter, x, y float32, col s.Color) {
+							p.Text(layout, x, y, col)
+						},
+					})
+				}
+			}
+		}
 		for _, ml := range monthLayouts {
 			mx := g.originX + float32(ml.week)*g.step
 			ml.draw(pt, mx, rect.Y+1, monthInk)
 		}
 
+		u := readProg()
 		hoveredIdx := st.hoveredHeatSig.Peek()
-		for idx, cell := range hm.Cells {
+		var hoveredCell *heatmapCell
+		var hoveredCol s.Color
+		var hoveredFiltered bool
+
+		for idx := range hm.Cells {
+			cell := hm.Cells[idx]
 			if cell.InFuture {
+				continue
+			}
+			rawLvl := max(0, min(4, cell.Level))
+			filteredOut := hiddenLevels[rawLvl]
+			effLvl := rawLvl
+			if filteredOut {
+				effLvl = 0
+			}
+			col := lvlCols[effLvl]
+			if filteredOut {
+				col = col.Alpha(float32(col.A) / 255.0 * 0.25)
+			}
+			if u < 1 && totalDur > 0 {
+				delay := min(heatmapMaxWeekStagger, time.Duration(float64(cell.Week)/float64(max(1, weeks))*float64(heatmapMaxWeekStagger)))
+				elapsed := time.Duration(float64(u) * float64(totalDur))
+				localU := float32(0)
+				if elapsed > delay {
+					localU = min(float32(1), float32((elapsed-delay).Seconds()/heatmapCellFadeDuration.Seconds()))
+				}
+				fade := usageEaseOut(localU)
+				if fade <= 0.01 {
+					continue
+				}
+				col = col.Alpha(float32(col.A) / 255.0 * fade)
+			}
+			if idx == hoveredIdx {
+				cCopy := cell
+				hoveredCell = &cCopy
+				hoveredCol = col
+				hoveredFiltered = filteredOut
 				continue
 			}
 			cx := g.originX + float32(cell.Week)*g.step
 			cy := g.originY + float32(cell.Weekday)*g.step
-			cr := ui.Rect{X: cx, Y: cy, W: g.cellSize, H: g.cellSize}
-			col := lvlCols[0]
-			if cell.Level >= 0 && cell.Level < len(lvlCols) && !hiddenLevels[cell.Level] {
-				col = lvlCols[cell.Level]
+			pt.Fill(ui.Rect{X: cx, Y: cy, W: g.cellSize, H: g.cellSize}, col, heatmapCellRadius)
+		}
+
+		// 悬停格最后绘制并按中心 1.24 倍微缩放（减弱动效下不缩放）+ 1.25px 细描边，确保永远压在邻格上方。
+		if hoveredCell != nil {
+			_ = hoveredFiltered
+			cx := g.originX + float32(hoveredCell.Week)*g.step
+			cy := g.originY + float32(hoveredCell.Weekday)*g.step
+			sz := g.cellSize
+			if !cur.Reduced {
+				sz = g.cellSize * heatmapHoverScale
 			}
-			pt.Fill(cr, col, 2)
-			if idx == hoveredIdx {
-				pt.Border(cr, hoverRing, 1.2, 2)
-			}
+			off := (sz - g.cellSize) * 0.5
+			cr := ui.Rect{X: cx - off, Y: cy - off, W: sz, H: sz}
+			pt.Fill(cr, hoveredCol, heatmapCellRadius)
+			pt.Border(cr, hoverRing, 1.25, heatmapCellRadius)
 		}
 	})
 
@@ -234,7 +397,7 @@ func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData) {
 						})),
 					)
 					ui.Text(lbl).Style(
-						s.FontSize(theme.FontMicro), s.FontFeatures("tnum"), s.NoWrap(true),
+						s.FontSize(theme.FontLabel), s.FontFeatures("tnum"), s.NoWrap(true),
 						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
 					)
 				},

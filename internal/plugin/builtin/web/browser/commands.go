@@ -87,12 +87,12 @@ func (p *browserPlugin) runBrowserCommand(
 	txt := textsForLocale(p.currentLocale(targetHost))
 
 	if rawArgs != "" {
-		st := p.loadCachedSettings(ctx, targetHost)
-		targetURL, err := resolveOmniboxInput(rawArgs, st)
+		cli := targetHost.WebBrowser().WithSession(sid)
+		targetURL, err := resolveOmniboxInput(ctx, cli, rawArgs)
 		if err != nil {
 			return pluginapi.CommandExecResponse{Handled: true, Output: err.Error()}, nil
 		}
-		openResp, err := targetHost.WebBrowser().WithSession(sid).Open(ctx, pluginapi.WebBrowserOpenRequest{
+		openResp, err := cli.Open(ctx, pluginapi.WebBrowserOpenRequest{
 			SessionID: sid,
 			URL:       targetURL,
 			NewTab:    newTab,

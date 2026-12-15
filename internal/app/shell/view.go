@@ -2,11 +2,7 @@
 package shell
 
 import (
-	"cmp"
-	"context"
-	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,16 +16,17 @@ import (
 	deskoverlays "plume/internal/app/desktop/overlays"
 	panelframe "plume/internal/app/panel/frame"
 	panelskinstudio "plume/internal/app/panel/skinstudio"
+	"plume/internal/app/shell/turnctl"
 	"plume/internal/app/shell/turnhost"
 	sidebarrail "plume/internal/app/sidebar/rail"
-	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
-	viewssidechat "plume/internal/app/state/extensions/views/collab/sidechat"
-	viewssubagents "plume/internal/app/state/extensions/views/collab/subagents"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
-	"plume/internal/core/session"
+	"plume/internal/app/state/kit/pane"
+	"plume/internal/app/state/prefs"
 	"plume/internal/infra/locales"
-	"plume/internal/ui/engines/pluginsurface"
+	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
+	webbrowser "plume/internal/plugin/builtin/web/browser"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -41,9 +38,12 @@ type shellLayoutSnap struct {
 }
 
 type shellFrameGeom struct {
-	openProgress, inlineOpen, leftInset, curSidebarW, frameInnerW, stageW, stageH, chatPadRight, titlePadLeft, panelTopLeftPad float32
-	slide                                                                                                                      panelframe.PanelSlideLayout
-	geom                                                                                                                       panelframe.PanelHorizontalGeometry
+	openProgress, inlineOpen, leftInset, curSidebarW float32
+	frameInnerW, stageW, targetStageW, fullPanelW    float32
+	stageH, chatPadRight, titlePadLeft               float32
+	panelTopLeftPad                                  float32
+	slide                                            panelframe.PanelSlideLayout
+	geom                                             panelframe.PanelHorizontalGeometry
 }
 
 type shellViewState struct {
@@ -180,7 +180,8 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 	})
 
 	reducedFn := func() bool { return a.ReduceMotion() || palRes.Get().Reduced }
-	slideAnim := ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0.06}}
+	// 临界阻尼弹簧（Bounce=0）确保面板开合滑行全程单调零过冲，与右侧停靠栏交接严格平滑无回弹。
+	slideAnim := ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0}}
 	sidebarOpenAnim := theme.AnimateToOrJump(func() float32 { return boolToFloat32(layoutMemo.Get().inlineSidebarOpen) }, slideAnim, reducedFn)
 	initLS := ui.Untrack(layoutMemo.Get)
 	panelOpenAnim := ui.NewAnimated(boolToFloat32(initLS.panelOpen), slideAnim)
@@ -255,13 +256,34 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 			MaxProgress: maxP, MaxMoving: maxMoving, FullyMaximized: fullyMax, SingleStacked: stacked,
 		}
 		inlineOpen, curSidebarW, leftInset := inlineMetrics(ls, openP)
-		var frameInnerW, stageW, stageH float32
+		var frameInnerW, stageW, targetStageW, fullPanelW, stageH float32
 		if ls.winW > 0 {
 			frameInnerW = max(float32(1), ls.winW-curSidebarW-leftInset-kit.CardInset-2)
 		}
 		geom := slide.HorizontalGeometry(frameInnerW, 0, ls.panelW)
 		if ls.winW > 0 {
 			stageW = a.computeStageWidth(ls.winW, curSidebarW, geom.BasePanelW, leftInset)
+			// 终态目标舞台宽仅由目标开关态与窗宽/拖拽宽决定，不随 panelOpenAnim/sidebarOpenAnim 中间帧波动，
+			// 使右侧停靠栏资格（canDock）在点击 ◧ 首帧即锁定终态，彻底消除滑行半路翻阈值与双弹簧对撞。
+			_, targetSideW, targetLeftInset := inlineMetrics(ls, boolToFloat32(ls.inlineSidebarOpen))
+			targetFrameInnerW := max(float32(1), ls.winW-targetSideW-targetLeftInset-kit.CardInset-2)
+			targetStacked := baseStackedAt(ls, boolToFloat32(ls.inlineSidebarOpen))
+			targetSlide := panelframe.PanelSlideLayout{
+				Open:           ls.panelOpen,
+				WantMax:        ls.wantPanelMax,
+				PanelProgress:  boolToFloat32(ls.panelOpen),
+				MaxProgress:    boolToFloat32(ls.wantPanelMax),
+				FullyMaximized: ls.wantPanelMax,
+				SingleStacked:  targetStacked,
+			}
+			targetGeom := targetSlide.HorizontalGeometry(targetFrameInnerW, 0, ls.panelW)
+			targetStageW = a.computeStageWidth(ls.winW, targetSideW, targetGeom.BasePanelW, targetLeftInset)
+			openRefSlide := panelframe.PanelSlideLayout{
+				Open:          true,
+				PanelProgress: 1,
+				SingleStacked: stacked,
+			}
+			fullPanelW = openRefSlide.HorizontalGeometry(frameInnerW, 0, ls.panelW).BasePanelW
 		}
 		if ls.winH > 0 {
 			stageH = max(float32(1), ls.winH-ls.topInsetH-kit.CardInset-2)
@@ -278,33 +300,81 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		}
 		return shellFrameGeom{
 			openProgress: openP, inlineOpen: inlineOpen, leftInset: leftInset, curSidebarW: curSidebarW,
-			frameInnerW: frameInnerW, stageW: stageW, stageH: stageH, slide: slide, geom: geom,
+			frameInnerW: frameInnerW, stageW: stageW, targetStageW: targetStageW, fullPanelW: fullPanelW, stageH: stageH, slide: slide, geom: geom,
 			chatPadRight: chatPadRight, titlePadLeft: titlePadLeft, panelTopLeftPad: panelTopLeftPad,
 		}
 	})
 	firstGeomSync := true
-	ui.Watch(func() [8]float32 {
+	type geomSyncKey struct {
+		colSig        [6]float32
+		stageW        float32
+		targetStageW  float32
+		basePanelW    float32
+		fullPanelW    float32
+		panelProgress float32
+		stageH        float32
+		panelOpen     bool
+		handoverOn    bool
+	}
+	ui.Watch(func() geomSyncKey {
 		a.watchDomains(kit.DomainLayout, kit.DomainPlugins)
 		ls, g := layoutMemo.Get(), geomMemo.Get()
-		return [8]float32{ls.winW, ls.sidebarW, g.curSidebarW, ls.panelW, g.geom.CurPanelW, a.stageColumnSigSlot(a.IsSplitStageActive()), g.stageW, g.stageH}
-	}, func(cur, _ [8]float32) {
-		a.ChatSplit.ColumnSig = [6]float32{cur[0], cur[1], cur[2], cur[3], cur[4], cur[5]}
-		if cur[6] > 0 && !a.Composer.Panes.IsSplit() {
-			a.ChatSplit.StageW, a.ChatSplit.StageH = cur[6], cmp.Or(cur[7], a.ChatSplit.StageH)
+		stageActive := a.IsSplitStageActive()
+		return geomSyncKey{
+			colSig:        [6]float32{ls.winW, ls.sidebarW, g.curSidebarW, ls.panelW, g.geom.CurPanelW, a.stageColumnSigSlot(stageActive)},
+			stageW:        g.stageW,
+			targetStageW:  g.targetStageW,
+			basePanelW:    g.geom.BasePanelW,
+			fullPanelW:    g.fullPanelW,
+			panelProgress: g.slide.PanelProgress,
+			stageH:        g.stageH,
+			panelOpen:     ls.panelOpen,
+			handoverOn:    !g.slide.SingleStacked && !g.slide.FullyMaximized && !ls.inStandalonePage,
+		}
+	}, func(cur, _ geomSyncKey) {
+		a.ChatSplit.ColumnSig = cur.colSig
+		if cur.stageW > 0 && !a.Composer.Panes.IsSplit() {
+			a.ChatSplit.StageW = cur.stageW
+			if cur.stageH > 0 {
+				a.ChatSplit.StageH = cur.stageH
+			}
+			judgeW := cur.targetStageW
+			if judgeW <= 0 {
+				judgeW = cur.stageW
+			}
+			ho := pane.PanelHandoverState{
+				TargetStageW:  judgeW,
+				CurPanelW:     cur.basePanelW,
+				TargetPanelW:  cur.fullPanelW,
+				PanelProgress: cur.panelProgress,
+				PanelOpen:     cur.panelOpen,
+				Active:        cur.handoverOn,
+			}
 			prevDocked, prevOverlay := mainWin.EnvCard.DockedActive, mainWin.EnvCard.OverlayOpen
 			if firstGeomSync {
 				if p := a.Composer.Panes.Primary; p != nil {
-					p.StageW, p.StageH = cur[6], cmp.Or(cur[7], p.StageH)
+					p.StageW = cur.stageW
+					if cur.stageH > 0 {
+						p.StageH = cur.stageH
+					}
+					if p.PanelHandoverSig == nil {
+						p.PanelHandoverSig = ui.NewSignal(ho)
+					} else {
+						p.SetPanelHandover(ho)
+					}
 				}
-				if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(cur[6]); changed {
+				if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(judgeW); changed {
 					c.Post(mainWin.EnvCard.Touch)
 				}
 			} else {
 				if p := a.PrimaryPane(); p != nil {
-					p.SetStageW(cur[6])
-					p.StageH = cmp.Or(cur[7], p.StageH)
+					p.SetStageW(cur.stageW)
+					p.SetPanelHandover(ho)
+					if cur.stageH > 0 {
+						p.StageH = cur.stageH
+					}
 				}
-				mainWin.EnvCard.SyncStageWidth(cur[6])
+				mainWin.EnvCard.SyncStageWidth(judgeW)
 			}
 			if mainWin.EnvCard.DockedActive != prevDocked || mainWin.EnvCard.OverlayOpen != prevOverlay {
 				c.Post(func() { a.Signals.Notify(kit.DomainOverlays) })
@@ -423,9 +493,9 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 
 func (a *app) buildMainFrame(palRes ui.Reader[theme.Palette], vs *shellViewState, inCardChatTop bool) {
 	mainFrame := ui.Row().Key("main-frame").Style(
-		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch), s.BorderWidth(1), s.Overflow(s.Clip),
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch), s.BorderWidth(0.5), s.Overflow(s.Clip),
 		theme.StyleOf(palRes, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.LineFloat), s.Background(cur.Shell))
+			return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.LineFloat.Alpha(0.75)), s.Background(cur.Shell))
 		}),
 	)
 	mainFrame.DrawOver(func(painter *ui.Painter, r ui.Rect) {
@@ -510,120 +580,53 @@ func (a *app) buildMainFrame(palRes ui.Reader[theme.Palette], vs *shellViewState
 	})
 }
 
-func collabChildPaneID(v pluginsurface.View, fallback string) string {
-	return cmp.Or(strings.TrimSpace(v.SurfaceID), strings.TrimSpace(v.PaneID), strings.TrimSpace(v.SlotID), fallback)
+func (a *app) panelTabMeta(tabID int, kind string, m locales.Messages) (stateplugins.PanelTabMeta, bool) {
+	if a == nil {
+		return stateplugins.PanelTabMeta{}, false
+	}
+	if kind == prefs.CanonicalPanelKindSubagents && a.isPluginEnabled(collabsubagents.PluginID) {
+		return turnhost.SubagentPanelTabMeta(&a.App, a.panelCtrl, a.panels.subagentTabs, tabID, m), true
+	}
+	if kind == a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID) && a.isPluginEnabled(webbrowser.PluginID) {
+		meta := turnhost.BrowserPanelTabMeta(&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(), tabID, m, a.startBrowserNewBlankTab)
+		if len(meta.InlineTabs) == 0 && a.extUI != nil {
+			if extMeta, ok := a.extUI.PanelTabMeta(tabID, kind, m); ok && strings.TrimSpace(extMeta.Title) != "" {
+				meta.Title = strings.TrimSpace(extMeta.Title)
+			}
+		}
+		return meta, true
+	}
+	if a.extUI != nil {
+		return a.extUI.PanelTabMeta(tabID, kind, m)
+	}
+	return stateplugins.PanelTabMeta{}, false
 }
 
-func (a *app) mountOwnedChildPane(v pluginsurface.View, childID string, allowRebind bool, onOwned func()) {
-	ui.DynamicOn(func() bool {
-		_ = a.Signals.Signal(kit.DomainSidebar).Get()
-		return a.collabVerifyChildOwnership(v, childID, allowRebind)
-	}, func(owned bool) {
-		if owned {
-			onOwned()
-		}
+func (a *app) cleanupPanelTab(tabID int, kind string) {
+	if a == nil {
+		return
+	}
+	if kind == prefs.CanonicalPanelKindSubagents {
+		turnhost.CleanupSubagentPanelTab(&a.App, a.panelCtrl, a.panels.subagentTabs, tabID)
+	}
+	if kind == a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID) {
+		turnhost.CleanupBrowserPanelTab(&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(), kind, tabID)
+	}
+	if a.extUI != nil {
+		a.extUI.CleanupPanelTab(tabID, kind)
+	}
+}
+
+func (a *app) snapshotWorkspacePanelState(sessionID string) turnctl.WorkspacePanelStateSnapshot {
+	if a == nil {
+		return turnctl.WorkspacePanelStateSnapshot{}
+	}
+	return turnhost.SnapshotWorkspacePanelState(sessionID, turnhost.PanelSnapshotHosts{
+		Frame:    a.panelCtrl,
+		Files:    &a.panels.files,
+		Git:      &a.panels.git,
+		Preview:  &a.panels.preview,
+		Terminal: &a.panels.terminal,
+		Windows:  &a.desktop.windows,
 	})
-}
-
-// collabVerifyChildOwnership 校验 childID 是否归属当前宿主父会话；
-// 若 OnSessionCreated 的异步 Dispatch 尚未把新建子会话写入 a.Sessions，则同步回查 SQLite Store 并补齐内存视图，消除首帧空白竞态。
-func (a *app) collabVerifyChildOwnership(v pluginsurface.View, childID string, allowRebind bool) bool {
-	gotParent := ""
-	if sum, ok := a.FindSession(childID); ok {
-		gotParent = strings.TrimSpace(sum.ParentID())
-	} else if a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-		sum, err := a.RT.Data.Store.Get(ctx, childID)
-		cancel()
-		if err == nil {
-			gotParent = strings.TrimSpace(sum.ParentID())
-			if !slices.ContainsFunc(a.Sessions, func(cur session.Summary) bool { return cur.ID == sum.ID }) {
-				a.Sessions = append([]session.Summary{sum}, a.Sessions...)
-			}
-			a.ensureCollabSessionViewOnUI(sum.ID)
-		}
-	}
-	if a.RT != nil && a.RT.Collab != nil && a.RT.Collab.Tasks() != nil && gotParent == "" {
-		if rec, ok := a.RT.Collab.Tasks().FindBySession(childID); ok {
-			gotParent = strings.TrimSpace(rec.ParentSessionID)
-		}
-	}
-	if gotParent == "" {
-		return false
-	}
-	owner, sess := strings.TrimSpace(v.OwnerSessionID), strings.TrimSpace(v.SessionID)
-	active := strings.TrimSpace(a.ActiveSessionID())
-	if allowRebind {
-		return gotParent == active || gotParent == owner || gotParent == sess
-	}
-	if owner != "" || sess != "" {
-		return gotParent == owner || gotParent == sess
-	}
-	return gotParent == active
-}
-
-func (a *app) collabSideChatChildPair(v pluginsurface.View) (func(string, func()), func(string, string, string) bool) {
-	cp := chattranscript.NewChildPane(&a.chat.transcript)
-	ui.OnCleanup(cp.ReleaseAll)
-	paneID := collabChildPaneID(v, "sidechat-child")
-	buildChild := func(childSessionID string, aboveComposer func()) {
-		if childID := strings.TrimSpace(childSessionID); childID != "" {
-			a.mountOwnedChildPane(v, childID, false, func() {
-				cp.Build(&a.App, chattranscript.ChildPaneOptions{
-					PaneID: paneID, SessionID: childID, Popout: v.Popout,
-					Placeholder:       ui.Untrack(viewssidechat.ComposerPlaceholder),
-					EmptySlot:         func() { viewssidechat.BuildEmptyState("sidechat-empty-" + paneID) },
-					AboveComposerSlot: aboveComposer, ClaimApprovals: true,
-				})
-			})
-		}
-	}
-	addQuote := func(childSessionID, quoteText, fromLabel string) bool {
-		text, p := strings.TrimSpace(quoteText), cp.Pane(paneID)
-		if text == "" || p == nil {
-			return false
-		}
-		p.SessionID = cmp.Or(strings.TrimSpace(childSessionID), p.SessionID)
-		if fromLabel != "user" {
-			fromLabel = "assistant"
-		}
-		p.Composer.NextQuoteID++
-		p.Composer.Quotes = append(p.Composer.Quotes, state.DraftQuote{
-			Id: fmt.Sprintf("scq-%d", p.Composer.NextQuoteID), Text: text, From: fromLabel, PendingInsert: true,
-		})
-		if p.Composer.InputHandle.Valid() {
-			p.Composer.InputHandle.Focus()
-		}
-		a.Signals.Notify(kit.DomainPanel, kit.DomainComposer)
-		return true
-	}
-	return buildChild, addQuote
-}
-
-func (a *app) collabSubagentChildBuilder(v pluginsurface.View) func(childSessionID string, cfg viewssubagents.ChildPaneConfig) {
-	cp := chattranscript.NewChildPane(&a.chat.transcript)
-	ui.OnCleanup(cp.ReleaseAll)
-	paneID := collabChildPaneID(v, "subagents-child")
-	return func(childSessionID string, cfg viewssubagents.ChildPaneConfig) {
-		childID := strings.TrimSpace(childSessionID)
-		if childID == "" {
-			if cfg.ComposerDisabled {
-				cp.Build(&a.App, chattranscript.ChildPaneOptions{
-					PaneID: paneID, Popout: v.Popout, SteerMode: true, ComposerDisabled: true,
-					Placeholder: cfg.Placeholder, EmptySlot: cfg.EmptySlot, ClaimApprovals: false,
-				})
-			}
-			return
-		}
-		a.mountOwnedChildPane(v, childID, true, func() {
-			// 因为子智能体审批必须冒泡到主对话输入框上方而非困在侧栏，所以 ClaimApprovals 保持 false。
-			cp.Build(&a.App, chattranscript.ChildPaneOptions{
-				PaneID: paneID, SessionID: childID, Popout: v.Popout, SteerMode: true,
-				ComposerDisabled: cfg.ComposerDisabled, ReadOnlyModelBadge: cfg.ReadOnlyModelBadge,
-				ModelBadgeTip: cfg.ModelBadgeTip, Placeholder: cfg.Placeholder, EmptySlot: cfg.EmptySlot,
-				RenderFirstUserMsg: cfg.RenderFirstUserMsg, RenderTurnFooter: cfg.RenderTurnFooter,
-				FilterReplyText: cfg.FilterReplyText, ClaimApprovals: false,
-			})
-		})
-	}
 }

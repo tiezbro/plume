@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"plume/internal/app/state/extensions/browserdata"
 )
 
 const (
@@ -545,6 +546,31 @@ func (s *Service) RevokeLocalHTMLBySession(sessionID string) {
 	})
 }
 
+// MigrateLocalHTMLTokens 在草稿会话转正过继时原子迁移 plume-local 令牌的会话归属，保持已打开本地页免刷新存活。
+func (s *Service) MigrateLocalHTMLTokens(fromSID, toSID string) {
+	from := strings.TrimSpace(fromSID)
+	to := strings.TrimSpace(toSID)
+	if s == nil || to == "" || from == to {
+		return
+	}
+	s.mutate(func(next *serviceState) bool {
+		changed := false
+		for tok, entry := range next.localTokens {
+			if entry == nil {
+				continue
+			}
+			cur := strings.TrimSpace(entry.binding.SessionID)
+			if cur == from || (from == "" && (cur == "" || cur == "_default")) || (from == "_default" && cur == "") {
+				cp := *entry
+				cp.binding.SessionID = to
+				next.localTokens[tok] = &cp
+				changed = true
+			}
+		}
+		return changed
+	})
+}
+
 // RevokeAllLocalHTML 吊销当前服务下全部 plume-local 令牌。
 func (s *Service) RevokeAllLocalHTML() {
 	s.revokeLocalTokensMatching(func(*localTokenEntry) bool { return true })
@@ -585,4 +611,37 @@ func (s *Service) authorizeLocalHTMLCaller(token string, caller *mygo.Page) (*lo
 		return nil, false
 	}
 	return entry, true
+}
+
+func (m *BrowserManager) matchesTabOwnership(sessionID, tabID string, lease Lease) bool {
+	sid := m.resolvePoolSID(sessionID)
+	t := findTab(m.loadState().sessions[sid], tabID)
+	return t != nil && t.lease.Valid() && t.lease == lease
+}
+
+func (m *BrowserManager) invalidateSurfaceMountSeq(lease Lease, surfaceID string, newSeq uint64) {
+	var toClose []BrowserPageHandle
+	m.mutate(func(next *browserManagerState) bool {
+		toClose = toClose[:0]
+		changed := false
+		for _, pool := range next.sessions {
+			for _, t := range pool.tabs {
+				if t.lease == lease && t.surfaceID == surfaceID && t.mountSeq < newSeq {
+					t.gen++
+					t.mountSeq = newSeq
+					t.lastPushedLock = browserdata.LockPushSig{}
+					if t.handle != nil {
+						toClose = append(toClose, t.handle)
+						t.handle, t.loaded = nil, false
+					}
+					changed = true
+				}
+			}
+		}
+		return changed
+	})
+	closeBrowserHandles(toClose)
+	if len(toClose) > 0 {
+		m.notifyChange()
+	}
 }

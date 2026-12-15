@@ -615,7 +615,7 @@ func (a *view) hasComposerAuxContent(
 		rightDocked := false
 		if envSt != nil {
 			_ = envSt.Version()
-			rightDocked = envSt.RightPlanDocked
+			rightDocked = envSt.IsRightPlanDocked()
 		}
 		a.agentRuntime.Workflow.EnsureInit()
 		_ = a.agentRuntime.Workflow.Plans.SessionSignal(sv.UiKey()).Get()

@@ -60,7 +60,9 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 	if st.synced != nil {
 		st.texts = append(st.texts, textRow{r, j})
 	}
-	fading := st.fade != nil && st.fade(max(b.End-1, b.Start)) < 1
+	fading := (st.fade != nil && st.fade(max(b.End-1, b.Start)) < 1) ||
+		(st.streamEffect != nil && !st.streamEffect(max(b.End-1, b.Start), st.th.Text, st.th.FontSize).Settled) ||
+		(r.overlay != nil && r.overlay.active)
 	imgRev := st.o.ImageRevision()
 	iconRev := st.o.readLinkIconRev()
 	resRev, resScope, resTracked := st.o.readResolveMeta()
@@ -70,6 +72,7 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 		(!r.para.QueriedLinkIcon || r.linkIconRev == iconRev) &&
 		r.para.Strip == st.o.StripEmoji && r.para.HardBreaks == st.o.HardBreaks && !r.para.Fading && !fading && !b.Healed() &&
 		(resolveFresh && st.o.LinkColor == nil || st.sameResolved(j, r)) {
+		st.syncParagraphStreamOverlay(r, false, st.streamOverlayCfg, st.streamOverlayDark)
 		return false
 	}
 	r.rev = b.Revision()
@@ -80,7 +83,7 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 	r.resolveRev, r.resolveScope, r.base, r.built = resRev, resScope, base, true
 	sb := &st.sb
 	sb.Doc, sb.Theme, sb.Block = d, &st.th, j
-	sb.Fade, sb.Notes = st.fade, st.noteNumber
+	sb.Fade, sb.StreamEffect, sb.Notes = st.fade, st.streamEffect, st.noteNumber
 	sb.Math, sb.LinkIcon, sb.Image = st.o.InlineMath, st.o.LinkIcon, st.inlineImage
 	if st.th.KbdBorder.IsSet() {
 		sb.Kbd = st.kbdObject
@@ -95,6 +98,8 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 	}
 	sb.Build(&r.para, base)
 	st.syncPieces(r, j)
+	needOverlay := st.streamOverlayActive && (r.para.Fading || st.reveal.Fading())
+	st.syncParagraphStreamOverlay(r, needOverlay, st.streamOverlayCfg, st.streamOverlayDark)
 	if r.plain != nil {
 		r.plain.Set(paraPlainText(&r.para))
 	}
@@ -406,12 +411,14 @@ func (st *viewState) follow(l *paraLink) {
 }
 
 func (st *viewState) text(r *blockRow, s style.Attr) ui.Element {
+	r.textStyle = s
 	el := ui.RichText(func() {
 		ui.For(r.pieces, func(row *pieceRow) *pieceRow { return row }, func(row *pieceRow) {
 			st.piece(r, row)
 		})
 	}).Style(s)
 	r.textEl = el
+	st.attachParagraphStreamOverlay(r, el)
 	st.ensureWrappedLinkPointerTrack(r)
 	st.note(el, r, nil, -1)
 	return el

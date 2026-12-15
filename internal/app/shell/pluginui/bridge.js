@@ -406,7 +406,41 @@
         height: numeric,
       });
     },
+    ready() {
+      return notifySurfaceReady();
+    },
   });
+
+  let surfaceReadySent = false;
+  function notifySurfaceReady() {
+    if (surfaceReadySent) {
+      return Promise.resolve({ ok: true });
+    }
+    surfaceReadySent = true;
+    return postBridge({ kind: "surface.ready" }).catch(() => {
+      surfaceReadySent = false;
+      return null;
+    });
+  }
+
+  function scheduleAutoReady() {
+    const root = document.documentElement;
+    if (root && root.getAttribute("data-plume-manual-ready") === "1") {
+      return;
+    }
+    const raf = typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame.bind(window)
+      : (fn) => window.setTimeout(fn, 16);
+    raf(() => raf(() => {
+      notifySurfaceReady();
+    }));
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", scheduleAutoReady, { once: true });
+  } else {
+    scheduleAutoReady();
+  }
 
   if (!window.plume) {
     lockProp(window, "plume", plumeAPI, true);

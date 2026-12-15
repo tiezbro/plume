@@ -16,45 +16,69 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 const (
 	crashAutoReloadWindow      = 15 * time.Second
 	visibleScreenshotTimeout   = 8 * time.Second
 	hiddenWinScreenshotTimeout = 2 * time.Second
+	emptyScreenshotMaxRetries  = 4
+	emptyScreenshotRetryStep   = 120 * time.Millisecond
 )
 
 type browserPageState struct {
-	policyOpts      PolicyOptions
-	lastURL         string
-	lastTitle       string
-	localToken      string
-	agentMode       bool
-	agentModeSynced bool
-	lockState       AgentLockState
-	lastBlockedNav  string
-	crashed         bool
-	lastCrashAt     time.Time
-	inspectOn       bool
-	loading         bool
-	canGoBack       bool
-	canGoForward    bool
-	lastPopupLogin  *PopupLoginResult
-	mountSeq        uint64
+	sessionID           string
+	policyOpts          PolicyOptions
+	lastURL             string
+	lastTitle           string
+	localToken          string
+	agentMode           bool
+	agentModeSynced     bool
+	lockState           AgentLockState
+	lastBlockedNav      string
+	crashed             bool
+	lastCrashAt         time.Time
+	inspectOn           bool
+	loading             bool
+	canGoBack           bool
+	canGoForward        bool
+	lastPopupLogin      *PopupLoginResult
+	mountSeq            uint64
+	viewport            ViewportSpec
+	containerW          float32
+	lastAppliedZoom     float64
+	scrollChromeJSON    string
+	scrollChromePushed  string
+	favicon             *ui.Bitmap
+	faviconOrigin       string
+	loadError           string
+	loadErrorURL        string
+	redirectLoopBlocked bool
+	redirectLoopURL     string
+	autoNavTimes        []time.Time
 }
 
 type browserPage struct {
-	driver      *MyGoDriver
-	svc         *Service
-	binding     PageBinding
-	wv          *mygo.WebView
-	st          atomic.Pointer[browserPageState]
-	mounted     atomic.Bool
-	closed      atomic.Bool
-	closeOnce   sync.Once
-	captureGate CaptureGate
-	captureFn   func() ([]byte, error)
-	offs        []func()
+	driver          *MyGoDriver
+	svc             *Service
+	binding         PageBinding
+	wv              *mygo.WebView
+	st              atomic.Pointer[browserPageState]
+	mounted         atomic.Bool
+	offscreenMount  atomic.Bool
+	closed          atomic.Bool
+	audible         atomic.Bool
+	userMuted       atomic.Bool
+	hiddenMuted     atomic.Bool
+	lockPushPending atomic.Pointer[string]
+	lockPushBusy    atomic.Bool
+	metaSyncGen     atomic.Uint64
+	closeOnce       sync.Once
+	captureGate     CaptureGate
+	captureFn       func() ([]byte, error)
+	zoomApplyFn     func(float64)
+	offs            []func()
 }
 
 func newBrowserPage(
@@ -66,18 +90,22 @@ func newBrowserPage(
 	polOpts PolicyOptions,
 	fromAgent bool,
 ) *browserPage {
+	normBind := binding.Normalize()
 	bp := &browserPage{
 		driver:  driver,
 		svc:     svc,
-		binding: binding.Normalize(),
+		binding: normBind,
 		wv:      wv,
 	}
 	bp.st.Store(&browserPageState{
-		policyOpts: polOpts,
-		lastURL:    lastURL,
-		lastTitle:  lastTitle,
-		agentMode:  fromAgent,
-		mountSeq:   bp.binding.MountSeq,
+		sessionID:       normBind.SessionID,
+		policyOpts:      polOpts,
+		lastURL:         lastURL,
+		lastTitle:       lastTitle,
+		agentMode:       fromAgent,
+		mountSeq:        normBind.MountSeq,
+		viewport:        NormalizeViewport(ViewportSpec{}),
+		lastAppliedZoom: 1.0,
 	})
 	return bp
 }
@@ -116,31 +144,41 @@ func (p *browserPage) wireEvents() {
 			if e == nil {
 				return
 			}
-			allowed, reason := p.shouldAllowNavigation(e.URL)
+			allowed, loopTripped, reason := p.evaluateWillNavigate(e.URL, e.UserInitiated, time.Now())
 			if !allowed {
 				e.PreventDefault()
-				if reason != "" {
-					p.updateState(func(s *browserPageState) { s.lastBlockedNav = reason })
+				if loopTripped {
+					pg.Stop()
+					p.notifyUI()
+				} else if reason != "" {
 					p.notifyUI()
 				}
 				return
 			}
-			p.updateState(func(s *browserPageState) { s.loading = true })
 		}),
 		pg.OnDidNavigate(func(u string) {
 			back, fwd := pg.CanGoBack(), pg.CanGoForward()
-			urlChanged := false
+			urlChanged, favCleared := false, false
+			nextOrigin := pageOriginKey(u)
+			p.metaSyncGen.Add(1)
 			p.updateState(func(s *browserPageState) {
 				if !strings.HasPrefix(u, LocalScheme+"://") && u != "" && s.lastURL != u {
 					s.lastURL = u
 					urlChanged = true
 				}
+				if nextOrigin != "" && s.faviconOrigin != "" && s.faviconOrigin != nextOrigin {
+					s.favicon = nil
+					s.faviconOrigin = ""
+					favCleared = true
+				}
 				s.agentModeSynced = false
 				s.crashed = false
+				s.loadError = ""
+				s.loadErrorURL = ""
 				s.canGoBack = back
 				s.canGoForward = fwd
 			})
-			if urlChanged {
+			if urlChanged || favCleared {
 				p.notifyMetaUI()
 				return
 			}
@@ -149,6 +187,11 @@ func (p *browserPage) wireEvents() {
 		pg.OnPageTitleUpdated(func(e *mygo.TitleEvent) {
 			if e != nil {
 				p.applyTitleUpdate(e.Title)
+			}
+		}),
+		pg.OnAudibleChanged(func(a bool) {
+			if p.audible.Swap(a) != a {
+				p.notifyUI()
 			}
 		}),
 		pg.OnDidFinishLoad(func() {
@@ -162,11 +205,15 @@ func (p *browserPage) wireEvents() {
 			if st.lockState.Locked {
 				p.pushLockOverlayAsync(st.lockState)
 			}
+			p.applyEffectiveZoom(true, true)
+			p.pushScrollChromeAsync(true)
+			p.schedulePageMetaAndFaviconSync()
 			p.notifyUI()
 		}),
-		pg.OnDidFailLoad(func(_ *mygo.LoadError) {
+		pg.OnDidFailLoad(func(loadErr *mygo.LoadError) {
 			done := false
 			p.syncNavFlagsFromPage(pg, &done)
+			p.recordLoadFailure(loadErr)
 			p.notifyUI()
 		}),
 		pg.OnRenderProcessGone(func(_ string) {
@@ -195,12 +242,17 @@ func (p *browserPage) wireEvents() {
 
 func (p *browserPage) WebView() *mygo.WebView { return p.wv }
 func (p *browserPage) IsCrashed() bool        { return p.loadState().crashed }
-func (p *browserPage) SessionID() string      { return p.binding.SessionID }
-func (p *browserPage) TabID() string          { return p.binding.ResourceID }
-func (p *browserPage) Title() string          { return p.loadState().lastTitle }
-func (p *browserPage) IsLoading() bool        { return p.loadState().loading }
-func (p *browserPage) CanGoBack() bool        { return p.loadState().canGoBack }
-func (p *browserPage) CanGoForward() bool     { return p.loadState().canGoForward }
+func (p *browserPage) SessionID() string {
+	if sid := strings.TrimSpace(p.loadState().sessionID); sid != "" {
+		return sid
+	}
+	return p.binding.SessionID
+}
+func (p *browserPage) TabID() string      { return p.binding.ResourceID }
+func (p *browserPage) Title() string      { return p.loadState().lastTitle }
+func (p *browserPage) IsLoading() bool    { return p.loadState().loading }
+func (p *browserPage) CanGoBack() bool    { return p.loadState().canGoBack }
+func (p *browserPage) CanGoForward() bool { return p.loadState().canGoForward }
 
 func (p *browserPage) SetMounted(v bool) {
 	if p != nil {
@@ -291,13 +343,6 @@ func (p *browserPage) GoForwardNonBlocking() {
 	}
 }
 
-func (p *browserPage) ReloadNonBlocking() {
-	if pg := p.wv.Page(); pg != nil {
-		p.updateState(func(s *browserPageState) { s.loading = true })
-		pg.Reload()
-	}
-}
-
 func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 	pg := p.wv.Page()
 	if pg == nil {
@@ -307,8 +352,9 @@ func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 		oldTok  string
 		polOpts PolicyOptions
 	)
+	curSID := p.SessionID()
 	if p.svc != nil {
-		polOpts = p.svc.policyOptionsFor(p.binding.SessionID, target.AllowedRoots)
+		polOpts = p.svc.policyOptionsFor(curSID, target.AllowedRoots)
 	}
 	p.updateState(func(s *browserPageState) {
 		oldTok = s.localToken
@@ -316,6 +362,11 @@ func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 		s.lastURL = target.URL
 		s.lastBlockedNav = ""
 		s.crashed = false
+		s.loadError = ""
+		s.loadErrorURL = ""
+		s.redirectLoopBlocked = false
+		s.redirectLoopURL = ""
+		s.autoNavTimes = nil
 		if p.svc == nil {
 			polOpts = s.policyOpts
 			polOpts.ExtraRoots = append([]string(nil), target.AllowedRoots...)
@@ -331,6 +382,7 @@ func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 			return ErrInvalidLocalHTML
 		}
 		binding := p.binding
+		binding.SessionID = curSID
 		if seq := p.loadState().mountSeq; seq > binding.MountSeq {
 			binding.MountSeq = seq
 		}
@@ -350,15 +402,18 @@ func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 }
 
 func (p *browserPage) URL() string {
-	u := p.loadState().lastURL
-	if p.wv != nil {
+	// 优先读取由 OnDidNavigate 实时维护的无锁原子缓存，避免 UI 帧与多 Agent 采样高频跨桥调 pg.URL()。
+	if u := strings.TrimSpace(p.loadState().lastURL); u != "" {
+		return u
+	}
+	if p.wv != nil && !p.wv.IsDestroyed() {
 		if pg := p.wv.Page(); pg != nil {
 			if cur := pg.URL(); cur != "" && !strings.HasPrefix(cur, LocalScheme+"://") {
 				return cur
 			}
 		}
 	}
-	return u
+	return ""
 }
 
 func (p *browserPage) SetAgentMode(agentActive bool) {
@@ -398,17 +453,25 @@ func (p *browserPage) pushLockOverlayAsync(st AgentLockState) {
 	raw, err := json.Marshal(struct {
 		Locked      bool   `json:"locked"`
 		Phase       string `json:"phase,omitempty"`
+		AgentID     string `json:"agentId,omitempty"`
+		AgentLabel  string `json:"agentLabel,omitempty"`
+		ColorIndex  int    `json:"colorIndex,omitempty"`
 		ActionLabel string `json:"actionLabel,omitempty"`
 		StepIndex   int    `json:"stepIndex,omitempty"`
 		StepTotal   int    `json:"stepTotal,omitempty"`
+		ActiveCount int    `json:"activeCount,omitempty"`
+		QueuedCount int    `json:"queuedCount,omitempty"`
 	}{
-		Locked: st.Locked, Phase: st.Phase, ActionLabel: st.ActionLabel,
-		StepIndex: st.StepIndex, StepTotal: st.StepTotal,
+		Locked: st.Locked, Phase: st.Phase, AgentID: st.AgentID, AgentLabel: st.AgentLabel,
+		ColorIndex: st.ColorIndex, ActionLabel: st.ActionLabel, StepIndex: st.StepIndex,
+		StepTotal: st.StepTotal, ActiveCount: st.ActiveCount, QueuedCount: st.QueuedCount,
 	})
 	if err != nil {
 		return
 	}
-	p.evalAsyncWithTimeout("window.__plumeBrowserSetLock && window.__plumeBrowserSetLock("+string(raw)+")", 1500*time.Millisecond)
+	code := "window.__plumeBrowserSetLock && window.__plumeBrowserSetLock(" + string(raw) + ")"
+	p.lockPushPending.Store(&code)
+	p.pumpLockPush()
 }
 
 func (p *browserPage) ReadSnapshot(ctx context.Context, req PageReadRequest) (PageSnapshot, error) {
@@ -500,13 +563,6 @@ func (p *browserPage) Act(ctx context.Context, req ActRequest) (ActOutcome, erro
 	return out, nil
 }
 
-func (p *browserPage) SetViewport(_ context.Context, vp ViewportSpec) error {
-	if pg := p.wv.Page(); pg != nil {
-		pg.SetZoomFactor(vp.Zoom)
-	}
-	return nil
-}
-
 func (p *browserPage) Screenshot(ctx context.Context) (ScreenshotResult, error) {
 	captureFn := p.captureFn
 	if captureFn == nil {
@@ -516,12 +572,31 @@ func (p *browserPage) Screenshot(ctx context.Context) (ScreenshotResult, error) 
 		captureFn = p.wv.CapturePage
 	}
 	timeout, hiddenWin := p.screenshotTimeout(runtime.GOOS)
-	raw, err := p.captureGate.Run(ctx, timeout, captureFn)
-	if err != nil {
-		if hiddenWin && (errors.Is(err, ErrCaptureTimeout) || errors.Is(err, ErrCaptureBusy)) {
-			return ScreenshotResult{}, errors.New("browser screenshot timed out: tab is hidden on Windows")
+	var raw []byte
+	var err error
+	for attempt := 0; attempt <= emptyScreenshotMaxRetries; attempt++ {
+		raw, err = p.captureGate.Run(ctx, timeout, captureFn)
+		if err != nil {
+			if hiddenWin && (errors.Is(err, ErrCaptureTimeout) || errors.Is(err, ErrCaptureBusy)) {
+				return ScreenshotResult{}, errors.New("browser screenshot timed out: tab is hidden on Windows")
+			}
+			return ScreenshotResult{}, err
 		}
-		return ScreenshotResult{}, err
+		if len(raw) > 0 {
+			break
+		}
+		if attempt == emptyScreenshotMaxRetries {
+			return ScreenshotResult{}, errors.New("browser screenshot returned empty image (0 bytes): target tab surface has not finished painting")
+		}
+		p.notifyUI()
+		ticker := time.NewTicker(emptyScreenshotRetryStep)
+		select {
+		case <-ctx.Done():
+			ticker.Stop()
+			return ScreenshotResult{}, ctx.Err()
+		case <-ticker.C:
+			ticker.Stop()
+		}
 	}
 	w, h := 0, 0
 	if cfg, cErr := png.DecodeConfig(bytes.NewReader(raw)); cErr == nil {
@@ -530,15 +605,9 @@ func (p *browserPage) Screenshot(ctx context.Context) (ScreenshotResult, error) 
 	return ScreenshotResult{PNG: raw, Width: w, Height: h, URL: p.URL(), Title: p.Title()}, nil
 }
 
-func (p *browserPage) screenshotTimeout(goos string) (time.Duration, bool) {
-	if goos == "windows" && !p.mounted.Load() {
-		return hiddenWinScreenshotTimeout, true
-	}
-	return visibleScreenshotTimeout, false
-}
-
 func (p *browserPage) Close() {
 	p.closed.Store(true)
+	p.metaSyncGen.Add(1)
 	p.closeOnce.Do(func() {
 		var tok string
 		p.updateState(func(s *browserPageState) {
@@ -555,93 +624,9 @@ func (p *browserPage) Close() {
 			}
 		}
 		p.offs = nil
+		p.silenceBeforeDestroy()
 		if p.wv != nil && !p.wv.IsDestroyed() {
 			p.wv.Destroy()
 		}
 	})
-}
-
-func (p *browserPage) syncNavFlagsFromPage(pg *mygo.Page, loading *bool) {
-	if pg == nil {
-		return
-	}
-	back, fwd := pg.CanGoBack(), pg.CanGoForward()
-	p.updateState(func(s *browserPageState) {
-		s.canGoBack = back
-		s.canGoForward = fwd
-		if loading != nil {
-			s.loading = *loading
-		}
-	})
-}
-
-func (p *browserPage) evalAsyncWithTimeout(code string, timeout time.Duration) {
-	if p == nil || p.wv == nil || p.wv.IsDestroyed() {
-		return
-	}
-	pg := p.wv.Page()
-	if pg == nil {
-		return
-	}
-	go func() {
-		if p.wv == nil || p.wv.IsDestroyed() {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		_, _ = pg.EvalContext(ctx, code)
-	}()
-}
-
-func (p *browserPage) drainDialogs(ctx context.Context) []DialogRecord {
-	pg := p.wv.Page()
-	if pg == nil {
-		return nil
-	}
-	val, err := pg.EvalContext(ctx, "window.__plumeDrainDialogs ? window.__plumeDrainDialogs() : ''")
-	if err != nil {
-		return nil
-	}
-	raw, _ := val.(string)
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	var out []DialogRecord
-	if json.Unmarshal([]byte(raw), &out) != nil {
-		return nil
-	}
-	return out
-}
-
-func (p *browserPage) notifyUI() {
-	if p.svc != nil && p.svc.opts.OnBrowserChange != nil {
-		p.svc.opts.OnBrowserChange()
-	}
-}
-
-func (p *browserPage) notifyMetaUI() {
-	if p.svc != nil && p.svc.opts.OnBrowserPageMeta != nil {
-		p.svc.opts.OnBrowserPageMeta(p.binding.SessionID, p.binding.ResourceID)
-		return
-	}
-	p.notifyUI()
-}
-
-func (p *browserPage) applyTitleUpdate(rawTitle string) bool {
-	trimmed := strings.TrimSpace(rawTitle)
-	if trimmed == "" {
-		return false
-	}
-	changed := false
-	p.updateState(func(s *browserPageState) {
-		if s.lastTitle != trimmed {
-			s.lastTitle = trimmed
-			changed = true
-		}
-	})
-	if !changed {
-		return false
-	}
-	p.notifyMetaUI()
-	return true
 }

@@ -155,7 +155,7 @@ func TestFollowReleaseSmoothsFastOutput(t *testing.T) {
 		return fmt.Sprintf("第%03d段这是一段较快输出的正文内容用来填满整行的文字测试滚动跟随的平滑程度。\n\n", i)
 	}
 	inked := false
-	m := streamFollowMetrics(t, h, fast, func(int) time.Duration { return 40 * time.Millisecond }, 120, func() {
+	m := streamFollowMetrics(t, h, fast, func(int) time.Duration { return 40 * time.Millisecond }, 220, func() {
 		// 输出中最靠下的那段字：它正落在追赶的那一截里，区域里应有字的墨迹。
 		bottom := ""
 		bottomY := float32(-1)
@@ -244,6 +244,14 @@ func TestFollowReleasePinsHeightOnNewLineArrival(t *testing.T) {
 	initial.WriteString("末尾行开头")
 	h.model.next <- initial.String()
 	h.applyUntil("收到初始正文", func() bool { return h.app.CurrentView().Messages[1].Text == initial.String() })
+	// 默认流式匀速节拍（110 ch/s）下需先放完初始 22 段正文并等一级弹簧追平，再测试新行到达的防跳变。
+	for range 25 {
+		h.tester.Advance(200 * time.Millisecond)
+		h.tester.Frame()
+		if view := h.app.CurrentView(); view != nil && kit.ScrollMaxY(view.ScrollState) >= 20 && view.Messages[1].Pace != nil && view.Messages[1].Pace.MaxShown() >= len(initial.String()) {
+			break
+		}
+	}
 	h.tester.Advance(1500 * time.Millisecond)
 	h.tester.Frame()
 

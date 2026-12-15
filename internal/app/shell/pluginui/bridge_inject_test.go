@@ -4,6 +4,10 @@ package pluginui
 import (
 	"strings"
 	"testing"
+
+	s "github.com/egoist/mygo/style"
+
+	"plume/internal/ui/tokens/theme"
 )
 
 func TestInjectBridgeAndThemeHTMLTagScanCases(t *testing.T) {
@@ -13,6 +17,7 @@ func TestInjectBridgeAndThemeHTMLTagScanCases(t *testing.T) {
 		themeCSS  = ":root{--plume-ink:#222;}"
 	)
 	injectLead := `<style id="plume-theme-vars">:root{--plume-ink:#222;}</style>` +
+		`<style id="plume-ui-primitives">` + styleContentReplacer.Replace(pluginUIPrimitivesCSS) + `</style>` +
 		`<script>window.__PLUME_PLUGIN_BOOT__={"pluginId":"com.example.demo","surfaceId":"surf-main"};`
 
 	cases := []struct {
@@ -68,5 +73,56 @@ func TestInjectBridgeAndThemeHTMLTagScanCases(t *testing.T) {
 				t.Fatalf("InjectBridgeAndThemeHTML 前缀不符：\nwant prefix: %q\ngot prefix:  %q", tc.wantPrefix, got[:min(len(got), 280)])
 			}
 		})
+	}
+}
+
+func TestBuildPaletteCSSAndUIPrimitivesSkeletonTokens(t *testing.T) {
+	lightCSS := BuildPaletteCSS(theme.Compute(false, s.Hex("#339cff"), 0.6))
+	darkCSS := BuildPaletteCSS(theme.Compute(true, s.Hex("#339cff"), 0.6))
+
+	for name, css := range map[string]string{"light": lightCSS, "dark": darkCSS} {
+		for _, tok := range []string{
+			"--plume-settings-bg:",
+			"--plume-surface-card:",
+			"--plume-surface-border:",
+			"--plume-skeleton-base:",
+			"--plume-skeleton-sheen:",
+			"--plume-skeleton-border:",
+		} {
+			if !strings.Contains(css, tok) {
+				t.Fatalf("%s BuildPaletteCSS 缺少主题或骨架屏语义变量 %q:\n%s", name, tok, css)
+			}
+		}
+	}
+	if !strings.Contains(lightCSS, "--plume-settings-bg: #fafbfc;") {
+		t.Fatalf("浅色 BuildPaletteCSS 的 --plume-settings-bg 必须精确对齐设置页右侧画布 #fafbfc:\n%s", lightCSS)
+	}
+	if !strings.Contains(lightCSS, "--plume-surface-card: #ffffff;") {
+		t.Fatalf("浅色 BuildPaletteCSS 的 --plume-surface-card 必须精确对齐设置页卡片 #ffffff:\n%s", lightCSS)
+	}
+	if lightCSS == darkCSS {
+		t.Fatal("浅色与深色 BuildPaletteCSS 骨架屏语义色应随 DarkMix 独立计算")
+	}
+
+	injected := InjectBridgeAndThemeHTML("<html><head><title>x</title></head><body></body></html>", "plume.usage", "usage", darkCSS)
+	for _, needle := range []string{
+		`<style id="plume-ui-primitives">`,
+		".plume-skeleton",
+		".plume-skeleton-text",
+		".plume-skeleton-pill",
+		".plume-skeleton-circle",
+		".plume-skeleton-ring",
+		".plume-skeleton-card",
+		"@keyframes plume-skeleton-shimmer",
+		"@media (prefers-reduced-motion: reduce)",
+		`kind: "surface.ready"`,
+		`data-plume-manual-ready`,
+	} {
+		if !strings.Contains(injected, needle) {
+			t.Fatalf("InjectBridgeAndThemeHTML 缺少统一骨架屏原语 %q", needle)
+		}
+	}
+	if strings.Count(injected, "</style>") != 2 {
+		t.Fatalf("注入头部应严格包含 2 组闭合 style 标签（无样式逃逸），got=%d", strings.Count(injected, "</style>"))
 	}
 }

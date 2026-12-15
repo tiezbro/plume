@@ -440,15 +440,13 @@ func (a *app) panelFramePluginSlots() panelframe.PluginSlotsHost {
 		PluginPanelSpecs:     a.pluginPanelSpecs,
 		HasPluginPanelKind:   a.hasPluginPanelKind,
 		BuildPluginPanelBody: func(m locales.Messages, req stateplugins.PanelBodyReq) { a.extUI.BuildPanelBody(m, req) },
-		PanelTabMeta: func(tabID int, kind string, m locales.Messages) (stateplugins.PanelTabMeta, bool) {
-			return a.extUI.PanelTabMeta(tabID, kind, m)
-		},
+		PanelTabMeta:         a.panelTabMeta,
 		InterceptClosePanelTab: func(tabID int, kind string, confirmClose func()) bool {
 			return a.extUI.InterceptClosePanelTab(tabID, kind, confirmClose)
 		},
 		BuildPluginPanelOverlays: a.buildPluginPanelOverlays,
 		PanelConsumesEscape:      func(tabID int, kind string) bool { return a.extUI.PanelConsumesEscape(tabID, kind) },
-		CleanupPanelTab:          func(tabID int, kind string) { a.extUI.CleanupPanelTab(tabID, kind) },
+		CleanupPanelTab:          a.cleanupPanelTab,
 		CleanupDocumentViewer:    func(viewerID string) { a.extUI.CleanupDocumentViewer(viewerID) },
 		OpenTerminal:             func(req stateplugins.TerminalOpenReq) (bool, error) { return a.extUI.OpenTerminal(req) },
 		HasRailPage:              func(pageID string) bool { return a.extUI.HasRailPage(pageID) },

@@ -142,11 +142,16 @@ func (a *view) buildReplySegmentWithHandoffFor(
 				raw = st
 			}
 		}
-		done := m.Done || (ss != nil && ss.Done.Peek())
+		// 当消息已开始发起工具调用时，前面的引导旁白已结束输出，立即可进入快速清尾而不必等到整步工具完成。
+		done := m.Done || (ss != nil && ss.Done.Peek()) || len(m.ToolCalls) > 0
 		if done && cp != nil && cp.Child.FilterReplyText != nil && strings.TrimSpace(cp.Child.FilterReplyText(m.Id, isLastAssistantMsg(view, m.Id), raw)) == "" {
 			return "", true, false, true, time.Time{}
 		}
-		shown, nextWake := anim.AdvanceReplyPrefix(&m.Pace, raw, done, now, ui.Untrack(isReduced))
+		cfg := markdown.DefaultStreamTextConfig()
+		if a.prefs != nil {
+			cfg = a.prefs.ResolvedStreamText()
+		}
+		shown, nextWake := anim.AdvanceReplyPrefixFor(&m.Pace, raw, done, now, ui.Untrack(isReduced), string(cfg.ActiveUnit()), cfg.ActiveSpeed())
 		isStreaming, prefix := !done || shown < len(raw), raw
 		if shown < len(raw) {
 			prefix = raw[:shown]
@@ -193,8 +198,8 @@ func (a *view) buildReplySegmentWithHandoffFor(
 	}
 	scheduleWake(c.Now(), initWake)
 	ui.Watch(func() uint64 {
-		a.watchDomains(kit.DomainChat)
-		h := kit.FnvMixUint64(kit.FnvMixBool(kit.FnvMixBool(0, m.Done), isReduced()), uint64(len(m.Text)))
+		a.watchDomains(kit.DomainChat, kit.DomainSettings)
+		h := kit.FnvMixUint64(kit.FnvMixUint64(kit.FnvMixBool(kit.FnvMixBool(0, m.Done), isReduced()), uint64(len(m.Text))), uint64(len(m.ToolCalls)))
 		if cp != nil && cp.Child.FilterReplyText != nil {
 			h = kit.FnvMixUint64(h, a.signals.Watch(kit.DomainPlugins))
 		}

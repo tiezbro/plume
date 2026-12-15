@@ -90,7 +90,13 @@ func ResolveBoxColors(p theme.Palette, tone BoxTone, active, selected, disabled 
 	case ToneAccent:
 		return filledBoxColors(p, p.Accent, p.OnAccent)
 	case ToneDanger:
-		return filledBoxColors(p, p.Danger, s.Color{})
+		// 深色默认主题的 p.Danger 为高亮度文字红（#f2555a），直接铺作实底会导致 WCAG 算法退选纯黑字。
+		// 非自定义皮肤的深色态下向 p.Shell 语义混色收沉并偏好纯白前景，确保红底白字/白图标清晰克制、对比度 ≥ 4.5:1 且零硬编码色值。
+		bg := p.Danger
+		if p.DarkMix > 0 && !p.HasSkin {
+			bg = bg.MixOklab(p.Shell, 0.24*p.DarkMix)
+		}
+		return filledBoxColors(p, bg, s.RGB(255, 255, 255))
 	case ToneDangerGhost:
 		hoverBg := p.Danger.Alpha(theme.Lerp(0.10, 0.16, p.DarkMix))
 		pressBg := p.Danger.Alpha(theme.Lerp(0.16, 0.24, p.DarkMix))

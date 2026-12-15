@@ -262,13 +262,19 @@ func (p *e2eFakeBrowserPage) IsClosed() bool {
 func (p *e2eFakeBrowserPage) ReadSnapshot(_ context.Context, _ deskweb.PageReadRequest) (deskweb.PageSnapshot, error) {
 	p.mu.Lock()
 	u, title := p.url, p.title
+	viewport, crashed := p.vp, p.crashed
 	p.mu.Unlock()
+	if crashed {
+		return deskweb.PageSnapshot{}, deskweb.ErrDriverUnavailable
+	}
 	body := p.drv.bodyFor(u)
 	return deskweb.PageSnapshot{
-		URL:        u,
-		Title:      title,
-		Text:       body,
-		TotalChars: len(body),
+		ViewportWidth:  viewport.Width,
+		ViewportHeight: viewport.Height,
+		URL:            u,
+		Title:          title,
+		Text:           body,
+		TotalChars:     len(body),
 		Elements: []deskweb.InteractiveElement{
 			{Index: 0, Ref: "e0", Tag: "a", Text: "Cross Origin", Selector: "#cross-link"},
 		},

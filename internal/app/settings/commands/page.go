@@ -14,6 +14,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -29,8 +30,16 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 	themeReduced := theme.ReducedOf(r)
 	reducedFn := func() bool { return host.Reduced || themeReduced() }
 
-	ui.Column().Key("cmd-page").Style(s.Width(s.Fill), s.Align(s.Start)).Children(func() {
-		buildScopeButton(r, m, st, host, reducedFn)
+	ui.Column().Key("cmd-page").Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(theme.Space16)).Children(func() {
+		table.PageHeader(table.PageHeaderSpec{
+			Key:      "cmd-header",
+			Icon:     icons.SquareTerminal,
+			Title:    func() string { return m.SettingsNavCommands() },
+			Subtitle: func() string { return m.SettingsCommandsSubtitle() },
+			Actions: func() {
+				buildScopeButton(r, m, st, host, reducedFn)
+			},
+		})
 
 		// 页面主体列表与诊断区随 st.pageRev 增量刷新；顶部 ScopeBtn 始终保持挂载以稳定锚点。
 		ui.DynamicOn(st.pageRev.Get, func(uint64) {

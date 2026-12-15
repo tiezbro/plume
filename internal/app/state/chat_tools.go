@@ -94,6 +94,29 @@ func (tc *ToolCallEntry) IsRealFailure() bool {
 	return tc.Done && tc.IsError && tc.Status != "stopped" && tc.Status != "denied" && tc.Status != "unanswered"
 }
 
+// LiveOutput 实时输出的内存窗口上限：超过阈值即裁剪为末尾 keep 窗口，
+// 保证长命令后期输出仍可见（此前实现攒满即停，用户永远只能看到最旧一段）。
+const (
+	liveOutputKeepBytes     = 32 * 1024
+	liveOutputTrimThreshold = 48 * 1024
+)
+
+// AppendLiveOutput 追加一段实时输出碎片；窗口超限后只保留末尾内容，
+// 裁剪点向后对齐到 rune 边界，避免截出半个多字节字符造成乱码。
+func (tc *ToolCallEntry) AppendLiveOutput(chunk string) {
+	if tc == nil || chunk == "" {
+		return
+	}
+	tc.LiveOutput += chunk
+	if n := len(tc.LiveOutput); n > liveOutputTrimThreshold {
+		keep := tc.LiveOutput[n-liveOutputKeepBytes:]
+		for len(keep) > 0 && keep[0]&0xC0 == 0x80 {
+			keep = keep[1:]
+		}
+		tc.LiveOutput = keep
+	}
+}
+
 // AppendPartialInput 以 O(1) 均摊成本增量追加工具参数流碎片，并同步增量统计 write 的内容行数与路径，
 // 彻底消灭每 token 对 25KB 参数做 O(N^2) 字符串拼接与全量重扫。返回 pathJustFound 供回调决定是否立即刷新 UI。
 func (tc *ToolCallEntry) AppendPartialInput(chunk string) (pathJustFound bool) {

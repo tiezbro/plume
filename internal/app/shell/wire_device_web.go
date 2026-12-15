@@ -20,6 +20,7 @@ import (
 
 	deskweb "plume/internal/app/desktop/bridge/web"
 	"plume/internal/app/shell/pluginui"
+	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	viewsusage "plume/internal/app/state/extensions/views/ops/usage"
 	viewsbrowser "plume/internal/app/state/extensions/views/web/browser"
@@ -107,7 +108,9 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 				"sessionId": sessionID, "snapshotId": snapshotID, "refresh": true,
 			})
 		},
-		OnBrowserChange:   func() { a.onBrowserPageMeta("", "") },
+		OnBrowserChange: func() {
+			a.onBrowserPageMeta("", "")
+		},
 		OnBrowserPageMeta: a.onBrowserPageMeta,
 		OnBrowserPopupLogin: func(sessionID, tabID string, res deskweb.PopupLoginResult) {
 			a.dispatchWebHostNativeEvent(webbrowser.PluginID, sessionID, webbrowser.PanelSlotID, "web_surface.popup_closed", map[string]any{
@@ -116,7 +119,7 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 		},
 		OnBrowserRevealPanel: func(sessionID string) {
 			if a.RT != nil {
-				a.RT.Dispatch(func() { a.openBrowserPanel(sessionID) })
+				a.RT.PostUI(func() { a.revealBrowserPanelPolite(sessionID) })
 			}
 		},
 		OnChromeSyncStatus: func(_ deskweb.ChromeSyncStatus) {
@@ -127,57 +130,30 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 		svc.Close()
 		return a.webHost.Load()
 	}
+	svc.BrowserManager().SetSessionPoolResolver(func(sid string) (string, deskweb.AgentActor) {
+		return turnhost.ResolveBrowserWorkspacePool(&a.App, sid)
+	})
+	svc.BrowserManager().SetOnActivityChange(a.panels.browserCtrl.NotifyLocal)
 	deskweb.BindActiveService(svc)
 	a.syncBrowserSearchRunner()
 	return svc
 }
 
-// onBrowserPageMeta 仅在主面板可见或存在同会话浏览器副窗且目标标签处于用户活跃态时通知 kit.DomainPanel，绝不广播 kit.DomainPlugins。
+// onBrowserPageMeta 刷新浏览器局部视图，仅在标题真实变化且命中可见主面板/同会话副窗时通知 kit.DomainPanel。
 func (a *app) onBrowserPageMeta(sessionID, tabID string) {
+	a.panels.browserCtrl.NotifyLocal()
 	payload := map[string]any{"sessionId": sessionID, "tabId": tabID, "refresh": true}
 	a.dispatchWebHostNativeEvent(webbrowser.PluginID, sessionID, webbrowser.PanelSlotID, "web_surface.updated", payload)
 	if a.RT != nil {
 		a.RT.PostUI(func() {
-			if a.shouldNotifyBrowserPanelDomain(sessionID, tabID) {
+			if a.isPluginEnabled(webbrowser.PluginID) && turnhost.ShouldNotifyBrowserPanelMeta(
+				&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(),
+				a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID), sessionID, tabID,
+			) {
 				a.Signals.Notify(kit.DomainPanel)
 			}
 		})
 	}
-}
-
-func (a *app) shouldNotifyBrowserPanelDomain(sessionID, tabID string) bool {
-	if a == nil || a.panelCtrl == nil || !a.isPluginEnabled(webbrowser.PluginID) {
-		return false
-	}
-	sid, tid := strings.TrimSpace(sessionID), strings.TrimSpace(tabID)
-	if tid != "" {
-		svc := a.webHost.Load()
-		if svc == nil {
-			return false
-		}
-		isActive := slices.ContainsFunc(svc.BrowserManager().ListTabs(sid), func(t deskweb.TabInfo) bool {
-			return t.ID == tid && t.ActiveForUser
-		})
-		if !isActive {
-			return false
-		}
-	}
-	kind := state.PanelTabKind(a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID))
-	for _, id := range a.panelCtrl.VisibleTabIDsByKind(kind) {
-		if ref, ok := a.panelCtrl.TabByID(id); ok && a.panelCtrl.HasPopoutTab(id) {
-			if ownerSID := strings.TrimSpace(ref.Owner.SessionID); ownerSID == "" || sid == "" || ownerSID == sid {
-				return true
-			}
-		}
-	}
-	if !a.panelCtrl.IsPanelOpen() {
-		return false
-	}
-	if activeSID := strings.TrimSpace(a.ActiveSessionID()); sid != "" && activeSID != "" && sid != activeSID {
-		return false
-	}
-	act, ok := a.panelCtrl.ActiveTab()
-	return !ok || act.Kind == string(state.PanelStart) || len(a.panelCtrl.MainTabIDsByKind(kind)) > 0
 }
 
 // hasEnabledPluginCapability 基于运行时目录快照执行最小权限校验，避免在事件桥接中硬编码具体插件 ID。
@@ -404,6 +380,7 @@ func (a *app) closeWebHost() {
 	if svc := a.webHost.Swap(nil); svc != nil {
 		svc.Close()
 	}
+	a.panels.browserCtrl.Clear()
 }
 
 func (a *app) webLease(pluginID string) deskweb.Lease {
@@ -453,11 +430,20 @@ func (a *app) registerWebAndUsageNativeViews(mgr *pluginui.Manager) error {
 		}),
 		mgr.RegisterNativeView(pluginui.NativeViewKey{PluginID: webbrowser.PluginID, Slot: pluginapi.UISlotPanel, SlotID: webbrowser.PanelSlotID}, func(v pluginsurface.View) {
 			a.syncWebSurfaceMount(v, true)
-			viewsbrowser.BuildPanel(a.wrapWebSurfaceView(v, "browser"), viewsbrowser.Deps{
-				BuildViewport:    func(resID string) { a.buildWebViewport("browser", v, resID) },
-				WebViewAvailable: mygo.WebViewAvailable,
-				Focused:          a.hasAnyWindowFocused,
+			deps := turnhost.NewBrowserPanelDeps(turnhost.BrowserPanelDepsOptions{
+				App: &a.App, PanelCtrl: a.panelCtrl, Ctrl: a.panels.browserCtrl,
+				Service: a.webHost.Load(), PanelKind: a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID), View: v,
+				Focused: a.hasAnyWindowFocused, LifeCtx: a.lifecycleCtx,
+				Notify: func(text string, isErr bool) {
+					tp := ""
+					if isErr {
+						tp = "error"
+					}
+					a.PushToast(ui.Toast{Title: text, Type: tp})
+				},
+				OnSettings: func() { a.Signals.Notify(kit.DomainSettings) },
 			})
+			viewsbrowser.BuildPanel(a.wrapWebSurfaceView(v, "browser"), deps)
 		}),
 		mgr.RegisterNativeView(
 			pluginui.NativeViewKey{PluginID: webbrowser.PluginID, Slot: pluginapi.UISlotNativeSettings, SlotID: webbrowser.SettingsSlotID},
@@ -496,35 +482,16 @@ func (a *app) syncWebSurfaceMount(v pluginsurface.View, isPanel bool) {
 func (a *app) buildWebViewport(mode string, v pluginsurface.View, resourceID string) {
 	svc := a.webHost.Load()
 	resID := strings.TrimSpace(resourceID)
-	if svc == nil || resID == "" {
+	if svc == nil || resID == "" || mode != "preview" {
 		return
 	}
 	if curSeq := svc.CurrentSurfaceMountSeq(a.webLease(v.PluginID), v.SurfaceID); curSeq > 0 && v.MountSeq > 0 && curSeq != v.MountSeq {
 		return
 	}
-	var wv *mygo.WebView
-	switch mode {
-	case "preview":
-		if h := svc.PreviewHost().LiveHandle(resID); h != nil && !h.IsDestroyed() {
-			wv = h.WebView()
+	if h := svc.PreviewHost().LiveHandle(resID); h != nil && !h.IsDestroyed() {
+		if wv := h.WebView(); wv != nil && !wv.IsDestroyed() {
+			ui.WebView(wv).Key("web-vp-preview-"+v.SurfaceID+"-"+resID).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 		}
-	case "browser":
-		sid := cmp.Or(strings.TrimSpace(v.SessionID), strings.TrimSpace(v.OwnerSessionID))
-		if sid == "" && a.RT != nil {
-			sid = strings.TrimSpace(a.RT.CurrentSessionID())
-		}
-		if h := svc.BrowserManager().HandleByID(sid, resID); h != nil {
-			if mp, ok := h.(interface{ SetMounted(bool) }); ok {
-				mp.SetMounted(true)
-				ui.OnCleanup(func() { mp.SetMounted(false) })
-			}
-			if wvp, ok := h.(interface{ WebView() *mygo.WebView }); ok {
-				wv = wvp.WebView()
-			}
-		}
-	}
-	if wv != nil && !wv.IsDestroyed() {
-		ui.WebView(wv).Key("web-vp-"+mode+"-"+v.SurfaceID+"-"+resID).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 	}
 }
 
@@ -575,11 +542,30 @@ func (a *app) wrapWebSurfaceView(v pluginsurface.View, mode string) pluginsurfac
 	return v
 }
 
-func (a *app) openBrowserPanel(_ string) {
+func (a *app) openBrowserPanel(sessionID string) {
 	if a == nil || !a.isPluginEnabled(webbrowser.PluginID) {
 		return
 	}
+	if svc := a.webHost.Load(); svc != nil {
+		poolSID, _ := svc.BrowserManager().ResolveActor(strings.TrimSpace(sessionID), "", "")
+		a.panels.browserCtrl.ClearUserDismissed(poolSID)
+	}
 	a.openPluginSlot(webbrowser.PluginID, webbrowser.PanelSlotID)
+}
+
+func (a *app) revealBrowserPanelPolite(sessionID string) {
+	if a == nil || !a.isPluginEnabled(webbrowser.PluginID) {
+		return
+	}
+	turnhost.RevealBrowserPanelForAgent(&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(),
+		a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID), sessionID, a.openBrowserPanel)
+}
+
+func (a *app) startBrowserNewBlankTab(poolSID string) {
+	a.openBrowserPanel(poolSID)
+	a.dispatchWebHostNativeEvent(webbrowser.PluginID, poolSID, webbrowser.PanelSlotID, "web_surface.updated", map[string]any{
+		"sessionId": poolSID, "startNewBlankTab": true,
+	})
 }
 
 func (a *app) openBrowserOmnibox(sessionID, cwd, raw string) {

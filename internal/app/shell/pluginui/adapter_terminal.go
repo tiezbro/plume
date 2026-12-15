@@ -21,6 +21,7 @@ import (
 
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/theme"
 )
@@ -468,15 +469,7 @@ func (a *ExternalUIAdapter) renderNativeSettingsSection(
 	if len(nativeSlots) == 0 {
 		return
 	}
-	r := theme.Reader()
-	ui.Row().Key("ext-native-settings-loading-"+pluginID).Style(
-		s.Width(s.Fill), s.Padding(theme.Space10, theme.Space12), s.BorderWidth(1), s.Align(s.Center),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
-		}),
-	).Children(func() {
-		ui.Text("正在加载原生配置…").Style(s.FontSize(theme.FontCaption), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })))
-	})
+	feedback.SkeletonCard("ext-native-settings-loading-"+pluginID, 2)
 }
 
 // SettingsNavEntries 返回预编译只读的已启用外部插件设置左侧导航条目（已排序去重）；调用方不得修改返回切片。

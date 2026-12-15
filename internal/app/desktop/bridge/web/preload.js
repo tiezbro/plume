@@ -18,10 +18,47 @@
 
   lockBridgeProp("__plumeBrowserInstalled", true);
 
+  // 彻底隐藏根文档原生 15px 占宽滚动条（避免 macOS WebKit 18+ 在 scrollbar-width:thin 下屏蔽 ::-webkit-scrollbar
+  // 回退 15px 占位灰轨并挤出底边横向条），根文档改由 preload_overlay.js 封闭 Shadow DOM 提供 Plume 同款悬浮细滚动条；
+  // 局部非根容器仅用纯 ::-webkit-scrollbar（严禁写 scrollbar-width）维持 5px 透明轨悬浮视觉。
+  const PLUME_SCROLLBAR_ID = "__plume_browser_scrollbar__";
+  const PLUME_SCROLLBAR_CSS = [
+    "html,body{scrollbar-width:none !important;}",
+    "html::-webkit-scrollbar,body::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;background:transparent !important;}",
+    "*:not(html):not(body)::-webkit-scrollbar{width:5px;height:5px;background:transparent;}",
+    "*:not(html):not(body)::-webkit-scrollbar-track{background:transparent;}",
+    "*:not(html):not(body)::-webkit-scrollbar-corner{background:transparent;}",
+    "*:not(html):not(body)::-webkit-scrollbar-thumb{background:rgba(120,125,135,0.34);border-radius:999px;border:1px solid transparent;background-clip:content-box;}",
+    "*:not(html):not(body)::-webkit-scrollbar-thumb:hover{background:rgba(120,125,135,0.58);}",
+    "*:not(html):not(body)::-webkit-scrollbar-thumb:active{background:rgba(120,125,135,0.74);}",
+    "@media (prefers-color-scheme:dark){",
+    "*:not(html):not(body)::-webkit-scrollbar-thumb{background:rgba(190,196,208,0.36);}",
+    "*:not(html):not(body)::-webkit-scrollbar-thumb:hover{background:rgba(190,196,208,0.60);}",
+    "*:not(html):not(body)::-webkit-scrollbar-thumb:active{background:rgba(190,196,208,0.76);}",
+    "}"
+  ].join("");
+
+  function ensurePlumeScrollbarStyle() {
+    try {
+      const root = document.head || document.documentElement;
+      if (!root || document.getElementById(PLUME_SCROLLBAR_ID)) return;
+      const st = document.createElement("style");
+      st.id = PLUME_SCROLLBAR_ID;
+      st.textContent = PLUME_SCROLLBAR_CSS;
+      root.appendChild(st);
+    } catch (_) {}
+  }
+  ensurePlumeScrollbarStyle();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", ensurePlumeScrollbarStyle, { once: true });
+  }
+
   let agentMode = false;
   let inspectMode = false;
   const dialogLog = [];
   const refMap = new Map();
+  const elToRef = typeof WeakMap === "function" ? new WeakMap() : null;
+  let refSeq = 0;
   let lastInspect = null;
 
   const nativeAlert = window.alert ? window.alert.bind(window) : () => {};
@@ -283,6 +320,48 @@
     }
   }
 
+  function allocateStableRef(el) {
+    if (elToRef && elToRef.has(el)) {
+      const existing = elToRef.get(el);
+      if (existing && refMap.get(existing) === el) {
+        return existing;
+      }
+    }
+    refSeq++;
+    const ref = "e" + refSeq;
+    refMap.set(ref, el);
+    if (elToRef) {
+      elToRef.set(el, ref);
+    }
+    return ref;
+  }
+
+  function pruneRefMap() {
+    for (const [k, node] of refMap) {
+      if (!node || !node.isConnected) {
+        refMap.delete(k);
+      }
+    }
+    while (refMap.size > 512) {
+      const oldest = refMap.keys().next();
+      if (oldest.done) break;
+      refMap.delete(oldest.value);
+    }
+  }
+
+  function probeStable() {
+    const body = document.body;
+    const textLen = body && body.textContent ? body.textContent.trim().length : 0;
+    const bodyKids = body ? body.childElementCount : 0;
+    return stringifyJSON({
+      readyState: document.readyState || "",
+      url: location.href,
+      title: document.title || "",
+      bodyKids,
+      textLen,
+    });
+  }
+
   function readSnapshot(selector, offset, maxChars) {
     if (!document.body && !document.documentElement) return "";
     let root = document.body || document.documentElement;
@@ -307,7 +386,8 @@
     const slice = chars.slice(off, off + limit).join("");
     const nextOffset = off + limit < totalChars ? off + limit : 0;
 
-    refMap.clear();
+    // 仅清理已脱离 DOM 的旧引用而不整表清空，使多 Agent 协作同一标签页时各自持有的 ref 保持稳定有效。
+    pruneRefMap();
     const interactiveSel =
       "a[href],button,input,textarea,select,summary,label[for]," +
       "[role='button'],[role='link'],[role='menuitem'],[role='tab'],[role='checkbox']," +
@@ -318,8 +398,7 @@
     function pushElement(el) {
       if (elements.length >= 120 || !el || seen.has(el) || isOverlayEl(el) || !isVisible(el)) return;
       seen.add(el);
-      const ref = "e" + (elements.length + 1);
-      refMap.set(ref, el);
+      const ref = allocateStableRef(el);
       elements.push({
         index: elements.length,
         ref,
@@ -386,6 +465,8 @@
       offset: off,
       nextOffset,
       fallbackFullPage,
+      viewportWidth: Math.round(window.innerWidth || 0),
+      viewportHeight: Math.round(window.innerHeight || 0),
       elements,
       dialogs: drainDialogs(),
       wallSignals: collectWallSignals(),
@@ -640,6 +721,7 @@
   }
 
   lockBridgeProp("__plumeBrowserSetMode", setBrowserMode);
+  lockBridgeProp("__plumeProbeStable", probeStable);
   lockBridgeProp("__plumeReadSnapshot", readSnapshot);
   lockBridgeProp("__plumeAct", performAct);
   lockBridgeProp("__plumeSetInspect", setInspect);

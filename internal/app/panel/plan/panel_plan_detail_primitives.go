@@ -180,7 +180,8 @@ func paintPlanStatusGlyph(painter *ui.Painter, r ui.Rect, st corewf.TodoStatus, 
 		const rad float32 = 7.0
 		painter.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, doneDisc, rad)
 		path := (&ui.Path{}).MoveTo(cx-3.1, cy+0.2).LineTo(cx-0.8, cy+2.5).LineTo(cx+3.3, cy-2.2).Cap(ui.RoundCap).Join(ui.RoundJoin)
-		painter.StrokePath(path, 1.75, p.OnAccent)
+		// 笔画色按绿盘自身背景算，OnAccent 是强调色墨色，亮强调色下会画出暗勾。
+		painter.StrokePath(path, 1.75, theme.GlyphInk(doneDisc))
 	case corewf.TodoInProgress:
 		paintPlanPulseMatrixGlyph(painter, cx, cy, p.Ink, !reduced, 1.0)
 	case corewf.TodoStatus("paused"):
@@ -190,8 +191,9 @@ func paintPlanStatusGlyph(painter *ui.Painter, r ui.Rect, st corewf.TodoStatus, 
 	case corewf.TodoFailed:
 		const rad, dr float32 = 7.0, 1.05
 		painter.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, p.Danger, rad)
-		painter.StrokePath((&ui.Path{}).MoveTo(cx, cy-3.2).LineTo(cx, cy+0.6).Cap(ui.RoundCap), 1.8, p.OnAccent)
-		painter.Fill(ui.Rect{X: cx - dr, Y: cy + 2.95 - dr, W: dr * 2, H: dr * 2}, p.OnAccent, dr)
+		failedInk := theme.GlyphInk(p.Danger)
+		painter.StrokePath((&ui.Path{}).MoveTo(cx, cy-3.2).LineTo(cx, cy+0.6).Cap(ui.RoundCap), 1.8, failedInk)
+		painter.Fill(ui.Rect{X: cx - dr, Y: cy + 2.95 - dr, W: dr * 2, H: dr * 2}, failedInk, dr)
 	case corewf.TodoSkipped:
 		painter.StrokePath((&ui.Path{}).Circle(cx, cy, 6.0).Cap(ui.RoundCap).Dash(0, 3.0, 2.5), 1.35, p.InkFaint)
 	default:

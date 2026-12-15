@@ -19,10 +19,10 @@ import (
 	deskstage "plume/internal/app/desktop/stage"
 	panelframe "plume/internal/app/panel/frame"
 	"plume/internal/app/shell/pluginui"
+	"plume/internal/app/shell/turnhost"
 	sidebarrail "plume/internal/app/sidebar/rail"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/modelpicker"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/app/state/prefs"
 	"plume/internal/core/agent"
@@ -32,7 +32,6 @@ import (
 	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
 	"plume/internal/plugin/runtime/capext"
 	"plume/internal/ui/atoms/action"
-	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -153,15 +152,16 @@ func (a *app) buildStageTopSlot(
 	)
 }
 
-func (a *app) buildTopTitleContent(palRes ui.Reader[theme.Palette], tk topTitleKey, stageW float32) {
+func (a *app) buildTopTitleContent(palRes ui.Reader[theme.Palette], tk topTitleKey, stageW, targetStageW float32) {
+	judgeW := cmp.Or(targetStageW, stageW)
 	if tk.show {
 		mainWin := a.MainWindow()
-		if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(stageW); changed {
+		if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(judgeW); changed {
 			ui.Current().Post(mainWin.EnvCard.Touch)
 		}
 		a.sessions.BuildChatTitleControl()
 		ui.Spacer().Style(s.MinWidth(4))
-		a.buildMainSessionToolbar(palRes, stageW)
+		a.buildMainSessionToolbar(palRes, judgeW)
 		return
 	}
 	ui.Spacer()
@@ -187,7 +187,10 @@ func (a *app) buildChatStageContent(palRes ui.Reader[theme.Palette], inCardChatT
 					return s.Attr{}
 				}),
 			).Children(func() {
-				ui.DynamicOn(titleMemo.Get, func(tk topTitleKey) { a.buildTopTitleContent(palRes, tk, geomMemo.Peek().stageW) })
+				ui.DynamicOn(titleMemo.Get, func(tk topTitleKey) {
+					g := geomMemo.Peek()
+					a.buildTopTitleContent(palRes, tk, g.stageW, g.targetStageW)
+				})
 			})
 			ui.Box().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				prevH := a.ChatSplit.StageH
@@ -276,7 +279,10 @@ func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState
 						return s.Pad(0, g.chatPadRight, 0, g.titlePadLeft)
 					}),
 				).DragWindow().Children(func() {
-					ui.DynamicOn(a.topTitleKey, func(tk topTitleKey) { a.buildTopTitleContent(palRes, tk, vs.geomMemo.Peek().stageW) })
+					ui.DynamicOn(a.topTitleKey, func(tk topTitleKey) {
+						g := vs.geomMemo.Peek()
+						a.buildTopTitleContent(palRes, tk, g.stageW, g.targetStageW)
+					})
 				})
 			})
 			if !tk.singleStacked {
@@ -576,44 +582,6 @@ func collabOwnerScopedToolAllowed(store *session.Store, sessionID string, t agen
 	return err == nil && strings.EqualFold(strings.TrimSpace(sum.Owner), wantOwner)
 }
 
-// buildCompactModelPickerTrigger 渲染 28px 紧凑 Ghost 触发按钮（品牌标 + Ink 字色 + 下拉箭头），供侧聊派单卡、派生卡与子智能体设置行复用。
-func buildCompactModelPickerTrigger(st *modelpicker.State, spec modelpicker.TriggerSpec) {
-	if st == nil {
-		return
-	}
-	r, openSig := theme.Reader(), st.OpenSignal()
-	displayMemo := ui.NewMemo(func() string {
-		return modelpicker.DisplayLabel(spec.SelectedID(), spec.Options(), spec.FollowDefaultLabel())
-	})
-	brandMemo := ui.NewMemo(func() kit.ModelBrand {
-		b, _ := modelpicker.SelectedBrand(spec.SelectedID(), spec.Options())
-		return b
-	})
-	inkCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	mutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	primitive.ClickableBox(primitive.ClickableBoxSpec{
-		Key: spec.Key, Label: displayMemo.Get, Tooltip: displayMemo.Get,
-		Tone: primitive.ToneGhost, Radius: primitive.RadiusBtn, Height: theme.HeightMD,
-		Padding: s.Padding(0, theme.Space6, 0, theme.Space8), Align: s.Center,
-		Expanded: openSig.Get, Active: openSig.Get, Disabled: spec.Disabled, Ref: &st.Anchor,
-		ExtraStyle: []s.Attr{s.Shrink(1), s.MinWidth(0), s.Disabled(s.Opacity(0.42))}, OnClick: spec.OnClick,
-		Children: func(_ primitive.InteractiveState) {
-			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4), s.MinWidth(0), s.Shrink(1)).Children(func() {
-				ui.DynamicOn(brandMemo.Get, func(b kit.ModelBrand) {
-					if b != "" {
-						kit.BuildModelBrandIcon(b, 13)
-					}
-				})
-				ui.Text(displayMemo).Style(
-					s.FontSize(theme.FontControl), s.TextColor(inkCol),
-					s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-				)
-				ui.Icon(icons.ChevronDown).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(mutedCol))
-			})
-		},
-	})
-}
-
 func collabModelHarnessID(m state.ComposerModel) string {
 	if !m.EngineMeta().IsExternalEngine() {
 		return ""
@@ -628,14 +596,32 @@ func parseHostBool(payload map[string]any, keys ...string) bool {
 	})
 }
 
+func (a *app) toggleSubagentPanel() {
+	turnhost.ToggleSubagentPanel(
+		&a.App, a.panelCtrl, a.panels.subagentTabs,
+		func(k state.PanelTabKind) { panelframe.TogglePanelKindShortcut(&a.App, &a.panels.frame, k) },
+		a.openSubagentTask,
+	)
+}
+
+func (a *app) handleSubagentPanelToggle(pluginID, slotID string, payload map[string]any) bool {
+	if pluginID != collabsubagents.PluginID || slotID != collabsubagents.PanelSlotID || !parseHostBool(payload, "togglePanel") {
+		return false
+	}
+	// 命令异步返回时，用户可能已经切到另一个会话。
+	sid, _ := payload["sessionId"].(string)
+	if sid == a.ActiveSessionID() && a.isPluginEnabled(pluginID) {
+		a.toggleSubagentPanel()
+	}
+	return true
+}
+
 func (a *app) handleCollabPanelShortcuts(_ string) bool {
 	if a == nil {
 		return false
 	}
 	if a.isPluginEnabled(collabsubagents.PluginID) {
-		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyU, func() {
-			panelframe.TogglePanelKindShortcut(&a.App, &a.panels.frame, state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
-		})
+		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyU, a.toggleSubagentPanel)
 	}
 	if a.isPluginEnabled(collabsidechat.PluginID) {
 		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyS, func() {

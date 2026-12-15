@@ -170,6 +170,7 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 	}
 	retryingStep := false
 	stepEndContinues := 0
+	var thinkingOverride llm.ThinkingEffort
 	var overflow compaction.OverflowState
 	var lastReqAt time.Time
 
@@ -215,6 +216,9 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 		retryingStep = false
 
 		opts := req.Options
+		if thinkingOverride != "" {
+			opts.Thinking = thinkingOverride
+		}
 		if opts.SessionID == "" {
 			opts.SessionID = req.SessionID
 		}
@@ -294,7 +298,10 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 		}
 
 		calls := reply.ToolUses()
-		if handled, cont, stopReason, stopErr, hErr := h.handleAbnormalReply(ctx, req, reply, calls, thinkingMS, stepSpend, cb, recovery, &nextSyntheticNote); handled {
+		handled, cont, stopReason, stopErr, hErr := h.handleAbnormalReply(
+			ctx, req, opts, reply, calls, thinkingMS, stepSpend, cb, recovery, &nextSyntheticNote, &thinkingOverride,
+		)
+		if handled {
 			if hErr != nil {
 				result.Stop = k.FinishTurnStop(ctx, req.SessionID, session.StopReasonError, hErr.Error())
 				return result, hErr
@@ -308,6 +315,7 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 			result.Stop = k.FinishTurnStop(ctx, req.SessionID, stopReason, stopErr)
 			return result, nil
 		}
+		thinkingOverride = ""
 
 		if reply.StopReason != llm.StopToolUse || len(calls) == 0 || k.Registry() == nil {
 			h.recordStepSpend(ctx, req.SessionID, req.ProviderID, req.ModelID, req.Pricing, reply, thinkingMS, 0, 0, 0, stepSpend)
@@ -391,6 +399,6 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 			nextSyntheticNote = stepNote
 		}
 	}
-	result.Stop = k.FinishTurnStop(ctx, req.SessionID, session.StopReasonMaxTurns, locales.LoopOutputLimit())
+	result.Stop = k.FinishTurnStop(ctx, req.SessionID, session.StopReasonMaxTurns, locales.LoopMaxStepsLimit())
 	return result, nil
 }

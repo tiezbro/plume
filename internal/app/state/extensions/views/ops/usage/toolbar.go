@@ -5,6 +5,7 @@ package usage
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -225,4 +226,55 @@ func (st *usageViewState) selectProvider(provider string) {
 	st.providerSig.Set(provider)
 	st.hoveredBucketSig.Set(-1)
 	st.loadReport()
+}
+
+const customDateDebounceDelay = 300 * time.Millisecond
+
+func (st *usageViewState) cancelCustomDateDebounce() {
+	if st.dateTimerCancel != nil {
+		st.dateTimerCancel()
+		st.dateTimerCancel = nil
+	}
+}
+
+func isStrictISODate(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) != len("2006-01-02") {
+		return false
+	}
+	parsed, err := time.Parse("2006-01-02", trimmed)
+	return err == nil && parsed.Format("2006-01-02") == trimmed
+}
+
+func (st *usageViewState) isCustomDateRangeValid() bool {
+	start := strings.TrimSpace(st.startDateSig.Peek())
+	end := strings.TrimSpace(st.endDateSig.Peek())
+	return isStrictISODate(start) && isStrictISODate(end) && start <= end
+}
+
+// scheduleCustomDateChange 仅在起止日期均为完整合法 YYYY-MM-DD 且 start <= end 时即时重查；
+// 键盘输入中间态防抖校验并展示格式提示，避免逐键全量扫账本闪烁。
+func (st *usageViewState) scheduleCustomDateChange() {
+	st.cancelCustomDateDebounce()
+	if st.isCustomDateRangeValid() {
+		st.rangeValidSig.Set(true)
+		st.loadReport()
+		return
+	}
+	if st.ctx == nil {
+		st.rangeValidSig.Set(false)
+		return
+	}
+	st.dateTimerCancel = st.ctx.After(customDateDebounceDelay, func() {
+		st.dateTimerCancel = nil
+		if st.disposed || st.rangeSig.Peek() != rangeIdxCustom {
+			return
+		}
+		if st.isCustomDateRangeValid() {
+			st.rangeValidSig.Set(true)
+			st.loadReport()
+			return
+		}
+		st.rangeValidSig.Set(false)
+	})
 }

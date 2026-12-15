@@ -1,14 +1,12 @@
 // browser_settings.go 实现内置浏览器配置的零互斥锁原子存储 BrowserSettingsStore，
-// 保持与 plugins-data/plume.browser/browser.json 的无损兼容，并提供书签检索与 macOS Chrome Profile 发现。
+// 保持与 plugins-data/plume.browser/browser.json 的无损兼容，并提供书签、起始页应用、自定义搜索引擎与 Chrome Profile 发现。
 package web
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,73 +14,43 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"plume/internal/app/state/extensions/browserdata"
 	"plume/internal/infra/storage/jsonstore"
 )
 
 const (
 	browserSettingsFileName = "browser.json"
 	maxBookmarkCount        = 200
-	defaultSearchEngineID   = "bing"
-	customSearchEngineID    = "custom"
-	defaultCustomSearchTmpl = "https://www.bing.com/search?q=%s"
+	defaultSearchEngineID   = browserdata.DefaultSearchEngineID
+	customSearchEngineID    = browserdata.CustomSearchEngineID
+	defaultCustomSearchTmpl = browserdata.DefaultCustomSearchTmpl
 
 	// EnvChromeUserDataDir 指定 Chrome 用户数据根目录的测试隔离环境变量名；
 	// 显式设置后仅探测该目录，绝不回退 os.UserHomeDir()，设为空或 "none" 时直接返回空配置列表。
 	EnvChromeUserDataDir = "PLUME_CHROME_USER_DATA_DIR"
 )
 
-// SearchEnginePreset 描述内置搜索引擎选项。
-type SearchEnginePreset struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Template string `json:"template"`
-}
-
 // BuiltinSearchEngines 返回所有预置搜索引擎（默认必应）。
-func BuiltinSearchEngines() []SearchEnginePreset {
-	return []SearchEnginePreset{
-		{ID: "bing", Name: "Bing", Template: "https://www.bing.com/search?q=%s"},
-		{ID: "google", Name: "Google", Template: "https://www.google.com/search?q=%s"},
-		{ID: "duckduckgo", Name: "DuckDuckGo", Template: "https://duckduckgo.com/?q=%s"},
-		{ID: "baidu", Name: "Baidu", Template: "https://www.baidu.com/s?wd=%s"},
-	}
-}
+func BuiltinSearchEngines() []SearchEnginePreset { return browserdata.BuiltinSearchEngines() }
 
 // SearchEngineLabel 返回搜索引擎 ID 对应的展示名称。
-func SearchEngineLabel(id string) string {
-	for _, e := range BuiltinSearchEngines() {
-		if e.ID == id {
-			return e.Name
-		}
-	}
-	if strings.EqualFold(id, customSearchEngineID) {
-		return "Custom URL"
-	}
-	return "Bing"
-}
-
-// Bookmark 描述一条用户收藏的书签条目。
-type Bookmark struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	URL   string `json:"url"`
-}
+func SearchEngineLabel(id string) string { return browserdata.SearchEngineLabel(id) }
 
 // BuiltinZoomPresets 返回内置浏览器设置页可选的默认缩放比例挡位。
-func BuiltinZoomPresets() []float64 {
-	return []float64{0.75, 0.9, 1.0, 1.1, 1.25, 1.5}
-}
+func BuiltinZoomPresets() []float64 { return browserdata.BuiltinZoomPresets() }
 
 // BrowserSettings 是 plume.browser 的持久化配置结构（JSON 字段与历史 browser.json 完全兼容）。
 type BrowserSettings struct {
-	DefaultOpenLinks    bool       `json:"defaultOpenLinks"`
-	DefaultZoom         float64    `json:"defaultZoom,omitempty"`
-	SearchEngine        string     `json:"searchEngine"`
-	CustomSearchURL     string     `json:"customSearchUrl,omitempty"`
-	Bookmarks           []Bookmark `json:"bookmarks,omitempty"`
-	ChromeCookieSync    bool       `json:"chromeCookieSync"`
-	ChromeSyncConfirmed bool       `json:"chromeSyncConfirmed,omitempty"`
-	ChromeProfile       string     `json:"chromeProfile,omitempty"`
+	DefaultOpenLinks    bool                 `json:"defaultOpenLinks"`
+	DefaultZoom         float64              `json:"defaultZoom,omitempty"`
+	SearchEngine        string               `json:"searchEngine"`
+	CustomSearchURL     string               `json:"customSearchUrl,omitempty"`
+	CustomSearchEngines []SearchEnginePreset `json:"customSearchEngines,omitempty"`
+	Bookmarks           []Bookmark           `json:"bookmarks,omitempty"`
+	StartPage           StartPageConfig      `json:"startPage,omitempty"`
+	ChromeCookieSync    bool                 `json:"chromeCookieSync"`
+	ChromeSyncConfirmed bool                 `json:"chromeSyncConfirmed,omitempty"`
+	ChromeProfile       string               `json:"chromeProfile,omitempty"`
 }
 
 // DefaultBrowserSettings 返回初始默认浏览器设置。
@@ -91,8 +59,21 @@ func DefaultBrowserSettings() BrowserSettings {
 		DefaultOpenLinks: true,
 		DefaultZoom:      1.0,
 		SearchEngine:     defaultSearchEngineID,
+		StartPage:        browserdata.DefaultStartPageConfig(),
 		ChromeCookieSync: false,
 	}
+}
+
+func cloneBrowserSettings(src BrowserSettings) BrowserSettings {
+	cp := src
+	if len(src.Bookmarks) > 0 {
+		cp.Bookmarks = append([]Bookmark(nil), src.Bookmarks...)
+	}
+	if len(src.CustomSearchEngines) > 0 {
+		cp.CustomSearchEngines = append([]SearchEnginePreset(nil), src.CustomSearchEngines...)
+	}
+	cp.StartPage = src.StartPage.Clone()
+	return cp
 }
 
 // Normalize 清洗并补齐缺失字段，确保配置始终合法。
@@ -105,12 +86,25 @@ func (s BrowserSettings) Normalize() BrowserSettings {
 	} else if out.DefaultZoom > 2.0 {
 		out.DefaultZoom = 2.0
 	}
+	reserved := []string{customSearchEngineID}
+	for _, p := range BuiltinSearchEngines() {
+		reserved = append(reserved, p.ID)
+	}
+	out.CustomSearchEngines = browserdata.NormalizeCustomSearchEngines(out.CustomSearchEngines, reserved)
 	out.SearchEngine = strings.TrimSpace(strings.ToLower(out.SearchEngine))
 	validEngine := out.SearchEngine == customSearchEngineID
 	for _, p := range BuiltinSearchEngines() {
 		if p.ID == out.SearchEngine {
 			validEngine = true
 			break
+		}
+	}
+	if !validEngine {
+		for _, c := range out.CustomSearchEngines {
+			if c.ID == out.SearchEngine {
+				validEngine = true
+				break
+			}
 		}
 	}
 	if !validEngine {
@@ -124,64 +118,25 @@ func (s BrowserSettings) Normalize() BrowserSettings {
 	if out.ChromeProfile != "" && !isSafeChromeProfileDir(out.ChromeProfile) {
 		out.ChromeProfile = ""
 	}
-	if len(out.Bookmarks) > 0 {
-		seen := make(map[string]struct{}, len(out.Bookmarks))
-		cleaned := make([]Bookmark, 0, min(len(out.Bookmarks), maxBookmarkCount))
-		for i, bm := range out.Bookmarks {
-			u := strings.TrimSpace(bm.URL)
-			if u == "" {
-				continue
-			}
-			key := strings.ToLower(u)
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
-			id := strings.TrimSpace(bm.ID)
-			if id == "" {
-				id = fmt.Sprintf("bm-%d", i+1)
-			}
-			title := strings.TrimSpace(bm.Title)
-			if title == "" {
-				title = u
-			}
-			cleaned = append(cleaned, Bookmark{ID: id, Title: title, URL: u})
-			if len(cleaned) >= maxBookmarkCount {
-				break
-			}
-		}
-		out.Bookmarks = cleaned
-	}
+	out.Bookmarks = browserdata.NormalizeBookmarks(out.Bookmarks, maxBookmarkCount)
+	out.StartPage = out.StartPage.Normalize()
 	return out
 }
 
 // SearchURL 根据当前搜索引擎设置把关键词拼成合法搜索 URL。
 func (s BrowserSettings) SearchURL(query string) string {
 	norm := s.Normalize()
-	q := url.QueryEscape(strings.TrimSpace(query))
-	tmpl := defaultCustomSearchTmpl
-	if norm.SearchEngine == customSearchEngineID && norm.CustomSearchURL != "" {
-		tmpl = norm.CustomSearchURL
-	} else {
-		for _, p := range BuiltinSearchEngines() {
-			if p.ID == norm.SearchEngine {
-				tmpl = p.Template
-				break
-			}
+	return browserdata.BuildSearchURL(norm.SearchEngine, norm.CustomSearchURL, norm.CustomSearchEngines, query)
+}
+
+// PluginSearchEngine 将起始页选中的具名引擎投影成插件已有的单模板设置，保留本地引擎列表和原自定义 URL。
+func (s BrowserSettings) PluginSearchEngine() (id, template string) {
+	for _, engine := range s.CustomSearchEngines {
+		if engine.ID == s.SearchEngine {
+			return customSearchEngineID, engine.Template
 		}
 	}
-	switch {
-	case strings.Contains(tmpl, "{query}"):
-		return strings.ReplaceAll(tmpl, "{query}", q)
-	case strings.Contains(tmpl, "%s"):
-		return strings.ReplaceAll(tmpl, "%s", q)
-	default:
-		sep := "?"
-		if strings.Contains(tmpl, "?") {
-			sep = "&"
-		}
-		return tmpl + sep + "q=" + q
-	}
+	return s.SearchEngine, s.CustomSearchURL
 }
 
 // BrowserSettingsStore 提供无互斥锁、线程安全的 browser.json 读写与变更通知。
@@ -210,7 +165,6 @@ func NewBrowserSettingsStore(dataDir string) *BrowserSettingsStore {
 	}
 	s.cur.Store(&def)
 	if s.path != "" {
-		// 构造阶段允许配置文件尚未落盘；启动后可由调用方显式检查 Reload 错误。
 		_ = s.Reload()
 	}
 	return s
@@ -246,11 +200,7 @@ func (s *BrowserSettingsStore) Get() BrowserSettings {
 	if ptr == nil {
 		return DefaultBrowserSettings()
 	}
-	cp := *ptr
-	if len(ptr.Bookmarks) > 0 {
-		cp.Bookmarks = append([]Bookmark(nil), ptr.Bookmarks...)
-	}
-	return cp
+	return cloneBrowserSettings(*ptr)
 }
 
 // Reload 从磁盘重新读取配置。
@@ -295,13 +245,9 @@ func (s *BrowserSettingsStore) Update(fn func(*BrowserSettings)) (BrowserSetting
 			return s.Get(), err
 		}
 	}
-	stored := next
-	if len(next.Bookmarks) > 0 {
-		stored.Bookmarks = append([]Bookmark(nil), next.Bookmarks...)
-	}
+	stored := cloneBrowserSettings(next)
 	s.cur.Store(&stored)
 	<-s.ioSem
-
 	if cbPtr := s.onChange.Load(); cbPtr != nil && *cbPtr != nil {
 		(*cbPtr)(next)
 	}
@@ -314,7 +260,6 @@ func (s *BrowserSettingsStore) AddBookmark(title, rawURL string) (BrowserSetting
 	if u == "" {
 		return s.Get(), errors.New("browser: empty bookmark url")
 	}
-	// 因为书签最终会进入点击打开路径，所以在宿主存储层纵深拦截非 http/https 协议与无主机 URL。
 	parsed, err := url.Parse(u)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Hostname() == "" {
 		return s.Get(), errors.New("browser: bookmark url must use http or https with non-empty host")
@@ -383,15 +328,120 @@ func (s *BrowserSettingsStore) MatchBookmarks(query string, limit int) []Bookmar
 	return out
 }
 
-func isSafeChromeProfileDir(name string) bool {
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" || trimmed != name || trimmed == "." || trimmed == ".." ||
-		strings.Contains(trimmed, "..") || strings.ContainsAny(trimmed, "/\\\x00") ||
-		filepath.Base(trimmed) != trimmed {
-		return false
+// SaveStartPageApp 新增或更新起始页快速导航应用并原子落盘。
+func (s *BrowserSettingsStore) SaveStartPageApp(app StartPageApp) (StartPageApp, BrowserSettings, error) {
+	if _, _, err := browserdata.UpsertStartPageApp(nil, app); err != nil {
+		return StartPageApp{}, s.Get(), err
 	}
-	return !strings.EqualFold(trimmed, "Guest Profile") && !strings.EqualFold(trimmed, "System Profile")
+	var saved StartPageApp
+	st, err := s.Update(func(ds *BrowserSettings) {
+		ds.StartPage.AppsInitialized = true
+		if up, nextApps, uErr := browserdata.UpsertStartPageApp(ds.StartPage.Apps, app); uErr == nil {
+			saved = up
+			ds.StartPage.Apps = nextApps
+		}
+	})
+	return saved, st, err
 }
+
+// DeleteStartPageApp 按 ID 删除起始页快速导航应用并原子落盘。
+func (s *BrowserSettingsStore) DeleteStartPageApp(id string) (BrowserSettings, error) {
+	if strings.TrimSpace(id) == "" {
+		return s.Get(), nil
+	}
+	return s.Update(func(ds *BrowserSettings) {
+		ds.StartPage.AppsInitialized = true
+		ds.StartPage.Apps = browserdata.DeleteStartPageAppFromSlice(ds.StartPage.Apps, id)
+	})
+}
+
+// ReorderStartPageApps 将指定 ID 的应用移动到目标索引位置并原子落盘。
+func (s *BrowserSettingsStore) ReorderStartPageApps(fromID, toID string) (BrowserSettings, error) {
+	if strings.TrimSpace(fromID) == "" || strings.TrimSpace(toID) == "" || fromID == toID {
+		return s.Get(), nil
+	}
+	return s.Update(func(ds *BrowserSettings) {
+		ds.StartPage.Apps = browserdata.ReorderStartPageAppsInSlice(ds.StartPage.Apps, fromID, toID)
+	})
+}
+
+// UpdateStartPageBackground 原子更新起始页背景与虚化设置。
+func (s *BrowserSettingsStore) UpdateStartPageBackground(fn func(*StartPageBackground)) (BrowserSettings, error) {
+	return s.Update(func(ds *BrowserSettings) {
+		if fn != nil {
+			fn(&ds.StartPage.Background)
+		}
+		ds.StartPage.Background = ds.StartPage.Background.Normalize()
+	})
+}
+
+// SetSearchEngine 切换当前生效的搜索引擎 ID 并原子落盘。
+func (s *BrowserSettingsStore) SetSearchEngine(engineID string) (BrowserSettings, error) {
+	id := strings.ToLower(strings.TrimSpace(engineID))
+	return s.Update(func(ds *BrowserSettings) { ds.SearchEngine = id })
+}
+
+// AddCustomSearchEngine 新增自定义搜索引擎并可选切换为当前引擎。
+func (s *BrowserSettingsStore) AddCustomSearchEngine(name, template string, activate bool) (SearchEnginePreset, BrowserSettings, error) {
+	cleanName := browserdata.ClampRunes(strings.TrimSpace(name), 32)
+	cleanTmpl, err := browserdata.NormalizeSearchTemplate(template)
+	if cleanName == "" || err != nil {
+		return SearchEnginePreset{}, s.Get(), errors.New("browser: invalid custom search engine")
+	}
+	created := SearchEnginePreset{ID: "eng-" + browserdata.RandomHex(5), Name: cleanName, Template: cleanTmpl}
+	st, saveErr := s.Update(func(ds *BrowserSettings) {
+		ds.CustomSearchEngines = append(ds.CustomSearchEngines, created)
+		if activate {
+			ds.SearchEngine = created.ID
+		}
+	})
+	return created, st, saveErr
+}
+
+// RemoveCustomSearchEngine 删除自定义搜索引擎；若正好为当前引擎则自动回退默认必应。
+func (s *BrowserSettingsStore) RemoveCustomSearchEngine(id string) (BrowserSettings, error) {
+	target := strings.ToLower(strings.TrimSpace(id))
+	if target == "" {
+		return s.Get(), nil
+	}
+	return s.Update(func(ds *BrowserSettings) {
+		kept := ds.CustomSearchEngines[:0]
+		for _, eng := range ds.CustomSearchEngines {
+			if eng.ID != target {
+				kept = append(kept, eng)
+			}
+		}
+		ds.CustomSearchEngines = kept
+		if ds.SearchEngine == target {
+			ds.SearchEngine = defaultSearchEngineID
+		}
+	})
+}
+
+// StartPageAssetDir 返回起始页本地图片资产目录（<dataDir>/plugins-data/plume.browser/startpage/<kind>）。
+func (s *BrowserSettingsStore) StartPageAssetDir(kind string) string {
+	p := s.Path()
+	if p == "" {
+		return ""
+	}
+	sub := "icons"
+	if kind == "bg" {
+		sub = "bg"
+	}
+	return filepath.Join(filepath.Dir(p), "startpage", sub)
+}
+
+// SaveStartPageAsset 将用户上传或抓取的图片字节安全原子写入对应起始页资产目录并返回安全文件名。
+func (s *BrowserSettingsStore) SaveStartPageAsset(kind, ext string, data []byte) (string, error) {
+	return browserdata.SaveStartPageAssetToDir(s.StartPageAssetDir(kind), kind, ext, data)
+}
+
+// ReadStartPageAsset 从起始页本地资产目录安全读取图片字节（严格防路径穿越与软链逃逸）。
+func (s *BrowserSettingsStore) ReadStartPageAsset(kind, fileName string) ([]byte, error) {
+	return browserdata.ReadStartPageAssetFromDir(s.StartPageAssetDir(kind), kind, fileName)
+}
+
+func isSafeChromeProfileDir(name string) bool { return browserdata.IsSafeChromeProfileDir(name) }
 
 type chromeLocalState struct {
 	Profile struct {
@@ -580,69 +630,4 @@ func pickActiveChromeProfile(lastUsed string, lastActive []string, profiles []Ch
 		return lastUsed
 	}
 	return "Default"
-}
-
-func (s *Service) initChromeCleanupIndex() {
-	if s == nil || s.browserSettings == nil || s.browserSyncer == nil {
-		return
-	}
-	settingsPath := s.browserSettings.Path()
-	if settingsPath == "" {
-		return
-	}
-	if err := s.browserSyncer.LoadCleanupIndex(filepath.Join(filepath.Dir(settingsPath), "chrome-cleanup.json")); err != nil {
-		log.Printf("browser chrome cleanup index load error: %v", err)
-		errCopy := err
-		s.cleanupIndexErr.Store(&errCopy)
-	}
-}
-
-// CleanupIndexError 返回启动加载 Chrome 清理索引时捕获的脱敏错误（无错为 nil）。
-func (s *Service) CleanupIndexError() error {
-	if s == nil {
-		return nil
-	}
-	if ptr := s.cleanupIndexErr.Load(); ptr != nil {
-		return *ptr
-	}
-	return nil
-}
-
-// ConsumeCleanupIndexError 原子读取并清除一次启动期清理索引异常，供宿主展示单次告警提示。
-func (s *Service) ConsumeCleanupIndexError() error {
-	if s == nil {
-		return nil
-	}
-	if ptr := s.cleanupIndexErr.Swap(nil); ptr != nil {
-		return *ptr
-	}
-	return nil
-}
-
-// LifeCtx 返回受桌面 WebView 宿主服务生命周期约束的根上下文。
-func (s *Service) LifeCtx() context.Context {
-	if s == nil || s.lifeCtx == nil {
-		return context.Background()
-	}
-	return s.lifeCtx
-}
-
-// ReconcileChromeSyncOnStartup 按持久化设置与清理索引状态准备启动自恢复或残留项清理动作。
-func (s *Service) ReconcileChromeSyncOnStartup() func(context.Context) error {
-	if s == nil || s.closed.Load() || s.browserSettings == nil || s.browserSyncer == nil {
-		return nil
-	}
-	cur := s.browserSettings.Get()
-	st := s.browserSyncer.Status()
-	switch {
-	case cur.ChromeCookieSync && cur.ChromeSyncConfirmed && !st.Paused:
-		if s.browserSyncer.IsPolling() {
-			return nil
-		}
-		return s.browserSyncer.RequestConfiguration(true, cur.ChromeProfile)
-	case !cur.ChromeCookieSync && st.SyncedCount > 0:
-		return s.browserSyncer.RequestConfiguration(false, cur.ChromeProfile)
-	default:
-		return nil
-	}
 }

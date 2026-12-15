@@ -334,13 +334,7 @@ func (o *OpenAIChat) newRequest(ctx context.Context, history []llm.Message, opts
 }
 
 func (o *OpenAIChat) newRequestCompat(ctx context.Context, providerID string, history []llm.Message, opts llm.StreamOptions) (*http.Request, llm.SentParams, error) {
-	maxTokens := opts.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = o.config.MaxTokens
-	}
-	if maxTokens <= 0 {
-		maxTokens = llm.DefaultMaxTokens
-	}
+	maxTokens := resolveOpenAIMaxTokens(o.config.MaxTokens, opts)
 
 	replay := llm.GetReasoningReplay(providerID, o.config.Model)
 	padMissing := llm.PadsMissingReasoning(providerID, o.config.Model)

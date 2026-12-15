@@ -124,6 +124,7 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	m.mu.Unlock()
 
 	m.teardownAll(evicted, "lru_evicted")
+	m.attachSurfaceReadyGuard(mountCtx, handle.WebView(), norm.SurfaceID, mountSeq)
 	if lErr := handle.LoadURL(SurfaceURL(norm.PluginID, norm.SurfaceID, norm.Entry)); lErr != nil {
 		mountCancel()
 		m.rollbackMounted(norm.SurfaceID, handle, lErr)

@@ -270,3 +270,24 @@ func ResolveTerminalFileLink(a *state.App, h *Host, tabID int, raw string) (stri
 func NewTerminalExecutor(a *state.App, h *Host) *Executor {
 	return NewExecutor(a, h)
 }
+
+// InspectContext 返回指定终端标签页的只读上下文摘要（工作目录、标题与运行态）。
+func InspectContext(h *Host, tabID int) (cwd, title, status string, ok bool) {
+	st := h.tab(tabID)
+	if st == nil {
+		return "", "", "", false
+	}
+	switch {
+	case st.Exited:
+		status = "exited"
+	case st.Term != nil:
+		status = "running"
+	default:
+		status = "idle"
+	}
+	title = st.CustomTitle
+	if strings.TrimSpace(title) == "" {
+		title = st.Title
+	}
+	return st.Dir, title, status, true
+}

@@ -289,10 +289,48 @@ func (h *DefaultHarness) prepareSimpleStepContext(
 	return preparedStepContext{System: sys, Messages: msgs, Tools: toolDefs, ToolMetas: toolMetas, Sections: secs}
 }
 
+// appendPanelContextToLastUserMsg 将主线程拍齐的 <workspace_panel_state> 仅附加到发往模型的
+// 最新一条非 tool_result 用户消息副本末尾：不污染静态 SystemPrompt（守住前缀缓存），不落盘 SQLite，
+// 且在同一轮多步工具调用期间位置稳定，避免步骤间反复击穿前缀缓存。
+func appendPanelContextToLastUserMsg(msgs []llm.Message, panelCtx string) []llm.Message {
+	panelCtx = strings.TrimSpace(panelCtx)
+	if panelCtx == "" {
+		return msgs
+	}
+	target := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != llm.RoleUser {
+			continue
+		}
+		hasToolResult := false
+		for _, blk := range msgs[i].Content {
+			if blk.Type == "tool_result" {
+				hasToolResult = true
+				break
+			}
+		}
+		if !hasToolResult {
+			target = i
+			break
+		}
+	}
+	out := slices.Clone(msgs)
+	if target < 0 {
+		return append(out, syntheticMidTurnMessage(panelCtx))
+	}
+	msgCopy := out[target]
+	msgCopy.Content = append(slices.Clone(msgCopy.Content), llm.Content{Type: "text", Text: panelCtx})
+	out[target] = msgCopy
+	return out
+}
+
 func (h *DefaultHarness) applyStepModelHooks(
 	ctx context.Context, req agent.TurnRequest, perm agent.PermissionMode,
 	sections []prompt.Section, msgs []llm.Message, promptAppendCtx string, hooks []agent.Hook,
 ) ([]prompt.Section, []llm.Message, bool) {
+	if strings.TrimSpace(req.PanelContext) != "" {
+		msgs = appendPanelContextToLastUserMsg(msgs, req.PanelContext)
+	}
 	if strings.TrimSpace(promptAppendCtx) != "" {
 		msgs = append(slices.Clone(msgs), syntheticMidTurnMessage(promptAppendCtx))
 	}

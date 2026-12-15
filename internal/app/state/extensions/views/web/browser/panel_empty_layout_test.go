@@ -108,16 +108,16 @@ func TestBrowserEmptyStartSearchAdaptiveLayout(t *testing.T) {
 		t.Fatalf("宽面板（1000px）工具栏不应展示收纳用的「更多」按钮")
 	}
 
-	// 3. 矮面板（460×240）叠加 8 条书签：紧凑顶对齐 + 滚动兜底，搜索框与标题不因多书签向上越界裁切。
+	// 3. 矮面板（460×240）叠加 8 条书签：紧凑顶对齐 + 滚动兜底，搜索框与快捷应用不因多书签向上越界裁切。
 	shortTester, short := renderEmptyStart(t, 460, 240, 8)
-	if short.Y < 72-tol || short.Y+short.H > 240+tol {
+	if short.Y < 70-tol || short.Y+short.H > 240+tol {
 		t.Fatalf("矮面板多书签下搜索框越界: rect=%+v panelH=240", short)
 	}
-	if titleRect, ok := shortTester.Find(mZH.BrowserEmptyTitle()); !ok || titleRect.Y < 72-tol {
-		t.Fatalf("矮面板多书签下空态标题被顶出视口: ok=%v rect=%+v", ok, titleRect)
+	if ghRect, ok := shortTester.Find("GitHub"); !ok || ghRect.Y < 70-tol {
+		t.Fatalf("矮面板多书签下快捷导航图标被顶出视口: ok=%v rect=%+v", ok, ghRect)
 	}
-	if shortTester.HasText(mZH.BrowserEmptySubtitle()) {
-		t.Fatalf("矮面板（可用高 < 210）应隐藏次要副标题避免挤压，texts=%q", shortTester.Texts())
+	if shortTester.HasText(mZH.BrowserEmptyTitle()) {
+		t.Fatalf("新版起始页不应再渲染冗余的「内置浏览器」标题，texts=%q", shortTester.Texts())
 	}
 
 	// 4. 窄面板（280px）在已打开标签页下点击「更多」可展开次级操作，并无缝切到视口预设浮层。
@@ -167,7 +167,7 @@ func TestBrowserEmptyStartSearchAdaptiveLayout(t *testing.T) {
 	if moreTester.HasText(mZH.BrowserDevTools()) {
 		t.Fatalf("切到视口预设后「更多」浮层应已关闭，texts=%q", moreTester.Texts())
 	}
-	if err := moreTester.Click(mZH.BrowserViewportMobile()); err != nil {
+	if err := moreTester.Click(splitViewportPresetTitle(mZH.BrowserViewportMobile(), "390×844")); err != nil {
 		t.Fatalf("点击视口预设选项失败：%v", err)
 	}
 	moreTester.Frame()

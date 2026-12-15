@@ -438,6 +438,22 @@ func resolveTodoFailureSummary(view *state.SessionView, toolErr string) string {
 	}
 	return toolErr
 }
+
+type todoCardMotionState struct {
+	lastSID                string
+	hadOpen, pendingAppear bool
+}
+
+func (m *todoCardMotionState) recordEmpty(sid string) {
+	m.lastSID, m.hadOpen, m.pendingAppear = sid, false, false
+}
+
+func (m *todoCardMotionState) recordVisible(sid string) {
+	if !m.hadOpen {
+		m.pendingAppear = m.lastSID == sid
+	}
+	m.lastSID, m.hadOpen = sid, true
+}
 func planSessionKey(view *state.SessionView, sid string) string {
 	if s := strings.TrimSpace(sid); s != "" {
 		return s
@@ -528,7 +544,7 @@ func HasVisiblePlanCard(a *state.App, view *state.SessionView, sid string) bool 
 		return true
 	}
 	if a != nil {
-		if envState := a.EnvCardStateFor(a.CurrentWindow().RenderPane); envState != nil && envState.RightPlanDocked && HasRightDockedPlan(a, view, sid) {
+		if envState := a.EnvCardStateFor(a.CurrentWindow().RenderPane); envState != nil && envState.IsRightPlanDocked() && HasRightDockedPlan(a, view, sid) {
 			return true
 		}
 	}

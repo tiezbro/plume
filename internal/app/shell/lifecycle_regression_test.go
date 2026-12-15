@@ -46,6 +46,25 @@ func TestRefreshProjectConfigForDedupesInFlightCWD(t *testing.T) {
 	h.applyUntil("加载项目配置", func() bool { return h.app.Workspace.ProjectCfgLoaded })
 }
 
+func TestWorkspacePanelSnapshotIsolatesDraftPopouts(t *testing.T) {
+	h := newHarness(t)
+	h.app.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow { return &fakePopoutWindow{} }
+	for _, sid := range []string{"existing", ""} {
+		h.app.ActivePane().SessionID = sid
+		h.app.CommitActiveSession(sid)
+		h.app.panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: sid})
+		ref, ok := h.app.panelCtrl.Open(panelframe.OpenRequest{Kind: state.PanelFiles, OpenPanel: true})
+		if !ok {
+			t.Fatalf("无法为会话 %q 打开文件面板", sid)
+		}
+		deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, ref.ID)
+		tabs := h.app.snapshotWorkspacePanelState(sid).PopoutTabs
+		if len(tabs) != 1 || tabs[0].ID != ref.ID {
+			t.Fatalf("会话 %q 应只采集弹窗 %d，实际 %+v", sid, ref.ID, tabs)
+		}
+	}
+}
+
 func TestCleanupSessionPanelsClosesAllPopoutWindows(t *testing.T) {
 	h := newHarness(t)
 	fw1, fw2, fw3, fwOther := &fakePopoutWindow{}, &fakePopoutWindow{}, &fakePopoutWindow{}, &fakePopoutWindow{}

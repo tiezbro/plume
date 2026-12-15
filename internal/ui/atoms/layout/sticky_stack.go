@@ -311,7 +311,13 @@ func (st *TwoLevelStickyController) Sync() {
 		return
 	}
 	sy, maxY := ui.Untrack(st.scroll.Y), ui.Untrack(st.scroll.MaxY)
-	lay := ComputeTwoLevelSticky(scb.Y, sy, maxY, snapshotStickyEntries(st.l1Entries), snapshotStickyEntries(st.l2Entries))
+	l1Bands := snapshotStickyEntries(st.l1Entries)
+	if len(st.l1Entries) > 0 && len(l1Bands) == 0 {
+		// 因为树结构刚重建时新注册分组头尚未经历首次排版（Bounds.H == 0），若此刻用空切片写回
+		// Pair 与 TopClear 会造成吸顶条与顶部裁剪 1 帧闪空，所以保留上一帧状态等待 c.Post(st.Sync) 接管。
+		return
+	}
+	lay := ComputeTwoLevelSticky(scb.Y, sy, maxY, l1Bands, snapshotStickyEntries(st.l2Entries))
 
 	nextPair := StickyPair{L1ID: lay.L1ID, L2ID: lay.L2ID, L1H: lay.L1Height, L2H: lay.L2Height}
 	if st.Pair.Peek() != nextPair {

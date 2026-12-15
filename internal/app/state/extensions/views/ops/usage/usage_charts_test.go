@@ -249,7 +249,8 @@ func TestUsageHeatmapHoverFutureSkipAndStackedHiddenSeriesHoverRecalc(t *testing
 	tester.MoveTo(ui.Point{X: 1, Y: 1})
 	tester.Frame()
 
-	// 4. 悬停堆叠柱状图第 0 桶（12-04：claude-4=1000 + gpt-5=500 + other=100 = 1.6K）。
+	// 4. 悬停堆叠柱状图第 0 桶（12-04：claude-4=1000 + gpt-5=500 + other=100 = 1.6K），
+	// 验证毛玻璃跟随浮窗展示日期、合计、降序系列明细与请求数（取代旧版顶栏单行 stacked-tip）。
 	legRect, okLeg := tester.Find("claude-4")
 	if !okLeg {
 		t.Fatal("未定位到堆叠图例 claude-4")
@@ -257,19 +258,21 @@ func TestUsageHeatmapHoverFutureSkipAndStackedHiddenSeriesHoverRecalc(t *testing
 	plotY := legRect.Y - 12 - 98
 	tester.MoveTo(ui.Point{X: 300, Y: plotY})
 	tester.Frame()
-	if !tester.HasText("12-04 · 1.6K (2 req)") {
-		t.Fatalf("悬停 12-04 桶应展示 1.6K 合计，texts=%v", tester.Texts())
+	for _, want := range []string{"1.6K", "1.0K", "500", "100", "2 " + m.UsageReqUnit()} {
+		if !tester.HasText(want) {
+			t.Fatalf("悬停 12-04 桶浮窗缺少预期明细 %q，texts=%v", want, tester.Texts())
+		}
 	}
 
-	// 5. 本地隐藏 claude-4（1000）后再次悬停 12-04 桶，提示合计必须即时降为 600（零 RPC）。
+	// 5. 本地隐藏 claude-4（1000）后再次悬停 12-04 桶，浮窗合计必须即时降为 600（零 RPC）。
 	if err := tester.Click("claude-4"); err != nil {
 		t.Fatalf("点击隐藏 claude-4 失败: %v", err)
 	}
 	tester.Frame()
 	tester.MoveTo(ui.Point{X: 300, Y: plotY})
 	tester.Frame()
-	if !tester.HasText("12-04 · 600 (2 req)") {
-		t.Fatalf("隐藏 claude-4 后 12-04 桶悬停提示应重算为 600，texts=%v", tester.Texts())
+	if !tester.HasText("600") || tester.HasText("1.6K") {
+		t.Fatalf("隐藏 claude-4 后 12-04 桶浮窗合计应重算为 600，texts=%v", tester.Texts())
 	}
 
 	assertCleanReactive(t, tester)
@@ -350,13 +353,14 @@ func TestUsageMustFixSmallCostMaxYSingleReadoutCustomDateDebounceAndExportRetry(
 	tester.Frame()
 	tester.Frame()
 
-	// 1. 切换费用指标（小额 $0.05）：Y 轴上界保持 $0.05 而非被 1.0 压扁，悬停仅出现单一顶栏读数（无柱上重复读数）。
+	// 1. 切换费用指标（小额 $0.05）：niceMax 规整为干净 $0.06 / $0.04 / $0.02 / $0（绝不被 1.0 压扁），
+	// 悬停时仅通过单一毛玻璃浮窗展示合计与明细（无顶栏重复 stacked-tip）。
 	if err := tester.Click(m.UsageMetricCost()); err != nil {
 		t.Fatalf("切换费用指标失败: %v", err)
 	}
 	tester.Frame()
-	if !tester.HasText("$0.05") || tester.HasText("$1.00") {
-		t.Fatalf("小额费用柱图 maxY 不得被兜底 1.0 压扁，texts=%v", tester.Texts())
+	if !tester.HasText("$0.06") || tester.HasText("$1.00") {
+		t.Fatalf("小额费用柱图 Y 轴应经 niceMax 规整为 $0.06 且不得被 1.0 压扁，texts=%v", tester.Texts())
 	}
 	legRect, okLeg := tester.Find("claude-4")
 	if !okLeg {
@@ -364,15 +368,14 @@ func TestUsageMustFixSmallCostMaxYSingleReadoutCustomDateDebounceAndExportRetry(
 	}
 	tester.MoveTo(ui.Point{X: 300, Y: legRect.Y - 12 - 98})
 	tester.Frame()
-	readout := "12-04 · $0.05 (2 req)"
-	readoutHits := 0
+	popoverHits := 0
 	for _, txt := range tester.Texts() {
-		if txt == readout {
-			readoutHits++
+		if txt == "$0.05" {
+			popoverHits++
 		}
 	}
-	if readoutHits != 1 {
-		t.Fatalf("悬停柱图读数应仅在顶栏展示 1 次（禁止柱上重复浮标），want=1 got=%d texts=%v", readoutHits, tester.Texts())
+	if popoverHits != 1 || !tester.HasText("2 "+m.UsageReqUnit()) {
+		t.Fatalf("悬停柱图应在单一毛玻璃浮窗展示 1 次 $0.05 合计及请求数，want=1 got=%d texts=%v", popoverHits, tester.Texts())
 	}
 
 	// 2. 供应商下拉按 Esc 关闭自身，恢复默认 Esc 处理。

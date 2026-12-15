@@ -300,8 +300,10 @@ func (p *browserPlugin) rpcNavigate(
 		return pluginapi.WebSurfaceActionResponse{OK: true, Refresh: true, ActiveID: openResp.Tab.ID}, nil
 
 	case "search":
-		st := p.loadCachedSettings(ctx, host)
-		searchURL := buildSearchURL(st, req.Query)
+		searchURL, err := buildSearchURL(ctx, cli, req.Query)
+		if err != nil {
+			return pluginapi.WebSurfaceActionResponse{}, err
+		}
 		openResp, err := cli.Open(ctx, pluginapi.WebBrowserOpenRequest{
 			SessionID: sessionID,
 			URL:       searchURL,

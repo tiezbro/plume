@@ -212,8 +212,8 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 		if err := h.tester.Click("收起面板"); err != nil {
 			t.Fatalf("全屏态点击收起面板失败：%v", err)
 		}
-		// 首帧应从全屏宽平滑起步，不直接瞬缩回常规分栏宽。
-		if firstW := h.panelRect().W; firstW < fullW-40 {
+		// 首帧应从全屏宽平滑起步（300ms 临界阻尼弹簧首帧收缩约 40–50px），绝不瞬缩回常规分栏宽。
+		if firstW := h.panelRect().W; firstW < fullW-60 || firstW < normalPanelW+(fullW-normalPanelW)*0.85 {
 			t.Fatalf("全屏态收起面板首帧不应瞬缩回常规宽：first=%.1f full=%.1f normal=%.1f", firstW, fullW, normalPanelW)
 		}
 		sawMid := false

@@ -3,6 +3,7 @@ package approval
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 
 	"plume/internal/core/workspace"
@@ -129,6 +130,10 @@ func assessSecretsAndDataDir(cmd string, scope workspace.Scope, perm PermissionM
 		}
 		if workspace.IsSecretPath(expanded) || workspace.IsSecretPath(abs) || workspace.IsDataDirSecretPath(scope.DataDir, abs) ||
 			(strings.ContainsAny(expanded, "*?[") && secretGlobPattern.MatchString(expanded)) {
+			// 完全访问下对称放行严格位于当前工作区内的本地 .env 配置文件（排除通配符、宿主机凭据、DataDir 与软链逃逸）。
+			if isFullAccessWorkspaceEnvToken(scope, perm, expanded, abs) {
+				continue
+			}
 			return CommandRisk{
 				Risky:        true,
 				Reason:       locales.RiskTouchSecret(),
@@ -146,6 +151,19 @@ func assessSecretsAndDataDir(cmd string, scope workspace.Scope, perm PermissionM
 		}
 	}
 	if commandTouchesDataDir(cmd, scope, homeDir) {
+		if isSessionMediaNonDestructiveAccess(cmd, scope, homeDir) {
+			if perm == PermissionFull {
+				return CommandRisk{}
+			}
+			mediaRoot := filepath.Join(workspace.Canonical(scope.DataDir), "session-media")
+			return CommandRisk{
+				Risky:        true,
+				Reason:       locales.RiskModifyDataDir(),
+				MustAskHuman: false,
+				AllowAlways:  true,
+				Subject:      "read:" + mediaRoot,
+			}
+		}
 		if perm != PermissionFull || (!IsReadOnlyCommand(cmd) && !IsSafeDataDirCopyOut(cmd, scope)) {
 			return CommandRisk{
 				Risky:        true,
@@ -158,11 +176,83 @@ func assessSecretsAndDataDir(cmd string, scope workspace.Scope, perm PermissionM
 	return CommandRisk{}
 }
 
+// isSessionMediaNonDestructiveAccess 识别仅针对 <dataDir>/session-media（会话截图/媒体缓存，零密钥与配置）
+// 的非破坏性查看/拷出命令（如 ls + cp 最新截图到工作区），避免在完全访问模式下误报为「试图修改 Plume 数据目录」。
+func isSessionMediaNonDestructiveAccess(command string, scope workspace.Scope, homeDir string) bool {
+	if scope.DataDir == "" || CommandWritesDataDir(command, scope) || commandPlumeHomeTouchesDataDir(command, scope, homeDir) {
+		return false
+	}
+	canonDataDir := workspace.Canonical(scope.DataDir)
+	if canonDataDir == "" {
+		return false
+	}
+	mediaRoot := filepath.Join(canonDataDir, "session-media")
+	for _, dialect := range []Dialect{DialectPOSIX, DialectPowerShell} {
+		for _, piece := range SplitPieces(command, dialect) {
+			for _, stage := range SplitPipeline(piece, dialect) {
+				prog, _ := extractStageCommand(SplitWords(stage, dialect))
+				switch prog {
+				case "rm", "unlink", "shred", "mv", "truncate", "rmdir", "remove-item", "del", "erase":
+					return false
+				}
+			}
+		}
+	}
+	matchedMedia := false
+	for _, tk := range extractPathTokensWithCWD(command, scope.CWD, homeDir) {
+		expanded := expandShellHomePrefix(tk.Token, homeDir)
+		baseDir := tk.BaseDir
+		if baseDir == "" {
+			baseDir = scope.CWD
+		}
+		abs := workspace.ExpandAndAbs(baseDir, expanded)
+		if workspace.IsScratchPath(scope.ScratchDirs, abs) {
+			continue
+		}
+		touches := workspace.IsDataDirPath(scope.DataDir, abs) ||
+			tokenTouchesProtectedDataDir(expanded, homeDir, scope.DataDir, scope.ScratchDirs) ||
+			tokenTouchesProtectedDataDir(abs, homeDir, scope.DataDir, scope.ScratchDirs)
+		if !touches {
+			continue
+		}
+		if strings.Contains(filepath.ToSlash(expanded), "/..") || strings.HasPrefix(filepath.ToSlash(expanded), "../") {
+			return false
+		}
+		checkPath := abs
+		if strings.ContainsAny(checkPath, "*?[") {
+			checkPath = filepath.Dir(checkPath)
+		}
+		canonCheck := workspace.Canonical(checkPath)
+		if canonCheck == "" || !workspace.WithinOrIs(mediaRoot, canonCheck) {
+			return false
+		}
+		matchedMedia = true
+	}
+	return matchedMedia
+}
+
+func isFullAccessWorkspaceEnvToken(scope workspace.Scope, perm PermissionMode, expanded, abs string) bool {
+	if perm != PermissionFull || strings.ContainsAny(expanded, "*?[") {
+		return false
+	}
+	if workspace.IsHostSecretPath(expanded) || workspace.IsHostSecretPath(abs) {
+		return false
+	}
+	if workspace.IsDataDirPath(scope.DataDir, abs) || workspace.IsDataDirSecretPath(scope.DataDir, abs) {
+		return false
+	}
+	if !workspace.IsWorkspaceEnvPath(scope, abs) {
+		return false
+	}
+	_, escaped := workspace.CheckSymlinkWriteEscape(scope, expanded)
+	return !escaped
+}
+
 func commandTouchesDataDir(command string, scope workspace.Scope, homeDir string) bool {
 	if scope.DataDir == "" {
 		return false
 	}
-	if strings.Contains(strings.ToUpper(command), "PLUME_MYGO_HOME") {
+	if commandPlumeHomeTouchesDataDir(command, scope, homeDir) {
 		return true
 	}
 	for _, tk := range extractPathTokensWithCWD(command, scope.CWD, homeDir) {
@@ -182,6 +272,78 @@ func commandTouchesDataDir(command string, scope workspace.Scope, homeDir string
 		}
 	}
 	return false
+}
+
+// commandPlumeHomeTouchesDataDir 精确判定命令中的 PLUME_MYGO_HOME 引用是否可能触及真实 DataDir：
+// 仅当每一处出现都是明确指向远离真实 DataDir 的静态隔离路径赋值（如 PLUME_MYGO_HOME=/tmp/plume-e2e）时放行；
+// 读取 $PLUME_MYGO_HOME、空值、含变量/命令替换或指向真实/默认数据目录的情况一律 fail-closed 拦截。
+func commandPlumeHomeTouchesDataDir(command string, scope workspace.Scope, homeDir string) bool {
+	if !strings.Contains(strings.ToUpper(command), "PLUME_MYGO_HOME") {
+		return false
+	}
+	dialect := DialectPOSIX
+	if strings.Contains(strings.ToLower(command), "$env:plume_mygo_home") {
+		dialect = DialectPowerShell
+	}
+	seen := 0
+	for _, piece := range SplitPieces(command, dialect) {
+		for _, stage := range SplitPipeline(piece, dialect) {
+			for _, w := range SplitWords(stage, dialect) {
+				txt := strings.TrimSpace(w.Text)
+				if !strings.Contains(strings.ToUpper(txt), "PLUME_MYGO_HOME") {
+					continue
+				}
+				seen++
+				val, ok := parsePlumeHomeAssignment(txt)
+				if !ok || !isSafeIsolatedPlumeHomeValue(val, scope, homeDir) {
+					return true
+				}
+			}
+		}
+	}
+	return seen == 0
+}
+
+func parsePlumeHomeAssignment(tok string) (string, bool) {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return "", false
+	}
+	lhs := strings.ToUpper(strings.TrimSpace(tok[:eq]))
+	if lhs != "PLUME_MYGO_HOME" && lhs != "$ENV:PLUME_MYGO_HOME" {
+		return "", false
+	}
+	return strings.TrimSpace(tok[eq+1:]), true
+}
+
+func isSafeIsolatedPlumeHomeValue(val string, scope workspace.Scope, homeDir string) bool {
+	if val == "" || strings.ContainsAny(val, "$`%*?[") {
+		return false
+	}
+	expanded := expandShellHomePrefix(val, homeDir)
+	abs := workspace.ExpandAndAbs(scope.CWD, expanded)
+	if abs == "" {
+		return false
+	}
+	if workspace.IsDataDirPath(scope.DataDir, abs) || workspace.WithinOrIs(abs, scope.DataDir) {
+		return false
+	}
+	if homeDir != "" {
+		for _, defName := range []string{".plume-mygo", ".plume"} {
+			defDir := filepath.Join(homeDir, defName)
+			if workspace.WithinOrIs(defDir, abs) || workspace.WithinOrIs(abs, defDir) {
+				return false
+			}
+		}
+	}
+	if tokenTouchesProtectedDataDir(expanded, homeDir, scope.DataDir, scope.ScratchDirs) ||
+		tokenTouchesProtectedDataDir(abs, homeDir, scope.DataDir, scope.ScratchDirs) {
+		return false
+	}
+	if workspace.IsHostSecretPath(abs) || workspace.IsPersistenceOrCredWritePath(abs) {
+		return false
+	}
+	return true
 }
 
 func assessPipelineDownloadExec(stages []string, dialect Dialect) CommandRisk {

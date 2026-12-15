@@ -540,7 +540,9 @@ func TestUpdaterOpenAtLoginAndRecentSessionsTray(t *testing.T) {
 	h.app.Settings.SettingsSection = state.SecGeneral
 	h.notifyAll()
 	h.settle()
-	h.tester.Scroll(ui.Point{X: 500, Y: 400}, 0, 800)
+	h.tester.Scroll(ui.Point{X: 600, Y: 400}, 0, 1400)
+	h.settle()
+	h.tester.Scroll(ui.Point{X: 600, Y: 400}, 0, 800)
 	h.settle()
 	swInfo, ok := h.tester.AccessByRole(ui.RoleSwitch, "开机时启动")
 	if !ok {

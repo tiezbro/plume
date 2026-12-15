@@ -119,9 +119,10 @@ func buildLiveRing(
 			paintNeedsInputRing(painter, cx, cy, cur.Accent, pingProgress)
 		case StateDone:
 			doneDiscCol := cur.Ok.MixOklab(s.RGB(0, 0, 0), theme.Lerp(0.32, 0.20, cur.DarkMix))
-			paintDoneRing(painter, cx, cy, doneDiscCol, cur.OnAccent, checkAnim.Peek())
+			// 对勾笔画色按绿盘自身背景算，OnAccent 是强调色墨色，亮强调色下会画出暗勾。
+			paintDoneRing(painter, cx, cy, doneDiscCol, theme.GlyphInk(doneDiscCol), checkAnim.Peek())
 		case StateFailed:
-			paintFailedRing(painter, cx, cy, cur.Danger, cur.OnAccent)
+			paintFailedRing(painter, cx, cy, cur.Danger, theme.GlyphInk(cur.Danger))
 		}
 	})
 	return box

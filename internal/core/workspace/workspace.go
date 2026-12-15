@@ -26,9 +26,11 @@ type Decision struct {
 	Path    string
 	Reason  string
 	// MustAskHuman 为真时即使处于完全访问模式也必须由人点头，且不可「以后不再问」。
-	MustAskHuman     bool
-	AllowAlways      bool
-	IsSecret         bool
+	MustAskHuman bool
+	AllowAlways  bool
+	IsSecret     bool
+	// IsWorkspaceEnv 标记本次命中的密钥文件为当前工作区内的本地 .env 配置文件（排除宿主机私钥、DataDir 与软链逃逸）。
+	IsWorkspaceEnv   bool
 	IsDataDir        bool
 	IsSensitiveWrite bool
 	IsOutside        bool

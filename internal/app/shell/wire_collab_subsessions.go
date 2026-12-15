@@ -12,15 +12,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
-	panelframe "plume/internal/app/panel/frame"
 	"plume/internal/app/shell/pluginui"
+	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	viewsreview "plume/internal/app/state/extensions/views/collab/review"
 	viewssessions "plume/internal/app/state/extensions/views/collab/sessions"
@@ -29,7 +28,6 @@ import (
 	viewssubagents "plume/internal/app/state/extensions/views/collab/subagents"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/modelpicker"
-	"plume/internal/app/state/prefs"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/commands"
@@ -100,18 +98,27 @@ func (a *app) registerCollabNativeViews(mgr *pluginui.Manager) error {
 			build(v, viewsspawn.Deps{ModelPicker: a.spawnModelPicker(v), ResolveThinking: a.resolveSpawnThinking})
 		}
 	}
+	ensureView := func(sid string) { a.ensureCollabSessionViewOnUI(sid) }
 	sideView := func(build func(pluginsurface.View, viewssidechat.Deps)) pluginui.NativeViewRenderer {
 		return func(v pluginsurface.View) {
-			buildChild, addQuote := a.collabSideChatChildPair(v)
-			build(v, viewssidechat.Deps{ModelPicker: a.sideChatModelPicker(v), BuildChild: buildChild, AddChildQuote: addQuote})
+			buildChild, addQuote := turnhost.CollabSideChatChildPair(&a.App, &a.chat.transcript, v, ensureView)
+			build(v, viewssidechat.Deps{
+				ModelPicker:   a.sideChatModelPicker(v),
+				BuildChild:    buildChild,
+				AddChildQuote: addQuote,
+			})
 		}
 	}
 	subView := func(build func(pluginsurface.View, viewssubagents.Deps)) pluginui.NativeViewRenderer {
 		return func(v pluginsurface.View) {
 			build(v, viewssubagents.Deps{
-				ModelPicker: a.subagentsModelPicker(v), BuildChild: a.collabSubagentChildBuilder(v),
-				EngineMeta: a.collabEngineMeta, DraftInParent: a.collabDraftInParent(v),
-				OnSelectedTask: a.setSelectedSubagentTaskID, SettingsCatalog: a.subagentSettingsCatalog,
+				ModelPicker:          a.subagentsModelPicker(v),
+				BuildChild:           turnhost.CollabSubagentChildBuilder(&a.App, &a.chat.transcript, v, ensureView),
+				EngineMeta:           a.collabEngineMeta,
+				DraftInParent:        a.collabDraftInParent(v),
+				BoundTaskID:          a.panels.subagentTabs.BoundTaskID,
+				OnSelectedTask:       a.setSelectedSubagentTaskID,
+				SettingsCatalog:      a.subagentSettingsCatalog,
 				ChildLiveMeta:        a.subagentChildLiveMeta,
 				OnChildOverlayChange: func(open bool) { mgr.SetSurfaceOverlayOpen(v.SurfaceID, open) },
 			})
@@ -214,7 +221,7 @@ func (a *app) newCollabPickerRenderer(v pluginsurface.View) func(collabPickerReq
 			},
 		}
 		if req.compact {
-			buildCompactModelPickerTrigger(st, trigSpec)
+			turnhost.BuildCompactModelPickerTrigger(st, trigSpec)
 		} else {
 			modelpicker.BuildTrigger(st, trigSpec)
 		}
@@ -565,7 +572,11 @@ func (a *app) attachCollabSubsessionsRuntime(_ *pluginruntime.Runtime, store *se
 			}
 		})
 	}
-	unsubTasks := a.attachSubagentAutoRevealListener(rt)
+	unsubTasks := turnhost.AttachSubagentAutoRevealListener(
+		&a.App, rt, a.panelCtrl, a.panels.subagentTabs,
+		func() bool { return a.isPluginEnabled(collabsubagents.PluginID) },
+		a.openSubagentTask,
+	)
 	var cleaned atomic.Bool
 	return func() {
 		if cleaned.CompareAndSwap(false, true) {
@@ -578,32 +589,6 @@ func (a *app) attachCollabSubsessionsRuntime(_ *pluginruntime.Runtime, store *se
 			}
 		}
 	}
-}
-func (a *app) attachSubagentAutoRevealListener(rt *state.Runtime) func() {
-	if a == nil || rt == nil || rt.Collab == nil || rt.Collab.Tasks() == nil {
-		return func() {}
-	}
-	ledger := rt.Collab.Tasks()
-	var prevActive sync.Map // parentID(string) -> int
-	return ledger.Subscribe(func(parentID string) {
-		if pid := strings.TrimSpace(parentID); pid != "" {
-			active := 0
-			for _, rec := range ledger.ListForParent(pid) {
-				if isSubagentCapsuleRecord(rec) && rec.State.IsActive() {
-					active++
-				}
-			}
-			prevVal, _ := prevActive.Swap(pid, active)
-			if prevCount, _ := prevVal.(int); prevCount == 0 && active > 0 {
-				rt.Dispatch(func() {
-					kind := state.PanelTabKind(prefs.CanonicalPanelKindSubagents)
-					if a.ActiveSessionID() == pid && a.isPluginEnabled(collabsubagents.PluginID) && !(a.panelCtrl.IsPanelOpen() && len(a.panelCtrl.MainTabIDsByKind(kind)) > 0) {
-						panelframe.LaunchPanelKind(&a.App, &a.panels.frame, kind)
-					}
-				})
-			}
-		}
-	})
 }
 func readSideChatSettingsFromStore(rt *pluginruntime.Runtime) collabsidechat.Settings {
 	var cfg collabsidechat.Settings

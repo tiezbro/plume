@@ -257,13 +257,13 @@ func TestUsageToolbarFiltersDebounceAutoRefreshAndOutOfOrderGuard(t *testing.T) 
 	defer tester.Close()
 	m := locales.In("zh-Hans")
 
-	// 1. 首屏查询在途态：显示加载态，隐藏空态与内容面板。
+	// 1. 首屏查询在途态：显示 1:1 原生统一骨架屏（RoleStatus），隐藏空态与内容面板。
 	tester.Frame()
 	if len(calls) != 1 || calls[0].req.Filter.Range != range7D || calls[0].req.Filter.Metric != metricTokens || calls[0].req.Filter.GroupBy != groupModel {
 		t.Fatalf("首屏默认查询参数异常: calls=%d req=%+v", len(calls), calls)
 	}
-	if !tester.HasText(m.CommonLoading()) {
-		t.Fatalf("首查未返回时应展示加载提示，texts=%v", tester.Texts())
+	if !hasUsageStatusNode(tester) {
+		t.Fatalf("首查未返回时应展示原生统一骨架屏（RoleStatus），nodes=%v", tester.AccessAll())
 	}
 	if tester.HasText(m.UsageEmpty()) || tester.HasText(m.UsageStackedTitle()) {
 		t.Fatalf("首查未返回时不得提前展示空态或内容面板，texts=%v", tester.Texts())

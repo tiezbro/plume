@@ -78,9 +78,14 @@ func (sp *StreamPace) MaxShown() int {
 	return sp.maxShown
 }
 
-// advanceReplyPrefix 返回本帧已放出的字节数和下次需要刷新正文的时间。静态历史不建逐字时间线，
+// AdvanceReplyPrefix 返回本帧已放出的字节数和下次需要刷新正文的时间。静态历史不建逐字时间线，
 // 正在收尾的回复仍放完最后一批再释放；之后的淡入由 Markdown 视图自己持有。
 func AdvanceReplyPrefix(pace **StreamPace, text string, done bool, now time.Time, reduced bool) (int, time.Time) {
+	return AdvanceReplyPrefixFor(pace, text, done, now, reduced, "word", 0)
+}
+
+// AdvanceReplyPrefixFor 按指定的入场粒度（letter/word/phrase）与目标速率（字/秒；<=0 沿用默认自适应曲线）推进流式可见前缀。
+func AdvanceReplyPrefixFor(pace **StreamPace, text string, done bool, now time.Time, reduced bool, unit string, speedChPerSec int) (int, time.Time) {
 	if *pace != nil && len(text) < (*pace).seenBytes {
 		*pace = nil
 	}
@@ -97,9 +102,17 @@ func AdvanceReplyPrefix(pace **StreamPace, text string, done bool, now time.Time
 		*sp = StreamPace{seenBytes: len(text), maxShown: len(text)}
 		return len(text), time.Time{}
 	}
-	sp.Plan(text, now)
+	sp.planWithSpeed(text, now, done, speedChPerSec)
 	hold := sp.HoldsWord(now, !done)
-	shown := sp.ShownBytes(text, now, hold)
+	var shown int
+	switch unit {
+	case "letter":
+		shown = sp.ShownBytes(text, now, false)
+	case "phrase":
+		shown = sp.shownBytesPhrase(text, now, hold)
+	default:
+		shown = sp.ShownBytes(text, now, hold)
+	}
 	if shown == len(text) {
 		if done {
 			*pace = nil
@@ -107,7 +120,7 @@ func AdvanceReplyPrefix(pace **StreamPace, text string, done bool, now time.Time
 		return shown, time.Time{}
 	}
 	wake := sp.nextBirth(sp.cut(now))
-	if release := sp.releaseAt(); hold && (wake.IsZero() || release.Before(wake)) {
+	if release := sp.releaseAt(); hold && unit != "letter" && (wake.IsZero() || release.Before(wake)) {
 		wake = release
 	}
 	return shown, wake
@@ -115,15 +128,22 @@ func AdvanceReplyPrefix(pace **StreamPace, text string, done bool, now time.Time
 
 // Plan 在原文长到 text 时把新到的这一批字排进时间线；长度没变什么也不做。
 func (sp *StreamPace) Plan(text string, now time.Time) {
+	sp.planWithSpeed(text, now, false, 0)
+}
+
+func (sp *StreamPace) planWithSpeed(text string, now time.Time, done bool, speedChPerSec int) {
 	if sp.origin.IsZero() {
 		sp.origin = now
 		sp.seenAt = math.Inf(-1)
 	}
+	t := sp.ms(now)
 	if len(text) <= sp.seenBytes {
+		if done && speedChPerSec > 0 {
+			sp.compressTailOnDone(t, float64(min(max(speedChPerSec, 20), 300)))
+		}
 		return
 	}
 	arriving := utf8.RuneCountInString(text[sp.seenBytes:])
-	t := sp.ms(now)
 	since := t - sp.seenAt
 	fresh := since > paceReset
 	sp.seenAt = t
@@ -137,6 +157,40 @@ func (sp *StreamPace) Plan(text string, now time.Time) {
 		return
 	}
 	from := max(t, last)
+	if speedChPerSec > 0 {
+		spd := float64(min(max(speedChPerSec, 20), 300))
+		if fresh {
+			sp.startedAt = t
+			sp.recent = float64(arriving)
+			sp.gapMax = 0
+		} else {
+			sp.gapMax = max(since, sp.gapMax*math.Exp(-since/paceGapTau))
+			sp.recent = sp.recent*math.Exp(-since/paceRateTau) + float64(arriving)
+		}
+		// 计算当前尚未到达播放时刻的积压字数（含本次新到 arriving），按用户设定的 Speed 匀速放出；
+		// 仅当超高速模型产生超出舒适缓冲带的巨量积压时才温和提速，绝不被 600+ 字/秒冲穿而丢失流式特效。
+		// 代码围栏内（```...）自动提高速率下限，让代码块自适应宽度迅速展开且代码输出爽快利落。
+		pending := float64(arriving + max(0, len(sp.births)-sp.cut(now)))
+		comfortChars := max(120.0, spd*1.5)
+		effSpeed := spd
+		if inUnclosedCodeFence(text[:sp.seenBytes]) {
+			effSpeed = max(effSpeed, 420.0)
+		} else if pending > comfortChars {
+			boost := 1.0 + 0.6*(pending-comfortChars)/comfortChars
+			capSpeed := min(340.0, max(spd*2.2, 220.0))
+			effSpeed = min(capSpeed, spd*boost)
+		}
+		perCharMs := 1000.0 / effSpeed
+		at := last
+		sp.appendRunes(text, func() float64 {
+			at = max(t, at+perCharMs)
+			return at
+		})
+		if done {
+			sp.compressTailOnDone(t, spd)
+		}
+		return
+	}
 	var end float64
 	slowest := paceSlowest
 	if fresh {
@@ -165,6 +219,37 @@ func (sp *StreamPace) Plan(text string, now time.Time) {
 		at = max(t, at+pace)
 		return at
 	})
+}
+
+// compressTailOnDone 在流结束时分级收敛剩余积压：短尾（<=140 字）约 85ms 利落收束不留底白；
+// 长篇极速模型提前完成时按温和加速速率（<=3.5s）优雅播完，避免瞬间糊脸吞没流式特效。
+func (sp *StreamPace) compressTailOnDone(t, spd float64) {
+	n := len(sp.births)
+	if n == 0 {
+		return
+	}
+	first := 0
+	for first < n && sp.births[first] <= t {
+		first++
+	}
+	rem := n - first
+	if rem <= 0 {
+		return
+	}
+	var finishWindowMs float64
+	if rem <= 140 {
+		finishWindowMs = 85.0
+	} else {
+		finishSpeed := min(340.0, max(spd*1.8, 220.0))
+		finishWindowMs = min(3500.0, float64(rem)*1000.0/finishSpeed)
+	}
+	if sp.births[n-1] <= t+finishWindowMs {
+		return
+	}
+	step := finishWindowMs / float64(rem)
+	for i := range rem {
+		sp.births[first+i] = t + float64(i+1)*step
+	}
 }
 
 // appendRunes 把 text 里 seenBytes 之后的字逐个排上 next 给的时刻。
@@ -253,4 +338,97 @@ func paceWordRuneAt(text string, i int) bool {
 		return false
 	}
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' || r == '\''
+}
+
+func (sp *StreamPace) shownBytesPhrase(text string, now time.Time, hold bool) int {
+	n := sp.cut(now)
+	end := sp.seenBytes
+	if n < len(sp.offsets) {
+		end = sp.offsets[n]
+	}
+	if hold && end > sp.maxShown {
+		seg := text[sp.maxShown:end]
+		if utf8.RuneCountInString(seg) <= 64 {
+			if cut := lastPhraseBreak(text, sp.maxShown, end); cut > sp.maxShown {
+				end = cut
+			} else {
+				end = sp.maxShown
+			}
+		}
+	}
+	if sp.maxShown > len(text) {
+		sp.maxShown = len(text)
+	}
+	if end < sp.maxShown {
+		end = sp.maxShown
+	}
+	sp.maxShown = end
+	return end
+}
+
+func lastPhraseBreak(text string, start, end int) int {
+	best := start
+	for i := start; i < end; {
+		r, sz := utf8.DecodeRuneInString(text[i:])
+		next := i + sz
+		if isPacePhrasePunct(r) {
+			if (r == '.' || r == ',') && i > start && next < len(text) {
+				pr, _ := utf8.DecodeLastRuneInString(text[:i])
+				nr, _ := utf8.DecodeRuneInString(text[next:])
+				if (unicode.IsDigit(pr) && unicode.IsDigit(nr)) || (r == '.' && unicode.IsLetter(pr) && unicode.IsLetter(nr)) {
+					i = next
+					continue
+				}
+			}
+			for next < end {
+				nr, nsz := utf8.DecodeRuneInString(text[next:])
+				if isPaceClosingPunct(nr) || nr == ' ' {
+					next += nsz
+					continue
+				}
+				break
+			}
+			best = next
+		}
+		i = next
+	}
+	return best
+}
+
+func isPacePhrasePunct(r rune) bool {
+	switch r {
+	case ',', '.', ';', ':', '!', '?', '\n', '，', '。', '；', '：', '！', '？', '、':
+		return true
+	default:
+		return false
+	}
+}
+
+func isPaceClosingPunct(r rune) bool {
+	switch r {
+	case ')', ']', '}', '"', '\'', '”', '’', '）', '】', '》', '」', '』':
+		return true
+	default:
+		return false
+	}
+}
+
+// inUnclosedCodeFence 判断已排期前缀是否正处于未闭合的三反引号代码围栏内。
+func inUnclosedCodeFence(prefix string) bool {
+	open := false
+	lineStart := 0
+	for i := 0; i <= len(prefix); i++ {
+		if i == len(prefix) || prefix[i] == '\n' {
+			line := prefix[lineStart:i]
+			j := 0
+			for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+				j++
+			}
+			if len(line)-j >= 3 && line[j] == '`' && line[j+1] == '`' && line[j+2] == '`' {
+				open = !open
+			}
+			lineStart = i + 1
+		}
+	}
+	return open
 }

@@ -138,9 +138,9 @@ func TestT2ShellAppearanceThemedBoxCardsStayIsolated(t *testing.T) {
 	}
 
 	sampleCardPreview := func(r ui.Rect) float64 {
-		// 取预览卡上半部分右侧预览画布区（避开下方文字与边框）。
+		// 取预览卡迷你窗口右下对话主区的纯色留白（避开上方 AI 骨架线与下方输入框）。
 		x := int(r.X + r.W*0.72)
-		y := int(r.Y + r.H*0.32)
+		y := int(r.Y + r.H*0.45)
 		return pixelLuma(h.tester.Image().RGBAAt(x, y))
 	}
 

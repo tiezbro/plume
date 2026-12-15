@@ -62,6 +62,50 @@ func runWithCompatRetry(
 	return lastMsg, lastErr
 }
 
+const (
+	openaiThinkingOutputHeadroom = 8192
+	openaiMaxAutoThinkingTokens  = 65536
+)
+
+// resolveOpenAIMaxTokens 计算 OpenAI Chat / Responses 请求的输出上限：
+// 开启思考档位时为内部推理预算预留至少 8K 正文留余（安全上限 64K），避免高思考在默认小上限下耗尽正文空间；
+// 小额短请求（<=1024，如探活/提交信息）或未开启思考时保持原值不变。
+func resolveOpenAIMaxTokens(configuredMax int, opts llm.StreamOptions) int {
+	maxTokens := opts.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = configuredMax
+	}
+	if maxTokens <= 0 {
+		maxTokens = llm.DefaultMaxTokens
+	}
+	if opts.MaxTokens > 0 && opts.MaxTokens <= 1024 {
+		return maxTokens
+	}
+	supportsThinking := opts.SupportsThinking == nil || *opts.SupportsThinking
+	effort := llm.EffectiveThinking(opts.Thinking, supportsThinking, opts.ThinkingOptions)
+	if !supportsThinking || effort == llm.ThinkingOff {
+		return maxTokens
+	}
+	budget := 0
+	for _, option := range opts.ThinkingOptions {
+		if option.ID == effort {
+			budget = option.BudgetTokens
+			break
+		}
+	}
+	if budget <= 0 {
+		budget = llm.ThinkingBudget(effort)
+	}
+	if budget <= 0 {
+		return maxTokens
+	}
+	needed := min(budget+openaiThinkingOutputHeadroom, openaiMaxAutoThinkingTokens)
+	if maxTokens < needed {
+		maxTokens = needed
+	}
+	return maxTokens
+}
+
 func applyChatCompatParams(payload map[string]any, providerID, modelID string, opts llm.StreamOptions) llm.SentParams {
 	var sent llm.SentParams
 	if sid := strings.TrimSpace(opts.SessionID); sid != "" && !llm.IsParamDropped(providerID, modelID, llm.ParamCacheKey) {

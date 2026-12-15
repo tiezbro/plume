@@ -202,7 +202,7 @@ func (p *panelController) buildEmptyState() {
 					if !hasSess() {
 						return localeText("先打开一个对话", "Open a conversation first")
 					}
-					return firstNonEmpty(p.stateMemo.Get().View.EmptyTitle, localeText("还没有派出子 Agent", "No sub-agents yet"))
+					return firstNonEmpty(p.stateMemo.Get().View.EmptyTitle, localeText("还没有派出子智能体", "No sub-agents yet"))
 				},
 				Subtitle: func() string {
 					if !hasSess() {

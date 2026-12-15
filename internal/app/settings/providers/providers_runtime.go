@@ -49,16 +49,14 @@ func (a *view) allDisplayProviders() []llm.ProviderConfig {
 	if a.gateway.Connected || *a.gatewayError != "" {
 		models := make([]llm.ProviderModel, 0, len(a.gateway.Models))
 		for _, m := range a.gateway.Models {
-			ctxWin := m.Context
-			if ctxWin <= 0 {
-				ctxWin = llm.DefaultContextWindow
-			}
+			spec := providers.ResolveMagpieProviderModel(a.gateway.BaseURL, m)
 			models = append(models, llm.ProviderModel{
 				ModelID:          m.ID,
-				Name:             m.Name,
-				ContextWindow:    ctxWin,
-				MaxOutputTokens:  llm.DefaultMaxOutputTokens,
+				Name:             spec.Name,
+				ContextWindow:    spec.ContextWindow,
+				MaxOutputTokens:  spec.MaxOutputTokens,
 				SupportsThinking: true,
+				ThinkingOptions:  spec.ThinkingOptions,
 				SupportsImages:   true,
 				SupportsTools:    true,
 			})

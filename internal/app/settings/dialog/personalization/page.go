@@ -10,6 +10,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -25,7 +26,13 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 	st.mount(host)
 	ui.OnCleanup(st.cancelSavedFeedback)
 
-	ui.Column().Key("pers-page").Style(s.Width(s.Fill), s.Gap(theme.Space24)).Children(func() {
+	ui.Column().Key("pers-page").Style(s.Width(s.Fill), s.Gap(22)).Children(func() {
+		table.PageHeader(table.PageHeaderSpec{
+			Key:      "pers-header",
+			Icon:     icons.Sparkles,
+			Title:    func() string { return m.SettingsNavPersonalization() },
+			Subtitle: func() string { return m.SettingsPersonalizationSubtitle() },
+		})
 		buildInstructionsSection(m, st, host)
 		buildPresetsSection(m, st, host)
 		buildToneSection(m, st, host)
@@ -168,7 +175,7 @@ func buildToneSection(m locales.Messages, st *State, _ Host) {
 			s.Width(s.Fill), s.Wrap(true), s.Padding(theme.Space12, theme.Space16),
 			s.Align(s.Center), s.GapX(theme.Space12), s.GapY(theme.Space10), s.BorderWidth(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
+				return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft), theme.CardShadowAttr(cur.DarkMix))
 			}),
 		).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(2)).Children(func() {

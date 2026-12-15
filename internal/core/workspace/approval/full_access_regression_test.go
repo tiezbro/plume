@@ -166,3 +166,138 @@ func TestPlanModeReadOnlyNeverBypassedInPermissionFull(t *testing.T) {
 		t.Fatalf("Plan 只读模式读私钥必须强制人工确认，实际=%+v", dec)
 	}
 }
+
+func TestFullAccessWorkspaceDotEnvAndIsolatedPlumeHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	outside := t.TempDir()
+	dataDir := filepath.Join(t.TempDir(), ".plume-mygo")
+	sshDir := filepath.Join(home, ".ssh")
+	for _, d := range []string{dataDir, sshDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wsEnv := filepath.Join(ws, ".env")
+	wsEnvLocal := filepath.Join(ws, ".env.local")
+	outEnv := filepath.Join(outside, ".env")
+	sshKey := filepath.Join(sshDir, "id_rsa")
+	for _, f := range []string{wsEnv, wsEnvLocal, outEnv, sshKey} {
+		if err := os.WriteFile(f, []byte("SECRET=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 工作区内软链指向宿主机私钥和工作区外 .env，绝不可被工作区 .env 规则放行。
+	linkToSSH := filepath.Join(ws, "sub_ssh")
+	linkToOut := filepath.Join(ws, "sub_out")
+	_ = os.MkdirAll(linkToSSH, 0o700)
+	_ = os.MkdirAll(linkToOut, 0o700)
+	sshEnvLink := filepath.Join(linkToSSH, ".env")
+	outEnvLink := filepath.Join(linkToOut, ".env")
+	if err := os.Symlink(sshKey, sshEnvLink); err != nil {
+		t.Skipf("当前环境不支持软链：%v", err)
+	}
+	if err := os.Symlink(outEnv, outEnvLink); err != nil {
+		t.Fatal(err)
+	}
+
+	scope := workspace.Scope{CWD: ws, DataDir: dataDir}
+
+	// 1. PermissionFull 下工作区内本地 .env / .env.local 读、写、Bash 对称静默放行。
+	for _, target := range []string{wsEnv, wsEnvLocal} {
+		if d := EvaluateRead(scope, target, PermissionFull); d.NeedAsk || d.MustAskHuman {
+			t.Fatalf("PermissionFull 读工作区 %q 应静默放行，实际=%+v", target, d)
+		}
+		if d := EvaluateWrite(scope, target, PermissionFull, false); d.Denied || d.NeedAsk || d.MustAskHuman {
+			t.Fatalf("PermissionFull 写工作区 %q 应静默放行，实际=%+v", target, d)
+		}
+	}
+	for _, cmd := range []string{
+		"cat .env",
+		"grep SECRET .env.local",
+		"echo FOO=1 >> .env",
+		"cat " + wsEnv,
+	} {
+		if d := EvaluateBash(scope, cmd, PermissionFull, false, false, ""); d.Denied || d.NeedAsk || d.MustAskHuman {
+			t.Fatalf("PermissionFull 执行工作区 .env 命令 %q 应静默放行，实际=%+v", cmd, d)
+		}
+	}
+
+	// 2. PermissionAuto 与 PermissionAsk 依然保持原有拦截与 AllowAlways=false 契约。
+	if d := EvaluateRead(scope, wsEnv, PermissionAuto); !d.NeedAsk || d.AllowAlways {
+		t.Fatalf("PermissionAuto 读工作区 .env 仍须询问且禁永久授权，实际=%+v", d)
+	}
+	if d := EvaluateWrite(scope, wsEnv, PermissionAuto, false); !d.NeedAsk || d.AllowAlways {
+		t.Fatalf("PermissionAuto 写工作区 .env 仍须询问且禁永久授权，实际=%+v", d)
+	}
+	if d := EvaluateBash(scope, "cat .env", PermissionAuto, false, false, ""); !d.NeedAsk || !d.MustAskHuman || d.AllowAlways {
+		t.Fatalf("PermissionAuto bash 读工作区 .env 仍须强制人工确认，实际=%+v", d)
+	}
+
+	// 3. 工作区外 .env、软链逃逸 .env、通配符 .en* 在 PermissionFull 下仍 100% 强制人工确认。
+	for _, blocked := range []string{outEnv, sshEnvLink, outEnvLink} {
+		if d := EvaluateRead(scope, blocked, PermissionFull); !d.NeedAsk || !d.MustAskHuman || d.AllowAlways {
+			t.Fatalf("PermissionFull 读工作区外/软链逃逸 %q 必须强制拦截，实际=%+v", blocked, d)
+		}
+		if d := EvaluateWrite(scope, blocked, PermissionFull, false); !d.NeedAsk || !d.MustAskHuman || d.AllowAlways {
+			t.Fatalf("PermissionFull 写工作区外/软链逃逸 %q 必须强制拦截，实际=%+v", blocked, d)
+		}
+	}
+	for _, cmd := range []string{
+		"cat " + outEnv,
+		"cat " + sshEnvLink,
+		"cat " + outEnvLink,
+		"cat .en*",
+	} {
+		if d := EvaluateBash(scope, cmd, PermissionFull, false, false, ""); !d.NeedAsk || !d.MustAskHuman || d.AllowAlways {
+			t.Fatalf("PermissionFull 命令 %q 必须强制拦截，实际=%+v", cmd, d)
+		}
+	}
+
+	// 4. PLUME_MYGO_HOME 指向明确隔离的临时目录不应误判触碰 DataDir；指向真实/默认 DataDir 或含变量必须继续强制拦截。
+	isolatedHome := filepath.Join(t.TempDir(), "plume-e2e-isolated")
+	for _, safeCmd := range []string{
+		"PLUME_MYGO_HOME=" + isolatedHome + " ./plume-e2e",
+		`env PLUME_MYGO_HOME="` + isolatedHome + `" go test ./...`,
+	} {
+		if r := AssessCommand(safeCmd, scope, PermissionFull); r.Risky || r.MustAskHuman {
+			t.Fatalf("PLUME_MYGO_HOME 指向隔离临时目录不应误杀：%q got=%+v", safeCmd, r)
+		}
+		if r := AssessCommand(safeCmd, scope, PermissionAuto); r.Risky || r.MustAskHuman {
+			t.Fatalf("PermissionAuto 下 PLUME_MYGO_HOME 指向隔离临时目录也不应误杀：%q got=%+v", safeCmd, r)
+		}
+	}
+	for _, dangerCmd := range []string{
+		"PLUME_MYGO_HOME=" + dataDir + " ./plume",
+		"PLUME_MYGO_HOME=" + filepath.Dir(dataDir) + " ./plume",
+		"PLUME_MYGO_HOME=~/.plume-mygo ./plume",
+		`PLUME_MYGO_HOME="" ./plume`,
+		"PLUME_MYGO_HOME=$HOME/tmp ./plume",
+		"rm $PLUME_MYGO_HOME/sessions.db",
+		"PLUME_MYGO_HOME=" + isolatedHome + " && cat $PLUME_MYGO_HOME/vault.key",
+	} {
+		if r := AssessCommand(dangerCmd, scope, PermissionFull); !r.Risky || !r.MustAskHuman || r.AllowAlways {
+			t.Fatalf("危险 PLUME_MYGO_HOME 命令 %q 必须强制拦截，实际=%+v", dangerCmd, r)
+		}
+	}
+
+	// 6. <dataDir>/session-media 非破坏性查看/拷出复合命令：
+	// PermissionFull 下直接静默放行；PermissionAuto/PermissionAsk 下提供 AllowAlways=true 与稳定 Subject；
+	// 破坏性 rm/mv 或写入 DataDir 依然 100% 强制人工确认。
+	mediaDir := filepath.Join(dataDir, "session-media", "wire")
+	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mediaCopyCmd := "ls -lt " + mediaDir + "/*.png | head -3; latest=$(ls -t " + mediaDir + "/*.png | head -1); cp \"$latest\" " + filepath.Join(ws, "out.png")
+	if dec := EvaluateBash(scope, mediaCopyCmd, PermissionFull, false, false, ""); dec.Denied || dec.NeedAsk || dec.MustAskHuman {
+		t.Fatalf("PermissionFull 下从 session-media 只读拷出截图应直接静默放行，实际=%+v", dec)
+	}
+	if dec := EvaluateBash(scope, mediaCopyCmd, PermissionAuto, false, false, ""); !dec.NeedAsk || !dec.AllowAlways || dec.Subject == "" {
+		t.Fatalf("PermissionAuto 下访问 session-media 应提供「总是允许」及稳定 Subject，实际=%+v", dec)
+	}
+	rmMediaCmd := "rm -rf " + mediaDir
+	if dec := EvaluateBash(scope, rmMediaCmd, PermissionFull, false, false, ""); !dec.NeedAsk || !dec.MustAskHuman || dec.AllowAlways {
+		t.Fatalf("删除 session-media 必须依然强制人工确认且禁永久授权，实际=%+v", dec)
+	}
+}

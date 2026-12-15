@@ -1,5 +1,5 @@
 // delivery_row.go 实现对话流子智能体回报投递行原生视图（BuildDelivery，对应 UISlotAgentDelivery），
-// 1:1 对齐旧版无框 24px 紧凑送回行（单条 14px 头像「消息来自 @角色 · 描述」、多条 14px 叠堆「消息来自 N 个子 Agent · @role」、行尾 Chevron 与明细 Tooltip），
+// 1:1 对齐旧版无框 24px 紧凑送回行（单条 14px 头像「消息来自 @角色 · 描述」、多条 14px 叠堆「消息来自 N 个子智能体 · @role」、行尾 Chevron 与明细 Tooltip），
 // 点击跳转对应子智能体面板，对非子智能体投递类型提供通用回退行。
 package subagents
 
@@ -266,7 +266,7 @@ func deliveryTooltipLine(e DeliveryEntry, fallbackSummary string) string {
 
 func deliveryTooltipText(sn DeliveryRowSnapshot) string {
 	if len(sn.Entries) == 0 {
-		return firstNonEmpty(sn.Summary, localeText("消息来自子 Agent", "Message from sub-agent"))
+		return firstNonEmpty(sn.Summary, localeText("消息来自子智能体", "Message from sub-agent"))
 	}
 	lines := make([]string, 0, len(sn.Entries))
 	fallback := ""
@@ -568,7 +568,7 @@ func buildMultiDeliveryContent(
 		})
 		ui.Text(func() string {
 			n := len(snapMemo.Get().Entries)
-			return fmt.Sprintf(localeText("消息来自 %d 个子 Agent", "Messages from %d sub-agents"), n)
+			return fmt.Sprintf(localeText("消息来自 %d 个子智能体", "Messages from %d sub-agents"), n)
 		}).Style(deliveryLabelAttrs(r)...)
 		buildDeliveryFlowDot(r)
 		ui.Text(func() string {
@@ -600,7 +600,7 @@ func buildFallbackSubagentDeliveryContent(
 		}, hovered)
 		ui.Text(func() string {
 			sn := snapMemo.Get()
-			return firstNonEmpty(sn.Summary, localeText("消息来自子 Agent", "Message from sub-agent"))
+			return firstNonEmpty(sn.Summary, localeText("消息来自子智能体", "Message from sub-agent"))
 		}).Style(deliveryLabelAttrs(r)...)
 		buildDeliveryChevron(r)
 	})

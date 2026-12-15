@@ -388,3 +388,35 @@ func InspectTab(h *Host, tabID int) (TabInspectSnapshot, bool) {
 		HasLinkIcon:        st.Md.LinkIcon != nil,
 	}, true
 }
+
+// InspectContext 返回指定预览标签页的只读上下文摘要（文件路径与预览模式名）。
+func InspectContext(h *Host, tabID int) (path, mode string, ok bool) {
+	st := h.tabState(tabID)
+	if st == nil {
+		return "", "", false
+	}
+	return st.Path, previewModeName(st.Mode), true
+}
+
+func previewModeName(mode Mode) string {
+	switch mode {
+	case ModeMarkdown:
+		return "markdown"
+	case ModeCode:
+		return "code"
+	case ModeImage:
+		return "image"
+	case ModeVideo:
+		return "video"
+	case ModeAudio:
+		return "audio"
+	case ModePDF:
+		return "pdf"
+	case ModeDocument:
+		return "document"
+	case ModeBinary:
+		return "binary"
+	default:
+		return ""
+	}
+}

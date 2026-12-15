@@ -137,12 +137,31 @@ func buildGhostSuggestionOverlay(key string, pal ui.Reader[theme.Palette], opts 
 			attr := s.Of(s.FontSize(fontSize), s.LineHeight(lineHeight), s.SingleLine(true), s.Ellipsis("…"))
 			ph := ui.Box().Key(key+"-placeholder").Style(s.Grow(1), s.MinWidth(0), s.Height(lineH), s.Overflow(s.Clip))
 			theme.RepaintOn(ph, pal)
+			// 占位文案切换（空闲 ↔ 生成态等）复用幽灵建议的淡入节奏：先跳到 0.15 再动画到 1，
+			// 避免文案瞬间整行替换的生硬感；NonMotion 淡入在减弱动效下也安全。
+			phAlpha := ui.NewAnimated(float32(1), ghostFadeSpec)
+			// Draw 内只允许 Peek 读信号（mygo vet 约束），由 Watch 在动画逐帧驱动原位重绘。
+			ui.Watch(phAlpha.Get, func(_, _ float32) {
+				if ph.Valid() {
+					ph.Repaint()
+				}
+			})
+			prevPh := ui.Untrack(func() string { return strings.TrimSpace(opts.placeholder()) })
+			phMounted := false
+			c.Post(func() { phMounted = true })
 			ui.Watch(func() [2]string {
 				_ = pal.Get()
 				return [2]string{ghostMemo.Get(), strings.TrimSpace(opts.placeholder())}
-			}, func(_, _ [2]string) {
+			}, func(_, nextPair [2]string) {
 				if ph.Valid() {
 					ph.Repaint()
+				}
+				if nextPair[1] != prevPh {
+					prevPh = nextPair[1]
+					if phMounted && nextPair[1] != "" {
+						phAlpha.Jump(0.15)
+						phAlpha.Animate(1, ghostFadeSpec)
+					}
 				}
 			})
 			ph.Draw(func(painter *ui.Painter, r ui.Rect) {
@@ -152,7 +171,7 @@ func buildGhostSuggestionOverlay(key string, pal ui.Reader[theme.Palette], opts 
 				}
 				text := strings.TrimSpace(ui.Untrack(opts.placeholder))
 				if r.W > 0 && text != "" {
-					painter.Text(c.ShapeText(text, attr, r.W), r.X, r.Y, pal.Peek().InkFaint)
+					painter.Text(c.ShapeText(text, attr, r.W), r.X, r.Y, pal.Peek().InkFaint.Alpha(phAlpha.Peek()))
 				}
 			})
 		})

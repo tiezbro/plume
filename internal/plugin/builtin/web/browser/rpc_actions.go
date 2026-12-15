@@ -27,8 +27,7 @@ func (p *browserPlugin) rpcAction(
 	switch strings.TrimSpace(req.ActionID) {
 	case "omnibox":
 		rawInput := firstNonEmpty(req.Text, req.Params["input"], req.Params["url"])
-		st := p.loadCachedSettings(ctx, host)
-		targetURL, err := resolveOmniboxInput(rawInput, st)
+		targetURL, err := resolveOmniboxInput(ctx, cli, rawInput)
 		if err != nil {
 			return pluginapi.WebSurfaceActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
 		}

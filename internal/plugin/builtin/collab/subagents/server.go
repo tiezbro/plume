@@ -63,6 +63,8 @@ type mountedPanel struct {
 	SurfaceID       string
 	SlotID          string
 	SessionID       string
+	TaskID          string
+	MultiTab        bool
 	MountSeq        uint64
 	HasSyncedUnread bool
 	LastUnread      bool

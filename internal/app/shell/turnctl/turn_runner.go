@@ -84,6 +84,7 @@ type turnLaunchSnapshot struct {
 	isSubsessionSnap    bool
 	isStewardedSnap     bool
 	planModeSnap        bool
+	panelContextSnap    string
 	timeout             time.Duration
 	worktreeCoord       *wt.Coordinator
 	runWorktreeInit     func(ctx context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
@@ -309,6 +310,7 @@ func (t *Controller) captureTurnLaunchSnapshot(
 		isSubsessionSnap:    isSubsessionSnap,
 		isStewardedSnap:     isStewardedSnap,
 		planModeSnap:        turnhost.IsSessionPlanMode(a, sessionID),
+		panelContextSnap:    t.captureWorkspacePanelContextOnUI(a, sessionID),
 		timeout:             t.approvalTimeout(),
 		worktreeCoord:       t.Worktree,
 		runWorktreeInit:     t.RunWorktreeInit,
@@ -368,9 +370,25 @@ func (t *Controller) ensureTurnSessionAndWorktree(
 				cur.PlanMode = true
 			})
 		}
-		snap.UpdateAndNotify(func() {
-			t.adoptDraft(snap.view, summary, snap.planModeSnap)
-		})
+		// 草稿转正须先完成主线程面板与浏览器会话池过继（MigrateDraftPanelState + MigrateDraftSession），
+		// 确保首轮模型工具调用命中新正式会话池而非停留在旧 "_default" 草稿池。
+		if snap.rt.HasDispatch() {
+			adopted := make(chan struct{})
+			snap.UpdateAndNotify(func() {
+				defer close(adopted)
+				t.adoptDraft(snap.view, summary, snap.planModeSnap)
+			})
+			select {
+			case <-adopted:
+			case <-ctx.Done():
+				return "", false
+			case <-time.After(2 * time.Second):
+			}
+		} else {
+			snap.UpdateAndNotify(func() {
+				t.adoptDraft(snap.view, summary, snap.planModeSnap)
+			})
+		}
 	}
 	// 先让草稿绑定新会话，等待条和「查看终端」才能命中正在初始化的会话。
 	if !t.prepareTurnWorkspaceForTurn(ctx, snap, store, sessionID, curReply) {
@@ -494,6 +512,7 @@ func (t *Controller) buildTurnExecutionRequest(
 		Origin:              snap.launchMeta.origin,
 		FromPlugin:          snap.launchMeta.fromPlugin,
 		InterruptedPrev:     snap.launchMeta.interruptedPrev,
+		PanelContext:        snap.panelContextSnap,
 		Continue:            snap.isContinue,
 		Options:             snap.streamOpts,
 		Scope:               snap.scopeSnap,

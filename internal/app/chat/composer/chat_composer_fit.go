@@ -30,7 +30,7 @@ const (
 
 	ComposerMinModelNameWidth       float32 = 88
 	ComposerBarButtonSize           float32 = 28
-	ComposerSendButtonSize          float32 = 30
+	ComposerSendButtonSize          float32 = 28
 	composerBarGap                  float32 = 4
 	ComposerModelChromeWidth        float32 = 48
 	ComposerModelCompactChromeWidth float32 = 40
@@ -313,11 +313,12 @@ func (a *view) buildComposerSendBtn(bc composerBarCtx, runningFn, canSendFn func
 	readRed, microSpring := bc.readRed, bc.microSpring
 	actHovered, actPressed := ui.NewSignal(false), ui.NewSignal(false)
 	actMode := ui.NewMemo(func() uint8 {
-		if runningFn() && !steer {
-			return 1
-		}
+		// 可发送优先：执行态下用户已输入文字、附件或引用时立即切回发送按钮（一键插话/追问），提交清空后自然回落到停止方块。
 		if canSendFn() && !disabled {
 			return 2
+		}
+		if runningFn() && !steer {
+			return 1
 		}
 		return 0
 	})
@@ -359,11 +360,13 @@ func (a *view) buildComposerSendBtn(bc composerBarCtx, runningFn, canSendFn func
 				if actMode.Get() == 0 {
 					return s.Background(cur.Ink.Alpha(0.14))
 				}
-				bg := cur.Ink
+				// 深色模式下略微柔化主按钮白度，避免暗画布右下角出现刺眼亮白圆点。
+				baseInk := cur.Ink.MixOklab(cur.Shell, 0.16*cur.DarkMix)
+				bg := baseInk
 				if actPressed.Get() {
-					bg = cur.Ink.Alpha(0.76)
+					bg = baseInk.Alpha(0.76)
 				} else if actHovered.Get() {
-					bg = cur.Ink.Alpha(0.86)
+					bg = cur.Ink.Alpha(0.92)
 				}
 				return s.Background(bg)
 			}),
@@ -390,7 +393,7 @@ func (a *view) buildComposerSendBtn(bc composerBarCtx, runningFn, canSendFn func
 				ui.DynamicOn(isStopMemo.Get, func(isStop bool) {
 					icon, iconSize := icons.Send, float32(15)
 					if isStop {
-						icon, iconSize = icons.Stop, 12
+						icon, iconSize = icons.Stop, 15.5
 					}
 					kit.AnimatedIcon(pc.scoped("send-stop-ico"), icon, iconSize, s.Color{}, func() bool { return actMode.Get() != 0 && actHovered.Get() })
 				})

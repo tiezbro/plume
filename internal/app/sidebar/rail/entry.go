@@ -119,6 +119,7 @@ type view struct {
 	closeSettings           func()
 	dismissSidebarHoverCard func()
 	findProject             func(string) (*project.Project, int)
+	findSession             func(string) (session.Summary, bool)
 	hasProjectDialog        func() bool
 	hasSessionDraft         func(string) bool
 	leavePluginRailPage     func()
@@ -141,7 +142,7 @@ type view struct {
 	buildGroupActivity              func([]session.Summary, int, s.Color)
 	isSectionCollapsed              func(string) bool
 	toggleSectionCollapsed          func(string)
-	treeStructuralSig               func(*state.SidebarGroupsCache, uint64) uint64
+	treeStructuralSig               func(*state.SidebarGroupsCache) uint64
 	sessionStatusRollup             func(string) sidebarsess.SessionRollupStatus
 	sidebarSessionReq               func(session.Summary, bool) stateplugins.SidebarSessionReq
 	buildThreadFoldedBadge          func([]session.Summary, bool)
@@ -189,6 +190,7 @@ func newView(a *state.App, h *Host) *view {
 		closeSettings:           a.CloseSettings,
 		dismissSidebarHoverCard: a.DismissSidebarHoverCard,
 		findProject:             a.FindProject,
+		findSession:             a.FindSession,
 		hasProjectDialog:        a.HasProjectDialog,
 		hasSessionDraft:         a.HasSessionDraft,
 		leavePluginRailPage:     a.LeavePluginRailPage,
@@ -229,8 +231,8 @@ func newView(a *state.App, h *Host) *view {
 		},
 		isSectionCollapsed:     func(key string) bool { return sidebarsess.IsSectionCollapsed(a, key) },
 		toggleSectionCollapsed: func(key string) { sidebarsess.ToggleSectionCollapsed(a, key) },
-		treeStructuralSig: func(groups *state.SidebarGroupsCache, tick uint64) uint64 {
-			return sidebarsess.SidebarTreeStructuralSig(a, groups, tick)
+		treeStructuralSig: func(groups *state.SidebarGroupsCache) uint64 {
+			return sidebarsess.SidebarTreeStructuralSig(a, groups)
 		},
 		sessionStatusRollup: func(id string) sidebarsess.SessionRollupStatus {
 			return sidebarsess.SessionStatusRollup(a, host.Sessions, id)

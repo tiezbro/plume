@@ -1,27 +1,45 @@
 // browser_manager_ops.go 实现 BrowserManager 的标签查询、不抢视角切换、关闭、视口更新、
-// 正文稳定等待、条件轮询与批量动作视觉节拍控制。
+// 正文稳定等待、面板只读快照、轮次保活查询、登录弹窗回写与风险维度审批回写。
 package web
 
 import (
 	"context"
-	"errors"
-	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"plume/internal/app/state/extensions/browserdata"
 )
 
-// ListTabs 返回指定会话的所有标签页快照（纯无锁读取元数据，再采样 Loading 状态）。
+// hydrateTabInfoFromHandle 在状态快照外从无锁页面句柄同步最新加载态、实际地址、网页标题与音频态，
+// 避免页面跳转或 SPA 标题更新后标签页仍滞留在初始创建时的占位 URL。
+func hydrateTabInfoFromHandle(info *TabInfo, h BrowserPageHandle) {
+	if info == nil || h == nil {
+		return
+	}
+	info.Loading = h.IsLoading()
+	if u := strings.TrimSpace(h.URL()); u != "" && !strings.HasPrefix(u, LocalScheme+"://") {
+		info.URL = u
+	}
+	if title := strings.TrimSpace(h.Title()); title != "" {
+		info.Title = title
+	}
+	if mp, ok := h.(MediaControlPage); ok && mp != nil {
+		info.Audible = mp.IsAudible()
+		info.AudioMuted = mp.IsAudioMuted()
+	}
+}
+
+// ListTabs 返回指定会话工作区的所有标签页快照（纯无锁读取元数据，再采样句柄最新状态）。
 func (m *BrowserManager) ListTabs(sessionID string) []TabInfo {
-	pool := m.loadState().sessions[normalizeSessionID(sessionID)]
+	pool := m.loadState().sessions[m.resolvePoolSID(sessionID)]
 	if pool == nil || len(pool.tabs) == 0 {
 		return nil
 	}
 	out := make([]TabInfo, len(pool.tabs))
 	for i, t := range pool.tabs {
 		info, h := tabToInfo(pool, t)
-		if h != nil {
-			info.Loading = h.IsLoading()
-		}
+		hydrateTabInfoFromHandle(&info, h)
 		out[i] = info
 	}
 	return out
@@ -29,21 +47,19 @@ func (m *BrowserManager) ListTabs(sessionID string) []TabInfo {
 
 // TabInfoByID 返回单个标签页只读快照。
 func (m *BrowserManager) TabInfoByID(sessionID, tabID string) (TabInfo, bool) {
-	pool := m.loadState().sessions[normalizeSessionID(sessionID)]
+	pool := m.loadState().sessions[m.resolvePoolSID(sessionID)]
 	t := findTab(pool, tabID)
 	if t == nil {
 		return TabInfo{}, false
 	}
 	info, h := tabToInfo(pool, t)
-	if h != nil {
-		info.Loading = h.IsLoading()
-	}
+	hydrateTabInfoFromHandle(&info, h)
 	return info, true
 }
 
 // TryResolveHandle 非阻塞解析指定会话与标签页的当前句柄与状态快照，专供 UI 帧安全读取。
 func (m *BrowserManager) TryResolveHandle(sessionID, tabID string) (TabInfo, BrowserPageHandle, bool, bool) {
-	pool := m.loadState().sessions[normalizeSessionID(sessionID)]
+	pool := m.loadState().sessions[m.resolvePoolSID(sessionID)]
 	if pool == nil || len(pool.tabs) == 0 {
 		return TabInfo{}, nil, false, false
 	}
@@ -57,9 +73,7 @@ func (m *BrowserManager) TryResolveHandle(sessionID, tabID string) (TabInfo, Bro
 	}
 	info, h := tabToInfo(pool, t)
 	needsReload := h == nil && !t.creating
-	if h != nil {
-		info.Loading = h.IsLoading()
-	}
+	hydrateTabInfoFromHandle(&info, h)
 	return info, h, needsReload, true
 }
 
@@ -88,7 +102,7 @@ func (m *BrowserManager) promoteSurfaceMountSeq(lease Lease, surfaceID string, n
 
 // HandleByID 返回指定标签页当前已加载的底层句柄（不触发自动重载）。
 func (m *BrowserManager) HandleByID(sessionID, tabID string) BrowserPageHandle {
-	t := findTab(m.loadState().sessions[normalizeSessionID(sessionID)], tabID)
+	t := findTab(m.loadState().sessions[m.resolvePoolSID(sessionID)], tabID)
 	if t == nil {
 		return nil
 	}
@@ -97,7 +111,7 @@ func (m *BrowserManager) HandleByID(sessionID, tabID string) BrowserPageHandle {
 
 // ReloadTabHandle 关闭旧句柄并按原地址重建 WebView（用于弹出独立窗或收回主面板时重载）。
 func (m *BrowserManager) ReloadTabHandle(ctx context.Context, sessionID, tabID string) (TabInfo, BrowserPageHandle, error) {
-	sid := normalizeSessionID(sessionID)
+	sid := m.resolvePoolSID(sessionID)
 	var old BrowserPageHandle
 	found := false
 	m.mutate(func(next *browserManagerState) bool {
@@ -109,8 +123,8 @@ func (m *BrowserManager) ReloadTabHandle(ctx context.Context, sessionID, tabID s
 		found = true
 		old = t.handle
 		t.gen++
-		t.handle = nil
-		t.loaded = false
+		t.handle, t.loaded = nil, false
+		t.lastPushedLock = browserdata.LockPushSig{}
 		return true
 	})
 	if !found {
@@ -124,7 +138,12 @@ func (m *BrowserManager) ReloadTabHandle(ctx context.Context, sessionID, tabID s
 
 // SwitchTab 切换目标页；forAgent 为 true 时仅切换 Agent 目标页，绝不抢占用户当前可见标签页。
 func (m *BrowserManager) SwitchTab(sessionID, tabID string, forAgent bool) (TabInfo, error) {
-	sid := normalizeSessionID(sessionID)
+	return m.SwitchTabForActor(sessionID, AgentActor{}, tabID, forAgent)
+}
+
+// SwitchTabForActor 为指定 AgentActor 切换目标标签页，绝不抢占用户或其他并行 Agent 的目标视角。
+func (m *BrowserManager) SwitchTabForActor(sessionID string, actor AgentActor, tabID string, forAgent bool) (TabInfo, error) {
+	sid, normActor := m.ResolveActor(sessionID, actor.ID, actor.Label)
 	var (
 		info  TabInfo
 		h     BrowserPageHandle
@@ -140,6 +159,10 @@ func (m *BrowserManager) SwitchTab(sessionID, tabID string, forAgent bool) (TabI
 		found = true
 		pool.lastTouched = m.touchSeq.Add(1)
 		if forAgent {
+			if pool.agentTabs == nil {
+				pool.agentTabs = map[string]string{}
+			}
+			pool.agentTabs[normActor.ID] = t.id
 			pool.agentActiveID = t.id
 		} else {
 			pool.userActiveID = t.id
@@ -150,16 +173,14 @@ func (m *BrowserManager) SwitchTab(sessionID, tabID string, forAgent bool) (TabI
 	if !found {
 		return TabInfo{}, ErrTabNotFound
 	}
-	if h != nil {
-		info.Loading = h.IsLoading()
-	}
+	hydrateTabInfoFromHandle(&info, h)
 	m.notifyChange()
 	return info, nil
 }
 
-// CloseTab 关闭并销毁单个标签页，先吊销其 plume-local 令牌再移除标签页杜绝并发放行窗口。
+// CloseTab 关闭并销毁单个标签页（先吊销 plume-local 令牌、仅释放该页租约，保留其他并发标签页的 Agent 锁态）。
 func (m *BrowserManager) CloseTab(sessionID, tabID string) error {
-	sid := normalizeSessionID(sessionID)
+	sid := m.resolvePoolSID(sessionID)
 	if findTab(m.loadState().sessions[sid], tabID) == nil {
 		return ErrTabNotFound
 	}
@@ -167,15 +188,14 @@ func (m *BrowserManager) CloseTab(sessionID, tabID string) error {
 		m.svc.RevokeLocalHTMLByTab(sid, tabID)
 	}
 	var (
-		found         bool
-		removedID     string
-		handle        BrowserPageHandle
-		releasedLock  bool
-		unlockHandles []BrowserPageHandle
+		found     bool
+		removedID string
+		handle    BrowserPageHandle
+		syncs     []tabLockSyncItem
 	)
 	m.mutate(func(next *browserManagerState) bool {
 		found, removedID, handle = false, "", nil
-		releasedLock, unlockHandles = false, nil
+		syncs = syncs[:0]
 		pool := next.sessions[sid]
 		if pool == nil {
 			return false
@@ -195,23 +215,41 @@ func (m *BrowserManager) CloseTab(sessionID, tabID string) error {
 		removedID = removed.id
 		handle = removed.handle
 		pool.tabs = append(pool.tabs[:idx], pool.tabs[idx+1:]...)
+		fallback := fallbackTabID(pool.tabs, idx)
 		if pool.userActiveID == removed.id {
-			pool.userActiveID = fallbackTabID(pool.tabs, idx)
+			pool.userActiveID = fallback
 		}
 		if pool.agentActiveID == removed.id {
-			pool.agentActiveID = fallbackTabID(pool.tabs, idx)
+			pool.agentActiveID = fallback
 		}
-		if curLock, locked := next.agentLocks[sid]; locked && (curLock.TabID == removed.id || len(pool.tabs) == 0) {
-			releasedLock, unlockHandles = clearLockInState(next, sid)
+		for aid, mapped := range pool.agentTabs {
+			if mapped == removed.id {
+				if fallback != "" {
+					pool.agentTabs[aid] = fallback
+				} else {
+					delete(pool.agentTabs, aid)
+				}
+			}
+		}
+		if len(removed.leases) > 0 {
+			clear(removed.leases)
+			if _, item := collectTabLockSync(removed, "tab_closed"); item != nil {
+				syncs = append(syncs, *item)
+			}
+		}
+		if prev, ok := next.agentLocks[sid]; ok && prev.Locked && (prev.TabID == removed.id || len(pool.tabs) == 0) {
+			delete(next.agentLocks, sid)
+		}
+		refreshSessionLockSummary(next, sid)
+		if !hasAnyPoolLease(pool) {
+			delete(next.turnActive, sid)
 		}
 		return true
 	})
 	if !found {
 		return ErrTabNotFound
 	}
-	if releasedLock {
-		syncLockToHandles(unlockHandles, AgentLockState{Locked: false, Reason: "tab_closed"})
-	}
+	pushTabLockSyncs(syncs)
 	if ptr := m.onTabRevoke.Load(); ptr != nil && *ptr != nil {
 		(*ptr)(sid, removedID)
 	}
@@ -225,7 +263,7 @@ func (m *BrowserManager) CloseTab(sessionID, tabID string) error {
 // UpdateViewportNonBlocking 在 UI 主线程安全记录标签页视口与缩放配置（零阻塞）。
 func (m *BrowserManager) UpdateViewportNonBlocking(sessionID, tabID string, vp ViewportSpec) (TabInfo, BrowserPageHandle, bool) {
 	defaultZoom := m.defaultViewport().Zoom
-	sid := normalizeSessionID(sessionID)
+	sid := m.resolvePoolSID(sessionID)
 	var (
 		info  TabInfo
 		h     BrowserPageHandle
@@ -253,16 +291,19 @@ func (m *BrowserManager) UpdateViewportNonBlocking(sessionID, tabID string, vp V
 	if !found {
 		return TabInfo{}, nil, false
 	}
-	if h != nil {
-		info.Loading = h.IsLoading()
-	}
+	hydrateTabInfoFromHandle(&info, h)
 	m.notifyChange()
 	return info, h, true
 }
 
 // UpdateViewport 记录并应用标签页视口与缩放配置。
 func (m *BrowserManager) UpdateViewport(ctx context.Context, sessionID, tabID string, vp ViewportSpec, forAgent bool) (TabInfo, error) {
-	info, handle, err := m.ResolveHandle(ctx, sessionID, tabID, forAgent)
+	return m.UpdateViewportForActor(ctx, sessionID, AgentActor{}, tabID, vp, forAgent)
+}
+
+// UpdateViewportForActor 为指定 AgentActor 更新并应用目标标签页视口与缩放配置。
+func (m *BrowserManager) UpdateViewportForActor(ctx context.Context, sessionID string, actor AgentActor, tabID string, vp ViewportSpec, forAgent bool) (TabInfo, error) {
+	info, handle, err := m.ResolveHandleForActor(ctx, sessionID, actor, tabID, forAgent)
 	if err != nil {
 		return TabInfo{}, err
 	}
@@ -270,7 +311,7 @@ func (m *BrowserManager) UpdateViewport(ctx context.Context, sessionID, tabID st
 	if err := handle.SetViewport(ctx, norm); err != nil {
 		return TabInfo{}, err
 	}
-	sid := normalizeSessionID(sessionID)
+	sid := m.resolvePoolSID(sessionID)
 	m.mutate(func(next *browserManagerState) bool {
 		t := findTab(next.sessions[sid], info.ID)
 		if t == nil {
@@ -284,7 +325,8 @@ func (m *BrowserManager) UpdateViewport(ctx context.Context, sessionID, tabID st
 	return updated, nil
 }
 
-// WaitStable 在最长 maxWait（默认 5 秒）内等待页面正文稳定并返回最新快照。
+// WaitStable 在最长 maxWait（默认 5 秒）内等待页面正文稳定并返回最新快照；
+// 真实 WebView 句柄优先使用 QuickProbePage 无回流轻探针，稳定后再执行单次完整快照。
 func (m *BrowserManager) WaitStable(ctx context.Context, h BrowserPageHandle, maxWait time.Duration) (PageSnapshot, error) {
 	if h == nil {
 		return PageSnapshot{}, ErrDriverUnavailable
@@ -295,76 +337,10 @@ func (m *BrowserManager) WaitStable(ctx context.Context, h BrowserPageHandle, ma
 	if fnPtr := m.stableWait.Load(); fnPtr != nil && *fnPtr != nil {
 		return (*fnPtr)(ctx, h, maxWait)
 	}
-	deadline := time.NewTimer(maxWait)
-	defer deadline.Stop()
-	ticker := time.NewTicker(80 * time.Millisecond)
-	defer ticker.Stop()
-
-	var (
-		lastSnap         PageSnapshot
-		collectedDialogs []DialogRecord
-		lastSig          string
-		stableHits       int
-	)
-	attachDialogs := func(snap PageSnapshot) PageSnapshot {
-		if len(collectedDialogs) > 0 {
-			snap.Dialogs = append([]DialogRecord(nil), collectedDialogs...)
-		}
-		return snap
+	if qp, ok := h.(QuickProbePage); ok && qp != nil {
+		return waitStableWithQuickProbe(ctx, h, qp, maxWait)
 	}
-	sample := func() (PageSnapshot, bool, error) {
-		snap, err := h.ReadSnapshot(ctx, PageReadRequest{MaxChars: DefaultReadChars})
-		if err != nil {
-			return PageSnapshot{}, false, err
-		}
-		if len(snap.Dialogs) > 0 {
-			collectedDialogs = append(collectedDialogs, snap.Dialogs...)
-		}
-		lastSnap = attachDialogs(snap)
-		sig := fmt.Sprintf("%s|%d|%d", snap.Title, snap.TotalChars, len(snap.Elements))
-		hasRealContent := snap.TotalChars > 0 || len(snap.Elements) > 0 || hasRealPageTitle(snap.Title, snap.URL)
-		if !h.IsLoading() && sig == lastSig && hasRealContent {
-			stableHits++
-			if stableHits >= 2 {
-				return lastSnap, true, nil
-			}
-		} else {
-			lastSig = sig
-			stableHits = 0
-		}
-		return lastSnap, false, nil
-	}
-	if snap, done, err := sample(); err != nil {
-		return PageSnapshot{}, err
-	} else if done {
-		return snap, nil
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return attachDialogs(lastSnap), ctx.Err()
-		case <-deadline.C:
-			return attachDialogs(lastSnap), nil
-		case <-ticker.C:
-			if snap, done, err := sample(); err != nil {
-				return attachDialogs(lastSnap), err
-			} else if done {
-				return snap, nil
-			}
-		}
-	}
-}
-
-func hasRealPageTitle(title, rawURL string) bool {
-	trimmed := strings.TrimSpace(title)
-	if trimmed == "" {
-		return false
-	}
-	_, origin, host, ok := NormalizeOrigin(rawURL)
-	if !ok {
-		return true
-	}
-	return !strings.EqualFold(trimmed, origin) && !strings.EqualFold(trimmed, host) && !strings.EqualFold(trimmed, rawURL)
+	return waitStableBySnapshot(ctx, h, maxWait)
 }
 
 func (m *BrowserManager) syncTabMeta(sid, tabID string, h BrowserPageHandle) {
@@ -399,15 +375,6 @@ func (m *BrowserManager) defaultViewport() ViewportSpec {
 	return NormalizeViewport(ViewportSpec{Zoom: zoom})
 }
 
-func clearLockInState(st *browserManagerState, sid string) (bool, []BrowserPageHandle) {
-	cur, ok := st.agentLocks[sid]
-	delete(st.agentLocks, sid)
-	if !ok || !cur.Locked {
-		return false, nil
-	}
-	return true, loadedHandlesInState(st, sid)
-}
-
 func loadedHandlesInState(st *browserManagerState, sid string) []BrowserPageHandle {
 	pool := st.sessions[sid]
 	if pool == nil || len(pool.tabs) == 0 {
@@ -439,116 +406,6 @@ func preserveZoomIfUnset(vp ViewportSpec, currentZoom, defaultZoom float64) View
 		}
 	}
 	return NormalizeViewport(vp)
-}
-
-// RunWaitForCondition 按 50ms 周期轮询条件是否就绪（支持 ctx 随时取消）。
-func RunWaitForCondition(ctx context.Context, h BrowserPageHandle, req ActRequest) (ActOutcome, error) {
-	if req.Selector == "" && req.Ref == "" && strings.TrimSpace(req.Text) == "" {
-		return ActOutcome{OK: false, Message: "wait_for requires ref, selector, or text"}, nil
-	}
-	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
-	if timeout <= 0 {
-		timeout = time.Duration(DefaultWaitForTimeoutMs) * time.Millisecond
-	}
-	if timeout > time.Duration(MaxWaitForTimeoutMs)*time.Millisecond {
-		timeout = time.Duration(MaxWaitForTimeoutMs) * time.Millisecond
-	}
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-
-	lastOut, err := h.Act(ctx, req)
-	if err != nil || lastOut.OK {
-		return lastOut, err
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return ActOutcome{}, ctx.Err()
-		case <-deadline.C:
-			msg := lastOut.Message
-			if msg == "" {
-				msg = fmt.Sprintf("wait_for timed out after %dms", timeout.Milliseconds())
-			}
-			return ActOutcome{OK: false, Message: msg, Dialogs: lastOut.Dialogs}, nil
-		case <-ticker.C:
-			out, pollErr := h.Act(ctx, req)
-			if pollErr != nil {
-				return ActOutcome{}, pollErr
-			}
-			lastOut = out
-			if out.OK {
-				return out, nil
-			}
-		}
-	}
-}
-
-// SettleNavigationAfterAct 在导航类动作或触发换页的交互后等待页面稳定。
-func SettleNavigationAfterAct(
-	ctx context.Context, mgr *BrowserManager, h BrowserPageHandle,
-	action, beforeURL string, mayNavigate bool,
-) (PageSnapshot, bool, error) {
-	if mgr == nil || h == nil {
-		return PageSnapshot{}, false, nil
-	}
-	needsSettle := action == "back" || action == "forward" || action == "reload"
-	if !needsSettle && (action == "click" || action == "press") {
-		needsSettle = h.IsLoading() || strings.TrimSpace(h.URL()) != strings.TrimSpace(beforeURL)
-		if !needsSettle && mayNavigate {
-			needsSettle = probeAsyncNavigationStart(ctx, h, beforeURL)
-		}
-	}
-	if !needsSettle {
-		return PageSnapshot{}, false, nil
-	}
-	snap, err := mgr.WaitStable(ctx, h, time.Duration(DefaultStableWaitMs)*time.Millisecond)
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		return snap, true, err
-	}
-	return snap, true, nil
-}
-
-func probeAsyncNavigationStart(ctx context.Context, h BrowserPageHandle, beforeURL string) bool {
-	if _, isVisual := h.(AgentLockSyncPage); !isVisual {
-		return false
-	}
-	trimmedBefore := strings.TrimSpace(beforeURL)
-	deadline := time.NewTimer(45 * time.Millisecond)
-	defer deadline.Stop()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-deadline.C:
-			return h.IsLoading() || strings.TrimSpace(h.URL()) != trimmedBefore
-		case <-ticker.C:
-			if h.IsLoading() || strings.TrimSpace(h.URL()) != trimmedBefore {
-				return true
-			}
-		}
-	}
-}
-
-// PaceBatchVisualStep 在真实 WebView 的多步动作间插入可取消的视觉节拍，不拖慢无头测试。
-func PaceBatchVisualStep(ctx context.Context, h BrowserPageHandle, curAction, nextAction string) error {
-	if _, isVisual := h.(AgentLockSyncPage); !isVisual {
-		return nil
-	}
-	if curAction == "read" || curAction == "wait" || curAction == "wait_for" || nextAction == "read" {
-		return nil
-	}
-	t := time.NewTimer(210 * time.Millisecond)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
 }
 
 // ResolveSessionForTab 根据首选会话与目标 tabID 解析实际归属会话（优先首选会话，再扫描温会话）。
@@ -589,7 +446,7 @@ func (m *BrowserManager) ResolveControlHandle(sid, tabID string) (BrowserPageHan
 // UserNavigate 为用户主动触发的后退/前进/刷新/崩溃恢复/休眠唤醒提供非阻塞路径，
 // 绝不加 Agent 锁、绝不触发跨源审批或 MarkTurnUsingBrowser。
 func (m *BrowserManager) UserNavigate(ctx context.Context, sessionID, tabID, action string) (TabInfo, BrowserPageHandle, error) {
-	_, _, wasLoaded, _ := m.TryResolveHandle(sessionID, tabID)
+	_, _, needsReload, _ := m.TryResolveHandle(sessionID, tabID)
 	info, handle, err := m.ResolveHandle(ctx, sessionID, tabID, false)
 	if err != nil {
 		return TabInfo{}, nil, err
@@ -613,7 +470,7 @@ func (m *BrowserManager) UserNavigate(ctx context.Context, sessionID, tabID, act
 			RecoverCrash()
 		}); ok && cp.IsCrashed() {
 			cp.RecoverCrash()
-		} else if !wasLoaded {
+		} else if needsReload {
 			// 休眠标签已由 ResolveHandle 完成重建加载，避免二次刷新。
 		} else if nb, ok := handle.(interface{ ReloadNonBlocking() }); ok {
 			nb.ReloadNonBlocking()
@@ -645,4 +502,143 @@ func (m *BrowserManager) ApproveByKind(sid, origin, kind string, polOpts PolicyO
 		}
 		m.ApproveOrigin(sid, origin)
 	}
+}
+
+// SnapshotSessionTabs 返回指定会话池下全部内置浏览器网页标签的只读快照，供 <workspace_panel_state> 动态采样。
+func (m *BrowserManager) SnapshotSessionTabs(sessionID string) []BrowserPanelTabSnap {
+	if m == nil {
+		return nil
+	}
+	tabs := m.ListTabs(sessionID)
+	if len(tabs) == 0 {
+		return nil
+	}
+	out := make([]BrowserPanelTabSnap, 0, len(tabs))
+	for _, t := range tabs {
+		out = append(out, BrowserPanelTabSnap{
+			TabID: t.ID, Title: strings.TrimSpace(t.Title), URL: strings.TrimSpace(t.URL),
+			LocalPath: strings.TrimSpace(t.LocalPath), Active: t.ActiveForUser,
+			Loading: t.Loading || t.Creating, ViewportLabel: browserdata.FormatViewportSnapLabel(t.Viewport),
+			AgentCount: len(t.ActiveAgents),
+		})
+	}
+	return out
+}
+
+// WarmSessionIDs 返回当前至少有 1 个已加载 WebView 的会话 ID 列表。
+func (m *BrowserManager) WarmSessionIDs() []string {
+	var ids []string
+	for sid, pool := range m.loadState().sessions {
+		for _, t := range pool.tabs {
+			if t.loaded && t.handle != nil {
+				ids = append(ids, sid)
+				break
+			}
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// IsTurnActive 返回指定会话工作区当前是否处于 Agent 轮次保活状态。
+func (m *BrowserManager) IsTurnActive(sessionID string) bool {
+	return m.loadState().turnActive[m.resolvePoolSID(sessionID)]
+}
+
+// MarkTurnUsingBrowser 标记指定会话工作区在当前轮次中正在使用浏览器，确保不被 LRU 卸载。
+func (m *BrowserManager) MarkTurnUsingBrowser(sessionID string) {
+	sid := m.resolvePoolSID(sessionID)
+	m.mutate(func(next *browserManagerState) bool {
+		next.turnActive[sid] = true
+		if pool := next.sessions[sid]; pool != nil {
+			pool.lastTouched = m.touchSeq.Add(1)
+		}
+		return true
+	})
+}
+
+// RecordPopupLoginResult 记录登录弹窗关闭后的回写结果并同步来源页元数据。
+func (m *BrowserManager) RecordPopupLoginResult(sessionID, tabID string, res PopupLoginResult) {
+	sid := m.resolvePoolSID(sessionID)
+	changed := false
+	m.mutate(func(next *browserManagerState) bool {
+		changed = false
+		t := findTab(next.sessions[sid], tabID)
+		if t == nil {
+			return false
+		}
+		cp := res
+		t.lastPopupLogin = &cp
+		if u := strings.TrimSpace(res.OpenerURL); u != "" && !strings.HasPrefix(u, LocalScheme+"://") {
+			t.url = u
+		}
+		if title := strings.TrimSpace(res.OpenerTitle); title != "" {
+			t.title = title
+		}
+		changed = true
+		return true
+	})
+	if changed {
+		m.notifyChange()
+	}
+}
+
+// LastPopupLoginResult 返回指定标签页最近一次登录弹窗回写结果快照。
+func (m *BrowserManager) LastPopupLoginResult(sessionID, tabID string) (PopupLoginResult, bool) {
+	t := findTab(m.loadState().sessions[m.resolvePoolSID(sessionID)], tabID)
+	if t == nil || t.lastPopupLogin == nil {
+		return PopupLoginResult{}, false
+	}
+	return *t.lastPopupLogin, true
+}
+
+// ClearPopupLoginResult 清除指定标签页已消费或因新导航失效的登录弹窗回写快照。
+func (m *BrowserManager) ClearPopupLoginResult(sessionID, tabID string) {
+	sid := m.resolvePoolSID(sessionID)
+	m.mutate(func(next *browserManagerState) bool {
+		t := findTab(next.sessions[sid], tabID)
+		if t == nil || t.lastPopupLogin == nil {
+			return false
+		}
+		t.lastPopupLogin = nil
+		return true
+	})
+}
+
+// SilenceSessionMedia 对指定工作区池内所有已加载标签页立即硬件静音并暂停音视频播放。
+func (m *BrowserManager) SilenceSessionMedia(sessionID string) {
+	if m == nil {
+		return
+	}
+	for _, h := range loadedHandlesInState(m.loadState(), m.resolvePoolSID(sessionID)) {
+		if mp, ok := h.(MediaControlPage); ok && mp != nil {
+			mp.PauseAndMuteMedia()
+		}
+	}
+}
+
+// RestoreSessionMediaMute 在浏览器面板重新回到可见状态时，恢复未由用户手动静音的标签页音频通道。
+func (m *BrowserManager) RestoreSessionMediaMute(sessionID string) {
+	if m == nil {
+		return
+	}
+	for _, h := range loadedHandlesInState(m.loadState(), m.resolvePoolSID(sessionID)) {
+		if mp, ok := h.(MediaControlPage); ok && mp != nil {
+			mp.RestoreHiddenMute()
+		}
+	}
+}
+
+// ToggleTabAudioMute 切换单个标签页的用户级静音状态（对应标签页扬声器按钮）。
+func (m *BrowserManager) ToggleTabAudioMute(sessionID, tabID string) bool {
+	if m == nil {
+		return false
+	}
+	if mp, ok := m.HandleByID(sessionID, tabID).(MediaControlPage); ok && mp != nil {
+		next := !mp.IsAudioMuted()
+		mp.SetUserMuted(next)
+		m.notifyActivity()
+		return next
+	}
+	return false
 }

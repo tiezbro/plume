@@ -27,6 +27,9 @@ import (
 //go:embed bridge.js
 var pluginBridgeJS string
 
+//go:embed primitives.css
+var pluginUIPrimitivesCSS string
+
 // scriptLiteralReplacer 将内联脚本中的危险闭合/注释与 JS 行终止符转为在 JS 与 JSON 中均等价的 Unicode 转义。
 var scriptLiteralReplacer = strings.NewReplacer(
 	"<!--", `\u003c!\u002d\u002d`,
@@ -58,7 +61,8 @@ func InjectBridgeAndThemeHTML(rawHTML, pluginID, surfaceID, themeCSS string) str
 	if err != nil {
 		bootRaw = []byte(`{"pluginId":"","surfaceId":""}`)
 	}
-	styleTag := `<style id="plume-theme-vars">` + styleContentReplacer.Replace(themeCSS) + `</style>`
+	styleTag := `<style id="plume-theme-vars">` + styleContentReplacer.Replace(themeCSS) + `</style>` +
+		`<style id="plume-ui-primitives">` + styleContentReplacer.Replace(pluginUIPrimitivesCSS) + `</style>`
 	scriptTag := `<script>window.__PLUME_PLUGIN_BOOT__=` + EscapeScriptLiteral(string(bootRaw)) + ";\n" + pluginBridgeJS + "\n</script>"
 	inject := styleTag + scriptTag
 	if pos, ok := kit.FindTagEndFoldASCII(rawHTML, "<head"); ok {

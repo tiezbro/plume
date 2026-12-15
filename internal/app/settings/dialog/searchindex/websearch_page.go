@@ -13,6 +13,8 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/molecules/table"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -31,8 +33,6 @@ func BuildWebSearchPage(st *WebSearchState, host WebSearchHost) {
 	})
 
 	r := theme.Reader()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	ic := host.Icons.Resolve()
 	reducedFn := func() bool { return host.Reduced || theme.ReducedOf(r)() }
@@ -47,9 +47,11 @@ func BuildWebSearchPage(st *WebSearchState, host WebSearchHost) {
 	}
 
 	ui.Column().Key("websearch-settings-page").Style(s.Width(s.Fill), s.Gap(theme.Space20)).Children(func() {
-		ui.Column().Key("websearch-header").Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-			ui.Text(locales.SidxWebTitle).Style(s.FontSize(theme.FontH2), s.FontWeight(s.Weight(theme.WeightSemibold)), s.TextColor(ink))
-			ui.Text(locales.SidxWebSubtitle).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
+		table.PageHeader(table.PageHeaderSpec{
+			Key:      "websearch-header",
+			Icon:     icons.Globe,
+			Title:    locales.SidxWebTitle,
+			Subtitle: locales.SidxWebSubtitle,
 		})
 
 		ui.DynamicOn(st.rev.Get, func(_ uint64) {
@@ -98,11 +100,13 @@ func buildWebSearchSection(key string, title func() string, rows func()) {
 	ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
 		buildSectionTitle(r, title)
 		ui.Column().Style(
-			s.Width(s.Fill), s.BorderWidth(1), s.Gap(1), s.Overflow(s.Clip),
+			s.Width(s.Fill), s.BorderWidth(1), s.Padding(theme.Space4, 0), s.Gap(theme.Space2), s.Overflow(s.Clip),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
+				bg := s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
+				bd := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
+				return s.Of(s.Radius(14), s.Background(bg), s.BorderColor(bd), theme.CardShadowAttr(cur.DarkMix))
 			}),
-		).Dividers(s.Rule{Width: 1, Color: s.Palette.Border}).Children(rows)
+		).Children(rows)
 	})
 }
 

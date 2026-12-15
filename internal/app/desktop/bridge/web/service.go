@@ -1,3 +1,6 @@
+// Package web 提供 Plume 桌面原生 WebView 宿主桥接层：统一承载零互斥锁安全预渲染沙箱（PreviewHost）、
+// 持久化内置浏览器管理与驱动（BrowserManager / MyGoDriver）、本地 HTML 防 TOCTOU 协议、Chrome Cookie 同步与后台搜索池。
+//
 // service.go 定义零互斥锁桌面 WebView 宿主统一服务 Service 与 ServiceOptions：
 // 管理插件租约、表面 MountSeq 递增与移窗回收、桥接回调派发、外链路由与全量关闭。
 package web

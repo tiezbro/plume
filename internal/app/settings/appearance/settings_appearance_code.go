@@ -279,7 +279,7 @@ func (a *view) buildInlineCodeCustomRows(m locales.Messages, darkMemo *ui.Memo[b
 	}
 
 	r := theme.Reader()
-	buildReactiveAppearanceRow(r, func() string {
+	buildReactiveAppearanceRow(r, icons.Code, func() string {
 		if darkMemo.Get() {
 			return m.SettingsInlineCodeDarkBg()
 		}

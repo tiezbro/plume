@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	chattools "plume/internal/app/chat/tools"
 	deskweb "plume/internal/app/desktop/bridge/web"
+	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
@@ -30,32 +32,65 @@ func (h *capextWebHost) BrowserOpen(ctx context.Context, lease capext.WebLease, 
 		return pluginapi.WebBrowserOpenResponse{}, capext.ErrWebHostClosed
 	}
 	sid := h.activeSessionID(cmp.Or(req.SessionID, capext.WebSessionIDFromContext(ctx)))
-	target, err := deskweb.ResolveTarget(req.URL, deskweb.PolicyOptions{CWD: h.app.resolveWebSessionCWD(sid), DataDir: h.dataDir})
+	mgr := svc.BrowserManager()
+	poolSID, actor := mgr.ResolveActor(sid, req.AgentID, req.AgentLabel)
+	target, err := deskweb.ResolveTarget(req.URL, deskweb.PolicyOptions{CWD: h.app.resolveWebSessionCWD(poolSID), DataDir: h.dataDir})
 	if err != nil {
 		return pluginapi.WebBrowserOpenResponse{}, mapWebHostErr(err)
 	}
-	mgr := svc.BrowserManager()
 	if target.Kind == deskweb.TargetLocalHTML {
-		mgr.ApproveFile(sid, target.LocalPath)
+		mgr.ApproveFile(poolSID, target.LocalPath)
 	} else {
-		mgr.ApproveOrigin(sid, target.URL)
-	}
-	if req.FromAgent {
-		h.app.stopBrowserInspectForAgent(mgr, sid)
-		mgr.MarkTurnUsingBrowser(sid)
-		mgr.SetAgentLock(sid, "", "打开页面", 1, 1)
-		defer mgr.ReleaseAgentLock(sid, "done")
+		mgr.ApproveOrigin(poolSID, target.URL)
 	}
 	panelSurfID := h.panelSurfaceID(lease.PluginID, webbrowser.PanelSlotID)
-	info, handle, err := mgr.OpenTabWithLease(ctx, toDeskWebLease(lease), sid, panelSurfID, target, req.NewTab, req.FromAgent)
+	if req.FromAgent {
+		h.app.stopBrowserInspectForAgent(mgr, poolSID)
+		mgr.MarkTurnUsingBrowser(poolSID)
+	}
+	prep, err := mgr.PrepareOpenTabForActor(toDeskWebLease(lease), poolSID, panelSurfID, actor, target, req.NewTab, req.FromAgent)
 	if err != nil {
 		return pluginapi.WebBrowserOpenResponse{}, mapWebHostErr(err)
 	}
-	snap, _ := mgr.WaitStable(ctx, handle, webWaitStableLimit)
+	keepThinking := false
+	if req.FromAgent {
+		releaseGate, err := mgr.AcquireTabOp(ctx, poolSID, prep.Info.ID, actor, "打开页面", 1, 1, true)
+		if err != nil {
+			return pluginapi.WebBrowserOpenResponse{}, mapWebHostErr(err)
+		}
+		defer releaseGate()
+		defer func() {
+			if keepThinking {
+				mgr.SetTabAgentThinking(poolSID, prep.Info.ID, actor)
+			} else {
+				mgr.ReleaseTabAgentLock(poolSID, prep.Info.ID, actor.ID, "open_done")
+			}
+		}()
+		if h.app != nil && h.app.RT != nil {
+			h.app.RT.PostUI(func() { h.app.revealBrowserPanelPolite(poolSID) })
+		}
+	}
+	info, handle, err := mgr.CompleteOpenTab(ctx, prep)
+	if err != nil {
+		return pluginapi.WebBrowserOpenResponse{}, mapWebHostErr(err)
+	}
+	if req.Viewport != nil {
+		info, err = mgr.UpdateViewportForActor(ctx, poolSID, actor, info.ID, toDeskViewport(*req.Viewport), req.FromAgent)
+		if err != nil {
+			return pluginapi.WebBrowserOpenResponse{}, mapWebHostErr(err)
+		}
+	}
+	snap, err := mgr.WaitStable(ctx, handle, webWaitStableLimit)
+	if !req.FromAgent {
+		return toAPIBrowserOpenResp(info, handle, snap), nil
+	}
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return pluginapi.WebBrowserOpenResponse{}, mapWebHostErr(err)
+	}
 	landedURL := cmp.Or(strings.TrimSpace(snap.URL), strings.TrimSpace(handle.URL()), info.URL)
-	if req.FromAgent && target.Kind == deskweb.TargetHTTP && landedURL != "" {
+	if target.Kind == deskweb.TargetHTTP && landedURL != "" {
 		allowed, reason := deskweb.CheckAgentNavigation(target.URL, landedURL, func(origin string) bool {
-			return mgr.IsOriginApproved(sid, origin)
+			return mgr.IsOriginApproved(poolSID, origin)
 		})
 		if !allowed {
 			tab := toAPIBrowserTab(info, handle)
@@ -65,9 +100,10 @@ func (h *capextWebHost) BrowserOpen(ctx context.Context, lease capext.WebLease, 
 		}
 	}
 	out := toAPIBrowserOpenResp(info, handle, snap)
-	if req.FromAgent && out.Tab.LastPopupLogin != nil {
-		mgr.ClearPopupLoginResult(sid, info.ID)
+	if out.Tab.LastPopupLogin != nil {
+		mgr.ClearPopupLoginResult(poolSID, info.ID)
 	}
+	keepThinking = out.Wall == nil
 	return out, nil
 }
 
@@ -78,8 +114,9 @@ func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req p
 	}
 	mgr := svc.BrowserManager()
 	sid := h.resolveBrowserSession(ctx, mgr, req.TabID)
+	poolSID, actor := mgr.ResolveActor(sid, req.AgentID, req.AgentLabel)
 	if req.UserInitiated {
-		info, handle, err := mgr.UserNavigate(ctx, sid, req.TabID, req.Action)
+		info, handle, err := mgr.UserNavigate(ctx, poolSID, req.TabID, req.Action)
 		if err != nil {
 			return pluginapi.WebBrowserActResponse{}, mapWebHostErr(err)
 		}
@@ -89,25 +126,30 @@ func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req p
 		}, nil
 	}
 	isSingleRead := len(req.Steps) == 0 && req.Action == "read"
-	info, handle, err := mgr.ResolveHandle(ctx, sid, req.TabID, !isSingleRead)
+	info, handle, err := mgr.ResolveHandleForActor(ctx, poolSID, actor, req.TabID, !isSingleRead)
 	if err != nil {
 		return pluginapi.WebBrowserActResponse{}, mapWebHostErr(err)
 	}
 	curURL := cmp.Or(strings.TrimSpace(handle.URL()), info.URL)
-	if reason, ok := mgr.CheckPageApproved(sid, curURL, info.LocalPath); !ok {
+	if reason, ok := mgr.CheckPageApproved(poolSID, curURL, info.LocalPath); !ok {
 		return pluginapi.WebBrowserActResponse{
 			TabID: info.ID, URL: curURL, Title: cmp.Or(handle.Title(), info.Title),
 			Action: req.Action, Denied: true, Message: reason,
 		}, nil
 	}
 	if isSingleRead {
+		releaseGate, gErr := mgr.AcquireTabOp(ctx, poolSID, info.ID, actor, "读取页面", 1, 1, false)
+		if gErr != nil {
+			return pluginapi.WebBrowserActResponse{}, mapWebHostErr(gErr)
+		}
+		defer releaseGate()
 		snap, rErr := handle.ReadSnapshot(ctx, deskweb.PageReadRequest{Selector: req.Selector, Offset: req.Offset, MaxChars: req.MaxChars})
 		if rErr != nil {
 			return pluginapi.WebBrowserActResponse{}, mapWebHostErr(rErr)
 		}
 		page := toAPIBrowserOpenResp(info, handle, snap)
 		if page.Tab.LastPopupLogin != nil {
-			mgr.ClearPopupLoginResult(sid, info.ID)
+			mgr.ClearPopupLoginResult(poolSID, info.ID)
 		}
 		return pluginapi.WebBrowserActResponse{
 			TabID: info.ID, URL: page.Tab.URL, Title: page.Tab.Title, Action: "read", OK: true, Dialogs: page.Dialogs, Page: &page,
@@ -117,79 +159,44 @@ func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req p
 	if len(req.Steps) > 0 {
 		steps = req.Steps
 	}
-	h.app.stopBrowserInspectForAgent(mgr, sid)
-	mgr.MarkTurnUsingBrowser(sid)
-	defer mgr.ReleaseAgentLock(sid, "done")
-	var dialogs []deskweb.DialogRecord
-	var lastOut deskweb.ActOutcome
-	for i, step := range steps {
-		actReq := toDeskActRequest(step)
-		mgr.SetAgentLock(sid, info.ID, deskweb.DescribeActLabel(actReq), i+1, len(steps))
-		beforeURL := cmp.Or(strings.TrimSpace(handle.URL()), info.URL)
-		var out deskweb.ActOutcome
-		var sErr error
-		if actReq.Action == "reload" {
-			if cp, ok := handle.(interface {
-				IsCrashed() bool
-				RecoverCrash()
-			}); ok && cp.IsCrashed() {
-				cp.RecoverCrash()
-				out = deskweb.ActOutcome{OK: true, Message: "recovered"}
-			} else {
-				out, sErr = handle.Act(ctx, actReq)
-			}
-		} else if actReq.Action == "wait_for" {
-			out, sErr = deskweb.RunWaitForCondition(ctx, handle, actReq)
+	h.app.stopBrowserInspectForAgent(mgr, poolSID)
+	mgr.MarkTurnUsingBrowser(poolSID)
+	firstLbl := deskweb.DescribeActLabel(toDeskActRequest(steps[0]))
+	releaseGate, err := mgr.AcquireTabOp(ctx, poolSID, info.ID, actor, firstLbl, 1, len(steps), true)
+	if err != nil {
+		return pluginapi.WebBrowserActResponse{}, mapWebHostErr(err)
+	}
+	defer releaseGate()
+	keepThinking := false
+	defer func() {
+		if keepThinking {
+			mgr.SetTabAgentThinking(poolSID, info.ID, actor)
 		} else {
-			out, sErr = handle.Act(ctx, actReq)
+			mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "act_done")
 		}
-		if sErr != nil {
-			return pluginapi.WebBrowserActResponse{}, mapWebHostErr(sErr)
-		}
-		dialogs = deskweb.MergeDialogs(dialogs, out.Dialogs)
-		lastOut = out
-		if !out.OK {
-			return buildActFailResp(info, handle, step.Action, out, i, len(steps), dialogs), nil
-		}
-		navSnap, _, navErr := deskweb.SettleNavigationAfterAct(ctx, mgr, handle, actReq.Action, beforeURL, out.MayNavigate)
-		afterURL := cmp.Or(strings.TrimSpace(navSnap.URL), strings.TrimSpace(handle.URL()))
-		if navErr == nil && afterURL != "" && afterURL != beforeURL {
-			mgr.ClearPopupLoginResult(sid, info.ID)
-			info.LastPopupLogin = nil
-		}
-		if navErr == nil && afterURL != "" {
-			if allowed, reason := deskweb.CheckAgentNavigation(beforeURL, afterURL, func(o string) bool { return mgr.IsOriginApproved(sid, o) }); !allowed {
-				return pluginapi.WebBrowserActResponse{
-					TabID: info.ID, URL: afterURL, Title: cmp.Or(handle.Title(), info.Title),
-					Action: step.Action, Denied: true, Message: reason, CompletedSteps: i + 1, TotalSteps: len(steps), Dialogs: toAPIDialogs(dialogs),
-				}, nil
-			}
-		}
-		if i+1 < len(steps) {
-			if pErr := deskweb.PaceBatchVisualStep(ctx, handle, step.Action, steps[i+1].Action); pErr != nil {
-				return pluginapi.WebBrowserActResponse{}, mapWebHostErr(pErr)
-			}
-		}
+	}()
+	if h.app != nil && h.app.RT != nil {
+		h.app.RT.PostUI(func() { h.app.revealBrowserPanelPolite(poolSID) })
 	}
-	resp := pluginapi.WebBrowserActResponse{
-		TabID: info.ID, URL: cmp.Or(handle.URL(), info.URL), Title: cmp.Or(handle.Title(), info.Title),
-		Action: steps[len(steps)-1].Action, OK: true, Message: lastOut.Message, TargetText: lastOut.TargetText,
-		CompletedSteps: len(steps), TotalSteps: len(steps), Dialogs: toAPIDialogs(dialogs),
+	resp, completedAll, stepErr := turnhost.RunBrowserActSteps(ctx, mgr, poolSID, actor, info, handle, steps, toDeskActRequest, toAPIDialogs, buildActFailResp)
+	if stepErr != nil {
+		return pluginapi.WebBrowserActResponse{}, mapWebHostErr(stepErr)
 	}
-	if lastOut.Value != nil {
-		if raw, mErr := json.Marshal(lastOut.Value); mErr == nil {
-			resp.Value = raw
-		}
+	if !completedAll {
+		return resp, nil
 	}
 	if req.Read {
 		if snap, rErr := handle.ReadSnapshot(ctx, deskweb.PageReadRequest{Selector: req.Selector, Offset: req.Offset, MaxChars: req.MaxChars}); rErr == nil {
 			page := toAPIBrowserOpenResp(info, handle, snap)
 			if page.Tab.LastPopupLogin != nil {
-				mgr.ClearPopupLoginResult(sid, info.ID)
+				mgr.ClearPopupLoginResult(poolSID, info.ID)
 			}
 			resp.Page = &page
+			keepThinking = page.Wall == nil
+			return resp, nil
 		}
 	}
+	keepThinking = true
 	return resp, nil
 }
 
@@ -200,6 +207,7 @@ func (h *capextWebHost) BrowserTabs(ctx context.Context, lease capext.WebLease, 
 	}
 	mgr := svc.BrowserManager()
 	sid := h.activeSessionID(cmp.Or(req.SessionID, capext.WebSessionIDFromContext(ctx)))
+	poolSID, actor := mgr.ResolveActor(sid, req.AgentID, req.AgentLabel)
 	var closedID string
 	switch req.Op {
 	case "new":
@@ -211,30 +219,30 @@ func (h *capextWebHost) BrowserTabs(ctx context.Context, lease capext.WebLease, 
 		if err != nil {
 			return pluginapi.WebBrowserTabsResponse{}, mapWebHostErr(err)
 		}
-		mgr.ApproveOrigin(sid, target.URL)
+		mgr.ApproveOrigin(poolSID, target.URL)
 		panelSurfID := h.panelSurfaceID(lease.PluginID, webbrowser.PanelSlotID)
-		if _, _, err := mgr.OpenTabWithLease(ctx, toDeskWebLease(lease), sid, panelSurfID, target, true, req.FromAgent); err != nil {
+		if _, _, err := mgr.OpenTabWithLease(ctx, toDeskWebLease(lease), poolSID, panelSurfID, target, true, req.FromAgent); err != nil {
 			return pluginapi.WebBrowserTabsResponse{}, mapWebHostErr(err)
 		}
 	case "switch":
-		if _, err := mgr.SwitchTab(sid, req.TabID, req.FromAgent); err != nil {
+		if _, err := mgr.SwitchTabForActor(poolSID, actor, req.TabID, req.FromAgent); err != nil {
 			return pluginapi.WebBrowserTabsResponse{}, mapWebHostErr(err)
 		}
 	case "close":
-		if err := mgr.CloseTab(sid, req.TabID); err != nil {
+		if err := mgr.CloseTab(poolSID, req.TabID); err != nil {
 			return pluginapi.WebBrowserTabsResponse{}, mapWebHostErr(err)
 		}
 		closedID = req.TabID
-		h.app.cancelWebInspectPoller(sid)
+		h.app.cancelWebInspectPoller(poolSID)
 	case "clear_session":
 		h.app.cancelWebInspectPoller(sid)
 		mgr.OnSessionDeleted(sid)
 	}
-	rawTabs := mgr.ListTabs(sid)
+	rawTabs := mgr.ListTabs(poolSID)
 	tabs := make([]pluginapi.BrowserTabView, 0, len(rawTabs))
 	var active *pluginapi.BrowserTabView
 	for _, info := range rawTabs {
-		tv := toAPIBrowserTab(info, mgr.HandleByID(sid, info.ID))
+		tv := toAPIBrowserTab(info, mgr.HandleByID(poolSID, info.ID))
 		tabs = append(tabs, tv)
 		if (req.FromAgent && tv.ActiveForAgent) || (!req.FromAgent && tv.ActiveForUser) {
 			cp := tv
@@ -246,8 +254,12 @@ func (h *capextWebHost) BrowserTabs(ctx context.Context, lease capext.WebLease, 
 		active = &cp
 	}
 	return pluginapi.WebBrowserTabsResponse{
-		Tabs: tabs, ActiveTab: active, ClosedID: closedID, MaxTabs: deskweb.MaxTabsPerSession, AgentLock: toAPIAgentLock(mgr.AgentLock(sid)),
+		Tabs: tabs, ActiveTab: active, ClosedID: closedID, MaxTabs: deskweb.MaxTabsPerSession, AgentLock: toAPIAgentLock(mgr.AgentLock(poolSID)),
 	}, nil
+}
+
+func toDeskViewport(vp pluginapi.BrowserViewportSpec) deskweb.ViewportSpec {
+	return deskweb.ViewportSpec{Preset: deskweb.ViewportPreset(vp.Preset), Width: vp.Width, Height: vp.Height, Zoom: vp.Zoom}
 }
 
 func (h *capextWebHost) BrowserViewport(ctx context.Context, _ capext.WebLease, req pluginapi.WebBrowserViewportRequest) (pluginapi.BrowserTabView, error) {
@@ -257,12 +269,12 @@ func (h *capextWebHost) BrowserViewport(ctx context.Context, _ capext.WebLease, 
 	}
 	mgr := svc.BrowserManager()
 	sid := h.resolveBrowserSession(ctx, mgr, req.TabID)
-	vp := deskweb.ViewportSpec{Preset: deskweb.ViewportPreset(req.Viewport.Preset), Width: req.Viewport.Width, Height: req.Viewport.Height, Zoom: req.Viewport.Zoom}
-	info, err := mgr.UpdateViewport(ctx, sid, req.TabID, vp, req.FromAgent)
+	poolSID, actor := mgr.ResolveActor(sid, req.AgentID, req.AgentLabel)
+	info, err := mgr.UpdateViewportForActor(ctx, poolSID, actor, req.TabID, toDeskViewport(req.Viewport), req.FromAgent)
 	if err != nil {
 		return pluginapi.BrowserTabView{}, mapWebHostErr(err)
 	}
-	return toAPIBrowserTab(info, mgr.HandleByID(sid, info.ID)), nil
+	return toAPIBrowserTab(info, mgr.HandleByID(poolSID, info.ID)), nil
 }
 
 func (h *capextWebHost) BrowserScreenshot(ctx context.Context, _ capext.WebLease, req pluginapi.WebBrowserScreenshotRequest) (pluginapi.WebBrowserScreenshotResponse, error) {
@@ -272,17 +284,33 @@ func (h *capextWebHost) BrowserScreenshot(ctx context.Context, _ capext.WebLease
 	}
 	mgr := svc.BrowserManager()
 	sid := h.resolveBrowserSession(ctx, mgr, req.TabID)
-	info, handle, err := mgr.ResolveHandle(ctx, sid, req.TabID, false)
+	poolSID, actor := mgr.ResolveActor(sid, req.AgentID, req.AgentLabel)
+	info, handle, err := mgr.ResolveHandleForActor(ctx, poolSID, actor, req.TabID, false)
 	if err != nil {
 		return pluginapi.WebBrowserScreenshotResponse{}, mapWebHostErr(err)
 	}
+	releaseGate, err := mgr.AcquireTabOp(ctx, poolSID, info.ID, actor, "截图", 1, 1, false)
+	if err != nil {
+		return pluginapi.WebBrowserScreenshotResponse{}, mapWebHostErr(err)
+	}
+	defer releaseGate()
 	shot, err := handle.Screenshot(ctx)
 	if err != nil {
 		return pluginapi.WebBrowserScreenshotResponse{}, mapWebHostErr(err)
 	}
-	ref, w, ht, err := h.savePNGMedia(ctx, sid, shot.PNG)
+	ref, w, ht, err := h.savePNGMedia(ctx, poolSID, shot.PNG)
 	if err != nil {
 		return pluginapi.WebBrowserScreenshotResponse{}, err
+	}
+	var savedPath string
+	if sp := strings.TrimSpace(req.SavePath); sp != "" {
+		if h.app != nil && h.app.isWebSessionReadOnly(sid) {
+			return pluginapi.WebBrowserScreenshotResponse{}, capext.ErrWebPermissionDenied
+		}
+		savedPath, err = turnhost.SaveBrowserScreenshotToFile(h.app.resolveWebSessionCWD(poolSID), sp, shot.PNG)
+		if err != nil {
+			return pluginapi.WebBrowserScreenshotResponse{}, mapWebHostErr(err)
+		}
 	}
 	if shot.Width > 0 {
 		w = shot.Width
@@ -292,7 +320,7 @@ func (h *capextWebHost) BrowserScreenshot(ctx context.Context, _ capext.WebLease
 	}
 	return pluginapi.WebBrowserScreenshotResponse{
 		TabID: info.ID, URL: cmp.Or(shot.URL, info.URL), Title: cmp.Or(shot.Title, info.Title),
-		MediaRef: ref, MIME: "image/png", Width: w, Height: ht, Bytes: int64(len(shot.PNG)),
+		MediaRef: ref, SavedPath: savedPath, MIME: "image/png", Width: w, Height: ht, Bytes: int64(len(shot.PNG)),
 	}, nil
 }
 
@@ -301,68 +329,22 @@ func (h *capextWebHost) BrowserSettings(ctx context.Context, _ capext.WebLease, 
 	if svc == nil {
 		return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebHostClosed
 	}
-	store := svc.BrowserSettings()
-	var profiles []deskweb.ChromeProfileInfo
-	switch req.Op {
-	case "update":
-		if req.Settings == nil {
-			return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebInvalidArgument
-		}
-		in := req.Settings
-		updated, err := store.Update(func(cur *deskweb.BrowserSettings) {
-			cur.DefaultOpenLinks = in.DefaultOpenLinks
-			if in.DefaultZoom > 0 {
-				cur.DefaultZoom = in.DefaultZoom
-			}
-			if strings.TrimSpace(in.SearchEngine) != "" {
-				cur.SearchEngine = strings.TrimSpace(in.SearchEngine)
-			}
-			cur.CustomSearchURL = strings.TrimSpace(in.CustomSearchURL)
-			cur.ChromeCookieSync = in.ChromeCookieSync
-			cur.ChromeSyncConfirmed = in.ChromeSyncConfirmed
-			cur.ChromeProfile = strings.TrimSpace(in.ChromeProfile)
-		})
-		if err != nil {
-			return pluginapi.WebBrowserSettingsResponse{}, mapWebHostErr(err)
-		}
-		if !updated.ChromeCookieSync || updated.ChromeSyncConfirmed {
-			apply := svc.ChromeSyncer().RequestConfiguration(updated.ChromeCookieSync, updated.ChromeProfile)
-			if h.app != nil && h.app.RT != nil {
-				h.app.RT.Spawn(func() { _ = apply(cmp.Or(h.app.RT.LifeCtx, context.Background())) })
-			}
-		}
-	case "add_bookmark":
-		if req.Bookmark == nil {
-			return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebInvalidArgument
-		}
-		if _, err := store.AddBookmark(req.Bookmark.Title, req.Bookmark.URL); err != nil {
-			return pluginapi.WebBrowserSettingsResponse{}, mapWebHostErr(err)
-		}
-	case "remove_bookmark":
-		if _, err := store.RemoveBookmark(req.BookmarkKey); err != nil {
-			return pluginapi.WebBrowserSettingsResponse{}, mapWebHostErr(err)
-		}
-	case "sync_chrome":
-		cur := store.Get()
-		if err := svc.ChromeSyncer().RetryOrSync(ctx, svc.LifeCtx(), cur.ChromeCookieSync, cur.ChromeProfile); err != nil {
-			return pluginapi.WebBrowserSettingsResponse{}, mapWebHostErr(err)
-		}
-	case "clear_site_data":
-		if err := svc.ChromeSyncer().ClearSynced(); err != nil {
-			return pluginapi.WebBrowserSettingsResponse{}, mapWebHostErr(err)
-		}
-		if drv, ok := svc.PageDriver().(interface{ ClearSiteData() error }); ok {
-			if err := drv.ClearSiteData(); err != nil {
-				return pluginapi.WebBrowserSettingsResponse{}, mapWebHostErr(err)
-			}
-		}
-	case "list_profiles":
-		var err error
-		if profiles, err = deskweb.ListChromeProfiles(); err != nil {
-			log.Printf("list chrome profiles warning: %v", err)
-		}
+	if (req.Op == "update" && req.Settings == nil) || (req.Op == "add_bookmark" && req.Bookmark == nil) {
+		return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebInvalidArgument
 	}
-	return pluginapi.WebBrowserSettingsResponse{Settings: toAPIBrowserSettings(store.Get(), svc.ChromeSyncer().Status(), profiles)}, nil
+	var spawn func(func())
+	var lifeCtx func() context.Context
+	if h.app != nil && h.app.RT != nil {
+		spawn = h.app.RT.Spawn
+		lifeCtx = func() context.Context { return h.app.RT.LifeCtx }
+	}
+	profiles, err := turnhost.ApplyBrowserSettingsMutation(ctx, svc, req, spawn, lifeCtx)
+	if err != nil {
+		return pluginapi.WebBrowserSettingsResponse{}, mapWebHostErr(err)
+	}
+	settings := svc.BrowserSettings().Get()
+	settings.SearchEngine, settings.CustomSearchURL = settings.PluginSearchEngine()
+	return pluginapi.WebBrowserSettingsResponse{Settings: toAPIBrowserSettings(settings, svc.ChromeSyncer().Status(), profiles)}, nil
 }
 
 func (h *capextWebHost) BrowserLinkRoute(ctx context.Context, lease capext.WebLease, req pluginapi.WebBrowserLinkRouteRequest) (pluginapi.WebBrowserLinkRouteResponse, error) {
@@ -432,9 +414,24 @@ func (a *app) handleBrowserSurfacePublishEvent(pluginID, surfaceID, topic string
 			a.resolveBrowserPendingApproval(pluginID, sid, webPayloadStr(m, "subject"), webPayloadStr(m, "title"), approved, webPayloadBool(m, "always"))
 		}
 	case "web_surface.stop_takeover":
+		agents := mgr.ActiveAgentSessions(sid)
 		mgr.ReleaseAgentLock(sid, cmp.Or(webPayloadStr(m, "reason"), "user_stop"))
-		if sid != "" && a.turns != nil {
-			a.callWebUISync(func() { a.turns.StopSession(sid) })
+		if a.turns != nil {
+			a.callWebUISync(func() {
+				stopped := map[string]struct{}{}
+				if sid != "" {
+					a.turns.StopSession(sid)
+					stopped[sid] = struct{}{}
+				}
+				for _, ag := range agents {
+					if ag.AgentID != "" {
+						if _, ok := stopped[ag.AgentID]; !ok {
+							a.turns.StopSession(ag.AgentID)
+							stopped[ag.AgentID] = struct{}{}
+						}
+					}
+				}
+			})
 		}
 	case "web_surface.turn_finished":
 		mgr.OnTurnFinished(sid)

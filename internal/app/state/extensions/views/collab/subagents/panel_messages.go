@@ -628,7 +628,7 @@ func wayBackDraftText(d panelTaskDetail) string {
 		if isEnglishUI() {
 			return fmt.Sprintf("Continue sub-agent @%s (resume %s): %s", agent, d.ID, desc)
 		}
-		return fmt.Sprintf("请用 task 的 resume 继续子 Agent「%s」（ID：%s），保留它的上下文与原身份，接着完成未做完的工作。", desc, d.ID)
+		return fmt.Sprintf("请用 task 的 resume 继续子智能体「%s」（ID：%s），保留它的上下文与原身份，接着完成未做完的工作。", desc, d.ID)
 	}
 	head := fmt.Sprintf(localeText("请重新派发 @%s 子任务：%s", "Re-dispatch a fresh @%s sub-agent task: %s"), agent, desc)
 	if prompt := strings.TrimSpace(d.Prompt); prompt != "" {

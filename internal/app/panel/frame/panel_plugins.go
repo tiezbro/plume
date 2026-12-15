@@ -330,6 +330,14 @@ func (c *Controller) pluginTabIcon(ref statewf.PanelTabRef) *ui.SVG {
 }
 
 func (c *Controller) pluginTabTooltipFor(ref statewf.PanelTabRef, m locales.Messages) string {
+	if meta, ok := c.panelTabMeta(ref, m); ok {
+		if tip := strings.TrimSpace(meta.Tooltip); tip != "" {
+			return tip
+		}
+		if title := strings.TrimSpace(meta.Title); title != "" {
+			return title
+		}
+	}
 	if spec, ok := c.findPluginPanelSpec(ref.Kind, m); ok {
 		if desc := strings.TrimSpace(spec.Description); desc != "" {
 			return desc

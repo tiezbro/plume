@@ -428,8 +428,8 @@ func TestBrowserPanelEdgeCasesSchemeBlockSessionDeleteStaleEventAndFallback(t *t
 	}
 	h.emit(panelTopicSessionDeleted, panelMarshalJSON(map[string]any{"mountSeq": 5}))
 	tt.Frame()
-	if tt.HasText("Local Demo") || !tt.HasText(mZH.BrowserEmptyTitle()) {
-		t.Fatalf("匹配 MountSeq 的 session_deleted 应清空标签回到空起始页，texts=%v", tt.Texts())
+	if tt.HasText("Local Demo") || tt.HasText(mZH.BrowserEmptyTitle()) || !tt.HasText(mZH.BrowserStartBgBtn()) {
+		t.Fatalf("匹配 MountSeq 的 session_deleted 应清空标签回到无冗余标题的起始页，texts=%v", tt.Texts())
 	}
 	assertPanelCleanSignals(t, tt)
 }

@@ -180,7 +180,7 @@ func TestTasksPanelDiscoverPortsStopForceKillAndFullLog(t *testing.T) {
 	if st.Filter != statediag.JobFilterRunning {
 		t.Fatalf("筛选应切换为 JobFilterRunning，got=%v", st.Filter)
 	}
-	if _, ok := tester.Find("还没有后台任务或子 Agent"); !ok {
+	if _, ok := tester.Find("还没有后台任务或子智能体"); !ok {
 		t.Fatalf("全部任务已结束后筛选「运行中」应展示空态，texts=%v", tester.Texts())
 	}
 	if err := tester.Click("已结束"); err != nil {

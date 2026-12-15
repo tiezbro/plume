@@ -78,7 +78,22 @@ var openToolInputSchema = json.RawMessage(`{
 		"newTab": {
 			"type": "boolean",
 			"description": "Open in a new tab instead of reusing the current Agent tab."
-		}
+		},
+		"viewport": {
+			"type": "string",
+			"enum": ["desktop", "tablet", "mobile", "responsive", "custom"],
+			"description": "Optional viewport preset (defaults to desktop 1280x800 for agent-opened tabs)."
+		},
+		"width": {
+			"type": "integer",
+			"description": "Optional custom CSS viewport width (320-3840)."
+		},
+		"height": {
+			"type": "integer",
+			"description": "Optional custom CSS viewport height (240-2160)."
+		},
+		"agentId": {"type": "string"},
+		"agentLabel": {"type": "string"}
 	},
 	"required": ["url"]
 }`)
@@ -104,7 +119,9 @@ var readToolInputSchema = json.RawMessage(`{
 			"minimum": 1,
 			"maximum": 40000,
 			"description": "Optional maximum characters to return (default 8000, max 40000)."
-		}
+		},
+		"agentId": {"type": "string"},
+		"agentLabel": {"type": "string"}
 	}
 }`)
 
@@ -112,6 +129,8 @@ var actToolInputSchema = json.RawMessage(`{
 	"type": "object",
 	"properties": {
 		"tabId": {"type": "string"},
+		"agentId": {"type": "string"},
+		"agentLabel": {"type": "string"},
 		"action": {
 			"type": "string",
 			"enum": [
@@ -202,6 +221,8 @@ var tabsToolInputSchema = json.RawMessage(`{
 			"enum": ["list", "switch", "close", "viewport"]
 		},
 		"tabId": {"type": "string"},
+		"agentId": {"type": "string"},
+		"agentLabel": {"type": "string"},
 		"preset": {
 			"type": "string",
 			"enum": ["responsive", "desktop", "tablet", "mobile", "custom"]
@@ -217,6 +238,8 @@ var viewportToolInputSchema = json.RawMessage(`{
 	"type": "object",
 	"properties": {
 		"tabId": {"type": "string"},
+		"agentId": {"type": "string"},
+		"agentLabel": {"type": "string"},
 		"preset": {
 			"type": "string",
 			"enum": ["responsive", "desktop", "tablet", "mobile", "custom"]
@@ -230,7 +253,13 @@ var viewportToolInputSchema = json.RawMessage(`{
 var screenshotToolInputSchema = json.RawMessage(`{
 	"type": "object",
 	"properties": {
-		"tabId": {"type": "string"}
+		"tabId": {"type": "string"},
+		"savePath": {
+			"type": "string",
+			"description": "Optional workspace file path (relative or absolute) to directly save the captured PNG (e.g. 'output/page.png')."
+		},
+		"agentId": {"type": "string"},
+		"agentLabel": {"type": "string"}
 	}
 }`)
 
@@ -322,7 +351,7 @@ func Manifest(id pluginapi.Identity) pluginapi.Manifest {
 			{
 				Name:        ToolScreenshot,
 				Title:       "Browser Screenshot",
-				Description: "Capture a PNG screenshot of the active or specified built-in browser tab and return its media:// reference and dimensions.",
+				Description: "Capture a PNG screenshot of the active or specified built-in browser tab without requiring extra approval. Optionally pass savePath to save the PNG directly into the workspace.",
 				ReadOnly:    true,
 				InputSchema: append(json.RawMessage(nil), screenshotToolInputSchema...),
 			},

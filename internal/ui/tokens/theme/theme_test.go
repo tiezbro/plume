@@ -594,3 +594,48 @@ func TestGlobalRestrainedRadiusScale(t *testing.T) {
 		}
 	}
 }
+
+func TestGlyphInkPrefersWhiteOnStatusDiscs(t *testing.T) {
+	white, black := s.RGB(255, 255, 255), s.RGB(0, 0, 0)
+	// 状态盘（Ok 压暗、Danger 红）上白色对比均达 3∶1，必须取白，杜绝 ReadableInk 数值择优画出的暗勾。
+	for _, disc := range []s.Color{
+		s.Hex("#3ecf8e").MixOklab(s.RGB(0, 0, 0), 0.34),
+		s.Hex("#3ecf8e").MixOklab(s.RGB(0, 0, 0), 0.22),
+		s.Hex("#f2555a"),
+		s.Hex("#c92a30"),
+	} {
+		if got := GlyphInk(disc); got != white {
+			t.Fatalf("状态盘 %v 上的字形墨色应为白，got=%v", disc, got)
+		}
+	}
+	if got := GlyphInk(s.RGB(250, 250, 250)); got != black {
+		t.Fatalf("近白底盘上应退回黑，got=%v", got)
+	}
+}
+
+func TestChartColorsSoftPaletteAndOklabInterpolation(t *testing.T) {
+	light := Compute(false, s.Hex("#339cff"), 0.6)
+	dark := Compute(true, s.Hex("#339cff"), 0.6)
+	mid := Mix(light, dark, 0.5)
+
+	lc := ChartColors(light)
+	dc := ChartColors(dark)
+	mc := ChartColors(mid)
+
+	muddyAmber := s.Hex("#d97706")
+	muddyCrimson := s.Hex("#c92a30")
+	for i := range lc {
+		if lc[i].A == 0 || dc[i].A == 0 || mc[i].A == 0 {
+			t.Fatalf("ChartColors[%d] 不可为透明: light=%+v mid=%+v dark=%+v", i, lc[i], mc[i], dc[i])
+		}
+		if lc[i] == muddyAmber || lc[i] == muddyCrimson {
+			t.Fatalf("浅色图表色板[%d] 不应再使用浑浊土棕或猪肝红: %+v", i, lc[i])
+		}
+		if lc[i] == dc[i] {
+			t.Fatalf("图表色板[%d] 应在明暗双主题有独立亮度调校: %+v", i, lc[i])
+		}
+		if mc[i] == lc[i] || mc[i] == dc[i] {
+			t.Fatalf("DarkMix=0.5 时图表色板[%d] 应位于浅深之间的 Oklab 插值点: light=%+v mid=%+v dark=%+v", i, lc[i], mc[i], dc[i])
+		}
+	}
+}

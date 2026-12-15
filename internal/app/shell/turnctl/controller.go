@@ -38,27 +38,29 @@ const DefaultApprovalTimeout = 5 * time.Minute
 
 // Controller 封装无窗口依赖的轮次与发送队列核心状态机。
 type Controller struct {
-	App                        *state.App
-	Sessions                   *sessionctl.Controller
-	SidebarSess                *sidebarsess.Host
-	ChatComposer               *chatcomposer.Host
-	TurnHost                   *turnhost.Host
-	Worktree                   *wt.Coordinator
-	RunWorktreeInit            func(ctx context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
-	OnWorktreeCWDChanged       func(sessionID, projectID, newCWD string)
-	WakeCollabSession          func(sessionID string)
-	HasPluginSlashCommand      func(name string) bool
-	ExecutePluginSlashCommand  func(sessionID, name, args string) bool
-	HasPluginDollarCommand     func(name string) bool
-	ExecutePluginDollarCommand func(sessionID, name, args string) bool
-	OnSessionOpened            func(sessionID string)
-	AdoptDraftPanel            func(newSessionID string)
-	NotifyPopoutWindows        func()
-	OnTurnStarted              func(sessionID, parentID, cwd string)
-	OnTurnFinished             func(sessionID, outcome string)
-	ApprovalTimeout            time.Duration
-	EngineRunner               turnengine.Runner
-	activeEngines              sync.Map
+	App                         *state.App
+	Sessions                    *sessionctl.Controller
+	SidebarSess                 *sidebarsess.Host
+	ChatComposer                *chatcomposer.Host
+	TurnHost                    *turnhost.Host
+	Worktree                    *wt.Coordinator
+	RunWorktreeInit             func(ctx context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
+	OnWorktreeCWDChanged        func(sessionID, projectID, newCWD string)
+	WakeCollabSession           func(sessionID string)
+	HasPluginSlashCommand       func(name string) bool
+	ExecutePluginSlashCommand   func(sessionID, name, args string) bool
+	HasPluginDollarCommand      func(name string) bool
+	ExecutePluginDollarCommand  func(sessionID, name, args string) bool
+	OnSessionOpened             func(sessionID string)
+	AdoptDraftPanel             func(newSessionID string)
+	SnapshotWorkspacePanelState func(sessionID string) WorkspacePanelStateSnapshot
+	SnapshotBrowserPanelContext func(sessionID string) []BrowserPanelTabSnapshot
+	NotifyPopoutWindows         func()
+	OnTurnStarted               func(sessionID, parentID, cwd string)
+	OnTurnFinished              func(sessionID, outcome string)
+	ApprovalTimeout             time.Duration
+	EngineRunner                turnengine.Runner
+	activeEngines               sync.Map
 
 	engineOnce      sync.Once
 	sessionSyncOnce sync.Once

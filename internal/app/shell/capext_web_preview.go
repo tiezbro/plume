@@ -15,11 +15,13 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskweb "plume/internal/app/desktop/bridge/web"
+	"plume/internal/app/shell/turnctl"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
+	webbrowser "plume/internal/plugin/builtin/web/browser"
 	webpreview "plume/internal/plugin/builtin/web/preview"
 	"plume/internal/plugin/runtime/capext"
 )
@@ -416,43 +418,15 @@ func fromAPITweakSchema(s pluginapi.PreviewTweakSchema) deskweb.TweakSchema {
 	return deskweb.TweakSchema{Groups: groups}
 }
 
-func toAPIPopupLogin(src *deskweb.PopupLoginResult) *pluginapi.BrowserPopupLoginView {
-	if src == nil {
-		return nil
-	}
-	var completedAt int64
-	if !src.CompletedAt.IsZero() {
-		completedAt = max(int64(0), src.CompletedAt.Unix())
-	}
-	return &pluginapi.BrowserPopupLoginView{
-		PopupURL: src.PopupURL, OpenerURL: src.OpenerURL, OpenerTitle: src.OpenerTitle,
-		Wall: string(src.Wall), WallCleared: src.WallCleared, CompletedAtUnix: completedAt,
-	}
-}
-
 func toAPIBrowserTab(info deskweb.TabInfo, h deskweb.BrowserPageHandle) pluginapi.BrowserTabView {
-	tv := pluginapi.BrowserTabView{
-		ID: info.ID, SessionID: info.SessionID, URL: info.URL, Title: info.Title,
-		ActiveForUser: info.ActiveForUser, ActiveForAgent: info.ActiveForBot,
-		Loaded: info.Loaded, Loading: info.Loading, Creating: info.Creating,
-		Viewport:       pluginapi.BrowserViewportSpec{Preset: string(info.Viewport.Preset), Width: info.Viewport.Width, Height: info.Viewport.Height, Zoom: info.Viewport.Zoom},
-		LastPopupLogin: toAPIPopupLogin(info.LastPopupLogin),
-	}
-	if h != nil {
-		tv.URL = cmp.Or(strings.TrimSpace(h.URL()), tv.URL)
-		tv.Title = cmp.Or(strings.TrimSpace(h.Title()), tv.Title)
-		tv.Loading = h.IsLoading()
-		tv.CanGoBack = h.CanGoBack()
-		tv.CanGoForward = h.CanGoForward()
-		if cp, ok := h.(interface{ IsCrashed() bool }); ok && cp != nil {
-			tv.IsCrashed = cp.IsCrashed()
-		}
-	}
-	return tv
+	return turnhost.ToAPIBrowserTab(info, h)
+}
+func toAPIAgentLock(st deskweb.AgentLockState) *pluginapi.BrowserAgentLockView {
+	return turnhost.ToAPIAgentLock(st)
 }
 
 func toAPIBrowserOpenResp(info deskweb.TabInfo, h deskweb.BrowserPageHandle, snap deskweb.PageSnapshot) pluginapi.WebBrowserOpenResponse {
-	tv := toAPIBrowserTab(info, h)
+	tv := turnhost.ToAPIBrowserTab(info, h)
 	if u := strings.TrimSpace(snap.URL); u != "" {
 		tv.URL = u
 	}
@@ -471,7 +445,8 @@ func toAPIBrowserOpenResp(info deskweb.TabInfo, h deskweb.BrowserPageHandle, sna
 	}
 	return pluginapi.WebBrowserOpenResponse{
 		Tab: tv, Text: snap.Text, TotalChars: snap.TotalChars, Offset: snap.Offset, NextOffset: snap.NextOffset,
-		FallbackFullPage: snap.FallbackFullPage, Elements: elems, Dialogs: toAPIDialogs(snap.Dialogs), Wall: wall,
+		FallbackFullPage: snap.FallbackFullPage, ViewportWidth: snap.ViewportWidth, ViewportHeight: snap.ViewportHeight,
+		Elements: elems, Dialogs: toAPIDialogs(snap.Dialogs), Wall: wall,
 	}
 }
 
@@ -499,16 +474,6 @@ func buildActFailResp(
 		TabID: info.ID, URL: cmp.Or(h.URL(), info.URL), Title: cmp.Or(h.Title(), info.Title), Action: action, OK: false,
 		Message: out.Message, TargetText: out.TargetText, Occluded: out.Occluded, OccludedBy: out.OccludedBy,
 		OccludedSelector: out.OccludedSelector, CompletedSteps: completed, TotalSteps: total, Dialogs: toAPIDialogs(dialogs),
-	}
-}
-
-func toAPIAgentLock(st deskweb.AgentLockState) *pluginapi.BrowserAgentLockView {
-	if !st.Locked {
-		return nil
-	}
-	return &pluginapi.BrowserAgentLockView{
-		Locked: true, Phase: st.Phase, TabID: st.TabID, ActionLabel: st.ActionLabel,
-		StepIndex: st.StepIndex, StepTotal: st.StepTotal, Reason: st.Reason, UpdatedAtUnix: max(int64(0), st.UpdatedAt.Unix()),
 	}
 }
 
@@ -644,4 +609,42 @@ func (a *app) callWebUISync(fn func()) {
 		return
 	}
 	fn()
+}
+
+func (a *app) adoptDraftPanel(newSID string) {
+	a.panelCtrl.AdoptDraft(newSID)
+	turnhost.MigrateDraftBrowserSession(&a.App, a.panels.browserCtrl, a.webHost.Load(), "", newSID)
+}
+
+func (a *app) snapshotBrowserPanelContext(sessionID string) []turnctl.BrowserPanelTabSnapshot {
+	if a == nil || !a.isPluginEnabled(webbrowser.PluginID) {
+		return nil
+	}
+	src := turnhost.SnapshotBrowserTabsForContext(a.webHost.Load(), sessionID)
+	out := make([]turnctl.BrowserPanelTabSnapshot, 0, len(src))
+	for _, t := range src {
+		out = append(out, turnctl.BrowserPanelTabSnapshot{
+			TabID: t.TabID, Title: t.Title, URL: t.URL, LocalPath: t.LocalPath,
+			Active: t.Active, Loading: t.Loading, ViewportLabel: t.ViewportLabel, AgentCount: t.AgentCount,
+		})
+	}
+	return out
+}
+
+func (a *app) onBrowserTurnStarted(sid string) {
+	if svc := a.webHost.Load(); svc != nil {
+		poolSID, actor := svc.BrowserManager().ResolveActor(sid, "", "")
+		svc.BrowserManager().ReleaseAgentLockForActor(sid, actor.ID, "turn_started")
+		if a.RT != nil {
+			a.RT.PostUI(func() { a.panels.browserCtrl.ClearUserDismissed(poolSID) })
+		}
+	}
+}
+
+func (a *app) onBrowserSessionDeleted(sid string) {
+	if svc := a.webHost.Load(); svc != nil {
+		svc.BrowserManager().OnSessionDeleted(sid)
+		svc.RevokeLocalHTMLBySession(sid)
+	}
+	a.panels.browserCtrl.OnSessionDeleted(sid)
 }

@@ -19,7 +19,7 @@ import (
 
 const (
 	// DefaultMaxTokens 是模型请求未显式指定输出上限时的默认 max_tokens。
-	DefaultMaxTokens  = 8192
+	DefaultMaxTokens  = 16384
 	maxSSEEventBytes  = 16 << 20 // 单个 SSE 事件累计载荷上限 16 MiB
 	maxWireImageBytes = 20 << 20 // 发送给模型的本地图片单文件上限 20 MiB
 )

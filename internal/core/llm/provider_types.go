@@ -28,7 +28,7 @@ const (
 // 模型上限默认值。
 const (
 	DefaultContextWindow   = 128000
-	DefaultMaxOutputTokens = 8192
+	DefaultMaxOutputTokens = 16384
 )
 
 // ProviderRouteChatGPTPlan 标记通过 ChatGPT 订阅 OAuth 通道访问 OpenAI Responses API 的托管供应商。

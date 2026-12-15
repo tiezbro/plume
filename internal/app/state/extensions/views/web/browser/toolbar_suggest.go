@@ -1,10 +1,10 @@
-// toolbar_suggest.go 实现浏览器空起始页自适应搜索与书签芯片、地址栏书签/历史联想建议条，
-// 以及窄面板「更多」工具浮层与视口预设/缩放弹层。
+// toolbar_suggest.go 实现浏览器地址栏书签/历史联想建议条、窄面板「更多」收纳工具浮层，
+// 以及非单顶栏宿主模式下的兼容内联多标签条。
 package browser
 
 import (
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -13,143 +13,140 @@ import (
 
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
-	"plume/internal/ui/atoms/layout"
-	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
-func (st *browserPanelState) buildEmptyStartView() {
+func (st *browserPanelState) buildInnerTabStrip(stateMemo *ui.Memo[*browserPanelSnap]) {
 	r := st.r
-	autoFocus := st.addrFocused
-	if autoFocus {
-		st.addrFocused = false
-	}
-	firstEmptyFocus := true
-	ui.Watch(st.focusRev.Get, func(_, _ uint64) {
-		if firstEmptyFocus {
-			firstEmptyFocus = false
-			return
-		}
-		if !st.addrFocused {
-			return
-		}
-		st.addrFocused = false
-		st.postUI(func() {
-			if st.emptyAddrEl != nil && st.emptyAddrEl.Valid() {
-				st.emptyAddrEl.Focus()
-			}
-		})
+	controlCursor := theme.ControlCursor()
+	lockedMemo := ui.NewMemo(func() bool {
+		snap := stateMemo.Get()
+		return snap.activeTabLock.Locked || (snap.activeTab == nil && snap.agentLock.Locked)
 	})
-
-	// 因为面板宽度可拖拽（窄至 260–280，宽可弹出独立窗）且高度受分窗压缩，
-	// 外层承载原生滚动并在矮面板（可用高 < 210）切换顶对齐紧凑布局 + 隐藏次要副标题，
-	// 保证即使收藏多条书签也不会把标题或搜索框双向裁切出视口。
-	emptyHost := ui.Column().Key(st.kp+"-empty-host").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
-	hostSize := emptyHost.Size()
-	availHFn := func() float32 {
-		if h := hostSize.Get().Height; h > 0 {
-			return h
+	tabIDsMemo := ui.NewMemoFunc(func() []string {
+		tabs := stateMemo.Get().tabs
+		ids := make([]string, len(tabs))
+		for i, t := range tabs {
+			ids[i] = t.ID
 		}
-		return max(float32(0), panelReadFloat(st.view.Height)-72)
-	}
-	shortMemo := ui.NewMemo(func() bool {
-		h := availHFn()
-		return h > 0 && h < 210
-	})
-	emptyHost.Children(func() {
-		layout.NativeScroll(
-			st.kp+"-empty-scroll",
-			nil,
-			layout.NativeScrollOptions{Grow: true, DisableBounce: true},
-			func() {
-				ui.Column().Key(st.kp+"-empty").Style(
-					s.Width(s.Fill), s.Align(s.Center),
-					s.MinHeight(func() s.Length { return s.Px(availHFn()) }),
-					s.Dynamic(func() s.Attr {
-						if shortMemo.Get() {
-							return s.Of(s.Justify(s.Start), s.Padding(theme.Space10, theme.Space16), s.Gap(theme.Space8))
-						}
-						return s.Of(s.Justify(s.Center), s.Padding(theme.Space16), s.Gap(theme.Space12))
-					}),
-				).Children(func() {
-					ui.Icon(icons.Compass).Style(
-						s.Width(24), s.Height(24),
-						s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-					)
-					ui.Text(panelLocFn(locales.Messages.BrowserEmptyTitle)).Style(
-						s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold),
-						s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-					)
-					ui.Show(func() bool { return !shortMemo.Get() }, func() {
-						ui.Text(panelLocFn(locales.Messages.BrowserEmptySubtitle)).Style(
-							s.FontSize(theme.FontCaption),
-							s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
-							s.TextAlign(s.Center), s.MaxWidth(400),
-						)
-					})
-					ui.Row().Key(st.kp+"-empty-search").Style(s.Width(s.Fill), s.MaxWidth(400), s.MinWidth(0)).Children(func() {
-						_, _ = form.TextField(form.TextFieldSpec{
-							BoxKey:      st.kp + "-empty-box",
-							InputKey:    st.kp + "-empty-in",
-							Value:       st.addrDraftSig,
-							Label:       locales.BrowserAddressPlaceholder,
-							Placeholder: locales.BrowserAddressPlaceholder,
-							PrefixIcon:  icons.Search,
-							Height:      theme.HeightLG,
-							CardBg:      true,
-							AutoFocus:   autoFocus,
-							Ref:         st.emptyAddrEl,
-							OnChange: func(_ string) {
-								st.addrDirty = true
-								st.awaitingNavSync = false
-							},
-							OnTextKey: func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEnter {
-									st.consumePendingNewTab()
-									st.navigateFromOmnibox(st.addrDraftSig.Peek(), true)
-									return true
-								}
-								return false
-							},
-						})
-					})
+		return ids
+	}, slices.Equal)
+	ink := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
+	inkMuted := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
+	inkFaint := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
-					type emptyBmKey struct {
-						draft string
-						rev   uint64
+	ui.Row().Key(st.kp+"-tabs").Style(
+		s.Width(s.Fill), s.Height(32), s.NoShrink(true),
+		s.Padding(0, theme.Space8), s.Gap(theme.Space4), s.Align(s.Center), s.BorderWidth(0, 0, 0.5, 0),
+		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+			return s.Of(s.BorderColor(cur.LineSoft), s.Background(cur.Sidebar))
+		}),
+	).Children(func() {
+		ui.For(tabIDsMemo, func(id string) string { return id }, func(tabID string) {
+			findTab := func(tabs []pluginapi.BrowserTabView) (pluginapi.BrowserTabView, bool) {
+				for _, t := range tabs {
+					if t.ID == tabID {
+						return t, true
 					}
-					ui.DynamicOn(func() emptyBmKey {
-						return emptyBmKey{draft: st.addrDraftSig.Get(), rev: st.bookmarkRev.Get()}
-					}, func(k emptyBmKey) {
-						bookmarks := panelMatchBookmarks(st.surfaceState.Settings, k.draft, 8)
-						if len(bookmarks) == 0 {
-							return
-						}
-						ui.Row().Key(st.kp+"-empty-bookmarks").Style(
-							s.MaxWidth(400), s.Wrap(true), s.Justify(s.Center), s.Gap(theme.Space6),
-						).Children(func() {
-							for i, bm := range bookmarks {
-								b := bm
-								action.Button(action.ButtonSpec{
-									Key:     st.kp + "-bm-chip-" + panelBookmarkKey(b, i),
-									Label:   func() string { return panelFirstNonEmpty(b.Title, b.URL) },
-									Icon:    icons.Globe,
-									Tone:    action.ToneOutline,
-									Size:    action.SizeXS,
-									OnClick: func() { st.navigateFromOmnibox(b.URL, true) },
-								})
-							}
-						})
-					})
+				}
+				return pluginapi.BrowserTabView{}, false
+			}
+			isActiveMemo := ui.NewMemo(func() bool {
+				snap := stateMemo.Get()
+				return snap.activeTab != nil && snap.activeTab.ID == tabID
+			})
+			isDormantMemo := ui.NewMemo(func() bool {
+				if t, ok := findTab(stateMemo.Get().tabs); ok {
+					return !t.Loaded && !t.Loading && !t.Creating
+				}
+				return false
+			})
+			seg := panelSanitizeKey(tabID)
+			pill := ui.Row().Key(st.kp+"-tab-"+seg).Style(
+				s.Height(24), s.MaxWidth(160), s.Padding(0, theme.Space6), s.Gap(theme.Space4),
+				s.Align(s.Center), s.BorderWidth(1),
+				s.Dynamic(func() s.Attr {
+					cur, active, locked := r.Get(), isActiveMemo.Get(), lockedMemo.Get()
+					bg, border := s.Transparent, s.Transparent
+					if active {
+						bg, border = cur.Card, cur.LineSoft
+					}
+					cursor := controlCursor()
+					if locked {
+						cursor = s.CursorDefault
+					}
+					parts := []s.Attr{
+						s.Radius(cur.RBtn), s.BorderColor(border), s.Background(bg),
+						s.Cursor(cursor), theme.HoverAttr(cur.Animating),
+					}
+					if !active && !locked {
+						parts = append(parts, s.Hover(s.Background(cur.CardHover)))
+					}
+					return s.Of(parts...)
+				}),
+			)
+			pill.Children(func() {
+				ui.Show(isDormantMemo.Get, func() {
+					ui.Box().Key(st.kp+"-tab-dormant-"+seg).Style(
+						s.Width(5), s.Height(5), s.Radius(999), s.NoShrink(true), s.Background(inkFaint),
+					)
 				})
-			},
-		)
+				ui.Text(func() string {
+					if t, ok := findTab(stateMemo.Get().tabs); ok {
+						return panelTabTitle(t)
+					}
+					return ""
+				}).Style(
+					s.FontSize(theme.FontLabel),
+					s.TextColor(func() s.Color {
+						if isDormantMemo.Get() && !isActiveMemo.Get() {
+							return inkMuted()
+						}
+						return ink()
+					}),
+					s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
+				)
+				action.IconButton(action.IconSpec{
+					Key:        st.kp + "-tab-close-" + seg,
+					Icon:       icons.Close,
+					Label:      panelLocFn(locales.Messages.BrowserCloseTab),
+					Size:       16,
+					IconSize:   10,
+					NoTooltip:  true,
+					ShrinkZero: true,
+					Disabled:   lockedMemo.Get,
+					OnClick:    func() { st.closeTab(tabID) },
+				})
+			})
+			pill.OnClick(func() {
+				if lockedMemo.Peek() {
+					return
+				}
+				if t, ok := findTab(stateMemo.Peek().tabs); ok {
+					st.switchTab(t)
+				}
+			})
+		})
+		action.IconButton(action.IconSpec{
+			Key:        st.kp + "-new-tab",
+			Icon:       icons.Plus,
+			Label:      panelLocFn(locales.Messages.BrowserNewTab),
+			Tooltip:    panelLocFn(locales.Messages.BrowserNewTab),
+			Size:       24,
+			IconSize:   13,
+			ShrinkZero: true,
+			Disabled:   lockedMemo.Get,
+			OnClick:    func() { st.startNewBlankTab() },
+		})
 	})
 }
 
-func (st *browserPanelState) buildAddressSuggestRow(stateMemo *ui.Memo[*browserPanelSnap]) {
+func (st *browserPanelState) buildAddressSuggestRow(
+	stateMemo *ui.Memo[*browserPanelSnap],
+	lockedMemo *ui.Memo[bool],
+) {
 	r := st.r
 	type suggestKey struct {
 		hasTab, locked bool
@@ -161,7 +158,7 @@ func (st *browserPanelState) buildAddressSuggestRow(stateMemo *ui.Memo[*browserP
 		snap := stateMemo.Get()
 		return suggestKey{
 			hasTab:    snap.activeTab != nil,
-			locked:    snap.agentLock.Locked,
+			locked:    lockedMemo.Get(),
 			draft:     st.addrDraftSig.Get(),
 			curURL:    snap.curURL,
 			bmRev:     st.bookmarkRev.Get(),
@@ -186,9 +183,9 @@ func (st *browserPanelState) buildAddressSuggestRow(stateMemo *ui.Memo[*browserP
 
 		ui.Row().Key(st.kp+"-addr-suggest").Style(
 			s.Width(s.Fill), s.Padding(theme.Space4, theme.Space8), s.Gap(theme.Space6),
-			s.Align(s.Center), s.Wrap(true), s.BorderWidth(0, 0, 1, 0),
+			s.Align(s.Center), s.Wrap(true), s.BorderWidth(0, 0, 0.5, 0),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Background(cur.Sidebar), s.BorderColor(cur.LineSoft))
+				return s.Of(s.Background(cur.Shell), s.BorderColor(cur.LineFloat.Alpha(0.55)))
 			}),
 		).Children(func() {
 			for i, bm := range bmHits {
@@ -266,7 +263,7 @@ func (st *browserPanelState) buildMoreToolsPopover(
 				OnClick: func() {
 					st.moreMenuOpen = false
 					st.bumpOverlay()
-					if !stateMemo.Peek().agentLock.Locked {
+					if !st.isLocked() {
 						st.sendAction("open_devtools", "", "", nil, false, nil)
 					}
 				},
@@ -282,189 +279,6 @@ func (st *browserPanelState) buildMoreToolsPopover(
 					st.bumpOverlay()
 					st.openExternal()
 				},
-			})
-		},
-	})
-}
-
-func (st *browserPanelState) buildViewportPopover(
-	compactMemo *ui.Memo[bool],
-	stateMemo *ui.Memo[*browserPanelSnap],
-) {
-	r := st.r
-	ink := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	inkFaint := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	anchor := st.viewportAnchor
-	if compactMemo != nil && compactMemo.Peek() && st.moreAnchor.Valid() {
-		anchor = st.moreAnchor
-	}
-
-	// 同上：保持 HandleEscape=false，交由 overlay.Popover 默认注册 OverlayShortcut(KeyEscape) 消费 Esc。
-	overlay.Popover(overlay.PopoverSpec{
-		Key:       st.kp + "-vp-popover",
-		Anchor:    anchor,
-		Placement: overlay.PlacementBottom,
-		Align:     overlay.AlignEnd,
-		Width:     244,
-		Label:     locales.BrowserViewportLabel,
-		OnClose: func() {
-			st.viewportMenuOpen = false
-			st.bumpOverlay()
-		},
-		Body: func(_ ui.Element) {
-			curM := panelLocNow()
-			presets := []struct {
-				preset string
-				label  string
-			}{
-				{panelViewportResponsive, curM.BrowserViewportResponsive()},
-				{panelViewportDesktop, curM.BrowserViewportDesktop()},
-				{panelViewportTablet, curM.BrowserViewportTablet()},
-				{panelViewportMobile, curM.BrowserViewportMobile()},
-			}
-			for _, item := range presets {
-				pr := item.preset
-				overlay.MenuItem(overlay.MenuItemSpec{
-					Key:      st.kp + "-vp-" + pr,
-					Title:    item.label,
-					Selected: func() bool { return stateMemo.Get().curVP.Preset == pr },
-					OnClick: func() {
-						if snap := stateMemo.Peek(); snap.activeTab != nil {
-							st.applyViewport(pluginapi.BrowserViewportSpec{
-								Preset: pr,
-								Zoom:   snap.curVP.Zoom,
-							})
-						}
-						st.viewportMenuOpen = false
-						st.bumpOverlay()
-					},
-				})
-			}
-			overlay.MenuSeparator()
-			applyCustom := func() {
-				w, wErr := strconv.Atoi(strings.TrimSpace(st.vpCustomWSig.Peek()))
-				h, hErr := strconv.Atoi(strings.TrimSpace(st.vpCustomHSig.Peek()))
-				if wErr != nil || hErr != nil || w <= 0 || h <= 0 {
-					return
-				}
-				snap := stateMemo.Peek()
-				if snap.activeTab == nil {
-					return
-				}
-				norm := panelNormalizeViewport(pluginapi.BrowserViewportSpec{
-					Preset: panelViewportCustom,
-					Width:  w,
-					Height: h,
-					Zoom:   snap.curVP.Zoom,
-				})
-				st.vpCustomWSig.Set(strconv.Itoa(norm.Width))
-				st.vpCustomHSig.Set(strconv.Itoa(norm.Height))
-				st.applyViewport(norm)
-				st.viewportMenuOpen = false
-				st.bumpOverlay()
-			}
-
-			ui.Column().Key(st.kp+"-vp-custom-box").Style(
-				s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Gap(theme.Space6),
-			).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-					ui.Text(panelLocFn(locales.Messages.BrowserViewportCustom)).Style(
-						s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.Grow(1),
-					)
-					ui.Text(func() string {
-						vp := stateMemo.Get().curVP
-						if vp.Preset == panelViewportCustom && vp.Width > 0 && vp.Height > 0 {
-							return fmt.Sprintf("%d×%d", vp.Width, vp.Height)
-						}
-						return ""
-					}).Style(s.FontSize(theme.FontLabel), s.TextColor(inkFaint))
-				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-					ui.Box().Style(s.Width(68)).Children(func() {
-						_, _ = form.TextField(form.TextFieldSpec{
-							BoxKey:      st.kp + "-vp-w-box",
-							InputKey:    st.kp + "-vp-w-in",
-							Value:       st.vpCustomWSig,
-							Label:       func() string { return "W" },
-							Placeholder: func() string { return "1280" },
-							Height:      theme.HeightXS,
-							FontSize:    theme.FontCaption,
-							CardBg:      true,
-							OnTextKey: func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEnter {
-									applyCustom()
-									return true
-								}
-								return false
-							},
-						})
-					})
-					ui.Text("×").Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.NoShrink(true))
-					ui.Box().Style(s.Width(68)).Children(func() {
-						_, _ = form.TextField(form.TextFieldSpec{
-							BoxKey:      st.kp + "-vp-h-box",
-							InputKey:    st.kp + "-vp-h-in",
-							Value:       st.vpCustomHSig,
-							Label:       func() string { return "H" },
-							Placeholder: func() string { return "800" },
-							Height:      theme.HeightXS,
-							FontSize:    theme.FontCaption,
-							CardBg:      true,
-							OnTextKey: func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEnter {
-									applyCustom()
-									return true
-								}
-								return false
-							},
-						})
-					})
-					action.Button(action.ButtonSpec{
-						Key:     st.kp + "-vp-apply",
-						Label:   panelLocFn(locales.Messages.BrowserViewportApply),
-						Tone:    action.ToneOutline,
-						Size:    action.SizeXS,
-						OnClick: applyCustom,
-					})
-				})
-			})
-			overlay.MenuSeparator()
-			ui.Row().Key(st.kp+"-zoom-row").Style(
-				s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Align(s.Center), s.Gap(theme.Space6),
-			).Children(func() {
-				ui.Text(panelLocFn(locales.Messages.BrowserZoomLabel)).Style(
-					s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.Grow(1),
-				)
-				updateZoom := func(delta float64) {
-					if snap := stateMemo.Peek(); snap.activeTab != nil {
-						st.applyViewport(pluginapi.BrowserViewportSpec{
-							Preset: snap.curVP.Preset,
-							Width:  snap.curVP.Width,
-							Height: snap.curVP.Height,
-							Zoom:   snap.curVP.Zoom + delta,
-						})
-					}
-				}
-				action.IconButton(action.IconSpec{
-					Key:      st.kp + "-zoom-out",
-					Icon:     icons.Minus,
-					Label:    func() string { return "-" },
-					Size:     theme.HeightXS,
-					IconSize: 12,
-					OnClick:  func() { updateZoom(-0.1) },
-				})
-				ui.Text(func() string { return panelZoomPercent(stateMemo.Get().curVP) }).Style(
-					s.FontSize(theme.FontCaption), s.TextColor(ink),
-				)
-				action.IconButton(action.IconSpec{
-					Key:      st.kp + "-zoom-in",
-					Icon:     icons.Plus,
-					Label:    func() string { return "+" },
-					Size:     theme.HeightXS,
-					IconSize: 12,
-					OnClick:  func() { updateZoom(0.1) },
-				})
 			})
 		},
 	})

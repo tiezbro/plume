@@ -221,6 +221,15 @@ func EnvCommitState(h *Host) *TabState {
 	return h.envCommit
 }
 
+// InspectContext 返回指定 Git 标签页的只读上下文摘要（非仓库标记、分支名与变更文件数）。
+func InspectContext(h *Host, tabID int) (notRepo bool, branch string, changes int, ok bool) {
+	st := h.tabState(tabID)
+	if st == nil {
+		return false, "", 0, false
+	}
+	return !st.Status.IsRepo, st.Status.Branch, len(st.Status.Changes), true
+}
+
 func isElementFocused(el ui.Element) bool {
 	if !el.Valid() {
 		return false

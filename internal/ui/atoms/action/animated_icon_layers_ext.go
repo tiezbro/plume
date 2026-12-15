@@ -269,6 +269,10 @@ func animatedExtIconLayers(icon *ui.SVG) []iconMotionLayer {
 		return []iconMotionLayer{
 			{suffix: "zoom", svg: icon, originX: 0.46, originY: 0.46, hasOrig: true, hoverPos: s.Transform{Y: -0.5, Scale: 1.08}, anim: iconSpringBouncy},
 		}
+	case icons.Activity:
+		return []iconMotionLayer{
+			{suffix: "pulse", svg: icons.Activity, originX: 0.5, originY: 0.5, hasOrig: true, hoverPos: s.Transform{Y: -0.65, Scale: 1.09}, anim: iconSpringBouncy},
+		}
 	default:
 		return nil
 	}

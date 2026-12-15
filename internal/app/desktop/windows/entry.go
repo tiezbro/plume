@@ -78,6 +78,7 @@ type PanelPopoutMetaHost struct {
 	BuildSinglePanelTabContent func(win *state.WindowScope, ref statewf.PanelTabRef, frozenTermW float32)
 	PanelTabLabel              func(ref statewf.PanelTabRef, m locales.Messages) string
 	PanelTabIcon               func(ref statewf.PanelTabRef) *ui.SVG
+	PanelTabMeta               func(tabID int, kind string, m locales.Messages) (stateplugins.PanelTabMeta, bool)
 	PanelTabNeedsCloseConfirm  func(tabID int) bool
 	PanelTabHasGitDialog       func(tabID int) bool
 	ClosePanelAddMenu          func()

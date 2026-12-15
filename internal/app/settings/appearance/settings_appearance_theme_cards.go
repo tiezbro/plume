@@ -1,26 +1,200 @@
-// settings_appearance_theme_cards.go 使用 theme.ThemedBox 渲染浅色/深色/跟随系统主题预览缩略图卡，确保取色与换肤时零重建。
+// settings_appearance_theme_cards.go 使用单次解析 SDF GPU 着色器渲染圆润高定的浅色/深色/跟随系统主题缩略图卡，确保取色与换肤时零重建且四角丝滑圆润。
 package appearance
 
 import (
-	"math"
-
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
+
+// themePreviewCardShader 用单次解析 SDF 片元着色器渲染带同心大圆角、柔和渐变壁纸、
+// 悬浮迷你 macOS 圆角应用窗口（三色圆珠、迷你侧栏、对话气泡与实时强调色发送圆钮）的高清主题缩略图。
+// Mode: 0 = 跟随系统（垂直左浅右深双生窗口）, 1 = 浅色, 2 = 深色。
+var themePreviewCardShader = shader.MustCompile(`package main
+
+var Mode float
+var AccentColor vec4
+
+func sdRoundRect(p, halfSize vec2, rad float) float {
+	r := min(rad, min(halfSize.x, halfSize.y))
+	q := abs(p) - halfSize + vec2(r)
+	return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r
+}
+
+func smoothCov(d, aa float) float {
+	t := clamp((aa*0.5-d)/max(aa, 1e-4), 0.0, 1.0)
+	return t * t * (3.0 - 2.0*t)
+}
+
+func smooth01(t float) float {
+	c := clamp(t, 0.0, 1.0)
+	return c * c * (3.0 - 2.0*c)
+}
+
+func boxCov(pos, minP, maxP vec2, rad, aa float) float {
+	c := (minP + maxP) * 0.5
+	hs := max((maxP-minP)*0.5, vec2(0.1))
+	return smoothCov(sdRoundRect(pos-c, hs, rad), aa)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	sz := rectSize()
+	w := max(sz.x, 1.0)
+	h := max(sz.y, 1.0)
+	aa := max(1.15/max(pixelScale(), 1.0), 0.55)
+
+	// 1. 外框丝滑大圆角裁切（r = 10px，与外卡 Radius 16 + Padding 6 精确同心）。
+	outerRad := min(10.0, min(w, h)*0.22)
+	dOuter := sdRoundRect(pos-sz*0.5, sz*0.5, outerRad)
+	outerCov := smoothCov(dOuter, aa)
+	if outerCov <= 0.002 {
+		return vec4(0.0)
+	}
+
+	// 2. 明暗因子：0=浅色，1=深色；跟随系统采用垂直中分丝滑双生过渡。
+	midX := w * 0.5
+	dark := 0.0
+	if Mode > 1.5 {
+		dark = 1.0
+	} else if Mode < 0.5 {
+		dark = smooth01((pos.x - (midX - aa*0.5)) / max(aa, 0.01))
+	}
+
+	// 3. 柔和氛围壁纸背景（浅色晨雾冰蓝暖杏渐变，深色星夜靛蓝极光渐变）。
+	u := pos.x / w
+	v := pos.y / h
+	gLight := vec3(0.922, 0.942, 0.976)
+	gLight = mix(gLight, vec3(0.842, 0.908, 0.992), smooth01(1.0-length(vec2((u-0.16)/0.72, (v-0.18)/0.85)))*0.78)
+	gLight = mix(gLight, vec3(0.980, 0.922, 0.904), smooth01(1.0-length(vec2((u-0.86)/0.68, (v-0.82)/0.85)))*0.62)
+
+	gDark := vec3(0.112, 0.128, 0.168)
+	gDark = mix(gDark, vec3(0.168, 0.236, 0.360), smooth01(1.0-length(vec2((u-0.18)/0.75, (v-0.20)/0.88)))*0.72)
+	gDark = mix(gDark, vec3(0.180, 0.140, 0.252), smooth01(1.0-length(vec2((u-0.84)/0.68, (v-0.84)/0.85)))*0.58)
+
+	col := mix(gLight, gDark, dark)
+
+	// 4. 居中悬浮圆润迷你 Plume 应用窗口（四周留柔和壁纸画框与空气窗影）。
+	padX := max(11.0, w*0.068)
+	padTop := max(9.5, h*0.115)
+	padBot := max(8.5, h*0.105)
+	winMin := vec2(padX, padTop)
+	winMax := vec2(w-padX, h-padBot)
+	winC := (winMin + winMax) * 0.5
+	winHS := max((winMax-winMin)*0.5, vec2(4.0))
+	winRad := 7.0
+
+	dWin := sdRoundRect(pos-winC, winHS, winRad)
+	dWinSh := sdRoundRect(pos-winC-vec2(0.0, 2.0), winHS+vec2(0.5), winRad+0.5)
+	shA := exp(-max(dWinSh, 0.0)*0.30) * mix(0.11, 0.38, dark)
+	col = mix(col, vec3(0.04, 0.06, 0.12), shA*(1.0-smoothCov(dWin, aa)))
+
+	winCov := smoothCov(dWin, aa)
+	if winCov > 0.001 {
+		winW := winMax.x - winMin.x
+		winH := winMax.y - winMin.y
+		sideW := winW * 0.31
+		splitX := winMin.x + sideW
+
+		winBody := mix(vec3(0.996, 0.997, 1.0), vec3(0.128, 0.136, 0.156), dark)
+		sideBg := mix(vec3(0.955, 0.962, 0.976), vec3(0.162, 0.172, 0.196), dark)
+		sideMask := smooth01((splitX - pos.x) / max(aa, 0.01))
+		wc := mix(winBody, sideBg, sideMask)
+
+		// 左侧三颗圆润 macOS 交通灯小圆珠。
+		dotY := winMin.y + 7.5
+		dotX0 := winMin.x + 8.0
+		dotGap := 5.6
+		dotR := 1.85
+		wc = mix(wc, vec3(0.98, 0.41, 0.39), smoothCov(length(pos-vec2(dotX0, dotY))-dotR, aa))
+		wc = mix(wc, vec3(0.98, 0.74, 0.27), smoothCov(length(pos-vec2(dotX0+dotGap, dotY))-dotR, aa))
+		wc = mix(wc, vec3(0.28, 0.79, 0.46), smoothCov(length(pos-vec2(dotX0+dotGap*2.0, dotY))-dotR, aa))
+
+		// 侧栏 3 条圆润导航胶囊（首条选中带强调色淡光）。
+		navX0 := winMin.x + 6.5
+		navX1 := splitX - 6.5
+		acc := AccentColor.rgb
+		navActBg := mix(mix(vec3(1.0), acc, 0.15), mix(vec3(0.20), acc, 0.28), dark)
+		navLine := mix(vec3(0.83, 0.85, 0.89), vec3(0.28, 0.30, 0.35), dark)
+		wc = mix(wc, navActBg, boxCov(pos, vec2(navX0, winMin.y+15.5), vec2(navX1, winMin.y+23.5), 3.0, aa))
+		wc = mix(wc, acc, smoothCov(length(pos-vec2(navX0+4.2, winMin.y+19.5))-1.6, aa))
+		wc = mix(wc, mix(vec3(0.25, 0.28, 0.34), vec3(0.84, 0.87, 0.92), dark), boxCov(pos, vec2(navX0+8.2, winMin.y+18.2), vec2(navX1-5.0, winMin.y+20.8), 1.3, aa)*0.65)
+		wc = mix(wc, navLine, boxCov(pos, vec2(navX0+2.0, winMin.y+28.5), vec2(navX1-8.0, winMin.y+31.3), 1.4, aa))
+		wc = mix(wc, navLine, boxCov(pos, vec2(navX0+2.0, winMin.y+36.0), vec2(navX1-13.0, winMin.y+38.8), 1.4, aa))
+
+		// 右侧对话主区：右上用户气泡 + 中部两行 AI 回复胶囊 + 底部圆润输入框与强调色发送圆钮。
+		chatX0 := splitX + 9.0
+		chatX1 := winMax.x - 9.0
+		chatW := max(chatX1-chatX0, 10.0)
+
+		userBub := mix(vec3(0.928, 0.942, 0.966), vec3(0.215, 0.232, 0.270), dark)
+		wc = mix(wc, userBub, boxCov(pos, vec2(chatX1-chatW*0.44, winMin.y+8.5), vec2(chatX1, winMin.y+17.0), 4.2, aa))
+
+		aiLine1 := mix(vec3(0.76, 0.79, 0.84), vec3(0.42, 0.45, 0.52), dark)
+		aiLine2 := mix(vec3(0.84, 0.86, 0.90), vec3(0.32, 0.35, 0.41), dark)
+		wc = mix(wc, aiLine1, boxCov(pos, vec2(chatX0, winMin.y+23.5), vec2(chatX0+chatW*0.76, winMin.y+27.2), 1.85, aa))
+		wc = mix(wc, aiLine2, boxCov(pos, vec2(chatX0, winMin.y+31.2), vec2(chatX0+chatW*0.54, winMin.y+34.9), 1.85, aa))
+
+		// 底部圆润输入胶囊 + 实时强调色发送圆钮。
+		inMin := vec2(chatX0, winMax.y-16.5)
+		inMax := vec2(chatX1, winMax.y-5.5)
+		inBg := mix(vec3(0.955, 0.962, 0.976), vec3(0.180, 0.192, 0.220), dark)
+		wc = mix(wc, inBg, boxCov(pos, inMin, inMax, 5.5, aa))
+		sendC := vec2(inMax.x-5.8, (inMin.y+inMax.y)*0.5)
+		wc = mix(wc, acc, smoothCov(length(pos-sendC)-3.6, aa))
+		// 输入框内左侧轻柔占位短横。
+		wc = mix(wc, aiLine2, boxCov(pos, vec2(inMin.x+5.5, (inMin.y+inMax.y)*0.5-1.2), vec2(inMin.x+min(chatW*0.36, 36.0), (inMin.y+inMax.y)*0.5+1.2), 1.2, aa)*0.85)
+
+		// 窗口细腻玻璃内描边。
+		winEdge := smoothCov(abs(dWin+0.45)-0.45, aa)
+		winEdgeCol := mix(vec3(0.06, 0.09, 0.16), vec3(1.0, 1.0, 1.0), dark)
+		wc = mix(wc, winEdgeCol, winEdge*mix(0.075, 0.11, dark))
+
+		// 迷你窗口侧栏柔和细线。
+		_ = winH
+		col = mix(col, wc, winCov)
+	}
+
+	// 5. 跟随系统垂直中分轻光丝 + 外框细腻内高光描边。
+	if Mode < 0.5 {
+		midLine := smoothCov(abs(pos.x-midX)-0.4, aa)
+		col = mix(col, vec3(1.0, 1.0, 1.0), midLine*0.32)
+	}
+	outerEdge := smoothCov(abs(dOuter+0.5)-0.45, aa)
+	outerEdgeCol := mix(vec3(0.06, 0.09, 0.16), vec3(1.0, 1.0, 1.0), dark)
+	col = mix(col, outerEdgeCol, outerEdge*mix(0.065, 0.10, dark))
+
+	return vec4(col*outerCov, outerCov)
+}
+`)
+
+var (
+	themePreviewModeUniform   = themePreviewCardShader.Uniform("Mode")
+	themePreviewAccentUniform = themePreviewCardShader.Uniform("AccentColor")
+)
+
+func themeSourceIcon(source mygo.ThemeSource) *ui.SVG {
+	switch source {
+	case mygo.ThemeLight:
+		return icons.Sun
+	case mygo.ThemeDark:
+		return icons.Moon
+	default:
+		return icons.Monitor
+	}
+}
 
 func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool], skinMemo *ui.Memo[skinBannerKey]) {
 	r := theme.Reader()
 	ss := a.settingsSignals()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
 	lightPal := theme.Compute(false, theme.AccentBlue, 0.5)
 	darkPal := theme.Compute(true, theme.AccentBlue, 0.5)
@@ -48,21 +222,32 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Text(m.SettingsThemeTitle()).Style(s.FontSize(12), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted), s.Padding(0, 2))
+		ui.Text(m.SettingsThemeTitle()).Style(
+			s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium), s.LetterSpacing(0.32),
+			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })), s.Padding(0, theme.Space4),
+		)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Stretch)).Children(func() {
 			themeLabels := kit.ThemeOptionLabels(m)
 			for i, src := range kit.ThemeSources {
 				source := src
 				label := themeLabels[i]
+				icon := themeSourceIcon(source)
 				hasSkinFn := func() bool {
 					return skinMemo.Get().hasSkin
 				}
+				isSel := func() bool {
+					_ = ss.Theme.Get()
+					_ = skinMemo.Get()
+					sel, _ := resolveSelection()
+					return sel == source
+				}
 				action.CardSurface(primitive.ClickableBoxSpec{
-					Key:      "set-theme-card-" + string(source),
-					Label:    func() string { return label },
-					Tone:     primitive.ToneBare,
-					Padding:  s.Padding(6, 6, 8, 6),
-					Disabled: hasSkinFn,
+					Key:          "set-theme-card-" + string(source),
+					Label:        func() string { return label },
+					Tone:         primitive.ToneBare,
+					CustomRadius: 16,
+					Padding:      s.Padding(6, 6, 10, 6),
+					Disabled:     hasSkinFn,
 					ExtraStyle: []s.Attr{
 						s.Grow(1), s.MinWidth(0), s.BorderWidth(1),
 						s.Dynamic(func() s.Attr {
@@ -71,17 +256,19 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 							cur := r.Get()
 							sel, hasSkin := resolveSelection()
 							selected := sel == source
-							borderCol := cur.Line
+							cardBg := s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
+							borderCol := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
 							if selected {
-								borderCol = cur.Ink
+								borderCol = cur.Accent.Alpha(theme.Lerp(0.62, 0.78, cur.DarkMix))
+								cardBg = cardBg.Mix(cur.Accent, theme.Lerp(0.032, 0.07, cur.DarkMix))
 							}
-							attrs := []s.Attr{s.Background(cur.Card), s.BorderColor(borderCol)}
+							attrs := []s.Attr{s.Background(cardBg), s.BorderColor(borderCol), theme.CardShadowAttr(cur.DarkMix)}
 							if hasSkin {
 								attrs = append(attrs, s.Opacity(0.75))
 							} else {
 								attrs = append(attrs, theme.HoverAttr(cur.Animating))
 								if !selected {
-									attrs = append(attrs, s.Hover(s.BorderColor(cur.InkFaint)))
+									attrs = append(attrs, s.Hover(s.BorderColor(cur.Accent.Alpha(0.32))))
 								}
 							}
 							return s.Of(attrs...)
@@ -96,43 +283,76 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 						a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
 					},
 					Children: func(_ primitive.InteractiveState) {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
-							boxPal := lightPal
-							if source == mygo.ThemeDark {
-								boxPal = darkPal
-							}
-							var canvas ui.Element
-							theme.ThemedBox(boxPal, func() {
-								localR := theme.Reader()
-								canvas = ui.Box().Style(
-									s.Width(s.Fill), s.Height(74), s.Overflow(s.Clip),
-									theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
-								)
+						ui.Column().Style(s.Width(s.Fill), s.Gap(9), s.Align(s.Center)).Children(func() {
+							ui.Box().Style(s.Width(s.Fill), s.Height(86)).Children(func() {
+								vals := themePreviewCardShader.NewValues()
+								canvas := ui.Box().Style(s.Width(s.Fill), s.Height(86))
 								canvas.Draw(func(painter *ui.Painter, rect ui.Rect) {
-									drawThemePreviewMini(painter, rect, source, lightPal, darkPal, localR.Peek(), previewAccent())
+									drawThemePreviewMiniWithValues(painter, rect, source, lightPal, darkPal, previewAccent(), vals)
 								})
 								theme.RepaintOn(canvas, r)
-							}).Style(s.Width(s.Fill))
-							type cardRepaintKey struct {
-								dark   bool
-								colors state.AppearanceColorsSnap
-								skin   skinBannerKey
-							}
-							firstSync := true
-							ui.Watch(func() cardRepaintKey {
-								return cardRepaintKey{
-									dark:   darkMemo.Get(),
-									colors: ss.ModeColors.Get(),
-									skin:   skinMemo.Get(),
+
+								type cardRepaintKey struct {
+									dark   bool
+									colors state.AppearanceColorsSnap
+									skin   skinBannerKey
 								}
-							}, func(_, _ cardRepaintKey) {
-								if firstSync {
-									firstSync = false
-									return
-								}
-								canvas.Repaint()
+								firstSync := true
+								ui.Watch(func() cardRepaintKey {
+									return cardRepaintKey{
+										dark:   darkMemo.Get(),
+										colors: ss.ModeColors.Get(),
+										skin:   skinMemo.Get(),
+									}
+								}, func(_, _ cardRepaintKey) {
+									if firstSync {
+										firstSync = false
+										return
+									}
+									canvas.Repaint()
+								})
+
+								// 选中态右上角圆润强调蓝勾选徽标（与流式等待动画卡同源家族语言）。
+								ui.Show(isSel, func() {
+									ui.Box().Key("set-theme-check-"+string(source)).Style(
+										s.Position(s.Absolute), s.Top(6), s.Right(6),
+										s.Width(17), s.Height(17), s.Radius(999),
+										s.Align(s.Center), s.Justify(s.Center),
+										theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+											return s.Of(
+												s.Background(cur.Accent),
+												s.BorderWidth(1.5),
+												s.BorderColor(s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)),
+											)
+										}),
+									).Children(func() {
+										ui.Icon(icons.CheckBold).Style(s.Width(9), s.Height(9), s.TextColor(s.RGB(255, 255, 255)))
+									})
+								})
 							})
-							ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
+
+							ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+								ui.Icon(icon).Style(
+									s.Width(13.5), s.Height(13.5), s.NoShrink(true),
+									s.TextColor(func() s.Color {
+										cur := r.Get()
+										if isSel() {
+											return cur.Accent
+										}
+										return cur.IconMuted
+									}),
+								)
+								ui.Text(label).Style(
+									s.FontSize(12.5), s.SingleLine(true),
+									s.Dynamic(func() s.Attr {
+										cur := r.Get()
+										if isSel() {
+											return s.Of(s.FontWeight(theme.WeightSemibold), s.TextColor(cur.Ink))
+										}
+										return s.Of(s.FontWeight(theme.WeightMedium), s.TextColor(cur.InkMuted))
+									}),
+								)
+							})
 						})
 					},
 				})
@@ -141,137 +361,27 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 	})
 }
 
-func drawThemePreviewMini(painter *ui.Painter, rect ui.Rect, source mygo.ThemeSource, lightPal, darkPal, scopedPal theme.Palette, accent s.Color) {
-	if rect.W <= 0 || rect.H <= 0 {
+func drawThemePreviewMini(painter *ui.Painter, rect ui.Rect, source mygo.ThemeSource, lightPal, darkPal, _ theme.Palette, accent s.Color) {
+	drawThemePreviewMiniWithValues(painter, rect, source, lightPal, darkPal, accent, nil)
+}
+
+func drawThemePreviewMiniWithValues(painter *ui.Painter, rect ui.Rect, source mygo.ThemeSource, _, _ theme.Palette, accent s.Color, vals *shader.Values) {
+	if painter == nil || rect.W <= 0 || rect.H <= 0 {
 		return
 	}
-	type miniScheme struct {
-		shell, card, bar, line s.Color
+	if vals == nil {
+		vals = themePreviewCardShader.NewValues()
 	}
-	schemeOf := func(pal theme.Palette) miniScheme {
-		return miniScheme{shell: pal.Shell, card: pal.Card, bar: pal.Sidebar, line: pal.Line}
-	}
-	light := schemeOf(lightPal)
-	dark := schemeOf(darkPal)
-
-	drawHalf := func(sc miniScheme, fillBox func(box ui.Rect, col s.Color, rad float32)) {
-		w, h := rect.W, rect.H
-		fillBox(rect, sc.shell, 0)
-		fillBox(ui.Rect{X: rect.X, Y: rect.Y, W: w * 0.33, H: h}, sc.bar, 0)
-		fillBox(ui.Rect{X: rect.X + w*0.38, Y: rect.Y + h*0.13, W: w * 0.54, H: h * 0.06}, sc.line, 2)
-		fillBox(ui.Rect{X: rect.X + w*0.38, Y: rect.Y + h*0.28, W: w * 0.54, H: h * 0.60}, sc.card, 4)
-		for _, bar := range [3]struct {
-			y, bw float32
-			c     s.Color
-		}{{0.38, 0.28, sc.line}, {0.50, 0.38, sc.line}, {0.63, 0.24, accent.Alpha(0.88)}} {
-			fillBox(ui.Rect{X: rect.X + w*0.43, Y: rect.Y + h*bar.y, W: w * bar.bw, H: h * 0.05}, bar.c, 2)
-		}
-	}
-
+	mode := float32(0)
 	switch source {
-	case mygo.ThemeLight, mygo.ThemeDark:
-		drawHalf(schemeOf(scopedPal), painter.Fill)
-	default:
-		// 纯矢量几何对角半平面裁剪绘制左上浅色半区，零 CPU ClipPath/Mask 蒙版光栅化。
-		drawHalf(dark, painter.Fill)
-		drawHalf(light, func(box ui.Rect, col s.Color, rad float32) {
-			fillRectClippedTopLeft(painter, rect, box, col, rad)
-		})
-		painter.Line(rect.X+rect.W, rect.Y, rect.X, rect.Y+rect.H, 0.75, light.line.Alpha(0.55))
+	case mygo.ThemeLight:
+		mode = 1
+	case mygo.ThemeDark:
+		mode = 2
 	}
-}
-
-// fillRectClippedTopLeft 将圆角矩形 box 与 bounds 主对角线（右上→左下）的左上浅色半平面求精确矢量交集并填充。
-func fillRectClippedTopLeft(painter *ui.Painter, bounds, box ui.Rect, col s.Color, rad float32) {
-	if box.W <= 0 || box.H <= 0 {
-		return
+	if accent.A == 0 {
+		accent = theme.AccentBlue
 	}
-	eval := func(pt ui.Point) float32 {
-		return (pt.X-bounds.X)*bounds.H + (pt.Y-bounds.Y)*bounds.W - bounds.W*bounds.H
-	}
-	if eval(ui.Point{X: box.X, Y: box.Y}) >= 0 {
-		return
-	}
-	if eval(ui.Point{X: box.X + box.W, Y: box.Y + box.H}) <= 0 {
-		painter.Fill(box, col, rad)
-		return
-	}
-	clipped := clipPolyHalfPlane(roundedRectPoly(box, rad), eval)
-	if len(clipped) < 3 {
-		return
-	}
-	var path ui.Path
-	path.MoveTo(clipped[0].X, clipped[0].Y)
-	for _, pt := range clipped[1:] {
-		path.LineTo(pt.X, pt.Y)
-	}
-	path.Close()
-	painter.FillPath(&path, col)
-}
-
-func roundedRectPoly(box ui.Rect, rad float32) []ui.Point {
-	x0, y0 := box.X, box.Y
-	x1, y1 := box.X+box.W, box.Y+box.H
-	r := min(rad, min(box.W*0.5, box.H*0.5))
-	if r <= 0.1 {
-		return []ui.Point{{X: x0, Y: y0}, {X: x1, Y: y0}, {X: x1, Y: y1}, {X: x0, Y: y1}}
-	}
-	const segs = 5
-	corners := [4]struct {
-		cx, cy, startAng float64
-	}{
-		{float64(x0 + r), float64(y0 + r), math.Pi},
-		{float64(x1 - r), float64(y0 + r), 1.5 * math.Pi},
-		{float64(x1 - r), float64(y1 - r), 0},
-		{float64(x0 + r), float64(y1 - r), 0.5 * math.Pi},
-	}
-	pts := make([]ui.Point, 0, 4*(segs+1))
-	rf := float64(r)
-	for _, c := range corners {
-		for i := 0; i <= segs; i++ {
-			ang := c.startAng + (0.5*math.Pi)*float64(i)/float64(segs)
-			pts = append(pts, ui.Point{
-				X: float32(c.cx + rf*math.Cos(ang)),
-				Y: float32(c.cy + rf*math.Sin(ang)),
-			})
-		}
-	}
-	return pts
-}
-
-func clipPolyHalfPlane(poly []ui.Point, eval func(ui.Point) float32) []ui.Point {
-	n := len(poly)
-	if n < 3 {
-		return nil
-	}
-	out := make([]ui.Point, 0, n+2)
-	appendUnique := func(pt ui.Point) {
-		if len(out) == 0 || out[len(out)-1] != pt {
-			out = append(out, pt)
-		}
-	}
-	prev := poly[n-1]
-	prevVal := eval(prev)
-	prevIn := prevVal <= 0
-	for _, cur := range poly {
-		curVal := eval(cur)
-		curIn := curVal <= 0
-		if curIn != prevIn {
-			if denom := curVal - prevVal; denom != 0 {
-				t := -prevVal / denom
-				appendUnique(ui.Point{
-					X: prev.X + (cur.X-prev.X)*t,
-					Y: prev.Y + (cur.Y-prev.Y)*t,
-				})
-			}
-		}
-		if curIn {
-			appendUnique(cur)
-		}
-		prev, prevVal, prevIn = cur, curVal, curIn
-	}
-	if len(out) > 1 && out[0] == out[len(out)-1] {
-		out = out[:len(out)-1]
-	}
-	return out
+	vals.Float(themePreviewModeUniform, mode).Color(themePreviewAccentUniform, accent)
+	themePreviewCardShader.Draw(painter, rect, shader.Options{Values: vals})
 }

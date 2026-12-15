@@ -369,6 +369,9 @@ func (a *app) setSelectedSubagentTaskID(parentID, taskID string) {
 		return
 	}
 	pid, tid := strings.TrimSpace(parentID), strings.TrimSpace(taskID)
+	if a.panels.subagentTabs != nil && pid != "" {
+		a.panels.subagentTabs.SetSelectedTask(pid, tid)
+	}
 	if proj, ok := a.chat.transcript.TaskProjection.(*ledgerTaskProjectionAdapter); pid != "" && ok && proj != nil {
 		if prev, _ := proj.selectedTasks.Swap(pid, tid); prev != tid {
 			// 因为 openSubagentTask 可在非渲染期回调中触发，所以经 RT.PostUI 切回主线程通知，避免裸调 ui.Current() panic。
@@ -554,6 +557,7 @@ func (a *app) applyExternalCommandData(pluginID string, raw json.RawMessage) {
 	}
 	slotID, _ := payload["panelSlotId"].(string)
 	if slotID = strings.TrimSpace(slotID); slotID == "" ||
+		a.handleSubagentPanelToggle(pid, slotID, payload) ||
 		a.handleSideChatOpenPanelAction(pid, slotID, payload, map[string]any{}) ||
 		a.handleCollabSubsessionOpenPanelAction(pid, slotID, payload, map[string]any{}) ||
 		strings.ContainsAny(slotID, ": \t\r\n") {
@@ -582,19 +586,19 @@ func (a *app) handleCollabSubsessionOpenPanelAction(pluginID, panelTarget string
 	return true
 }
 
-// openSubagentTask 打开/聚焦右侧子智能体纯契约面板并异步经 UI RPC 定位选中指定任务（兼容 TaskID/SessionID/ToolCallID/Role）。
 func (a *app) openSubagentTask(sessionID, taskID string) {
 	if a == nil || !a.isPluginEnabled(collabsubagents.PluginID) {
 		return
 	}
-	sid, tid := cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(a.ActiveSessionID())), strings.TrimSpace(taskID)
-	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
-	if tid != "" {
-		a.setSelectedSubagentTaskID(sid, tid)
-		a.invokeCollabUIRPCAsync(collabsubagents.PluginID, prefs.CanonicalPanelKindSubagents, sid, collabsubagents.RPCSelectTask, map[string]any{
-			"parentSessionId": sid, "taskId": tid, "sessionId": tid, "childSessionId": tid, "toolCallId": tid, "role": tid, "openPanel": false,
-		})
+	sid := cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(a.ActiveSessionID()))
+	ref, tid, ok := turnhost.OpenSubagentTask(&a.App, a.panelCtrl, a.panels.subagentTabs, sid, taskID)
+	if !ok || tid == "" {
+		return
 	}
+	a.setSelectedSubagentTaskID(sid, tid)
+	a.invokeCollabUIRPCAsync(collabsubagents.PluginID, fmt.Sprintf("%s:%d", prefs.CanonicalPanelKindSubagents, ref.ID), sid, collabsubagents.RPCSelectTask, map[string]any{
+		"parentSessionId": sid, "taskId": tid, "sessionId": tid, "childSessionId": tid, "toolCallId": tid, "role": tid, "openPanel": false,
+	})
 }
 
 // stopSubagentTask 经纯契约插件 UI RPC 取消指定子任务；插件运行时不可用时直接收敛宿主任务账本并停跑子会话。

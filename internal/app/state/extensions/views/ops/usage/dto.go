@@ -1,5 +1,5 @@
 // dto.go 定义 plume.usage 原生设置页消费的 usage.query / usage.exportCsv 线协议 DTO、
-// 筛选常量、语义图表色板与数值/文案格式化辅助函数。
+// 筛选常量、坐标轴刻度规整（niceMax）与数值/文案格式化辅助函数。
 package usage
 
 import (
@@ -8,20 +8,18 @@ import (
 	"strings"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-
 	"plume/internal/infra/locales"
-	"plume/internal/ui/tokens/theme"
 )
 
 const (
 	rpcMethodQuery     = "usage.query"
 	rpcMethodExportCSV = "usage.exportCsv"
 
-	otherSeriesKey         = "__other__"
-	defaultHeatmapWeeks    = 53
-	searchDebounceDelay    = 180 * time.Millisecond
-	exportSuccessBannerTTL = 6 * time.Second
+	otherSeriesKey           = "__other__"
+	defaultHeatmapWeeks      = 53
+	searchDebounceDelay      = 180 * time.Millisecond
+	refreshSlowSkeletonDelay = 600 * time.Millisecond
+	exportSuccessBannerTTL   = 6 * time.Second
 )
 
 type rangePreset string
@@ -64,6 +62,7 @@ var (
 	metricOrder  = []chartMetric{metricTokens, metricCost, metricRequests, metricSpeed}
 	groupOrder   = []groupBy{groupModel, groupModelProvider, groupProvider}
 	refreshSteps = []int{0, 5, 30, 60}
+	niceSteps    = []float64{1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10}
 )
 
 type filterPayload struct {
@@ -231,40 +230,31 @@ type usageReport struct {
 	Heatmap       heatmapData      `json:"heatmap"`
 }
 
-// chartSeriesColors 基于 theme 令牌与 Oklab 混色生成 10 档高区分度图表系列色（零硬编码 #hex）。
-func chartSeriesColors(pal theme.Palette) [10]s.Color {
-	return [10]s.Color{
-		theme.AccentBlue,
-		theme.AccentEmerald,
-		theme.AccentAmber,
-		theme.AccentViolet,
-		theme.AccentRose,
-		theme.AccentBlue.MixOklab(theme.AccentEmerald, 0.50),
-		theme.AccentAmber.MixOklab(theme.AccentRose, 0.50),
-		theme.AccentViolet.MixOklab(theme.AccentBlue, 0.50),
-		theme.AccentEmerald.MixOklab(theme.AccentAmber, 0.50),
-		pal.InkFaint,
+func trimTrailingZeros(str string) string {
+	if !strings.Contains(str, ".") {
+		return str
 	}
+	out := strings.TrimRight(str, "0")
+	return strings.TrimRight(out, ".")
 }
 
-func seriesColorAt(pal theme.Palette, idx int) s.Color {
-	cols := chartSeriesColors(pal)
-	if idx < 0 {
-		idx = 0
+// niceMax 将坐标轴上限规整为干净整数刻度（如 12M / 9M / 6M / 3M / 0），避免 10.91M / 8.18M 怪小数。
+func niceMax(rawMax float64, tickCount int) float64 {
+	count := max(1, tickCount)
+	if math.IsNaN(rawMax) || math.IsInf(rawMax, 0) || rawMax <= 0 {
+		return float64(count)
 	}
-	return cols[idx%len(cols)]
-}
-
-func heatmapLevelColors(pal theme.Palette) [5]s.Color {
-	empty := pal.Ink.Alpha(theme.Lerp(0.06, 0.09, pal.DarkMix))
-	base := pal.Accent
-	return [5]s.Color{
-		empty,
-		base.Alpha(theme.Lerp(0.24, 0.28, pal.DarkMix)),
-		base.Alpha(theme.Lerp(0.46, 0.50, pal.DarkMix)),
-		base.Alpha(theme.Lerp(0.72, 0.76, pal.DarkMix)),
-		base,
+	rawStep := rawMax / float64(count)
+	mag := math.Pow(10, math.Floor(math.Log10(rawStep)))
+	norm := rawStep / mag
+	niceNorm := niceSteps[len(niceSteps)-1]
+	for _, step := range niceSteps {
+		if norm <= step+1e-9 {
+			niceNorm = step
+			break
+		}
 	}
+	return niceNorm * mag * float64(count)
 }
 
 func formatCompactInt(n int64) string {
@@ -288,6 +278,23 @@ func formatCompactFloat(v float64) string {
 	}
 }
 
+func formatAxisCompact(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v == 0 {
+		return "0"
+	}
+	av := math.Abs(v)
+	switch {
+	case av >= 1_000_000_000:
+		return trimTrailingZeros(fmt.Sprintf("%.2f", v/1_000_000_000)) + "B"
+	case av >= 1_000_000:
+		return trimTrailingZeros(fmt.Sprintf("%.2f", v/1_000_000)) + "M"
+	case av >= 1_000:
+		return trimTrailingZeros(fmt.Sprintf("%.1f", v/1_000)) + "K"
+	default:
+		return trimTrailingZeros(fmt.Sprintf("%.1f", v))
+	}
+}
+
 func formatCost(v float64, unpriced bool) string {
 	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		v = 0
@@ -300,6 +307,19 @@ func formatCost(v float64, unpriced bool) string {
 		return fmt.Sprintf("%s%.4f", prefix, v)
 	}
 	return fmt.Sprintf("%s%.2f", prefix, v)
+}
+
+func formatAxisCost(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return "$0"
+	}
+	if v < 0.01 {
+		return "$" + trimTrailingZeros(fmt.Sprintf("%.4f", v))
+	}
+	if v >= 10 {
+		return "$" + trimTrailingZeros(fmt.Sprintf("%.1f", v))
+	}
+	return "$" + trimTrailingZeros(fmt.Sprintf("%.2f", v))
 }
 
 func formatDurationMS(ms int64) string {
@@ -329,6 +349,44 @@ func formatMetricValue(metric chartMetric, v float64) string {
 	default:
 		return formatCompactFloat(v)
 	}
+}
+
+func formatAxisMetricValue(metric chartMetric, v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		v = 0
+	}
+	switch metric {
+	case metricCost:
+		return formatAxisCost(v)
+	case metricRequests:
+		return formatAxisCompact(math.Round(v))
+	case metricSpeed:
+		return fmt.Sprintf("%.0f t/s", math.Round(v))
+	default:
+		return formatAxisCompact(v)
+	}
+}
+
+func formatMonthLabel(m locales.Messages, month int) string {
+	idx := max(1, min(12, month)) - 1
+	parts := strings.Split(m.UsageMonthsShort(), ",")
+	if idx >= 0 && idx < len(parts) {
+		if label := strings.TrimSpace(parts[idx]); label != "" {
+			return label
+		}
+	}
+	return fmt.Sprintf("%d", idx+1)
+}
+
+func truncateLabel(text string, maxRunes int) string {
+	rs := []rune(text)
+	if len(rs) <= maxRunes || maxRunes <= 0 {
+		return text
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	return string(rs[:maxRunes-1]) + "…"
 }
 
 func tokenPartLabel(m locales.Messages, key string) string {

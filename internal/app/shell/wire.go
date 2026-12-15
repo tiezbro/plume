@@ -230,7 +230,8 @@ func (a *app) wireRuntimeHosts() {
 	a.turns.HasPluginDollarCommand = a.hasPluginDollarCommand
 	a.turns.ExecutePluginDollarCommand = a.executePluginDollarCommand
 	a.turns.OnSessionOpened = a.publishSessionOpened
-	a.turns.AdoptDraftPanel = func(newSID string) { a.panelCtrl.AdoptDraft(newSID) }
+	a.turns.AdoptDraftPanel = a.adoptDraftPanel
+	a.turns.SnapshotWorkspacePanelState, a.turns.SnapshotBrowserPanelContext = a.snapshotWorkspacePanelState, a.snapshotBrowserPanelContext
 	a.turns.NotifyPopoutWindows = func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) }
 	a.turns.OnTurnStarted = a.publishTurnStarted
 	a.turns.OnTurnFinished = a.publishTurnFinished
@@ -523,6 +524,7 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 			},
 			PanelTabLabel:             func(ref statewf.PanelTabRef, m locales.Messages) string { return a.panelCtrl.TabLabelFor(ref, m) },
 			PanelTabIcon:              func(ref statewf.PanelTabRef) *ui.SVG { return a.panelCtrl.TabIconFor(ref) },
+			PanelTabMeta:              a.panelTabMeta,
 			PanelTabNeedsCloseConfirm: func(tabID int) bool { return panelterminal.NeedsCloseConfirm(s, &a.panels.terminal, tabID) },
 			PanelTabHasGitDialog:      func(tabID int) bool { return panelgit.TabHasDialog(&a.panels.git, tabID) },
 			ClosePanelAddMenu:         func() { a.panelCtrl.CloseAddMenu() },

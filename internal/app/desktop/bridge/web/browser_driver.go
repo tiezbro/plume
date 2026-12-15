@@ -6,6 +6,8 @@ package web
 import (
 	"context"
 	_ "embed"
+	"log"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"plume/internal/app/state/extensions/browserdata"
 )
 
 //go:embed preload_overlay.js
@@ -73,6 +77,11 @@ func (h *realWVHandle) CaptureGate() *CaptureGate    { return &h.captureGate }
 func (h *realWVHandle) IsDestroyed() bool            { return h.wv == nil || h.wv.IsDestroyed() }
 func (h *realWVHandle) Destroy() {
 	if h.wv != nil && !h.wv.IsDestroyed() {
+		if pg := h.wv.Page(); pg != nil {
+			pg.SetAudioMuted(true)
+			// 销毁前加载空白页切断后台音视频解码，失败时仍继续释放 WebView。
+			_ = pg.LoadURL("about:blank")
+		}
 		h.wv.Destroy()
 	}
 }
@@ -502,4 +511,135 @@ func (f *fallbackPage) Act(_ context.Context, _ ActRequest) (ActOutcome, error) 
 
 func (f *fallbackPage) Screenshot(_ context.Context) (ScreenshotResult, error) {
 	return ScreenshotResult{}, ErrDriverUnavailable
+}
+
+// MigrateSessionFactory 在草稿会话转正时将旧会话（"" / "_default"）绑定的 WebView 工厂原子过继给新正式会话，
+// 防止新会话首帧 BindSessionFactory 误判窗口切换而销毁已打开的原生 WebView。
+func (d *MyGoDriver) MigrateSessionFactory(fromSID, toSID string) {
+	if d == nil {
+		return
+	}
+	fromKey := strings.TrimSpace(fromSID)
+	if fromKey == "" {
+		fromKey = "_default"
+	}
+	toKey := strings.TrimSpace(toSID)
+	if toKey == "" || fromKey == toKey {
+		return
+	}
+	if v, ok := d.sessionFactories.LoadAndDelete(fromKey); ok {
+		d.sessionFactories.LoadOrStore(toKey, v)
+	}
+}
+
+func (s *Service) initChromeCleanupIndex() {
+	if s == nil || s.browserSettings == nil || s.browserSyncer == nil {
+		return
+	}
+	settingsPath := s.browserSettings.Path()
+	if settingsPath == "" {
+		return
+	}
+	if err := s.browserSyncer.LoadCleanupIndex(filepath.Join(filepath.Dir(settingsPath), "chrome-cleanup.json")); err != nil {
+		log.Printf("browser chrome cleanup index load error: %v", err)
+		errCopy := err
+		s.cleanupIndexErr.Store(&errCopy)
+	}
+}
+
+// CleanupIndexError 返回启动加载 Chrome 清理索引时捕获的脱敏错误（无错为 nil）。
+func (s *Service) CleanupIndexError() error {
+	if s == nil {
+		return nil
+	}
+	if ptr := s.cleanupIndexErr.Load(); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// ConsumeCleanupIndexError 原子读取并清除一次启动期清理索引异常，供宿主展示单次告警提示。
+func (s *Service) ConsumeCleanupIndexError() error {
+	if s == nil {
+		return nil
+	}
+	if ptr := s.cleanupIndexErr.Swap(nil); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// LifeCtx 返回受桌面 WebView 宿主服务生命周期约束的根上下文。
+func (s *Service) LifeCtx() context.Context {
+	if s == nil || s.lifeCtx == nil {
+		return context.Background()
+	}
+	return s.lifeCtx
+}
+
+// ReconcileChromeSyncOnStartup 按持久化设置与清理索引状态准备启动自恢复或残留项清理动作。
+func (s *Service) ReconcileChromeSyncOnStartup() func(context.Context) error {
+	if s == nil || s.closed.Load() || s.browserSettings == nil || s.browserSyncer == nil {
+		return nil
+	}
+	cur := s.browserSettings.Get()
+	st := s.browserSyncer.Status()
+	switch {
+	case cur.ChromeCookieSync && cur.ChromeSyncConfirmed && !st.Paused:
+		if s.browserSyncer.IsPolling() {
+			return nil
+		}
+		return s.browserSyncer.RequestConfiguration(true, cur.ChromeProfile)
+	case !cur.ChromeCookieSync && st.SyncedCount > 0:
+		return s.browserSyncer.RequestConfiguration(false, cur.ChromeProfile)
+	default:
+		return nil
+	}
+}
+
+// UnloadSessionHandles 关闭并卸载指定会话的全部已加载标签页句柄（移窗或工厂切换时调用）。
+func (m *BrowserManager) UnloadSessionHandles(sessionID string) int {
+	sid := m.resolvePoolSID(sessionID)
+	var toClose []BrowserPageHandle
+	m.mutate(func(next *browserManagerState) bool {
+		toClose = toClose[:0]
+		pool := next.sessions[sid]
+		if pool == nil {
+			return false
+		}
+		for _, t := range pool.tabs {
+			t.gen++
+			t.lastPushedLock = browserdata.LockPushSig{}
+			if t.handle != nil {
+				toClose = append(toClose, t.handle)
+				t.handle, t.loaded = nil, false
+			}
+		}
+		return true
+	})
+	closeBrowserHandles(toClose)
+	if len(toClose) > 0 {
+		m.notifyChange()
+	}
+	return len(toClose)
+}
+
+// AgentLock 返回指定会话工作区当前的聚合 Agent 锁定状态快照。
+func (m *BrowserManager) AgentLock(sessionID string) AgentLockState {
+	return m.loadState().agentLocks[m.resolvePoolSID(sessionID)]
+}
+
+// SetAgentLock 兼容单 Agent 签名，把默认调用会话作为 Actor 写入 Per-Tab 锁态。
+func (m *BrowserManager) SetAgentLock(sessionID, tabID, actionLabel string, stepIndex, stepTotal int) AgentLockState {
+	return m.SetTabAgentLock(sessionID, tabID, AgentActor{}, actionLabel, stepIndex, stepTotal)
+}
+
+// SetAgentThinking 兼容单 Agent 签名，将默认调用会话对应的标签锁柔切为思考等待态。
+func (m *BrowserManager) SetAgentThinking(sessionID, tabID string) AgentLockState {
+	return m.SetTabAgentThinking(sessionID, tabID, AgentActor{})
+}
+
+// ReleaseAgentLock 幂等解除指定会话工作区中所有 Agent 的操作锁。
+func (m *BrowserManager) ReleaseAgentLock(sessionID, reason string) bool {
+	return m.ReleaseAgentLockForActor(sessionID, "", reason)
 }

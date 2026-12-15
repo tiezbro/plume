@@ -267,9 +267,11 @@ func (a *view) submitProjectCreate() {
 	if st == nil || len(st.Folders) == 0 {
 		return
 	}
-	if a.createProject(st.Name, st.Folders) != nil {
+	if created := a.createProject(st.Name, st.Folders); created != nil {
 		a.workspace.ProjectCreate = nil
 		a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+		// 创建完成后直接基于新项目进入新对话，避免停留在旧会话里只切了草稿项目。
+		a.newChatInProject(created.ID)
 	}
 }
 

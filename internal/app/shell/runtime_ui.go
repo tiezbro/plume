@@ -517,6 +517,7 @@ func (a *app) publishSessionDeleted(sessionID string) {
 	rt := a.pluginRT.Load()
 	a.publishLifecycle(pluginapi.HookEvent{Name: pluginapi.EventSessionDeleted, SessionID: sid})
 	a.onCollabWorktreeSessionDeleted(rt, sid)
+	a.onBrowserSessionDeleted(sid)
 	a.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar)
 }
 
@@ -527,10 +528,9 @@ func (a *app) publishTurnStarted(sessionID, parentID, _ string) {
 		return
 	}
 	a.scheduledRunning.Store(sid, true)
+	a.onBrowserTurnStarted(sid)
 	if rt := a.pluginRT.Load(); rt != nil {
-		rt.PublishObservationPayload("turn.started", sid, pluginruntime.SessionLifecyclePayload{
-			ParentID: strings.TrimSpace(parentID),
-		}.WithTimestamp(time.Now()))
+		rt.PublishObservationPayload("turn.started", sid, pluginruntime.SessionLifecyclePayload{ParentID: strings.TrimSpace(parentID)}.WithTimestamp(time.Now()))
 	}
 }
 

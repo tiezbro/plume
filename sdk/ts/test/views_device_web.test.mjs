@@ -262,6 +262,7 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
   validateBrowserChromeSyncStatusView({ supported: true, enabled: false });
   validateBrowserSettingsView(sampleSettings());
   validateWebBrowserOpenRequest({ sessionId: "sess-1", url: "https://example.com", newTab: true });
+  validateWebBrowserOpenRequest({ url: "https://example.com", viewport: { preset: "mobile" } });
   validateWebBrowserOpenResponse({ tab: sampleTab(), text: "hello", totalChars: 5, offset: 0 });
   validateWebBrowserActRequest({ tabId: "tab-1", action: "click", ref: "e1", read: true });
   validateWebBrowserActRequest({ tabId: "tab-1", action: "back", userInitiated: true });
@@ -323,6 +324,7 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
   assertInvalid(() => validateBrowserPopupLoginView({ popupUrl: "https://a.test", wall: "paywall" }));
   assertInvalid(() => validateBrowserChromeProfileView({ dir: "../Default", displayName: "Bad" }));
   assertInvalid(() => validateWebBrowserOpenRequest({ url: "javascript:alert(1)" }));
+  assertInvalid(() => validateWebBrowserOpenRequest({ url: "https://example.com", viewport: { width: 3841 } }));
   assertInvalid(() => validateWebBrowserOpenRequest({ url: "\\\\host\\share\\a.html" }));
   assertInvalid(() => validateWebBrowserActRequest({ tabId: "t1" }));
   assertInvalid(() =>

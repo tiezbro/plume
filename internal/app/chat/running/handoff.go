@@ -12,6 +12,8 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
+	"plume/internal/ui/engines/markdown"
+	"plume/internal/ui/engines/thinking"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
@@ -28,11 +30,132 @@ const (
 	// handoffExitLiftY 与 handoffReplyEnterY 在交叉点拉开约 6pt 纵向分离，消除字符重叠浑浊感。
 	handoffExitLiftY   float32 = -5
 	handoffReplyEnterY float32 = 3
+
+	runningRowHeight       float32 = 28  // 运行指示行严格锁死单行 28px，禁止折行与垂直跳动
+	runningBrandIconWidth  float32 = 20  // 品牌图标固定宽
+	runningBrandPhraseGap  float32 = 6   // 图标与短语间距
+	runningSepOverhead     float32 = 22  // PlumeReadout 左侧 8px 留白 + "·" + 8px 间距
+	runningTraceSlotWidth  float32 = 36  // anim.DrawStreamTrace 固定绘制宽度
+	runningReadoutSafetyPx float32 = 6   // 行尾保留缓冲，杜绝边缘硬裁半字
+	runningPhraseFloorP1   float32 = 88  // 展示耗时前为短语保留的最小可读宽度
+	runningPhraseFloorP2   float32 = 132 // 展示次要读数前为短语保留的舒适宽度
 )
+
+// runningRowBudget 描述单行 28px 约束下按优先级收敛后的读数可见性与短语最大可用宽。
+type runningRowBudget struct {
+	showElapsed bool
+	showTokens  bool
+	showRate    bool
+	showTrace   bool
+	showStage   bool
+	phraseMaxW  float32 // <=0 表示首帧尚未测得行宽或无须限宽
+}
+
+type runningRowDemand struct {
+	rowW       float32
+	hasPhrase  bool
+	hasElapsed bool
+	elapsedW   float32
+	hasTokens  bool
+	tokensW    float32
+	hasRate    bool
+	rateW      float32
+	hasTrace   bool
+	hasStage   bool
+	stageW     float32
+}
+
+// computeRunningRowBudget 依据实时行宽按「品牌图标+短语 > 耗时 > tokens > tok/s > 心电图 > 状态词」优先级计算单行槽位。
+// 次要读数门槛采用稳定短语保底宽而非当前句长，避免短语轮换时引起次要读数反复闪进闪出。
+func computeRunningRowBudget(d runningRowDemand) runningRowBudget {
+	if d.rowW <= 0 {
+		return runningRowBudget{
+			showElapsed: d.hasElapsed,
+			showTokens:  d.hasTokens,
+			showRate:    d.hasRate,
+			showTrace:   d.hasTrace,
+			showStage:   d.hasStage,
+		}
+	}
+	avail := max(float32(0), d.rowW-runningReadoutSafetyPx)
+	baseUsed := runningBrandIconWidth
+	if d.hasPhrase {
+		baseUsed += runningBrandPhraseGap
+	}
+	usedReadouts := float32(0)
+	var b runningRowBudget
+	canFit := func(slotW, phraseReserve float32) bool {
+		need := baseUsed + usedReadouts + slotW
+		if d.hasPhrase {
+			need += phraseReserve
+		}
+		return need <= avail
+	}
+	// 读数按优先级顺序依次落位；某级放不下后，更低优先级一并收起以维持视觉顺序单调。
+	if d.hasElapsed {
+		slot := max(d.elapsedW, float32(28)) + runningSepOverhead
+		if !d.hasPhrase {
+			slot = max(d.elapsedW, float32(28)) + 8
+		}
+		if canFit(slot, runningPhraseFloorP1) {
+			b.showElapsed = true
+			usedReadouts += slot
+		}
+	}
+	chainOpen := !d.hasElapsed || b.showElapsed
+	if chainOpen && d.hasTokens {
+		slot := max(d.tokensW, float32(84)) + runningSepOverhead
+		if canFit(slot, runningPhraseFloorP2) {
+			b.showTokens = true
+			usedReadouts += slot
+		} else {
+			chainOpen = false
+		}
+	}
+	if chainOpen && d.hasRate {
+		slot := max(d.rateW, float32(60)) + runningSepOverhead
+		if canFit(slot, runningPhraseFloorP2) {
+			b.showRate = true
+			usedReadouts += slot
+		} else {
+			chainOpen = false
+		}
+	}
+	if chainOpen && d.hasTrace {
+		slot := runningTraceSlotWidth + runningSepOverhead
+		if canFit(slot, runningPhraseFloorP2) {
+			b.showTrace = true
+			usedReadouts += slot
+		} else {
+			chainOpen = false
+		}
+	}
+	if chainOpen && d.hasStage {
+		slot := max(d.stageW, float32(52)) + runningSepOverhead
+		if canFit(slot, runningPhraseFloorP2) {
+			b.showStage = true
+			usedReadouts += slot
+		}
+	}
+	if d.hasPhrase {
+		// 扣除实际展示读数后把全部剩余宽度让给短语（同时扣 2px 留给 PlumeSwapContent 尾部裕量）。
+		b.phraseMaxW = max(float32(24), avail-baseUsed-usedReadouts-2)
+	}
+	return b
+}
+
+func measureRunningLabelW(c *ui.Context, text string) float32 {
+	if text == "" || c == nil {
+		return 0
+	}
+	return c.ShapeText(text, s.Of(s.FontSize(13), s.FontFeatures("tnum")), 0).Width
+}
 
 // HandoffSnapshot 记录运行指示行在交接给流式正文前的最后视觉内容（纯值快照，零 UI 句柄）。
 type HandoffSnapshot struct {
 	TurnKey     int
+	WaitStyle   string
+	Mood        string
 	ModelID     string
 	ModelName   string
 	Phrase      string
@@ -231,59 +354,114 @@ func BuildHandoffOverlay(
 			s.Top(0),
 			s.Left(0),
 			s.Right(0),
-			s.MinHeight(28),
+			s.Height(runningRowHeight),
 			s.NoShrink(true),
-			s.Wrap(true),
+			s.Overflow(s.Clip),
 			s.Align(s.Center),
 			ui.LiveOpacity(exitAlphaSig),
 			ui.LivePose(exitPoseSig),
 		).IgnoreInput(true)
 		// 交接浮层只承担纯视觉平滑过渡，无条件退出无障碍树，避免正文已到达后仍向辅助技术重复播报旧运行态。
 		row.AccessHidden(true)
+		rowSize := row.Size()
+		hasPhrase := strings.TrimSpace(snap.Phrase) != ""
+		elapsedW := measureRunningLabelW(c, snap.ElapsedText)
+		tokensW := measureRunningLabelW(c, snap.TokensText)
+		rateW := measureRunningLabelW(c, snap.RateText)
+		stageW := measureRunningLabelW(c, snap.StatusText)
+		budgetMemo := ui.NewMemo(func() runningRowBudget {
+			return computeRunningRowBudget(runningRowDemand{
+				rowW:       rowSize.Get().Width,
+				hasPhrase:  hasPhrase,
+				hasElapsed: snap.ElapsedText != "",
+				elapsedW:   elapsedW,
+				hasTokens:  snap.TokensText != "",
+				tokensW:    tokensW,
+				hasRate:    snap.RateText != "",
+				rateW:      rateW,
+				hasTrace:   snap.ShowTrace && len(snap.Arrivals) > 0,
+				hasStage:   snap.StatusText != "",
+				stageW:     stageW,
+			})
+		})
 
 		row.Children(func() {
-			hasPhrase := strings.TrimSpace(snap.Phrase) != ""
-			ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.MaxWidth(s.Percent(100))).Children(func() {
-				kit.DrawModelBrandMark(
-					paneScopedKey(cp, "run-handoff-brand-"+idStr),
-					snap.ModelID,
-					snap.ModelName,
-					20,
-					false,
-					false,
-					true,
-				)
+			ui.Row().Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
+				if snap.WaitStyle != "" && snap.WaitStyle != markdown.StreamWaitBrand {
+					scratch := &thinking.WaitGlyphScratch{}
+					glyphBox := ui.Box().Key(paneScopedKey(cp, "run-handoff-wait-"+idStr)).Style(
+						s.Width(runningBrandIconWidth), s.Height(runningBrandIconWidth), s.NoShrink(true),
+					)
+					glyphBox.AccessHidden(true)
+					theme.RepaintOn(glyphBox, pal)
+					glyphBox.Draw(func(painter *ui.Painter, rect ui.Rect) {
+						cur := pal.Peek()
+						thinking.PaintWaitGlyph(painter, rect, snap.WaitStyle, snap.Mood, 0, cur.Ink, cur.DarkMix, true, scratch)
+					})
+				} else {
+					kit.DrawModelBrandMark(
+						paneScopedKey(cp, "run-handoff-brand-"+idStr),
+						snap.ModelID,
+						snap.ModelName,
+						20,
+						false,
+						false,
+						true,
+					)
+				}
 				if hasPhrase {
-					ui.Box().Style(s.Width(6), s.NoShrink(true))
-					// 补齐 2pt 右边距对齐 PlumeSwapContent 的 targetW = textW + 2，确保交接首帧零横跳。
-					ui.Box().Style(s.Padding(0, 2, 0, 0), s.NoShrink(true)).Children(func() {
+					ui.Box().Style(s.Width(runningBrandPhraseGap), s.NoShrink(true))
+					// 补齐 2pt 右边距对齐 PlumeSwapContent 的 targetW = textW + 2，并在窄宽下应用相同 phraseMaxW 单行截断，确保交接首帧零横跳、零换行重叠。
+					ui.Box().Style(
+						s.Padding(0, 2, 0, 0),
+						s.NoShrink(true),
+						s.Overflow(s.Clip),
+						s.Dynamic(func() s.Attr {
+							if mw := budgetMemo.Get().phraseMaxW; mw > 0 {
+								return s.MaxWidth(mw + 2)
+							}
+							return s.Attr{}
+						}),
+					).Children(func() {
 						ui.Text(snap.Phrase).Style(
 							s.FontSize(13),
 							s.TextColor(inkFaintCol),
 							s.FontFeatures("tnum"),
 							s.SingleLine(true),
-							s.NoShrink(true),
+							s.Ellipsis("…"),
+							s.Shrink(1),
+							s.MinWidth(0),
 						)
 					})
 				}
 			})
 			if snap.ElapsedText != "" {
-				renderHandoffReadout(hasPhrase, inkFaintCol, snap.ElapsedText)
+				ui.Show(func() bool { return budgetMemo.Get().showElapsed }, func() {
+					renderHandoffReadout(hasPhrase, inkFaintCol, snap.ElapsedText)
+				})
 			}
 			if snap.TokensText != "" {
-				renderHandoffReadout(true, inkFaintCol, snap.TokensText)
+				ui.Show(func() bool { return budgetMemo.Get().showTokens }, func() {
+					renderHandoffReadout(true, inkFaintCol, snap.TokensText)
+				})
 			}
 			if snap.RateText != "" {
-				renderHandoffReadout(true, inkFaintCol, snap.RateText)
+				ui.Show(func() bool { return budgetMemo.Get().showRate }, func() {
+					renderHandoffReadout(true, inkFaintCol, snap.RateText)
+				})
 			}
 			if snap.ShowTrace && len(snap.Arrivals) > 0 {
-				ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Padding(0, 0, 0, 8), s.Align(s.Center)).Children(func() {
-					anim.PlumeReadoutSeparator()()
-					anim.DrawStreamTrace(snap.Arrivals, curAccent, true)
+				ui.Show(func() bool { return budgetMemo.Get().showTrace }, func() {
+					ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Padding(0, 0, 0, 8), s.Align(s.Center)).Children(func() {
+						anim.PlumeReadoutSeparator()()
+						anim.DrawStreamTrace(snap.Arrivals, curAccent, true)
+					})
 				})
 			}
 			if snap.StatusText != "" {
-				renderHandoffReadout(true, stageCol, snap.StatusText)
+				ui.Show(func() bool { return budgetMemo.Get().showStage }, func() {
+					renderHandoffReadout(true, stageCol, snap.StatusText)
+				})
 			}
 		})
 	})

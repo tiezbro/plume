@@ -339,8 +339,8 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 	assertDTOValidRoundtrip(t, "BrowserChromeSyncStatusView", syncStatus, &BrowserChromeSyncStatusView{}, "supported", "syncedCount")
 	assertDTOValidRoundtrip(t, "BrowserSettingsView", settings, &BrowserSettingsView{}, "searchEngine", "customSearchUrl", "chromeSyncStatus")
 	assertDTOValidRoundtrip(t, "WebBrowserOpenRequest", WebBrowserOpenRequest{
-		SessionID: "sess-1", URL: "https://example.com/docs", NewTab: true, FromAgent: true,
-	}, &WebBrowserOpenRequest{}, "url", "newTab", "fromAgent")
+		SessionID: "sess-1", URL: "https://example.com/docs", NewTab: true, FromAgent: true, Viewport: &vp,
+	}, &WebBrowserOpenRequest{}, "url", "newTab", "fromAgent", "viewport")
 	assertDTOValidRoundtrip(t, "WebBrowserOpenResponse", openResp, &WebBrowserOpenResponse{}, "tab", "elements", "wall")
 	assertDTOValidRoundtrip(t, "WebBrowserActRequest.Single", WebBrowserActRequest{
 		TabID: "tab-1", Action: "click", Ref: "e1", Read: true, Offset: 0, MaxChars: 8000,
@@ -471,6 +471,7 @@ func TestWebValidationNegativeBounds(t *testing.T) {
 		{"settings invalid engine", BrowserSettingsView{SearchEngine: "unknown"}},
 		{"settings bad custom url", BrowserSettingsView{SearchEngine: "custom", CustomSearchURL: "javascript:alert(1)"}},
 		{"open javascript url", WebBrowserOpenRequest{URL: "javascript:alert(1)"}},
+		{"open invalid viewport", WebBrowserOpenRequest{URL: "https://example.com", Viewport: &BrowserViewportSpec{Width: 3841}}},
 		{"open unc path", WebBrowserOpenRequest{URL: `\\host\share\a.html`}},
 		{"open traversal path", WebBrowserOpenRequest{URL: "/tmp/../etc/a.html"}},
 		{"act neither action nor steps", WebBrowserActRequest{TabID: "t1"}},

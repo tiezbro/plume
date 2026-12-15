@@ -397,6 +397,7 @@ export interface WebBrowserOpenRequest {
   url: string;
   newTab?: boolean;
   fromAgent?: boolean;
+  viewport?: BrowserViewportSpec;
 }
 
 export interface WebBrowserOpenResponse {
@@ -1108,6 +1109,7 @@ export function validateBrowserSettingsView(s: BrowserSettingsView): void {
 
 export function validateWebBrowserOpenRequest(req: WebBrowserOpenRequest): void {
   ok(isObj(req) && isOptId(req.sessionId) && isWebURL(req.url, true), "invalid open request");
+  if (req.viewport !== undefined) validateBrowserViewportSpec(req.viewport);
 }
 
 export function validateWebBrowserOpenResponse(resp: WebBrowserOpenResponse): void {

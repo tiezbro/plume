@@ -1,0 +1,93 @@
+/* Plume 跨插件隔离 WebView 统一 UI 骨架屏基础原语（由宿主经 <style id="plume-ui-primitives"> 幂等注入）。 */
+@keyframes plume-skeleton-shimmer {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes plume-skeleton-pulse {
+  0%, 100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.plume-skeleton {
+  position: relative;
+  overflow: hidden;
+  display: block;
+  background-color: var(--plume-skeleton-base, rgba(128, 128, 128, 0.12));
+  border-radius: 6px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.plume-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 18%,
+    var(--plume-skeleton-sheen, rgba(255, 255, 255, 0.42)) 50%,
+    transparent 82%
+  );
+  transform: translate3d(-100%, 0, 0);
+  animation: plume-skeleton-shimmer 1.5s cubic-bezier(0.25, 0.46, 0.45, 0.94) infinite;
+  will-change: transform;
+}
+
+.plume-skeleton-text {
+  height: 12px;
+  border-radius: 5px;
+}
+
+.plume-skeleton-pill {
+  border-radius: 999px;
+}
+
+.plume-skeleton-circle {
+  border-radius: 50%;
+}
+
+.plume-skeleton-ring {
+  position: relative;
+  display: block;
+  border-radius: 50%;
+  background: transparent;
+  border: 16px solid var(--plume-skeleton-base, rgba(128, 128, 128, 0.14));
+  box-sizing: border-box;
+  pointer-events: none;
+  user-select: none;
+  animation: plume-skeleton-pulse 1.5s ease-in-out infinite;
+}
+
+.plume-skeleton-ring::after {
+  display: none;
+  animation: none;
+}
+
+.plume-skeleton-card {
+  background: var(--plume-surface-card, var(--plume-card, #ffffff));
+  border: 1px solid var(--plume-surface-border, var(--plume-skeleton-border, var(--plume-line-soft, rgba(128, 128, 128, 0.14))));
+  border-radius: var(--plume-radius-card, 10px);
+  pointer-events: none;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plume-skeleton::after {
+    display: none;
+    animation: none;
+  }
+
+  .plume-skeleton-ring {
+    animation: none;
+    opacity: 0.85;
+  }
+}

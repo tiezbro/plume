@@ -3,6 +3,7 @@
 package browser
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
@@ -115,8 +117,13 @@ func normalizeSettingsView(st pluginapi.BrowserSettingsView) pluginapi.BrowserSe
 	return out
 }
 
-func buildSearchURL(st pluginapi.BrowserSettingsView, query string) string {
-	norm := normalizeSettingsView(st)
+func buildSearchURL(ctx context.Context, cli *pluginsdk.WebBrowserClient, query string) (string, error) {
+	// 起始页直接更新宿主设置，搜索时按当前选择生成地址，避免把查询发给缓存里的旧引擎。
+	resp, err := cli.Settings(ctx, pluginapi.WebBrowserSettingsRequest{Op: "get"})
+	if err != nil {
+		return "", err
+	}
+	norm := normalizeSettingsView(resp.Settings)
 	q := url.QueryEscape(strings.TrimSpace(query))
 	tmpl := defaultCustomTmpl
 	if norm.SearchEngine == customEngineID && norm.CustomSearchURL != "" {
@@ -131,15 +138,15 @@ func buildSearchURL(st pluginapi.BrowserSettingsView, query string) string {
 	}
 	switch {
 	case strings.Contains(tmpl, "{query}"):
-		return strings.ReplaceAll(tmpl, "{query}", q)
+		return strings.ReplaceAll(tmpl, "{query}", q), nil
 	case strings.Contains(tmpl, "%s"):
-		return strings.ReplaceAll(tmpl, "%s", q)
+		return strings.ReplaceAll(tmpl, "%s", q), nil
 	default:
 		sep := "?"
 		if strings.Contains(tmpl, "?") {
 			sep = "&"
 		}
-		return tmpl + sep + "q=" + q
+		return tmpl + sep + "q=" + q, nil
 	}
 }
 
@@ -213,7 +220,7 @@ func classifyLocalHTML(raw string) (classifiedTarget, error) {
 	}, nil
 }
 
-func resolveOmniboxInput(raw string, st pluginapi.BrowserSettingsView) (string, error) {
+func resolveOmniboxInput(ctx context.Context, cli *pluginsdk.WebBrowserClient, raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", errEmptyTarget
@@ -246,7 +253,7 @@ func resolveOmniboxInput(raw string, st pluginapi.BrowserSettingsView) (string, 
 		}
 		return target.normalizedURL, nil
 	}
-	return buildSearchURL(st, trimmed), nil
+	return buildSearchURL(ctx, cli, trimmed)
 }
 
 func normalizeOrigin(rawURL string) (scheme, origin, host string, ok bool) {

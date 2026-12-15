@@ -42,22 +42,36 @@ type (
 		WallCleared     bool   `json:"wallCleared,omitempty"`
 		CompletedAtUnix int64  `json:"completedAtUnix,omitempty"`
 	}
+	// BrowserAgentLeaseView 描述单个 Agent 在浏览器标签页上的实时活动租约。
+	BrowserAgentLeaseView struct {
+		AgentID       string `json:"agentId"`
+		AgentLabel    string `json:"agentLabel,omitempty"`
+		ColorIndex    int    `json:"colorIndex,omitempty"`
+		Phase         string `json:"phase,omitempty"`
+		ActionLabel   string `json:"actionLabel,omitempty"`
+		StepIndex     int    `json:"stepIndex,omitempty"`
+		StepTotal     int    `json:"stepTotal,omitempty"`
+		UpdatedAtUnix int64  `json:"updatedAtUnix,omitempty"`
+	}
 	// BrowserTabView 描述单个浏览器标签页的脱敏元信息快照（绝不含原生页面句柄或私有路径）。
 	BrowserTabView struct {
-		ID             string                 `json:"id"`
-		SessionID      string                 `json:"sessionId,omitempty"`
-		URL            string                 `json:"url,omitempty"`
-		Title          string                 `json:"title,omitempty"`
-		ActiveForUser  bool                   `json:"activeForUser,omitempty"`
-		ActiveForAgent bool                   `json:"activeForAgent,omitempty"`
-		Loaded         bool                   `json:"loaded,omitempty"`
-		Loading        bool                   `json:"loading,omitempty"`
-		Creating       bool                   `json:"creating,omitempty"`
-		IsCrashed      bool                   `json:"isCrashed,omitempty"`
-		CanGoBack      bool                   `json:"canGoBack,omitempty"`
-		CanGoForward   bool                   `json:"canGoForward,omitempty"`
-		Viewport       BrowserViewportSpec    `json:"viewport,omitempty"`
-		LastPopupLogin *BrowserPopupLoginView `json:"lastPopupLogin,omitempty"`
+		ID             string                  `json:"id"`
+		SessionID      string                  `json:"sessionId,omitempty"`
+		URL            string                  `json:"url,omitempty"`
+		Title          string                  `json:"title,omitempty"`
+		ActiveForUser  bool                    `json:"activeForUser,omitempty"`
+		ActiveForAgent bool                    `json:"activeForAgent,omitempty"`
+		ActiveAgents   []BrowserAgentLeaseView `json:"activeAgents,omitempty"`
+		Loaded         bool                    `json:"loaded,omitempty"`
+		Loading        bool                    `json:"loading,omitempty"`
+		Audible        bool                    `json:"audible,omitempty"`
+		AudioMuted     bool                    `json:"audioMuted,omitempty"`
+		Creating       bool                    `json:"creating,omitempty"`
+		IsCrashed      bool                    `json:"isCrashed,omitempty"`
+		CanGoBack      bool                    `json:"canGoBack,omitempty"`
+		CanGoForward   bool                    `json:"canGoForward,omitempty"`
+		Viewport       BrowserViewportSpec     `json:"viewport,omitempty"`
+		LastPopupLogin *BrowserPopupLoginView  `json:"lastPopupLogin,omitempty"`
 	}
 	// BrowserElementView 描述页面上可被自动化交互的单个 DOM 元素脱敏摘要。
 	BrowserElementView struct {
@@ -88,9 +102,14 @@ type (
 		Locked        bool   `json:"locked"`
 		Phase         string `json:"phase,omitempty"`
 		TabID         string `json:"tabId,omitempty"`
+		AgentID       string `json:"agentId,omitempty"`
+		AgentLabel    string `json:"agentLabel,omitempty"`
+		ColorIndex    int    `json:"colorIndex,omitempty"`
 		ActionLabel   string `json:"actionLabel,omitempty"`
 		StepIndex     int    `json:"stepIndex,omitempty"`
 		StepTotal     int    `json:"stepTotal,omitempty"`
+		ActiveCount   int    `json:"activeCount,omitempty"`
+		QueuedCount   int    `json:"queuedCount,omitempty"`
 		Reason        string `json:"reason,omitempty"`
 		UpdatedAtUnix int64  `json:"updatedAtUnix,omitempty"`
 	}
@@ -146,10 +165,14 @@ type (
 	}
 	// WebBrowserOpenRequest 描述在受控浏览器中打开链接或本机单 HTML 文件的请求载荷。
 	WebBrowserOpenRequest struct {
-		SessionID string `json:"sessionId,omitempty"`
-		URL       string `json:"url"`
-		NewTab    bool   `json:"newTab,omitempty"`
-		FromAgent bool   `json:"fromAgent,omitempty"`
+		SessionID  string `json:"sessionId,omitempty"`
+		URL        string `json:"url"`
+		NewTab     bool   `json:"newTab,omitempty"`
+		FromAgent  bool   `json:"fromAgent,omitempty"`
+		AgentID    string `json:"agentId,omitempty"`
+		AgentLabel string `json:"agentLabel,omitempty"`
+		// Viewport 在采集首份快照前生效，省略时沿用标签页或宿主的默认视口。
+		Viewport *BrowserViewportSpec `json:"viewport,omitempty"`
 	}
 	// WebBrowserOpenResponse 描述受控打开页面后的标签信息、正文快照、可交互元素与墙信号。
 	WebBrowserOpenResponse struct {
@@ -159,6 +182,8 @@ type (
 		Offset           int                   `json:"offset,omitempty"`
 		NextOffset       int                   `json:"nextOffset,omitempty"`
 		FallbackFullPage bool                  `json:"fallbackFullPage,omitempty"`
+		ViewportWidth    int                   `json:"viewportWidth,omitempty"`
+		ViewportHeight   int                   `json:"viewportHeight,omitempty"`
 		Elements         []BrowserElementView  `json:"elements,omitempty"`
 		Dialogs          []BrowserDialogRecord `json:"dialogs,omitempty"`
 		Wall             *BrowserWallInfo      `json:"wall,omitempty"`
@@ -168,6 +193,8 @@ type (
 	// WebBrowserActRequest 描述对指定浏览器标签页执行单步或批量动作流水线的请求载荷。
 	WebBrowserActRequest struct {
 		TabID         string                 `json:"tabId,omitempty"`
+		AgentID       string                 `json:"agentId,omitempty"`
+		AgentLabel    string                 `json:"agentLabel,omitempty"`
 		Action        string                 `json:"action,omitempty"`
 		Ref           string                 `json:"ref,omitempty"`
 		Selector      string                 `json:"selector,omitempty"`
@@ -213,10 +240,12 @@ type (
 	}
 	// WebBrowserTabsRequest 描述列举、新建、切换、关闭或清理会话浏览器标签页的请求载荷。
 	WebBrowserTabsRequest struct {
-		SessionID string `json:"sessionId,omitempty"`
-		Op        string `json:"op"`
-		TabID     string `json:"tabId,omitempty"`
-		FromAgent bool   `json:"fromAgent,omitempty"`
+		SessionID  string `json:"sessionId,omitempty"`
+		Op         string `json:"op"`
+		TabID      string `json:"tabId,omitempty"`
+		FromAgent  bool   `json:"fromAgent,omitempty"`
+		AgentID    string `json:"agentId,omitempty"`
+		AgentLabel string `json:"agentLabel,omitempty"`
 	}
 	// WebBrowserTabsResponse 描述会话标签页集合、当前活跃标签与 Agent 锁定状态的响应载荷。
 	WebBrowserTabsResponse struct {
@@ -228,24 +257,30 @@ type (
 	}
 	// WebBrowserViewportRequest 描述调整目标标签页视口预设、尺寸与缩放倍率的请求载荷。
 	WebBrowserViewportRequest struct {
-		TabID     string              `json:"tabId,omitempty"`
-		Viewport  BrowserViewportSpec `json:"viewport"`
-		FromAgent bool                `json:"fromAgent,omitempty"`
+		TabID      string              `json:"tabId,omitempty"`
+		AgentID    string              `json:"agentId,omitempty"`
+		AgentLabel string              `json:"agentLabel,omitempty"`
+		Viewport   BrowserViewportSpec `json:"viewport"`
+		FromAgent  bool                `json:"fromAgent,omitempty"`
 	}
 	// WebBrowserScreenshotRequest 描述对指定或当前活跃浏览器标签页截屏的请求载荷。
 	WebBrowserScreenshotRequest struct {
-		TabID string `json:"tabId,omitempty"`
+		TabID      string `json:"tabId,omitempty"`
+		SavePath   string `json:"savePath,omitempty"`
+		AgentID    string `json:"agentId,omitempty"`
+		AgentLabel string `json:"agentLabel,omitempty"`
 	}
 	// WebBrowserScreenshotResponse 描述浏览器标签页截屏落盘后的媒体引用与页面信息响应载荷。
 	WebBrowserScreenshotResponse struct {
-		TabID    string `json:"tabId"`
-		URL      string `json:"url,omitempty"`
-		Title    string `json:"title,omitempty"`
-		MediaRef string `json:"mediaRef"`
-		MIME     string `json:"mime,omitempty"`
-		Width    int    `json:"width"`
-		Height   int    `json:"height"`
-		Bytes    int64  `json:"bytes,omitempty"`
+		TabID     string `json:"tabId"`
+		URL       string `json:"url,omitempty"`
+		Title     string `json:"title,omitempty"`
+		MediaRef  string `json:"mediaRef"`
+		SavedPath string `json:"savedPath,omitempty"`
+		MIME      string `json:"mime,omitempty"`
+		Width     int    `json:"width"`
+		Height    int    `json:"height"`
+		Bytes     int64  `json:"bytes,omitempty"`
 	}
 	// WebBrowserSettingsRequest 描述读写浏览器配置、管理书签与触发 Chrome 同步的请求载荷。
 	WebBrowserSettingsRequest struct {
@@ -315,12 +350,22 @@ func (p BrowserPopupLoginView) Validate() error {
 	return sshOK(okMeta, "bad popup login")
 }
 
+// Validate 校验单个 Agent 浏览器标签页活动租约的阶段、步骤计数与时间戳。
+func (l BrowserAgentLeaseView) Validate() error {
+	okPhase := slices.Contains([]string{"", "acting", "thinking", "queued"}, l.Phase)
+	okSteps := l.StepIndex >= 0 && l.StepTotal >= 0 && l.StepTotal <= 10000
+	okMeta := isDisp(l.AgentID, 128) && isOptDisp(l.AgentLabel, 128) &&
+		isOptDisp(l.ActionLabel, 256) && isSafeNonNeg(l.UpdatedAtUnix)
+	return sshOK(okPhase && okSteps && okMeta, "bad agent lease")
+}
+
 // Validate 校验浏览器标签页脱敏视图的标识、安全地址、标题、视口规格与弹窗登录回写视图。
 func (t BrowserTabView) Validate() error {
 	okTab := isRef(t.ID) && isOptID(t.SessionID) && isWebURL(t.URL, false) && isOptDisp(t.Title, MaxViewTitleRunes)
-	return noSSHV.ok(okTab, "bad browser tab").
+	v := noSSHV.ok(okTab, "bad browser tab").
 		sub(true, t.Viewport).
-		sub(t.LastPopupLogin != nil, t.LastPopupLogin).err
+		sub(t.LastPopupLogin != nil, t.LastPopupLogin)
+	return checkSSHSlice(v, t.ActiveAgents, 16).err
 }
 
 // Validate 校验页面可交互 DOM 元素摘要的索引、选择器与文本边界。
@@ -345,9 +390,11 @@ func (w BrowserWallInfo) Validate() error {
 
 // Validate 校验浏览器 Agent 操作锁定状态的阶段、步骤计数与时间戳。
 func (l BrowserAgentLockView) Validate() error {
-	okPhase := slices.Contains([]string{"", "acting", "thinking"}, l.Phase)
-	okSteps := l.StepIndex >= 0 && l.StepTotal >= 0 && l.StepTotal <= MaxWebBrowserSteps
-	okMeta := isOptID(l.TabID) && isOptDisp(l.ActionLabel, 256) && isOptDisp(l.Reason, 256) && isSafeNonNeg(l.UpdatedAtUnix)
+	okPhase := slices.Contains([]string{"", "acting", "thinking", "queued"}, l.Phase)
+	okSteps := l.StepIndex >= 0 && l.StepTotal >= 0 && l.StepTotal <= 10000
+	okMeta := isOptID(l.TabID) && isOptDisp(l.AgentID, 128) && isOptDisp(l.AgentLabel, 128) &&
+		isOptDisp(l.ActionLabel, 256) && isOptDisp(l.Reason, 256) &&
+		l.ActiveCount >= 0 && l.QueuedCount >= 0 && isSafeNonNeg(l.UpdatedAtUnix)
 	return sshOK(okPhase && okSteps && okMeta, "bad agent lock")
 }
 
@@ -379,7 +426,8 @@ func (s BrowserChromeSyncStatusView) Validate() error {
 
 // Validate 校验浏览器完整配置视图的缩放、搜索引擎、书签与 Chrome 同步子结构。
 func (s BrowserSettingsView) Validate() error {
-	okEng := slices.Contains([]string{"", "bing", "google", "duckduckgo", "baidu", "custom"}, s.SearchEngine)
+	okEng := slices.Contains([]string{"", "bing", "google", "duckduckgo", "baidu", "custom"}, s.SearchEngine) ||
+		(strings.HasPrefix(s.SearchEngine, "eng-") && isOptID(s.SearchEngine))
 	okProf := s.ChromeProfile == "" || isWebProfile(s.ChromeProfile)
 	v := noSSHV.
 		ok(isWebZoom(s.DefaultZoom, 0.5, 2.0) && okEng && isWebSearchURL(s.CustomSearchURL) && okProf, "bad settings").
@@ -390,13 +438,14 @@ func (s BrowserSettingsView) Validate() error {
 
 // Validate 校验受控打开页面请求的会话 ID 与目标安全地址。
 func (r WebBrowserOpenRequest) Validate() error {
-	return sshOK(isOptID(r.SessionID) && isWebURL(r.URL, true), "bad open request")
+	ok := isOptID(r.SessionID) && isWebURL(r.URL, true) && isOptDisp(r.AgentID, 128) && isOptDisp(r.AgentLabel, 128)
+	return noSSHV.ok(ok, "bad open request").sub(r.Viewport != nil, r.Viewport).err
 }
 
 // Validate 校验打开页面响应的标签、正文、元素上限、弹窗与墙信息。
 func (r WebBrowserOpenResponse) Validate() error {
 	okMeta := isOptText(r.Text, MaxViewTextBytes) && r.TotalChars >= 0 &&
-		r.Offset >= 0 && r.NextOffset >= 0 && isOptDisp(r.DenyReason, 512)
+		r.Offset >= 0 && r.NextOffset >= 0 && r.ViewportWidth >= 0 && r.ViewportHeight >= 0 && isOptDisp(r.DenyReason, 512)
 	v := noSSHV.
 		sub(!r.Denied || r.Tab.ID != "", r.Tab).
 		ok(okMeta, "bad open response").
@@ -409,7 +458,8 @@ func (r WebBrowserOpenResponse) Validate() error {
 func (r WebBrowserActRequest) Validate() error {
 	hasAction := r.Action != ""
 	hasSteps := len(r.Steps) > 0
-	okHead := isOptID(r.TabID) && r.Offset >= 0 && r.MaxChars >= 0 && r.MaxChars <= MaxViewTextBytes && hasAction != hasSteps
+	okHead := isOptID(r.TabID) && isOptDisp(r.AgentID, 128) && isOptDisp(r.AgentLabel, 128) &&
+		r.Offset >= 0 && r.MaxChars >= 0 && r.MaxChars <= MaxViewTextBytes && hasAction != hasSteps
 	if err := sshOK(okHead, "bad act request"); err != nil {
 		return err
 	}
@@ -451,7 +501,7 @@ func (r WebBrowserActResponse) Validate() error {
 func (r WebBrowserTabsRequest) Validate() error {
 	okOp := slices.Contains([]string{"list", "switch", "close", "new", "clear_session"}, r.Op)
 	okTab := (r.Op != "switch" && r.Op != "close" && isOptID(r.TabID)) || isRef(r.TabID)
-	return sshOK(isOptID(r.SessionID) && okOp && okTab, "bad tabs request")
+	return sshOK(isOptID(r.SessionID) && okOp && okTab && isOptDisp(r.AgentID, 128) && isOptDisp(r.AgentLabel, 128), "bad tabs request")
 }
 
 // Validate 校验标签管理响应的 20 标签上限、活跃标签与 Agent 锁定状态。
@@ -465,15 +515,17 @@ func (r WebBrowserTabsResponse) Validate() error {
 
 // Validate 校验视口调整请求的标签 ID 与视口规格。
 func (r WebBrowserViewportRequest) Validate() error {
-	return noSSHV.ok(isOptID(r.TabID), "bad tabId").sub(true, r.Viewport).err
+	return noSSHV.ok(isOptID(r.TabID) && isOptDisp(r.AgentID, 128) && isOptDisp(r.AgentLabel, 128), "bad tabId").sub(true, r.Viewport).err
 }
 
-// Validate 校验截屏请求的可选 tabId 合法性。
-func (r WebBrowserScreenshotRequest) Validate() error { return sshOptID(r.TabID, "") }
+// Validate 校验截屏请求的可选 tabId、保存路径与 Agent 标识合法性。
+func (r WebBrowserScreenshotRequest) Validate() error {
+	return sshOK(isOptID(r.TabID) && isOptDisp(r.SavePath, 1024) && isOptDisp(r.AgentID, 128) && isOptDisp(r.AgentLabel, 128), "bad screenshot request")
+}
 
 // Validate 校验浏览器截屏响应的标签、地址、media:// 引用与尺寸边界。
 func (r WebBrowserScreenshotResponse) Validate() error {
-	okMeta := isRef(r.TabID) && isWebURL(r.URL, false) && isOptDisp(r.Title, MaxViewTitleRunes)
+	okMeta := isRef(r.TabID) && isWebURL(r.URL, false) && isOptDisp(r.Title, MaxViewTitleRunes) && isOptDisp(r.SavedPath, 1024)
 	okMedia := IsSafeMediaRef(r.MediaRef) && isOptDisp(r.MIME, 128) && isWebDims(r.Width, r.Height) && isSafeNonNeg(r.Bytes)
 	return sshOK(okMeta && okMedia, "bad screenshot response")
 }

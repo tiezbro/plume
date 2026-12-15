@@ -27,6 +27,31 @@ func (m *MagpieSource) ID() string {
 	return MagpieSourceID
 }
 
+// ResolveMagpieProviderModel 基于模型目录默认规格与 Magpie 网关声明的上下文/输出上限，解析单条模型的真实规格。
+func ResolveMagpieProviderModel(baseURL string, gm magpie.Model) llm.ProviderModel {
+	id := strings.TrimSpace(gm.ID)
+	pm := catalog.DefaultProviderModel(baseURL, id)
+	if strings.TrimSpace(gm.Name) != "" {
+		pm.Name = strings.TrimSpace(gm.Name)
+	}
+	if gm.Context > 0 {
+		pm.ContextWindow = gm.Context
+	}
+	if gm.MaxOutputTokens > 0 {
+		pm.MaxOutputTokens = gm.MaxOutputTokens
+	}
+	if pm.ContextWindow <= 0 {
+		pm.ContextWindow = llm.DefaultContextWindow
+	}
+	if pm.MaxOutputTokens <= 0 {
+		pm.MaxOutputTokens = llm.DefaultMaxOutputTokens
+	}
+	if pm.MaxOutputTokens > pm.ContextWindow {
+		pm.MaxOutputTokens = pm.ContextWindow
+	}
+	return pm
+}
+
 // List 读取 magpie/credentials.json；未连接时返回空列表。
 func (m *MagpieSource) List() ([]llm.ProviderConfig, error) {
 	gw, err := magpie.Read(m.dataDir)
@@ -52,17 +77,7 @@ func (m *MagpieSource) List() ([]llm.ProviderConfig, error) {
 			continue
 		}
 		seen[id] = true
-		pm := catalog.DefaultProviderModel(gw.BaseURL, id)
-		if strings.TrimSpace(gm.Name) != "" {
-			pm.Name = strings.TrimSpace(gm.Name)
-		}
-		if gm.Context > 0 {
-			pm.ContextWindow = gm.Context
-			if pm.MaxOutputTokens > pm.ContextWindow {
-				pm.MaxOutputTokens = pm.ContextWindow
-			}
-		}
-		models = append(models, pm)
+		models = append(models, ResolveMagpieProviderModel(gw.BaseURL, gm))
 	}
 	return []llm.ProviderConfig{{
 		ID:        MagpieProviderID,
@@ -91,9 +106,10 @@ func (m *MagpieSource) Save(p llm.ProviderConfig) error {
 	models := make([]magpie.Model, 0, len(p.Models))
 	for _, pm := range p.Models {
 		models = append(models, magpie.Model{
-			ID:      pm.ModelID,
-			Name:    pm.Name,
-			Context: pm.ContextWindow,
+			ID:              pm.ModelID,
+			Name:            pm.Name,
+			Context:         pm.ContextWindow,
+			MaxOutputTokens: pm.MaxOutputTokens,
 		})
 	}
 	return magpie.Write(m.dataDir, magpie.Gateway{

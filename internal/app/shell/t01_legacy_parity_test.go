@@ -416,6 +416,14 @@ func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
 		t.Fatalf("浏览器标签切换严禁广播 kit.DomainPlugins：%d -> %d", switchPlugins, pluginsSig.Peek())
 	}
 
+	// 等待步骤 3 SwitchTab 触发的异步插件标题回写（tab1）落稳后再测手动 SetSlotTitle 去重，避免异步回调覆盖测试标题。
+	h.applyUntil("等待 tab1 切换后插件标题同步落稳", func() bool {
+		h.tester.Frame()
+		meta, ok := h.app.pluginUIMgr.PanelMeta(0, browserKind)
+		return ok && meta.HasTitle && strings.TrimSpace(meta.Title) == tab1.URL
+	})
+	drainTestUpdates(h)
+
 	// 4. 通过宿主面板标题元数据更新（SetSlotTitle）验证：新标题仅刷 DomainPanel 不广播 DomainPlugins，
 	// 相同标题（含空白变体）与空标题严格去重、零通知。
 	beforeSetPanel := panelSig.Peek()

@@ -18,8 +18,19 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+type panelHeaderSlotKey struct {
+	id       int
+	kind     string
+	inlineID string
+}
+
+type panelHeaderSlot struct {
+	key panelHeaderSlotKey
+	ref statewf.PanelTabRef
+}
+
 const (
-	panelTabFadeWidth       float32 = 20
+	panelTabFadeWidth       float32 = 26
 	panelTabNativeWheelSpan         = 250 * time.Millisecond
 )
 
@@ -135,58 +146,18 @@ func revealPanelTabInScroll(chip, scroll ui.Element, scrollSt *ui.ScrollState, i
 	return true
 }
 
-// buildPanelTabChip 对齐旧版 ClosableTab：图标 + 名称（窄面板下非激活标签适度收窄优先保障激活标签完整展示）+ 关闭按钮 + 中键关闭。
-func (c *Controller) buildPanelTabChip(
-	ref statewf.PanelTabRef,
+// attachTabRevealEffect 在激活标签挂载、切换或顶栏缩宽时自动将其滚入可视区，避开边缘渐隐区。
+func attachTabRevealEffect(
+	uiCtx *ui.Context,
+	chip ui.Element,
 	isCurrent func() bool,
 	initNeedReveal bool,
 	revealSeq ui.Reader[uint64],
-	multiTabFn func() bool,
 	edgePos func() (isFirst, isLast bool),
 	scroll ui.Element,
 	scrollSt *ui.ScrollState,
 	wrapSize ui.Reader[ui.Size],
 ) {
-	controlCursor := theme.ControlCursor()
-	uiCtx := currentUIContext()
-	pal := theme.Reader()
-	msgsFn := func() locales.Messages {
-		if uiCtx != nil {
-			return locales.In(uiCtx.Locale())
-		}
-		return locales.In("")
-	}
-	labelFn := func() string {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
-		return c.TabLabelFor(ref, msgsFn())
-	}
-	tooltipFn := func() string {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
-		return c.TabTooltipFor(ref, msgsFn())
-	}
-	unreadFn := func() bool {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
-		return c.panelTabUnread(ref, msgsFn())
-	}
-	tabID := ref.ID
-	chipHoverSig := ui.NewSignal(false)
-
-	chip := ui.Row().Key(fmt.Sprintf("panel-tab-%d", tabID)).Group().Style(
-		s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Padding(0, 2, 0, 0),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			bg := s.Transparent
-			hoverBg := cur.CardHover.Alpha(0.6)
-			if isCurrent() {
-				bg = cur.CardHover
-				hoverBg = cur.CardHover
-			}
-			return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.Hover(s.Background(hoverBg)), theme.HoverAttr(cur.Animating))
-		}),
-	)
-	chip.OnHover(func(in bool) { chipHoverSig.Set(in) })
 	chipSize := chip.Size()
 	var lastWrapW, lastMaxX float32
 	lastRevealSeq := revealSeq.Peek()
@@ -237,6 +208,109 @@ func (c *Controller) buildPanelTabChip(
 			runReveal()
 		}
 	})
+}
+
+// buildTabCloseButton 渲染面板标签与内联子标签共用的圆形关闭按钮（激活半显、悬停高亮、Lucide 分段动效）。
+func buildTabCloseButton(
+	pal ui.Reader[theme.Palette],
+	controlCursor func() s.CursorShape,
+	btnKey, icoKey string,
+	labelFn func() string,
+	isCurrent func() bool,
+	chipHoverSig *ui.Signal[bool],
+	onClick func(),
+	attachMiddle func(ui.Element),
+) {
+	closeLabelFn := func() string { return locales.PanelCloseTabLabel(labelFn()) }
+	closeHoverSig := ui.NewSignal(false)
+	closeBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key: btnKey, Label: closeLabelFn, Tooltip: closeLabelFn,
+		TooltipPlacement: theme.TooltipBottom, Tone: primitive.ToneBare,
+		OnHover: closeHoverSig.Set, OnClick: onClick,
+		ExtraStyle: []s.Attr{
+			s.Width(16), s.Height(16), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				ch := closeHoverSig.Get()
+				bgCol := s.Transparent
+				if ch {
+					bgCol = cur.Elevated
+				}
+				fg := cur.Icon
+				if isCurrent() {
+					fg = cur.Ink
+				}
+				opacity := float32(0)
+				switch {
+				case ch:
+					opacity = 1
+				case isCurrent() || chipHoverSig.Get():
+					opacity = 0.60
+				}
+				return s.Of(s.Radius(cur.RSM), s.Background(bgCol), s.TextColor(fg), s.Opacity(opacity), theme.HoverAttr(cur.Animating))
+			}),
+		},
+	})
+	closeBtn.Children(func() {
+		kit.AnimatedIcon(icoKey, icons.Close, 11, s.Color{}, closeHoverSig)
+	})
+	if attachMiddle != nil {
+		attachMiddle(closeBtn)
+	}
+}
+
+// buildPanelTabChip 对齐旧版 ClosableTab：图标 + 名称（窄面板下非激活标签适度收窄优先保障激活标签完整展示）+ 关闭按钮 + 中键关闭。
+func (c *Controller) buildPanelTabChip(
+	ref statewf.PanelTabRef,
+	isCurrent func() bool,
+	initNeedReveal bool,
+	revealSeq ui.Reader[uint64],
+	multiTabFn func() bool,
+	edgePos func() (isFirst, isLast bool),
+	scroll ui.Element,
+	scrollSt *ui.ScrollState,
+	wrapSize ui.Reader[ui.Size],
+) {
+	controlCursor := theme.ControlCursor()
+	uiCtx := currentUIContext()
+	pal := theme.Reader()
+	msgsFn := func() locales.Messages {
+		if uiCtx != nil {
+			return locales.In(uiCtx.Locale())
+		}
+		return locales.In("")
+	}
+	labelFn := func() string {
+		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.signals.Watch(kit.DomainPlugins)
+		return c.TabLabelFor(ref, msgsFn())
+	}
+	tooltipFn := func() string {
+		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.signals.Watch(kit.DomainPlugins)
+		return c.TabTooltipFor(ref, msgsFn())
+	}
+	unreadFn := func() bool {
+		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.signals.Watch(kit.DomainPlugins)
+		return c.panelTabUnread(ref, msgsFn())
+	}
+	tabID := ref.ID
+	chipHoverSig := ui.NewSignal(false)
+
+	chip := ui.Row().Key(fmt.Sprintf("panel-tab-%d", tabID)).Group().Style(
+		s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Padding(0, 2, 0, 0),
+		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+			bg, hoverBg := s.Transparent, cur.CardHover.Alpha(0.6)
+			if isCurrent() {
+				bg, hoverBg = cur.CardHover, cur.CardHover
+			}
+			return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.Hover(s.Background(hoverBg)), theme.HoverAttr(cur.Animating))
+		}),
+	)
+	chip.OnHover(func(in bool) { chipHoverSig.Set(in) })
+	attachTabRevealEffect(uiCtx, chip, isCurrent, initNeedReveal, revealSeq, edgePos, scroll, scrollSt, wrapSize)
+
 	attachMiddleClose := func(el ui.Element) {
 		el.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
@@ -292,9 +366,9 @@ func (c *Controller) buildPanelTabChip(
 					s.FontSize(13),
 					s.MaxWidth(func() s.Length {
 						if multiTabFn() && !isCurrent() {
-							return s.Px(116)
+							return s.Px(104)
 						}
-						return s.Px(160)
+						return s.Px(144)
 					}),
 					s.SingleLine(true), s.Ellipsis("…"),
 				)
@@ -310,44 +384,10 @@ func (c *Controller) buildPanelTabChip(
 				})
 			})
 		}
-
-		closeLabelFn := func() string { return locales.PanelCloseTabLabel(labelFn()) }
-		closeHoverSig := ui.NewSignal(false)
-		closeBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
-			Key:              fmt.Sprintf("panel-tab-close-%d", tabID),
-			Label:            closeLabelFn,
-			Tooltip:          closeLabelFn,
-			TooltipPlacement: theme.TooltipBottom,
-			Tone:             primitive.ToneBare,
-			OnHover:          closeHoverSig.Set,
-			OnClick:          func() { c.Close(tabID, false) },
-			ExtraStyle: []s.Attr{
-				s.Width(16), s.Height(16), s.NoShrink(true),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					ch := closeHoverSig.Get()
-					bgCol := s.Transparent
-					if ch {
-						bgCol = cur.Elevated
-					}
-					fg := cur.Icon
-					if isCurrent() {
-						fg = cur.Ink
-					}
-					opacity := float32(0)
-					switch {
-					case ch:
-						opacity = 1
-					case isCurrent() || chipHoverSig.Get():
-						opacity = 0.60
-					}
-					return s.Of(s.Radius(cur.RSM), s.Background(bgCol), s.TextColor(fg), s.Opacity(opacity), theme.HoverAttr(cur.Animating))
-				}),
-			},
-		})
-		closeBtn.Children(func() {
-			kit.AnimatedIcon(fmt.Sprintf("panel-tab-close-ico-%d", tabID), icons.Close, 11, s.Color{}, closeHoverSig)
-		})
-		attachMiddleClose(closeBtn)
+		buildTabCloseButton(
+			pal, controlCursor,
+			fmt.Sprintf("panel-tab-close-%d", tabID), fmt.Sprintf("panel-tab-close-ico-%d", tabID),
+			labelFn, isCurrent, chipHoverSig, func() { c.Close(tabID, false) }, attachMiddleClose,
+		)
 	})
 }

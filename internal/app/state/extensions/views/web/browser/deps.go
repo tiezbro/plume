@@ -1,4 +1,4 @@
-// deps.go 定义浏览器原生视图包共享宿主回调契约 Deps、web_surface.* 协议常量与无状态纯计算辅助函数。
+// deps.go 定义浏览器原生视图包共享宿主回调契约 Deps、起始页纯视图 DTO、web_surface.* 协议常量与无状态纯计算辅助函数。
 package browser
 
 import (
@@ -51,17 +51,180 @@ const (
 	panelMinZoom    = 0.25
 	panelMaxZoom    = 3.0
 	panelMaxHistory = 50
+
+	// 起始页背景与图标模式常量（与 state/extensions/browserdata 保持 1:1 一致）。
+	spBgModeNone   = "none"
+	spBgModePreset = "preset"
+	spBgModeCustom = "custom"
+
+	spBgPresetMist   = "mist"
+	spBgPresetAurora = "aurora"
+	spBgPresetDawn   = "dawn"
+	spBgPresetForest = "forest"
+
+	spBlurLevelLight  = 1
+	spBlurLevelMedium = 2
+	spBlurLevelHeavy  = 3
+
+	spIconModeAuto  = "auto"
+	spIconModeText  = "text"
+	spIconModeImage = "image"
 )
 
-// Deps 封装宿主在装配期向内置浏览器主面板注入的受控视口与焦点回调（I11）。
-// 视图包严禁直接接触底层 WebView 工厂或脚本执行句柄，仅经 BuildViewport 挂载当前受权资源视口。
+// StartPageAppItem 描述浏览器起始页单枚快捷应用的纯视图数据。
+type StartPageAppItem struct {
+	ID        string
+	Name      string
+	URL       string
+	IconMode  string
+	IconText  string
+	IconColor string
+	IconFile  string
+}
+
+// StartPageBgSpec 描述浏览器起始页背景配置的纯视图数据。
+type StartPageBgSpec struct {
+	Mode       string
+	Preset     string
+	CustomFile string
+	Blur       bool
+	BlurLevel  int
+}
+
+// Normalize 归一化背景模式、预设与虚化强度，确保视图渲染不出现非法空值。
+func (b StartPageBgSpec) Normalize() StartPageBgSpec {
+	out := b
+	switch strings.ToLower(strings.TrimSpace(out.Mode)) {
+	case spBgModePreset:
+		out.Mode = spBgModePreset
+	case spBgModeCustom:
+		out.Mode = spBgModeCustom
+	default:
+		out.Mode = spBgModeNone
+	}
+	switch strings.ToLower(strings.TrimSpace(out.Preset)) {
+	case spBgPresetMist, spBgPresetAurora, spBgPresetDawn, spBgPresetForest:
+		out.Preset = strings.ToLower(strings.TrimSpace(out.Preset))
+	default:
+		out.Preset = spBgPresetMist
+	}
+	if out.Mode == spBgModeCustom && strings.TrimSpace(out.CustomFile) == "" {
+		out.Mode = spBgModeNone
+	}
+	if out.BlurLevel < spBlurLevelLight || out.BlurLevel > spBlurLevelHeavy {
+		out.BlurLevel = spBlurLevelMedium
+	}
+	return out
+}
+
+// StartPageEngineItem 描述起始页搜索引擎下拉中的单条引擎选项。
+type StartPageEngineItem struct {
+	ID     string
+	Name   string
+	Custom bool
+}
+
+// StartPageSnapshot 承载起始页渲染所需的只读配置快照。
+type StartPageSnapshot struct {
+	SearchEngine        string
+	CustomSearchEngines []StartPageEngineItem
+	Background          StartPageBgSpec
+	Apps                []StartPageAppItem
+	Bookmarks           []pluginapi.BrowserBookmarkView
+}
+
+// StartPageDeps 封装宿主向起始页原生视图注入的持久化、图片选择、图标抓取与壁纸烘焙回调。
+// 视图包严禁直接执行磁盘 IO、网络请求或原生文件对话框，所有副作用经此接口回落到宿主层。
+type StartPageDeps struct {
+	// Snapshot 读取起始页最新配置快照；为 nil 时使用视图包内置默认内存态。
+	Snapshot func() StartPageSnapshot
+	// SaveApp 新增或编辑一条起始页快捷应用。
+	SaveApp func(item StartPageAppItem) error
+	// DeleteApp 按 ID 删除一条起始页快捷应用。
+	DeleteApp func(id string) error
+	// ReorderApps 将 fromID 拖拽移动到 toID 所在位置。
+	ReorderApps func(fromID, toID string) error
+	// UpdateBackground 更新背景模式、预设、自定义文件与虚化配置（blur 为 nil 时不改虚化开关，blurLevel <= 0 时不改档位）。
+	UpdateBackground func(mode, preset, customFile string, blur *bool, blurLevel int) error
+	// ResetBackground 恢复起始页默认背景（纯色无背景）。
+	ResetBackground func() error
+	// SetSearchEngine 切换当前默认搜索引擎。
+	SetSearchEngine func(id string) error
+	// AddSearchEngine 新增自定义搜索引擎模板并设为当前默认引擎。
+	AddSearchEngine func(name, tmpl string) error
+	// RemoveSearchEngine 删除一条自定义搜索引擎。
+	RemoveSearchEngine func(id string) error
+	// PickAndSaveImage 异步弹出图片选择框、校验并落盘至起始页资源目录（kind 为 "bg" 或 "icons"）。
+	PickAndSaveImage func(kind, title string, onSaved func(fileName string), onErr func(msg string))
+	// FetchFavicon 异步抓取目标站点 Favicon PNG 并落盘，结果在 UI 线程经回调返回。
+	FetchFavicon func(rawURL string, onDone func(fileName string), onErr func(msg string))
+	// ResolveBgBitmap 烘焙并返回起始页全屏壁纸位图。
+	ResolveBgBitmap func(mode, preset, file string, blur bool, blurLevel int, dark bool) *ui.Bitmap
+	// PresetPreviewBitmap 烘焙并返回背景浮层中的预设缩略图位图。
+	PresetPreviewBitmap func(preset string, dark bool) *ui.Bitmap
+	// LoadIconBitmap 读取已落盘的快捷应用图标位图。
+	LoadIconBitmap func(fileName string) *ui.Bitmap
+	// NormalizeURL 归一化并校验起始页快捷应用网址。
+	NormalizeURL func(raw string) (string, error)
+	// DeriveAppName 根据归一化网址推导默认展示名称。
+	DeriveAppName func(normURL string) string
+	// DeriveIconText 根据应用名称与网址推导 1–2 字纯文字图标缩写。
+	DeriveIconText func(name, rawURL string) string
+	// NotifyToast 向宿主弹出轻提示。
+	NotifyToast func(text string, isErr bool)
+	// OnEngineChanged 搜索引擎变更后仅轻通知设置页，不触发全局域广播。
+	OnEngineChanged func()
+	// IconColors 返回 8 枚语义色盘键名；为 nil 时使用视图默认色盘列表。
+	IconColors func() []string
+}
+
+// PanelLocalSnapshot 描述宿主主线程实时采样的浏览器标签、精确锁态与错误状态快照。
+// 在真实桌面宿主下用于同帧无延迟同步 Agent 高频进度与单标签状态，零 RPC 排队抖动。
+type PanelLocalSnapshot struct {
+	SessionID           string
+	Tabs                []pluginapi.BrowserTabView
+	ActiveTabID         string
+	AgentLock           pluginapi.BrowserAgentLockView
+	ActiveTabLock       pluginapi.BrowserAgentLockView
+	ActiveAgentCount    int
+	Crashed             bool
+	LoadErr             string
+	LoadErrURL          string
+	RedirectLoopBlocked bool
+	HasLiveWebView      bool
+}
+
+// Deps 封装宿主在装配期向内置浏览器主面板注入的受控视口、焦点、单顶栏与起始页回调（I11）。
+// 视图包严禁直接接触底层 WebView 工厂或脚本执行句柄，仅经 BuildViewport / BuildViewportStack 挂载受权视口。
 type Deps struct {
+	// InlineHeaderTabs 为 true 时表明外层面板顶栏已承接平级网页标签投影，面板内部不再重复渲染旧标签条。
+	InlineHeaderTabs bool
 	// BuildViewport 在受控容器内挂载指定 resourceID 对应的网页视口；为 nil 时面板自动展示占位态。
 	BuildViewport func(resourceID string)
+	// BuildViewportStack 挂载单一持久 WebView 栈（ZIndex 0/1/2）；非 nil 时优先替代单槽 BuildViewport。
+	BuildViewportStack func(stageSize ui.Reader[ui.Size], activeTabID ui.Reader[string], suppressed ui.Reader[bool])
 	// WebViewAvailable 返回宿主当前平台 WebView 引擎是否可用；为 nil 时默认视为可用。
 	WebViewAvailable func() bool
 	// Focused 返回当前浏览器面板或其独立弹出窗是否处于活跃聚焦状态（用于门控 ⌘T / Ctrl+T 新建标签快捷键）。
 	Focused func() bool
+	// Favicon 返回指定标签页当前实时站点图标位图，供 Chrome Modern 地址栏左侧展示。
+	Favicon func(tabID string) *ui.Bitmap
+	// TabLockState 返回指定标签页的精确 Agent 锁态（未注入时回退按会话聚合锁与 ActiveAgents 推导）。
+	TabLockState func(tabID string) pluginapi.BrowserAgentLockView
+	// TabErrorState 返回指定标签页的加载错误详情与重定向循环熔断态。
+	TabErrorState func(tabID string) (loadErr, loadErrURL string, loopBlocked bool)
+	// OnVisibilityChange 在面板显示/隐藏或卸载时通知宿主执行媒体静音与折叠抑制记录。
+	OnVisibilityChange func(shown bool)
+	// WatchLocal 订阅宿主零锁合并局部刷新器，接收高频 Agent 步进/加载变化而不经整壳广播。
+	WatchLocal func(c *ui.Context, fn func()) func()
+	// LocalSnapshot 返回宿主最新实时标签/锁态/错误快照；为 nil 时全量依赖 web_surface.* RPC 快照。
+	LocalSnapshot func() *PanelLocalSnapshot
+	// UserPinnedTab 返回用户在多 Agent 运行期间是否手动切过标签（避免抢焦跳页）。
+	UserPinnedTab func() bool
+	// SetUserPinnedTab 标记或清除用户的手动锁定标签页意图。
+	SetUserPinnedTab func(pinned bool)
+	// StartPage 注入起始页持久化与资源回调；为 nil 时使用视图内置默认内存态。
+	StartPage *StartPageDeps
 }
 
 type panelInitialCtx struct {
@@ -193,7 +356,7 @@ func panelPeekFloat(r ui.Reader[float32]) int {
 	return int(v)
 }
 
-// panelNormalizeViewport 归一化浏览器视口预设、自定义宽高与缩放倍率（与 c9e681b7 / bridge/web 保持一致）。
+// panelNormalizeViewport 归一化浏览器视口预设、自定义宽高与缩放倍率（与 bridge/web 保持一致）。
 func panelNormalizeViewport(vp pluginapi.BrowserViewportSpec) pluginapi.BrowserViewportSpec {
 	out := vp
 	preset := strings.ToLower(strings.TrimSpace(out.Preset))

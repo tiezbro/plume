@@ -43,7 +43,6 @@ type panelLiveMetrics struct {
 func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 	pal := theme.Reader()
 	shellBg := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Shell })
-	lineFloat := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineFloat })
 	readF := func(fn func() float32) float32 {
 		if fn != nil {
 			return fn()
@@ -112,9 +111,12 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 				if metricsMemo.Get().fullyMaximized {
 					return s.BorderWidth(0)
 				}
-				return s.BorderWidth(0, 0, 0, 1)
+				// 使用 0.5dp 发丝线（Retina 下精准 1 物理像素），避免 1dp(2px) 粗硬边框割裂左右分栏。
+				return s.BorderWidth(0, 0, 0, 0.5)
 			}),
-			s.BorderColor(func() s.Color { return pal.Get().LineFloat.Alpha(max(float32(0), 1-metricsMemo.Get().maxProgress)) }),
+			s.BorderColor(func() s.Color {
+				return pal.Get().LineFloat.Alpha(0.68 * max(float32(0), 1-metricsMemo.Get().maxProgress))
+			}),
 		}
 		shell := ui.Row().Key("panel-shell").Ref(&c.panelHandle).Style(shellAttrs...)
 		shellSize := shell.Size()
@@ -169,26 +171,13 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 				_ = c.signals.Watch(kit.DomainPanel)
 				return !c.IsPanelOpen()
 			})
-			body.DrawOver(func(painter *ui.Painter, r ui.Rect) {
-				if pp := metricsMemo.Peek().panelProgress; pp < 0.999 {
-					painter.Fill(r, pal.Peek().Shell.Alpha(1-pp), 0)
-				}
-			})
-			firstProg := true
-			ui.Watch(func() float32 { return metricsMemo.Get().panelProgress }, func(_, _ float32) {
-				if firstProg {
-					firstProg = false
-					return
-				}
-				body.Repaint()
-			})
 			theme.RepaintOn(body, pal)
 			body.Children(func() {
 				if live.InCardHeader {
 					topRow := ui.Row().Key("panel-top-row").Style(
 						s.Height(kit.MainToolbarHeight), s.NoShrink(true), s.Width(s.Fill),
 						s.Align(s.Stretch), s.Overflow(s.Clip),
-						s.BorderWidth(0, 0, 1, 0), s.BorderColor(lineFloat),
+						s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineFloat.Alpha(0.65) })),
 					)
 					topRow.Children(func() {
 						ui.Row().Key("panel-top-clip").Style(

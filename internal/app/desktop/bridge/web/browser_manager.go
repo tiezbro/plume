@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"plume/internal/app/state/extensions/browserdata"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,9 @@ type managedTab struct {
 	creating       bool
 	createDone     chan struct{}
 	gen            uint64
+	opGate         chan struct{}
+	leases         map[string]*AgentLease
+	lastPushedLock browserdata.LockPushSig
 	lastPopupLogin *PopupLoginResult
 }
 
@@ -35,6 +39,15 @@ func (t *managedTab) clone() *managedTab {
 	if t.lastPopupLogin != nil {
 		p := *t.lastPopupLogin
 		cp.lastPopupLogin = &p
+	}
+	if len(t.leases) > 0 {
+		cp.leases = make(map[string]*AgentLease, len(t.leases))
+		for k, v := range t.leases {
+			if v != nil {
+				lv := *v
+				cp.leases[k] = &lv
+			}
+		}
 	}
 	return &cp
 }
@@ -58,6 +71,7 @@ type sessionPool struct {
 	tabs          []*managedTab
 	userActiveID  string
 	agentActiveID string
+	agentTabs     map[string]string
 	lastTouched   int64
 }
 
@@ -66,7 +80,11 @@ func (p *sessionPool) clone() *sessionPool {
 		sessionID:     p.sessionID,
 		userActiveID:  p.userActiveID,
 		agentActiveID: p.agentActiveID,
+		agentTabs:     maps.Clone(p.agentTabs),
 		lastTouched:   p.lastTouched,
+	}
+	if cp.agentTabs == nil {
+		cp.agentTabs = map[string]string{}
 	}
 	if len(p.tabs) > 0 {
 		cp.tabs = make([]*managedTab, len(p.tabs))
@@ -138,7 +156,9 @@ type BrowserManager struct {
 	st              atomic.Pointer[browserManagerState]
 	touchSeq        atomic.Int64
 	nextTabSeq      atomic.Int64
+	poolResolver    atomic.Pointer[SessionPoolResolver]
 	onChangePtr     atomic.Pointer[func()]
+	onActivityPtr   atomic.Pointer[func()]
 	onTabRevoke     atomic.Pointer[func(sessionID, tabID string)]
 	onSessionRevoke atomic.Pointer[func(sessionID string)]
 	onAllRevoke     atomic.Pointer[func()]
@@ -157,61 +177,6 @@ func NewBrowserManager(svc *Service, driver PageDriver, settings *BrowserSetting
 		m.driverPtr.Store(&d)
 	}
 	return m
-}
-
-// SetDriver 替换或延迟绑定底层页面驱动。
-func (m *BrowserManager) SetDriver(driver PageDriver) {
-	if driver == nil {
-		m.driverPtr.Store(nil)
-		return
-	}
-	d := driver
-	m.driverPtr.Store(&d)
-}
-
-func (m *BrowserManager) driver() PageDriver {
-	if ptr := m.driverPtr.Load(); ptr != nil {
-		return *ptr
-	}
-	return nil
-}
-
-// SetOnChange 注册标签集合或状态变更通知回调。
-func (m *BrowserManager) SetOnChange(fn func()) {
-	if fn == nil {
-		m.onChangePtr.Store(nil)
-		return
-	}
-	cp := fn
-	m.onChangePtr.Store(&cp)
-}
-
-func (m *BrowserManager) notifyChange() {
-	if ptr := m.onChangePtr.Load(); ptr != nil && *ptr != nil {
-		(*ptr)()
-	}
-}
-
-// SetRevokeCallbacks 注册在关闭标签、删除会话或全量关闭时的额外吊销回调。
-func (m *BrowserManager) SetRevokeCallbacks(onTab func(sessionID, tabID string), onSession func(sessionID string), onAll func()) {
-	if onTab == nil {
-		m.onTabRevoke.Store(nil)
-	} else {
-		cp := onTab
-		m.onTabRevoke.Store(&cp)
-	}
-	if onSession == nil {
-		m.onSessionRevoke.Store(nil)
-	} else {
-		cp := onSession
-		m.onSessionRevoke.Store(&cp)
-	}
-	if onAll == nil {
-		m.onAllRevoke.Store(nil)
-	} else {
-		cp := onAll
-		m.onAllRevoke.Store(&cp)
-	}
 }
 
 // Settings 返回绑定的浏览器设置存储。
@@ -242,7 +207,7 @@ func (m *BrowserManager) mutate(fn func(next *browserManagerState) bool) {
 
 // PrepareOpenTab 同步预留或更新标签页槽位（不绑定特定插件租约，供常规无头调用）。
 func (m *BrowserManager) PrepareOpenTab(sessionID string, target ResolvedTarget, newTab, fromAgent bool) (PreparedOpenTab, error) {
-	return m.PrepareOpenTabWithLease(Lease{}, sessionID, "", target, newTab, fromAgent)
+	return m.PrepareOpenTabForActor(Lease{}, sessionID, "", AgentActor{}, target, newTab, fromAgent)
 }
 
 // PrepareOpenTabWithLease 按指定 Lease 与 SurfaceID 同步预留或更新标签页槽位。
@@ -252,7 +217,19 @@ func (m *BrowserManager) PrepareOpenTabWithLease(
 	target ResolvedTarget,
 	newTab, fromAgent bool,
 ) (PreparedOpenTab, error) {
-	sid := normalizeSessionID(sessionID)
+	return m.PrepareOpenTabForActor(lease, sessionID, surfaceID, AgentActor{}, target, newTab, fromAgent)
+}
+
+// PrepareOpenTabForActor 按指定 AgentActor 同步预留或复用标签页槽位：
+// 多 Agent 并发打开不同网址时各自绑定独立标签，绝不互相覆盖正在操作的页面；Agent 页默认采用桌面视口 1280×800。
+func (m *BrowserManager) PrepareOpenTabForActor(
+	lease Lease,
+	sessionID, surfaceID string,
+	actor AgentActor,
+	target ResolvedTarget,
+	newTab, fromAgent bool,
+) (PreparedOpenTab, error) {
+	sid, normActor := m.ResolveActor(sessionID, actor.ID, actor.Label)
 	normLease := lease.Normalize()
 	surf := strings.TrimSpace(surfaceID)
 	var mountSeq uint64
@@ -280,9 +257,7 @@ func (m *BrowserManager) PrepareOpenTabWithLease(
 		newTabID       string
 	)
 	m.mutate(func(next *browserManagerState) bool {
-		prep = PreparedOpenTab{}
-		existingHandle = nil
-		prepErr = nil
+		prep, existingHandle, prepErr = PreparedOpenTab{}, nil, nil
 		pool := ensurePool(next, sid)
 		pool.lastTouched = m.touchSeq.Add(1)
 		if fromAgent {
@@ -297,11 +272,13 @@ func (m *BrowserManager) PrepareOpenTabWithLease(
 			}
 		}
 		if tab == nil && !newTab {
-			activeID := pool.userActiveID
 			if fromAgent {
-				activeID = pool.agentActiveID
-			}
-			if cand := findTab(pool, activeID); cand != nil &&
+				candID := firstNonEmptyString(pool.agentTabs[normActor.ID], pool.agentActiveID)
+				if cand := findTab(pool, candID); cand != nil && !browserdata.OtherAgentOwnsTab(cand.leases, normActor.ID) &&
+					(!normLease.Valid() || !cand.lease.Valid() || cand.lease == normLease) {
+					tab = cand
+				}
+			} else if cand := findTab(pool, pool.userActiveID); cand != nil &&
 				(!normLease.Valid() || !cand.lease.Valid() || cand.lease == normLease) {
 				tab = cand
 			}
@@ -316,9 +293,14 @@ func (m *BrowserManager) PrepareOpenTabWithLease(
 			if newTabID == "" {
 				newTabID = fmt.Sprintf("tab-%d", m.nextTabSeq.Add(1))
 			}
+			initVP := defaultVP
+			if fromAgent {
+				initVP = NormalizeViewport(ViewportSpec{Preset: ViewportDesktop, Zoom: defaultVP.Zoom})
+			}
 			tab = &managedTab{
 				id: newTabID, sessionID: sid, lease: normLease, surfaceID: surf, mountSeq: mountSeq,
-				target: target, url: target.URL, title: target.DisplayLabel, viewport: defaultVP,
+				target: target, url: target.URL, title: target.DisplayLabel, viewport: initVP,
+				opGate: make(chan struct{}, 1),
 			}
 			pool.tabs = append(pool.tabs, tab)
 			createdNewTab = true
@@ -327,17 +309,18 @@ func (m *BrowserManager) PrepareOpenTabWithLease(
 				tab.lastPopupLogin = nil
 			}
 			if normLease.Valid() {
-				tab.lease = normLease
-				tab.surfaceID = surf
-				tab.mountSeq = mountSeq
+				tab.lease, tab.surfaceID, tab.mountSeq = normLease, surf, mountSeq
 			}
-			tab.target = target
-			tab.url = target.URL
+			tab.target, tab.url = target, target.URL
 			if tab.title == "" {
 				tab.title = target.DisplayLabel
 			}
+			if fromAgent && tab.viewport.Preset == ViewportResponsive {
+				tab.viewport = NormalizeViewport(ViewportSpec{Preset: ViewportDesktop, Zoom: tab.viewport.Zoom})
+			}
 		}
 		if fromAgent {
+			pool.agentTabs[normActor.ID] = tab.id
 			pool.agentActiveID = tab.id
 			if pool.userActiveID == "" {
 				pool.userActiveID = tab.id
@@ -358,7 +341,7 @@ func (m *BrowserManager) PrepareOpenTabWithLease(
 		return PreparedOpenTab{}, prepErr
 	}
 	if existingHandle != nil {
-		prep.Info.Loading = existingHandle.IsLoading()
+		hydrateTabInfoFromHandle(&prep.Info, existingHandle)
 	}
 	m.notifyChange()
 	return prep, nil
@@ -374,11 +357,16 @@ func (m *BrowserManager) CompleteOpenTab(ctx context.Context, prep PreparedOpenT
 	if err != nil {
 		return TabInfo{}, nil, err
 	}
-	handle.SetAgentMode(prep.fromAgent)
 	if prep.hadHandle && !createdNow {
+		handle.SetAgentMode(prep.fromAgent)
 		if err := handle.Load(ctx, prep.target); err != nil {
 			return TabInfo{}, nil, err
 		}
+		if prep.fromAgent && prep.Info.Viewport.Preset != ViewportResponsive {
+			_ = handle.SetViewport(ctx, prep.Info.Viewport)
+		}
+	} else {
+		handle.SetAgentMode(prep.fromAgent)
 	}
 	m.syncTabMeta(prep.sessionID, prep.tabID, handle)
 	m.notifyChange()
@@ -388,11 +376,7 @@ func (m *BrowserManager) CompleteOpenTab(ctx context.Context, prep PreparedOpenT
 
 // OpenTab 按会话打开或去重复用标签页。
 func (m *BrowserManager) OpenTab(ctx context.Context, sessionID string, target ResolvedTarget, newTab, fromAgent bool) (TabInfo, BrowserPageHandle, error) {
-	prep, err := m.PrepareOpenTab(sessionID, target, newTab, fromAgent)
-	if err != nil {
-		return TabInfo{}, nil, err
-	}
-	return m.CompleteOpenTab(ctx, prep)
+	return m.OpenTabForActor(ctx, Lease{}, sessionID, "", AgentActor{}, target, newTab, fromAgent)
 }
 
 // OpenTabWithLease 按租约与表面打开或去重复用标签页，自动强绑定五元组。
@@ -400,7 +384,15 @@ func (m *BrowserManager) OpenTabWithLease(
 	ctx context.Context, lease Lease, sessionID, surfaceID string,
 	target ResolvedTarget, newTab, fromAgent bool,
 ) (TabInfo, BrowserPageHandle, error) {
-	prep, err := m.PrepareOpenTabWithLease(lease, sessionID, surfaceID, target, newTab, fromAgent)
+	return m.OpenTabForActor(ctx, lease, sessionID, surfaceID, AgentActor{}, target, newTab, fromAgent)
+}
+
+// OpenTabForActor 按指定 AgentActor 打开或去重复用标签页。
+func (m *BrowserManager) OpenTabForActor(
+	ctx context.Context, lease Lease, sessionID, surfaceID string, actor AgentActor,
+	target ResolvedTarget, newTab, fromAgent bool,
+) (TabInfo, BrowserPageHandle, error) {
+	prep, err := m.PrepareOpenTabForActor(lease, sessionID, surfaceID, actor, target, newTab, fromAgent)
 	if err != nil {
 		return TabInfo{}, nil, err
 	}
@@ -409,7 +401,12 @@ func (m *BrowserManager) OpenTabWithLease(
 
 // ResolveHandle 获取指定会话与标签页的活句柄；若此前被 LRU 卸载则自动按原目标重载。
 func (m *BrowserManager) ResolveHandle(ctx context.Context, sessionID, tabID string, forAgent bool) (TabInfo, BrowserPageHandle, error) {
-	sid := normalizeSessionID(sessionID)
+	return m.ResolveHandleForActor(ctx, sessionID, AgentActor{}, tabID, forAgent)
+}
+
+// ResolveHandleForActor 按指定 AgentActor 解析活跃或指定标签页句柄，并在休眠态自动重建加载。
+func (m *BrowserManager) ResolveHandleForActor(ctx context.Context, sessionID string, actor AgentActor, tabID string, forAgent bool) (TabInfo, BrowserPageHandle, error) {
+	sid, normActor := m.ResolveActor(sessionID, actor.ID, actor.Label)
 	var (
 		target     ResolvedTarget
 		resolvedID string
@@ -430,7 +427,7 @@ func (m *BrowserManager) ResolveHandle(ctx context.Context, sessionID, tabID str
 		targetID := strings.TrimSpace(tabID)
 		if targetID == "" {
 			if forAgent {
-				targetID = pool.agentActiveID
+				targetID = firstNonEmptyString(pool.agentTabs[normActor.ID], pool.agentActiveID)
 			} else {
 				targetID = pool.userActiveID
 			}
@@ -438,6 +435,10 @@ func (m *BrowserManager) ResolveHandle(ctx context.Context, sessionID, tabID str
 		tab := findTab(pool, targetID)
 		if tab == nil {
 			tab = pool.tabs[len(pool.tabs)-1]
+		}
+		if forAgent {
+			pool.agentTabs[normActor.ID] = tab.id
+			pool.agentActiveID = tab.id
 		}
 		target, resolvedID = tab.target, tab.id
 		toEvict = evictExcessSessions(next)
@@ -626,7 +627,7 @@ func (m *BrowserManager) ensureTabHandle(
 		if vp.Preset != ViewportResponsive || vp.Zoom != 1.0 || vp.Width > 0 {
 			_ = h.SetViewport(ctx, vp)
 		}
-		if curLock := m.AgentLock(sid); curLock.Locked {
+		if curLock := m.TabLockState(sid, tabID); curLock.Locked {
 			syncLockToHandles([]BrowserPageHandle{h}, curLock)
 		}
 		m.notifyChange()

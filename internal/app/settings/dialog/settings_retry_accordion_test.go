@@ -28,7 +28,7 @@ func TestSettingsRetryAccordionSmoothExpandCollapseAndSwitch(t *testing.T) {
 	h.settle()
 
 	// 滚动常规页，使「请求重试」整张卡片完整落在可见视口内。
-	kit.EnsureScroll(&h.app.Settings.SettingsScroll).ScrollTo(0, 560)
+	kit.EnsureScroll(&h.app.Settings.SettingsScroll).ScrollTo(0, 640)
 	h.settle()
 
 	netBefore, ok := h.tester.Find("网络中断")

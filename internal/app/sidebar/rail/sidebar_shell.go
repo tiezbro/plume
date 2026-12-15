@@ -3,6 +3,7 @@ package rail
 
 import (
 	"math"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -23,8 +24,8 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func (a *view) sidebarTreeStructuralSig(groups *state.SidebarGroupsCache, tick uint64) uint64 {
-	return a.treeStructuralSig(groups, tick)
+func (a *view) sidebarTreeStructuralSig(groups *state.SidebarGroupsCache) uint64 {
+	return a.treeStructuralSig(groups)
 }
 
 func (a *view) buildSidebarFooter(keyPrefix string) {
@@ -59,20 +60,14 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	a.buildSidebarChatTopSubZone(keyPrefix)
 	sticky := anim.NewTwoLevelStickyController(scroll, func() uint64 { return a.signals.Watch(kit.DomainSidebar) })
-	timeTickSig := ui.NewSignal[uint64](0)
-	var cancelTick, armTick func()
-	armTick = func() {
-		cancelTick = c.After(sidebarsess.SessionTimeRefreshStep, func() {
-			timeTickSig.Set(timeTickSig.Peek() + 1)
-			armTick()
-		})
+	timeTickSig := a.sessionList.TimeTickSig
+	if timeTickSig == nil {
+		timeTickSig = ui.NewSignal[uint64](0)
+		a.sessionList.TimeTickSig = timeTickSig
 	}
-	armTick()
-	ui.OnCleanup(func() {
-		if cancelTick != nil {
-			cancelTick()
-			cancelTick = nil
-		}
+	// 因为相对时间文本仅影响各行尾部局部读数，所以定时器只推进 TimeTickSig 供行尾细粒度订阅，绝不触发整棵侧栏树重建。
+	kit.StartIntervalTicker(c, sidebarsess.SessionTimeRefreshStep, nil, func(_ time.Time) {
+		timeTickSig.Set(timeTickSig.Peek() + 1)
 	})
 
 	ui.Box().Key(keyPrefix+"sidebar-scroll-host").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
@@ -95,15 +90,16 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 				})
 			},
 		}, func() {
-			// 用结构签名保活子树：拖拽期间不销毁正在按住的节点，避免指针捕获中断。
+			// 用结构签名保活子树：拖拽、每 30 秒时钟推进或同位置时间戳刷新均不销毁重建节点，避免闪烁与悬停/指针捕获中断。
 			ui.DynamicOn(func() uint64 {
 				_ = a.signals.Watch(kit.DomainSidebar)
-				return kit.FnvMixString(a.sidebarTreeStructuralSig(a.sidebarGroups(), timeTickSig.Get()), c.Locale())
+				return kit.FnvMixString(a.sidebarTreeStructuralSig(a.sidebarGroups()), c.Locale())
 			}, func(_ uint64) {
 				sticky.ResetEntries()
 				groups := a.sidebarGroups()
 				pinned, byProject, loose := groups.Pinned, groups.ByProject, groups.Loose
-				now := kit.WallNow(c)
+				// 传入零值 now，由每行尾部细粒度 DynamicOn 订阅 TimeTickSig 与最新 UpdatedAt 局部刷新。
+				var now time.Time
 				firstSection := true
 				sectionWrapAttrs := func() []s.Attr {
 					if firstSection {
