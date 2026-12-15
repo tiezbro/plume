@@ -277,15 +277,12 @@ func (a *app) buildTurnHost() turnhost.Host {
 			InspectLocalDir:     a.inspectLocalPluginDir,
 			PluginDetailMeta:    a.pluginDetailMeta,
 			InstalledPluginMeta: a.installedPluginMetaMap,
+			SetPluginEnabled:    a.setPluginEnabled,
 			OnPluginUninstalled: a.onPluginUninstalled,
 			OpenPluginSettings:  bind1H(s, &a.settings.dialog, setdialog.OpenPluginSettings),
 			HasPluginSettings:   a.hasPluginSettings,
 			BuildPluginSettings: func(pluginID string) { a.buildPluginSettings(pluginID, locales.Messages{}) },
-			CleanupRequestCard: func(id string) {
-				if a.extUI != nil {
-					a.extUI.CleanupRequestCard(id)
-				}
-			},
+			CleanupRequestCard:  a.cleanupPluginRequestCard,
 		},
 	}
 }

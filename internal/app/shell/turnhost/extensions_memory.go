@@ -86,7 +86,7 @@ type WorkspaceOps struct {
 	OnWorkspaceMutated        func(cwd string, paths ...string)
 }
 
-// ExtensionOps 封装 turnhost 对外部插件信任、目录扫描、元数据、卸载与槽位查询的回调（11 字段）。
+// ExtensionOps 封装 turnhost 对外部插件信任、目录扫描、启停、元数据、卸载与槽位查询的回调（12 字段）。
 type ExtensionOps struct {
 	ApproveLocalTrust   func(ctx context.Context, pluginID string, devMode bool) error
 	RevokeLocalTrust    func(ctx context.Context, pluginID string) error
@@ -94,6 +94,7 @@ type ExtensionOps struct {
 	InspectLocalDir     func(dir string) (marketops.LocalInspectInfo, error)
 	PluginDetailMeta    func(pluginID string) (sidebarext.PluginDetailInfo, bool)
 	InstalledPluginMeta func() map[string]stateext.InstalledPluginMeta
+	SetPluginEnabled    func(pluginID string, enabled bool) error
 	OnPluginUninstalled func(pluginID string)
 	OpenPluginSettings  func(pluginID string)
 	HasPluginSettings   func(pluginID string) bool
@@ -419,20 +420,9 @@ func collectInstalledPluginMeta(s *state.App, th *Host, sources []coremarket.Res
 }
 
 func buildPluginHubOps(s *state.App, th *Host, mktDeps marketops.Deps, notify func()) sidebarext.PluginsOpsHost {
-	return sidebarext.PluginsOpsHost{
+	ops := sidebarext.PluginsOpsHost{
 		OnInspectLocalDir:      func(dir string) { marketops.InspectLocalDirAsync(s, mktDeps, dir) },
 		OnUninstallLocalPlugin: func(id string) error { return marketops.UninstallLocalPluginAsync(s, mktDeps, id) },
-		OnTogglePlugin: func(pluginID string, enabled bool) error {
-			if s.AgentRuntime.PluginToggleFn == nil {
-				return errors.New(locales.ExtStewardErrHostUnavailable())
-			}
-			if err := s.AgentRuntime.PluginToggleFn(pluginID, enabled); err != nil {
-				return err
-			}
-			InvalidateExtensionsHubCache(s)
-			notify()
-			return nil
-		},
 		OnClaimSteward: func(pluginID string) error {
 			if th == nil || th.ClaimSteward == nil {
 				return errors.New(locales.ExtStewardErrHostUnavailable())
@@ -473,4 +463,16 @@ func buildPluginHubOps(s *state.App, th *Host, mktDeps marketops.Deps, notify fu
 		},
 		StewardDisplayName: func() string { return s.AgentRuntime.Steward.DisplayName },
 	}
+	// 仅在宿主显式提供 SetPluginEnabled 契约时挂载启停开关，避免未接入时渲染必报错的假开关。
+	if th != nil && th.SetPluginEnabled != nil {
+		ops.OnTogglePlugin = func(pluginID string, enabled bool) error {
+			if err := th.SetPluginEnabled(pluginID, enabled); err != nil {
+				return err
+			}
+			InvalidateExtensionsHubCache(s)
+			notify()
+			return nil
+		}
+	}
+	return ops
 }

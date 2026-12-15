@@ -72,7 +72,6 @@ type AgentRuntimeState struct {
 	HookRunsModal         stateext.HookRunsModalState
 	MemoryPreview         stateext.MemoryPreviewState
 	SettingsPluginsActive bool
-	PluginToggleFn        func(id string, enabled bool) error
 }
 
 // LeaveExtensions 若当前处于活动栏「扩展」页则切回「对话」页。

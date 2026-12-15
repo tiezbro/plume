@@ -175,6 +175,10 @@ func (a *app) handlePluginStateChanged(pluginID string, enabled bool) {
 		return
 	}
 	a.RT.PostUI(func() {
+		if pluginID == "plume.side-chat" {
+			modelID, _ := a.sideChatDefaultModel()
+			a.SyncSideChatSettingsSignal(modelID, enabled)
+		}
 		a.Signals.Notify(kit.DomainPlugins, kit.DomainSidebar, kit.DomainSettings, kit.DomainPanel)
 		if !a.pluginPersistReady.Load() {
 			return
@@ -221,6 +225,12 @@ func (a *app) hasPluginSettings(pluginID string) bool {
 func (a *app) buildPluginSettings(pluginID string, _ locales.Messages) {
 	if a != nil && a.extUI != nil {
 		a.extUI.BuildPluginSettingsBody(pluginID)
+	}
+}
+
+func (a *app) cleanupPluginRequestCard(id string) {
+	if a != nil && a.extUI != nil {
+		a.extUI.CleanupRequestCard(id)
 	}
 }
 
