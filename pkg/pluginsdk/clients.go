@@ -230,27 +230,33 @@ type ExecResult struct {
 	TimedOut bool   `json:"timedOut,omitempty"`
 }
 
-// ApproveRequest 描述经宿主统一审批卡发起的人工审批请求（approval.request）。
-type ApproveRequest struct {
-	Title       string          `json:"title"`
-	Description string          `json:"description,omitempty"`
-	Reason      string          `json:"reason,omitempty"`
-	Action      string          `json:"action,omitempty"`
-	Risk        string          `json:"risk,omitempty"`
-	AllowAlways bool            `json:"allowAlways,omitempty"`
-	Subject     string          `json:"subject,omitempty"`
-	DiffPath    string          `json:"diffPath,omitempty"`
-	DiffOld     string          `json:"diffOld,omitempty"`
-	DiffNew     string          `json:"diffNew,omitempty"`
-	Details     json.RawMessage `json:"details,omitempty"`
-}
+// ApproveOpKind 等类型透明重导出自 pluginapi，确保插件 SDK 与宿主共享唯一审批契约。
+type (
+	ApproveOpKind       = pluginapi.ApproveOpKind
+	ApproveEnforcement  = pluginapi.ApproveEnforcement
+	ApproveDecisionKind = pluginapi.ApproveDecisionKind
+	ApproveRequest      = pluginapi.ApproveRequest
+	ApproveResult       = pluginapi.ApproveResult
+)
 
-// ApproveResult 是人工审批卡片的最终结论。
-type ApproveResult struct {
-	Approved bool   `json:"approved"`
-	Always   bool   `json:"always,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-}
+// ApproveOpRead 等审批操作类别、执行约束层级与裁决结果常量透明重导出自 pluginapi。
+const (
+	ApproveOpRead    = pluginapi.ApproveOpRead
+	ApproveOpWrite   = pluginapi.ApproveOpWrite
+	ApproveOpBash    = pluginapi.ApproveOpBash
+	ApproveOpNetwork = pluginapi.ApproveOpNetwork
+	ApproveOpConfirm = pluginapi.ApproveOpConfirm
+
+	EnforcementSandboxed           = pluginapi.EnforcementSandboxed
+	EnforcementUnsandboxed         = pluginapi.EnforcementUnsandboxed
+	EnforcementNativeAutoEscalated = pluginapi.EnforcementNativeAutoEscalated
+
+	ApproveDecisionAutoAllowed = pluginapi.ApproveDecisionAutoAllowed
+	ApproveDecisionAllowOnce   = pluginapi.ApproveDecisionAllowOnce
+	ApproveDecisionAlwaysAllow = pluginapi.ApproveDecisionAlwaysAllow
+	ApproveDecisionDenied      = pluginapi.ApproveDecisionDenied
+	ApproveDecisionPolicyDeny  = pluginapi.ApproveDecisionPolicyDeny
+)
 
 // AskHumanRequest 描述非审批人工提问请求（human.request）。
 type AskHumanRequest struct {
@@ -272,6 +278,7 @@ type AskHumanResult struct {
 	Answers  []string `json:"answers,omitempty"`
 	Declined bool     `json:"declined,omitempty"`
 	Skipped  bool     `json:"skipped,omitempty"`
+	Expired  bool     `json:"expired,omitempty"`
 }
 
 // FetchRequest 描述经宿主网络代理发起的 HTTP(S) 请求（net.fetch）。

@@ -7,28 +7,47 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 )
 
 type activeTurn struct {
-	turnID      string
-	pluginID    string
-	isTopLevel  bool
-	readOnly    bool
-	planMode    bool
-	nativeTools []string
-	toolCtx     *agent.ToolContext
-	turnCtx     context.Context
-	turnCancel  context.CancelFunc
+	turnID             string
+	pluginID           string
+	isTopLevel         bool
+	readOnly           bool
+	initialEffReadOnly bool
+	planMode           bool
+	// planUnlocked 与 planAutoPerm 由 OnPlanApproved 原子置位，避免多协程并发改写共享 *agent.ToolContext。
+	planUnlocked atomic.Bool
+	planAutoPerm atomic.Bool
+	nativeTools  []string
+	// toolCtx 是 BindTurn 时冻结的只读模板副本，发布后绝不原地改写其字段。
+	toolCtx    *agent.ToolContext
+	turnCtx    context.Context
+	turnCancel context.CancelFunc
 }
 
 func (t *activeTurn) effectiveReadOnly() bool {
 	if t == nil {
 		return false
 	}
-	return t.readOnly || (t.toolCtx != nil && t.toolCtx.EffectiveReadOnly)
+	if t.planUnlocked.Load() {
+		return false
+	}
+	return t.initialEffReadOnly
+}
+
+const externalPlanApprovedContinuationNote = "Note: The user approved this plan for the current session. Wrap up this read-only planning turn briefly without attempting file edits yet; the host will immediately start a writable execution turn so you can implement the approved plan."
+
+func appendExternalPlanApprovedNote(content string) string {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return externalPlanApprovedContinuationNote
+	}
+	return trimmed + "\n\n" + externalPlanApprovedContinuationNote
 }
 
 func (t *activeTurn) filterOptions(base agent.SessionToolFilter, readOnly bool) ToolFilterOptions {

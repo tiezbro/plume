@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
-	"plume/internal/core/workspace"
 	"plume/internal/plugin/host/capgate"
 )
 
@@ -83,16 +82,9 @@ func New(cfg Config) *Manager {
 	}
 }
 
-// Resolve 探测白名单内可执行文件的本机路径、指纹与环境诊断信息，并在配置了宿主数据目录时附带只读 protectedDirs。
+// Resolve 探测白名单内可执行文件的本机路径、指纹与环境诊断信息。
 func (m *Manager) Resolve(req ResolveRequest) (ResolveResult, error) {
-	res, err := Resolve(req)
-	if err != nil {
-		return ResolveResult{}, err
-	}
-	if m != nil && m.cfg.DataDir != "" {
-		res.ProtectedDirs = []string{workspace.Canonical(m.cfg.DataDir)}
-	}
-	return res, nil
+	return Resolve(req)
 }
 
 // Spawn 在双层并发配额与安全沙箱护栏下按 (pluginID, ctx.InstanceGen) 代际归属拉起受控子进程并开始保序流式转发。
@@ -269,7 +261,8 @@ func (m *Manager) countProcsLocked(pluginID string, gen uint64, filterGen bool) 
 	return n
 }
 
-// HandleCapability 实现 capgate.Handler，按 (pluginID, instanceGen) 隔离分发 process.stdio 的 5 个动作。
+// HandleCapability 实现 capgate.Handler，按 (pluginID, instanceGen) 隔离分发 process.stdio 的 5 个动作；
+// 对经 capability 网关发起的外部插件 spawn 强制执行宿主隔离策略，拒绝 sandboxMode="none" 逃逸。
 func (m *Manager) HandleCapability(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
 	if m == nil {
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "process.stdio manager is nil")
@@ -304,6 +297,9 @@ func (m *Manager) HandleCapability(ctx context.Context, req capgate.Request) (js
 		return runJSONAction(req.Payload, func(in SpawnRequest) (SpawnResult, error) {
 			hints, err := checkCallerBinaryGrant(req.Caller, in.Binary)
 			if err != nil {
+				return SpawnResult{}, err
+			}
+			if err := enforceCapabilitySpawnIsolation(req.Caller, &in); err != nil {
 				return SpawnResult{}, err
 			}
 			in.SearchHints = hints
@@ -373,6 +369,19 @@ func (m *Manager) requireOwnedProc(ctx context.Context, pluginID, procID, action
 		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "process not accessible")
 	}
 	return entry.proc, nil
+}
+
+// enforceCapabilitySpawnIsolation 对经 capability 网关发起 process.stdio/spawn 的外部插件强制启用宿主隔离，
+// 拒绝插件自传 sandboxMode="none" 绕过自身 OS 沙箱；宿主内部直调 Spawn/SpawnWithEvents 不经此路径。
+func enforceCapabilitySpawnIsolation(_ capgate.CallerIdentity, req *SpawnRequest) error {
+	if strings.EqualFold(strings.TrimSpace(req.SandboxMode), SandboxModeNone) {
+		return pluginapi.NewError(
+			pluginapi.CodePermissionDenied,
+			`external plugins cannot disable process.stdio isolation with sandboxMode "none"`,
+		)
+	}
+	req.RequireIsolation = true
+	return nil
 }
 
 func checkCallerBinaryGrant(caller capgate.CallerIdentity, binary string) ([]pluginapi.BinarySearchHint, error) {

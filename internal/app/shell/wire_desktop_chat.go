@@ -239,9 +239,9 @@ func (a *app) buildComposerHost(
 	}
 }
 
-func (a *app) approveLocalTrust(ctx context.Context, pluginID string, devMode bool) error {
+func (a *app) approveLocalTrust(ctx context.Context, pluginID string, opts turnhost.LocalTrustApproveOptions) error {
 	if rt := a.pluginRT.Load(); rt != nil {
-		return rt.ApproveLocalTrust(ctx, pluginID, devMode)
+		return rt.ApproveLocalTrust(ctx, pluginID, opts)
 	}
 	return errors.New("plugin runtime unavailable")
 }

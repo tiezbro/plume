@@ -54,10 +54,18 @@ func (m *stubLLMModel) StreamWithOptions(_ context.Context, _ []llm.Message, opt
 	return rep, err
 }
 
+type tcBindCall struct {
+	turnID      string
+	pluginID    string
+	engineID    string
+	instanceGen uint64
+}
+
 type testRunner struct {
 	mu               sync.Mutex
 	resolveMap       map[string][2]string
 	boundTC          map[string]*agent.ToolContext
+	tcBindCalls      []tcBindCall
 	mcpBindCalls     []mcpBindCall
 	mcpUnbindCount   int
 	deletedMCPIDs    []string
@@ -103,9 +111,12 @@ func (r *testRunner) ResolveEngine(agentID string) (string, string, bool) {
 	return "", "", false
 }
 
-func (r *testRunner) BindTurnToolContext(turnID string, tc *agent.ToolContext) {
+func (r *testRunner) BindTurnToolContext(turnID, pluginID, engineID string, instanceGen uint64, tc *agent.ToolContext) {
 	r.mu.Lock()
 	r.boundTC[turnID] = tc
+	r.tcBindCalls = append(r.tcBindCalls, tcBindCall{
+		turnID: turnID, pluginID: pluginID, engineID: engineID, instanceGen: instanceGen,
+	})
 	r.mu.Unlock()
 }
 
@@ -322,6 +333,9 @@ func TestPluginTurnEnginePreExecutionOrderTurnIDHookCWDPermAndMCP(t *testing.T) 
 	}
 	if len(runner.mcpBindCalls) != 1 || runner.mcpBindCalls[0].cwd != finalCWD || runner.mcpBindCalls[0].turnID != gotReq.TurnID || runner.mcpBindCalls[0].instanceGen != 3 {
 		t.Fatalf("③ mcpbridge must bind with finalCWD, turnID and instanceGen: %+v", runner.mcpBindCalls)
+	}
+	if len(runner.tcBindCalls) != 1 || runner.tcBindCalls[0].turnID != gotReq.TurnID || runner.tcBindCalls[0].pluginID != "plug.a" || runner.tcBindCalls[0].engineID != "coder-a" || runner.tcBindCalls[0].instanceGen != 3 {
+		t.Fatalf("③ BindTurnToolContext must bind with turnID, pluginID, engineID and instanceGen: %+v", runner.tcBindCalls)
 	}
 	if strings.Join(order, "->") != "before_prompt_submit->recompute_perm->run_engine_turn" {
 		t.Fatalf("unexpected execution order: %v", order)

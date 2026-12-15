@@ -114,6 +114,32 @@ func (m *Manager) RecordAfterToolWrite(sessionID, cwd, absPath string, before *s
 	}
 }
 
+// RecordAfterImageWrite 在图片文件落盘后采样当前磁盘身份并持久化 SourceTool 图片快照。
+func (m *Manager) RecordAfterImageWrite(sessionID, cwd, absPath string, before []byte, beforeStat *FileIdentity, after []byte) *llm.FileChangeRef {
+	if m == nil || m.Store == nil {
+		return nil
+	}
+	if int64(len(after)) > MaxObservedFileBytes {
+		return &llm.FileChangeRef{Warning: "写入图片超过 2 MiB，未保存快照"}
+	}
+	canon := workspace.Canonical(absPath)
+	afterStat, err := statFileIdentity(canon)
+	if err != nil {
+		return &llm.FileChangeRef{Warning: "写后状态核验失败，未保存快照"}
+	}
+	id, err := m.Store.RecordImage(sessionID, canon, before, after, SourceTool, beforeStat, afterStat)
+	if err != nil {
+		return &llm.FileChangeRef{Warning: "保存文件快照失败：" + err.Error()}
+	}
+	if id == "" {
+		return nil
+	}
+	return &llm.FileChangeRef{
+		IDs:   []string{id},
+		Paths: []string{filepath.ToSlash(workspace.DisplayPath(cwd, canon))},
+	}
+}
+
 // CollectTurnSummary 从一组消息中收集全部 tool_result.changes 并聚合为轮末「文件交付卡」摘要。
 func (m *Manager) CollectTurnSummary(sessionID, cwd string, refs []*llm.FileChangeRef) Summary {
 	if m == nil || m.Store == nil || len(refs) == 0 {

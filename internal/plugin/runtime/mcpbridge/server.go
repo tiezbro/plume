@@ -162,18 +162,38 @@ func (s *Server) BindTurn(b TurnBinding) (Endpoint, bool, error) {
 	}
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	prev := route.active
-	// 替换不可变 activeTurn 指针，保证并发请求读取快照无数据竞争，并在解锁后取消被顶替的旧回合上下文。
-	route.active = &activeTurn{
-		turnID:      turnID,
-		pluginID:    pluginID,
-		isTopLevel:  b.IsTopLevel,
-		readOnly:    b.ReadOnly,
-		planMode:    b.PlanMode,
-		nativeTools: nativeTools,
-		toolCtx:     b.ToolCtx,
-		turnCtx:     turnCtx,
-		turnCancel:  turnCancel,
+	// 冻结只读 activeTurn 与内部 ToolContext 模板副本；同会话批准 Plan 时仅通过 atomic.Bool 切换解锁态，
+	// 彻底消除并发 HTTP 请求及 capimpl 共享 *agent.ToolContext 的数据竞态。
+	nextActive := &activeTurn{
+		turnID:             turnID,
+		pluginID:           pluginID,
+		isTopLevel:         b.IsTopLevel,
+		readOnly:           b.ReadOnly,
+		initialEffReadOnly: effectiveReadOnly,
+		planMode:           b.PlanMode,
+		nativeTools:        nativeTools,
+		turnCtx:            turnCtx,
+		turnCancel:         turnCancel,
 	}
+	if b.ToolCtx != nil {
+		tcSnap := *b.ToolCtx
+		if b.ReadOnly {
+			tcSnap.EffectiveReadOnly = true
+		}
+		prevApproved := tcSnap.OnPlanApproved
+		allowAutoUpgrade := !tcSnap.PermissionTightened && !tcSnap.DisableAlwaysAllow
+		tcSnap.OnPlanApproved = func(enableAuto bool) {
+			nextActive.planUnlocked.Store(true)
+			if enableAuto && allowAutoUpgrade {
+				nextActive.planAutoPerm.Store(true)
+			}
+			if prevApproved != nil {
+				prevApproved(enableAuto)
+			}
+		}
+		nextActive.toolCtx = &tcSnap
+	}
+	route.active = nextActive
 	ep := Endpoint{
 		Name:      s.serverName,
 		URL:       s.baseURL + mcpPathPrefix + route.routeID,
@@ -201,6 +221,37 @@ func (s *Server) UnbindTurn(sessionID, turnID string) {
 	}
 	s.mu.Unlock()
 	prev.cancel()
+}
+
+// HasActiveTurnRoute 并发安全地核验目标 (pluginID, instanceGen, sessionID, turnID)
+// 当前是否持有活跃 MCP 工具桥回合槽，供宿主零信任审批网关核实 MCP-over-ACP 归属。
+func (s *Server) HasActiveTurnRoute(pluginID string, instanceGen uint64, sessionID, turnID string) bool {
+	if s == nil {
+		return false
+	}
+	pid := strings.TrimSpace(pluginID)
+	sid := strings.TrimSpace(sessionID)
+	tid := strings.TrimSpace(turnID)
+	if pid == "" || sid == "" || tid == "" || instanceGen == 0 {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return false
+	}
+	route := s.bySession[sid]
+	if route == nil || route.active == nil {
+		return false
+	}
+	if route.pluginID != pid || route.active.pluginID != pid || route.active.turnID != tid {
+		return false
+	}
+	// 当路由已绑定具体运行实例代际时严格核对一致；冷启动（route.instanceGen == 0）按同插件同会话活跃 turnID 匹配。
+	if route.instanceGen != 0 && route.instanceGen != instanceGen {
+		return false
+	}
+	return true
 }
 
 // DeleteSession 立即移除指定会话的稳定路由与令牌，并取消该会话所有在途工具调用。

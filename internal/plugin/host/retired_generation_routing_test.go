@@ -27,7 +27,7 @@ func TestCatalogDeepCopyEngineNativeToolsAndSearchHints(t *testing.T) {
 	installSignedManifestPlugin(t, filepath.Join(pluginsDir, "demo.deepcopy"), pluginapi.Manifest{
 		ID:          "demo.deepcopy",
 		Version:     "1.0.0",
-		API:         pluginapi.V2_2Range,
+		API:         pluginapi.V2_3Range,
 		DisplayName: "DeepCopy Engine",
 		Engines: []pluginapi.EngineDecl{{
 			ID:          "eng-1",
@@ -198,7 +198,7 @@ func (l *capTriggerLauncher) Launch(_ context.Context, img VerifiedImage, _ Laun
 			switch env.Op {
 			case pluginapi.OpHello:
 				req, _ := pluginapi.DecodeHelloRequest(env.Body)
-				sel, _ := pluginapi.Negotiate(req.API, pluginapi.V2_2Range)
+				sel, _ := pluginapi.Negotiate(req.API, pluginapi.V2_3Range)
 				raw, _ := json.Marshal(pluginapi.HelloResponse{
 					PluginID: req.PluginID, PluginVersion: req.PluginVersion, ManifestSHA256: req.ManifestSHA256,
 					Selected: sel, Nonce: req.Nonce, Concurrency: req.Concurrency,
@@ -240,7 +240,7 @@ func TestHotReloadRoutesSteerCancelAndStdioToRetiredInstance(t *testing.T) {
 
 	writeVersion := func(ver string) {
 		installSignedManifestPlugin(t, pluginDir, pluginapi.Manifest{
-			ID: "demo.reload", Version: ver, API: pluginapi.V2_2Range, DisplayName: "Reload Engine " + ver,
+			ID: "demo.reload", Version: ver, API: pluginapi.V2_3Range, DisplayName: "Reload Engine " + ver,
 			Engines: []pluginapi.EngineDecl{{ID: "eng", DisplayName: "Eng", NativeTools: []string{"fs"}}},
 		}, "k1", priv)
 	}
@@ -260,7 +260,7 @@ func TestHotReloadRoutesSteerCancelAndStdioToRetiredInstance(t *testing.T) {
 	stdioSeen := make(chan routedRecord, 8)
 
 	launcher := newV21MockLauncher()
-	launcher.peerAPIByPlugin["demo.reload"] = pluginapi.V2_2Range
+	launcher.peerAPIByPlugin["demo.reload"] = pluginapi.V2_3Range
 	launcher.onEngineTurn = func(stopCh <-chan struct{}, img VerifiedImage, req pluginapi.EngineTurnRequest, _ func(pluginapi.EngineTurnEvent)) (pluginapi.EngineTurnResult, *pluginapi.Error) {
 		turnStarted <- routedRecord{version: img.Version, id: req.TurnID}
 		select {
@@ -518,7 +518,7 @@ func TestForceKillRetiredAndActiveOnDisableRevokeTamperUninstall(t *testing.T) {
 					useKey, usePriv = "k1", priv
 				}
 				installSignedManifestPlugin(t, pluginDir, pluginapi.Manifest{
-					ID: "demo.kill", Version: ver, API: pluginapi.V2_2Range, DisplayName: "Kill " + ver,
+					ID: "demo.kill", Version: ver, API: pluginapi.V2_3Range, DisplayName: "Kill " + ver,
 					Engines: []pluginapi.EngineDecl{{ID: "eng", DisplayName: "Eng"}},
 				}, useKey, usePriv)
 			}
@@ -526,7 +526,7 @@ func TestForceKillRetiredAndActiveOnDisableRevokeTamperUninstall(t *testing.T) {
 
 			turnStarted := make(chan string, 4)
 			launcher := newV21MockLauncher()
-			launcher.peerAPIByPlugin["demo.kill"] = pluginapi.V2_2Range
+			launcher.peerAPIByPlugin["demo.kill"] = pluginapi.V2_3Range
 			launcher.onEngineTurn = func(stopCh <-chan struct{}, _ VerifiedImage, req pluginapi.EngineTurnRequest, _ func(pluginapi.EngineTurnEvent)) (pluginapi.EngineTurnResult, *pluginapi.Error) {
 				turnStarted <- req.TurnID
 				<-stopCh
@@ -557,7 +557,7 @@ func TestForceKillRetiredAndActiveOnDisableRevokeTamperUninstall(t *testing.T) {
 				t.Fatalf("Refresh v1 failed: %v", err)
 			}
 			if tc.localMode {
-				if err := host.ApproveLocalTrust(context.Background(), "demo.kill", true); err != nil {
+				if err := host.ApproveLocalTrust(context.Background(), "demo.kill", LocalTrustApproveOptions{DevMode: true}); err != nil {
 					t.Fatalf("ApproveLocalTrust v1 failed: %v", err)
 				}
 			}

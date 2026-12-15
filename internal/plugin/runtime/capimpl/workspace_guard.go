@@ -133,7 +133,7 @@ func (r *Router) validateWriteTarget(scope workspace.Scope, rawPath string) (wri
 	}, nil
 }
 
-func (r *Router) approveFileCommit(ctx context.Context, tc *agent.ToolContext, caller capgate.CallerIdentity, target writeTargetInfo, content string) error {
+func (r *Router) approveFileCommit(ctx context.Context, tc *agent.ToolContext, caller capgate.CallerIdentity, engineID string, target writeTargetInfo, content string) error {
 	perm := agent.NormalizePermissionMode(tc.Permission)
 	needProtectedAsk := target.inDataDir || target.mustAskHuman || (target.isSensitive && perm != agent.PermissionFull)
 	if needProtectedAsk {
@@ -145,15 +145,16 @@ func (r *Router) approveFileCommit(ctx context.Context, tc *agent.ToolContext, c
 			reason = "插件请求写入 Plume 数据目录，必须人工确认"
 		}
 		approved, err := tc.Approve(ctx, agent.ApprovalRequest{
-			ToolName:    string(pluginapi.CapWorkspaceFileWrite),
-			Title:       "确认写入受保护文件",
-			Summary:     workspace.DisplayPath(tc.Scope.CWD, target.abs),
-			Reason:      reason,
-			Detail:      target.abs,
-			DiffPath:    target.abs,
-			DiffNew:     content,
-			Plugin:      caller.PluginID,
-			AllowAlways: false,
+			ToolName:     string(pluginapi.CapWorkspaceFileWrite),
+			Title:        "确认写入受保护文件",
+			Summary:      workspace.DisplayPath(tc.Scope.CWD, target.abs),
+			Reason:       reason,
+			Detail:       target.abs,
+			DiffPath:     target.abs,
+			DiffNew:      content,
+			Plugin:       agent.FormatPluginGrantNamespace(caller.PluginID, engineID),
+			AllowAlways:  false,
+			MustAskHuman: target.mustAskHuman || target.inDataDir,
 		})
 		if err != nil {
 			return mapApproveError(ctx, err)
@@ -181,7 +182,7 @@ func (r *Router) approveFileCommit(ctx context.Context, tc *agent.ToolContext, c
 			DiffPath:    target.abs,
 			DiffNew:     content,
 			Subject:     subject,
-			Plugin:      caller.PluginID,
+			Plugin:      agent.FormatPluginGrantNamespace(caller.PluginID, engineID),
 			AllowAlways: allowAlways,
 		})
 		if err != nil {

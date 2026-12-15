@@ -183,8 +183,8 @@ func TestEngineTurnEventsApproveAskHumanAndAutoCallID(t *testing.T) {
 			if err := run.Emit(ctx, pluginapi.EngineTurnEvent{Kind: "thinking", Text: "planning"}); err != nil {
 				return pluginapi.EngineTurnResult{}, err
 			}
-			app, err := run.Approve(ctx, ApproveRequest{Title: "Run command", Action: "exec"})
-			if err != nil || !app.Approved {
+			app, err := run.Approve(ctx, ApproveRequest{Op: ApproveOpBash, Command: "ls", Title: "Run command", Action: "exec"})
+			if err != nil || !app.IsApproved() {
 				return pluginapi.EngineTurnResult{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "denied")
 			}
 			ans, err := run.AskHuman(context.Background(), AskHumanRequest{Question: "proceed?"})
@@ -230,7 +230,7 @@ func TestEngineTurnEventsApproveAskHumanAndAutoCallID(t *testing.T) {
 	if err != nil || appCap.Capability != pluginapi.CapApprovalRequest || appCap.CallID != "turn-42" || appCap.SessionID != "sess-7" {
 		t.Fatalf("unexpected approval.request: %+v err=%v", appCap, err)
 	}
-	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: appEnv.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"approved":true}}`)})
+	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: appEnv.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"decision":"allow_once"}}`)})
 
 	// 3. human.request 自动绑定 callId == turnId 且使用 30m 预算。
 	askEnv := h.read()

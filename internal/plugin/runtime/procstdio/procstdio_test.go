@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
-	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/sandbox"
 	"plume/internal/plugin/host/capgate"
 )
@@ -238,9 +237,18 @@ func setupHelperBinary(t *testing.T, binName string) (string, string) {
 
 func helperSpawnReq(helperPath, mode string) SpawnRequest {
 	return SpawnRequest{
-		Binary: "demo-cli", OverridePath: helperPath,
-		Args: []string{"-test.run=^TestProcStdioHelperProcess$"}, Env: map[string]string{testHelperEnvKey: mode}, SandboxMode: SandboxModeNone,
+		Binary:       "demo-cli",
+		OverridePath: helperPath,
+		Args:         []string{"-test.run=^TestProcStdioHelperProcess$"},
+		Env:          map[string]string{testHelperEnvKey: mode},
+		SandboxMode:  SandboxModeWorkspaceWrite,
 	}
+}
+
+func helperHostSpawnReq(helperPath, mode string) SpawnRequest {
+	req := helperSpawnReq(helperPath, mode)
+	req.SandboxMode = SandboxModeNone
+	return req
 }
 
 func capCall(t *testing.T, mgr *Manager, caller capgate.CallerIdentity, action string, payload any) (json.RawMessage, error) {
@@ -290,13 +298,12 @@ func TestResolveValidationOverrideSSHAndWSL(t *testing.T) {
 	if err != nil || !overRes.Found || overRes.Path != helperPath || overRes.SSHEnvVar != "SSH_CONNECTION" {
 		t.Fatalf("Resolve overridePath failed: res=%+v err=%v", overRes, err)
 	}
-	// Manager.Resolve 与 capability resolve 均需透出规范化 DataDir 至 ProtectedDirs（仅暴露自身 DataDir）。
+	// Manager.Resolve 与 capability resolve 正常返回可执行文件元数据，且绝不向插件透出 ProtectedDirs 或宿主 DataDir。
 	dataDir := t.TempDir()
 	mgr := New(Config{DataDir: dataDir})
-	wantProtected := workspace.Canonical(dataDir)
 	mgrRes, err := mgr.Resolve(ResolveRequest{Binary: "demo-cli", OverridePath: helperPath})
-	if err != nil || !mgrRes.Found || len(mgrRes.ProtectedDirs) != 1 || mgrRes.ProtectedDirs[0] != wantProtected {
-		t.Fatalf("Manager.Resolve protectedDirs unexpected: res=%+v want=%q err=%v", mgrRes, wantProtected, err)
+	if err != nil || !mgrRes.Found || mgrRes.Path != helperPath {
+		t.Fatalf("Manager.Resolve unexpected: res=%+v err=%v", mgrRes, err)
 	}
 	caller := capgate.CallerIdentity{
 		PluginID:     "com.example.resolver",
@@ -304,8 +311,11 @@ func TestResolveValidationOverrideSSHAndWSL(t *testing.T) {
 	}
 	rawCapRes, capErr := capCall(t, mgr, caller, "resolve", ResolveRequest{Binary: "demo-cli", OverridePath: helperPath})
 	var capRes ResolveResult
-	if capErr != nil || json.Unmarshal(rawCapRes, &capRes) != nil || len(capRes.ProtectedDirs) != 1 || capRes.ProtectedDirs[0] != wantProtected {
-		t.Fatalf("capability resolve protectedDirs unexpected: raw=%s err=%v", rawCapRes, capErr)
+	if capErr != nil || json.Unmarshal(rawCapRes, &capRes) != nil || !capRes.Found || capRes.Path != helperPath {
+		t.Fatalf("capability resolve unexpected: raw=%s err=%v", rawCapRes, capErr)
+	}
+	if strings.Contains(string(rawCapRes), "protectedDirs") || strings.Contains(string(rawCapRes), dataDir) {
+		t.Fatalf("capability resolve must not leak protectedDirs or DataDir: raw=%s", rawCapRes)
 	}
 	_, otherPath := setupHelperBinary(t, "other-tool")
 	_, err = Resolve(ResolveRequest{Binary: "demo-cli", OverridePath: otherPath})
@@ -331,6 +341,9 @@ func TestResolveValidationOverrideSSHAndWSL(t *testing.T) {
 }
 
 func TestSpawnStreamLargeSingleLinePayloadAndExitOrdering(t *testing.T) {
+	if !isolationBackendAvailable() {
+		t.Skip("当前环境无可用的 procstdio OS 隔离后端")
+	}
 	_, helperPath := setupHelperBinary(t, "demo-cli")
 	col := newEventCollector()
 	mgr := New(Config{DataDir: t.TempDir(), OnEvent: col.onEvent})
@@ -412,7 +425,7 @@ func TestEnvHardeningNoProxyStripAndDangerousKeys(t *testing.T) {
 		assertErrCode(t, err, pluginapi.CodeInvalidArgument)
 	}
 
-	req := helperSpawnReq(helperPath, "print-env")
+	req := helperHostSpawnReq(helperPath, "print-env")
 	req.Env["CUSTOM_FLAG"], req.StripEnv, req.TempDir, req.TempDirEnvKey = "yes", []string{"STRIP_DEMO_*"}, true, "DEMO_PRIVATE_TMP"
 	res, err := mgr.Spawn(context.Background(), "com.example.env", req)
 	if err != nil || res.TempDir == "" {
@@ -507,7 +520,7 @@ func TestStderrSecretRedaction(t *testing.T) {
 	mgr := New(Config{DataDir: t.TempDir(), OnEvent: col.onEvent})
 	defer mgr.CloseAll()
 
-	res, err := mgr.Spawn(context.Background(), "com.example.redact", helperSpawnReq(helperPath, "stderr-secrets"))
+	res, err := mgr.Spawn(context.Background(), "com.example.redact", helperHostSpawnReq(helperPath, "stderr-secrets"))
 	if err != nil {
 		t.Fatalf("spawn stderr-secrets failed: %v", err)
 	}
@@ -527,6 +540,9 @@ func TestStderrSecretRedaction(t *testing.T) {
 }
 
 func TestOwnershipIsolationGrantAndQuotas(t *testing.T) {
+	if !isolationBackendAvailable() {
+		t.Skip("当前环境无可用的 procstdio OS 隔离后端")
+	}
 	_, helperPath := setupHelperBinary(t, "demo-cli")
 	mgr := New(Config{DataDir: t.TempDir(), MaxPerPlugin: 2, MaxGlobal: 3})
 	defer mgr.CloseAll()
@@ -596,7 +612,7 @@ func TestProcessTreeReapAndTempCleanup(t *testing.T) {
 	mgr := New(Config{DataDir: t.TempDir(), OnEvent: col.onEvent})
 	defer mgr.CloseAll()
 
-	req := helperSpawnReq(helperPath, "spawn-grandchild")
+	req := helperHostSpawnReq(helperPath, "spawn-grandchild")
 	req.CWDMode, req.TempDir = CWDModeIsolatedEmpty, true
 	res, err := mgr.Spawn(context.Background(), "com.example.tree", req)
 	if err != nil {
@@ -645,4 +661,122 @@ func TestProcessTreeReapAndTempCleanup(t *testing.T) {
 	waitUntil(t, 5*time.Second, "parent and grandchild processes to terminate", func() bool {
 		return !isProcessAlive(res.PID) && !isProcessAlive(gcPID)
 	})
+}
+
+func TestHandleCapabilityEnforcesIsolationAndRejectsSandboxNone(t *testing.T) {
+	_, helperPath := setupHelperBinary(t, "demo-cli")
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	col := newEventCollector()
+	mgr := New(Config{DataDir: dataDir, OnEvent: col.onEvent})
+	t.Cleanup(mgr.CloseAll)
+
+	// 1. 普通外部插件（含 market/local/env/空来源）经 HandleCapability 请求 sandboxMode="none"（含大小写变体）一律拦截且零派生。
+	for _, origin := range []string{"market", "local", "env", ""} {
+		caller := capgate.CallerIdentity{
+			PluginID:     "com.example.sandboxed",
+			Origin:       origin,
+			Capabilities: []pluginapi.CapabilityGrant{{Name: pluginapi.CapProcessStdio, Binaries: []string{"demo-cli"}}},
+		}
+		for _, mode := range []string{SandboxModeNone, "NONE", " none "} {
+			req := helperHostSpawnReq(helperPath, "hold")
+			req.SandboxMode = mode
+			_, err := capCall(t, mgr, caller, "spawn", req)
+			assertErrCode(t, err, pluginapi.CodePermissionDenied)
+		}
+	}
+	if mgr.ActiveCount("") != 0 {
+		t.Fatalf("拒绝 sandboxMode=none 后不应残留活跃子进程，got=%d", mgr.ActiveCount(""))
+	}
+
+	// 2. 即使宿主直接调 Spawn，只要 RequireIsolation=true 同样拒绝 SandboxModeNone（纵深防御）。
+	directDeniedReq := helperHostSpawnReq(helperPath, "hold")
+	directDeniedReq.RequireIsolation = true
+	_, directErr := mgr.Spawn(context.Background(), "com.example.internal", directDeniedReq)
+	assertErrCode(t, directErr, pluginapi.CodePermissionDenied)
+
+	// 3. 当宿主 OS 隔离后端不可用时，外部插件经 HandleCapability 发起 spawn 必须 fail-closed 返回 isolation_unavailable。
+	origSeatbelt := probeDarwinSeatbelt
+	origBwrap := probeLinuxBwrap
+	t.Cleanup(func() {
+		probeDarwinSeatbelt = origSeatbelt
+		probeLinuxBwrap = origBwrap
+	})
+	probeDarwinSeatbelt = func() (string, bool) { return "", false }
+	probeLinuxBwrap = func() (string, bool) { return "", false }
+
+	marketCaller := capgate.CallerIdentity{
+		PluginID:     "com.example.market",
+		Origin:       "market",
+		Capabilities: []pluginapi.CapabilityGrant{{Name: pluginapi.CapProcessStdio, Binaries: []string{"demo-cli"}}},
+	}
+	for _, mode := range []string{"", SandboxModeWorkspaceWrite, SandboxModeReadOnly} {
+		rawPayload, err := json.Marshal(map[string]any{
+			"binary":           "demo-cli",
+			"overridePath":     helperPath,
+			"args":             []string{"-test.run=^TestProcStdioHelperProcess$"},
+			"env":              map[string]string{testHelperEnvKey: "hold"},
+			"sandboxMode":      mode,
+			"requireIsolation": false, // JSON 伪造字段必须被忽略
+		})
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		_, capErr := mgr.HandleCapability(context.Background(), capgate.Request{
+			Caller:     marketCaller,
+			Capability: pluginapi.CapProcessStdio,
+			Action:     "spawn",
+			Payload:    rawPayload,
+		})
+		assertErrCode(t, capErr, pluginapi.CodeIsolationUnavailable)
+	}
+	if mgr.ActiveCount("") != 0 {
+		t.Fatalf("隔离后端不可用时必须 fail-closed 零派生，got=%d", mgr.ActiveCount(""))
+	}
+
+	// 恢复隔离探测，验证宿主内部直调不受影响，且有隔离后端时 HandleCapability 真正套用 OS 写保护沙箱。
+	probeDarwinSeatbelt = origSeatbelt
+	probeLinuxBwrap = origBwrap
+
+	hostRes, hostErr := mgr.Spawn(context.Background(), "com.example.host-internal", helperHostSpawnReq(helperPath, "print-env"))
+	if hostErr != nil {
+		t.Fatalf("宿主内部直调 Spawn 不应受 HandleCapability 策略阻塞：%v", hostErr)
+	}
+	if ev := col.waitExit(t, hostRes.ProcID, 10*time.Second); ev.ExitCode != 0 {
+		t.Fatalf("宿主内部直调子进程退出码异常：%+v", ev)
+	}
+
+	if runtime.GOOS == "darwin" && isolationBackendAvailable() {
+		targetBlocked := filepath.Join(dataDir, "escaped-via-cap.txt")
+		rawPayload, err := json.Marshal(map[string]any{
+			"binary":           "demo-cli",
+			"overridePath":     helperPath,
+			"args":             []string{"-test.run=^TestProcStdioHelperProcess$"},
+			"cwd":              wsDir,
+			"env":              map[string]string{testHelperEnvKey: "write-file", "TARGET_FILE": targetBlocked},
+			"requireIsolation": false,
+		})
+		if err != nil {
+			t.Fatalf("marshal isolated cap payload: %v", err)
+		}
+		spawnRaw, capErr := mgr.HandleCapability(context.Background(), capgate.Request{
+			Caller:     marketCaller,
+			Capability: pluginapi.CapProcessStdio,
+			Action:     "spawn",
+			Payload:    rawPayload,
+		})
+		if capErr != nil {
+			t.Fatalf("具备隔离后端时普通插件默认隔离 spawn 应成功：%v", capErr)
+		}
+		var spawned SpawnResult
+		if err := json.Unmarshal(spawnRaw, &spawned); err != nil {
+			t.Fatalf("decode spawn result: %v", err)
+		}
+		if ev := col.waitExit(t, spawned.ProcID, 10*time.Second); ev.ExitCode == 0 {
+			t.Fatal("普通插件经 HandleCapability 拉起的子进程必须受 OS 隔离限制，禁止写入宿主 DataDir")
+		}
+		if _, statErr := os.Stat(targetBlocked); !os.IsNotExist(statErr) {
+			t.Fatalf("DataDir 目标文件不应被写入：%v", statErr)
+		}
+	}
 }

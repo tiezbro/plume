@@ -425,7 +425,7 @@ func TestBlockedApprovalAutoCleanupLifecycle(t *testing.T) {
 		plugintest.WithCapabilities(allBrowserCapabilities()...),
 		plugintest.WithCapabilityHandler(pluginapi.CapBrowser, stub.handler(t)),
 		plugintest.WithApproveHandler(func(_ context.Context, _ pluginsdk.ApproveRequest) (pluginsdk.ApproveResult, error) {
-			return pluginsdk.ApproveResult{Approved: true}, nil
+			return pluginsdk.ApproveResult{Decision: pluginsdk.ApproveDecisionAllowOnce}, nil
 		}),
 	)
 	const (

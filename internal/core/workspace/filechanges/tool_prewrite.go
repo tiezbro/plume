@@ -61,7 +61,7 @@ func ExtractObservedToolPaths(raw json.RawMessage) []string {
 }
 
 func expandPreWriteRawPath(cwd, trimmed string) string {
-	rawAbs := trimmed
+	rawAbs := strings.TrimSpace(workspace.DecodeFileURI(trimmed))
 	if rawAbs == "~" || strings.HasPrefix(rawAbs, "~/") || strings.HasPrefix(rawAbs, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			rawAbs = filepath.Join(home, filepath.FromSlash(rawAbs[1:]))

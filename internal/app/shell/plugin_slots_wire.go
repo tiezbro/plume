@@ -85,6 +85,8 @@ func mapPluginOverview(e pluginruntime.PluginEntry, engines []stateplugins.Plugi
 		Version:           e.Version,
 		Origin:            e.Origin,
 		Runtime:           e.Runtime,
+		Execution:         e.Execution,
+		TrustSource:       e.TrustSource,
 		Source:            src,
 		Category:          cat,
 		Icon:              icon,
@@ -137,7 +139,7 @@ func (a *app) pluginEnginesFor(reg *extproviders.AgentRegistry, pluginID string)
 			ModelMode:    string(ag.ModelMode),
 			Status:       string(ag.Status),
 			ModelCount:   ag.ModelCount,
-			CommandCount: len(reg.SlashCommands(agentID, cwd)),
+			CommandCount: len(reg.SlashCommands(agentID, ag.CommandLookupCWD(cwd))),
 			FromCache:    ag.FromCache,
 			LastError:    ag.LastError,
 			Refresh: setproviders.NewExternalEngineProbeAction(&a.App, &a.settings.providers, displayName, func(ctx context.Context, pCWD string) (int, error) {
@@ -160,14 +162,12 @@ func (a *app) isPluginEnabled(pluginID string) bool {
 }
 
 func (a *app) setPluginEnabled(pluginID string, enabled bool) error {
-	if a == nil {
-		return errors.New("plugin runtime unavailable")
+	if a != nil {
+		if rt := a.pluginRT.Load(); rt != nil {
+			return rt.SetPluginEnabled(a.lifecycleCtx(), pluginID, enabled)
+		}
 	}
-	rt := a.pluginRT.Load()
-	if rt == nil {
-		return errors.New("plugin runtime unavailable")
-	}
-	return rt.SetPluginEnabled(a.lifecycleCtx(), pluginID, enabled)
+	return errors.New("plugin runtime unavailable")
 }
 
 func (a *app) handlePluginStateChanged(pluginID string, enabled bool) {
@@ -472,6 +472,8 @@ func (a *app) settingsDialogPluginSlots() *setdialog.PluginSlotsHost {
 		HasChildOverlay:    func(pluginID string) bool { return a.extUI.HasSettingsChildOverlay(pluginID) },
 		BuildSettings:      a.buildPluginSettings,
 		SettingsNavEntries: a.pluginSettingsNavEntries,
+		ApproveLocalDirect: a.approveLocalDirect,
+		RevokeLocalTrust:   func(pluginID string) error { return a.revokeLocalTrust(a.lifecycleCtx(), pluginID) },
 	}
 }
 

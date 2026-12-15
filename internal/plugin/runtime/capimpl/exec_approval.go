@@ -37,31 +37,6 @@ type execResult struct {
 	TimedOut bool   `json:"timedOut,omitempty"`
 }
 
-type approvalReqPayload struct {
-	Title       string          `json:"title"`
-	Summary     string          `json:"summary,omitempty"`
-	Description string          `json:"description,omitempty"`
-	Reason      string          `json:"reason,omitempty"`
-	Detail      string          `json:"detail,omitempty"`
-	Action      string          `json:"action,omitempty"`
-	Risk        string          `json:"risk,omitempty"`
-	ToolName    string          `json:"toolName,omitempty"`
-	Subject     string          `json:"subject,omitempty"`
-	AllowAlways bool            `json:"allowAlways,omitempty"`
-	DiffPath    string          `json:"diffPath,omitempty"`
-	DiffOld     string          `json:"diffOld,omitempty"`
-	DiffNew     string          `json:"diffNew,omitempty"`
-	Details     json.RawMessage `json:"details,omitempty"`
-	// Plugin 故意解析但永不采信，防止外部插件伪造核心命名空间绕过「以后不再问」。
-	Plugin string `json:"plugin,omitempty"`
-}
-
-type approveResult struct {
-	Approved bool   `json:"approved"`
-	Always   bool   `json:"always,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-}
-
 type humanReqPayload struct {
 	Kind             string          `json:"kind,omitempty"`
 	Title            string          `json:"title,omitempty"`
@@ -88,10 +63,11 @@ type humanRespResult struct {
 }
 
 func (r *Router) handleProcessExec(ctx context.Context, req capgate.Request, isEscalate bool) (json.RawMessage, error) {
-	tc, err := r.requireToolContext(req.CallID)
+	binding, err := r.resolveCallBinding(req)
 	if err != nil {
 		return nil, err
 	}
+	tc := cloneToolContextForRequest(binding.ToolCtx, req.CallID, "")
 	if !isSafePluginID(req.Caller.PluginID) {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid caller pluginId")
 	}
@@ -133,9 +109,10 @@ func (r *Router) handleProcessExec(ctx context.Context, req capgate.Request, isE
 			Reason:       reason,
 			Detail:       fullCmd,
 			Subject:      subject,
-			Plugin:       req.Caller.PluginID,
+			Plugin:       agent.FormatPluginGrantNamespace(req.Caller.PluginID, binding.EngineID),
 			AllowAlways:  allowAlways,
 			IsEscalation: isEscalate,
+			MustAskHuman: dec.MustAskHuman || isEscalate,
 		})
 		if aErr != nil {
 			return nil, mapApproveError(ctx, aErr)
@@ -156,59 +133,90 @@ func (r *Router) handleProcessExec(ctx context.Context, req capgate.Request, isE
 }
 
 func (r *Router) handleApprovalRequest(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
-	tc, err := r.requireToolContext(req.CallID)
+	binding, err := r.resolveCallBinding(req)
 	if err != nil {
 		return nil, err
 	}
 	if !isSafePluginID(req.Caller.PluginID) {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid caller pluginId")
 	}
-	var in approvalReqPayload
+	var in pluginapi.ApproveRequest
 	if err := decodePayload(req.Payload, &in); err != nil {
 		return nil, err
 	}
-	title := firstNonEmpty(in.Title, in.Action)
-	summary := firstNonEmpty(in.Summary, in.Description, title)
-	if title == "" && summary == "" {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "approval.request requires title or description")
+	if err := pluginapi.ValidateApproveRequest(in); err != nil {
+		return nil, err
 	}
-	if title == "" {
-		title = summary
+
+	tcCopy := cloneToolContextForRequest(binding.ToolCtx, req.CallID, in.RequestID)
+	if r.isMCPVerifiedBypass(req, binding, tcCopy, in) {
+		return marshalJSON(pluginapi.ApproveResult{Decision: pluginapi.ApproveDecisionAutoAllowed})
 	}
-	allowAlways := in.AllowAlways && strings.TrimSpace(in.Subject) != "" && !req.Caller.StewardActive
-	subject := strings.TrimSpace(in.Subject)
+
+	scope := tcCopy.Scope
+	if strings.TrimSpace(scope.DataDir) == "" && r.dataDir != "" {
+		scope.DataDir = r.dataDir
+	}
+	eval, err := evaluateStructuredApproval(scope, tcCopy, req.Caller, in)
+	if err != nil {
+		return nil, err
+	}
+	if eval.denied {
+		return marshalJSON(pluginapi.ApproveResult{
+			Decision: pluginapi.ApproveDecisionPolicyDeny,
+			Reason:   eval.denyReason,
+		})
+	}
+	if !eval.needAsk {
+		return marshalJSON(pluginapi.ApproveResult{Decision: pluginapi.ApproveDecisionAutoAllowed})
+	}
+
+	title := firstNonEmpty(in.Title, in.Action, string(in.Op))
+	summary := firstNonEmpty(in.Description, in.Command, firstNonEmpty(in.Paths...), title)
+	reason := firstNonEmpty(eval.reason, in.Reason, in.Description)
+	detail := firstNonEmpty(in.Command, strings.Join(cleanApprovalPaths(in.Paths), "\n"), strings.TrimSpace(string(in.Details)))
+	mustAsk := eval.mustAskHuman || in.ForceHuman
+	subject := strings.TrimSpace(eval.subject)
+	allowAlways := eval.allowAlways && subject != "" && !mustAsk && !eval.isEscalation && !req.Caller.StewardActive && !tcCopy.DisableAlwaysAllow
 	if !allowAlways {
 		subject = ""
 	}
-	// 硬安全不变量：强硬覆写 req.Plugin = caller.PluginID，彻底封堵伪造核心命名空间绕过「以后不再问」。
-	dec, aErr := tc.ApproveDecision(ctx, agent.ApprovalRequest{
-		ToolName:    firstNonEmpty(in.ToolName, in.Action, string(req.Capability)),
-		Title:       title,
-		Summary:     summary,
-		Reason:      firstNonEmpty(in.Reason, in.Description, in.Risk),
-		Detail:      firstNonEmpty(in.Detail, strings.TrimSpace(string(in.Details))),
-		DiffPath:    in.DiffPath,
-		DiffOld:     in.DiffOld,
-		DiffNew:     in.DiffNew,
-		Subject:     subject,
-		Plugin:      req.Caller.PluginID,
-		AllowAlways: allowAlways,
+	// 硬安全不变量：由宿主从权威绑定上下文构造 pluginID[/engineID] 命名空间，绝不采信插件伪造字段。
+	grantNS := agent.FormatPluginGrantNamespace(req.Caller.PluginID, binding.EngineID)
+	dec, aErr := tcCopy.ApproveDecision(ctx, agent.ApprovalRequest{
+		ToolName:     firstNonEmpty(in.ToolName, in.Action, string(req.Capability)),
+		Title:        title,
+		Summary:      summary,
+		Reason:       reason,
+		Detail:       detail,
+		DiffPath:     in.DiffPath,
+		DiffOld:      in.DiffOld,
+		DiffNew:      in.DiffNew,
+		Subject:      subject,
+		Plugin:       grantNS,
+		AllowAlways:  allowAlways,
+		IsEscalation: eval.isEscalation,
+		MustAskHuman: mustAsk,
 	})
 	if aErr != nil {
 		return nil, mapApproveError(ctx, aErr)
 	}
-	approved := dec == agent.DecisionAllowOnce || dec == agent.DecisionAlwaysAllow
-	return marshalJSON(approveResult{
-		Approved: approved,
-		Always:   dec == agent.DecisionAlwaysAllow,
-	})
+	outDec := pluginapi.ApproveDecisionDenied
+	switch dec {
+	case agent.DecisionAlwaysAllow:
+		outDec = pluginapi.ApproveDecisionAlwaysAllow
+	case agent.DecisionAllowOnce:
+		outDec = pluginapi.ApproveDecisionAllowOnce
+	}
+	return marshalJSON(pluginapi.ApproveResult{Decision: outDec})
 }
 
 func (r *Router) handleHumanRequest(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
-	tc, err := r.requireToolContext(req.CallID)
+	binding, err := r.resolveCallBinding(req)
 	if err != nil {
 		return nil, err
 	}
+	tc := cloneToolContextForRequest(binding.ToolCtx, req.CallID, "")
 	if tc.HumanRequester == nil {
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "human request channel unavailable")
 	}

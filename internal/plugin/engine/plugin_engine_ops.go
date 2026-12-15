@@ -239,7 +239,8 @@ func (e *PluginTurnEngine) OnSessionTruncated(ctx context.Context, sessionID str
 
 // OnSessionForked 向外部引擎发起原生 action="fork" 分叉同步。
 func (e *PluginTurnEngine) OnSessionForked(ctx context.Context, srcSessionID, dstSessionID string, keptTurns int) error {
-	return e.runLifecycleAction(ctx, dstSessionID, srcSessionID, "fork", keptTurns, 2*time.Second)
+	// 外部插件侧 session/fork RPC 预算为 10s，宿主超时对齐至 15s 留出冷启动余量，避免 2s 倒挂提前取消。
+	return e.runLifecycleAction(ctx, dstSessionID, srcSessionID, "fork", keptTurns, 15*time.Second)
 }
 
 // OnSessionDeleted 清理本引擎关联插件的会话持久化存储并撤销一次性重置标记。

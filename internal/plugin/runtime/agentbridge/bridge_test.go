@@ -45,18 +45,23 @@ func (t stubCoreTool) Execute(_ context.Context, _ *agent.ToolContext, _ json.Ra
 type fakeBinder struct {
 	mu           sync.Mutex
 	active       map[string]*agent.ToolContext
+	boundPlugins map[string]string
 	bindEvents   []string
 	unbindEvents []string
 }
 
 func newFakeBinder() *fakeBinder {
-	return &fakeBinder{active: make(map[string]*agent.ToolContext)}
+	return &fakeBinder{
+		active:       make(map[string]*agent.ToolContext),
+		boundPlugins: make(map[string]string),
+	}
 }
 
-func (f *fakeBinder) BindCall(callID string, tc *agent.ToolContext) {
+func (f *fakeBinder) BindCall(callID, pluginID, _ string, _ uint64, tc *agent.ToolContext) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.active[callID] = tc
+	f.boundPlugins[callID] = pluginID
 	f.bindEvents = append(f.bindEvents, callID)
 }
 
@@ -259,6 +264,9 @@ func TestExternalToolExecuteBindProgressAndRichResult(t *testing.T) {
 	}
 	if !boundInCall {
 		t.Fatal("expected CallBinder to have callID bound during invoker execution")
+	}
+	if gotPID := binder.boundPlugins["call-explicit-1"]; gotPID != "com.acme.jira" {
+		t.Fatalf("CallBinder pluginID = %q, want com.acme.jira", gotPID)
 	}
 	active, binds, unbinds := binder.counts()
 	if active != 0 || binds != 1 || unbinds != 1 {

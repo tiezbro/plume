@@ -5,6 +5,7 @@
 package workspace
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -100,8 +101,58 @@ func NormalizeWindowsPath(raw, goos string) string {
 	return p
 }
 
+// DecodeFileURI 将 file:// URI 解码为本地文件系统路径（兼容 POSIX 与 Windows /C:/... 或 UNC）；
+// 非 file:// 输入、含空字节或 POSIX 远端主机 URI 原样返回。
+func DecodeFileURI(raw string) string {
+	return decodeFileURIForOS(raw, runtime.GOOS)
+}
+
+func decodeFileURIForOS(raw, goos string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("file://") || !strings.EqualFold(trimmed[:len("file://")], "file://") {
+		return raw
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+		return raw
+	}
+	decodedPath := u.Path
+	if strings.ContainsRune(decodedPath, 0) || strings.ContainsRune(u.Host, 0) {
+		return raw
+	}
+	if goos == "windows" {
+		host := u.Host
+		if host != "" && !strings.EqualFold(host, "localhost") {
+			// 兼容省略第三个斜杠的 file://C:/... 以及 UNC file://server/share/...。
+			if len(host) == 2 && isASCIIAlpha(host[0]) && host[1] == ':' {
+				return strings.ToUpper(host[:1]) + ":" + strings.ReplaceAll(decodedPath, "/", `\`)
+			}
+			return `\\` + host + strings.ReplaceAll(decodedPath, "/", `\`)
+		}
+		if len(decodedPath) >= 3 && decodedPath[0] == '/' && isASCIIAlpha(decodedPath[1]) && decodedPath[2] == ':' &&
+			(len(decodedPath) == 3 || decodedPath[3] == '/') {
+			decodedPath = decodedPath[1:]
+		}
+		if decodedPath == "" {
+			return raw
+		}
+		return strings.ReplaceAll(decodedPath, "/", `\`)
+	}
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return raw
+	}
+	if decodedPath == "" {
+		return raw
+	}
+	return decodedPath
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 func expandAndAbsChecked(cwd, raw string) (string, bool) {
-	p := strings.TrimSpace(NormalizeWindowsPath(raw, runtime.GOOS))
+	p := strings.TrimSpace(NormalizeWindowsPath(DecodeFileURI(raw), runtime.GOOS))
 	if p == "" {
 		if cwd != "" {
 			return canonicalDepth(cwd, 0)

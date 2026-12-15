@@ -22,12 +22,11 @@ type ResolveRequest struct {
 
 // ResolveResult 描述白名单可执行文件探测结果、版本指纹与宿主环境诊断信息。
 type ResolveResult struct {
-	Found         bool     `json:"found"`
-	Path          string   `json:"path,omitempty"`
-	Fingerprint   string   `json:"fingerprint,omitempty"`
-	SSHEnvVar     string   `json:"sshEnvVar,omitempty"`
-	Platform      string   `json:"platform,omitempty"`
-	ProtectedDirs []string `json:"protectedDirs,omitempty"`
+	Found       bool   `json:"found"`
+	Path        string `json:"path,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	SSHEnvVar   string `json:"sshEnvVar,omitempty"`
+	Platform    string `json:"platform,omitempty"`
 }
 
 var (

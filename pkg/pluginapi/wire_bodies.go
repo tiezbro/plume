@@ -1,4 +1,4 @@
-// Plume v2 线协议各通道载荷的严格解码与边界校验器。
+// wire_bodies.go 承载 Plume v2 线协议各通道载荷的严格解码、边界校验器与统一审批契约模型。
 package pluginapi
 
 import (
@@ -420,4 +420,128 @@ func DecodeUIUnmountBody(raw json.RawMessage) (UIUnmountBody, error) {
 		out.MountSeq = seq
 	}
 	return out, nil
+}
+
+// ApproveOpKind 定义经 approval.request 向宿主发起的结构化操作类别。
+type ApproveOpKind string
+
+// ApproveOpRead 等常量声明合法的审批操作类别；缺失或未知值一律按 CodeInvalidArgument 拒绝。
+const (
+	ApproveOpRead    ApproveOpKind = "read"    // 文件/目录读取（走 EvaluateRead）
+	ApproveOpWrite   ApproveOpKind = "write"   // 文件写入/编辑/删除/移动（走 EvaluateWrite）
+	ApproveOpBash    ApproveOpKind = "bash"    // Shell/终端命令执行（走 EvaluateBash）
+	ApproveOpNetwork ApproveOpKind = "network" // 显式网络访问
+	ApproveOpConfirm ApproveOpKind = "confirm" // 显式人工确认（browser/image/ask_layer/humanCommand/高风险警告等）
+)
+
+// ValidApproveOpKind 判断 op 是否为协议声明的合法审批操作类别。
+func ValidApproveOpKind(op ApproveOpKind) bool {
+	switch op {
+	case ApproveOpRead, ApproveOpWrite, ApproveOpBash, ApproveOpNetwork, ApproveOpConfirm:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApproveEnforcement 声明调用方或外部 CLI 对命令执行所落实的沙箱/审批约束层级。
+type ApproveEnforcement string
+
+// EnforcementSandboxed 等常量声明合法的执行约束层级；空值表示由宿主按调用方上下文决定默认策略。
+const (
+	EnforcementSandboxed           ApproveEnforcement = "sandboxed"             // 调用方或宿主对命令落实工作区/只读沙箱
+	EnforcementUnsandboxed         ApproveEnforcement = "unsandboxed"           // 外部 CLI 无工作区沙箱，auto 下非只读命令须人审
+	EnforcementNativeAutoEscalated ApproveEnforcement = "native_auto_escalated" // 支持原生 auto 的 CLI 主动上报的回调，auto 下必走人审
+)
+
+// ValidApproveEnforcement 判断 enforcement 是否为合法的执行约束层级（空值按默认处理由宿主决定，返回 true）。
+func ValidApproveEnforcement(enforcement ApproveEnforcement) bool {
+	switch enforcement {
+	case "", EnforcementSandboxed, EnforcementUnsandboxed, EnforcementNativeAutoEscalated:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApproveDecisionKind 表示宿主对一次审批请求的权威裁决枚举。
+type ApproveDecisionKind string
+
+// ApproveDecisionAutoAllowed 等常量定义审批请求的 5 种终态裁决。
+const (
+	ApproveDecisionAutoAllowed ApproveDecisionKind = "auto_allowed"
+	ApproveDecisionAllowOnce   ApproveDecisionKind = "allow_once"
+	ApproveDecisionAlwaysAllow ApproveDecisionKind = "always_allow"
+	ApproveDecisionDenied      ApproveDecisionKind = "denied"
+	ApproveDecisionPolicyDeny  ApproveDecisionKind = "policy_denied"
+)
+
+// ValidApproveDecisionKind 判断 decision 是否为协议声明的合法审批裁决枚举。
+func ValidApproveDecisionKind(decision ApproveDecisionKind) bool {
+	switch decision {
+	case ApproveDecisionAutoAllowed, ApproveDecisionAllowOnce, ApproveDecisionAlwaysAllow,
+		ApproveDecisionDenied, ApproveDecisionPolicyDeny:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApproveRequest 描述经宿主统一审批能力（approval.request）发起的结构化权限裁决或显式人工确认请求。
+type ApproveRequest struct {
+	Op             ApproveOpKind      `json:"op"`
+	Enforcement    ApproveEnforcement `json:"enforcement,omitempty"`
+	RequestID      string             `json:"requestId,omitempty"`
+	Paths          []string           `json:"paths,omitempty"`
+	PathsTruncated int                `json:"pathsTruncated,omitempty"`
+	PathsComplete  *bool              `json:"pathsComplete,omitempty"`
+	Command        string             `json:"command,omitempty"`
+	CWD            string             `json:"cwd,omitempty"`
+	Escalate       bool               `json:"escalate,omitempty"`
+	ForceHuman     bool               `json:"forceHuman,omitempty"`
+	MCPVerified    bool               `json:"mcpVerified,omitempty"`
+	MCPConnection  string             `json:"mcpConnectionId,omitempty"`
+	Title          string             `json:"title"`
+	Description    string             `json:"description,omitempty"`
+	Reason         string             `json:"reason,omitempty"`
+	Action         string             `json:"action,omitempty"`
+	ToolName       string             `json:"toolName,omitempty"`
+	AllowAlways    bool               `json:"allowAlways,omitempty"`
+	Subject        string             `json:"subject,omitempty"`
+	DiffPath       string             `json:"diffPath,omitempty"`
+	DiffOld        string             `json:"diffOld,omitempty"`
+	DiffNew        string             `json:"diffNew,omitempty"`
+	Details        json.RawMessage    `json:"details,omitempty"`
+}
+
+// ValidateApproveRequest 校验审批请求的枚举合法性与截断计数边界（缺失或非法字段返回 CodeInvalidArgument）。
+func ValidateApproveRequest(req ApproveRequest) error {
+	if !ValidApproveOpKind(req.Op) {
+		return NewError(CodeInvalidArgument, "approval.request requires valid op")
+	}
+	if !ValidApproveEnforcement(req.Enforcement) {
+		return NewError(CodeInvalidArgument, "invalid approval.request enforcement")
+	}
+	if req.PathsTruncated < 0 {
+		return NewError(CodeInvalidArgument, "approval.request pathsTruncated must be non-negative")
+	}
+	return nil
+}
+
+// ApproveResult 是宿主统一审批通道返回的唯一权威裁决结果。
+type ApproveResult struct {
+	Decision ApproveDecisionKind `json:"decision"`
+	Reason   string              `json:"reason,omitempty"`
+}
+
+// IsApproved 报告本次审批裁决是否允许继续执行（auto_allowed / allow_once / always_allow）。
+func (r ApproveResult) IsApproved() bool {
+	return r.Decision == ApproveDecisionAutoAllowed ||
+		r.Decision == ApproveDecisionAllowOnce ||
+		r.Decision == ApproveDecisionAlwaysAllow
+}
+
+// IsAlways 报告本次审批是否以 always_allow 永久放行。
+func (r ApproveResult) IsAlways() bool {
+	return r.Decision == ApproveDecisionAlwaysAllow
 }

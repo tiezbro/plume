@@ -82,7 +82,7 @@ type probeTool struct {
 func (probeTool) Definition() llm.ToolDefinition {
 	return llm.ToolDefinition{Name: "capimpl_probe", Description: "test probe"}
 }
-func (probeTool) ReadOnly() bool { return false }
+func (probeTool) ReadOnly() bool { return true }
 func (p probeTool) Execute(ctx context.Context, tc *agent.ToolContext, _ json.RawMessage) agent.ToolOutput {
 	p.run(ctx, tc)
 	return agent.ToolOutput{Content: "done"}
@@ -492,7 +492,7 @@ func TestHumanRequestActionURLAndLabelValidation(t *testing.T) {
 			return workflow.HumanResponse{Payload: mustRaw(t, map[string]any{"answer": "done"})}, nil
 		},
 	}
-	r.BindCall(tc.CallID, tc)
+	r.BindCall(tc.CallID, caller.PluginID, "", 0, tc)
 	defer r.UnbindCall(tc.CallID)
 
 	// 1. 顶层合法 actionUrl + actionLabel 与字符串选项一起规范化写入 AskUserPayload JSON。

@@ -240,7 +240,7 @@ func (l *engineWireLauncher) handleRequest(ch *engineWireChild, env pluginapi.En
 		if err != nil {
 			return
 		}
-		sel, err := pluginapi.Negotiate(req.API, pluginapi.V2_1Range)
+		sel, err := pluginapi.Negotiate(req.API, pluginapi.V2_3Range)
 		if err != nil {
 			return
 		}
@@ -304,7 +304,7 @@ func setupEngineWireRuntime(t *testing.T, pluginID, helperBinName string) (*Runt
 
 	m := pluginapi.Manifest{
 		ManifestVersion: pluginapi.ManifestVersion, ID: pluginID, Version: "1.0.0",
-		DisplayName: pluginID, API: pluginapi.V2_1Range, Runtime: pluginapi.RuntimeNativeBin,
+		DisplayName: pluginID, API: pluginapi.V2_3Range, Runtime: pluginapi.RuntimeNativeBin,
 		Artifacts: map[string]pluginapi.Artifact{target: {Path: artPath, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(binBytes))}},
 		Engines:   []pluginapi.EngineDecl{{ID: "coder", DisplayName: "Coder Engine"}},
 		Capabilities: []pluginapi.CapabilityGrant{
@@ -356,8 +356,8 @@ func TestEngineWiringProcStdioRoutingAndInstanceCloseCleanup(t *testing.T) {
 	launcher.mu.Lock()
 	sel := launcher.selectedAPI[pluginID]
 	launcher.mu.Unlock()
-	if sel.Major != 2 || sel.Minor != 1 {
-		t.Fatalf("expected negotiated protocol 2.1, got %s", sel.String())
+	if sel.Major != 2 || sel.Minor != 3 {
+		t.Fatalf("expected negotiated protocol 2.3, got %s", sel.String())
 	}
 
 	// 2. 验证 InvokeCapability 克隆 Binaries 白名单（白名单内放行，白名单外拒绝）。
@@ -388,9 +388,12 @@ func TestEngineWiringProcStdioRoutingAndInstanceCloseCleanup(t *testing.T) {
 	spawnEnv, err := ch.callCapability(pluginapi.CapProcessStdio, "spawn", "", "", procstdio.SpawnRequest{
 		Binary: helperName, OverridePath: helperPath,
 		Args: []string{"-test.run=^TestEngineWiringHelperProcess$"},
-		Env:  map[string]string{engineWiringHelperEnv: "hold"}, SandboxMode: procstdio.SandboxModeNone,
+		Env:  map[string]string{engineWiringHelperEnv: "hold"}, SandboxMode: procstdio.SandboxModeWorkspaceWrite,
 	})
 	e2eMust(t, err, "plugin capability process.stdio/spawn")
+	if spawnEnv.Error != nil && spawnEnv.Error.Code == pluginapi.CodeIsolationUnavailable {
+		t.Skipf("OS isolation backend unavailable in current environment: %s", spawnEnv.Error.Message)
+	}
 	if spawnEnv.OK == nil || !*spawnEnv.OK || rt.ProcStdio().ActiveCount(pluginID) != 1 {
 		t.Fatalf("unexpected spawn result ok=%v err=%+v active=%d", spawnEnv.OK, spawnEnv.Error, rt.ProcStdio().ActiveCount(pluginID))
 	}
@@ -432,7 +435,7 @@ func TestEngineWiringTurnExecutionSteerCancelAndToolContextCapabilities(t *testi
 			return pluginapi.EngineTurnResult{}, err
 		}
 		appResp, err := ch.callCapability(pluginapi.CapApprovalRequest, "request", req.TurnID, req.SessionID, map[string]any{
-			"title": "Approve Deploy", "summary": "Run deployment step", "plugin": "plume.core",
+			"op": "confirm", "title": "Approve Deploy", "description": "Run deployment step", "plugin": "plume.core",
 		})
 		if err != nil || appResp.OK == nil || !*appResp.OK {
 			capErrCh <- errors.New("approval.request failed")
@@ -468,7 +471,7 @@ func TestEngineWiringTurnExecutionSteerCancelAndToolContextCapabilities(t *testi
 		approvedPlugin = req.Plugin
 		return agent.DecisionAllowOnce, nil
 	})
-	rt.BindTurnToolContext("turn-wire-1", tc)
+	rt.BindTurnToolContext("turn-wire-1", pluginID, "coder", 0, tc)
 
 	var (
 		evMu   sync.Mutex
@@ -524,8 +527,9 @@ func TestEngineWiringTurnExecutionSteerCancelAndToolContextCapabilities(t *testi
 		outcome.out.CacheReadTokens != 20 || outcome.out.CacheWriteTokens != 5 {
 		t.Fatalf("unexpected EngineTurnResult: %+v", outcome.out)
 	}
-	if approvedPlugin != pluginID || askedQuestion != "Proceed with migration?" {
-		t.Fatalf("unexpected tool context dispatch: approvedPlugin=%q askedQuestion=%q", approvedPlugin, askedQuestion)
+	wantNS := agent.FormatPluginGrantNamespace(pluginID, "coder")
+	if approvedPlugin != wantNS || askedQuestion != "Proceed with migration?" {
+		t.Fatalf("unexpected tool context dispatch: approvedPlugin=%q (want %q) askedQuestion=%q", approvedPlugin, wantNS, askedQuestion)
 	}
 	evMu.Lock()
 	gotEvents := append([]pluginapi.EngineTurnEvent(nil), events...)
@@ -537,7 +541,7 @@ func TestEngineWiringTurnExecutionSteerCancelAndToolContextCapabilities(t *testi
 	// UnbindTurnToolContext 后，旧 turnID 发起 approval.request / human.request 必须拒绝。
 	rt.UnbindTurnToolContext("turn-wire-1")
 	ch := launcher.child(pluginID)
-	afterApp, err := ch.callCapability(pluginapi.CapApprovalRequest, "request", "turn-wire-1", "sess-turn-1", map[string]any{"title": "After Unbind"})
+	afterApp, err := ch.callCapability(pluginapi.CapApprovalRequest, "request", "turn-wire-1", "sess-turn-1", map[string]any{"op": "confirm", "title": "After Unbind"})
 	e2eMust(t, err, "call approval after unbind")
 	if afterApp.OK != nil && *afterApp.OK {
 		t.Fatal("approval.request must fail after UnbindTurnToolContext")
@@ -561,12 +565,16 @@ func TestEngineWiringDisableAndRuntimeCloseReapProcStdio(t *testing.T) {
 	spawnPayload, err := json.Marshal(procstdio.SpawnRequest{
 		Binary: helperName, OverridePath: helperPath,
 		Args: []string{"-test.run=^TestEngineWiringHelperProcess$"},
-		Env:  map[string]string{engineWiringHelperEnv: "hold"}, SandboxMode: procstdio.SandboxModeNone,
+		Env:  map[string]string{engineWiringHelperEnv: "hold"}, SandboxMode: procstdio.SandboxModeWorkspaceWrite,
 	})
 	e2eMust(t, err, "marshal spawn")
 
 	// 1. 停用插件时同步注销引擎、触发 providersChanged 回调并回收该插件受控子进程。
 	_, err = rt.InvokeCapability(ctx, pluginID, pluginapi.CapProcessStdio, "spawn", "", spawnPayload)
+	var isoErr *pluginapi.Error
+	if errors.As(err, &isoErr) && isoErr.Code == pluginapi.CodeIsolationUnavailable {
+		t.Skipf("OS isolation backend unavailable in current environment: %s", isoErr.Message)
+	}
 	e2eMust(t, err, "spawn before disable")
 	e2eMust(t, rt.SetPluginEnabled(ctx, pluginID, false), "disable engine plugin")
 	provID := extproviders.AgentID(pluginID, "coder")

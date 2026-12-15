@@ -58,7 +58,11 @@ func TestAgentRegistryCommandsForCWDAndInvalidation(t *testing.T) {
 		}
 	})
 
-	if _, err := hub.SyncPlugin("com.plumeai.codex", EnginePluginMeta{}, []pluginapi.EngineDecl{{ID: "codex", DisplayName: "Codex"}}); err != nil {
+	if _, err := hub.SyncPlugin("com.plumeai.codex", EnginePluginMeta{}, []pluginapi.EngineDecl{{
+		ID:           "codex",
+		DisplayName:  "Codex",
+		Capabilities: pluginapi.EngineCapabilities{CWDCommands: true},
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	_ = hub.AllEngineModels()
@@ -81,6 +85,8 @@ func TestAgentRegistryCommandsForCWDAndInvalidation(t *testing.T) {
 	}
 
 	hub.OnProviderChanged("com.plumeai.codex")
+	// OnProviderChanged 会清空就绪态；重新加载就绪后再查 CWD 命令应重新拉取最新目录命令。
+	_ = hub.AllEngineModels()
 	_ = hub.SlashCommands(provID, "/ws/proj-a")
 	select {
 	case <-notify:
@@ -120,7 +126,11 @@ func TestAgentRegistryCommandsForCWDLegacyGateNegativeCacheAndABAGuard(t *testin
 		known:             map[string]bool{"legacy.plug": true},
 	}
 	hub := NewAgentRegistry(AgentRegistryConfig{Invoker: fInv})
-	_, _ = hub.SyncPlugin("legacy.plug", EnginePluginMeta{}, []pluginapi.EngineDecl{{ID: "codex", DisplayName: "Codex"}})
+	_, _ = hub.SyncPlugin("legacy.plug", EnginePluginMeta{}, []pluginapi.EngineDecl{{
+		ID:           "codex",
+		DisplayName:  "Codex",
+		Capabilities: pluginapi.EngineCapabilities{CWDCommands: true},
+	}})
 	_ = hub.AllEngineModels()
 	provID := AgentID("legacy.plug", "codex")
 	for range 5 {
@@ -152,7 +162,11 @@ func TestAgentRegistryCommandsForCWDLegacyGateNegativeCacheAndABAGuard(t *testin
 		}, nil
 	}
 	hub2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2})
-	_, _ = hub2.SyncPlugin("old.plug", EnginePluginMeta{}, []pluginapi.EngineDecl{{ID: "codex", DisplayName: "Codex"}})
+	_, _ = hub2.SyncPlugin("old.plug", EnginePluginMeta{}, []pluginapi.EngineDecl{{
+		ID:           "codex",
+		DisplayName:  "Codex",
+		Capabilities: pluginapi.EngineCapabilities{CWDCommands: true},
+	}})
 	_ = hub2.AllEngineModels()
 	prov2 := AgentID("old.plug", "codex")
 	_ = hub2.SlashCommands(prov2, "/ws/p2")
@@ -206,8 +220,17 @@ func TestAgentRegistryCommandsForCWDLegacyGateNegativeCacheAndABAGuard(t *testin
 		}, nil
 	}
 	hub3 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv3})
-	_, _ = hub3.SyncPlugin("plug.a", EnginePluginMeta{}, []pluginapi.EngineDecl{{ID: "codex", DisplayName: "A"}})
-	_, _ = hub3.SyncPlugin("plug.b", EnginePluginMeta{}, []pluginapi.EngineDecl{{ID: "codex", DisplayName: "B"}})
+	_, _ = hub3.SyncPlugin("plug.a", EnginePluginMeta{}, []pluginapi.EngineDecl{{
+		ID:           "codex",
+		DisplayName:  "A",
+		Capabilities: pluginapi.EngineCapabilities{CWDCommands: true},
+	}})
+	_, _ = hub3.SyncPlugin("plug.b", EnginePluginMeta{}, []pluginapi.EngineDecl{{
+		ID:           "codex",
+		DisplayName:  "B",
+		Capabilities: pluginapi.EngineCapabilities{CWDCommands: true},
+	}})
+	_ = hub3.AllEngineModels()
 	provA := AgentID("plug.a", "codex")
 	provB := AgentID("plug.b", "codex")
 	bReady := make(chan struct{}, 2)
@@ -264,5 +287,81 @@ func TestAgentRegistryCommandsForCWDLegacyGateNegativeCacheAndABAGuard(t *testin
 	hub3.cwdCache.mu.Unlock()
 	if hasAfterRemoveB {
 		t.Fatal("RemovePlugin must clear cwd cache for removed plugin")
+	}
+}
+
+func TestAgentRegistrySlashCommandsGatedByCapabilityAndReadiness(t *testing.T) {
+	var cwdCalls atomic.Int32
+	inv := newFakeEngineInvoker()
+	inv.listFn = func(_ context.Context, _ string, req pluginapi.EngineModelsRequest) (pluginapi.EngineModelsResponse, error) {
+		if req.CWD != "" {
+			cwdCalls.Add(1)
+			return pluginapi.EngineModelsResponse{
+				Commands: []pluginapi.EngineSlashCommand{{EngineID: req.EngineID, Name: "cwd-only"}},
+			}, nil
+		}
+		if req.EngineID == "broken" {
+			return pluginapi.EngineModelsResponse{}, errors.New("cli not installed")
+		}
+		return pluginapi.EngineModelsResponse{
+			Models: []pluginapi.EngineModel{
+				{EngineID: "no-cwd", ModelID: "m-no-cwd", Name: "NoCWD"},
+			},
+			Commands: []pluginapi.EngineSlashCommand{
+				{EngineID: "no-cwd", Name: "global-help", Description: "cached global"},
+			},
+		}, nil
+	}
+
+	hub := NewAgentRegistry(AgentRegistryConfig{Invoker: inv})
+	hub.SetBaseContext(t.Context())
+	_, err := hub.SyncPlugin("com.plumeai.acp", EnginePluginMeta{}, []pluginapi.EngineDecl{
+		{ID: "no-cwd", DisplayName: "NoCWD", Capabilities: pluginapi.EngineCapabilities{CWDCommands: false}},
+		{ID: "idle-cwd", DisplayName: "IdleCWD", Capabilities: pluginapi.EngineCapabilities{CWDCommands: true}},
+		{ID: "broken", DisplayName: "BrokenCWD", Capabilities: pluginapi.EngineCapabilities{CWDCommands: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 声明 CWDCommands=false 的已就绪引擎：仅返回全局缓存命令，绝不发 ListEngineModels(CWD) RPC。
+	noCWDID := AgentID("com.plumeai.acp", "no-cwd")
+	_, _ = hub.RefreshAgent(context.Background(), noCWDID, "")
+	for range 5 {
+		got := hub.SlashCommands(noCWDID, "/ws/project")
+		if len(got) != 1 || got[0].Name != "global-help" {
+			t.Fatalf("CWDCommands=false 应直接返回全局缓存命令，got=%+v", got)
+		}
+	}
+
+	// 2. 未就绪（idle）与失败（error）引擎即使声明 CWDCommands=true，也不得触发后台自动 CWD 探测。
+	idleID := AgentID("com.plumeai.acp", "idle-cwd")
+	brokenID := AgentID("com.plumeai.acp", "broken")
+	_, _ = hub.RefreshAgent(context.Background(), brokenID, "")
+	for range 5 {
+		if got := hub.SlashCommands(idleID, "/ws/project"); len(got) != 0 {
+			t.Fatalf("未就绪 idle 引擎不应触发 CWD 探测或编造命令，got=%+v", got)
+		}
+		if got := hub.SlashCommands(brokenID, "/ws/project"); len(got) != 0 {
+			t.Fatalf("错误态 error 引擎不应触发 CWD 探测，got=%+v", got)
+		}
+	}
+
+	hub.cwdCache.mu.Lock()
+	inflightCount := len(hub.cwdCache.inflight)
+	hub.cwdCache.mu.Unlock()
+	if cwdCalls.Load() != 0 || inflightCount != 0 {
+		t.Fatalf("门控拒绝路径不得发起任何 CWD RPC：calls=%d inflight=%d", cwdCalls.Load(), inflightCount)
+	}
+
+	// 3. 验证 AgentInfo.CommandLookupCWD 仅在 Ready && CWDCommands 时放行工作目录。
+	if got := (AgentInfo{Status: AgentStatusReady, Capabilities: pluginapi.EngineCapabilities{CWDCommands: true}}).CommandLookupCWD("/ws/p"); got != "/ws/p" {
+		t.Fatalf("Ready+CWDCommands 应返回原目录，got=%q", got)
+	}
+	if got := (AgentInfo{Status: AgentStatusIdle, Capabilities: pluginapi.EngineCapabilities{CWDCommands: true}}).CommandLookupCWD("/ws/p"); got != "" {
+		t.Fatalf("Idle 引擎 CommandLookupCWD 应返回空串，got=%q", got)
+	}
+	if got := (AgentInfo{Status: AgentStatusReady, Capabilities: pluginapi.EngineCapabilities{CWDCommands: false}}).CommandLookupCWD("/ws/p"); got != "" {
+		t.Fatalf("不支持 CWDCommands 时 CommandLookupCWD 应返回空串，got=%q", got)
 	}
 }

@@ -547,7 +547,7 @@ func (s capextStewardOps) RespondApproval(ctx context.Context, pid, sid, approva
 		}
 		scope := sidebarproj.ScopeForSession(&s.app.App, pa.Req.SessionID)
 		scope.DataDir = cmp.Or(strings.TrimSpace(scope.DataDir), s.dataDir)
-		if isEsc, isDataDir := agent.IsProtectedApproval(scope, pa.Req); pa.Req.IsEscalation || isEsc || isDataDir {
+		if isEsc, isDataDir := agent.IsProtectedApproval(scope, pa.Req); pa.Req.IsEscalation || pa.Req.MustAskHuman || isEsc || isDataDir {
 			return fmt.Errorf("steward cannot approve escalation or protected data-dir request: %w", os.ErrPermission)
 		}
 		if pa.Req.RecordAnswerer != nil {

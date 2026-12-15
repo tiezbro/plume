@@ -307,6 +307,14 @@ func mapApproveError(ctx context.Context, err error) error {
 	if ctx != nil && ctx.Err() != nil {
 		return capgate.ContextError(ctx)
 	}
+	// 审批卡内置 5 分钟超时通过包装 context.DeadlineExceeded 回传；必须映射为 CodeDeadlineExceeded，
+	// 避免退化成 CodeHandlerError 后被 ACP 插件误转成 reject_once。
+	if errors.Is(err, context.DeadlineExceeded) {
+		return pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "approval timed out: "+err.Error())
+	}
+	if errors.Is(err, context.Canceled) {
+		return pluginapi.NewError(pluginapi.CodeCancelled, "approval cancelled: "+err.Error())
+	}
 	return pluginapi.NewError(pluginapi.CodeHandlerError, "approval failed: "+err.Error())
 }
 

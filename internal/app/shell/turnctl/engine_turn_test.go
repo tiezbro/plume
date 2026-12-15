@@ -78,7 +78,7 @@ func (m *mockEngineRunner) ResolveEngine(agentID string) (string, string, bool) 
 	}
 	return m.pluginID, m.engineID, true
 }
-func (m *mockEngineRunner) BindTurnToolContext(turnID string, tc *agent.ToolContext) {
+func (m *mockEngineRunner) BindTurnToolContext(turnID, _, _ string, _ uint64, tc *agent.ToolContext) {
 	m.mu.Lock()
 	m.bound[turnID] = tc
 	m.mu.Unlock()

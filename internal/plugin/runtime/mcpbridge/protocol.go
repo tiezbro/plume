@@ -65,10 +65,15 @@ type mcpInitializeResult struct {
 	Instructions    string          `json:"instructions,omitempty"`
 }
 
+type mcpToolAnnotations struct {
+	ReadOnlyHint bool `json:"readOnlyHint,omitempty"`
+}
+
 type mcpTool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string              `json:"name"`
+	Description string              `json:"description,omitempty"`
+	InputSchema map[string]any      `json:"inputSchema"`
+	Annotations *mcpToolAnnotations `json:"annotations,omitempty"`
 }
 
 type mcpToolsListResult struct {
@@ -177,13 +182,31 @@ func (s *Server) handleToolsList(w http.ResponseWriter, rc requestContext, req r
 				"properties": map[string]any{},
 			}
 		}
+		var annotations *mcpToolAnnotations
+		if isToolListReadOnlyHint(rc.reg, def.Name, rc.active) {
+			annotations = &mcpToolAnnotations{ReadOnlyHint: true}
+		}
 		tools = append(tools, mcpTool{
 			Name:        codec.Encode(def.Name),
 			Description: def.Description,
 			InputSchema: schema,
+			Annotations: annotations,
 		})
 	}
 	writeRPCResult(w, rc.routeID, req.ID, mcpToolsListResult{Tools: tools})
+}
+
+// isToolListReadOnlyHint 判断工具在 MCP tools/list 中是否应标注 readOnlyHint=true：
+// 仅对静态只读工具或顶层 Plan 模式下明确放行的 submit_plan 返回 true，避免普通写工具被误放行。
+func isToolListReadOnlyHint(reg *agent.Registry, toolName string, active *activeTurn) bool {
+	if active != nil && isPlanModeSubmitAllowed(toolName, active.isTopLevel, active.planMode) {
+		return true
+	}
+	if reg == nil {
+		return false
+	}
+	tool, ok := reg.Lookup(toolName)
+	return ok && tool != nil && tool.ReadOnly()
 }
 
 func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requestContext, req rpcRequest) {
@@ -220,8 +243,9 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requ
 	codec := llm.NewToolNameCodec(defs, nil)
 	canonicalName := codec.Decode(name)
 
-	// 编码与 tools/list 共用实际可见范围，查找时保留上下文收紧只读后按入参返回拒绝结果的语义。
-	callOpts.ReadOnly = rc.active.readOnly
+	// 编码与 tools/list 共用实际可见范围：仅在启动只读且当前仍未解锁时过滤写工具；
+	// 初始可写但运行期收紧只读时保留按入参返回拒绝结果的语义，同会话 Plan 获批解锁后放行写工具。
+	callOpts.ReadOnly = rc.active.readOnly && effectiveReadOnly
 	tool, found := rc.reg.LookupFor(rc.sessionID, canonicalName, BuildToolFilterWithOptions(callOpts))
 	if !found || tool == nil {
 		writeRPCError(w, rc.routeID, req.ID, rpcCodeInvalidParams, fmt.Sprintf("tool not available: %s", canonicalName))
@@ -262,8 +286,9 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requ
 	tcCopy.CallID = s.nextCallID()
 	tcCopy.CurrentToolInput = argsRaw
 	tcCopy.UpdatedToolInput = nil
-	if effectiveReadOnly {
-		tcCopy.EffectiveReadOnly = true
+	tcCopy.EffectiveReadOnly = effectiveReadOnly
+	if rc.active.planAutoPerm.Load() && !tcCopy.PermissionTightened && !tcCopy.DisableAlwaysAllow && tcCopy.Permission == agent.PermissionAsk {
+		tcCopy.Permission = agent.PermissionAuto
 	}
 
 	execCtx, execCancel := deriveTurnExecContext(r.Context(), rc.active.turnCtx)
@@ -275,11 +300,15 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requ
 		}
 	}
 
+	wasPlanReadOnly := planSubmitAllowed && effectiveReadOnly
 	var out agent.ToolOutput
 	if rc.execFn != nil {
 		out = rc.execFn(execCtx, &tcCopy, canonicalName, argsRaw)
 	} else {
 		out = executeDirectWithHooks(execCtx, rc.reg, tool, &tcCopy, canonicalName, argsRaw, planSubmitAllowed)
+	}
+	if wasPlanReadOnly && !out.IsError && out.Terminate == "" && !rc.active.effectiveReadOnly() {
+		out.Content = appendExternalPlanApprovedNote(out.Content)
 	}
 	writeRPCResult(w, rc.routeID, req.ID, toolOutputToMCPResult(out))
 }

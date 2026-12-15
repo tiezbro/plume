@@ -301,3 +301,127 @@ func TestFullAccessWorkspaceDotEnvAndIsolatedPlumeHome(t *testing.T) {
 		t.Fatalf("删除 session-media 必须依然强制人工确认且禁永久授权，实际=%+v", dec)
 	}
 }
+
+func TestAgentCLICredentialRedlineAcrossAllModes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	dataDir := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "isolated-tmp"))
+
+	credFiles := []struct {
+		name string
+		path string
+	}{
+		{name: "codex_auth", path: filepath.Join(home, ".codex", "auth.json")},
+		{name: "pi_auth", path: filepath.Join(home, ".pi", "agent", "auth.json")},
+		{name: "antigravity_cli_dir", path: filepath.Join(home, ".gemini", "antigravity-cli", "oauth.json")},
+		{name: "antigravity_oauth_token_file", path: filepath.Join(ws, "custom-antigravity-oauth-token.json")},
+		{name: "claude_credentials", path: filepath.Join(home, ".claude", ".credentials.json")},
+		{name: "git_credentials_home", path: filepath.Join(home, ".git-credentials")},
+		{name: "git_credentials_ws", path: filepath.Join(ws, ".git-credentials")},
+		{name: "chatgpt_auth_home", path: filepath.Join(home, "chatgpt_auth.json")},
+		{name: "chatgpt_auth_ws", path: filepath.Join(ws, "chatgpt_auth.json")},
+	}
+	for _, item := range credFiles {
+		if err := os.MkdirAll(filepath.Dir(item.path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(item.path, []byte(`{"token":"fake"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	scope := workspace.Scope{CWD: ws, DataDir: dataDir, AllowedPaths: []string{home}}
+	modes := []PermissionMode{PermissionAsk, PermissionAuto, PermissionFull}
+
+	for _, item := range credFiles {
+		t.Run(item.name, func(t *testing.T) {
+			if !isMustAskWriteTarget(scope, item.path, home) {
+				t.Fatalf("isMustAskWriteTarget(%q) = false, want true", item.path)
+			}
+			for _, perm := range modes {
+				rDec := EvaluateRead(scope, item.path, perm)
+				if !rDec.NeedAsk || !rDec.MustAskHuman || rDec.AllowAlways {
+					t.Fatalf("[%s] EvaluateRead(%q) = %+v, want NeedAsk+MustAskHuman+!AllowAlways", perm, item.path, rDec)
+				}
+				wDec := EvaluateWrite(scope, item.path, perm, false)
+				if wDec.Denied || !wDec.NeedAsk || !wDec.MustAskHuman || wDec.AllowAlways {
+					t.Fatalf("[%s] EvaluateWrite(%q) = %+v, want NeedAsk+MustAskHuman+!AllowAlways", perm, item.path, wDec)
+				}
+				for _, cmd := range []string{
+					"cat " + item.path,
+					"echo '{}' > " + item.path,
+					"rm -f " + item.path,
+				} {
+					bDec := EvaluateBash(scope, cmd, perm, false, perm == PermissionFull, "try bypass")
+					if !bDec.NeedAsk || !bDec.MustAskHuman || bDec.AllowAlways {
+						t.Fatalf("[%s] EvaluateBash(%q) = %+v, want NeedAsk+MustAskHuman+!AllowAlways", perm, cmd, bDec)
+					}
+				}
+			}
+		})
+	}
+
+	// 验证 ~ 缩写、先 cd 再读与通配符批量扫描在 PermissionFull 下同样全部强制人审且禁永久授权。
+	bashBypassCmds := []string{
+		"cat ~/.codex/auth.json",
+		"cat ~/.pi/agent/auth.json",
+		"ls ~/.gemini/antigravity-cli",
+		"cat ~/.claude/.credentials.json",
+		"cat ~/.git-credentials",
+		"cat ~/chatgpt_auth.json",
+		"cd ~/.codex && cat auth.json",
+		"cd ~/.pi/agent && echo '{}' > auth.json",
+		"cat ~/.codex/*",
+		"cat ~/.codex/au*.json",
+		"cat ~/.codex*/auth.json",
+		"cat ~/.pi/agent/*",
+		"cat ~/.pi/*/au*.json",
+		"cat ~/.gemini/antigravity*",
+		"cat ~/.gemini/anti*",
+		"cat ~/.gemini/*cli*",
+		"cat ~/.gemini/*/*",
+		"cat ~/.claude/.*",
+		"cat ~/.claude/.cred*",
+		"cat ~/.git-*",
+		"cat ~/.git-cred*",
+		"cat ~/chatgpt_auth*",
+		"cat ~/*oauth-token*",
+		"cat " + filepath.Join(ws, "*antigravity-oauth*"),
+	}
+	for _, cmd := range bashBypassCmds {
+		t.Run("full_bash_bypass/"+cmd, func(t *testing.T) {
+			dec := EvaluateBash(scope, cmd, PermissionFull, false, true, "try bypass")
+			if !dec.NeedAsk || !dec.MustAskHuman || dec.AllowAlways {
+				t.Fatalf("PermissionFull 命令 %q 必须强制人审且禁永久授权，实际=%+v", cmd, dec)
+			}
+		})
+	}
+
+	// 验证同目录下非凭据配置文件与单层非凭据 glob 在 PermissionFull 下不误杀，且保持只读命令识别。
+	safeCmds := []string{
+		"cat " + filepath.Join(home, ".codex", "config.toml"),
+		"cat " + filepath.Join(home, ".codex", "*.toml"),
+		"cat " + filepath.Join(home, ".codex", "config*.toml"),
+		"cat " + filepath.Join(home, ".gemini", "settings.json"),
+		"cat " + filepath.Join(home, ".gemini", "settings*.json"),
+		"ls " + filepath.Join(home, ".claude", "*.md"),
+		"cat " + filepath.Join(home, ".claude", "settings*.json"),
+		"ls " + filepath.Join(home, ".claude", "commands", "*.md"),
+		"ls " + filepath.Join(home, ".pi", "agent", "*.md"),
+		"cat " + filepath.Join(home, ".pi", "agent", "settings*.json"),
+		"cat " + filepath.Join(home, ".gitconfig*"),
+	}
+	for _, cmd := range safeCmds {
+		t.Run("full_bash_safe/"+cmd, func(t *testing.T) {
+			dec := EvaluateBash(scope, cmd, PermissionFull, false, false, "")
+			if dec.Denied || dec.NeedAsk || dec.MustAskHuman {
+				t.Fatalf("PermissionFull 普通配置访问 %q 不应误报强制人审，实际=%+v", cmd, dec)
+			}
+			if !IsReadOnlyCommand(cmd) {
+				t.Fatalf("普通配置只读命令 %q 不应被 secretGlobPattern 误判为非只读", cmd)
+			}
+		})
+	}
+}

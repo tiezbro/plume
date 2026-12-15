@@ -50,7 +50,9 @@ type TranscriptViewport struct {
 	ReturnEndAt        time.Time
 	ReturnGoal         float32
 	HoldUntil          time.Time
+	SlackHoldUntil     time.Time
 	Slack              float32
+	OnHold             func()
 	UnreadWhileAway    int
 	QnavHovered        int
 	QnavCenter         int

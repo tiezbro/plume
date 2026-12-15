@@ -16,9 +16,9 @@ type ToolInvoker interface {
 	CallToolWithContext(ctx context.Context, qualifiedTool string, call pluginapi.ToolCall, onProgress func(pluginapi.ToolProgress)) (pluginapi.ToolResult, error)
 }
 
-// CallBinder 在单次外部工具执行期间将 callID 与当前 *agent.ToolContext 绑定，供反向能力网关回溯会话上下文。
+// CallBinder 在单次外部工具执行期间将 callID、调用方身份与当前 *agent.ToolContext 绑定，供反向能力网关回溯会话上下文。
 type CallBinder interface {
-	BindCall(callID string, tc *agent.ToolContext)
+	BindCall(callID, pluginID, engineID string, instanceGen uint64, tc *agent.ToolContext)
 	UnbindCall(callID string)
 }
 

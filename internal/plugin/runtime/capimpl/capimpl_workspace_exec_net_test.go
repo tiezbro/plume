@@ -64,7 +64,7 @@ func TestWorkspaceCASConflictReadOnlySymlinkAndScratchArtifact(t *testing.T) {
 		Artifacts:   scratchMgr.Artifacts(),
 		FileChanges: fcMgr,
 	}
-	r.BindCall("call-ws", tc)
+	r.BindCall("call-ws", caller.PluginID, "", 0, tc)
 	defer r.UnbindCall("call-ws")
 
 	// workspace.read / stat / list 与软链出界拒绝。
@@ -204,7 +204,7 @@ func TestWorkspaceDataDirApprovalOverrideAndHumanRequest(t *testing.T) {
 	}
 
 	runWithAgentToolContext(t, scope, agent.PermissionFull, false, approver, humanReq, func(ctx context.Context, tc *agent.ToolContext) {
-		r.BindCall(tc.CallID, tc)
+		r.BindCall(tc.CallID, caller.PluginID, "", 0, tc)
 		defer r.UnbindCall(tc.CallID)
 
 		// 1. 写入 Plume DataDir 即使在 PermissionFull 下也必须强制审批且 AllowAlways=false。
@@ -232,13 +232,15 @@ func TestWorkspaceDataDirApprovalOverrideAndHumanRequest(t *testing.T) {
 			raw, err := r.Invoke(ctx, capgate.Request{
 				Caller: caller, Capability: pluginapi.CapApprovalRequest, Action: "request", CallID: tc.CallID,
 				Payload: mustRaw(t, map[string]any{
+					"op":          pluginapi.ApproveOpConfirm,
 					"title":       "危险操作",
 					"subject":     "danger:op",
 					"allowAlways": true,
 					"plugin":      forged,
 				}),
 			})
-			if err != nil || !strings.Contains(string(raw), `"approved":true`) {
+			var res pluginapi.ApproveResult
+			if err != nil || json.Unmarshal(raw, &res) != nil || !res.IsApproved() {
 				t.Fatalf("approval.request failed: %s err=%v", raw, err)
 			}
 			if len(seenApprovals) != before+1 || seenApprovals[before].Plugin != caller.PluginID {
@@ -252,12 +254,14 @@ func TestWorkspaceDataDirApprovalOverrideAndHumanRequest(t *testing.T) {
 		rawSteward, err := r.Invoke(ctx, capgate.Request{
 			Caller: stewardCaller, Capability: pluginapi.CapApprovalRequest, Action: "request", CallID: tc.CallID,
 			Payload: mustRaw(t, map[string]any{
+				"op":          pluginapi.ApproveOpConfirm,
 				"title":       "Steward 代管审批",
 				"subject":     "steward:danger",
 				"allowAlways": true,
 			}),
 		})
-		if err != nil || !strings.Contains(string(rawSteward), `"approved":true`) {
+		var resSteward pluginapi.ApproveResult
+		if err != nil || json.Unmarshal(rawSteward, &resSteward) != nil || !resSteward.IsApproved() {
 			t.Fatalf("steward approval.request failed: %s err=%v", rawSteward, err)
 		}
 		if len(seenApprovals) != beforeSteward+1 || seenApprovals[beforeSteward].AllowAlways || seenApprovals[beforeSteward].Subject != "" || seenApprovals[beforeSteward].Plugin != caller.PluginID {
@@ -313,7 +317,7 @@ func TestWorkspaceWriteAliasUsesCASAndReadOnlyGuard(t *testing.T) {
 		Artifacts:   scratchMgr.Artifacts(),
 		FileChanges: fcMgr,
 	}
-	r.BindCall(tc.CallID, tc)
+	r.BindCall(tc.CallID, caller.PluginID, "", 0, tc)
 	defer r.UnbindCall(tc.CallID)
 
 	// 1. workspace.write 必须强制要求 ExpectedStamp 或 Create=true。

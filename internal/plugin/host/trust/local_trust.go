@@ -36,6 +36,7 @@ type LocalTrustRecord struct {
 	ArtifactSHA256 string   `json:"artifactSha256"`
 	UIAssetsDigest string   `json:"uiAssetsDigest,omitempty"`
 	DevMode        bool     `json:"devMode,omitempty"`
+	AllowDirect    bool     `json:"allowDirect,omitempty"`
 	GrantedCaps    []string `json:"grantedCaps,omitempty"`
 	ApprovedAt     string   `json:"approvedAt"`
 }
@@ -125,7 +126,8 @@ func OpenLocalTrustStore(path string) (*LocalTrustStore, error) {
 }
 
 // Verify 核验本地插件是否在信任表中且目录与指纹摘要匹配。
-// 未记录返回 local_approval_required；非 DevMode 且任一摘要变更返回 local_digest_changed；
+// 未记录返回 local_approval_required；命中非法的 AllowDirect && DevMode 组合直接按不可信拒绝；
+// 非 DevMode 或 AllowDirect 模式下任一摘要变更返回 local_digest_changed；
 // 来源目录与已批目录不一致返回 local_approval_required（即便 DevMode 亦禁止跨目录冒用）。
 func (s *LocalTrustStore) Verify(pluginID, originDir, manifestSHA, artifactSHA, uiDigest string) (LocalTrustRecord, error) {
 	if s == nil {
@@ -137,11 +139,18 @@ func (s *LocalTrustStore) Verify(pluginID, originDir, manifestSHA, artifactSHA, 
 	if !ok {
 		return LocalTrustRecord{}, pluginapi.NewError(pluginapi.CodeUntrusted, LocalTrustReasonRequired)
 	}
-	if normalizeLocalDir(rec.OriginDir) != normalizeLocalDir(originDir) {
+	if rec.AllowDirect && rec.DevMode {
+		// 因为本地直跑插件永远必须校验完整四元组指纹，严禁叠加 DevMode 跳过摘要校验，所以直接拒绝。
+		return LocalTrustRecord{}, pluginapi.NewError(pluginapi.CodeUntrusted, "direct execution cannot be combined with dev mode")
+	}
+	normRecDir := normalizeLocalDir(rec.OriginDir)
+	normOriginDir := normalizeLocalDir(originDir)
+	if normRecDir == "" || normRecDir != normOriginDir {
 		return LocalTrustRecord{}, pluginapi.NewError(pluginapi.CodeUntrusted, LocalTrustReasonRequired)
 	}
-	if !rec.DevMode {
-		if rec.ManifestSHA256 != manifestSHA || rec.ArtifactSHA256 != artifactSHA || rec.UIAssetsDigest != uiDigest {
+	if rec.AllowDirect || !rec.DevMode {
+		if rec.ManifestSHA256 == "" || rec.ArtifactSHA256 == "" ||
+			rec.ManifestSHA256 != manifestSHA || rec.ArtifactSHA256 != artifactSHA || rec.UIAssetsDigest != uiDigest {
 			return LocalTrustRecord{}, pluginapi.NewError(pluginapi.CodeUntrusted, LocalTrustReasonDigestChanged)
 		}
 	}
@@ -149,6 +158,7 @@ func (s *LocalTrustStore) Verify(pluginID, originDir, manifestSHA, artifactSHA, 
 }
 
 // Approve 写入或更新单条本地插件信任记录并原子持久化至磁盘。
+// 严禁 AllowDirect 与 DevMode 叠加；AllowDirect 记录必须提供完整 OriginDir、ManifestSHA256 与 ArtifactSHA256。
 func (s *LocalTrustStore) Approve(rec LocalTrustRecord) error {
 	if s == nil {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "local trust store is nil")
@@ -157,9 +167,16 @@ func (s *LocalTrustStore) Approve(rec LocalTrustRecord) error {
 	if id == "" {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "local trust record pluginId is required")
 	}
+	if rec.AllowDirect && rec.DevMode {
+		// 因为本地直跑必须绑定不可变完整指纹，严禁叠加 DevMode 跳过摘要校验，所以在写入源头即拒绝。
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "direct execution cannot be combined with dev mode")
+	}
 	cp := cloneLocalTrustRecord(rec)
 	cp.PluginID = id
 	cp.OriginDir = normalizeLocalDir(cp.OriginDir)
+	if cp.AllowDirect && (cp.OriginDir == "" || strings.TrimSpace(cp.ManifestSHA256) == "" || strings.TrimSpace(cp.ArtifactSHA256) == "") {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "direct execution local trust requires originDir, manifestSha256, and artifactSha256")
+	}
 	if strings.TrimSpace(cp.ApprovedAt) == "" {
 		cp.ApprovedAt = time.Now().UTC().Format(time.RFC3339)
 	}

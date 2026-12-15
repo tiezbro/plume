@@ -200,10 +200,9 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 }
 
 func (h *Host) hasAutoStartCandidatesLocked() bool {
-	launcherOK := h.launcher.Available()
 	for _, ep := range h.externals {
 		ep.mu.Lock()
-		eligible := ep.isAutoStartCandidateLocked() && (launcherOK || ep.current.Origin == OriginBuiltin)
+		eligible := ep.isAutoStartCandidateLocked() && h.launcherAvailableFor(ep.current)
 		ep.mu.Unlock()
 		if eligible {
 			return true
@@ -219,7 +218,10 @@ func candidateChanged(oldCand, cand *trust.DiscoveredPlugin) bool {
 		oldCand.Unsigned != cand.Unsigned ||
 		oldCand.LocalTrusted != cand.LocalTrusted ||
 		oldCand.LocalDevMode != cand.LocalDevMode ||
-		oldCand.ReservedPlumeAuthorized != cand.ReservedPlumeAuthorized
+		oldCand.ReservedPlumeAuthorized != cand.ReservedPlumeAuthorized ||
+		effectiveCandidateExecution(oldCand) != effectiveCandidateExecution(cand) ||
+		oldCand.TrustSource != cand.TrustSource ||
+		oldCand.DirectAuthorized != cand.DirectAuthorized
 }
 
 // compareSemverRelease 严格比较两个三段正式 SemVer 版本号（a < b 返 -1，a == b 返 0，a > b 返 1）。
@@ -387,11 +389,13 @@ func (h *Host) reconcileExistingPluginLocked(
 		existing.isStartingStillTrustedLocked(h)
 	oldUsable := oldTrustOK && (existing.activeInst != nil || oldStagedValid[cand.ID] || inFlightVerified)
 
-	// 2. 独立评估磁盘新候选 cand：本地信任内容被改或签名被篡改验签失败时立即隔离并强杀全代际实例。
+	// 2. 独立评估磁盘新候选 cand：本地信任内容被改、直跑失信/降级待审或签名被篡改验签失败时立即隔离并强杀全代际实例。
 	if cand.Disabled() {
 		localCompromised := oldCand != nil && oldCand.LocalTrusted && oldCand.DirPath == cand.DirPath
+		directCompromised := oldCand != nil && oldCand.DirectAuthorized &&
+			(cand.LocalTrustPending || cand.DisabledCode == pluginapi.CodeUntrusted)
 		sigTampered := cand.DisabledCode == pluginapi.CodeUntrusted && isSignatureTamperReason(cand.DisabledReason)
-		if !oldUsable || localCompromised || sigTampered {
+		if !oldUsable || localCompromised || directCompromised || sigTampered {
 			quarantineExistingLocked(existing, cand, toForceKill, toCancels)
 		}
 		return

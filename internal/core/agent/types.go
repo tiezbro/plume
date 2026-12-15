@@ -194,6 +194,7 @@ type ApprovalRequest struct {
 	ToolInput      json.RawMessage `json:"toolInput,omitempty"` // 当前工具调用原始/改写后入参，供外层审批护栏与 PermissionRequest 钩子核验
 	AllowAlways    bool            `json:"allowAlways,omitempty"`
 	IsEscalation   bool            `json:"isEscalation,omitempty"` // 显式标记提权审批，任何外层 tool.approve 钩子均不可改为放行
+	MustAskHuman   bool            `json:"mustAskHuman,omitempty"` // 显式标记强制人工确认（如凭据红线、持久化写入、高危警示），独立于提权语义且不可被钩子或永久授权绕过
 }
 
 // Approver 由宿主界面实现：阻塞等待人在审批卡上作答或 ctx 取消。
@@ -217,39 +218,40 @@ type ToolOutput struct {
 
 // ToolContext 为一次工具调用提供工作区边界、权限档、审批、资源路由与只读会话库访问。
 type ToolContext struct {
-	AnsweredBy         string
-	SessionID          string
-	TurnID             string
-	CallID             string
-	IsTopLevel         bool
-	Scope              workspace.Scope
-	Permission         PermissionMode
-	EffectiveReadOnly  bool // 计划模式开启或继承自父会话时为 true，本体强拒写工具并锁死只读沙箱
-	DisableAlwaysAllow bool // 为 true 时本轮禁止命中已有永久授权，也禁止新增永久授权（如 turn_only 收紧态）
-	OnOutput           func(chunk string)
-	Store              *session.Store
-	Scratch            *scratch.Manager
-	Artifacts          *scratch.ArtifactStore
-	Resources          *resources.Router
-	FileChanges        *filechanges.Manager
-	BgJobs             *bgjobs.Manager
-	Wakeups            *wakeups.Manager
-	Diagnostics        *diagnostics.Store
-	HasTool            func(name string) bool
-	HumanRequester     workflow.HumanRequester
-	LaunchPlanSession  workflow.PlanSessionLauncher
-	OnPlanApproved     func(enableAuto bool)
-	SoloToolCall       bool
-	CurrentToolInput   json.RawMessage // 当前正在执行的工具入参（含应用 UpdatedToolInput 后的最新值）
-	UpdatedToolInput   json.RawMessage // PreToolUse 钩子改写后的工具入参（可选）
-	approver           Approver
-	alwaysStore        *AlwaysAllowStore
-	alwaysMu           *sync.Mutex
-	alwaysAllow        map[string]bool
-	toolFilter         SessionToolFilter
-	observer           diagnostics.Observer
-	registry           *Registry
-	hooks              []Hook
+	AnsweredBy          string
+	SessionID           string
+	TurnID              string
+	CallID              string
+	IsTopLevel          bool
+	Scope               workspace.Scope
+	Permission          PermissionMode
+	PermissionTightened bool // 为 true 表示本轮权限曾被未信任工作区或策略收紧，严禁因 Plan 批准静默提权至 PermissionAuto
+	EffectiveReadOnly   bool // 计划模式开启或继承自父会话时为 true，本体强拒写工具并锁死只读沙箱
+	DisableAlwaysAllow  bool // 为 true 时本轮禁止命中已有永久授权，也禁止新增永久授权（如 turn_only 收紧态）
+	OnOutput            func(chunk string)
+	Store               *session.Store
+	Scratch             *scratch.Manager
+	Artifacts           *scratch.ArtifactStore
+	Resources           *resources.Router
+	FileChanges         *filechanges.Manager
+	BgJobs              *bgjobs.Manager
+	Wakeups             *wakeups.Manager
+	Diagnostics         *diagnostics.Store
+	HasTool             func(name string) bool
+	HumanRequester      workflow.HumanRequester
+	LaunchPlanSession   workflow.PlanSessionLauncher
+	OnPlanApproved      func(enableAuto bool)
+	SoloToolCall        bool
+	CurrentToolInput    json.RawMessage // 当前正在执行的工具入参（含应用 UpdatedToolInput 后的最新值）
+	UpdatedToolInput    json.RawMessage // PreToolUse 钩子改写后的工具入参（可选）
+	approver            Approver
+	alwaysStore         *AlwaysAllowStore
+	alwaysMu            *sync.Mutex
+	alwaysAllow         map[string]bool
+	toolFilter          SessionToolFilter
+	observer            diagnostics.Observer
+	registry            *Registry
+	hooks               []Hook
 }
 
 // AskHuman 通过 30 分钟非审批通道向用户发问或提交计划，不经权限模式、alwaysAllow 与审批钩子。
@@ -279,7 +281,7 @@ func (tc *ToolContext) EmitOutput(chunk string) {
 }
 
 // Approve 请求人工审批；按 Order 执行 tool.approve 洋葱链（plume.approval 默认 order=1000），
-// 并强校验提权与写 Plume 数据目录硬不变量、原 Reason/Detail 不可隐藏不变量及永久授权名单。
+// 并强校验提权、显式 MustAskHuman 与写 Plume 数据目录硬不变量、原 Reason/Detail 不可隐藏不变量及永久授权名单。
 func (tc *ToolContext) Approve(ctx context.Context, req ApprovalRequest) (bool, error) {
 	dec, err := tc.ApproveDecision(ctx, req)
 	return dec == DecisionAllowOnce || dec == DecisionAlwaysAllow, err

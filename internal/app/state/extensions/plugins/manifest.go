@@ -87,6 +87,8 @@ type PluginOverview struct {
 	Source            PluginSource
 	Origin            string // 插件发现来源："builtin" | "market" | "local" | "env"
 	Runtime           string // 插件运行轨道："builtin-contract" | "node" | "native-bin"
+	Execution         string // 插件执行模式："sandbox" | "direct"
+	TrustSource       string // 可信来源："official_key" | "local_fingerprint" | "sandbox_default"
 	LocalTrustPending bool   // 外部本地或开发插件是否等待首次授权或变更复审
 	Category          PluginCategory
 	Icon              *ui.SVG

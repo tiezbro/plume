@@ -18,10 +18,25 @@ const (
 )
 
 // AlwaysAllowGrant 表示一条由用户在审批卡确认保存的本机永久授权。
-// Plugin 为空表示 Plume 核心工具授权，非空表示对应插件授权。
+// Plugin 为空表示 Plume 核心工具授权，非空表示对应插件或「pluginID/engineID」多引擎命名空间授权。
 type AlwaysAllowGrant struct {
 	Subject string `json:"subject"`
 	Plugin  string `json:"plugin,omitempty"`
+}
+
+// FormatPluginGrantNamespace 规范化插件永久授权命名空间：
+// 普通或单引擎插件（engineID 为空）返回 pluginID；多引擎插件返回 "pluginID/engineID"，
+// 确保同一插件下的不同引擎不互借永久授权；pluginID 为空时返回核心空命名空间。
+func FormatPluginGrantNamespace(pluginID, engineID string) string {
+	p := strings.TrimRight(strings.TrimSpace(pluginID), "/")
+	if p == "" {
+		return ""
+	}
+	e := strings.Trim(strings.TrimSpace(engineID), "/")
+	if e == "" {
+		return p
+	}
+	return p + "/" + e
 }
 
 func normalizeGrant(g AlwaysAllowGrant) (AlwaysAllowGrant, bool) {
@@ -263,33 +278,39 @@ func (k *Kernel) sessionAlwaysMap(sessionID string) map[string]bool {
 }
 
 func (tc *ToolContext) hasAlwaysAllow(req ApprovalRequest) bool {
-	if tc == nil || tc.DisableAlwaysAllow || !req.AllowAlways || req.Subject == "" {
+	if tc == nil || tc.DisableAlwaysAllow || req.MustAskHuman || !req.AllowAlways {
 		return false
 	}
-	grant := AlwaysAllowGrant{Subject: req.Subject, Plugin: req.Plugin}
-	memKey := req.Plugin + "\x00" + req.Subject
+	grant, ok := normalizeGrant(AlwaysAllowGrant{Subject: req.Subject, Plugin: req.Plugin})
+	if !ok {
+		return false
+	}
 	if tc.alwaysStore != nil {
 		return tc.alwaysStore.Has(grant)
 	}
 	if tc.alwaysMu != nil {
+		memKey := grant.Plugin + "\x00" + grant.Subject
 		tc.alwaysMu.Lock()
-		ok := tc.alwaysAllow[memKey]
+		found := tc.alwaysAllow[memKey]
 		tc.alwaysMu.Unlock()
-		return ok
+		return found
 	}
 	return false
 }
 
 func (tc *ToolContext) saveAlwaysAllow(req ApprovalRequest) {
-	if tc == nil || tc.DisableAlwaysAllow || !req.AllowAlways || req.Subject == "" {
+	if tc == nil || tc.DisableAlwaysAllow || req.MustAskHuman || !req.AllowAlways {
 		return
 	}
-	grant := AlwaysAllowGrant{Subject: req.Subject, Plugin: req.Plugin}
-	memKey := req.Plugin + "\x00" + req.Subject
+	grant, ok := normalizeGrant(AlwaysAllowGrant{Subject: req.Subject, Plugin: req.Plugin})
+	if !ok {
+		return
+	}
 	if tc.alwaysStore != nil {
 		// 落盘失败不阻断本次已由人批准的执行；内存名单已更新。
 		_ = tc.alwaysStore.Grant(grant)
 	} else if tc.alwaysMu != nil {
+		memKey := grant.Plugin + "\x00" + grant.Subject
 		tc.alwaysMu.Lock()
 		tc.alwaysAllow[memKey] = true
 		tc.alwaysMu.Unlock()

@@ -249,7 +249,16 @@ func (p *peer) handleInboundRequest(env pluginapi.Envelope) error {
 		return nil
 	}
 	p.inFlight[ch]++
-	reqCtx, reqCancel := context.WithTimeout(p.sessionCtx, time.Duration(env.TimeoutMs)*time.Millisecond)
+	var reqCtx context.Context
+	var reqCancel context.CancelFunc
+	if env.Op == pluginapi.OpEngineTurnStart {
+		// 外部引擎流式回合的空闲与硬超时统一由宿主维护（支持人工审批/提问与带外 MCP 挂起期暂停硬超时），
+		// 插件侧仅绑定会话级可取消上下文，由宿主经 OpEngineTurnCancel / OpCancel 或断连驱动取消，
+		// 避免墙钟到达 env.TimeoutMs 时提前自杀导致宿主暂停硬超时失效。
+		reqCtx, reqCancel = context.WithCancel(p.sessionCtx)
+	} else {
+		reqCtx, reqCancel = context.WithTimeout(p.sessionCtx, time.Duration(env.TimeoutMs)*time.Millisecond)
+	}
 	p.activeInbound[env.ID] = reqCancel
 	// 因为同一 surfaceId 的 ui.mount / ui.unmount 必须严格按线序执行且不能阻塞 runReadLoop，
 	// 所以在单线程读环派生协程前原子获取该 surfaceId 的 FIFO 通道接力令牌。

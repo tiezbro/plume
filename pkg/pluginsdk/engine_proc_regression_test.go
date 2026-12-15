@@ -20,15 +20,15 @@ func TestApprovalRequestDefaultBudgetAndShorterDeadline(t *testing.T) {
 		ListModels: noopEngineHandler().ListModels,
 		RunTurn: func(_ context.Context, run EngineTurnRun) (pluginapi.EngineTurnResult, error) {
 			// 1. 无 deadline 的 ctx 必须给 approval.request 分配长预算（MaxTimeoutMs）。
-			res1, err := run.Approve(context.Background(), ApproveRequest{Title: "Deploy"})
-			if err != nil || !res1.Approved {
+			res1, err := run.Approve(context.Background(), ApproveRequest{Op: ApproveOpConfirm, Title: "Deploy"})
+			if err != nil || !res1.IsApproved() {
 				return pluginapi.EngineTurnResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "approve1 failed")
 			}
 			// 2. 带更短 deadline 的 ctx 必须尊重调用方更短截止时间。
 			shortCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			res2, err := run.Approve(shortCtx, ApproveRequest{Title: "Quick"})
-			if err != nil || !res2.Approved {
+			res2, err := run.Approve(shortCtx, ApproveRequest{Op: ApproveOpConfirm, Title: "Quick"})
+			if err != nil || !res2.IsApproved() {
 				return pluginapi.EngineTurnResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "approve2 failed")
 			}
 			return pluginapi.EngineTurnResult{StopReason: "done"}, nil
@@ -46,13 +46,13 @@ func TestApprovalRequestDefaultBudgetAndShorterDeadline(t *testing.T) {
 	if env1.Op != pluginapi.OpCapabilityRequest || env1.TimeoutMs != pluginapi.MaxTimeoutMs {
 		t.Fatalf("expected approval.request default timeoutMs=%d, got %d (env=%+v)", pluginapi.MaxTimeoutMs, env1.TimeoutMs, env1)
 	}
-	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: env1.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"approved":true}}`)})
+	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: env1.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"decision":"allow_once"}}`)})
 
 	env2 := h.read()
 	if env2.Op != pluginapi.OpCapabilityRequest || env2.TimeoutMs > 2000 || env2.TimeoutMs < pluginapi.MinTimeoutMs {
 		t.Fatalf("expected approval.request shorter deadline <=2000ms, got %d", env2.TimeoutMs)
 	}
-	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: env2.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"approved":true}}`)})
+	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: env2.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"decision":"auto_allowed"}}`)})
 
 	done := h.read()
 	if done.ID != "h:2" || done.OK == nil || !*done.OK {
@@ -319,19 +319,31 @@ func TestApproveAndAskHumanExtendedSDKFieldsRoundtrip(t *testing.T) {
 	mustNoErr(t, srv.Engine("eng", EngineHandler{
 		ListModels: noopEngineHandler().ListModels,
 		RunTurn: func(ctx context.Context, run EngineTurnRun) (pluginapi.EngineTurnResult, error) {
+			// 校验缺失 Op 或非法 Enforcement 在发送前即返回 CodeInvalidArgument。
+			var perr *pluginapi.Error
+			if _, badErr := run.Approve(ctx, ApproveRequest{Title: "Missing op"}); !errors.As(badErr, &perr) || perr.Code != pluginapi.CodeInvalidArgument {
+				return pluginapi.EngineTurnResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "expected CodeInvalidArgument for missing op")
+			}
 			app, err := run.Approve(ctx, ApproveRequest{
-				Title:       "Edit config",
-				Description: "Update port",
-				Reason:      "Required for local test",
-				Action:      "edit_file",
-				Risk:        "medium",
-				AllowAlways: true,
-				Subject:     "edit:config.yaml",
-				DiffPath:    "config.yaml",
-				DiffOld:     "port: 80\n",
-				DiffNew:     "port: 8080\n",
+				Op:            ApproveOpWrite,
+				Enforcement:   EnforcementSandboxed,
+				RequestID:     "req-edit-1",
+				Paths:         []string{"config.yaml"},
+				PathsComplete: pluginapi.BoolPtr(true),
+				CWD:           "/workspace",
+				ForceHuman:    true,
+				Title:         "Edit config",
+				Description:   "Update port",
+				Reason:        "Required for local test",
+				Action:        "edit_file",
+				ToolName:      "edit_file",
+				AllowAlways:   true,
+				Subject:       "edit:config.yaml",
+				DiffPath:      "config.yaml",
+				DiffOld:       "port: 80\n",
+				DiffNew:       "port: 8080\n",
 			})
-			if err != nil || !app.Approved || !app.Always {
+			if err != nil || !app.IsApproved() || !app.IsAlways() {
 				return pluginapi.EngineTurnResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "approve mismatch")
 			}
 			ask, err := run.AskHuman(ctx, AskHumanRequest{
@@ -364,11 +376,14 @@ func TestApproveAndAskHumanExtendedSDKFieldsRoundtrip(t *testing.T) {
 	if err := json.Unmarshal(appCap.Payload, &gotApp); err != nil {
 		t.Fatalf("unmarshal ApproveRequest failed: %v", err)
 	}
-	if gotApp.Reason != "Required for local test" || !gotApp.AllowAlways || gotApp.Subject != "edit:config.yaml" ||
+	if gotApp.Op != ApproveOpWrite || gotApp.Enforcement != EnforcementSandboxed || gotApp.RequestID != "req-edit-1" ||
+		len(gotApp.Paths) != 1 || gotApp.Paths[0] != "config.yaml" || gotApp.PathsComplete == nil || !*gotApp.PathsComplete ||
+		gotApp.CWD != "/workspace" || !gotApp.ForceHuman || gotApp.ToolName != "edit_file" ||
+		gotApp.Reason != "Required for local test" || !gotApp.AllowAlways || gotApp.Subject != "edit:config.yaml" ||
 		gotApp.DiffPath != "config.yaml" || gotApp.DiffOld != "port: 80\n" || gotApp.DiffNew != "port: 8080\n" {
 		t.Fatalf("ApproveRequest extended fields lost: %+v", gotApp)
 	}
-	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: appEnv.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"approved":true,"always":true}}`)})
+	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: appEnv.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"decision":"always_allow"}}`)})
 
 	askEnv := h.read()
 	askCap, err := pluginapi.DecodeCapabilityRequest(askEnv.Body)
@@ -395,10 +410,14 @@ func TestApproveAndAskHumanExtendedSDKFieldsRoundtrip(t *testing.T) {
 		t.Fatalf("turn failed: %+v err=%+v", done, done.Error)
 	}
 
-	// 验证零值字段遵循 omitempty，不破坏旧调用方精简载荷。
-	minApp, _ := json.Marshal(ApproveRequest{Title: "Simple"})
-	if string(minApp) != `{"title":"Simple"}` {
+	// 验证零值字段遵循 omitempty，且 ToolRun.Approve 同样拦截缺失 Op。
+	minApp, _ := json.Marshal(ApproveRequest{Op: ApproveOpConfirm, Title: "Simple"})
+	if string(minApp) != `{"op":"confirm","title":"Simple"}` {
 		t.Fatalf("ApproveRequest omitempty broken: %s", string(minApp))
+	}
+	var perr *pluginapi.Error
+	if _, err := (ToolRun{Host: &Host{}}).Approve(context.Background(), ApproveRequest{Title: "No op"}); !errors.As(err, &perr) || perr.Code != pluginapi.CodeInvalidArgument {
+		t.Fatalf("ToolRun.Approve missing op got %v, want CodeInvalidArgument", err)
 	}
 	minAsk, _ := json.Marshal(AskHumanRequest{Question: "Why?"})
 	if string(minAsk) != `{"question":"Why?"}` {

@@ -132,3 +132,121 @@ func TestAlwaysAllowRespectsMustAskHumanAndConcurrentRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestFormatPluginGrantNamespaceAndEngineIsolation(t *testing.T) {
+	cases := []struct {
+		pluginID string
+		engineID string
+		want     string
+	}{
+		{pluginID: "", engineID: "", want: ""},
+		{pluginID: "   ", engineID: "antigravity", want: ""},
+		{pluginID: "/", engineID: "antigravity", want: ""},
+		{pluginID: "com.plumeai.codex", engineID: "", want: "com.plumeai.codex"},
+		{pluginID: "com.plumeai.codex", engineID: "   ", want: "com.plumeai.codex"},
+		{pluginID: "com.plumeai.acp", engineID: "/", want: "com.plumeai.acp"},
+		{pluginID: "com.plumeai.acp", engineID: "antigravity", want: "com.plumeai.acp/antigravity"},
+		{pluginID: "com.plumeai.acp", engineID: "gemini", want: "com.plumeai.acp/gemini"},
+		{pluginID: " com.plumeai.acp/ ", engineID: " /cursor/ ", want: "com.plumeai.acp/cursor"},
+	}
+	for _, tc := range cases {
+		if got := FormatPluginGrantNamespace(tc.pluginID, tc.engineID); got != tc.want {
+			t.Errorf("FormatPluginGrantNamespace(%q, %q) = %q, want %q", tc.pluginID, tc.engineID, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	store := NewAlwaysAllowStore(dir)
+	nsAntigravity := FormatPluginGrantNamespace("com.plumeai.acp", "antigravity")
+	nsGemini := FormatPluginGrantNamespace("com.plumeai.acp", "gemini")
+	nsBare := FormatPluginGrantNamespace("com.plumeai.acp", "")
+
+	asked := 0
+	tc := &ToolContext{
+		SessionID:   "sess-multi-engine",
+		alwaysStore: store,
+		approver: func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
+			asked++
+			return DecisionAlwaysAllow, nil
+		},
+	}
+
+	// 1. 仅批准 com.plumeai.acp/antigravity 的永久授权，再次请求同引擎应命中缓存。
+	dec, err := tc.ApproveDecision(context.Background(), ApprovalRequest{
+		ToolName:    "acp.permission",
+		Subject:     "bash:git status",
+		Plugin:      nsAntigravity,
+		AllowAlways: true,
+	})
+	if err != nil || dec != DecisionAlwaysAllow || asked != 1 {
+		t.Fatalf("antigravity first grant got (%q, %v) asked=%d", dec, err, asked)
+	}
+	dec, err = tc.ApproveDecision(context.Background(), ApprovalRequest{
+		ToolName:    "acp.permission",
+		Subject:     "bash:git status",
+		Plugin:      nsAntigravity,
+		AllowAlways: true,
+	})
+	if err != nil || dec != DecisionAlwaysAllow || asked != 1 {
+		t.Fatalf("antigravity cached grant should not re-prompt: (%q, %v) asked=%d", dec, err, asked)
+	}
+
+	// 2. 同插件另一引擎（gemini）、裸插件名、核心命名空间均绝不能借用 antigravity 永久授权。
+	for _, otherNS := range []string{nsGemini, nsBare, ""} {
+		prevAsked := asked
+		if store.Has(AlwaysAllowGrant{Subject: "bash:git status", Plugin: otherNS}) {
+			t.Fatalf("namespace %q must not inherit grant from %q", otherNS, nsAntigravity)
+		}
+		gotDec, gotErr := tc.ApproveDecision(context.Background(), ApprovalRequest{
+			ToolName:    "acp.permission",
+			Subject:     "bash:git status",
+			Plugin:      otherNS,
+			AllowAlways: true,
+		})
+		if gotErr != nil || gotDec != DecisionAlwaysAllow || asked != prevAsked+1 {
+			t.Fatalf("namespace %q must trigger independent human prompt: (%q, %v) asked=%d->%d", otherNS, gotDec, gotErr, prevAsked, asked)
+		}
+	}
+
+	// 3. 核验 0600 落盘、重启加载以及按单引擎精准撤销不影响同插件其他引擎。
+	info, err := os.Stat(filepath.Join(dir, alwaysAllowFileName))
+	if err != nil {
+		t.Fatalf("always_allow.json 缺失：%v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("权限应为 0600，实际=%04o", info.Mode().Perm())
+	}
+	if err := store.Revoke(AlwaysAllowGrant{Subject: "bash:git status", Plugin: nsAntigravity}); err != nil {
+		t.Fatalf("Revoke antigravity 失败：%v", err)
+	}
+	reloaded := NewAlwaysAllowStore(dir)
+	if reloaded.Has(AlwaysAllowGrant{Subject: "bash:git status", Plugin: nsAntigravity}) {
+		t.Fatal("撤销后 antigravity 授权不应残留")
+	}
+	if !reloaded.Has(AlwaysAllowGrant{Subject: "bash:git status", Plugin: nsGemini}) {
+		t.Fatal("撤销 antigravity 不得误删同插件 gemini 授权")
+	}
+
+	// 4. 内存回退模式同样按 pluginID/engineID 严格隔离。
+	memAsked := 0
+	var memMu sync.Mutex
+	memTC := &ToolContext{
+		SessionID:   "sess-mem-multi-engine",
+		alwaysMu:    &memMu,
+		alwaysAllow: map[string]bool{},
+		approver: func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
+			memAsked++
+			return DecisionAlwaysAllow, nil
+		},
+	}
+	if _, err := memTC.ApproveDecision(context.Background(), ApprovalRequest{
+		Subject: "read:/tmp/repo", Plugin: nsAntigravity, AllowAlways: true,
+	}); err != nil || memAsked != 1 {
+		t.Fatalf("mem antigravity grant err=%v asked=%d", err, memAsked)
+	}
+	if _, err := memTC.ApproveDecision(context.Background(), ApprovalRequest{
+		Subject: "read:/tmp/repo", Plugin: nsGemini, AllowAlways: true,
+	}); err != nil || memAsked != 2 {
+		t.Fatalf("mem gemini must not borrow antigravity grant: err=%v asked=%d", err, memAsked)
+	}
+}

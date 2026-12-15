@@ -80,7 +80,7 @@ func TestCapimplWorkspaceGuardPermissionFullSymmetry(t *testing.T) {
 
 	// 1. PermissionFull 下写入非后门常规配置 ~/.gitconfig 应免弹窗放行；写入 ~/.zshrc 与 .git/hooks 仍强制拦截。
 	runWithAgentToolContext(t, scope, agent.PermissionFull, false, approver, nil, func(ctx context.Context, tc *agent.ToolContext) {
-		r.BindCall(tc.CallID, tc)
+		r.BindCall(tc.CallID, caller.PluginID, "", 0, tc)
 		defer r.UnbindCall(tc.CallID)
 
 		if _, err := r.Invoke(ctx, capgate.Request{

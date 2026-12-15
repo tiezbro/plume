@@ -216,7 +216,7 @@ func TestCapextAuditLoggingRedactsSecretsAndResolvesTurnAndRootSessionID(t *test
 	})
 
 	// 绑定活跃 ToolContext，验证审计日志准确提取 turnId 并向上归约 rootSessionID。
-	r.BindCall("call-99", &agent.ToolContext{
+	r.BindCall("call-99", "com.example.audit", "", 0, &agent.ToolContext{
 		SessionID: childSess.ID,
 		TurnID:    "turn-secret-Bearer sk-proj-1234567890abcdefghij",
 	})

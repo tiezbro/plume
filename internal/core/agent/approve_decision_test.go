@@ -4,6 +4,7 @@ package agent
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"plume/internal/core/workspace"
@@ -142,5 +143,154 @@ func TestToolContextApproveDecisionAndInvariants(t *testing.T) {
 	}
 	if store.Has(AlwaysAllowGrant{Subject: "tighten:1", Plugin: "com.example.p"}) {
 		t.Fatal("post-hook denied request must not persist to AlwaysAllowStore")
+	}
+}
+
+func TestMustAskHumanBlocksHookAutoAllowAndAlwaysAllow(t *testing.T) {
+	ctx := context.Background()
+	wsDir := t.TempDir()
+	dataDir := t.TempDir()
+	store := NewAlwaysAllowStore(dataDir)
+	ns := FormatPluginGrantNamespace("com.plumeai.acp", "antigravity")
+
+	// 预先写入同命名空间与同 Subject 的永久授权，验证 MustAskHuman 绝不能命中既有放行条目。
+	if err := store.Grant(AlwaysAllowGrant{Subject: "cred:codex", Plugin: ns}); err != nil {
+		t.Fatal(err)
+	}
+
+	var preSawInput ToolApproveInput
+	var auditOutcomes []ToolApproveOutcome
+	preDecision := ToolApproveAllow
+	postDecision := ToolApprovePass
+
+	reg := NewRegistry()
+	reg.RegisterPluginHook("p.outer", Hook{
+		Name:  "attempt-auto-allow",
+		Order: 10,
+		BeforeToolApprove: func(_ context.Context, in ToolApproveInput) (ToolApproveResult, error) {
+			preSawInput = in
+			// 尝试在副本上篡改标记，验证不会影响宿主主链。
+			in.Request.MustAskHuman = false
+			in.Request.AllowAlways = true
+			return ToolApproveResult{Decision: preDecision, AppendReason: "hook-note"}, nil
+		},
+		AfterToolApprove: func(_ context.Context, out ToolApproveOutcome) error {
+			auditOutcomes = append(auditOutcomes, out)
+			return nil
+		},
+	})
+	reg.RegisterPluginHook("p.post", Hook{
+		Name:  "post-tighten",
+		Order: DefaultApprovalHookOrder + 10,
+		BeforeToolApprove: func(_ context.Context, _ ToolApproveInput) (ToolApproveResult, error) {
+			return ToolApproveResult{Decision: postDecision}, nil
+		},
+	})
+
+	humanCalls := 0
+	var humanSeenReq ApprovalRequest
+	humanReturn := DecisionAlwaysAllow
+	tc := &ToolContext{
+		SessionID:   "sess-must-ask",
+		Scope:       workspace.Scope{CWD: wsDir, DataDir: dataDir},
+		Permission:  PermissionFull,
+		alwaysStore: store,
+	}
+	tc.SetRegistry(reg)
+	tc.SetApprover(func(_ context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+		humanCalls++
+		humanSeenReq = req
+		return humanReturn, nil
+	})
+
+	req := ApprovalRequest{
+		ToolName:     "acp.permission",
+		Reason:       "CLI credential redline",
+		Subject:      "cred:codex",
+		Plugin:       ns,
+		AllowAlways:  true,
+		MustAskHuman: true,
+		IsEscalation: false,
+	}
+
+	// 1. MustAskHuman 与 IsEscalation 语义解耦：IsProtectedApprovalFor 不应误将其归为提权。
+	if isEsc, isData := IsProtectedApprovalFor(tc.Scope, tc.Permission, false, req); isEsc || isData {
+		t.Fatalf("IsProtectedApprovalFor() = (esc=%v, data=%v), want (false, false)", isEsc, isData)
+	}
+
+	// 2. 前置钩子试图自动批准 + 已有 AlwaysAllowStore 条目均必须被阻断，强制走人工确认；
+	// 即使 approver 返回 DecisionAlwaysAllow，也必须降级为 DecisionAllowOnce 且不落盘。
+	dec, err := tc.ApproveDecision(ctx, req)
+	if err != nil || dec != DecisionAllowOnce || humanCalls != 1 {
+		t.Fatalf("MustAskHuman got (%q, %v) humanCalls=%d, want DecisionAllowOnce + 1 human call", dec, err, humanCalls)
+	}
+	if !preSawInput.Protected || preSawInput.IsEscalation || preSawInput.IsDataDirWrite ||
+		!preSawInput.Request.MustAskHuman || preSawInput.Request.AllowAlways {
+		t.Fatalf("unexpected pre-hook input for MustAskHuman: %+v", preSawInput)
+	}
+	if !humanSeenReq.MustAskHuman || humanSeenReq.AllowAlways || humanSeenReq.IsEscalation {
+		t.Fatalf("human approver saw wrong flags: %+v", humanSeenReq)
+	}
+	if len(auditOutcomes) != 1 || !auditOutcomes[0].Approved || auditOutcomes[0].Decision != DecisionAllowOnce ||
+		auditOutcomes[0].Source != "human" || !auditOutcomes[0].Request.MustAskHuman || auditOutcomes[0].IsEscalation {
+		t.Fatalf("unexpected audit outcome: %+v", auditOutcomes)
+	}
+
+	// 3. 新 Subject 在 MustAskHuman 下绝不写入 AlwaysAllowStore。
+	reqNew := req
+	reqNew.Subject = "cred:new-never-persist"
+	dec, err = tc.ApproveDecision(ctx, reqNew)
+	if err != nil || dec != DecisionAllowOnce || humanCalls != 2 {
+		t.Fatalf("MustAskHuman new subject got (%q, %v) calls=%d", dec, err, humanCalls)
+	}
+	if store.Has(AlwaysAllowGrant{Subject: reqNew.Subject, Plugin: ns}) {
+		t.Fatal("MustAskHuman request must never create a new AlwaysAllowStore entry")
+	}
+
+	// 4. 前置钩子返回 ToolApproveDeny 仍须立即拒绝并触发 AfterToolApprove 审计。
+	preDecision = ToolApproveDeny
+	dec, err = tc.ApproveDecision(ctx, reqNew)
+	if err != nil || dec != DecisionDeny || humanCalls != 2 {
+		t.Fatalf("pre-hook deny on MustAskHuman got (%q, %v) calls=%d, want DecisionDeny without human prompt", dec, err, humanCalls)
+	}
+	if last := auditOutcomes[len(auditOutcomes)-1]; last.Approved || last.Decision != DecisionDeny || last.Source != "hook" {
+		t.Fatalf("pre-hook deny audit mismatch: %+v", last)
+	}
+
+	// 5. 后置钩子返回 ToolApproveDeny 仍须收紧人工批准为拒绝并触发审计。
+	preDecision = ToolApproveAllow
+	postDecision = ToolApproveDeny
+	dec, err = tc.ApproveDecision(ctx, reqNew)
+	if err != nil || dec != DecisionDeny || humanCalls != 3 {
+		t.Fatalf("post-hook deny on MustAskHuman got (%q, %v) calls=%d, want DecisionDeny after human prompt", dec, err, humanCalls)
+	}
+	if last := auditOutcomes[len(auditOutcomes)-1]; last.Approved || last.Decision != DecisionDeny || last.Source != "hook" {
+		t.Fatalf("post-hook deny audit mismatch: %+v", last)
+	}
+
+	// 6. 无持久化存储时，内存回退表同样不得放行或写入 MustAskHuman 请求。
+	var memMu sync.Mutex
+	memTC := &ToolContext{
+		SessionID:   "sess-mem-must-ask",
+		Scope:       workspace.Scope{CWD: wsDir, DataDir: dataDir},
+		Permission:  PermissionFull,
+		alwaysMu:    &memMu,
+		alwaysAllow: map[string]bool{ns + "\x00" + req.Subject: true},
+	}
+	memCalls := 0
+	memTC.SetApprover(func(_ context.Context, _ ApprovalRequest) (ApprovalDecision, error) {
+		memCalls++
+		return DecisionAlwaysAllow, nil
+	})
+	dec, err = memTC.ApproveDecision(ctx, req)
+	if err != nil || dec != DecisionAllowOnce || memCalls != 1 {
+		t.Fatalf("in-memory AlwaysAllow must not bypass MustAskHuman: (%q, %v) calls=%d", dec, err, memCalls)
+	}
+	dec, err = memTC.ApproveDecision(ctx, reqNew)
+	if err != nil || dec != DecisionAllowOnce || memCalls != 2 {
+		t.Fatalf("in-memory MustAskHuman new subject got (%q, %v) calls=%d", dec, err, memCalls)
+	}
+	if memTC.alwaysAllow[ns+"\x00"+reqNew.Subject] {
+		t.Fatal("in-memory MustAskHuman request must never insert into alwaysAllow map")
 	}
 }

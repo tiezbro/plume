@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,8 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/core/agent"
+	workspacesandbox "plume/internal/core/workspace/sandbox"
+	"plume/internal/infra/platform"
 	"plume/internal/infra/storage/vault"
 	pluginhost "plume/internal/plugin/host"
 	"plume/internal/plugin/host/capgate"
@@ -135,16 +138,118 @@ func New(dataDir string, update func(fn func())) *Runtime {
 	return NewWithOptions(dataDir, update, nil)
 }
 
+// LocalTrustApproveOptions 转发 pluginhost.LocalTrustApproveOptions，供应用壳层透传防 TOCTOU 本地信任审批快照而不直引 plugin/host。
+type LocalTrustApproveOptions = pluginhost.LocalTrustApproveOptions
+
 // NewWithOptions 构造生产桌面插件运行时，并注入冷启动期持久化插件启停态判定函数 initialEnabled。
 func NewWithOptions(dataDir string, update func(fn func()), initialEnabled func(pluginID string) bool) *Runtime {
 	return NewWithConfig(pluginhost.Config{
-		DataDir:          dataDir,
-		PluginRoots:      DefaultPluginRoots(dataDir),
-		Launcher:         pluginsandbox.DefaultLauncher(),
+		DataDir:     dataDir,
+		PluginRoots: DefaultPluginRoots(dataDir),
+		Launcher:    pluginsandbox.DefaultLauncher(),
+		// 通过注入而非让 internal/plugin/sandbox 直接导入 workspace/sandbox，
+		// 既守住 Tier A 依赖边界，又让桌面 GUI 启动的可信直跑插件在 Unix 继承登录 Shell 环境、
+		// 在 Windows 合并注册表最新 PATH 与 API Key。
+		DirectLauncher: &pluginsandbox.DirectLauncher{
+			BaseEnv: directLauncherBaseEnv,
+		},
 		TrustPolicy:      pluginhost.ReleaseTrustPolicy(),
 		HostAPI:          pluginapi.HostAPIRange,
 		InitialEnabledFn: initialEnabled,
 	}, update)
+}
+
+func directLauncherBaseEnv(ctx context.Context) []string {
+	cmdEnv := workspacesandbox.CommandEnvContext(ctx, nil)
+	if runtime.GOOS != "windows" {
+		return cmdEnv
+	}
+	return mergeWindowsDirectBaseEnv(cmdEnv, platform.FreshTerminalEnv())
+}
+
+// mergeWindowsDirectBaseEnv 在 Windows 上合并 CommandEnvContext（含 PLUME_RIPGREP 与安静变量）
+// 和 platform.FreshTerminalEnv（重读 HKLM/HKCU 注册表最新 PATH 与 API Key），按大小写不敏感去重。
+func mergeWindowsDirectBaseEnv(cmdEnv, freshEnv []string) []string {
+	if len(freshEnv) == 0 {
+		return cmdEnv
+	}
+	type envKV struct {
+		key string
+		val string
+	}
+	merged := make(map[string]envKV, len(cmdEnv)+len(freshEnv))
+	order := make([]string, 0, len(cmdEnv)+len(freshEnv))
+	set := func(k, v string) {
+		upper := strings.ToUpper(k)
+		if _, exists := merged[upper]; !exists {
+			order = append(order, upper)
+		}
+		merged[upper] = envKV{key: k, val: v}
+	}
+
+	var cmdPathVal string
+	for _, entry := range cmdEnv {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if strings.EqualFold(k, "PATH") {
+			cmdPathVal = v
+		}
+		set(k, v)
+	}
+
+	var freshPathKey, freshPathVal string
+	for _, entry := range freshEnv {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if strings.EqualFold(k, "PATH") {
+			freshPathKey, freshPathVal = k, v
+			continue
+		}
+		set(k, v)
+	}
+
+	if combinedPath := mergeWindowsPathLists(freshPathVal, cmdPathVal); combinedPath != "" {
+		pathKey := freshPathKey
+		if pathKey == "" {
+			if prev, ok := merged["PATH"]; ok && prev.key != "" {
+				pathKey = prev.key
+			} else {
+				pathKey = "Path"
+			}
+		}
+		set(pathKey, combinedPath)
+	}
+
+	out := make([]string, 0, len(order))
+	for _, upper := range order {
+		kv := merged[upper]
+		out = append(out, kv.key+"="+kv.val)
+	}
+	return out
+}
+
+func mergeWindowsPathLists(parts ...string) string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, raw := range parts {
+		for _, seg := range strings.Split(raw, ";") {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			norm := strings.ToLower(strings.TrimRight(seg, `\/`))
+			if _, dup := seen[norm]; dup {
+				continue
+			}
+			seen[norm] = struct{}{}
+			out = append(out, seg)
+		}
+	}
+	return strings.Join(out, ";")
 }
 
 // NewWithConfig 使用显式配置构造插件运行时（供测试或受控隔离后端使用）。
@@ -274,16 +379,66 @@ func (rt *Runtime) SetPluginEnabled(ctx context.Context, pluginID string, enable
 	return nil
 }
 
-// ApproveLocalTrust 批准本地/开发外部插件的指纹授权并同步其工具注册。
-func (rt *Runtime) ApproveLocalTrust(ctx context.Context, pluginID string, devMode bool) error {
+// ApproveLocalTrust 按完整防 TOCTOU 快照批准本地/开发外部插件的指纹授权并同步其工具注册。
+func (rt *Runtime) ApproveLocalTrust(ctx context.Context, pluginID string, opts LocalTrustApproveOptions) error {
 	if rt == nil || rt.host == nil {
 		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
 	}
-	if err := rt.host.ApproveLocalTrust(ctx, pluginID, devMode); err != nil {
+	if err := rt.host.ApproveLocalTrust(ctx, pluginID, opts); err != nil {
 		return err
 	}
 	rt.SyncAgentTools()
 	return nil
+}
+
+// ApproveLocalDirect 针对当前目录中的待审本地或开发直跑插件重新核验落盘目录，并携带防 TOCTOU 指纹快照批准直跑授权。
+func (rt *Runtime) ApproveLocalDirect(ctx context.Context, pluginID string) error {
+	if rt == nil || rt.host == nil {
+		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	id := strings.TrimSpace(pluginID)
+	if id == "" {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "plugin id is required")
+	}
+	entry, found := rt.findCatalogEntry(id)
+	if !found {
+		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin not found")
+	}
+	if entry.Origin != string(pluginhost.OriginLocal) && entry.Origin != string(pluginhost.OriginEnvPath) {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "local direct approval only applies to local or env plugins")
+	}
+	if entry.Execution != string(pluginapi.ExecutionDirect) {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin does not declare direct execution")
+	}
+	if strings.TrimSpace(entry.Dir) == "" {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "plugin directory is unavailable")
+	}
+	insp, err := InspectLocalDir(entry.Dir)
+	if err != nil {
+		return err
+	}
+	if insp.ID != id || insp.Execution != string(pluginapi.ExecutionDirect) {
+		return pluginapi.NewError(pluginapi.CodeUntrusted, pluginhost.LocalTrustReasonDigestChanged)
+	}
+	return rt.ApproveLocalTrust(ctx, id, LocalTrustApproveOptions{
+		AllowDirect:      true,
+		ExpectedDir:      insp.Dir,
+		ExpectedManifest: insp.ManifestSHA256,
+		ExpectedArtifact: insp.ArtifactSHA256,
+		ExpectedUIAssets: insp.UIAssetsDigest,
+	})
+}
+
+func (rt *Runtime) findCatalogEntry(pluginID string) (PluginEntry, bool) {
+	for _, entry := range rt.CatalogSnapshot() {
+		if entry.ID == pluginID {
+			return entry, true
+		}
+	}
+	return PluginEntry{}, false
 }
 
 // RevokeLocalTrust 吊销本地/开发外部插件授权并立即移除其工具与活跃视图。

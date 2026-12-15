@@ -179,7 +179,7 @@ func TestReleasePolicyIncludesBuiltinOfficialMarketKey(t *testing.T) {
 		t.Fatalf("期望内置 1 枚官方市场公钥，got=%+v", pol.Keys)
 	}
 	got := pol.Keys[0]
-	if got.KeyID != "plume-official-v2" || got.Revoked || !got.AllowReservedPlume {
+	if got.KeyID != "plume-official-v2" || got.Revoked || !got.AllowReservedPlume || !got.AllowDirectExecution {
 		t.Fatalf("内置官方市场公钥元数据不符：%+v", got)
 	}
 	if base64.StdEncoding.EncodeToString(got.PublicKey) != "vfH9uw2as+YQH7GmZJGXyV7x8k3/iFO+0sJBfsdJS1w=" {

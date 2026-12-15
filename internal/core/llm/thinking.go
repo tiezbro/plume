@@ -183,6 +183,8 @@ func isStandardThinkingLevel(level ThinkingEffort) bool {
 }
 
 // ResolveThinkingOption 把全局/旧配置档位落到该模型存在的最近档位。
+// 匹配 ThinkingOff（"off"）时优先精确或等价匹配 "off" / "none" / "disabled"，
+// 找不到关闭等价档位时直接返回 ThinkingOff，严禁向右就近升级为 "low" 或更高档位。
 func ResolveThinkingOption(level ThinkingEffort, options []ThinkingOption) ThinkingOption {
 	if len(options) == 0 {
 		return ThinkingOption{ID: ThinkingOff}
@@ -191,6 +193,12 @@ func ResolveThinkingOption(level ThinkingEffort, options []ThinkingOption) Think
 		if option.ID == level {
 			return option
 		}
+	}
+	if isOffThinkingAlias(level) {
+		if offOpt, ok := matchOffThinkingOption(options); ok {
+			return offOpt
+		}
+		return ThinkingOption{ID: ThinkingOff}
 	}
 	index := standardThinkingIndex(level)
 	if index >= 0 {
@@ -215,10 +223,30 @@ func ResolveThinkingOption(level ThinkingEffort, options []ThinkingOption) Think
 	return options[0]
 }
 
-// EffectiveThinking 返回本次请求实际使用的档位；不支持思考的模型始终关闭。
+func isOffThinkingAlias(level ThinkingEffort) bool {
+	switch strings.ToLower(strings.TrimSpace(string(level))) {
+	case string(ThinkingOff), "none", "disabled":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchOffThinkingOption(options []ThinkingOption) (ThinkingOption, bool) {
+	for _, alias := range []string{string(ThinkingOff), "none", "disabled"} {
+		for _, option := range options {
+			if strings.ToLower(strings.TrimSpace(string(option.ID))) == alias {
+				return option, true
+			}
+		}
+	}
+	return ThinkingOption{}, false
+}
+
+// EffectiveThinking 返回本次请求实际使用的档位；不支持思考的模型返回空串，绝不盲发 "off"。
 func EffectiveThinking(level ThinkingEffort, supports bool, options []ThinkingOption) ThinkingEffort {
 	if !supports {
-		return ThinkingOff
+		return ""
 	}
 	// 直接调用协议客户端时可能只有旧的 Thinking 字段，没有模型档位表。
 	if len(options) == 0 {

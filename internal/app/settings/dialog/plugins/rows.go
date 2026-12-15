@@ -86,7 +86,7 @@ func buildPluginItemShell(
 	item stateplugins.PluginOverview, topDivider bool,
 	keyPrefix string, infoAlign s.Alignment, extraDetails func(), showAlwaysOn bool,
 ) {
-	hasSettings := item.HasSettings && host.BuildSettingsBody != nil
+	canOpenDetail := pluginCanOpenDetail(item, host)
 	inkMuted := theme.ColorOf(theme.Reader(), func(cur theme.Palette) s.Color { return cur.InkMuted })
 	id := item.ID
 
@@ -118,9 +118,9 @@ func buildPluginItemShell(
 				})
 			})
 
-			if hasSettings || item.CanDisable || showAlwaysOn {
+			if canOpenDetail || item.CanDisable || showAlwaysOn {
 				ui.Row().Key(keyPrefix+"acts-"+item.ID).Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
-					if hasSettings {
+					if canOpenDetail {
 						buildPluginConfigButton(m, st, host, item)
 					}
 					if item.CanDisable {
@@ -211,6 +211,8 @@ type pluginTitleKey struct {
 	source            stateplugins.PluginSource
 	category          stateplugins.PluginCategory
 	runtime           string
+	execution         string
+	trustSource       string
 	origin            string
 	toolCount         int
 }
@@ -226,6 +228,8 @@ func makePluginTitleKey(item stateplugins.PluginOverview) pluginTitleKey {
 		source:            item.Source,
 		category:          item.Category,
 		runtime:           strings.TrimSpace(item.Runtime),
+		execution:         strings.ToLower(strings.TrimSpace(item.Execution)),
+		trustSource:       strings.ToLower(strings.TrimSpace(item.TrustSource)),
 		origin:            strings.TrimSpace(item.Origin),
 		toolCount:         item.ToolCount,
 	}
@@ -268,6 +272,14 @@ func buildPluginTitleLine(m locales.Messages, item stateplugins.PluginOverview) 
 				display.Badge(display.BadgeSpec{Text: func() string { return cat }, Tone: display.BadgeNeutral})
 			}
 		} else {
+			if execLabel, execTone := externalExecutionBadge(item, m); execLabel != "" {
+				display.Badge(display.BadgeSpec{
+					Key:      "plugin-exec-" + item.ID,
+					Text:     func() string { return execLabel },
+					Tone:     execTone,
+					Outlined: execTone == display.BadgeNeutral,
+				})
+			}
 			if rtLabel := externalRuntimeLabel(item.Runtime); rtLabel != "" {
 				display.Badge(display.BadgeSpec{
 					Key:  "plugin-runtime-" + item.ID,
@@ -366,6 +378,20 @@ func externalDiagnosticTone(item stateplugins.PluginOverview, code string) displ
 		return display.BadgeDanger
 	}
 	return display.BadgeWarning
+}
+
+func externalExecutionBadge(item stateplugins.PluginOverview, m locales.Messages) (string, display.BadgeTone) {
+	if strings.EqualFold(strings.TrimSpace(item.Execution), "direct") {
+		switch strings.ToLower(strings.TrimSpace(item.TrustSource)) {
+		case "official_key":
+			return m.SettingsPluginsExecOfficialDirect(), display.BadgeInfo
+		case "local_fingerprint":
+			return m.SettingsPluginsExecLocalDirect(), display.BadgeWarning
+		default:
+			return m.SettingsPluginsExecDirectPending(), display.BadgeWarning
+		}
+	}
+	return m.SettingsPluginsExecSandbox(), display.BadgeNeutral
 }
 
 func externalRuntimeLabel(raw string) string {

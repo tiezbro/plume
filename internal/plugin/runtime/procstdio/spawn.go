@@ -95,23 +95,40 @@ var (
 	}
 
 	loopbackNoProxyEntries = []string{"127.0.0.1", "localhost", "::1"}
+
+	probeDarwinSeatbelt = sandbox.ProbeSeatbelt
 )
 
-func prepareSpawn(req SpawnRequest, dataDir string) (*preparedSpawn, error) {
-	if req.RequireIsolation {
-		available := false
-		switch runtime.GOOS {
-		case "darwin":
-			_, available = sandbox.ProbeSeatbelt()
-		case "linux":
-			_, available = probeLinuxBwrap()
-		}
-		if !available || req.SandboxMode == SandboxModeNone {
-			return nil, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "isolated MCP process backend is unavailable")
-		}
+func isolationBackendAvailable() bool {
+	switch runtime.GOOS {
+	case "darwin":
+		_, ok := probeDarwinSeatbelt()
+		return ok
+	case "linux":
+		_, ok := probeLinuxBwrap()
+		return ok
+	default:
+		return false
 	}
+}
+
+func prepareSpawn(req SpawnRequest, dataDir string) (*preparedSpawn, error) {
 	if err := validateSpawnArgsAndModes(req); err != nil {
 		return nil, err
+	}
+	if req.RequireIsolation {
+		if strings.EqualFold(strings.TrimSpace(req.SandboxMode), SandboxModeNone) {
+			return nil, pluginapi.NewError(
+				pluginapi.CodePermissionDenied,
+				`sandboxMode "none" is forbidden when process.stdio isolation is required`,
+			)
+		}
+		if !isolationBackendAvailable() {
+			return nil, pluginapi.NewError(
+				pluginapi.CodeIsolationUnavailable,
+				"isolated process.stdio backend is unavailable",
+			)
+		}
 	}
 	resolved, err := Resolve(ResolveRequest{Binary: req.Binary, OverridePath: req.OverridePath, SearchHints: req.SearchHints})
 	if err != nil {
@@ -277,7 +294,7 @@ func buildPlatformExecCmdForOS(goos, systemRoot, binaryPath string, args []strin
 	if goos != "darwin" {
 		return exec.Command(binaryPath, args...), nil
 	}
-	sbPath, ok := sandbox.ProbeSeatbelt()
+	sbPath, ok := probeDarwinSeatbelt()
 	if !ok {
 		return exec.Command(binaryPath, args...), nil
 	}

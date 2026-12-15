@@ -4,7 +4,9 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"os"
 	"testing"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -19,6 +21,7 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/plugin/host/capgate"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/plugin/runtime/capext"
 )
 
 func TestSessionStewardUIAndStopIsolation(t *testing.T) {
@@ -293,5 +296,71 @@ func TestSessionAndGlobalStewardStopIndependently(t *testing.T) {
 	h.applyUntil("single state cleared", func() bool { saved, _ := h.store.Get(ctx, summary.ID); return saved.Steward == "" })
 	if !h.app.AgentRuntime.Steward.Active || stoppedGlobal != 1 {
 		t.Fatalf("单会话停止影响全局 %+v calls=%d", h.app.AgentRuntime.Steward, stoppedGlobal)
+	}
+}
+
+func TestProtectedApprovalAndStewardBlockMustAskHuman(t *testing.T) {
+	h := newHarness(t)
+	h.app.RT.BindDispatch(func(fn func()) { fn() })
+	steward := capextStewardOps{&capextHost{
+		app:     h.app,
+		rt:      h.app.RT,
+		store:   h.store,
+		dataDir: h.app.DataDir,
+	}}
+	ctx := context.Background()
+
+	mustAskCh := make(chan agent.ApprovalDecision, 1)
+	mustAskPA := &state.PendingApproval{
+		Kind: statewf.RequestKindApproval,
+		Req: agent.ApprovalRequest{
+			ID:           "req-must-ask-1",
+			SessionID:    "s1",
+			ToolName:     "acp.permission",
+			Title:        "外部 CLI 凭据红线",
+			AllowAlways:  true,
+			MustAskHuman: true,
+			IsEscalation: false,
+		},
+		RespCh: mustAskCh,
+	}
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{mustAskPA}
+
+	err := steward.RespondApproval(ctx, "com.plume.steward", "s1", "req-must-ask-1", "allow_once")
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("Steward 代答 MustAskHuman 应返回 os.ErrPermission，got=%v", err)
+	}
+	var pe *pluginapi.Error
+	if !errors.As(capext.MapErr(ctx, err), &pe) || pe.Code != pluginapi.CodePermissionDenied {
+		t.Fatalf("Steward 拦截错误应映射为 CodePermissionDenied，got=%v", capext.MapErr(ctx, err))
+	}
+	if len(mustAskCh) != 0 || len(h.app.AgentRuntime.Approvals) != 1 {
+		t.Fatalf("被拦截的 MustAskHuman 审批绝不可被结算：respLen=%d pending=%d", len(mustAskCh), len(h.app.AgentRuntime.Approvals))
+	}
+
+	if !h.app.isProtectedPluginApproval(mustAskPA) {
+		t.Fatal("isProtectedPluginApproval 必须拦截 MustAskHuman=true 的非提权审批")
+	}
+	for _, dec := range []string{"allow_once", "always_allow"} {
+		if _, rErr := h.app.resolvePluginApprovalDecision(mustAskPA, dec, nil); !errors.Is(rErr, os.ErrPermission) {
+			t.Fatalf("resolvePluginApprovalDecision(%q) on MustAskHuman got err=%v, want os.ErrPermission", dec, rErr)
+		}
+	}
+	if got, rErr := h.app.resolvePluginApprovalDecision(mustAskPA, "deny", nil); rErr != nil || got != agent.DecisionDeny {
+		t.Fatalf("resolvePluginApprovalDecision(deny) on MustAskHuman got (%q, %v), want DecisionDeny", got, rErr)
+	}
+
+	normalPA := &state.PendingApproval{
+		Kind: statewf.RequestKindApproval,
+		Req: agent.ApprovalRequest{
+			ID:          "req-normal-2",
+			SessionID:   "s1",
+			ToolName:    "bash",
+			Summary:     "echo ok",
+			AllowAlways: true,
+		},
+	}
+	if h.app.isProtectedPluginApproval(normalPA) {
+		t.Fatal("普通非受保护审批不应被 isProtectedPluginApproval 误拦")
 	}
 }

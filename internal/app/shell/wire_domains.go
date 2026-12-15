@@ -634,3 +634,12 @@ func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload,
 	res["panel"], res["page"] = openKey, openKey
 	return true, nil
 }
+
+func (a *app) approveLocalDirect(pluginID string) error {
+	if a != nil {
+		if rt := a.pluginRT.Load(); rt != nil {
+			return rt.ApproveLocalDirect(a.lifecycleCtx(), pluginID)
+		}
+	}
+	return errors.New("plugin runtime unavailable")
+}

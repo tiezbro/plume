@@ -34,8 +34,9 @@ type stubSubagentEngineRunner struct {
 func (r *stubSubagentEngineRunner) ResolveEngine(string) (string, string, bool) {
 	return "com.plumeai.codex", "codex", true
 }
-func (r *stubSubagentEngineRunner) BindTurnToolContext(string, *agent.ToolContext) {}
-func (r *stubSubagentEngineRunner) UnbindTurnToolContext(string)                   {}
+func (r *stubSubagentEngineRunner) BindTurnToolContext(string, string, string, uint64, *agent.ToolContext) {
+}
+func (r *stubSubagentEngineRunner) UnbindTurnToolContext(string) {}
 func (r *stubSubagentEngineRunner) BindTurnMCPBridge(_, _, _ string, _ uint64, _, _, _ bool, _ []string, _ *agent.ToolContext) (pluginapi.EngineMCPServer, bool, error) {
 	return pluginapi.EngineMCPServer{Name: "plume", URL: "http://127.0.0.1:4321/mcp/test"}, true, nil
 }

@@ -71,10 +71,13 @@ func (r ToolRun) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) 
 	return out, err
 }
 
-// Approve 经宿主统一审批卡（approval.request）发起人工审批。
+// Approve 经宿主统一审批卡（approval.request）发起结构化权限裁决或显式人工确认。
 func (r ToolRun) Approve(ctx context.Context, req ApproveRequest) (ApproveResult, error) {
 	if r.Host == nil {
 		return ApproveResult{}, pluginapi.NewError(pluginapi.CodeProcessExited, "tool run has nil host")
+	}
+	if err := pluginapi.ValidateApproveRequest(req); err != nil {
+		return ApproveResult{}, err
 	}
 	var out ApproveResult
 	err := r.Host.callCapabilityJSON(ctx, pluginapi.CapApprovalRequest, "request", r.Call.CallID, r.Call.SessionID, req, &out)

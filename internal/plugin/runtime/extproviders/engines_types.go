@@ -125,9 +125,10 @@ type engineTarget struct {
 }
 
 type registeredEnginePlugin struct {
-	decls []pluginapi.EngineDecl
-	meta  EnginePluginMeta
-	gen   uint64
+	decls      []pluginapi.EngineDecl
+	meta       EnginePluginMeta
+	gen        uint64
+	catalogGen uint64 // 最近一次完整完成目录探测或磁盘水合时的 gen；与 gen 相等时表示本代际全部槽位（含 0 模型空槽）均已探测
 }
 
 type agentRuntimeStatus struct {

@@ -588,17 +588,16 @@ func requestExternalImageApproval(
 		return false, nil
 	}
 	title := "Read image outside workspace"
-	risk := "medium"
 	if info.Sensitive {
 		title = "Read protected path as reference image"
-		risk = "high"
 	}
 	res, err := run.Approve(ctx, pluginsdk.ApproveRequest{
+		Op:          pluginsdk.ApproveOpConfirm,
+		ForceHuman:  info.Sensitive,
 		Title:       title,
 		Description: info.Reason,
 		Reason:      info.Reason,
 		Action:      approveActionExtRead,
-		Risk:        risk,
 		// 敏感路径严禁勾选「总是允许」，杜绝凭据目录提权。
 		AllowAlways: !info.Sensitive,
 		Subject:     rawRef,
@@ -606,5 +605,5 @@ func requestExternalImageApproval(
 	if err != nil {
 		return false, err
 	}
-	return res.Approved, nil
+	return res.IsApproved(), nil
 }

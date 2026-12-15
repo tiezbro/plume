@@ -11,6 +11,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/runtime/bgjobs"
 	"plume/internal/core/agent/runtime/wakeups"
@@ -481,5 +482,41 @@ func TestPendingToolsWithoutPathsNeverProduceBlankHeadline(t *testing.T) {
 		if runningDesc == "" {
 			t.Fatalf("pending 工具 %q DescribeRunningCallsFor 不得返回空串", toolName)
 		}
+	}
+}
+
+func TestIsProtectedRequestCardBlocksMustAskHuman(t *testing.T) {
+	v := &view{dataDir: t.TempDir()}
+	mustAsk := &state.PendingApproval{
+		Kind: statewf.RequestKindApproval,
+		Req: agent.ApprovalRequest{
+			ID:           "ap-must-ask",
+			SessionID:    "s1",
+			ToolName:     "acp.permission",
+			MustAskHuman: true,
+			IsEscalation: false,
+		},
+	}
+	if !v.isProtectedRequestCard(mustAsk) {
+		t.Fatal("MustAskHuman=true 的非提权审批卡必须禁止外部 request_card 插件接管")
+	}
+	normal := &state.PendingApproval{
+		Kind: statewf.RequestKindApproval,
+		Req: agent.ApprovalRequest{
+			ID:        "ap-normal",
+			SessionID: "s1",
+			ToolName:  "bash",
+			Summary:   "go test ./...",
+		},
+	}
+	if v.isProtectedRequestCard(normal) {
+		t.Fatal("普通非受保护审批卡不应被误判为受保护卡片")
+	}
+	offer := &state.PendingApproval{
+		Kind: statewf.RequestKindOffer,
+		Req:  agent.ApprovalRequest{ID: "ap-offer", SessionID: "s1"},
+	}
+	if v.isProtectedRequestCard(offer) {
+		t.Fatal("普通 offer 卡片不应被误判为受保护卡片")
 	}
 }

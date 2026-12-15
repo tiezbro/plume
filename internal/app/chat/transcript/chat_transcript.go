@@ -75,6 +75,7 @@ func (a *view) bindTranscriptScrollAndMenu(
 	bumpWindow func(), stopHoldTimer func(), setHoldTimer func(time.Duration),
 	setFollowAnim func(ui.Animation), sid, sessionKey string, bottomInset func() float32,
 ) {
+	bindTranscriptHoldGuard(c, vp, listEl, readRed, bumpWindow, stopHoldTimer, setHoldTimer)
 	followReleaseGen := uint64(0)
 	ui.WatchFunc(snapMemo.Get, func(sn, _ transcriptSnap) {
 		if sn.holding {
@@ -133,6 +134,9 @@ func (a *view) bindTranscriptScrollAndMenu(
 		dist := cur[1] - cur[0]
 		if !vp.Returning && cur[2] == 0 && cur[0] == prev[0] && dist > 1 && !ui.Untrack(listEl.AtEnd) {
 			vp.WindowLeftBottom = vp.WindowLeftBottom || dist > listEl.Bounds().H
+			if vp.Slack > 0 && !c.Now().Before(vp.SlackHoldUntil) {
+				c.Post(bumpWindow)
+			}
 			return
 		}
 		now, sn, wasRet := c.Now(), ui.Untrack(snapMemo.Get), vp.Returning
@@ -142,7 +146,7 @@ func (a *view) bindTranscriptScrollAndMenu(
 		}
 		if now.Before(vp.HoldUntil) || vp.Slack > 0 || sn.hasLater {
 			listEl.HoldPlace()
-			if !now.Before(vp.HoldUntil) && vp.Slack > 0 && dist > 0.5 {
+			if !now.Before(vp.SlackHoldUntil) && vp.Slack > 0 && dist > 0.5 {
 				c.Post(bumpWindow)
 			}
 		}
@@ -337,8 +341,11 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 				listEl = ui.List(listItemsMemo.Get, func(it state.TranscriptItem) string { return it.Key }, func(it state.TranscriptItem, r ui.ListRow) {
 					resizeAnchor.TrackRow(r.Index, r.Element())
 					if it.Kind == state.ItemSlack {
-						slackMeasured = vp.Slack
-						ui.Box().Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(snapMemo.Get().slack) }))
+						slackBox := ui.Box().Style(s.Width(s.Fill), s.Height(func() s.Length { return s.Px(snapMemo.Get().slack) }))
+						slackSz := slackBox.Size()
+						ui.Watch(func() float32 { return slackSz.Get().Height }, func(h, _ float32) {
+							slackMeasured = h
+						})
 						return
 					}
 					topGap, rowTopGap, enterToolGroup := it.TopGap, it.TopGap, false
@@ -413,6 +420,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 			ui.OnCleanup(func() {
 				if vp.ListEl == listEl {
 					vp.ListEl = nil
+					vp.OnHold = nil
 				}
 			})
 			a.bindTranscriptScrollAndMenu(

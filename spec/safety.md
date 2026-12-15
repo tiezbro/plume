@@ -5,7 +5,7 @@
 1. **密钥与隐私零入库**：不读取、打印或记录 `.env`、私钥、API Key/Token、Cookie 或用户真实会话数据；严禁把本机路径（`/Users/...`、`C:\Users\...`）、内网 IP/域名或未脱敏个人样本写入代码、测试或 `docs/`。仓库内只允许出现 Ed25519 公钥与占位符（`example.com` / `${token}`）。
 2. **工作区与 Git 边界**：不回滚或覆盖用户已有改动；未经用户明确要求，禁止执行 `git reset --hard`、`git checkout --`、强推、改写历史、`commit` 或 `push`。合并队友或远端提交前必须先理解其改动意图，严禁为解决冲突而削弱或删除既有防回归测试断言。
 3. **双模块与构建契约**：所有 Go 命令显式设置 `GOWORK=off`，严禁提交 `go.work`；所有 `go test` 显式携带 `-trimpath=false`（保障 MyGo 1.0 调用点身份稳定）。独立契约子模块 `pkg/` 必须保持纯 Go 标准库、零第三方依赖、零 cgo、无 `replace`/`tool`。
-4. **插件生产隔离不可降级**：外部插件必须经 `SandboxLauncher.Launch` 在 OS 硬沙箱内启动；无满足策略的隔离后端时生产装配固定注入拒绝型 `DenySandboxLauncher`（零 PID 返回 `isolation_unavailable`），严禁以裸 `exec.Command` 降级。坏签名在任何模式下绝不当作未签放行。
+4. **插件双层隔离与受限可信直跑**：默认与普通市场外部插件必须经 `SandboxLauncher.Launch` 在 OS 硬沙箱内启动，无满足策略的隔离后端时生产装配固定注入拒绝型 `DenySandboxLauncher`（零 PID 返回 `isolation_unavailable`），且经 `process.stdio` 代理执行子进程强制启用宿主隔离（禁止自传 `sandboxMode: "none"` 逃逸），严禁降级裸 `exec.Command`。仅当插件声明 `execution: "direct"` 且通过官方 Ed25519 根密钥（`AllowDirectExecution`）验签，或经用户审阅批准完整四元组文件指纹的本地插件（严禁叠加 `DevMode`）时，才可走宿主 `DirectLauncher` 直跑；直跑仍只执行宿主私有不可变 staging 产物、强制净化注入类环境变量并由单 PGID / Job Object 原子回收整棵子进程树。坏签名在任何模式下绝不当作未签放行。
 5. **错误与并发底线**：文件读写、进程清理、桌面桥接与用户交互不得静默吞错（无故 `_ = fn(...)`）；后台协程必须绑定 `context.Context` 或显式停止通道，轮询使用 `time.Ticker` + `<-ctx.Done()`，避免裸 `time.Sleep`。
 6. **零干扰后台 E2E（按需触发，默认不跑）**：日常任务与并行子会话默认不跑后台 E2E；仅按需或用户明确要求时执行，且严禁使用 `CGEvent`、`osascript`、`cliclick`、前台窗口置顶或屏幕区域截屏抢占用户鼠标与焦点，统一使用独立临时 `-tags=e2e` 二进制配合 `scripts/e2e/bg_driver.py` 与隔离 `PLUME_MYGO_HOME`。
 7. **公共资产先查引用**：修改 `pkg/`、`internal/infra/`、`internal/ui/`、`internal/app/state/`、公共常量或默认偏好前，先搜索全部调用方并核对受影响边界；扩展时不悄悄破坏既有语义。

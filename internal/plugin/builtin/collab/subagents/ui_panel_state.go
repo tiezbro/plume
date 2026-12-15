@@ -342,7 +342,8 @@ func (s *subagentsService) buildChildSessionViewStateWithApprovals(
 	base.ErrorText = sel.Error
 	base.Yielded = append(json.RawMessage(nil), sel.Yielded...)
 	base.YieldWarnings = slices.Clone(sel.YieldWarnings)
-	if sel.State.IsActive() {
+	// 仅对 Plume 托管的本地子会话渲染停止按钮；外部引擎原生子代理无独立单停控制，避免展示伪停止按钮。
+	if sel.State.IsActive() && !isProviderNative {
 		base.HeaderActions = []pluginapi.ChildSessionAction{{
 			ID:    "stop_task:" + sel.ID,
 			Label: txt.stopTask,

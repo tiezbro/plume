@@ -18,7 +18,7 @@ import (
 func computeCLIBinaryStatDigest(binaries []string, hints []pluginapi.BinarySearchHint, goos string, env map[string]string) string {
 	cleanBins := normalizeDigestBinaries(binaries)
 	if len(cleanBins) == 0 {
-		return "none"
+		return engineCatalogNoBinaryDigest
 	}
 	if goos == "" {
 		goos = runtime.GOOS

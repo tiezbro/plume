@@ -64,7 +64,7 @@ func (l *providerReentryLauncher) Launch(_ context.Context, _ VerifiedImage, _ L
 				if derr != nil {
 					return
 				}
-				sel, nerr := pluginapi.Negotiate(req.API, pluginapi.V2_1Range)
+				sel, nerr := pluginapi.Negotiate(req.API, pluginapi.V2_3Range)
 				if nerr != nil {
 					return
 				}
@@ -104,7 +104,7 @@ func TestProviderChangedCallbackReentryDoesNotDeadlockReadLoop(t *testing.T) {
 	installSignedManifestPlugin(t, filepath.Join(pluginsDir, "demo.reentry"), pluginapi.Manifest{
 		ID:          "demo.reentry",
 		Version:     "1.0.0",
-		API:         pluginapi.V2_1Range,
+		API:         pluginapi.V2_3Range,
 		DisplayName: "Reentry Engine",
 		Engines:     []pluginapi.EngineDecl{{ID: "eng-reentry", DisplayName: "Reentry Engine"}},
 		UISlots:     []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotNativeSettings, ID: "cfg", Title: "Config"}},

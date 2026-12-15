@@ -20,6 +20,7 @@ func TestLocalUploadV21EnginesAndProcessStdioReview(t *testing.T) {
 		"id": "vendor.v21engine",
 		"version": "2.1.0",
 		"displayName": "V21 Engine Runner",
+		"api": {"major": 2, "minMinor": 0, "maxMinor": 3},
 		"runtime": "node",
 		"engines": [
 			{"id": "alpha-eng", "displayName": "Alpha Engine"},

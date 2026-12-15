@@ -467,7 +467,7 @@ func TestMediaRWSaveReadListAndValidation(t *testing.T) {
 	mediaOps := &extFakeMediaOps{}
 	r := capimpl.New(capimpl.Config{})
 	registerModelMediaExtHandlers(r, Deps{MediaOps: mediaOps})
-	r.BindCall("call-media", &agent.ToolContext{SessionID: "sess-bound"})
+	r.BindCall("call-media", "com.example.media", "", 0, &agent.ToolContext{SessionID: "sess-bound"})
 	caller := capgate.CallerIdentity{PluginID: "com.example.media"}
 
 	payloadBytes := []byte("fake-png-bytes")
@@ -717,7 +717,7 @@ func TestWorkspaceGitReadOnlyAndBoundary(t *testing.T) {
 	gitOps := &extFakeGitOps{}
 	r := capimpl.New(capimpl.Config{DataDir: dataDir})
 	registerModelMediaExtHandlers(r, Deps{GitOps: gitOps, DataDir: dataDir})
-	r.BindCall("call-git", &agent.ToolContext{SessionID: "sess-git", Scope: workspace.Scope{CWD: wsDir, DataDir: dataDir}})
+	r.BindCall("call-git", "com.example.git", "", 0, &agent.ToolContext{SessionID: "sess-git", Scope: workspace.Scope{CWD: wsDir, DataDir: dataDir}})
 	caller := capgate.CallerIdentity{PluginID: "com.example.git"}
 
 	stRaw, err := r.Invoke(ctx, capgate.Request{Caller: caller, Capability: pluginapi.CapWorkspaceGit, Action: "status", CallID: "call-git"})
@@ -812,8 +812,8 @@ func TestChangesManageAndSystemTrashGuards(t *testing.T) {
 			return nil
 		},
 	})
-	r.BindCall("call-rw", &agent.ToolContext{SessionID: "sess-rw", Scope: workspace.Scope{CWD: wsDir, DataDir: dataDir}})
-	r.BindCall("call-ro", &agent.ToolContext{SessionID: "sess-ro", Scope: workspace.Scope{CWD: wsDir, DataDir: dataDir}, EffectiveReadOnly: true})
+	r.BindCall("call-rw", "com.example.ops", "", 0, &agent.ToolContext{SessionID: "sess-rw", Scope: workspace.Scope{CWD: wsDir, DataDir: dataDir}})
+	r.BindCall("call-ro", "com.example.ops", "", 0, &agent.ToolContext{SessionID: "sess-ro", Scope: workspace.Scope{CWD: wsDir, DataDir: dataDir}, EffectiveReadOnly: true})
 	caller := capgate.CallerIdentity{PluginID: "com.example.ops"}
 
 	if _, err := r.Invoke(ctx, capgate.Request{
@@ -893,7 +893,7 @@ func TestModelImageFullParamsRetryProgressExecuteAndReadOnlyWorkspace(t *testing
 	ctx := context.Background()
 	r := capimpl.New(capimpl.Config{})
 	var retryEmitted []string
-	r.BindCall("call-img-1", &agent.ToolContext{
+	r.BindCall("call-img-1", "", "", 0, &agent.ToolContext{
 		SessionID: "sess-a",
 		CallID:    "call-img-1",
 		OnOutput: func(chunk string) {

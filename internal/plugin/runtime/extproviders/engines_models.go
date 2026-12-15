@@ -168,6 +168,14 @@ func (r *AgentRegistry) RefreshAgent(ctx context.Context, agentID, cwd string) (
 		}
 	}
 	diskModels, diskCmds := r.collectPluginDiskPayloadLocked(normPID, curPlug.decls)
+	if len(diskModels) == 0 {
+		// 整插件最后一个正缓存槽位也变为空时清零 catalogGen，确保后续查询可穿透重探。
+		curPlug.catalogGen = 0
+	} else if !r.pluginNeedsModelLoadLocked(normPID, curPlug.decls) {
+		curPlug.catalogGen = curPlug.gen
+	}
+	// 仅在整插件已完成目录探测或全部 own_models 槽位均已加载时写盘，避免冷启动单槽强刷将不完整快照固化到磁盘缓存。
+	shouldSaveDisk := len(diskModels) > 0 && !r.pluginNeedsModelLoadLocked(normPID, curPlug.decls)
 	cache, store := r.cwdCache, r.diskStore
 	result := r.snapshotAgentModelsLocked(normPID, decl)
 	r.mu.Unlock()
@@ -177,10 +185,10 @@ func (r *AgentRegistry) RefreshAgent(ctx context.Context, agentID, cwd string) (
 	} else {
 		cache.invalidatePrefixes([]string{targetAID + "\x00"})
 	}
-	if len(diskModels) > 0 {
-		_ = store.Save(fp, diskModels, diskCmds) // 磁盘缓存写入失败不影响本次内存强刷结果
-	} else {
+	if len(diskModels) == 0 {
 		store.DeletePlugin(normPID)
+	} else if shouldSaveDisk {
+		_ = store.Save(fp, diskModels, diskCmds) // 磁盘缓存写入失败不影响本次内存强刷结果
 	}
 	r.emit(normPID)
 	return result, nil
@@ -225,7 +233,7 @@ func (r *AgentRegistry) tryHydratePluginFromDisk(pluginID, wantAgentID string) b
 		r.mu.RUnlock()
 		return false
 	}
-	if wantAgentID != "" && r.loadedAgents[wantAgentID] {
+	if wantAgentID != "" && r.isAgentCatalogReadyLocked(wantAgentID) {
 		r.mu.RUnlock()
 		return true
 	}
@@ -258,7 +266,7 @@ func (r *AgentRegistry) tryHydratePluginFromDisk(pluginID, wantAgentID string) b
 	r.applyCatalogLocked(pluginID, cur.decls, rawByEngine, provByEngine, cmdsByEngine, true)
 	hydrated := !r.pluginNeedsModelLoadLocked(pluginID, cur.decls)
 	if wantAgentID != "" {
-		hydrated = r.loadedAgents[wantAgentID]
+		hydrated = r.isAgentCatalogReadyLocked(wantAgentID)
 	}
 	r.mu.Unlock()
 	return hydrated

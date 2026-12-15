@@ -58,7 +58,7 @@ func (t *HostTransport) StartEngineTurn(ctx context.Context, req pluginapi.Engin
 		return pluginapi.EngineTurnResult{}, err
 	}
 
-	hardMs := EffectiveBudgetMs(ctx, pluginapi.MaxTimeoutMs)
+	hardMs := t.engineTurnHardBudgetMs(ctx)
 	if hardMs <= 0 {
 		return pluginapi.EngineTurnResult{}, pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "engine turn deadline exceeded")
 	}
@@ -141,6 +141,28 @@ func (t *HostTransport) cleanupFailedEngineTurnSend(reqID, turnID string, entry 
 	return closedNow, termErr
 }
 
+func (t *HostTransport) engineTurnHardBudgetMs(ctx context.Context) int {
+	fallbackMs := pluginapi.MaxTimeoutMs
+	if t != nil && t.engineTurnHardTimeout > 0 {
+		if customMs := int(t.engineTurnHardTimeout / time.Millisecond); customMs > 0 && customMs < fallbackMs {
+			fallbackMs = customMs
+		}
+	}
+	return EffectiveBudgetMs(ctx, fallbackMs)
+}
+
+func stopAndDrainTimer(tm *time.Timer) {
+	if tm == nil {
+		return
+	}
+	if !tm.Stop() {
+		select {
+		case <-tm.C:
+		default:
+		}
+	}
+}
+
 func (t *HostTransport) awaitEngineTurnResult(
 	ctx context.Context,
 	reqID string,
@@ -156,6 +178,33 @@ func (t *HostTransport) awaitEngineTurnResult(
 	defer idleTimer.Stop()
 	hardTimer := time.NewTimer(hardDur)
 	defer hardTimer.Stop()
+	hardCh := hardTimer.C
+	hardRemaining := hardDur
+	hardStartedAt := time.Now()
+	hardPaused := false
+
+	// 人工审批、提问或宿主带外工具挂起期间同步暂停 hardTimer，并在结束后按剩余预算恢复，
+	// 防止用户长时间审阅 Plan/Diff 时 30 分钟硬超时误杀活跃回合。
+	syncHardTimer := func() {
+		hasCap := t.engineTurnHasActiveCap(turnID)
+		if hasCap && !hardPaused {
+			elapsed := time.Since(hardStartedAt)
+			hardRemaining -= elapsed
+			if hardRemaining < 0 {
+				hardRemaining = 0
+			}
+			stopAndDrainTimer(hardTimer)
+			hardCh = nil
+			hardPaused = true
+			return
+		}
+		if !hasCap && hardPaused {
+			hardStartedAt = time.Now()
+			hardTimer.Reset(hardRemaining)
+			hardCh = hardTimer.C
+			hardPaused = false
+		}
+	}
 
 	abortTurn := func(reason string) {
 		if turnCancel != nil {
@@ -179,13 +228,9 @@ func (t *HostTransport) awaitEngineTurnResult(
 			}
 			return pluginapi.DecodeEngineTurnResult(resp.body)
 		case <-renewCh:
-			if !idleTimer.Stop() {
-				select {
-				case <-idleTimer.C:
-				default:
-				}
-			}
+			stopAndDrainTimer(idleTimer)
 			idleTimer.Reset(idleDur)
+			syncHardTimer()
 		case <-t.closedCh:
 			select {
 			case resp := <-respCh:
@@ -206,11 +251,18 @@ func (t *HostTransport) awaitEngineTurnResult(
 		case <-idleTimer.C:
 			if t.engineTurnHasActiveCap(turnID) {
 				idleTimer.Reset(idleDur)
+				syncHardTimer()
 				continue
 			}
 			abortTurn("idle_timeout")
 			return pluginapi.EngineTurnResult{}, pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "engine turn idle timeout exceeded")
-		case <-hardTimer.C:
+		case <-hardCh:
+			if t.engineTurnHasActiveCap(turnID) {
+				hardRemaining = 0
+				hardCh = nil
+				hardPaused = true
+				continue
+			}
 			abortTurn("max_duration")
 			return pluginapi.EngineTurnResult{}, pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "engine turn maximum duration exceeded")
 		}

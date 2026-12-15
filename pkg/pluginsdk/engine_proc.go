@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -36,8 +37,14 @@ func (r EngineTurnRun) Emit(ctx context.Context, ev pluginapi.EngineTurnEvent) e
 	return r.Host.EngineTurnEvent(ctx, ev)
 }
 
-// Approve 经宿主统一审批卡（approval.request）发起人工审批，自动绑定当前回合的 turnId 与 sessionId。
+// Approve 经宿主统一审批卡（approval.request）发起结构化权限裁决或显式人工确认，自动绑定当前回合的 turnId 与 sessionId。
 func (r EngineTurnRun) Approve(ctx context.Context, req ApproveRequest) (ApproveResult, error) {
+	if r.Host == nil {
+		return ApproveResult{}, pluginapi.NewError(pluginapi.CodeProcessExited, "engine turn run has nil host")
+	}
+	if err := pluginapi.ValidateApproveRequest(req); err != nil {
+		return ApproveResult{}, err
+	}
 	var out ApproveResult
 	err := r.Host.callCapabilityJSON(ctx, pluginapi.CapApprovalRequest, "request", r.Request.TurnID, r.Request.SessionID, req, &out)
 	return out, err
@@ -164,25 +171,120 @@ func (p *peer) execEngineModels(reqCtx context.Context, env pluginapi.Envelope) 
 	scope.active.Store(true)
 	defer scope.active.Store(false)
 	ctx := withCallScope(reqCtx, scope)
+
+	if req.EngineID != "" {
+		h, ok := p.server.lookupEngine(req.EngineID)
+		if !ok {
+			return nil, pluginapi.NewError(pluginapi.CodeNotFound, "engine not registered")
+		}
+		resp, callErr := h.ListModels(ctx, req, p.host)
+		if callErr != nil {
+			return nil, mapHandlerError(reqCtx, callErr)
+		}
+		models, commands := collectEngineModelsResult(req.EngineID, resp)
+		return encodeEngineModelsResult(models, commands)
+	}
+
+	models, commands, probeErr := p.probeAllEngineModels(reqCtx, ctx, req, ids)
+	if probeErr != nil {
+		return nil, probeErr
+	}
+	return encodeEngineModelsResult(models, commands)
+}
+
+func (p *peer) probeAllEngineModels(
+	reqCtx, callCtx context.Context,
+	req pluginapi.EngineModelsRequest,
+	ids []string,
+) ([]pluginapi.EngineModel, []pluginapi.EngineSlashCommand, *pluginapi.Error) {
+	type probeTarget struct {
+		id      string
+		handler EngineHandler
+	}
+	targets := make([]probeTarget, 0, len(ids))
+	for _, id := range ids {
+		if h, ok := p.server.lookupEngine(id); ok {
+			targets = append(targets, probeTarget{id: id, handler: h})
+		}
+	}
+	if len(targets) == 0 {
+		return make([]pluginapi.EngineModel, 0), nil, nil
+	}
+
+	type probeOutcome struct {
+		resp pluginapi.EngineModelsResponse
+		err  error
+	}
+	outcomes := make([]probeOutcome, len(targets))
+	var wg sync.WaitGroup
+	// 全量探测并发隔离各引擎，避免单个未安装或慢速引擎阻塞或拖垮其余可用槽位。
+	for i, tgt := range targets {
+		wg.Add(1)
+		go func(idx int, target probeTarget) {
+			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					outcomes[idx].err = fmt.Errorf("engine %q list models panic: %v", target.id, r)
+				}
+			}()
+			perReq := req
+			perReq.EngineID = target.id
+			outcomes[idx].resp, outcomes[idx].err = target.handler.ListModels(callCtx, perReq, p.host)
+		}(i, tgt)
+	}
+	wg.Wait()
+
 	models := make([]pluginapi.EngineModel, 0)
 	var commands []pluginapi.EngineSlashCommand
-	for _, id := range ids {
-		h, ok := p.server.lookupEngine(id)
-		if !ok {
+	succeeded := 0
+	var failedParts []string
+	var firstMapped *pluginapi.Error
+	mixedCodes := false
+	for i, tgt := range targets {
+		out := outcomes[i]
+		if out.err != nil {
+			// 先经 mapHandlerError 脱敏归一化，避免未分类普通 Go error 原文泄漏内部路径或堆栈。
+			mapped := mapHandlerError(reqCtx, out.err)
+			if firstMapped == nil {
+				firstMapped = mapped
+			} else if mapped.Code != firstMapped.Code {
+				mixedCodes = true
+			}
+			failedParts = append(failedParts, fmt.Sprintf("%s: %s", tgt.id, mapped.Message))
 			continue
 		}
-		perReq := req
-		perReq.EngineID = id
-		resp, err := h.ListModels(ctx, perReq, p.host)
-		if err != nil {
-			return nil, mapHandlerError(reqCtx, err)
+		succeeded++
+		m, c := collectEngineModelsResult(tgt.id, out.resp)
+		models = append(models, m...)
+		commands = append(commands, c...)
+	}
+	if succeeded == 0 && len(failedParts) > 0 && len(models) == 0 && len(commands) == 0 {
+		if reqCtx != nil && reqCtx.Err() != nil {
+			return nil, nil, mapHandlerError(reqCtx, reqCtx.Err())
 		}
-		for _, m := range resp.Models {
-			if m.EngineID == "" {
-				m.EngineID = id
-			}
-			models = append(models, m)
+		if len(targets) == 1 {
+			return nil, nil, firstMapped
 		}
+		code := firstMapped.Code
+		if mixedCodes {
+			code = pluginapi.CodeHandlerError
+		}
+		return nil, nil, normalizeError(pluginapi.NewError(code, fmt.Sprintf("all engines failed to list models (%s)", strings.Join(failedParts, "; "))))
+	}
+	return models, commands, nil
+}
+
+func collectEngineModelsResult(id string, resp pluginapi.EngineModelsResponse) ([]pluginapi.EngineModel, []pluginapi.EngineSlashCommand) {
+	models := make([]pluginapi.EngineModel, 0, len(resp.Models))
+	for _, m := range resp.Models {
+		if m.EngineID == "" {
+			m.EngineID = id
+		}
+		models = append(models, m)
+	}
+	var commands []pluginapi.EngineSlashCommand
+	if len(resp.Commands) > 0 {
+		commands = make([]pluginapi.EngineSlashCommand, 0, len(resp.Commands))
 		for _, cmd := range resp.Commands {
 			if cmd.EngineID == "" {
 				cmd.EngineID = id
@@ -190,6 +292,10 @@ func (p *peer) execEngineModels(reqCtx context.Context, env pluginapi.Envelope) 
 			commands = append(commands, cmd)
 		}
 	}
+	return models, commands
+}
+
+func encodeEngineModelsResult(models []pluginapi.EngineModel, commands []pluginapi.EngineSlashCommand) (json.RawMessage, *pluginapi.Error) {
 	return encodeEngineResult(pluginapi.EngineModelsResponse{Models: models, Commands: commands}, func(raw json.RawMessage) error {
 		_, err := pluginapi.DecodeEngineModelsResponse(raw)
 		return err

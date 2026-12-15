@@ -60,10 +60,11 @@ func (r *Router) requireToolContext(callID string) (*agent.ToolContext, error) {
 }
 
 func (r *Router) handleWorkspaceRead(_ context.Context, req capgate.Request) (json.RawMessage, error) {
-	tc, err := r.requireToolContext(req.CallID)
+	binding, err := r.resolveCallBinding(req)
 	if err != nil {
 		return nil, err
 	}
+	tc := binding.ToolCtx
 	var in struct {
 		Path string `json:"path"`
 	}
@@ -99,10 +100,11 @@ func (r *Router) handleWorkspaceRead(_ context.Context, req capgate.Request) (js
 }
 
 func (r *Router) handleWorkspaceFileReadLock(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
-	tc, err := r.requireToolContext(req.CallID)
+	binding, err := r.resolveCallBinding(req)
 	if err != nil {
 		return nil, err
 	}
+	tc := binding.ToolCtx
 	var in struct {
 		Path string `json:"path"`
 	}
@@ -121,14 +123,16 @@ func (r *Router) handleWorkspaceFileReadLock(ctx context.Context, req capgate.Re
 		if !isSafePluginID(req.Caller.PluginID) {
 			return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid caller pluginId")
 		}
-		approved, aErr := tc.Approve(ctx, agent.ApprovalRequest{
-			ToolName:    string(pluginapi.CapWorkspaceFileLock),
-			Title:       "确认读取受保护文件",
-			Summary:     workspace.DisplayPath(tc.Scope.CWD, target.abs),
-			Reason:      "插件请求锁定并读取受保护路径",
-			Detail:      target.abs,
-			Plugin:      req.Caller.PluginID,
-			AllowAlways: false,
+		tcCopy := cloneToolContextForRequest(tc, req.CallID, "")
+		approved, aErr := tcCopy.Approve(ctx, agent.ApprovalRequest{
+			ToolName:     string(pluginapi.CapWorkspaceFileLock),
+			Title:        "确认读取受保护文件",
+			Summary:      workspace.DisplayPath(tc.Scope.CWD, target.abs),
+			Reason:       "插件请求锁定并读取受保护路径",
+			Detail:       target.abs,
+			Plugin:       agent.FormatPluginGrantNamespace(req.Caller.PluginID, binding.EngineID),
+			AllowAlways:  false,
+			MustAskHuman: true,
 		})
 		if aErr != nil {
 			return nil, mapApproveError(ctx, aErr)
@@ -145,10 +149,11 @@ func (r *Router) handleWorkspaceFileReadLock(ctx context.Context, req capgate.Re
 }
 
 func (r *Router) handleWorkspaceFileCommit(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
-	tc, err := r.requireToolContext(req.CallID)
+	binding, err := r.resolveCallBinding(req)
 	if err != nil {
 		return nil, err
 	}
+	tc := cloneToolContextForRequest(binding.ToolCtx, req.CallID, "")
 	var in FileCommitRequest
 	if err := decodePayload(req.Payload, &in); err != nil {
 		return nil, err
@@ -170,7 +175,7 @@ func (r *Router) handleWorkspaceFileCommit(ctx context.Context, req capgate.Requ
 	if tc.EffectiveReadOnly {
 		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "workspace is read-only")
 	}
-	if err := r.approveFileCommit(ctx, tc, req.Caller, target, in.Content); err != nil {
+	if err := r.approveFileCommit(ctx, tc, req.Caller, binding.EngineID, target, in.Content); err != nil {
 		return nil, err
 	}
 

@@ -295,3 +295,255 @@ func TestRefreshAgentBypassesCacheWithForceTrueAndExposesRealErrors(t *testing.T
 		t.Fatal("RefreshAgent(missing) must return error")
 	}
 }
+
+func TestNoBinaryDigestDirectEngineCacheTTLExpirationAndProviderChanged(t *testing.T) {
+	dataDir := t.TempDir()
+	const pid = "com.plumeai.direct-acp"
+	agentID := AgentID(pid, "antigravity")
+	decl := []pluginapi.EngineDecl{{ID: "antigravity", DisplayName: "Antigravity"}}
+	// 无 process.stdio 声明的直跑引擎插件，其 cliBinaryStatDigest 为 "none"。
+	meta := EnginePluginMetaFromCapabilities("0.3.0", "sha-direct-v1", nil)
+
+	curTime := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return curTime }
+
+	// 1. 首次冷启拉取 v1 并写入磁盘缓存。
+	inv1 := newFakeEngineInvoker()
+	inv1.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v1", Name: "Direct v1"}}
+	ar1 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv1, DataDir: dataDir})
+	ar1.diskStore.nowFn = nowFn
+	if _, err := ar1.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar1.ModelsForAgent(agentID); inv1.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "direct-v1" {
+		t.Fatalf("cold start mismatch: calls=%d got=%+v", inv1.callCount(pid), got)
+	}
+
+	// 2. TTL 内（4m59s）新实例命中磁盘缓存，零插件 RPC。
+	curTime = curTime.Add(defaultNoBinaryCacheTTL - time.Second)
+	inv2 := newFakeEngineInvoker()
+	inv2.listErr[pid] = errors.New("must not invoke within TTL")
+	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
+	ar2.diskStore.nowFn = nowFn
+	if _, err := ar2.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar2.ModelsForAgent(agentID); inv2.callCount(pid) != 0 || len(got) != 1 || got[0].Model.ModelID != "direct-v1" {
+		t.Fatalf("within-TTL cache hit expected 0 RPCs: calls=%d got=%+v", inv2.callCount(pid), got)
+	}
+
+	// 3. 超过 TTL（5m）新实例缓存自动失效并重新探测，拿到新模型 direct-v2 并刷新时间戳。
+	curTime = curTime.Add(time.Second)
+	inv3 := newFakeEngineInvoker()
+	inv3.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v2", Name: "Direct v2"}}
+	ar3 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv3, DataDir: dataDir})
+	ar3.diskStore.nowFn = nowFn
+	if _, err := ar3.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar3.ModelsForAgent(agentID); inv3.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "direct-v2" {
+		t.Fatalf("expired no-binary cache must re-probe: calls=%d got=%+v", inv3.callCount(pid), got)
+	}
+
+	// 4. TTL 内收到 OnProviderChanged 立即清盘，下一次查询触发重探测。
+	inv3.mu.Lock()
+	inv3.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v3", Name: "Direct v3"}}
+	inv3.mu.Unlock()
+	ar3.OnProviderChanged(pid)
+	if got := ar3.ModelsForAgent(agentID); inv3.callCount(pid) != 2 || len(got) != 1 || got[0].Model.ModelID != "direct-v3" {
+		t.Fatalf("OnProviderChanged must invalidate immediately within TTL: calls=%d got=%+v", inv3.callCount(pid), got)
+	}
+
+	// 5. 时钟回拨（now < UpdatedAtUnix）保守判定为过期并触发重探测。
+	curTime = curTime.Add(-time.Minute)
+	inv4 := newFakeEngineInvoker()
+	inv4.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v4", Name: "Direct v4"}}
+	ar4 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv4, DataDir: dataDir})
+	ar4.diskStore.nowFn = nowFn
+	if _, err := ar4.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar4.ModelsForAgent(agentID); inv4.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "direct-v4" {
+		t.Fatalf("clock rollback must miss no-binary cache: calls=%d got=%+v", inv4.callCount(pid), got)
+	}
+}
+
+func TestBinaryDigestCacheNotExpiredByNoBinaryTTL(t *testing.T) {
+	dataDir := t.TempDir()
+	homeDir := t.TempDir()
+	binDir := filepath.Join(homeDir, "bin")
+	binName := "tracked-cli"
+	if runtime.GOOS == "windows" {
+		binName = "tracked-cli.exe"
+	}
+	writeFakeExecutable(t, binDir, binName, []byte("#!/bin/sh\necho v1\n"))
+
+	const pid = "com.example.tracked"
+	agentID := AgentID(pid, "runner")
+	decl := []pluginapi.EngineDecl{{ID: "runner", DisplayName: "Tracked"}}
+	meta := EnginePluginMeta{Version: "1.0.0", ManifestSHA256: "sha-t1", Binaries: []string{"tracked-cli"}}
+
+	curTime := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return curTime }
+
+	inv1 := newFakeEngineInvoker()
+	inv1.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "m1", Name: "M1"}}
+	ar1 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv1, DataDir: dataDir})
+	ar1.envOverride = map[string]string{"HOME": homeDir, "PATH": binDir}
+	ar1.diskStore.nowFn = nowFn
+	if _, err := ar1.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar1.ModelsForAgent(agentID); inv1.callCount(pid) != 1 || len(got) != 1 {
+		t.Fatalf("cold start mismatch: calls=%d got=%+v", inv1.callCount(pid), got)
+	}
+
+	// 携带真实 cliBinaryStatDigest 的缓存不受 5 分钟无指纹 TTL 影响，1 小时后仍命中 0 RPC。
+	curTime = curTime.Add(time.Hour)
+	inv2 := newFakeEngineInvoker()
+	inv2.listErr[pid] = errors.New("must not invoke when binary digest unchanged")
+	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
+	ar2.envOverride = map[string]string{"HOME": homeDir, "PATH": binDir}
+	ar2.diskStore.nowFn = nowFn
+	if _, err := ar2.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar2.ModelsForAgent(agentID); inv2.callCount(pid) != 0 || len(got) != 1 || got[0].Model.ModelID != "m1" {
+		t.Fatalf("binary-fingerprinted cache must remain valid beyond no-binary TTL: calls=%d got=%+v", inv2.callCount(pid), got)
+	}
+}
+
+func TestMultiEnginePartialInstallHydratesFromDiskWithoutCacheBusting(t *testing.T) {
+	dataDir := t.TempDir()
+	const pid = "com.plumeai.acp"
+	meta := EnginePluginMetaFromCapabilities("0.3.0", "sha-acp-6slots", nil)
+	decls := []pluginapi.EngineDecl{
+		{ID: "antigravity", DisplayName: "Antigravity"},
+		{ID: "gemini", DisplayName: "Gemini"},
+		{ID: "opencode", DisplayName: "OpenCode"},
+		{ID: "kiro", DisplayName: "Kiro"},
+		{ID: "qwen", DisplayName: "Qwen"},
+		{ID: "custom", DisplayName: "Custom"},
+	}
+	agyID := AgentID(pid, "antigravity")
+	geminiID := AgentID(pid, "gemini")
+	kiroID := AgentID(pid, "kiro")
+
+	// 1. 冷启动：6 个 own_models 槽位仅装了 2 个 CLI（其余 4 个返回 0 模型）。
+	inv1 := newFakeEngineInvoker()
+	inv1.models[pid] = []pluginapi.EngineModel{
+		{EngineID: "antigravity", ModelID: "agy-pro", Name: "Antigravity Pro"},
+		{EngineID: "antigravity", ModelID: "agy-fast", Name: "Antigravity Fast"},
+		{EngineID: "gemini", ModelID: "gemini-2.5", Name: "Gemini 2.5"},
+	}
+	inv1.commands[pid] = []pluginapi.EngineSlashCommand{
+		{EngineID: "antigravity", Name: "plan", Description: "Enter plan"},
+	}
+	ar1 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv1, DataDir: dataDir})
+	if _, err := ar1.SyncPlugin(pid, meta, decls); err != nil {
+		t.Fatal(err)
+	}
+
+	got1 := ar1.AllEngineModels()
+	if len(got1) != 3 || inv1.callCount(pid) != 1 {
+		t.Fatalf("cold start expected 3 models and 1 RPC, got len=%d calls=%d", len(got1), inv1.callCount(pid))
+	}
+	// 连续调用 AllEngineModels 与查询未安装空槽位 kiro 均不得再次击穿缓存触发 RPC。
+	if gotAgain := ar1.AllEngineModels(); len(gotAgain) != 3 || inv1.callCount(pid) != 1 {
+		t.Fatalf("second AllEngineModels busted memory cache: len=%d calls=%d", len(gotAgain), inv1.callCount(pid))
+	}
+	if kiroModels := ar1.ModelsForAgent(kiroID); len(kiroModels) != 0 || inv1.callCount(pid) != 1 {
+		t.Fatalf("querying empty slot kiro busted memory cache: models=%+v calls=%d", kiroModels, inv1.callCount(pid))
+	}
+
+	// 2. 重启新实例先调 AllEngineModels：命中磁盘缓存且严格 0 次 RPC。
+	inv2 := newFakeEngineInvoker()
+	inv2.listErr[pid] = errors.New("must not invoke RPC when partial multi-engine disk cache hits")
+	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
+	if _, err := ar2.SyncPlugin(pid, meta, decls); err != nil {
+		t.Fatal(err)
+	}
+	got2 := ar2.AllEngineModels()
+	if inv2.callCount(pid) != 0 || len(got2) != 3 {
+		t.Fatalf("disk hydration expected 0 RPCs and 3 models, got calls=%d len=%d", inv2.callCount(pid), len(got2))
+	}
+	if got2Again := ar2.AllEngineModels(); inv2.callCount(pid) != 0 || len(got2Again) != 3 {
+		t.Fatalf("repeated AllEngineModels after disk hydration must spawn 0 RPCs, got calls=%d", inv2.callCount(pid))
+	}
+	if info, ok := ar2.FindAgent(agyID); !ok || info.Status != AgentStatusReady || !info.FromCache || info.ModelCount != 2 {
+		t.Fatalf("installed slot antigravity info mismatch: ok=%v info=%+v", ok, info)
+	}
+	if info, ok := ar2.FindAgent(geminiID); !ok || info.Status != AgentStatusReady || !info.FromCache || info.ModelCount != 1 {
+		t.Fatalf("installed slot gemini info mismatch: ok=%v info=%+v", ok, info)
+	}
+	if info, ok := ar2.FindAgent(kiroID); !ok || info.Status != AgentStatusIdle || info.FromCache || info.ModelCount != 0 {
+		t.Fatalf("uninstalled slot kiro info mismatch: ok=%v info=%+v", ok, info)
+	}
+	if cmds := ar2.SlashCommands(agyID, ""); len(cmds) != 1 || cmds[0].Name != "plan" {
+		t.Fatalf("expected cached slash commands restored for antigravity, got %+v", cmds)
+	}
+
+	// 3. 重启新实例直接先查询空槽位 kiro：同样整插件水合成功且严格 0 次 RPC。
+	inv3 := newFakeEngineInvoker()
+	inv3.listErr[pid] = errors.New("must not invoke RPC when querying empty slot after disk hit")
+	ar3 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv3, DataDir: dataDir})
+	if _, err := ar3.SyncPlugin(pid, meta, decls); err != nil {
+		t.Fatal(err)
+	}
+	if gotKiro := ar3.ModelsForAgent(kiroID); inv3.callCount(pid) != 0 || len(gotKiro) != 0 {
+		t.Fatalf("empty slot ModelsForAgent must hydrate from disk with 0 RPCs: calls=%d got=%+v", inv3.callCount(pid), gotKiro)
+	}
+	if gotAll := ar3.AllEngineModels(); inv3.callCount(pid) != 0 || len(gotAll) != 3 {
+		t.Fatalf("AllEngineModels after empty-slot hydration expected 0 RPCs and 3 models, got calls=%d len=%d", inv3.callCount(pid), len(gotAll))
+	}
+
+	// 4. 用户后续安装 kiro 并主动单槽 RefreshAgent(Force:true)：跳过缓存拉取并合并写盘，不丢失已有槽位。
+	inv1.mu.Lock()
+	inv1.listFn = func(_ context.Context, _ string, req pluginapi.EngineModelsRequest) (pluginapi.EngineModelsResponse, error) {
+		if req.Force && req.EngineID == "kiro" {
+			return pluginapi.EngineModelsResponse{
+				Models: []pluginapi.EngineModel{{EngineID: "kiro", ModelID: "kiro-v3", Name: "Kiro v3"}},
+			}, nil
+		}
+		return pluginapi.EngineModelsResponse{}, errors.New("unexpected non-force or wrong engine call")
+	}
+	inv1.mu.Unlock()
+	refreshedKiro, err := ar1.RefreshAgent(context.Background(), kiroID, "")
+	if err != nil || len(refreshedKiro) != 1 || refreshedKiro[0].Model.ModelID != "kiro-v3" {
+		t.Fatalf("RefreshAgent(kiro) failed: models=%+v err=%v", refreshedKiro, err)
+	}
+
+	inv4 := newFakeEngineInvoker()
+	inv4.listErr[pid] = errors.New("must not invoke RPC after merged disk save")
+	ar4 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv4, DataDir: dataDir})
+	if _, err := ar4.SyncPlugin(pid, meta, decls); err != nil {
+		t.Fatal(err)
+	}
+	if got4 := ar4.AllEngineModels(); inv4.callCount(pid) != 0 || len(got4) != 4 {
+		t.Fatalf("merged 3-of-6 disk cache expected 0 RPCs and 4 models, got calls=%d len=%d", inv4.callCount(pid), len(got4))
+	}
+
+	// 5. 若 RefreshAgent 把仅存的正缓存槽位也刷新为空，应清盘且恢复可穿透重探（反回归：整插件全空不锁负缓存）。
+	invEmpty := newFakeEngineInvoker()
+	invEmpty.models["com.plumeai.two"] = []pluginapi.EngineModel{{EngineID: "a", ModelID: "m1", Name: "M1"}}
+	arEmpty := NewAgentRegistry(AgentRegistryConfig{Invoker: invEmpty, DataDir: dataDir})
+	twoDecls := []pluginapi.EngineDecl{{ID: "a", DisplayName: "A"}, {ID: "b", DisplayName: "B"}}
+	if _, err := arEmpty.SyncPlugin("com.plumeai.two", meta, twoDecls); err != nil {
+		t.Fatal(err)
+	}
+	if got := arEmpty.AllEngineModels(); len(got) != 1 || invEmpty.callCount("com.plumeai.two") != 1 {
+		t.Fatalf("two-slot warmup failed: len=%d calls=%d", len(got), invEmpty.callCount("com.plumeai.two"))
+	}
+	invEmpty.mu.Lock()
+	invEmpty.models["com.plumeai.two"] = nil
+	invEmpty.mu.Unlock()
+	if _, err := arEmpty.RefreshAgent(context.Background(), AgentID("com.plumeai.two", "a"), ""); err != nil {
+		t.Fatalf("RefreshAgent empty failed: %v", err)
+	}
+	invEmpty.mu.Lock()
+	invEmpty.models["com.plumeai.two"] = []pluginapi.EngineModel{{EngineID: "b", ModelID: "m2", Name: "M2"}}
+	invEmpty.mu.Unlock()
+	if recovered := arEmpty.AllEngineModels(); len(recovered) != 1 || recovered[0].Model.ModelID != "m2" {
+		t.Fatalf("expected re-probe recovery after all slots became empty, got %+v", recovered)
+	}
+}

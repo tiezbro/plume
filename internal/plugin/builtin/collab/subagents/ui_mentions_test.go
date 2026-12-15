@@ -227,6 +227,15 @@ func TestPanelProjectionLocalAndProviderNativeAndSelectRPC(t *testing.T) {
 	if localView.SessionID != localDet.SessionID || !localView.SteerMode || localView.ReadOnly || len(localView.Tabs) != 2 {
 		t.Fatalf("unexpected local panel view: %+v", localView)
 	}
+	var sawLocalStop bool
+	for _, act := range localView.HeaderActions {
+		if act.ID == "stop_task:"+localDet.TaskID {
+			sawLocalStop = true
+		}
+	}
+	if !sawLocalStop {
+		t.Fatalf("active local child session must render stop_task header action, got %+v", localView.HeaderActions)
+	}
 
 	// 通过 subagents.select_task（按 toolCallId）切换到无 ChildSessionID 的 provider_native 任务。
 	rpcResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
@@ -248,6 +257,11 @@ func TestPanelProjectionLocalAndProviderNativeAndSelectRPC(t *testing.T) {
 	}
 	if nativeView.Origin != pluginapi.CollabTaskOriginProviderNative || nativeView.Provider != "claude-code" || len(nativeView.ActivityLog) != 3 || nativeView.CurrentActivity != "Reading auth.go" {
 		t.Fatalf("provider_native view lost metadata/activity log: %+v", nativeView)
+	}
+	for _, act := range nativeView.HeaderActions {
+		if strings.HasPrefix(act.ID, "stop_task:") {
+			t.Fatalf("active provider_native subagent must not render pseudo stop_task header action, got %+v", nativeView.HeaderActions)
+		}
 	}
 
 	// 校验 openPanel 宿主动作与开始页 StartPaneItem 均已合法发布。

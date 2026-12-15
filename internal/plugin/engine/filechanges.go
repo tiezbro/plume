@@ -124,9 +124,85 @@ func (o *FileObserver) hasClaimedToolPath(toolCallID, statKey string) bool {
 	return ok
 }
 
+func isObservedWriteToolName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "edit", "write", "edit_file", "write_file", "create_file", "multi_edit", "patch", "apply_patch":
+		return true
+	default:
+		return false
+	}
+}
+
+func (o *FileObserver) hasPendingPreSnap(toolCallID, statKey string) bool {
+	if o == nil || len(o.pendingPreSnaps) == 0 || statKey == "" {
+		return false
+	}
+	cid := strings.TrimSpace(toolCallID)
+	if cid != "" {
+		for _, s := range o.pendingPreSnaps[cid] {
+			if cmp.Or(workspace.Canonical(s.CanonPath), s.CanonPath) == statKey && s.Warning == "" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, list := range o.pendingPreSnaps {
+		for _, s := range list {
+			if cmp.Or(workspace.Canonical(s.CanonPath), s.CanonPath) == statKey && s.Warning == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (o *FileObserver) takePendingPreSnap(toolCallID, statKey string) (filechanges.PreWriteSnapshot, bool) {
+	if o == nil || len(o.pendingPreSnaps) == 0 || statKey == "" {
+		return filechanges.PreWriteSnapshot{}, false
+	}
+	popFrom := func(cid string) (filechanges.PreWriteSnapshot, bool) {
+		list := o.pendingPreSnaps[cid]
+		for i, s := range list {
+			if cmp.Or(workspace.Canonical(s.CanonPath), s.CanonPath) == statKey {
+				rest := append(list[:i], list[i+1:]...)
+				if len(rest) == 0 {
+					delete(o.pendingPreSnaps, cid)
+				} else {
+					o.pendingPreSnaps[cid] = rest
+				}
+				return s, true
+			}
+		}
+		return filechanges.PreWriteSnapshot{}, false
+	}
+	if cid := strings.TrimSpace(toolCallID); cid != "" {
+		return popFrom(cid)
+	}
+	for cid := range o.pendingPreSnaps {
+		if s, ok := popFrom(cid); ok {
+			return s, true
+		}
+	}
+	return filechanges.PreWriteSnapshot{}, false
+}
+
+func popPreSnapByKey(snaps *[]filechanges.PreWriteSnapshot, statKey string) (filechanges.PreWriteSnapshot, bool) {
+	if snaps == nil || statKey == "" {
+		return filechanges.PreWriteSnapshot{}, false
+	}
+	list := *snaps
+	for i, s := range list {
+		if cmp.Or(workspace.Canonical(s.CanonPath), s.CanonPath) == statKey {
+			*snaps = append(list[:i], list[i+1:]...)
+			return s, true
+		}
+	}
+	return filechanges.PreWriteSnapshot{}, false
+}
+
 // RecordToolStartIfNeeded 在非 Git 目录下为 edit/write 类工具提前采样写前磁盘状态。
 func (o *FileObserver) RecordToolStartIfNeeded(call llm.Content) {
-	if o == nil || o.gitObserved || o.fcMgr == nil || call.ID == "" || (call.Name != "edit" && call.Name != "write") {
+	if o == nil || o.gitObserved || o.fcMgr == nil || call.ID == "" || !isObservedWriteToolName(call.Name) {
 		return
 	}
 	paths := filechanges.ExtractObservedToolPaths(call.Input)
@@ -179,19 +255,27 @@ func (o *FileObserver) RecordFileWillWrite(ev pluginapi.EngineTurnEvent) {
 	}
 	key := cmp.Or(workspace.Canonical(canon), canon)
 	if ev.PreImageState == pluginapi.EngineFilePreImageUnknown {
+		// 若此前已通过 tool_start 或更早的 file_will_write 采样到有效写前磁盘快照，绝不用 unknown 覆盖破坏。
+		if existing, exists := o.pendingFileWrites[key]; exists && !existing.unknown {
+			return
+		}
+		if o.hasPendingPreSnap(ev.ToolCallID, key) {
+			return
+		}
 		o.pendingFileWrites[key] = pendingFileWrite{state: ev.PreImageState, unknown: true}
 		return
 	}
-	if _, exists := o.pendingFileWrites[key]; exists || o.pendingPreCount >= filechanges.MaxObservedFiles {
+	if existing, exists := o.pendingFileWrites[key]; (exists && !existing.unknown) || o.pendingPreCount >= filechanges.MaxObservedFiles {
 		return
 	}
 	snap := filechanges.CaptureObservedPreWrite(o.cwd, o.dataDir, strings.TrimSpace(ev.DiffPath))
 	switch ev.PreImageState {
 	case pluginapi.EngineFilePreImageMissing:
-		snap.Before, snap.BeforeStat = nil, nil
+		snap.Before, snap.BeforeStat, snap.Existed = nil, nil, false
 	case pluginapi.EngineFilePreImageEmpty:
 		empty := ""
 		snap.Before = &empty
+		snap.Existed = true
 	}
 	if snap.Before != nil && o.pendingPreBytes+int64(len(*snap.Before)) > filechanges.MaxObservedTotalBytes {
 		snap.Before = nil
@@ -226,6 +310,12 @@ func (o *FileObserver) RecordFileChanged(ev pluginapi.EngineTurnEvent) {
 	if hasPending {
 		delete(o.pendingFileWrites, statKey)
 	}
+	if !hasPending || pending.unknown {
+		if pre, ok := o.takePendingPreSnap(ev.ToolCallID, statKey); ok {
+			pending = pendingFileWrite{snap: pre, state: pluginapi.EngineFilePreImagePresent}
+			hasPending = true
+		}
+	}
 	if ref := o.recordEventChange(rawPath, canon, statKey, ev.DiffOld, ev.DiffNew, ev.PreImageState, pending, hasPending); ref != nil {
 		o.nonGitRefs = append(o.nonGitRefs, ref)
 	}
@@ -256,6 +346,12 @@ func (o *FileObserver) RecordToolResultIfNeeded(tr llm.Content, preState plugina
 			pending, hasPending := o.pendingFileWrites[statKey]
 			if hasPending {
 				delete(o.pendingFileWrites, statKey)
+			}
+			if !hasPending || pending.unknown {
+				if pre, ok := popPreSnapByKey(&preSnaps, statKey); ok {
+					pending = pendingFileWrite{snap: pre, state: pluginapi.EngineFilePreImagePresent}
+					hasPending = true
+				}
 			}
 			if ref := o.recordEventChange(rawPath, explicitCanon, statKey, tr.DiffOld, tr.DiffNew, preState, pending, hasPending); ref != nil {
 				o.nonGitRefs = append(o.nonGitRefs, ref)
@@ -297,14 +393,30 @@ func (o *FileObserver) recordEventChange(
 		beforeStat = pending.snap.BeforeStat
 	}
 
+	hasValidPendingSnap := hasPending && !pending.unknown && pending.snap.Warning == "" && pending.snap.CanonPath != ""
 	switch state {
 	case pluginapi.EngineFilePreImageMissing:
+		if hasValidPendingSnap {
+			after, warn := readVerifiedDiskContent(canon, "", false)
+			if warn != "" {
+				return &llm.FileChangeRef{Warning: warn}
+			}
+			return o.commitNonGitWrite(canon, statKey, nil, nil, after)
+		}
 		after, warn := readVerifiedAfter(canon, diffNew)
 		if warn != "" {
 			return &llm.FileChangeRef{Warning: warn}
 		}
 		return o.commitNonGitWrite(canon, statKey, nil, nil, after)
 	case pluginapi.EngineFilePreImageEmpty:
+		if hasValidPendingSnap {
+			after, warn := readVerifiedDiskContent(canon, "", false)
+			if warn != "" {
+				return &llm.FileChangeRef{Warning: warn}
+			}
+			empty := ""
+			return o.commitNonGitWrite(canon, statKey, &empty, beforeStat, after)
+		}
 		after, warn := readVerifiedAfter(canon, diffNew)
 		if warn != "" {
 			return &llm.FileChangeRef{Warning: warn}
@@ -314,12 +426,9 @@ func (o *FileObserver) recordEventChange(
 	case pluginapi.EngineFilePreImageDeleted:
 		return o.recordDeletedOrEmptiedChange(canon, statKey, disp, diffOld, diffNew, beforeStat, pending, hasPending)
 	case pluginapi.EngineFilePreImagePresent:
+		// 已有宿主写前磁盘快照（≤ 2 MiB）时优先直接与当前磁盘核验提交，
+		// 避免 256 KiB Diff 截断或局部片段 Diff 反杀本可精确还原的有效快照。
 		if hasPending && !pending.unknown {
-			if diffNew != "" {
-				if _, warn := readVerifiedAfter(canon, diffNew); warn != "" {
-					return &llm.FileChangeRef{Warning: warn}
-				}
-			}
 			return filechanges.CommitObservedToolWrite(o.fcMgr, o.sessionID, o.cwd, o.dataDir, pending.snap, o.lastAfterStatByPath)
 		}
 		if diffOld == "" {
@@ -335,6 +444,9 @@ func (o *FileObserver) recordEventChange(
 		oldCopy := diffOld
 		return o.commitNonGitWrite(canon, statKey, &oldCopy, beforeStat, after)
 	default:
+		if hasValidPendingSnap {
+			return filechanges.CommitObservedToolWrite(o.fcMgr, o.sessionID, o.cwd, o.dataDir, pending.snap, o.lastAfterStatByPath)
+		}
 		return RecordNonGitEngineDiffWithStats(o.fcMgr, o.sessionID, o.cwd, o.dataDir, rawPath, diffOld, diffNew, o.lastAfterStatByPath)
 	}
 }
