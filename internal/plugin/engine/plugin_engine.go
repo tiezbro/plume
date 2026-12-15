@@ -224,6 +224,7 @@ func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req age
 		dirtySnap = e.cfg.Barrier.PeekDirtyForSession(finalCWD, req.SessionID)
 	}
 	sysAppend := BuildSystemPromptAppend(k, req, effReadOnly)
+	sysAppend = AppendSystemPromptBlock(sysAppend, req.PanelContext)
 	sysAppend = AppendSystemPromptBlock(sysAppend, promptAppendCtx)
 	if req.InterruptedPrev {
 		sysAppend = AppendSystemPromptBlock(sysAppend, agent.InterruptedTurnNotice)

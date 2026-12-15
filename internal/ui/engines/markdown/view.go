@@ -9,6 +9,8 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
+
+	"plume/internal/ui/engines/markdown/syntax"
 )
 
 // Options 配置 Markdown 视图的主题、链接与图片行为、块级自定义钩子与流式揭示节奏。
@@ -221,6 +223,10 @@ type viewState struct {
 	tailCached, ticking              bool
 	sb                               spanBuilder
 	fade                             func(src int) float32
+	streamEffect                     func(src int, base style.Color, fontSize float32) syntax.StreamSpanEffect
+	streamOverlayActive              bool
+	streamOverlayCfg                 syntax.StreamTextConfig
+	streamOverlayDark                float32
 	notes                            map[string]int
 	root, footnotes, cur             *blockRow
 	revealed                         *ui.Signal[bool]

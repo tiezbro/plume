@@ -295,8 +295,9 @@ func attachToolCallbacks(cb *agent.TurnCallbacks, d CallbackDeps) {
 			runUpdate = d.UpdateAndNotify
 		}
 		runUpdate(func() {
-			if _, tc := sessionops.FindTurnToolCall(d.View, *d.CurReply, id); tc != nil && len(tc.LiveOutput) < 24*1024 {
-				tc.LiveOutput += chunk
+			// AppendLiveOutput 内部维持末尾滑动窗口，长命令不再攒满封顶后丢最新输出。
+			if _, tc := sessionops.FindTurnToolCall(d.View, *d.CurReply, id); tc != nil {
+				tc.AppendLiveOutput(chunk)
 				notifyToolDelta(d.App, d.SessionID, false, time.Now(), &tc.LastDeltaNotifyAt)
 			}
 		})

@@ -58,9 +58,9 @@ func decodeTintedLogo(src image.Image, dark bool) *ui.Bitmap {
 	botR, botG, botB := 228.0, 231.0, 236.0
 	alphaTop, alphaBot, lumaWeight := 0.94, 0.38, 20.0
 	if dark {
-		topR, topG, topB = 148.0, 152.0, 162.0
-		botR, botG, botB = 72.0, 76.0, 84.0
-		alphaTop, alphaBot, lumaWeight = 0.90, 0.34, 18.0
+		topR, topG, topB = 176.0, 182.0, 194.0
+		botR, botG, botB = 92.0, 98.0, 108.0
+		alphaTop, alphaBot, lumaWeight = 0.94, 0.40, 20.0
 	}
 
 	dst := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))

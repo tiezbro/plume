@@ -66,6 +66,7 @@ type TurnRequest struct {
 	Origin              string // 消息来源（如 "child" / "background"），独立于 Delivery 避免误标 Synthetic
 	FromPlugin          string // 来源插件 ID（如 "plume.side-chat"），独立于 Delivery 透传给气泡与落盘
 	InterruptedPrev     bool   // 本轮是否由用户主动打断上一轮（「现在就发」）触发
+	PanelContext        string // 主线程发轮前拍齐的右侧面板动态状态快照（<workspace_panel_state>），仅随本轮消息副本注入，不写入静态 SystemPrompt
 	Continue            bool
 	Options             llm.StreamOptions
 	Scope               workspace.Scope

@@ -23,16 +23,23 @@ import (
 const crashAutoReloadWindow = 15 * time.Second
 
 type mygoPage struct {
-	driver      *MyGoDriver
-	sessionID   string
-	tabID       string
-	wv          *mygo.WebView
-	st          atomic.Pointer[mygoPageState]
-	mounted     atomic.Bool
-	closed      atomic.Bool
-	captureGate capture.Gate
-	captureFn   func() ([]byte, error)
-	offs        []func()
+	driver          *MyGoDriver
+	tabID           string
+	wv              *mygo.WebView
+	st              atomic.Pointer[mygoPageState]
+	mounted         atomic.Bool
+	offscreenMount  atomic.Bool
+	closed          atomic.Bool
+	audible         atomic.Bool
+	userMuted       atomic.Bool
+	hiddenMuted     atomic.Bool
+	lockPushPending atomic.Pointer[string]
+	lockPushBusy    atomic.Bool
+	metaSyncGen     atomic.Uint64
+	captureGate     capture.Gate
+	captureFn       func() ([]byte, error)
+	zoomApplyFn     func(float64)
+	offs            []func()
 }
 
 func (p *mygoPage) wireEvents() {
@@ -51,35 +58,42 @@ func (p *mygoPage) wireEvents() {
 			if e == nil {
 				return
 			}
-			allowed, reason := p.shouldAllowNavigation(e.URL)
+			allowed, loopTripped, reason := p.evaluateWillNavigate(e.URL, e.UserInitiated, time.Now())
 			if !allowed {
 				e.PreventDefault()
-				if reason != "" {
-					p.updateState(func(s *mygoPageState) {
-						s.lastBlockedNav = reason
-					})
+				if loopTripped {
+					pg.Stop()
+					p.notifyUI()
+				} else if reason != "" {
 					p.notifyUI()
 				}
 				return
 			}
-			p.updateState(func(s *mygoPageState) {
-				s.loading = true
-			})
 		}),
 		pg.OnDidNavigate(func(u string) {
 			back, fwd := pg.CanGoBack(), pg.CanGoForward()
 			urlChanged := false
+			favCleared := false
+			nextOrigin := pageOriginKey(u)
+			p.metaSyncGen.Add(1)
 			p.updateState(func(s *mygoPageState) {
 				if !strings.HasPrefix(u, domain.LocalScheme+"://") && u != "" && s.lastURL != u {
 					s.lastURL = u
 					urlChanged = true
 				}
+				if nextOrigin != "" && s.faviconOrigin != "" && s.faviconOrigin != nextOrigin {
+					s.favicon = nil
+					s.faviconOrigin = ""
+					favCleared = true
+				}
 				s.agentModeSynced = false
 				s.crashed = false
+				s.loadError = ""
+				s.loadErrorURL = ""
 				s.canGoBack = back
 				s.canGoForward = fwd
 			})
-			if urlChanged {
+			if urlChanged || favCleared {
 				p.notifyMetaUI()
 				return
 			}
@@ -90,6 +104,11 @@ func (p *mygoPage) wireEvents() {
 				return
 			}
 			p.applyTitleUpdate(e.Title)
+		}),
+		pg.OnAudibleChanged(func(a bool) {
+			if p.audible.Swap(a) != a {
+				p.notifyUI()
+			}
 		}),
 		pg.OnDidFinishLoad(func() {
 			done := false
@@ -103,11 +122,16 @@ func (p *mygoPage) wireEvents() {
 			if st.lockState.Locked {
 				p.pushLockOverlayAsync(st.lockState)
 			}
+			// 跨站导航后部分内核会复位页面缩放，加载完成时强制重放当前有效 Fit-to-Panel 缩放倍率与悬浮滚动条规格。
+			p.applyEffectiveZoom(true, true)
+			p.pushScrollChromeAsync(true)
+			p.schedulePageMetaAndFaviconSync()
 			p.notifyUI()
 		}),
-		pg.OnDidFailLoad(func(_ *mygo.LoadError) {
+		pg.OnDidFailLoad(func(loadErr *mygo.LoadError) {
 			done := false
 			p.syncNavFlagsFromPage(pg, &done)
+			p.recordLoadFailure(loadErr)
 			p.notifyUI()
 		}),
 		pg.OnRenderProcessGone(func(_ string) {
@@ -209,8 +233,9 @@ func (p *mygoPage) Load(_ context.Context, target domain.ResolvedTarget) error {
 		oldTok  string
 		polOpts domain.PolicyOptions
 	)
+	curSID := p.SessionID()
 	if p.driver != nil {
-		polOpts = p.driver.policyOptionsFor(p.sessionID, target.AllowedRoots)
+		polOpts = p.driver.policyOptionsFor(curSID, target.AllowedRoots)
 	}
 	p.updateState(func(s *mygoPageState) {
 		oldTok = s.localToken
@@ -229,7 +254,7 @@ func (p *mygoPage) Load(_ context.Context, target domain.ResolvedTarget) error {
 	}
 	navURL := target.URL
 	if target.Kind == domain.TargetLocalHTML && target.LocalPath != "" {
-		tok, localURL := RegisterLocalHTMLForPage(target.LocalPath, p.sessionID, p.tabID, pg, polOpts)
+		tok, localURL := RegisterLocalHTMLForPage(target.LocalPath, curSID, p.tabID, pg, polOpts)
 		if tok == "" || localURL == "" {
 			return domain.ErrInvalidLocalHTML
 		}
@@ -251,7 +276,10 @@ func (p *mygoPage) Load(_ context.Context, target domain.ResolvedTarget) error {
 }
 
 func (p *mygoPage) URL() string {
-	u := p.loadState().lastURL
+	// 优先读取由 OnDidNavigate 实时维护的无锁原子缓存，避免 UI 帧与多 Agent 采样高频跨原生桥读取 pg.URL()。
+	if u := p.loadState().lastURL; u != "" {
+		return u
+	}
 	if p.wv != nil {
 		if pg := p.wv.Page(); pg != nil {
 			if cur := pg.URL(); cur != "" && !strings.HasPrefix(cur, domain.LocalScheme+"://") {
@@ -259,11 +287,22 @@ func (p *mygoPage) URL() string {
 			}
 		}
 	}
-	return u
+	return ""
 }
 
-func (p *mygoPage) SessionID() string { return p.sessionID }
+func (p *mygoPage) SessionID() string { return p.loadState().sessionID }
 func (p *mygoPage) TabID() string     { return p.tabID }
+
+// SetSessionID 在草稿会话转正时原子更新页面句柄归属会话，保证后续导航、元信息回调与白名单校验全部路由到新正式会话。
+func (p *mygoPage) SetSessionID(sessionID string) {
+	if p == nil {
+		return
+	}
+	next := strings.TrimSpace(sessionID)
+	p.updateState(func(s *mygoPageState) {
+		s.sessionID = next
+	})
+}
 
 func (p *mygoPage) IsClosed() bool {
 	return p == nil || p.closed.Load() || (p.wv != nil && p.wv.IsDestroyed())
@@ -334,20 +373,87 @@ func (p *mygoPage) pushLockOverlayAsync(st domain.AgentLockState) {
 	raw, err := json.Marshal(struct {
 		Locked      bool   `json:"locked"`
 		Phase       string `json:"phase,omitempty"`
+		AgentLabel  string `json:"agentLabel,omitempty"`
+		ColorIndex  int    `json:"colorIndex,omitempty"`
 		ActionLabel string `json:"actionLabel,omitempty"`
 		StepIndex   int    `json:"stepIndex,omitempty"`
 		StepTotal   int    `json:"stepTotal,omitempty"`
+		ActiveCount int    `json:"activeCount,omitempty"`
+		QueuedCount int    `json:"queuedCount,omitempty"`
 	}{
 		Locked:      st.Locked,
 		Phase:       st.Phase,
+		AgentLabel:  st.AgentLabel,
+		ColorIndex:  st.ColorIndex,
 		ActionLabel: st.ActionLabel,
 		StepIndex:   st.StepIndex,
 		StepTotal:   st.StepTotal,
+		ActiveCount: st.ActiveCount,
+		QueuedCount: st.QueuedCount,
 	})
 	if err != nil {
 		return
 	}
-	p.evalAsyncWithTimeout("window.__plumeBrowserSetLock && window.__plumeBrowserSetLock("+string(raw)+")", 1500*time.Millisecond)
+	code := "window.__plumeBrowserSetLock && window.__plumeBrowserSetLock(" + string(raw) + ")"
+	p.lockPushPending.Store(&code)
+	p.pumpLockPush()
+}
+
+// pumpLockPush 以纯无锁 latest-wins 单通道泵向 WebView 推送锁态，防止多 Agent 高频更新堆积后台协程与 IPC 队列。
+func (p *mygoPage) pumpLockPush() {
+	if !p.lockPushBusy.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer p.lockPushBusy.Store(false)
+		for {
+			if p.IsClosed() {
+				p.lockPushPending.Store(nil)
+				return
+			}
+			next := p.lockPushPending.Swap(nil)
+			if next == nil {
+				return
+			}
+			pg := p.wv.Page()
+			if pg == nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			_, _ = pg.EvalContext(ctx, *next)
+			cancel()
+			if p.lockPushPending.Load() == nil {
+				return
+			}
+		}
+	}()
+}
+
+// ProbeStable 实现 domain.QuickProbePage，通过无回流轻探针判断页面稳定，大幅降低多 Agent 并发加载时的 CPU 与回流开销。
+func (p *mygoPage) ProbeStable(ctx context.Context) (domain.QuickProbe, bool) {
+	if p == nil || p.wv == nil || p.wv.IsDestroyed() {
+		return domain.QuickProbe{}, false
+	}
+	pg := p.wv.Page()
+	if pg == nil {
+		return domain.QuickProbe{}, false
+	}
+	val, err := pg.EvalContext(ctx, "window.__plumeProbeStable ? window.__plumeProbeStable() : ''")
+	if err != nil {
+		return domain.QuickProbe{}, false
+	}
+	raw, _ := val.(string)
+	if strings.TrimSpace(raw) == "" {
+		return domain.QuickProbe{}, false
+	}
+	var out domain.QuickProbe
+	if json.Unmarshal([]byte(raw), &out) != nil {
+		return domain.QuickProbe{}, false
+	}
+	if strings.HasPrefix(out.URL, domain.LocalScheme+"://") {
+		out.URL = p.URL()
+	}
+	return out, true
 }
 
 func (p *mygoPage) ReadSnapshot(ctx context.Context, req domain.PageReadRequest) (domain.PageSnapshot, error) {
@@ -436,12 +542,10 @@ func (p *mygoPage) Act(ctx context.Context, req domain.ActRequest) (domain.ActOu
 	return out, nil
 }
 
-func (p *mygoPage) SetViewport(_ context.Context, vp domain.ViewportSpec) error {
-	if pg := p.wv.Page(); pg != nil {
-		pg.SetZoomFactor(vp.Zoom)
-	}
-	return nil
-}
+const (
+	emptyScreenshotMaxRetries = 4
+	emptyScreenshotRetryStep  = 120 * time.Millisecond
+)
 
 func (p *mygoPage) Screenshot(ctx context.Context) (domain.ScreenshotResult, error) {
 	captureFn := p.captureFn
@@ -452,12 +556,32 @@ func (p *mygoPage) Screenshot(ctx context.Context) (domain.ScreenshotResult, err
 		captureFn = p.wv.CapturePage
 	}
 	timeout, hiddenWin := p.screenshotTimeout(runtime.GOOS)
-	raw, err := p.captureGate.Run(ctx, timeout, captureFn)
-	if err != nil {
-		if hiddenWin && (errors.Is(err, capture.ErrCaptureTimeout) || errors.Is(err, capture.ErrCaptureBusy)) {
-			return domain.ScreenshotResult{}, errors.New("browser screenshot timed out: tab is currently hidden or unmounted on Windows; switch to this tab or use browser_read to inspect page text")
+	var raw []byte
+	var err error
+	for attempt := 0; attempt <= emptyScreenshotMaxRetries; attempt++ {
+		raw, err = p.captureGate.Run(ctx, timeout, captureFn)
+		if err != nil {
+			if hiddenWin && (errors.Is(err, capture.ErrCaptureTimeout) || errors.Is(err, capture.ErrCaptureBusy)) {
+				return domain.ScreenshotResult{}, errors.New("browser screenshot timed out: tab is currently hidden or unmounted on Windows; switch to this tab or use browser_read to inspect page text")
+			}
+			return domain.ScreenshotResult{}, err
 		}
-		return domain.ScreenshotResult{}, err
+		if len(raw) > 0 {
+			break
+		}
+		if attempt == emptyScreenshotMaxRetries {
+			return domain.ScreenshotResult{}, errors.New("browser screenshot returned empty image (0 bytes): target tab surface has not finished painting")
+		}
+		// 后台新开标签首帧尚未完成 PlaceWebViews 挂载时，唤醒一帧面板布局并短暂退避重试，绝不静默返回 0 字节。
+		p.notifyUI()
+		ticker := time.NewTicker(emptyScreenshotRetryStep)
+		select {
+		case <-ctx.Done():
+			ticker.Stop()
+			return domain.ScreenshotResult{}, ctx.Err()
+		case <-ticker.C:
+			ticker.Stop()
+		}
 	}
 	w, h := 0, 0
 	if cfg, cErr := png.DecodeConfig(bytes.NewReader(raw)); cErr == nil {
@@ -468,6 +592,7 @@ func (p *mygoPage) Screenshot(ctx context.Context) (domain.ScreenshotResult, err
 
 func (p *mygoPage) Close() {
 	p.closed.Store(true)
+	p.metaSyncGen.Add(1)
 	var tok string
 	p.updateState(func(s *mygoPageState) {
 		tok = s.localToken
@@ -483,6 +608,7 @@ func (p *mygoPage) Close() {
 		}
 	}
 	p.offs = nil
+	p.silenceBeforeDestroy()
 	if p.wv != nil && !p.wv.IsDestroyed() {
 		p.wv.Destroy()
 	}

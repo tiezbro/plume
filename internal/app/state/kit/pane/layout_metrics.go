@@ -163,6 +163,53 @@ func (p *ChatPane) EnsureStageW() *ui.Signal[float32] {
 	return p.StageWSig
 }
 
+// PanelHandoverState 描述主窗口右侧面板的终态舞台宽与实时滑行占用几何，
+// 供对话窗格与右侧停靠栏协同完成严格单调、零双栏碰撞的开关交接。
+type PanelHandoverState struct {
+	TargetStageW  float32
+	CurPanelW     float32
+	TargetPanelW  float32
+	PanelProgress float32
+	PanelOpen     bool
+	Active        bool
+}
+
+// EnsurePanelHandover 返回右侧面板交接几何信号（零值默认未接管，供分屏/弹出窗自然回退）。
+func (p *ChatPane) EnsurePanelHandover() *ui.Signal[PanelHandoverState] {
+	if p == nil {
+		return nil
+	}
+	if p.PanelHandoverSig == nil {
+		p.PanelHandoverSig = ui.NewSignal(PanelHandoverState{})
+	}
+	return p.PanelHandoverSig
+}
+
+// SetPanelHandover 原子更新右侧面板终态目标与滑行占用快照（0.5px / 0.001 精度防抖）。
+func (p *ChatPane) SetPanelHandover(next PanelHandoverState) {
+	if p == nil {
+		return
+	}
+	sig := p.EnsurePanelHandover()
+	cur := sig.Peek()
+	if cur.Active == next.Active &&
+		cur.PanelOpen == next.PanelOpen &&
+		absDiff32(cur.TargetStageW, next.TargetStageW) <= 0.5 &&
+		absDiff32(cur.CurPanelW, next.CurPanelW) <= 0.5 &&
+		absDiff32(cur.TargetPanelW, next.TargetPanelW) <= 0.5 &&
+		absDiff32(cur.PanelProgress, next.PanelProgress) <= 0.001 {
+		return
+	}
+	sig.Set(next)
+}
+
+func absDiff32(a, b float32) float32 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
 // SetStageW 同步更新窗格总宽度与响应式信号（阈值 0.5px 防抖）。
 func (p *ChatPane) SetStageW(w float32) {
 	if p == nil || w <= 0 {

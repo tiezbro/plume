@@ -485,16 +485,6 @@ func (p *Plugin) buildDeleteConfirmDialog(readSM func() settingsMsg, cwd string,
 	})
 }
 
-func (p *Plugin) resolveSelectedTask(parentID string, tasks []domain.TaskRecord) domain.TaskRecord {
-	selID := p.selectedTask[parentID]
-	for _, t := range tasks {
-		if t.ID == selID {
-			return t
-		}
-	}
-	return orderRosterTasks(tasks)[0]
-}
-
 func (st *panelUIState) islandOpenSigFor(key string) *ui.Signal[bool] {
 	if sig := st.islandOpenSigs[key]; sig != nil {
 		return sig

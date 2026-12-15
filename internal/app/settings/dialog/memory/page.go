@@ -13,6 +13,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
@@ -27,35 +28,32 @@ func BuildMemoryPage(st *State, host Host) {
 	r := theme.Reader()
 	themeReduced := theme.ReducedOf(r)
 	reducedFn := func() bool { return host.Reduced || themeReduced() }
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
 	ui.Watch(st.focusSig.Get, func(next, _ string) {
 		st.FocusField = next
 	})
 
 	ui.Column().Key("memory-settings-page").Style(s.Width(s.Fill), s.Gap(theme.Space20)).Children(func() {
-		ui.Row().Key("memory-header").Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(theme.Space12)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-					ui.Icon(ic.Brain).Style(s.Width(17), s.Height(17), s.TextColor(inkMuted), s.NoShrink(true))
-					ui.Text(locales.MemTitle).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
+		table.PageHeader(table.PageHeaderSpec{
+			Key:      "memory-header",
+			Icon:     ic.Brain,
+			Title:    locales.MemTitle,
+			Subtitle: locales.MemSubtitle,
+			Actions: func() {
+				action.IconButton(action.IconSpec{
+					Key:      "memory-refresh-btn",
+					Icon:     ic.Refresh,
+					Label:    locales.MemRefresh,
+					Tooltip:  locales.MemRefresh,
+					Size:     theme.HeightMD,
+					IconSize: 13.5,
+					Tone:     action.IconToneMuted,
+					OnClick: func() {
+						st.ActionError = ""
+						Reload(st, host)
+					},
 				})
-				ui.Text(locales.MemSubtitle).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
-			})
-			action.IconButton(action.IconSpec{
-				Key:      "memory-refresh-btn",
-				Icon:     ic.Refresh,
-				Label:    locales.MemRefresh,
-				Tooltip:  locales.MemRefresh,
-				Size:     theme.HeightMD,
-				IconSize: 13.5,
-				Tone:     action.IconToneMuted,
-				OnClick: func() {
-					st.ActionError = ""
-					Reload(st, host)
-				},
-			})
+			},
 		})
 
 		buildSwitchesCard(r, st, host)
@@ -106,7 +104,9 @@ func buildSwitchesCard(r ui.Reader[theme.Palette], st *State, host Host) {
 	ui.Column().Key("memory-switches-card").Style(
 		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
+			bg := s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
+			bd := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
+			return s.Of(s.Radius(14), s.Background(bg), s.BorderColor(bd), theme.CardShadowAttr(cur.DarkMix))
 		}),
 	).Children(func() {
 		buildSwitchRow(r, "memory-sw-user", locales.MemSwitchUserTitle, locales.MemSwitchUserDetail, "", st.userEnabledSig, false, func(on bool) {

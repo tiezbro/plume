@@ -98,7 +98,9 @@ func TestPhase3VisualPersonalizationPageAndNestedOverlayEsc(t *testing.T) {
 		t.Fatalf("点击后应选中 coding 预设，got=%q", st.PresetsView.Selected)
 	}
 
-	// 2. 点击语气下拉当前值按钮并切换到「简洁」语气。
+	// 2. 点击语气下拉当前值按钮并切换到「简洁」语气（页面新增顶栏头后需滚动使底部的语气卡片进入视口）。
+	h.tester.Scroll(ui.Point{X: 600, Y: 400}, 0, 280)
+	h.tester.Frame()
 	if err := h.tester.Click(m.ToneWarm()); err != nil {
 		t.Fatalf("点击打开语气下拉失败: %v", err)
 	}
@@ -113,6 +115,10 @@ func TestPhase3VisualPersonalizationPageAndNestedOverlayEsc(t *testing.T) {
 	if h.app.Prefs.Personalization == nil || h.app.Prefs.Personalization.Tone != "concise" {
 		t.Fatalf("选择简洁语气后偏好应保存 concise，got=%+v", h.app.Prefs.Personalization)
 	}
+
+	// 滚回顶部以操作全局自定义指令保存与新建预设按钮。
+	h.tester.Scroll(ui.Point{X: 600, Y: 400}, 0, -280)
+	h.tester.Frame()
 
 	// 3. 保存全局自定义指令触发 2s「已保存」反馈。
 	st.InstructionsDraft = "始终用中文并附验证输出"

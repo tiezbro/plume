@@ -29,21 +29,6 @@ const (
 	rightPlanFadeOutDur             = 90 * time.Millisecond
 )
 
-type todoCardMotionState struct {
-	lastSID                string
-	hadOpen, pendingAppear bool
-}
-
-func (m *todoCardMotionState) recordEmpty(sid string) {
-	m.lastSID, m.hadOpen, m.pendingAppear = sid, false, false
-}
-func (m *todoCardMotionState) recordVisible(sid string) {
-	if !m.hadOpen {
-		m.pendingAppear = m.lastSID == sid
-	}
-	m.lastSID, m.hadOpen = sid, true
-}
-
 // attachTodoEnterEffect 仅在同一会话从无待办变为有待办时播放纯 GPU Y(+8→0) + Opacity(0→1) 入场，零 Scale、零离屏 clipMasker。
 func attachTodoEnterEffect(card ui.Element, mst *todoCardMotionState, reduced bool) {
 	if mst == nil || !mst.pendingAppear || reduced {
@@ -164,7 +149,7 @@ func BuildDockedTodoCardForPane(
 			sv:      sv,
 			sid:     sid,
 			planKey: pk,
-			visible: HasRightDockedPlan(a, sv, ""),
+			visible: (envState == nil || !envState.IsComposerPlanAlive()) && HasRightDockedPlan(a, sv, ""),
 		}
 	})
 
@@ -215,11 +200,26 @@ func BuildDockedTodoCardForPane(
 
 	var lastActiveSnap agentplan.Snapshot
 	hasLastActiveSnap := false
-	ui.Watch(mountedMemo.Get, func(on, _ bool) {
-		if !on && envState != nil {
+	if envState != nil {
+		firstRightMount := true
+		ui.Watch(mountedMemo.Get, func(on, _ bool) {
+			if firstRightMount {
+				firstRightMount = false
+				if on {
+					c.Post(func() { envState.SetRightPlanAlive(ui.Untrack(mountedMemo.Get)) })
+				}
+				return
+			}
+			envState.SetRightPlanAlive(on)
+			if !on {
+				envState.RightPlanHeight = 0
+			}
+		})
+		ui.OnCleanup(func() {
+			envState.SetRightPlanAlive(false)
 			envState.RightPlanHeight = 0
-		}
-	})
+		})
+	}
 
 	listMaxH := func() float32 {
 		sh := float32(0)
@@ -353,7 +353,7 @@ func BuildInlineTodoCardLive(a *state.App, h *Host, view *state.SessionView, col
 		envState := a.EnvCardStateFor(renderPane)
 		if envState != nil {
 			_ = envState.Version()
-			if envState.RightPlanDocked {
+			if envState.IsRightPlanDocked() || envState.IsRightPlanAlive() {
 				return false
 			}
 		}
@@ -383,7 +383,7 @@ func BuildDockedComposerPlanLive(a *state.App, h *Host, view *state.SessionView,
 		envState := a.EnvCardStateFor(renderPane)
 		if envState != nil {
 			_ = envState.Version()
-			if envState.RightPlanDocked {
+			if envState.IsRightPlanDocked() || envState.IsRightPlanAlive() {
 				return false
 			}
 		}
@@ -466,6 +466,7 @@ func buildTodoSlot(
 		initVis = 1
 	}
 	exitProg := ui.NewAnimated(initVis, exitSpec)
+	isComposerSlot, envState := slotKey == "todo-composer-dock-slot", a.EnvCardStateFor(renderPane)
 	firstVis := true
 	ui.Watch(visibleMemo.Get, func(nowVis, _ bool) {
 		if firstVis {
@@ -473,24 +474,47 @@ func buildTodoSlot(
 			return
 		}
 		if nowVis {
+			if isComposerSlot && !sessionSwitched() && !ui.Untrack(readRed) && renderPane != nil {
+				if ho := renderPane.EnsurePanelHandover().Peek(); ho.Active && ho.PanelOpen {
+					exitProg.Animate(1, ui.Animation{Duration: 160 * time.Millisecond, Ease: anim.EasePlumeOut, NonMotion: true})
+					return
+				}
+			}
 			exitProg.Jump(1)
 			return
 		}
-		// 会话切换、切换展示槽位或启用减弱动效时单帧瞬切卸载，严禁旧会话卡片在新会话上播放退场幽灵动画；
-		// 仅同一会话内计划全部完结彻底消失时播放平滑退场动画。
-		if sessionSwitched() || readRed() || ui.Untrack(func() bool {
-			return HasVisiblePlanCard(a, view, "") || HasOpenSessionTodos(a, view)
-		}) {
+		if isComposerSlot && !sessionSwitched() && !ui.Untrack(readRed) && envState != nil && envState.RightPlanDocked && renderPane != nil {
+			if ho := renderPane.EnsurePanelHandover().Peek(); ho.Active && ho.CurPanelW > 0.5 {
+				exitProg.Animate(0, ui.Animation{Duration: 120 * time.Millisecond, Ease: anim.EasePlumeOut, NonMotion: true})
+				return
+			}
+		}
+		if sessionSwitched() || readRed() || ui.Untrack(func() bool { return HasVisiblePlanCard(a, view, "") || HasOpenSessionTodos(a, view) }) {
 			exitProg.Jump(0)
 			return
 		}
 		exitProg.Animate(0, exitSpec)
 	})
-
 	mountedMemo := ui.NewMemo(func() bool {
 		watchAppDomains(a, kit.DomainChat)
 		return !sessionSwitched() && (visibleMemo.Get() || exitProg.Get() > 0.005)
 	})
+	if isComposerSlot && envState != nil {
+		firstCompMount := true
+		ui.Watch(mountedMemo.Get, func(on, _ bool) {
+			if firstCompMount {
+				firstCompMount = false
+				if on {
+					if c := ui.Current(); c != nil {
+						c.Post(func() { envState.SetComposerPlanAlive(ui.Untrack(mountedMemo.Get)) })
+					}
+				}
+				return
+			}
+			envState.SetComposerPlanAlive(on)
+		})
+		ui.OnCleanup(func() { envState.SetComposerPlanAlive(false) })
+	}
 	ui.Show(mountedMemo, func() {
 		clip := ui.Box().Key(slotKey).Style(s.Width(s.Fill), s.Shrink(0))
 		var innerSize ui.Reader[ui.Size]

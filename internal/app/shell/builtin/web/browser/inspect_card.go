@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -34,8 +35,12 @@ type browserPanelSnap struct {
 	handle                            domain.PageHandle
 	curURL, curTitle                  string
 	curVP                             domain.ViewportSpec
-	agentLock                         domain.AgentLockState
+	agentLock                         domain.AgentLockState // 工作区聚合锁态（至少有 1 个 Agent 在任意标签活动）
+	activeTabLock                     domain.AgentLockState // 当前正在查看标签页的精确锁态（自由标签为 unlocked）
+	activeAgents                      []domain.ActiveAgentEntry
 	canBack, canFwd, loading, crashed bool
+	loadErr, loadErrURL               string
+	redirectLoopBlocked               bool
 	wv                                *mygo.WebView
 }
 
@@ -48,9 +53,14 @@ func locNow() locales.Messages { return locales.In(ui.Untrack(locales.ActiveLoca
 func (p *Plugin) samplePanelSnap(sid string, shown bool) *browserPanelSnap {
 	tabs := p.mgr.ListTabs(sid)
 	lock := p.mgr.AgentLock(sid)
+	activeAgents := p.mgr.ActiveAgentSessions(sid)
+	if !lock.Locked && len(activeAgents) == 0 {
+		delete(p.userPinnedTab, sid)
+	}
 	var activeTab *domain.TabInfo
-	// Agent 独占操作锁定期间优先跟随展示 Agent 正在操作的标签页，让用户实时看到虚拟光标轨迹。
-	if lock.Locked && lock.TabID != "" {
+	// 仅在用户未主动手动切页（且单 Agent 独占或尚无用户主动选中）时自动跟随展示 Agent 正在操作的标签页，
+	// 多 Agent 并发或用户主动切换查看其他标签页时绝不强行抢焦跳页。
+	if lock.Locked && lock.TabID != "" && !p.userPinnedTab[sid] && len(activeAgents) <= 1 {
 		for i := range tabs {
 			if tabs[i].ID == lock.TabID {
 				t := tabs[i]
@@ -84,7 +94,20 @@ func (p *Plugin) samplePanelSnap(sid string, shown bool) *browserPanelSnap {
 			}
 		}
 	}
-	snap := &browserPanelSnap{tabs: tabs, activeTab: activeTab, handle: handle, agentLock: lock}
+	var activeTabLock domain.AgentLockState
+	if activeTab != nil {
+		activeTabLock = p.mgr.TabLockState(sid, activeTab.ID)
+	} else if lock.Locked && lock.TabID == "" {
+		activeTabLock = lock
+	}
+	snap := &browserPanelSnap{
+		tabs:          tabs,
+		activeTab:     activeTab,
+		handle:        handle,
+		agentLock:     lock,
+		activeTabLock: activeTabLock,
+		activeAgents:  activeAgents,
+	}
 	if activeTab != nil {
 		snap.curURL = activeTab.URL
 		snap.curTitle = activeTab.Title
@@ -95,6 +118,8 @@ func (p *Plugin) samplePanelSnap(sid string, shown bool) *browserPanelSnap {
 		snap.canBack, snap.canFwd, snap.loading = handle.CanGoBack(), handle.CanGoForward(), handle.IsLoading()
 		if mp, ok := handle.(*mygoPage); ok {
 			snap.crashed = mp.IsCrashed()
+			snap.loadErr, snap.loadErrURL = mp.LoadErrorState()
+			snap.redirectLoopBlocked, _ = mp.RedirectLoopState()
 			if wv := mp.WebView(); wv != nil && !wv.IsDestroyed() {
 				snap.wv = wv
 			}
@@ -416,4 +441,109 @@ func saveInspectScreenshot(dataDir string, pngBytes []byte) (state.PendingAttach
 		MediaType: "image/png",
 		MediaPath: rel,
 	}, nil
+}
+
+type browserUIWatcher struct {
+	id      uint64
+	ctx     *ui.Context
+	fn      func()
+	pending *atomic.Bool
+}
+
+// browserUINotifier 提供零互斥锁、同帧自动合并的跨线程 UI 版本通知，
+// 防止多 Agent 高频并发操作向主线程堆积重复 Post 回调导致卡顿。
+type browserUINotifier struct {
+	rev      atomic.Uint64
+	seq      atomic.Uint64
+	watchers atomic.Pointer[[]browserUIWatcher]
+}
+
+func (n *browserUINotifier) Version() uint64 {
+	if n == nil {
+		return 0
+	}
+	return n.rev.Load()
+}
+
+func (n *browserUINotifier) Watch(c *ui.Context, fn func()) func() {
+	if n == nil || c == nil || fn == nil {
+		return func() {}
+	}
+	id := n.seq.Add(1)
+	w := browserUIWatcher{id: id, ctx: c, fn: fn, pending: &atomic.Bool{}}
+	for {
+		cur := n.watchers.Load()
+		var next []browserUIWatcher
+		if cur != nil {
+			next = make([]browserUIWatcher, len(*cur)+1)
+			copy(next, *cur)
+			next[len(*cur)] = w
+		} else {
+			next = []browserUIWatcher{w}
+		}
+		if n.watchers.CompareAndSwap(cur, &next) {
+			break
+		}
+	}
+	return func() {
+		for {
+			cur := n.watchers.Load()
+			if cur == nil || len(*cur) == 0 {
+				return
+			}
+			next := make([]browserUIWatcher, 0, len(*cur))
+			removed := false
+			for _, item := range *cur {
+				if item.id == id {
+					removed = true
+					continue
+				}
+				next = append(next, item)
+			}
+			if !removed || n.watchers.CompareAndSwap(cur, &next) {
+				return
+			}
+		}
+	}
+}
+
+func (n *browserUINotifier) Notify() {
+	if n == nil {
+		return
+	}
+	n.rev.Add(1)
+	cur := n.watchers.Load()
+	if cur == nil {
+		return
+	}
+	for _, w := range *cur {
+		if w.ctx == nil || w.fn == nil || w.pending == nil {
+			continue
+		}
+		// 同帧只向主线程投递一次回调，执行前清位并复查版本，确保高并发下既零丢帧又零风暴。
+		if !w.pending.CompareAndSwap(false, true) {
+			continue
+		}
+		watcher := w
+		watcher.ctx.Post(func() {
+			n.drainWatcher(watcher)
+		})
+	}
+}
+
+func (n *browserUINotifier) drainWatcher(w browserUIWatcher) {
+	seen := n.rev.Load()
+	w.pending.Store(false)
+	w.fn()
+	if n.rev.Load() != seen && w.pending.CompareAndSwap(false, true) {
+		w.ctx.Post(func() {
+			n.drainWatcher(w)
+		})
+	}
+}
+
+func (n *browserUINotifier) Clear() {
+	if n != nil {
+		n.watchers.Store(nil)
+	}
 }

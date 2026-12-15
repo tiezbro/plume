@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -21,85 +20,52 @@ import (
 	"plume/internal/ui/tokens/icons"
 )
 
-type browserUIWatcher struct {
-	id  uint64
-	ctx *ui.Context
-	fn  func()
-}
-
-// browserUINotifier 提供零互斥锁跨线程 UI 版本通知，通过 ui.Context.Post 安全切回主线程刷新 Retained 视图。
-type browserUINotifier struct {
-	rev      atomic.Uint64
-	seq      atomic.Uint64
-	watchers atomic.Pointer[[]browserUIWatcher]
-}
-
-func (n *browserUINotifier) Version() uint64 {
-	if n == nil {
-		return 0
+func (p *Plugin) hasOtherLiveBrowserPanel(poolSID string, excludeTabID int) bool {
+	if p.app == nil {
+		return false
 	}
-	return n.rev.Load()
-}
-
-func (n *browserUINotifier) Watch(c *ui.Context, fn func()) func() {
-	if n == nil || c == nil || fn == nil {
-		return func() {}
-	}
-	id := n.seq.Add(1)
-	for {
-		cur := n.watchers.Load()
-		var next []browserUIWatcher
-		if cur != nil {
-			next = make([]browserUIWatcher, len(*cur)+1)
-			copy(next, *cur)
-			next[len(*cur)] = browserUIWatcher{id: id, ctx: c, fn: fn}
-		} else {
-			next = []browserUIWatcher{{id: id, ctx: c, fn: fn}}
+	kind := state.PanelTabKind(domain.PanelKind)
+	activeSID := strings.TrimSpace(p.app.ActiveSessionID())
+	for _, tab := range p.app.Panels.PanelTabs {
+		if tab == nil || tab.Kind != kind || tab.Id == excludeTabID {
+			continue
 		}
-		if n.watchers.CompareAndSwap(cur, &next) {
-			break
+		if owner := p.panelTabSessions[tab.Id]; owner == poolSID || (owner == "" && activeSID == poolSID) {
+			return true
 		}
 	}
-	return func() {
-		for {
-			cur := n.watchers.Load()
-			if cur == nil || len(*cur) == 0 {
-				return
-			}
-			next := make([]browserUIWatcher, 0, len(*cur))
-			removed := false
-			for _, w := range *cur {
-				if w.id == id {
-					removed = true
-					continue
-				}
-				next = append(next, w)
-			}
-			if !removed || n.watchers.CompareAndSwap(cur, &next) {
-				return
-			}
+	for _, pw := range p.app.Panels.PanelWindows {
+		if pw == nil || pw.Closing || pw.Tab == nil || pw.Tab.Kind != kind || pw.Tab.Id == excludeTabID {
+			continue
+		}
+		owner := strings.TrimSpace(pw.OwnerSessionID)
+		if owner == "" || owner == poolSID {
+			return true
 		}
 	}
+	return false
 }
 
-func (n *browserUINotifier) Notify() {
-	if n == nil {
-		return
+func (p *Plugin) hasOtherVisibleBrowserSurface(poolSID string, excludeTabID int) bool {
+	if p.app == nil {
+		return false
 	}
-	n.rev.Add(1)
-	if cur := n.watchers.Load(); cur != nil {
-		for _, w := range *cur {
-			if w.ctx != nil && w.fn != nil {
-				w.ctx.Post(w.fn)
-			}
+	kind := state.PanelTabKind(domain.PanelKind)
+	for _, pw := range p.app.Panels.PanelWindows {
+		if pw == nil || pw.Closing || pw.Tab == nil || pw.Tab.Kind != kind || pw.Tab.Id == excludeTabID {
+			continue
+		}
+		owner := strings.TrimSpace(pw.OwnerSessionID)
+		if owner == "" || owner == poolSID {
+			return true
 		}
 	}
-}
-
-func (n *browserUINotifier) Clear() {
-	if n != nil {
-		n.watchers.Store(nil)
+	if p.app.Panels.PanelOpen && strings.TrimSpace(p.app.ActiveSessionID()) == poolSID {
+		if cur := p.app.ActivePanelTab(); cur != nil && cur.Kind == kind && cur.Id != excludeTabID {
+			return true
+		}
 	}
+	return false
 }
 
 func (p *Plugin) ensureSignals() {
@@ -112,6 +78,15 @@ func (p *Plugin) ensureSignals() {
 		if *dst == nil {
 			*dst = ui.NewSignal[uint64](0)
 		}
+	}
+	if p.userPinnedTab == nil {
+		p.userPinnedTab = map[string]bool{}
+	}
+	if p.panelTabSessions == nil {
+		p.panelTabSessions = map[int]string{}
+	}
+	if p.userDismissedPanel == nil {
+		p.userDismissedPanel = map[string]bool{}
 	}
 	if p.vpCustomWSig == nil {
 		p.vpCustomWSig = ui.NewSignal("1280")
@@ -251,14 +226,111 @@ func (p *Plugin) startNewBlankTab(sessionID string) {
 	if sid == "" && p.app != nil {
 		sid = p.app.ActiveSessionID()
 	}
-	if p.mgr.AgentLock(sid).Locked {
-		return
-	}
 	p.ensurePanelOpen(sid)
 	p.setAddrDraft(sid, "")
 	p.addrFocused[sid] = true
 	p.pendingNewTab[sid] = true
+	p.userPinnedTab[sid] = true
 	p.bumpFocus()
+}
+
+// resolveWorkspacePool 将子 Agent 会话自动归入顶层父会话的共享浏览器工作区池，
+// 并保留其独立 AgentID 与可读名称，使多个子 Agent 可共享标签池并行或同页协作。
+func (p *Plugin) resolveWorkspacePool(sessionID string) (string, domain.AgentActor) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || p == nil || p.app == nil {
+		return sid, domain.AgentActor{ID: sid, ColorIndex: domain.AgentColorIndex(sid)}
+	}
+	if p.app.RT != nil && p.app.RT.Data != nil && p.app.RT.Data.Store != nil {
+		curID := sid
+		label := ""
+		visited := 0
+		for visited < 6 {
+			sum, err := p.app.RT.Data.Store.Get(context.Background(), curID)
+			if err != nil {
+				break
+			}
+			if visited == 0 {
+				label = strings.TrimSpace(sum.Title)
+			}
+			parent := strings.TrimSpace(sum.ParentID())
+			if parent == "" || parent == curID {
+				break
+			}
+			curID = parent
+			visited++
+		}
+		if curID != sid {
+			return curID, domain.AgentActor{
+				ID:         sid,
+				Label:      label,
+				ColorIndex: domain.AgentColorIndex(sid),
+			}
+		}
+	}
+	return sid, domain.AgentActor{ID: sid, ColorIndex: domain.AgentColorIndex(sid)}
+}
+
+// postRevealPanelForAgent 从后台工具协程切回 UI 主线程执行非侵入式礼貌揭示：
+// 绝不抢走用户正在使用的「侧边聊天」等其他右侧面板标签，用户主动收起/关闭后本轮不再强弹，独立弹出窗也不抢主窗焦点。
+func (p *Plugin) postRevealPanelForAgent(sessionID string) {
+	if !p.enabled.Load() || p.app == nil || p.app.RT == nil || !p.app.RT.HasDispatch() {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	p.app.RT.PostUI(func() {
+		p.revealPanelForAgent(sid)
+	})
+}
+
+func (p *Plugin) revealPanelForAgent(sessionID string) {
+	if !p.enabled.Load() || p.app == nil {
+		return
+	}
+	a := p.app
+	poolSID, _ := p.mgr.ResolveActor(sessionID, "", "")
+	active := strings.TrimSpace(a.ActiveSessionID())
+	if poolSID != "" && active != "" && poolSID != active {
+		return
+	}
+	kind := state.PanelTabKind(domain.PanelKind)
+	// 1. 独立弹出窗存在时仅刷新标题，严禁调 pw.Win.Focus() 抢夺主窗焦点。
+	if pw := findOpenBrowserPopout(a, kind, poolSID); pw != nil {
+		for _, t := range p.mgr.ListTabs(poolSID) {
+			if t.ActiveForUser && strings.TrimSpace(t.Title) != "" {
+				pw.Tab.Title = t.Title
+				break
+			}
+		}
+		a.Signals.Notify(kit.DomainPanel)
+		return
+	}
+	// 2. 用户本轮已手动收起右侧面板或关闭浏览器标签页：尊重用户意图，不再强弹打断。
+	if p.userDismissedPanel[poolSID] {
+		return
+	}
+	// 3. 面板已展开：若用户正在用「侧边聊天」/终端/文件/Git/预览等其他真实标签，严禁修改 ActivePanelTabID 抢焦点。
+	if a.Panels.PanelOpen {
+		cur := a.ActivePanelTab()
+		if cur != nil && cur.Kind == kind {
+			return
+		}
+		if cur != nil && cur.Kind != state.PanelStart {
+			if a.FindPanelTabByKind(kind) == nil {
+				a.Panels.NextPanelTabID++
+				a.Panels.PanelTabs = append(a.Panels.PanelTabs, &state.PanelTab{
+					Id: a.Panels.NextPanelTabID, Kind: kind, Title: locales.In("").BrowserPanelTitle(),
+				})
+				if p.shellHost.SyncCurrentSessionPanelPersistence != nil {
+					p.shellHost.SyncCurrentSessionPanelPersistence()
+				}
+				a.Signals.Notify(kit.DomainPanel)
+			}
+			return
+		}
+	}
+	p.ensurePanelOpen(poolSID)
+	p.bumpPanel()
 }
 
 func (p *Plugin) toggleActiveDevTools(sessionID string) {
@@ -302,6 +374,10 @@ func (p *Plugin) ensurePanelOpen(sessionID string) {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
 		sid = a.ActiveSessionID()
+	}
+	if p.mgr != nil {
+		poolSID, _ := p.mgr.ResolveActor(sid, "", "")
+		delete(p.userDismissedPanel, poolSID)
 	}
 	// 若同类型浏览器独立弹出窗已存在且未关闭，直接聚焦并刷新该弹出窗，严禁在主窗克隆重复标签引发双窗乒乓。
 	if pw := findOpenBrowserPopout(a, kind, sid); pw != nil {
@@ -447,9 +523,19 @@ func (p *Plugin) consumePendingNewTab(sessionID string) bool {
 	return openNew
 }
 
+type stoppableBrowserPage interface {
+	StopLoadingNonBlocking()
+}
+
 func (p *Plugin) runToolbarNavAction(handle domain.PageHandle, actionName string) {
 	if handle == nil {
 		return
+	}
+	if actionName == "stop" {
+		if sp, ok := handle.(stoppableBrowserPage); ok && sp != nil {
+			sp.StopLoadingNonBlocking()
+			return
+		}
 	}
 	if mp, ok := handle.(*mygoPage); ok {
 		switch actionName {
@@ -459,6 +545,8 @@ func (p *Plugin) runToolbarNavAction(handle domain.PageHandle, actionName string
 			mp.GoForwardNonBlocking()
 		case "reload":
 			mp.ReloadNonBlocking()
+		case "stop":
+			mp.StopLoadingNonBlocking()
 		}
 		return
 	}
@@ -503,7 +591,7 @@ func (p *Plugin) navigateFromOmnibox(m locales.Messages, sessionID, cwd, raw str
 }
 
 func (p *Plugin) openExternalFromToolbar(st *browserPanelSnap) {
-	if st == nil || st.agentLock.Locked || st.curURL == "" {
+	if st == nil || st.activeTabLock.Locked || st.curURL == "" {
 		return
 	}
 	if _, isLocal, vErr := domain.ValidateOpenURLScheme(st.curURL); vErr != nil || isLocal {

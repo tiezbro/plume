@@ -161,6 +161,8 @@ type PageSnapshot struct {
 	Offset           int                  `json:"offset"`
 	NextOffset       int                  `json:"nextOffset,omitempty"`
 	FallbackFullPage bool                 `json:"fallbackFullPage,omitempty"`
+	ViewportWidth    int                  `json:"viewportWidth,omitempty"`
+	ViewportHeight   int                  `json:"viewportHeight,omitempty"`
 	Elements         []InteractiveElement `json:"elements,omitempty"`
 	Dialogs          []DialogRecord       `json:"dialogs,omitempty"`
 	WallSignals      WallSignals          `json:"-"`
@@ -208,14 +210,19 @@ const (
 	LockPhaseThinking = "thinking"
 )
 
-// AgentLockState 描述单个会话内置浏览器的 Agent 独占操作锁定状态。
+// AgentLockState 描述单个标签页或工作区的 Agent 操作锁定状态（支持多 Agent 同页协作与排队状态同步）。
 type AgentLockState struct {
 	Locked      bool      `json:"locked"`
 	Phase       string    `json:"phase,omitempty"`
 	TabID       string    `json:"tabId,omitempty"`
+	AgentID     string    `json:"agentId,omitempty"`
+	AgentLabel  string    `json:"agentLabel,omitempty"`
+	ColorIndex  int       `json:"colorIndex,omitempty"`
 	ActionLabel string    `json:"actionLabel,omitempty"`
 	StepIndex   int       `json:"stepIndex,omitempty"`
 	StepTotal   int       `json:"stepTotal,omitempty"`
+	ActiveCount int       `json:"activeCount,omitempty"`
+	QueuedCount int       `json:"queuedCount,omitempty"`
 	Reason      string    `json:"reason,omitempty"`
 	UpdatedAt   time.Time `json:"updatedAt,omitempty"`
 }
@@ -264,8 +271,11 @@ type TabInfo struct {
 	LocalPath      string            `json:"localPath,omitempty"`
 	ActiveForUser  bool              `json:"activeForUser"`
 	ActiveForBot   bool              `json:"activeForAgent"`
+	ActiveAgents   []AgentLease      `json:"activeAgents,omitempty"`
 	Loaded         bool              `json:"loaded"`
 	Loading        bool              `json:"loading"`
+	Audible        bool              `json:"audible,omitempty"`
+	AudioMuted     bool              `json:"audioMuted,omitempty"`
 	Creating       bool              `json:"creating,omitempty"`
 	Viewport       ViewportSpec      `json:"viewport"`
 	LastPopupLogin *PopupLoginResult `json:"lastPopupLogin,omitempty"`
@@ -306,14 +316,23 @@ type managedTab struct {
 	creating       bool
 	createDone     chan struct{}
 	gen            uint64
+	opGate         chan struct{}
+	leases         map[string]*AgentLease
+	lastPushedLock lockPushSig
 	lastPopupLogin *PopupLoginResult
 }
 
 func (m *Manager) ensurePoolLocked(sid string) *sessionPool {
 	pool := m.sessions[sid]
 	if pool == nil {
-		pool = &sessionPool{sessionID: sid}
+		pool = &sessionPool{
+			sessionID: sid,
+			agentTabs: map[string]string{},
+		}
 		m.sessions[sid] = pool
+	}
+	if pool.agentTabs == nil {
+		pool.agentTabs = map[string]string{}
 	}
 	return pool
 }
@@ -408,6 +427,7 @@ type sessionPool struct {
 	tabs          []*managedTab
 	userActiveID  string
 	agentActiveID string
+	agentTabs     map[string]string
 	lastTouched   int64
 }
 
@@ -435,7 +455,8 @@ func tabToInfoLocked(pool *sessionPool, t *managedTab) (TabInfo, PageHandle) {
 		Title:          t.title,
 		LocalPath:      t.target.LocalPath,
 		ActiveForUser:  pool.userActiveID == t.id,
-		ActiveForBot:   pool.agentActiveID == t.id,
+		ActiveForBot:   pool.agentActiveID == t.id || len(t.leases) > 0,
+		ActiveAgents:   snapshotTabLeasesLocked(t),
 		Loaded:         t.loaded && t.handle != nil,
 		Creating:       t.creating,
 		Viewport:       t.viewport,

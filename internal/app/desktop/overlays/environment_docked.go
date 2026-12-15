@@ -107,7 +107,7 @@ func (a *view) buildDockedEnvironmentCardLive(c *ui.Context, cp *state.ChatPane,
 				return 0
 			}
 			avail := sh - 24
-			if envState.RightPlanDocked && envState.RightPlanHeight > 0 {
+			if envState.IsRightPlanDocked() && envState.RightPlanHeight > 0 {
 				avail = max(float32(180), avail-envState.RightPlanHeight-12)
 			}
 			return max(float32(140), avail)

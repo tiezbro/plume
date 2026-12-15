@@ -413,3 +413,42 @@ func TestFormatDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentPlanDoneCheckInkIgnoresAccent(t *testing.T) {
+	// 防回归：对勾笔画色必须按绿盘自身背景算。亮强调色（#ffe14d）会把 OnAccent 解析成暗色，
+	// 旧实现直接拿 OnAccent 画勾，会在「彩盘亮勾」上画出暗勾。
+	light := theme.Compute(false, s.Hex("#ffe14d"), 0.5)
+	if theme.ContrastRatio(light.OnAccent, s.RGB(255, 255, 255)) < theme.ContrastRatio(light.OnAccent, s.RGB(0, 0, 0)) {
+		t.Fatalf("前提不成立：#ffe14d 强调色应把 OnAccent 解析为暗色，got=%+v", light.OnAccent)
+	}
+
+	renderGlyph := func(p theme.Palette) []uint8 {
+		snapSig := ui.NewSignal(&Snapshot{
+			Goal:   "glyph ink regression",
+			Status: StatusRunning,
+			Steps:  []Step{{ID: "1", Title: "Done step", State: StepDone, DurationSec: 9}},
+		})
+		tt := ui.NewTester(func() {
+			theme.With(p, func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell), s.Padding(12)).Children(func() {
+					Card(Options{Key: "glyph-ink", Snapshot: func() Snapshot { return *snapSig.Get() }})
+				})
+			})
+		}, 520, 200)
+		tt.Frame()
+		tt.Frame()
+		txt, ok := tt.Find("Done step")
+		if !ok {
+			t.Fatalf("未找到步骤标题，画面=%q", tt.Texts())
+		}
+		return sampleRegionHash(tt.Image(), ui.Rect{X: txt.X - 28, Y: txt.Y, W: 20, H: 20})
+	}
+
+	ref := renderGlyph(theme.Compute(false, theme.AccentBlue, 0.5))
+	got := renderGlyph(light)
+	// 图形区域只含绿盘与对勾笔画，两者均不随强调色变化：修复后两种强调色渲染结果应几乎一致；
+	// 修复前亮强调色会画出暗勾，平均像素差会达到数十以上。
+	if d := avgDiff(ref, got); d > 3 {
+		t.Fatalf("对勾笔画色不应随强调色漂移：glyph 区域平均差=%.2f（OnAccent=%+v）", d, light.OnAccent)
+	}
+}

@@ -36,6 +36,8 @@ type Model struct {
 	Name string
 	// Context 是上下文窗口的 token 数，Magpie 不知道时是 0。
 	Context int
+	// MaxOutputTokens 是模型最大输出 token 数，未声明时为 0（由上层目录默认值补齐）。
+	MaxOutputTokens int
 }
 
 // Gateway 是 Magpie 写进来的网关。Magpie 断开时只留下空的 `magpie` 块，这时 Connected 为假。
@@ -237,9 +239,11 @@ func Read(dataDir string) (Gateway, error) {
 			BaseURL string `json:"baseUrl"`
 			APIKey  string `json:"apiKey"`
 			Models  []struct {
-				ID      string `json:"id"`
-				Name    string `json:"name"`
-				Context int    `json:"context"`
+				ID              string `json:"id"`
+				Name            string `json:"name"`
+				Context         int    `json:"context"`
+				MaxOutputTokens int    `json:"maxOutputTokens"`
+				MaxTokens       int    `json:"maxTokens"`
 			} `json:"models"`
 		} `json:"magpie"`
 		DefaultModel any `json:"defaultModel"`
@@ -269,7 +273,16 @@ func Read(dataDir string) (Gateway, error) {
 		if name == "" {
 			name = model.ID
 		}
-		gateway.Models = append(gateway.Models, Model{ID: model.ID, Name: name, Context: model.Context})
+		maxOut := model.MaxOutputTokens
+		if maxOut <= 0 {
+			maxOut = model.MaxTokens
+		}
+		gateway.Models = append(gateway.Models, Model{
+			ID:              model.ID,
+			Name:            name,
+			Context:         model.Context,
+			MaxOutputTokens: maxOut,
+		})
 	}
 	if value, ok := file.DefaultModel.(string); ok && strings.HasPrefix(value, modelPrefix) {
 		gateway.DefaultModel = strings.TrimPrefix(value, modelPrefix)

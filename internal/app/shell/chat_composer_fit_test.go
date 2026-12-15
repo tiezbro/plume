@@ -46,9 +46,9 @@ func TestComposerFitSettleLevels(t *testing.T) {
 		t.Fatalf("收起权限文字后已够用时应停在 Level 1，实际 %d", got)
 	}
 
-	// 4. Level 1 仍放不下可读模型名（如 innerW=302），退到 Level 2 收起上下文圆环。
+	// 4. Level 1 仍放不下可读模型名（如 innerW=306），退到 Level 2 收起上下文圆环。
 	needLevel2 := base
-	needLevel2.InnerW = 302 // Level 1 剩 57 < 88；Level 2 固定 213，剩 89 >= 88
+	needLevel2.InnerW = 306 // Level 1 剩 57 < 88；Level 2 固定 217，剩 89 >= 88
 	if got := chatcomposer.ComposerFitSettle(needLevel2); got != chatcomposer.ComposerFitNoMeter {
 		t.Fatalf("Level 1 仍紧时应退到 Level 2，实际 %d", got)
 	}
@@ -197,14 +197,17 @@ func TestComposerSingleLineTextVerticalCentering(t *testing.T) {
 		t.Fatalf("未找到底部工具栏按钮，texts=%q", h.tester.Texts())
 	}
 
-	// 实测单行文本渲染后像素墨迹与输入盒在「卡片顶内沿 ↔ 工具栏按钮顶沿」之间的真实上下留白。
+	// 实测单行文本渲染后像素墨迹与输入盒在「卡片顶内沿 ↔ 工具栏行顶沿」之间的真实上下留白。
 	// 先点画布空白处失焦以排除插入符像素干扰，再在纯内容列采样真实字形墨迹。
 	h.tester.ClickAt(ui.Point{X: 10, Y: 10})
 	h.settle()
 	img := h.tester.Image()
 	bg := img.RGBAAt(int(inputRect.X+inputRect.W-6), int(inputRect.Y+inputRect.H/2))
 	x0, x1 := int(inputRect.X+22), int(inputRect.X+220)
-	y0, y1 := int(cardRect.Y+4), int(attachRect.Y-1)
+	// 工具栏行高由最高的发送按钮（34）决定，28px 附件按钮居中后顶沿下沉 (行高-28)/2；
+	// 留白基准取行顶沿而非按钮顶沿，保证按钮尺寸调整不破坏对称断言的原意。
+	attachTop := attachRect.Y - (float32(chatcomposer.ComposerSendButtonSize)-attachRect.H)/2
+	y0, y1 := int(cardRect.Y+4), int(attachTop-1)
 	inkMinY, inkMaxY := -1, -1
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
@@ -222,11 +225,11 @@ func TestComposerSingleLineTextVerticalCentering(t *testing.T) {
 		t.Fatalf("输入区内未采样到可见文字像素：card=%+v input=%+v attach=%+v", cardRect, inputRect, attachRect)
 	}
 	topBand := float64(inkMinY) - float64(cardRect.Y+1)
-	botBand := float64(attachRect.Y) - float64(inkMaxY+1)
+	botBand := float64(attachTop) - float64(inkMaxY+1)
 	topGap := float64(inputRect.Y) - float64(cardRect.Y+1)
-	botGap := float64(attachRect.Y) - float64(inputRect.Y+inputRect.H)
-	t.Logf("single-line metrics: boxGap top=%.1f bot=%.1f | glyphInk top=%.1f bot=%.1f (inkY=%d..%d cardTop=%.1f attachTop=%.1f)",
-		topGap, botGap, topBand, botBand, inkMinY, inkMaxY, cardRect.Y+1, attachRect.Y)
+	botGap := float64(attachTop) - float64(inputRect.Y+inputRect.H)
+	t.Logf("single-line metrics: boxGap top=%.1f bot=%.1f | glyphInk top=%.1f bot=%.1f (inkY=%d..%d cardTop=%.1f barTop=%.1f)",
+		topGap, botGap, topBand, botBand, inkMinY, inkMaxY, cardRect.Y+1, attachTop)
 
 	if math.Abs(topGap-botGap) > 1.0 {
 		t.Fatalf("单行输入盒上下留白失衡：top=%.1f bot=%.1f（期望精确对称，差值 <= 1.0px）", topGap, botGap)

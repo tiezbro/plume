@@ -15,6 +15,8 @@ import (
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
+	"plume/internal/ui/molecules/table"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -45,34 +47,12 @@ func (a *view) readModeColors(r ui.Reader[theme.Palette], darkMode, hasSkin bool
 	return accentHex, a.prefs.LightBgHex(), a.prefs.LightFgHex()
 }
 
-func buildReactiveAppearanceSection(r ui.Reader[theme.Palette], titleFn func() string, rows func()) {
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, theme.Space2), s.Gap(theme.Space8)).Children(func() {
-			ui.Text(titleFn).Style(s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium), s.Grow(1), s.MinWidth(0), s.TextColor(inkMuted))
-		})
-		ui.Column().Style(
-			s.Width(s.Fill), s.BorderWidth(1), s.Gap(1), s.Overflow(s.Clip),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
-			}),
-		).Dividers(s.Rule{Width: 1, Color: s.Palette.Border}).Children(rows)
-	})
+func buildReactiveAppearanceSection(_ ui.Reader[theme.Palette], titleFn func() string, rows func()) {
+	table.ReactiveSectionBlock(titleFn, nil, rows)
 }
 
-func buildReactiveAppearanceRow(r ui.Reader[theme.Palette], titleFn func() string, control func()) {
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	ui.Row().Style(
-		s.Width(s.Fill), s.Wrap(true), s.Padding(14, theme.Space16),
-		s.GapX(theme.Space16), s.GapY(theme.Space10), s.Align(s.Center),
-	).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(3)).Children(func() {
-			ui.Text(titleFn).Style(s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
-		})
-		if control != nil {
-			ui.Box().Style(s.NoShrink(true), s.MaxWidth(s.Percent(100))).Children(control)
-		}
-	})
+func buildReactiveAppearanceRow(_ ui.Reader[theme.Palette], icon *ui.SVG, titleFn func() string, control func()) {
+	table.ReactiveSettingRowWithIcon(icon, titleFn, nil, control)
 }
 
 func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool], skinMemo *ui.Memo[skinBannerKey]) {
@@ -102,7 +82,7 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 		}
 		return m.SettingsAppearanceLightThemeGroup()
 	}, func() {
-		buildReactiveAppearanceRow(r, func() string {
+		buildReactiveAppearanceRow(r, icons.Sparkles, func() string {
 			if skinMemo.Get().hasSkin {
 				return m.SettingsAppearanceCurrentSkin()
 			}
@@ -116,15 +96,15 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 						idx := i
 						labelFn := func() string { return presetAt(darkMemo.Get(), idx).Label }
 						primitive.ClickableBox(primitive.ClickableBoxSpec{
-							Key:     fmt.Sprintf("color-preset-slot-%d", idx),
-							Label:   labelFn,
-							Tooltip: labelFn,
-							Tone:    primitive.ToneBare,
-							Radius:  primitive.RadiusSM,
-							Width:   24,
-							Height:  24,
-							Justify: s.Center,
-							Align:   s.Center,
+							Key:          fmt.Sprintf("color-preset-slot-%d", idx),
+							Label:        labelFn,
+							Tooltip:      labelFn,
+							Tone:         primitive.ToneBare,
+							CustomRadius: 999,
+							Width:        24,
+							Height:       24,
+							Justify:      s.Center,
+							Align:        s.Center,
 							ExtraStyle: []s.Attr{
 								s.Dynamic(func() s.Attr {
 									dark := darkMemo.Get()
@@ -132,8 +112,9 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 									cur := r.Get()
 									pr := presetAt(dark, idx)
 									accentHex, bgHex, fgHex := a.readModeColors(r, dark, false)
-									if accentHex == pr.Accent && bgHex == pr.Bg && fgHex == pr.Fg {
-										return s.Of(s.BorderWidth(2), s.BorderColor(cur.Ink))
+									accentMatch := accentHex == pr.Accent || (!dark && idx == 0 && (accentHex == "#339CFF" || accentHex == "#007AFF"))
+									if accentMatch && bgHex == pr.Bg && fgHex == pr.Fg {
+										return s.Of(s.BorderWidth(2), s.BorderColor(cur.Accent))
 									}
 									return s.BorderWidth(0)
 								}),
@@ -154,10 +135,10 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 							},
 							Children: func(_ primitive.InteractiveState) {
 								ui.Box().Style(
-									s.Width(16), s.Height(16), s.BorderWidth(1),
+									s.Width(16), s.Height(16), s.Radius(999), s.BorderWidth(1),
 									s.Background(func() s.Color { return presetAt(darkMemo.Get(), idx).Preview }),
 									theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-										return s.Of(s.Radius(cur.RXS), s.BorderColor(cur.Ink.Alpha(0.15)))
+										return s.BorderColor(cur.Ink.Alpha(0.14))
 									}),
 								)
 							},
@@ -180,8 +161,8 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 				}
 			}
 		}
-		buildColorRow := func(key, title string, slot int) {
-			kit.SettingsRow(title, "", func() {
+		buildColorRow := func(icon *ui.SVG, key, title string, slot int) {
+			kit.SettingsRowIcon(icon, title, "", func() {
 				ui.Show(func() bool { return skinMemo.Get().hasSkin }, func() {
 					buildColorFieldWithPicker(a, key+"-ro", title, colorSyncMemo, colorReader(slot), true, nil)
 				}, func() {
@@ -191,13 +172,13 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 				})
 			})
 		}
-		buildColorRow("set-color-accent", m.SettingsAccentTitle(), 0)
-		buildColorRow("set-color-bg", m.SettingsAppearanceBackground(), 1)
-		buildColorRow("set-color-fg", m.SettingsAppearanceForeground(), 2)
+		buildColorRow(icons.Paintbrush, "set-color-accent", m.SettingsAccentTitle(), 0)
+		buildColorRow(icons.Sun, "set-color-bg", m.SettingsAppearanceBackground(), 1)
+		buildColorRow(icons.Layers, "set-color-fg", m.SettingsAppearanceForeground(), 2)
 
 		a.buildUIFontRow(m, darkMemo)
 
-		kit.SettingsRow(m.SettingsContrastTitle(), m.SettingsContrastDetail(), func() {
+		kit.SettingsRowIcon(icons.Sliders, m.SettingsContrastTitle(), m.SettingsContrastDetail(), func() {
 			contrastSig := watchFineSignal(contrastSyncMemo, func() float64 {
 				return a.prefs.ContrastValueFor(darkMemo.Peek())
 			})
@@ -227,7 +208,7 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 		})
 
 		if runtime.GOOS == "darwin" {
-			kit.SettingsRow(m.SettingsVibrancyTitle(), m.SettingsVibrancyDetail(), func() {
+			kit.SettingsRowIcon(icons.Eye, m.SettingsVibrancyTitle(), m.SettingsVibrancyDetail(), func() {
 				kit.SettingsSwitch("set-vibrancy", m.SettingsVibrancyTitle(), ss.Vibrancy, func(on bool) {
 					if a.host.SetWindowVibrancy != nil {
 						a.host.SetWindowVibrancy(on)

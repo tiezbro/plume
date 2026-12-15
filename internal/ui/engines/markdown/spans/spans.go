@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
@@ -97,14 +98,15 @@ type Style struct {
 
 // Builder converts a parsed Markdown block's inline nodes into laid-out Para pieces.
 type Builder struct {
-	Doc   *parser.Document
-	Theme *syntax.Theme
-	Block int
-	in    []parser.Inline
-	p     *Para
-	cur   *Piece
-	Fade  func(src int) float32 // the opacity of text at a source offset, while revealing
-	style Style
+	Doc          *parser.Document
+	Theme        *syntax.Theme
+	Block        int
+	in           []parser.Inline
+	p            *Para
+	cur          *Piece
+	Fade         func(src int) float32                                                     // the opacity of text at a source offset, while revealing
+	StreamEffect func(src int, base style.Color, fontSize float32) syntax.StreamSpanEffect // 流式 5 选 1 逐字节样式计算器
+	style        Style
 	// html is the stack of inline HTML tags open, as <b>.
 	html []string
 	// Notes numbers footnotes by their definitions' order.
@@ -175,6 +177,50 @@ func (sb *Builder) pushSpan(link int, sp ui.Span) *Piece {
 // is those bytes), in style s.
 func (sb *Builder) add(text string, src, end int, exact bool, s Style, link int) {
 	if text == "" {
+		return
+	}
+	if sb.StreamEffect != nil && exact {
+		baseCol := sb.resolveSpanBaseColor(s)
+		fontSize := sb.resolveSpanFontSize(s)
+		for len(text) > 0 {
+			fx := sb.StreamEffect(src, baseCol, fontSize)
+			n := len(text)
+			if fx.Settled {
+				// 连续已落定前缀直接合并为单个 Span，避免为历史文本生成冗余切片。
+				for k := 1; k < len(text); {
+					if !sb.StreamEffect(src+k, baseCol, fontSize).Settled {
+						n = k
+						break
+					}
+					_, w := utf8.DecodeRuneInString(text[k:])
+					k += max(w, 1)
+				}
+			} else {
+				// 仍在流式窗口内的字符合并相同效果区间（Blur in/Rise 同单元共 Span；Soft edge 逐字着色）。
+				_, firstW := utf8.DecodeRuneInString(text)
+				n = max(firstW, 1)
+				for k := n; k < len(text); {
+					nextFx := sb.StreamEffect(src+k, baseCol, fontSize)
+					if nextFx != fx {
+						n = k
+						break
+					}
+					_, w := utf8.DecodeRuneInString(text[k:])
+					k += max(w, 1)
+					n = k
+				}
+			}
+			for n < len(text) && !utf8.RuneStart(text[n]) {
+				n++
+			}
+			sb.addSpanWithEffect(text[:n], src, src+n, exact, s, link, fx)
+			text, src = text[n:], src+n
+		}
+		return
+	}
+	if sb.StreamEffect != nil {
+		fx := sb.StreamEffect(src, sb.resolveSpanBaseColor(s), sb.resolveSpanFontSize(s))
+		sb.addSpanWithEffect(text, src, end, exact, s, link, fx)
 		return
 	}
 	if sb.Fade != nil && exact {

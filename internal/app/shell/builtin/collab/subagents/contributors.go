@@ -271,16 +271,30 @@ func (p *Plugin) HandleGlobalShortcut(activeSessionID string) bool {
 	return false
 }
 
-// PanelTabMeta 在当前会话存在等待审批的子智能体时点亮面板标签等待圆点。
-func (p *Plugin) PanelTabMeta(_ int, kind string, m locales.Messages) (stateplugins.PanelTabMeta, bool) {
+// PanelTabMeta 按标签页归属的子智能体任务返回自动生成的区分标题、悬停详情与该任务的等待审批圆点。
+func (p *Plugin) PanelTabMeta(tabID int, kind string, m locales.Messages) (stateplugins.PanelTabMeta, bool) {
 	if !p.enabled.Load() || kind != domain.PanelKind {
 		return stateplugins.PanelTabMeta{}, false
 	}
-	msg, parentID := bundleFor(m), ""
-	if p.app != nil {
-		parentID = p.app.ActiveSessionID()
+	msg := bundleFor(m)
+	parentID := p.resolveSessionForPanelTab(tabID)
+	tasks := p.listTasksForSession(parentID)
+	if task, ok := p.resolveTaskForPanelTab(tabID, parentID, tasks); ok {
+		title := formatTaskTabTitle(task, tasks, msg)
+		waiting, detail := false, ""
+		if task.State.IsActive() {
+			waiting, detail = p.pendingApprovalDetail(task.SessionID)
+		}
+		return stateplugins.PanelTabMeta{
+			Title:   title,
+			Tooltip: formatTaskTabTooltip(task, title, waiting, detail, msg),
+			Unread:  waiting,
+		}, true
 	}
-	return stateplugins.PanelTabMeta{Title: msg.PanelTitle, Unread: p.waitingApprovalSummary(parentID, msg) != ""}, true
+	return stateplugins.PanelTabMeta{
+		Title:  msg.PanelTitle,
+		Unread: p.waitingApprovalSummary(parentID, msg) != "",
+	}, true
 }
 
 func (p *Plugin) pendingApprovalDetail(sessionID string) (bool, string) {

@@ -90,6 +90,7 @@ func (a *view) deactivateAllSettingsSections() {
 	a.deactivateDefaultModelsSettings()
 	a.deactivateCommandsSettings()
 	a.deactivatePersonalizationSettings()
+	a.deactivateStreamingSettings()
 	a.deactivateScriptsSettings()
 	a.deactivateExtSettings()
 	a.deactivatePluginsSettings()
@@ -116,6 +117,9 @@ func (a *view) syncSectionLifecycle(open bool, sec state.SettingsSectionID) {
 	}
 	if !open || sec != state.SecPersonalization {
 		a.deactivatePersonalizationSettings()
+	}
+	if !open || sec != state.SecStreaming {
+		a.deactivateStreamingSettings()
 	}
 	if !open || sec != state.SecScripts {
 		a.deactivateScriptsSettings()
@@ -163,8 +167,7 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 	c := ui.Current()
 	r := theme.Reader()
 	ss := a.settingsSignals()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
+	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	type navKey struct {
 		metrics settingsNavMetrics
 		loc     string
@@ -199,14 +202,14 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 			iconColor := func() s.Color {
 				cur := r.Get()
 				if isSel() {
-					return cur.Ink
+					return cur.Accent
 				}
-				return cur.Icon
+				return cur.IconMuted
 			}
 			spec := primitive.ClickableBoxSpec{
 				Key:       "snav-" + string(id),
 				Label:     func() string { return label },
-				Tone:      primitive.ToneGhost,
+				Tone:      primitive.ToneBare,
 				Radius:    primitive.RadiusBtn,
 				FillWidth: true,
 				Height:    theme.HeightForm,
@@ -214,6 +217,21 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 				FocusRing: &primitive.FocusRingSpec{Disabled: true},
 				ExtraStyle: []s.Attr{
 					s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr {
+						cur := r.Get()
+						if isSel() {
+							activeBg := s.RGB(255, 255, 255).Mix(cur.CardHover, cur.DarkMix)
+							return s.Of(
+								s.Background(activeBg),
+								theme.PillShadowAttr(cur.DarkMix),
+							)
+						}
+						hoverBg := s.RGBA(15, 23, 42, 0.04).Mix(cur.CardHover, cur.DarkMix)
+						return s.Of(
+							s.Background(s.RGBA(0, 0, 0, 0)),
+							s.Hover(s.Background(hoverBg)),
+						)
+					}),
 					theme.LivePressMotion(),
 				},
 				OnHover: func(in bool) { hovered.Set(in) },
@@ -239,7 +257,14 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 							kit.AnimatedIcon("snav-ic-"+string(id), icon, 16, s.Color{}, hovered)
 						})
 						ui.Text(label).Style(
-							s.FontSize(ss.FontSize.Get), s.TextColor(ink),
+							s.FontSize(ss.FontSize.Get),
+							s.TextColor(func() s.Color {
+								cur := r.Get()
+								if isSel() {
+									return cur.Ink
+								}
+								return cur.InkMuted
+							}),
 							s.FontWeight(theme.WeightRegular), s.When(isSel, s.FontWeight(theme.WeightMedium)),
 							s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
 						)
@@ -250,7 +275,7 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 				spec.Align = s.Center
 				spec.Justify = s.Center
 			} else {
-				spec.Padding = s.Padding(0, theme.Space8)
+				spec.Padding = s.Padding(0, theme.Space10)
 			}
 			if nk.metrics.compact || nk.metrics.tight {
 				spec.Tooltip = func() string { return label }
@@ -261,9 +286,10 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 			}
 		}
 		ui.Column().Key("settings-nav").Style(
-			s.Width(navWidth), s.NoShrink(true), s.Height(s.Fill), s.BorderWidth(0, 1, 0, 0),
+			s.Width(navWidth), s.NoShrink(true), s.Height(s.Fill),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Background(cur.Sidebar), s.BorderColor(cur.Line))
+				navBg := s.RGB(243, 244, 247).Mix(cur.Sidebar, cur.DarkMix)
+				return s.Background(navBg)
 			}),
 		).Children(func() {
 			layout.NativeScroll("settings-nav-scroll", nil, layout.NativeScrollOptions{
@@ -274,8 +300,9 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 						ui.Column().Key("sgrp-" + group.ID).Style(s.Gap(1)).Children(func() {
 							if !nk.metrics.compact {
 								ui.Text(group.Title(m)).Style(
-									s.FontSize(func() float32 { return ss.FontSize.Get() - 2 }), s.FontWeight(theme.WeightRegular),
-									s.LineHeight(1.45), s.TextColor(inkMuted), s.Padding(theme.Space12, 0, theme.Space6, 0),
+									s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium),
+									s.LetterSpacing(0.35), s.LineHeight(1.4),
+									s.TextColor(inkFaint), s.Padding(theme.Space12, theme.Space10, theme.Space6, theme.Space10),
 								)
 							}
 							for _, item := range group.Items {

@@ -52,10 +52,40 @@ type PanelBodyReq struct {
 	NewWebView     func(mygo.WebViewOptions) *mygo.WebView
 }
 
-// PanelTabMeta 描述插件为单个顶层面板标签页提供的动态标题与未读圆点（对齐 Electron setTitle/setUnread）。
+// PanelInlineTab 描述多子标签插件（如内置浏览器）投影到顶层面板标签栏的单个平级子标签。
+// 仅承载纯值、位图/图标与动作回调，确保外层顶栏与独立弹出窗零反向依赖地呈现单行一体化导航栏。
+type PanelInlineTab struct {
+	ID            string
+	Title         string
+	Tooltip       string
+	Icon          *ui.SVG
+	Favicon       *ui.Bitmap
+	BadgeText     string
+	BadgeColorIdx int
+	Active        bool
+	Closable      bool
+	Audible       bool
+	AudioMuted    bool
+	AgentColors   []int
+	AgentQueued   []bool
+	AgentCount    int
+	OnSelect      func()
+	OnClose       func()
+	OnToggleMute  func()
+}
+
+// PanelTabMeta 描述插件为单个顶层面板标签页提供的动态标题、悬停提示、未读圆点与可选内联展平子标签。
 type PanelTabMeta struct {
-	Title  string
-	Unread bool
+	Title   string
+	Tooltip string
+	Unread  bool
+	// InlineTabs 非空时，顶层面板标签栏与独立弹出窗顶栏将直接把子标签展平为平级顶栏标签，消除双重导航栏。
+	InlineTabs []PanelInlineTab
+	// OnNewInlineTab 在独立弹出窗等单插件顶栏中响应「+」按钮新建一个子标签。
+	OnNewInlineTab func()
+	// Watch 可选订阅插件局部高频状态变更（如多 Agent 指示点、音频与网页标题/Favicon 刷新），
+	// 使顶栏内联标签微粒度自刷新而不触发全窗 kit.DomainPanel 重排。
+	Watch func(c *ui.Context, fn func()) func()
 }
 
 // 5. PanelTabContributor 向右侧工具面板贡献自定义标签页。

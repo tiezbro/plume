@@ -285,3 +285,74 @@ func TestOpenAIChat_ReasoningFieldPreservationAndPlainTextPadding(t *testing.T) 
 		t.Fatalf("expected plain-text assistant turn padded with empty reasoning_content, got %+v", msgs[3])
 	}
 }
+
+func TestOpenAIThinkingAutoExpandsMaxTokens(t *testing.T) {
+	supports := true
+	chatClient := NewOpenAIChat(OpenAIChatConfig{
+		BaseURL: "https://example.com", APIKey: "k", Model: "qwen4", Provider: "magpie",
+	})
+	respClient := NewOpenAIResponses(OpenAIResponsesConfig{
+		BaseURL: "https://example.com", APIKey: "k", Model: "qwen4", Provider: "magpie",
+	})
+	hist := []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "hi"}}}}
+
+	decodeBody := func(t *testing.T, req *http.Request) map[string]any {
+		t.Helper()
+		var body map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		return body
+	}
+
+	// 1. 高思考档位下，OpenAI Chat 与 Responses 均自动扩容至 >= 32768（24576 预算 + 8192 正文留余）。
+	chatReq, _, err := chatClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
+		Thinking: llm.ThinkingHigh, SupportsThinking: &supports,
+	})
+	if err != nil {
+		t.Fatalf("chat newRequestCompat: %v", err)
+	}
+	if got := decodeBody(t, chatReq)["max_tokens"]; got != float64(32768) {
+		t.Fatalf("OpenAI Chat high thinking max_tokens = %v, want 32768", got)
+	}
+	respReq, _, err := respClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
+		Thinking: llm.ThinkingHigh, SupportsThinking: &supports,
+	})
+	if err != nil {
+		t.Fatalf("responses newRequestCompat: %v", err)
+	}
+	if got := decodeBody(t, respReq)["max_output_tokens"]; got != float64(32768) {
+		t.Fatalf("OpenAI Responses high thinking max_output_tokens = %v, want 32768", got)
+	}
+
+	// 2. 关闭思考保持 DefaultMaxTokens (16384)；短探活（<=1024）绝不被扩容。
+	offReq, _, err := chatClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
+		Thinking: llm.ThinkingOff, SupportsThinking: &supports,
+	})
+	if err != nil {
+		t.Fatalf("chat off newRequestCompat: %v", err)
+	}
+	if got := decodeBody(t, offReq)["max_tokens"]; got != float64(llm.DefaultMaxTokens) {
+		t.Fatalf("OpenAI Chat off thinking max_tokens = %v, want %d", got, llm.DefaultMaxTokens)
+	}
+	probeReq, _, err := chatClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
+		Thinking: llm.ThinkingHigh, SupportsThinking: &supports, MaxTokens: 256,
+	})
+	if err != nil {
+		t.Fatalf("chat probe newRequestCompat: %v", err)
+	}
+	if got := decodeBody(t, probeReq)["max_tokens"]; got != float64(256) {
+		t.Fatalf("short probe max_tokens must stay 256, got %v", got)
+	}
+
+	// 3. 模型本身显式配置更大上限（65536）时绝不被缩水。
+	largeReq, _, err := chatClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
+		Thinking: llm.ThinkingHigh, SupportsThinking: &supports, MaxTokens: 65536,
+	})
+	if err != nil {
+		t.Fatalf("chat large newRequestCompat: %v", err)
+	}
+	if got := decodeBody(t, largeReq)["max_tokens"]; got != float64(65536) {
+		t.Fatalf("explicit large max_tokens must stay 65536, got %v", got)
+	}
+}

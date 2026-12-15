@@ -13,6 +13,8 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -209,6 +211,13 @@ func (a *view) buildStoragePage(m locales.Messages) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
+	kit.SettingsPageHeader(table.PageHeaderSpec{
+		Key:      "storage-header",
+		Icon:     icons.HardDrive,
+		Title:    func() string { return m.SettingsNavStorage() },
+		Subtitle: func() string { return m.SettingsStorageSubtitle() },
+	})
+
 	ui.DynamicOn(func() storageStatsKey {
 		_ = a.signals.Watch(kit.DomainSettings)
 		st := a.settings.StorageStats
@@ -226,7 +235,7 @@ func (a *view) buildStoragePage(m locales.Messages) {
 			summary = m.SettingsStorageSummary(formatBytes(sk.sizeBytes), sk.sessionCount, sk.archivedCount, sk.messageCount)
 		}
 		kit.SettingsSectionBlock(m.SettingsStorageRecordsGroup(), func() {
-			kit.SettingsRow(m.SettingsStorageDatabaseTitle(), sk.path, func() {
+			kit.SettingsRowIcon(icons.Database, m.SettingsStorageDatabaseTitle(), sk.path, func() {
 				ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
 					kit.SettingsButton("storage-refresh", m.SettingsStorageRefresh(), a.refreshStorageInfo)
 					if sk.path != "" {
@@ -234,7 +243,7 @@ func (a *view) buildStoragePage(m locales.Messages) {
 					}
 				})
 			})
-			kit.SettingsRow(m.SettingsStorageUsageTitle(), summary, func() {
+			kit.SettingsRowIcon(icons.HardDrive, m.SettingsStorageUsageTitle(), summary, func() {
 				kit.SettingsButton("storage-export-all", m.SettingsStorageExportAll(), func() {
 					if a.host.ExportAllSQLite != nil {
 						a.host.ExportAllSQLite()
@@ -283,7 +292,7 @@ func (a *view) buildStoragePage(m locales.Messages) {
 	})
 
 	kit.SettingsSectionBlock(m.SettingsStoragePurgeGroup(), func() {
-		kit.SettingsRow(m.SettingsStoragePurgeTitle(), m.SettingsStoragePurgeDetail(), func() {
+		kit.SettingsRowIcon(icons.Trash2, m.SettingsStoragePurgeTitle(), m.SettingsStoragePurgeDetail(), func() {
 			ui.Row().Style(s.Wrap(true), s.Gap(6)).Children(func() {
 				kit.SettingsDangerButton("purge-90d", m.SettingsStoragePurgeButton(90), func() { a.requestPurgeSessionsOlderThan(90) })
 				kit.SettingsDangerButton("purge-30d", m.SettingsStoragePurgeButton(30), func() { a.requestPurgeSessionsOlderThan(30) })

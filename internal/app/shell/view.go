@@ -19,6 +19,7 @@ import (
 	sidebarrail "plume/internal/app/sidebar/rail"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/kit/pane"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
@@ -31,9 +32,12 @@ type shellLayoutSnap struct {
 }
 
 type shellFrameGeom struct {
-	openProgress, inlineOpen, leftInset, curSidebarW, frameInnerW, stageW, stageH, chatPadRight, titlePadLeft, panelTopLeftPad float32
-	slide                                                                                                                      panelframe.PanelSlideLayout
-	geom                                                                                                                       panelframe.PanelHorizontalGeometry
+	openProgress, inlineOpen, leftInset, curSidebarW float32
+	frameInnerW, stageW, targetStageW, fullPanelW    float32
+	stageH, chatPadRight, titlePadLeft               float32
+	panelTopLeftPad                                  float32
+	slide                                            panelframe.PanelSlideLayout
+	geom                                             panelframe.PanelHorizontalGeometry
 }
 
 type shellViewState struct {
@@ -177,7 +181,8 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 	})
 
 	reducedFn := func() bool { return a.ReduceMotion() || palRes.Get().Reduced }
-	slideAnim := ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0.06}}
+	// 临界阻尼弹簧（Bounce=0）确保面板开合滑行全程单调零过冲，与右侧停靠栏交接严格平滑无回弹。
+	slideAnim := ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0}}
 	sidebarOpenAnim := theme.AnimateToOrJump(func() float32 { return boolToFloat32(layoutMemo.Get().inlineSidebarOpen) }, slideAnim, reducedFn)
 	initLS := ui.Untrack(layoutMemo.Get)
 	panelOpenAnim := ui.NewAnimated(boolToFloat32(initLS.panelOpen), slideAnim)
@@ -272,13 +277,34 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 			SingleStacked:  stacked,
 		}
 		inlineOpen, curSidebarW, leftInset := inlineMetrics(ls, openP)
-		var frameInnerW, stageW, stageH float32
+		var frameInnerW, stageW, targetStageW, fullPanelW, stageH float32
 		if ls.winW > 0 {
 			frameInnerW = max(float32(1), ls.winW-curSidebarW-leftInset-kit.CardInset-2)
 		}
 		geom := slide.HorizontalGeometry(frameInnerW, 0, ls.panelW)
 		if ls.winW > 0 {
 			stageW = a.computeStageWidth(ls.winW, curSidebarW, geom.BasePanelW, leftInset)
+			// 终态目标舞台宽仅由目标开关态与窗宽/拖拽宽决定，不随 panelOpenAnim/sidebarOpenAnim 中间帧波动，
+			// 使右侧停靠栏资格（canDock）在点击 ◧ 首帧即锁定终态，彻底消除滑行半路翻阈值与双弹簧对撞。
+			_, targetSideW, targetLeftInset := inlineMetrics(ls, boolToFloat32(ls.inlineSidebarOpen))
+			targetFrameInnerW := max(float32(1), ls.winW-targetSideW-targetLeftInset-kit.CardInset-2)
+			targetStacked := baseStackedAt(ls, boolToFloat32(ls.inlineSidebarOpen))
+			targetSlide := panelframe.PanelSlideLayout{
+				Open:           ls.panelOpen,
+				WantMax:        ls.wantPanelMax,
+				PanelProgress:  boolToFloat32(ls.panelOpen),
+				MaxProgress:    boolToFloat32(ls.wantPanelMax),
+				FullyMaximized: ls.wantPanelMax,
+				SingleStacked:  targetStacked,
+			}
+			targetGeom := targetSlide.HorizontalGeometry(targetFrameInnerW, 0, ls.panelW)
+			targetStageW = a.computeStageWidth(ls.winW, targetSideW, targetGeom.BasePanelW, targetLeftInset)
+			openRefSlide := panelframe.PanelSlideLayout{
+				Open:          true,
+				PanelProgress: 1,
+				SingleStacked: stacked,
+			}
+			fullPanelW = openRefSlide.HorizontalGeometry(frameInnerW, 0, ls.panelW).BasePanelW
 		}
 		if ls.winH > 0 {
 			stageH = max(float32(1), ls.winH-ls.topInsetH-kit.CardInset-2)
@@ -296,42 +322,81 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		}
 		return shellFrameGeom{
 			openProgress: openP, inlineOpen: inlineOpen, leftInset: leftInset, curSidebarW: curSidebarW,
-			frameInnerW: frameInnerW, stageW: stageW, stageH: stageH, slide: slide, geom: geom,
+			frameInnerW: frameInnerW, stageW: stageW, targetStageW: targetStageW, fullPanelW: fullPanelW, stageH: stageH, slide: slide, geom: geom,
 			chatPadRight: chatPadRight, titlePadLeft: titlePadLeft, panelTopLeftPad: panelTopLeftPad,
 		}
 	})
 	firstGeomSync := true
-	ui.Watch(func() [8]float32 {
+	type geomSyncKey struct {
+		colSig        [6]float32
+		stageW        float32
+		targetStageW  float32
+		basePanelW    float32
+		fullPanelW    float32
+		panelProgress float32
+		stageH        float32
+		panelOpen     bool
+		handoverOn    bool
+	}
+	ui.Watch(func() geomSyncKey {
 		a.watchDomains(kit.DomainLayout, kit.DomainPlugins)
 		ls, g := layoutMemo.Get(), geomMemo.Get()
 		stageActive := a.IsSplitStageActive()
-		return [8]float32{ls.winW, ls.sidebarW, g.curSidebarW, ls.panelW, g.geom.CurPanelW, a.stageColumnSigSlot(stageActive), g.stageW, g.stageH}
-	}, func(cur, _ [8]float32) {
-		a.ChatSplit.ColumnSig = [6]float32{cur[0], cur[1], cur[2], cur[3], cur[4], cur[5]}
-		if cur[6] > 0 && !a.Composer.Panes.IsSplit() {
-			a.ChatSplit.StageW = cur[6]
-			if cur[7] > 0 {
-				a.ChatSplit.StageH = cur[7]
+		return geomSyncKey{
+			colSig:        [6]float32{ls.winW, ls.sidebarW, g.curSidebarW, ls.panelW, g.geom.CurPanelW, a.stageColumnSigSlot(stageActive)},
+			stageW:        g.stageW,
+			targetStageW:  g.targetStageW,
+			basePanelW:    g.geom.BasePanelW,
+			fullPanelW:    g.fullPanelW,
+			panelProgress: g.slide.PanelProgress,
+			stageH:        g.stageH,
+			panelOpen:     ls.panelOpen,
+			handoverOn:    !g.slide.SingleStacked && !g.slide.FullyMaximized && !ls.inStandalonePage,
+		}
+	}, func(cur, _ geomSyncKey) {
+		a.ChatSplit.ColumnSig = cur.colSig
+		if cur.stageW > 0 && !a.Composer.Panes.IsSplit() {
+			a.ChatSplit.StageW = cur.stageW
+			if cur.stageH > 0 {
+				a.ChatSplit.StageH = cur.stageH
+			}
+			judgeW := cur.targetStageW
+			if judgeW <= 0 {
+				judgeW = cur.stageW
+			}
+			ho := pane.PanelHandoverState{
+				TargetStageW:  judgeW,
+				CurPanelW:     cur.basePanelW,
+				TargetPanelW:  cur.fullPanelW,
+				PanelProgress: cur.panelProgress,
+				PanelOpen:     cur.panelOpen,
+				Active:        cur.handoverOn,
 			}
 			prevDocked, prevOverlay := mainWin.EnvCard.DockedActive, mainWin.EnvCard.OverlayOpen
 			if firstGeomSync {
 				if p := a.Composer.Panes.Primary; p != nil {
-					p.StageW = cur[6]
-					if cur[7] > 0 {
-						p.StageH = cur[7]
+					p.StageW = cur.stageW
+					if cur.stageH > 0 {
+						p.StageH = cur.stageH
+					}
+					if p.PanelHandoverSig == nil {
+						p.PanelHandoverSig = ui.NewSignal(ho)
+					} else {
+						p.SetPanelHandover(ho)
 					}
 				}
-				if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(cur[6]); changed {
+				if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(judgeW); changed {
 					c.Post(mainWin.EnvCard.Touch)
 				}
 			} else {
 				if p := a.PrimaryPane(); p != nil {
-					p.SetStageW(cur[6])
-					if cur[7] > 0 {
-						p.StageH = cur[7]
+					p.SetStageW(cur.stageW)
+					p.SetPanelHandover(ho)
+					if cur.stageH > 0 {
+						p.StageH = cur.stageH
 					}
 				}
-				mainWin.EnvCard.SyncStageWidth(cur[6])
+				mainWin.EnvCard.SyncStageWidth(judgeW)
 			}
 			if mainWin.EnvCard.DockedActive != prevDocked || mainWin.EnvCard.OverlayOpen != prevOverlay {
 				c.Post(func() { a.Signals.Notify(kit.DomainOverlays) })
@@ -466,9 +531,9 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 
 func (a *app) buildMainFrame(palRes ui.Reader[theme.Palette], vs *shellViewState, inCardChatTop bool) {
 	mainFrame := ui.Row().Key("main-frame").Style(
-		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch), s.BorderWidth(1), s.Overflow(s.Clip),
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch), s.BorderWidth(0.5), s.Overflow(s.Clip),
 		theme.StyleOf(palRes, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.LineFloat), s.Background(cur.Shell))
+			return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.LineFloat.Alpha(0.75)), s.Background(cur.Shell))
 		}),
 	)
 	mainFrame.DrawOver(func(painter *ui.Painter, r ui.Rect) {

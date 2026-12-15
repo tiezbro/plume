@@ -17,6 +17,8 @@ import (
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/engines/markdown"
+	"plume/internal/ui/engines/thinking"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
@@ -24,6 +26,7 @@ import (
 type runningViewSnap struct {
 	mode                                  uint8 // 0=waiting-approval, 1=slot-hidden, 2=running
 	turnKey                               int
+	waitStyle, mood                       string
 	waitText, factKey, factText, idleText string
 	retrying, showRate, showTrace         bool
 	tokens                                int
@@ -176,8 +179,12 @@ func (a *view) buildRunningIndicatorReactive(
 			statusKey = "silent"
 		}
 		modelID, modelName := a.resolveMessageModel(cp, sv, append(append([]*state.ChatMessage(nil), turnMsgs...), m)...)
+		waitStyle := markdown.StreamWaitBrand
+		if a.prefs != nil {
+			waitStyle = markdown.NormalizeWaitIndicator(a.prefs.ResolvedStreamText().WaitIndicator)
+		}
 		return runningViewSnap{
-			mode: 2, turnKey: turnKey, factKey: factKey, factText: factText,
+			mode: 2, turnKey: turnKey, waitStyle: waitStyle, mood: mood, factKey: factKey, factText: factText,
 			idleText: runningPhraseForMood(mood, elapsed), retrying: retrying,
 			tokens: turnOutputTokens(turnMsgs, m, draftChars), liveRate: run.LiveRate,
 			showRate:  (streaming || inToolStage) && run.LiveRate >= 0.05,
@@ -191,6 +198,7 @@ func (a *view) buildRunningIndicatorReactive(
 	snapMemo := ui.NewMemoFunc(func() runningViewSnap {
 		_ = a.signals.Watch(kit.DomainChat)
 		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSettings)
 		_ = clockTick.Get()
 		if m := readMsg(); m != nil {
 			_ = m.EnsureStream().Progress.Get()
@@ -272,13 +280,15 @@ func (a *view) renderRunningActiveRow(
 	handoff *HandoffState,
 ) {
 	reduced := ui.Untrack(readRed)
+	c := ui.Current()
 	curPal := pal.Peek()
 	inkCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaintCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	rowHovered := ui.NewSignal(false)
 	row := ui.Row().Key(paneScopedKey(cp, fmt.Sprintf("run-%d", turnKey))).Style(
-		s.Width(s.Fill), s.MinHeight(28), s.NoShrink(true), s.Wrap(true), s.Align(s.Center),
+		s.Width(s.Fill), s.Height(runningRowHeight), s.NoShrink(true), s.Overflow(s.Clip), s.Align(s.Center),
 	).OnHover(rowHovered.Set)
+	rowSize := row.Size()
 	if !skipArrivalFade {
 		anim.AnimateArrivalFade(row, motion.DurationSmall, motion.EaseOut, reduced)
 	}
@@ -371,6 +381,8 @@ func (a *view) renderRunningActiveRow(
 			}
 			handoff.Record(HandoffSnapshot{
 				TurnKey:     turnKey,
+				WaitStyle:   sn.waitStyle,
+				Mood:        sn.mood,
 				ModelID:     sn.modelID,
 				ModelName:   sn.modelName,
 				Phrase:      k.phrase,
@@ -385,6 +397,36 @@ func (a *view) renderRunningActiveRow(
 		})
 	}
 	hasPhrase := func() bool { return strings.TrimSpace(phraseMemo.Get().text) != "" }
+	budgetMemo := ui.NewMemo(func() runningRowBudget {
+		sn := snapMemo.Get()
+		st := statusMemo.Get()
+		elapsedStr := kit.FormatElapsed(sn.elapsed)
+		tokensStr := ""
+		if sn.tokens > 0 {
+			tokensStr = "↓ " + kit.FormatTokens(max(1, sn.tokens)) + " tokens"
+		}
+		rateStr := ""
+		if sn.showRate {
+			rateStr = fmt.Sprintf("%.1f tok/s", max(sn.liveRate, 0.1))
+		}
+		stageStr := ""
+		if sn.statusText != "" {
+			stageStr = st.text
+		}
+		return computeRunningRowBudget(runningRowDemand{
+			rowW:       rowSize.Get().Width,
+			hasPhrase:  hasPhrase(),
+			hasElapsed: true,
+			elapsedW:   measureRunningLabelW(c, elapsedStr),
+			hasTokens:  sn.tokens > 0,
+			tokensW:    measureRunningLabelW(c, tokensStr),
+			hasRate:    sn.showRate,
+			rateW:      measureRunningLabelW(c, rateStr),
+			hasTrace:   sn.showTrace,
+			hasStage:   sn.statusText != "",
+			stageW:     measureRunningLabelW(c, stageStr),
+		})
+	})
 	stageBaseCol := func() s.Color {
 		cur := pal.Get()
 		if statusMemo.Get().warn {
@@ -400,26 +442,56 @@ func (a *view) renderRunningActiveRow(
 		return cur.InkMuted
 	}
 	row.Children(func() {
-		// 图标与当前短语绑定为不可压缩首段，防止窄面板把短语压成 0px 造成蓝图标后残留孤立中点「·」；其余读数支持自然折行零硬裁。
-		ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.MaxWidth(s.Percent(100))).Children(func() {
-			kit.DrawModelBrandMark(paneScopedKey(cp, fmt.Sprintf("run-brand-%d", turnKey)), initSn.modelID, initSn.modelName, 20, true, rowHovered, reduced)
+		// 图标与短语锁定单行 28px：按剩余空间动态钳制短语最大宽并优先保底可读性，次要读数通过 PlumeReadout 按优先级错峰平滑收起。
+		ui.Row().Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			waitStyle := func() string { return snapMemo.Get().waitStyle }
+			ui.DynamicOn(waitStyle, func(styleKind string) {
+				if styleKind == "" || styleKind == markdown.StreamWaitBrand {
+					kit.DrawModelBrandMark(paneScopedKey(cp, fmt.Sprintf("run-brand-%d", turnKey)), initSn.modelID, initSn.modelName, 20, true, rowHovered, reduced)
+					return
+				}
+				buildRunningWaitGlyph(
+					paneScopedKey(cp, fmt.Sprintf("run-wait-%s-%d", styleKind, turnKey)),
+					styleKind,
+					func() string { return snapMemo.Peek().mood },
+					initSn.modelID,
+					initSn.modelName,
+					pal,
+					reduced,
+				)
+			})
 			ui.Show(hasPhrase, func() {
-				ui.Box().Style(s.Width(6), s.NoShrink(true))
-				anim.PlumeSwapTextContinuous(
+				ui.Box().Style(s.Width(runningBrandPhraseGap), s.NoShrink(true))
+				anim.PlumeSwapTextContinuousMax(
 					paneScopedKey(cp, fmt.Sprintf("run-swap-%d", turnKey)),
 					func() string { return phraseMemo.Get().key },
 					func() string { return phraseMemo.Get().text },
 					13, inkFaintCol, inkCol, true, reduced,
+					func() float32 { return budgetMemo.Get().phraseMaxW },
 				)
 			})
 		})
-		anim.PlumeReadout(paneScopedKey(cp, "run-elapsed"), true, hasPhrase, sep, reduced, readoutText(func() string { return kit.FormatElapsed(snapMemo.Get().elapsed) }))
-		anim.PlumeReadout(paneScopedKey(cp, "run-tokens"), func() bool { return snapMemo.Get().tokens > 0 }, true, sep, reduced, readoutText(func() string {
-			return "↓ " + kit.FormatTokens(max(1, int(math.Round(float64(tokensAnim.Get()))))) + " tokens"
-		}))
+		anim.PlumeReadout(
+			paneScopedKey(cp, "run-elapsed"),
+			func() bool { return budgetMemo.Get().showElapsed },
+			hasPhrase,
+			sep,
+			reduced,
+			readoutText(func() string { return kit.FormatElapsed(snapMemo.Get().elapsed) }),
+		)
+		anim.PlumeReadout(
+			paneScopedKey(cp, "run-tokens"),
+			func() bool { return budgetMemo.Get().showTokens && snapMemo.Get().tokens > 0 },
+			true,
+			sep,
+			reduced,
+			readoutText(func() string {
+				return "↓ " + kit.FormatTokens(max(1, int(math.Round(float64(tokensAnim.Get()))))) + " tokens"
+			}),
+		)
 		anim.PlumeReadout(
 			paneScopedKey(cp, "run-rate"),
-			func() bool { return snapMemo.Get().showRate && rateAnim.Get() >= 0.05 },
+			func() bool { return budgetMemo.Get().showRate && snapMemo.Get().showRate && rateAnim.Get() >= 0.05 },
 			true,
 			sep,
 			reduced,
@@ -427,7 +499,7 @@ func (a *view) renderRunningActiveRow(
 		)
 		anim.PlumeReadout(
 			paneScopedKey(cp, "run-trace"),
-			func() bool { return snapMemo.Get().showTrace },
+			func() bool { return budgetMemo.Get().showTrace && snapMemo.Get().showTrace },
 			true,
 			sep,
 			reduced,
@@ -437,7 +509,7 @@ func (a *view) renderRunningActiveRow(
 		)
 		anim.PlumeReadout(
 			paneScopedKey(cp, "run-stage"),
-			func() bool { return snapMemo.Get().statusText != "" },
+			func() bool { return budgetMemo.Get().showStage && snapMemo.Get().statusText != "" },
 			true,
 			sep,
 			reduced,
@@ -502,4 +574,39 @@ func turnOutputTokens(turnMsgs []*state.ChatMessage, m *state.ChatMessage, draft
 		}
 	}
 	return tokens
+}
+
+// buildRunningWaitGlyph 在运行行左侧 20×20 槽位绘制所选矢量等待动画（经典 9 情绪思考球 / 零毛刺三叶玫瑰 / 双轨星环 / 韵律矩阵），
+// 严格保持单行 28px 高度零跳动，并保留模型品牌无障碍标签以便屏幕阅读器播报当前思考模型。
+func buildRunningWaitGlyph(key, styleKind string, readMood func() string, modelID, modelName string, pal ui.Reader[theme.Palette], reduced bool) {
+	c := ui.Current()
+	origin := c.Now()
+	scratch := &thinking.WaitGlyphScratch{}
+	label := "Plume"
+	if spec, ok := kit.BrandMarks[kit.BrandOfModel(modelID, modelName)]; ok && spec.Name != "" {
+		label = spec.Name
+	}
+	glyph := ui.Box().Key(key).Role(ui.RoleImage).Label(label).Style(
+		s.Width(runningBrandIconWidth), s.Height(runningBrandIconWidth), s.NoShrink(true),
+	)
+	theme.RepaintOn(glyph, pal)
+	glyph.Draw(func(painter *ui.Painter, rect ui.Rect) {
+		red := reduced || painter.ReduceMotion()
+		if !red {
+			fps := float32(thinking.RoseFrameRate)
+			if styleKind == markdown.StreamWaitOrb {
+				fps = float32(thinking.FrameRate)
+			}
+			painter.AnimationFrameRate(fps)
+		}
+		mood := "breathing"
+		if readMood != nil {
+			if m := readMood(); m != "" {
+				mood = m
+			}
+		}
+		elapsed := max(0.0, painter.Now().Sub(origin).Seconds())
+		cur := pal.Peek()
+		thinking.PaintWaitGlyph(painter, rect, styleKind, mood, elapsed, cur.Ink, cur.DarkMix, red, scratch)
+	})
 }

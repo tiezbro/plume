@@ -17,6 +17,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 	storageprefs "plume/internal/infra/storage/prefs"
+	"plume/internal/ui/engines/markdown/syntax"
 )
 
 // Preferences 是界面上用户选择的持久化偏好，存在数据目录的 preferences.json（全字段单轨存储）。
@@ -68,6 +69,8 @@ type Preferences struct {
 	RunningIndicator string `json:"runningIndicator,omitempty"`
 	// ReduceMotion 三态偏好："system"（默认）、"on"、"off"。
 	ReduceMotion string `json:"reduceMotion,omitempty"`
+	// StreamText 保存流式对话 5 种文字入场效果的独立参数、当前激活效果与等待态样式；nil 表示默认配置。
+	StreamText *syntax.StreamTextConfig `json:"streamText,omitempty"`
 
 	// Model 是输入框选着的模型（`magpie/<模型 id>`），空的时候用 Magpie 给 Plume 选的那个。
 	Model string `json:"model,omitempty"`

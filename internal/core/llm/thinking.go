@@ -261,6 +261,43 @@ func ThinkingBudget(level ThinkingEffort) int {
 	}
 }
 
+// StepDownThinkingEffort 将当前思考强度下调一档（如 high -> medium -> low -> minimal），
+// 用于纯思考阶段触及输出上限时临时收束思考深度、避免原档位连续撞墙；若已是最低开启档或已关闭则原样返回。
+func StepDownThinkingEffort(cur ThinkingEffort, options []ThinkingOption) ThinkingEffort {
+	if cur == "" || cur == ThinkingOff {
+		return cur
+	}
+	order := []ThinkingEffort{
+		ThinkingMinimal, ThinkingLow, ThinkingMedium, ThinkingHigh,
+		ThinkingXHigh, ThinkingMax, ThinkingUltra,
+	}
+	curIdx := -1
+	for i, lvl := range order {
+		if lvl == cur {
+			curIdx = i
+			break
+		}
+	}
+	if curIdx <= 0 {
+		return cur
+	}
+	if len(options) == 0 {
+		return order[curIdx-1]
+	}
+	supported := make(map[ThinkingEffort]bool, len(options))
+	for _, opt := range options {
+		if opt.ID != "" && opt.ID != ThinkingOff {
+			supported[opt.ID] = true
+		}
+	}
+	for i := curIdx - 1; i >= 0; i-- {
+		if supported[order[i]] {
+			return order[i]
+		}
+	}
+	return cur
+}
+
 // MapAnthropicEffort 将通用 ThinkingEffort 档位映射为 Anthropic Messages API 的 effort 字符串。
 func MapAnthropicEffort(level ThinkingEffort) string {
 	switch level {

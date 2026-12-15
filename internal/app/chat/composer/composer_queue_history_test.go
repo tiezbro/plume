@@ -76,8 +76,8 @@ func TestComposerBusyPlaceholderAndBlankDraftProjectIsolation(t *testing.T) {
 	}, 900, 320)
 	tt.Frame()
 	assertCleanReactive(t, tt)
-	if got := composerPlaceholderFor(locales.In(""), true, cp); got != "正在生成…（Enter 插进这一轮，⌘/Ctrl+Enter 排进下一轮，Esc 停止）" {
-		t.Fatalf("忙碌占位文案未更新为插话/排下一轮提示，got=%q", got)
+	if got := composerPlaceholderFor(locales.In(""), true, cp); got != "Enter 插话，⌘/Ctrl+Enter 排队，Esc 停止" {
+		t.Fatalf("忙碌占位文案未更新为插话/排队提示，got=%q", got)
 	}
 
 	// 空白页清空草稿仅清理当前项目，不影响其他项目草稿。

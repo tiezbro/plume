@@ -177,6 +177,25 @@ func (d *MyGoDriver) ClearSessionFactory(sessionID string) {
 	d.sessionFactories.Delete(sid)
 }
 
+// MigrateSessionFactory 在草稿会话转正时将旧会话（"" / "_default"）绑定的 WebView 工厂原子过继给新正式会话，
+// 防止新会话首帧 BindSessionFactory 误判窗口切换而销毁已打开的原生 WebView。
+func (d *MyGoDriver) MigrateSessionFactory(fromSID, toSID string) {
+	if d == nil {
+		return
+	}
+	fromKey := strings.TrimSpace(fromSID)
+	if fromKey == "" {
+		fromKey = "_default"
+	}
+	toKey := strings.TrimSpace(toSID)
+	if toKey == "" || fromKey == toKey {
+		return
+	}
+	if v, ok := d.sessionFactories.LoadAndDelete(fromKey); ok {
+		d.sessionFactories.LoadOrStore(toKey, v)
+	}
+}
+
 // Close 释放驱动注册的全局真弹窗守卫回调并清理工厂缓存与挂起记录。
 func (d *MyGoDriver) Close() {
 	d.closed.Store(true)

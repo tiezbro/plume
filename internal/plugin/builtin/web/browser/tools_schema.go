@@ -15,8 +15,13 @@ import (
 )
 
 type openInput struct {
-	URL    string `json:"url"`
-	NewTab bool   `json:"newTab,omitempty"`
+	URL        string `json:"url"`
+	NewTab     bool   `json:"newTab,omitempty"`
+	Viewport   string `json:"viewport,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	AgentLabel string `json:"agentLabel,omitempty"`
 }
 
 type actStepInput struct {
@@ -42,6 +47,8 @@ type actStepInput struct {
 
 type actInput struct {
 	TabID      string         `json:"tabId,omitempty"`
+	AgentID    string         `json:"agentId,omitempty"`
+	AgentLabel string         `json:"agentLabel,omitempty"`
 	Action     string         `json:"action,omitempty"`
 	Ref        string         `json:"ref,omitempty"`
 	Selector   string         `json:"selector,omitempty"`
@@ -67,20 +74,27 @@ type actInput struct {
 }
 
 type tabsInput struct {
-	Action string `json:"action"`
-	TabID  string `json:"tabId,omitempty"`
+	Action     string `json:"action"`
+	TabID      string `json:"tabId,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	AgentLabel string `json:"agentLabel,omitempty"`
 }
 
 type viewportInput struct {
-	TabID  string  `json:"tabId,omitempty"`
-	Preset string  `json:"preset,omitempty"`
-	Width  int     `json:"width,omitempty"`
-	Height int     `json:"height,omitempty"`
-	Zoom   float64 `json:"zoom,omitempty"`
+	TabID      string  `json:"tabId,omitempty"`
+	AgentID    string  `json:"agentId,omitempty"`
+	AgentLabel string  `json:"agentLabel,omitempty"`
+	Preset     string  `json:"preset,omitempty"`
+	Width      int     `json:"width,omitempty"`
+	Height     int     `json:"height,omitempty"`
+	Zoom       float64 `json:"zoom,omitempty"`
 }
 
 type screenshotInput struct {
-	TabID string `json:"tabId,omitempty"`
+	TabID      string `json:"tabId,omitempty"`
+	SavePath   string `json:"savePath,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	AgentLabel string `json:"agentLabel,omitempty"`
 }
 
 type sessionCtxKey struct{}
@@ -241,8 +255,11 @@ func openToolDef() llm.ToolDefinition {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"url":    map[string]any{"type": "string", "description": "Target http/https URL or local .html file path."},
-				"newTab": map[string]any{"type": "boolean", "description": "Open in a new tab instead of reusing the current Agent tab."},
+				"url":      map[string]any{"type": "string", "description": "Target http/https URL or local .html file path."},
+				"newTab":   map[string]any{"type": "boolean", "description": "Open in a new tab instead of reusing the current Agent tab."},
+				"viewport": map[string]any{"type": "string", "enum": []string{"desktop", "tablet", "mobile", "responsive", "custom"}, "description": "Optional viewport preset (defaults to desktop 1280x800 for agent-opened tabs)."},
+				"width":    map[string]any{"type": "integer", "description": "Optional custom CSS viewport width (320-3840)."},
+				"height":   map[string]any{"type": "integer", "description": "Optional custom CSS viewport height (240-2160)."},
 			},
 			"required": []string{"url"},
 		},
@@ -336,11 +353,12 @@ func viewportToolDef() llm.ToolDefinition {
 func screenshotToolDef() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        ToolScreenshot,
-		Description: "Capture a PNG screenshot of the active or specified built-in browser tab without requiring extra approval.",
+		Description: "Capture a PNG screenshot of the active or specified built-in browser tab without requiring extra approval. Optionally pass savePath to save the PNG directly into the workspace.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"tabId": map[string]any{"type": "string"},
+				"tabId":    map[string]any{"type": "string"},
+				"savePath": map[string]any{"type": "string", "description": "Optional workspace file path (relative or absolute) to directly save the captured PNG (e.g. 'output/page.png')."},
 			},
 		},
 	}
@@ -403,6 +421,14 @@ func formatPageSnapshotOutput(info TabInfo, snap PageSnapshot, outcome *ActOutco
 		"offset":     snap.Offset,
 		"elements":   els,
 	}
+	vpOut := map[string]any{"preset": string(info.Viewport.Preset), "zoom": info.Viewport.Zoom}
+	if info.Viewport.Width > 0 {
+		vpOut["targetWidth"], vpOut["targetHeight"] = info.Viewport.Width, info.Viewport.Height
+	}
+	if snap.ViewportWidth > 0 && snap.ViewportHeight > 0 {
+		vpOut["innerWidth"], vpOut["innerHeight"] = snap.ViewportWidth, snap.ViewportHeight
+	}
+	payload["viewport"] = vpOut
 	if snap.NextOffset > 0 {
 		payload["nextOffset"] = snap.NextOffset
 	}
@@ -613,16 +639,9 @@ func (t *actTool) approveEvalStep(
 var builtinSkillMarkdown string
 
 // BuiltinSkillMarkdown 返回内置 browser 技能的 Markdown 正文，供模型与技能目录读取。
-func BuiltinSkillMarkdown() string {
-	return strings.TrimSpace(builtinSkillMarkdown)
-}
+func BuiltinSkillMarkdown() string { return strings.TrimSpace(builtinSkillMarkdown) }
 
 // NewSkillPromptHook 返回把内置 browser 技能摘要注入系统提示词的钩子（仅含静态段落，前缀缓存安全）。
 func NewSkillPromptHook() agent.Hook {
-	return agent.Hook{
-		Name: "plume.browser.skill",
-		SystemPrompt: func(_ string, _ []string) string {
-			return BuiltinSkillMarkdown()
-		},
-	}
+	return agent.Hook{Name: "plume.browser.skill", SystemPrompt: func(_ string, _ []string) string { return BuiltinSkillMarkdown() }}
 }

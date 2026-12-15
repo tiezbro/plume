@@ -12,6 +12,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -26,20 +27,13 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 	st.mount(host)
 	r := theme.Reader()
 	readMsg := reactiveMessages(m)
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
 	ui.Column().Key("default-models-page").Style(s.Width(s.Fill), s.Gap(theme.Space20)).Children(func() {
-		ui.Column().Key("default-models-header").Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-				ui.Icon(icons.Sliders).Style(s.Width(17), s.Height(17), s.TextColor(inkMuted), s.NoShrink(true))
-				ui.Text(func() string { return readMsg().SettingsNavDefaultModels() }).Style(
-					s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink),
-				)
-			})
-			ui.Text(func() string { return readMsg().SettingsDefaultModelsSubtitle() }).Style(
-				s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted),
-			)
+		table.PageHeader(table.PageHeaderSpec{
+			Key:      "default-models-header",
+			Icon:     icons.Sliders,
+			Title:    func() string { return readMsg().SettingsNavDefaultModels() },
+			Subtitle: func() string { return readMsg().SettingsDefaultModelsSubtitle() },
 		})
 
 		ui.DynamicOn(st.actionErrSig.Get, func(errMsg string) {
@@ -54,12 +48,12 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 			})
 		})
 
-		buildReactiveSection(r, func() string { return readMsg().SettingsDefaultModelsCoreGroup() }, func() {
+		table.ReactiveSectionBlock(func() string { return readMsg().SettingsDefaultModelsCoreGroup() }, nil, func() {
 			buildDefaultChatRow(r, readMsg, st, host)
 			buildDefaultImageRow(r, readMsg, st, host)
 		})
 
-		buildReactiveSection(r, func() string { return readMsg().SettingsDefaultModelsFeaturesGroup() }, func() {
+		table.ReactiveSectionBlock(func() string { return readMsg().SettingsDefaultModelsFeaturesGroup() }, nil, func() {
 			buildTitleModelRow(r, readMsg, st, host)
 			buildMemoryModelRow(r, readMsg, st, host)
 			buildSideChatModelRow(r, readMsg, st, host)
@@ -67,43 +61,13 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 	})
 }
 
-func buildReactiveSection(r ui.Reader[theme.Palette], titleFn func() string, rows func()) {
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, theme.Space2), s.Gap(theme.Space8)).Children(func() {
-			ui.Text(titleFn).Style(s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium), s.Grow(1), s.MinWidth(0), s.TextColor(inkMuted))
-		})
-		ui.Column().Style(
-			s.Width(s.Fill), s.BorderWidth(1), s.Gap(1), s.Overflow(s.Clip),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
-			}),
-		).Dividers(s.Rule{Width: 1, Color: s.Palette.Border}).Children(rows)
-	})
-}
-
-func buildReactiveRow(r ui.Reader[theme.Palette], titleFn, detailFn func() string, control func()) {
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	ui.Row().Style(
-		s.Width(s.Fill), s.Wrap(true), s.Padding(14, theme.Space16),
-		s.GapX(theme.Space16), s.GapY(theme.Space10), s.Align(s.Center),
-	).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(3)).Children(func() {
-			ui.Text(titleFn).Style(s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
-			if detailFn != nil {
-				ui.Text(detailFn).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint)).Selectable()
-			}
-		})
-		if control != nil {
-			ui.Box().Style(s.NoShrink(true), s.MaxWidth(s.Percent(100))).Children(control)
-		}
-	})
+func buildReactiveRow(_ ui.Reader[theme.Palette], icon *ui.SVG, titleFn, detailFn func() string, control func()) {
+	table.ReactiveSettingRowWithIcon(icon, titleFn, detailFn, control)
 }
 
 func buildDefaultChatRow(r ui.Reader[theme.Palette], readMsg func() locales.Messages, st *State, host Host) {
 	chatOpts := func() []modelpicker.Option { return st.chatModelsOf(host) }
-	buildReactiveRow(r,
+	buildReactiveRow(r, icons.MessageSquare,
 		func() string { return readMsg().SettingsDefaultChatModelTitle() },
 		func() string { return readMsg().SettingsDefaultChatModelDetail() },
 		func() {
@@ -131,7 +95,7 @@ func buildDefaultChatRow(r ui.Reader[theme.Palette], readMsg func() locales.Mess
 
 func buildDefaultImageRow(r ui.Reader[theme.Palette], readMsg func() locales.Messages, st *State, host Host) {
 	imageOpts := func() []modelpicker.Option { return st.imageModelsOf(host) }
-	buildReactiveRow(r,
+	buildReactiveRow(r, icons.Image,
 		func() string { return readMsg().SettingsImageModelTitle() },
 		func() string { return readMsg().SettingsImageModelDetail() },
 		func() {
@@ -158,7 +122,7 @@ func buildDefaultImageRow(r ui.Reader[theme.Palette], readMsg func() locales.Mes
 
 func buildTitleModelRow(r ui.Reader[theme.Palette], readMsg func() locales.Messages, st *State, host Host) {
 	chatOpts := func() []modelpicker.Option { return st.chatModelsOf(host) }
-	buildReactiveRow(r,
+	buildReactiveRow(r, icons.Sparkles,
 		func() string { return readMsg().SettingsTitleModel() },
 		func() string {
 			m := readMsg()
@@ -187,7 +151,7 @@ func buildTitleModelRow(r ui.Reader[theme.Palette], readMsg func() locales.Messa
 
 func buildMemoryModelRow(r ui.Reader[theme.Palette], readMsg func() locales.Messages, st *State, host Host) {
 	chatOpts := func() []modelpicker.Option { return st.chatModelsOf(host) }
-	buildReactiveRow(r,
+	buildReactiveRow(r, icons.Brain,
 		func() string { return readMsg().SettingsMemoryModelTitle() },
 		func() string {
 			m := readMsg()
@@ -219,7 +183,7 @@ func buildMemoryModelRow(r ui.Reader[theme.Palette], readMsg func() locales.Mess
 
 func buildSideChatModelRow(r ui.Reader[theme.Palette], readMsg func() locales.Messages, st *State, host Host) {
 	chatOpts := func() []modelpicker.Option { return st.chatModelsOf(host) }
-	buildReactiveRow(r,
+	buildReactiveRow(r, icons.Columns,
 		func() string { return readMsg().SettingsSideChatModelTitle() },
 		func() string {
 			m := readMsg()

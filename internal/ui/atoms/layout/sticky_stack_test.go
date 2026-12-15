@@ -1,6 +1,11 @@
 package layout
 
-import "testing"
+import (
+	"testing"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 func TestComputeTwoLevelStickyAllTransitions(t *testing.T) {
 	const topY = float32(150)
@@ -98,4 +103,37 @@ func TestComputeTwoLevelStickyAllTransitions(t *testing.T) {
 			t.Fatalf("collapsed L1 must exit sticky immediately: %+v", gotClosed)
 		}
 	})
+}
+
+func TestTwoLevelStickyControllerSyncPreservesPairBeforeLayout(t *testing.T) {
+	scroll := ui.NewScrollState()
+	var sticky *TwoLevelStickyController
+	tester := ui.NewTester(func() {
+		sticky = NewTwoLevelStickyController(scroll, nil)
+		sc := ui.Box().Key("sc").Style(s.Width(240), s.Height(300))
+		sticky.AttachScroll(sc)
+	}, 260, 320)
+	tester.Frame()
+
+	wantPair := StickyPair{L1ID: "projects", L2ID: "p1", L1H: 28, L2H: 32}
+	sticky.Pair.Set(wantPair)
+	sticky.TopClear.Set(60)
+
+	// 模拟树刚重建并登记尚未经历首次布局（Bounds.H == 0）的新分组头，当帧 Sync 不应清空已吸顶状态。
+	sticky.ResetEntries()
+	sticky.RegisterL1("projects", ui.Element{}, ui.Element{}, 28, func() bool { return true })
+	sticky.Sync()
+	if got := sticky.Pair.Peek(); got != wantPair {
+		t.Fatalf("未布局新节点当帧 Sync 清空了吸顶状态：got=%+v want=%+v", got, wantPair)
+	}
+	if got := sticky.TopClear.Peek(); got != 60 {
+		t.Fatalf("未布局新节点当帧 Sync 清空了 TopClear：got=%.1f want=60", got)
+	}
+
+	// 真清空全部条目（空列表态）时应立即清零吸顶状态。
+	sticky.ResetEntries()
+	sticky.Sync()
+	if got := sticky.Pair.Peek(); got != (StickyPair{}) || sticky.TopClear.Peek() != 0 {
+		t.Fatalf("清空所有分组条目后应清零吸顶状态：pair=%+v topClear=%.1f", got, sticky.TopClear.Peek())
+	}
 }

@@ -14,15 +14,49 @@ import (
 )
 
 const (
-	overlayBarHoldDuration  = 800 * time.Millisecond
-	overlayBarHitWidth      = float32(10)
-	overlayBarWakeWidth     = float32(10)
-	overlayBarRestWidth     = float32(4)
-	overlayBarHoverWidth    = float32(6)
-	overlayBarMinThumb      = float32(28)
-	overlayBarMinSquish     = float32(18)
-	overlayBarPageJumpRatio = float32(0.85)
+	overlayBarHoldDuration      = 800 * time.Millisecond
+	overlayBarHitWidth          = float32(10)
+	overlayBarWakeWidth         = float32(10)
+	overlayBarRestWidth         = float32(4)
+	overlayBarHoverWidth        = float32(6)
+	overlayBarMinThumb          = float32(28)
+	overlayBarMinSquish         = float32(18)
+	overlayBarDefaultRightInset = float32(2)
+	overlayBarPageJumpRatio     = float32(0.85)
 )
+
+// OverlayScrollbarMetrics 定义 Plume 全站 Overlay 滚动条的权威几何、时序与透明度规格（单一事实源），
+// 供原生滚动容器与嵌入式 WebView 覆层滚动条共享一致的视觉与交互手感。
+type OverlayScrollbarMetrics struct {
+	HoldMs        int
+	HitWidth      float32
+	WakeWidth     float32
+	RestWidth     float32
+	HoverWidth    float32
+	MinThumb      float32
+	RightInset    float32
+	PageJumpRatio float32
+	RestAlpha     float32
+	HoverAlpha    float32
+	DragAlpha     float32
+}
+
+// DefaultOverlayScrollbarMetrics 按主题深浅混合度返回全站统一 Overlay 滚动条权威规格。
+func DefaultOverlayScrollbarMetrics(darkMix float32) OverlayScrollbarMetrics {
+	return OverlayScrollbarMetrics{
+		HoldMs:        int(overlayBarHoldDuration / time.Millisecond),
+		HitWidth:      overlayBarHitWidth,
+		WakeWidth:     overlayBarWakeWidth,
+		RestWidth:     overlayBarRestWidth,
+		HoverWidth:    overlayBarHoverWidth,
+		MinThumb:      overlayBarMinThumb,
+		RightInset:    overlayBarDefaultRightInset,
+		PageJumpRatio: overlayBarPageJumpRatio,
+		RestAlpha:     theme.Lerp(0.36, 0.44, darkMix),
+		HoverAlpha:    theme.Lerp(0.60, 0.68, darkMix),
+		DragAlpha:     theme.Lerp(0.74, 0.82, darkMix),
+	}
+}
 
 // OverlayScrollbarSpec 描述独立竖向 Overlay 滚动条与滚动块组件的全部外观与联动参数。
 type OverlayScrollbarSpec struct {
@@ -73,7 +107,7 @@ func normalizeOverlayScrollbarSpec(spec OverlayScrollbarSpec) overlayScrollbarCf
 		readEdgeHot:    spec.EdgeHovered,
 	}
 	if cfg.rightInset <= 0 {
-		cfg.rightInset = 2
+		cfg.rightInset = overlayBarDefaultRightInset
 	}
 	if cfg.barKey == "" {
 		cfg.barKey = "plume-overlay-scrollbar"

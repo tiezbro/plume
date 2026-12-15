@@ -3,46 +3,63 @@
 package browser
 
 import (
-	"fmt"
-	"strconv"
-	"strings"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/web/browser"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/edgefade"
 	"plume/internal/ui/atoms/primitive"
-	"plume/internal/ui/molecules/form"
-	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
 // browserToolbarCompactThreshold 低于该宽度的窄面板自动收纳次级开发按钮到「更多」菜单，避免工具栏裁切。
 const browserToolbarCompactThreshold float32 = 380
 
+// browserOmniboxBg 返回 Chrome Modern 风格无硬边框柔和胶囊地址栏底色（明暗主题自适应）。
+func browserOmniboxBg(cur theme.Palette) s.Color {
+	if cur.DarkMix > 0.5 {
+		return cur.CardHover
+	}
+	return cur.Shell.MixOklab(cur.Ink, 0.048)
+}
+
 func (p *Plugin) buildToolbar(
 	r ui.Reader[theme.Palette], c *ui.Context,
-	sessionID, cwd string, initPanelW float32, stateMemo *ui.Memo[*browserPanelSnap],
+	panelKey string, sidMemo *ui.Memo[string], cwd string, initPanelW float32, shown bool, stateMemo *ui.Memo[*browserPanelSnap],
 ) {
+	initSID := sidMemo.Peek()
 	initSnap := stateMemo.Peek()
-	draftSig := p.addrDraftSig(sessionID, initSnap.curURL)
-	autoFocus := p.addrFocused[sessionID] && initSnap.activeTab != nil
+	draftSig := p.addrDraftSig(initSID, initSnap.curURL)
+	autoFocus := p.addrFocused[initSID] && initSnap.activeTab != nil
 	if autoFocus {
-		p.addrFocused[sessionID] = false
+		p.addrFocused[initSID] = false
 	}
-	addrEl := p.addrEls[sessionID]
+	addrEl := p.addrEls[initSID]
 	if addrEl == nil {
 		addrEl = new(ui.Element)
-		p.addrEls[sessionID] = addrEl
+		p.addrEls[initSID] = addrEl
+	}
+	// 若切会话/重挂载时缓存草稿滞留旧网址且用户未在待建空白页输入，异步与当前激活页真实 URL 对齐（避开 build 期写信号）。
+	if initSnap.curURL != "" && !p.pendingNewTab[initSID] && draftSig.Peek() != initSnap.curURL {
+		targetURL := initSnap.curURL
+		c.Post(func() {
+			curSID := sidMemo.Peek()
+			focused := addrEl.Valid() && ui.Untrack(addrEl.Focused)
+			if !focused && !p.pendingNewTab[curSID] && stateMemo.Peek().curURL == targetURL {
+				p.setAddrDraft(curSID, targetURL)
+			}
+		})
 	}
 	ui.Watch(p.focusRev.Get, func(_, _ uint64) {
-		if !p.addrFocused[sessionID] || stateMemo.Peek().activeTab == nil {
+		curSID := sidMemo.Peek()
+		if !p.addrFocused[curSID] || stateMemo.Peek().activeTab == nil {
 			return
 		}
-		p.addrFocused[sessionID] = false
+		p.addrFocused[curSID] = false
 		c.Post(func() {
 			if addrEl.Valid() {
 				addrEl.Focus()
@@ -51,7 +68,11 @@ func (p *Plugin) buildToolbar(
 	})
 
 	loadingMemo := ui.NewMemo(func() bool { return stateMemo.Get().loading })
-	lockedMemo := ui.NewMemo(func() bool { return stateMemo.Get().agentLock.Locked })
+	// 锁态按当前正在查看的标签页精确生效：自由标签保持完全可用，被 Agent 操控的标签进入保护态。
+	lockedMemo := ui.NewMemo(func() bool {
+		st := stateMemo.Get()
+		return st.activeTabLock.Locked || (st.activeTab == nil && st.agentLock.Locked)
+	})
 	noTabFn := func() bool { return stateMemo.Get().activeTab == nil }
 	noURLFn := func() bool { return stateMemo.Get().curURL == "" }
 	navDisabledFn := func() bool { return noTabFn() || lockedMemo.Get() }
@@ -69,11 +90,35 @@ func (p *Plugin) buildToolbar(
 		_ = p.inspectRev.Get()
 		return p.inspectActive && !lockedMemo.Get()
 	})
-	// 进入 Agent 独占锁定态时，自动把地址栏同步为当前操作页地址并收起冲突的视口/更多/元素检查浮层。
+	// 当前激活标签切换或页面发生导航时，只要用户未在地址栏聚焦编辑，就自动同步最新 URL 防旧址滞留。
+	type addrSyncKey struct {
+		tabID string
+		url   string
+	}
+	firstAddrSync := true
+	ui.Watch(func() addrSyncKey {
+		st := stateMemo.Get()
+		tid := ""
+		if st.activeTab != nil {
+			tid = st.activeTab.ID
+		}
+		return addrSyncKey{tabID: tid, url: st.curURL}
+	}, func(next, _ addrSyncKey) {
+		if firstAddrSync {
+			firstAddrSync = false
+			return
+		}
+		focused := addrEl != nil && addrEl.Valid() && ui.Untrack(addrEl.Focused)
+		if !focused && next.url != "" {
+			p.setAddrDraft(sidMemo.Peek(), next.url)
+		}
+	})
+
+	// 当前查看标签处于 Agent 锁定态时，自动把地址栏同步为当前操作页地址并收起冲突浮层。
 	firstLockSync := true
 	ui.Watch(func() string {
 		st := stateMemo.Get()
-		if !st.agentLock.Locked {
+		if !st.activeTabLock.Locked {
 			return ""
 		}
 		return st.curURL
@@ -83,7 +128,7 @@ func (p *Plugin) buildToolbar(
 			return
 		}
 		if cur != "" {
-			p.setAddrDraft(sessionID, cur)
+			p.setAddrDraft(sidMemo.Peek(), cur)
 		}
 		if p.viewportMenuOpen || p.moreMenuOpen {
 			p.viewportMenuOpen = false
@@ -97,10 +142,11 @@ func (p *Plugin) buildToolbar(
 		}
 	})
 
-	tb := ui.Row().Key("browser-toolbar-"+sessionID).Style(
-		s.Width(s.Fill), s.Height(40), s.NoShrink(true),
-		s.Padding(0, theme.Space8), s.Gap(theme.Space4), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Of(s.BorderColor(cur.LineSoft), s.Background(cur.Shell)) }),
+	// Chrome Modern 极简工具栏：与顶部标签区自然过渡、去掉多余横分隔线，仅用干净留白与柔雾胶囊区分层次。
+	tb := ui.Row().Key("browser-toolbar-"+panelKey).Style(
+		s.Width(s.Fill), s.Height(38), s.NoShrink(true),
+		s.Padding(0, theme.Space8), s.Gap(theme.Space4), s.Align(s.Center),
+		s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })),
 	)
 	tbSize := tb.Size()
 	compactMemo := ui.NewMemo(func() bool {
@@ -114,55 +160,66 @@ func (p *Plugin) buildToolbar(
 		_ = p.overlayRev.Get()
 		return p.moreMenuOpen && compactMemo.Get() && stateMemo.Get().activeTab != nil && !lockedMemo.Get()
 	})
+	pillBtnRadius := theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RPill) })
+
 	tb.Children(func() {
 		action.IconButton(action.IconSpec{
-			Key:        "browser-back-" + sessionID,
+			Key:        "browser-back-" + panelKey,
 			Icon:       icons.ArrowLeft,
 			Label:      locFn(locales.Messages.BrowserBack),
 			Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserBack()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
+			Size:       26,
+			IconSize:   14,
 			ShrinkZero: true,
 			Disabled:   func() bool { return !stateMemo.Get().canBack || lockedMemo.Get() },
 			OnClick: func() {
-				if stateMemo.Peek().agentLock.Locked {
+				if lockedMemo.Peek() {
 					return
 				}
 				p.runToolbarNavAction(stateMemo.Peek().handle, "back")
 				p.bumpPanel()
 			},
-		})
+		}).Style(pillBtnRadius)
 		action.IconButton(action.IconSpec{
-			Key:        "browser-fwd-" + sessionID,
+			Key:        "browser-fwd-" + panelKey,
 			Icon:       icons.ArrowRight,
 			Label:      locFn(locales.Messages.BrowserForward),
 			Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserForward()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
+			Size:       26,
+			IconSize:   14,
 			ShrinkZero: true,
 			Disabled:   func() bool { return !stateMemo.Get().canFwd || lockedMemo.Get() },
 			OnClick: func() {
-				if stateMemo.Peek().agentLock.Locked {
+				if lockedMemo.Peek() {
 					return
 				}
 				p.runToolbarNavAction(stateMemo.Peek().handle, "forward")
 				p.bumpPanel()
 			},
-		})
+		}).Style(pillBtnRadius)
 		buildReactiveToggleIconBtn(
-			r, "browser-reload-"+sessionID, func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserReload()) },
+			r, "browser-reload-"+panelKey, func() string {
+				if loadingMemo.Get() {
+					return lockAwareTip(lockedMemo.Get(), locales.BrowserStopLoading())
+				}
+				return lockAwareTip(lockedMemo.Get(), locales.BrowserReload())
+			},
 			loadingMemo.Get, func() bool { return false }, navDisabledFn, icons.RefreshCw, icons.Close,
 			func() {
-				if stateMemo.Peek().agentLock.Locked {
+				if lockedMemo.Peek() {
 					return
 				}
-				p.runToolbarNavAction(stateMemo.Peek().handle, "reload")
+				if loadingMemo.Peek() {
+					p.runToolbarNavAction(stateMemo.Peek().handle, "stop")
+				} else {
+					p.runToolbarNavAction(stateMemo.Peek().handle, "reload")
+				}
 				p.bumpPanel()
 			},
 		)
 
-		// 地址与书签搜索输入框（窄面板自动收窄最小宽度避免挤压右侧操作；Agent 锁定时置灰禁用）。
-		ui.Row().Key("browser-addr-wrap-"+sessionID).Style(
+		// Chrome Modern 全胶囊无硬边框地址栏（常驻零重建，内嵌 Agent 状态点/站点图标与右侧收藏星标）。
+		ui.Row().Key("browser-addr-wrap-"+panelKey).Style(
 			s.Grow(1), s.Align(s.Center),
 			s.Dynamic(func() s.Attr {
 				if compactMemo.Get() {
@@ -171,40 +228,262 @@ func (p *Plugin) buildToolbar(
 				return s.MinWidth(120)
 			}),
 		).Children(func() {
-			ui.DynamicOn(lockedMemo.Get, func(locked bool) {
-				_, _ = form.TextField(form.TextFieldSpec{
-					BoxKey:      "browser-addr-box-" + sessionID,
-					InputKey:    "browser-addr-in-" + sessionID,
-					Value:       draftSig,
-					Label:       locales.BrowserAddressPlaceholder,
-					Placeholder: locales.BrowserAddressPlaceholder,
-					PrefixIcon:  icons.Globe,
-					Height:      theme.HeightSM,
-					FontSize:    theme.FontCaption,
-					CardBg:      true,
-					Disabled:    locked,
-					AutoFocus:   autoFocus && !locked,
-					Ref:         addrEl,
-					OnChange: func(v string) {
-						if !stateMemo.Peek().agentLock.Locked {
-							p.addrDrafts[sessionID] = v
-						}
-					},
-					OnTextKey: func(k ui.TextKey) bool {
-						if stateMemo.Peek().agentLock.Locked {
-							return true
-						}
-						if k.Key == ui.KeyEnter {
-							p.navigateFromOmnibox(locNow(), sessionID, cwd, draftSig.Peek(), p.consumePendingNewTab(sessionID))
-							return true
-						}
-						return false
-					},
-				})
-			})
+			p.buildChromeOmnibox(r, panelKey, sidMemo, cwd, draftSig, addrEl, autoFocus, stateMemo, lockedMemo, bookmarkedMemo, urlActionDisabledFn)
 		})
 
-		// 收藏书签星标按钮（常驻 ClickableBox 保持稳定 nodeID 与 Tooltip）。
+		// 窄面板收纳次级开发工具进「更多」浮层，宽面板清爽展开圆形图标按钮（零冗余下拉箭头或计数胶囊）。
+		ui.Show(compactMemo.Get, func() {
+			action.IconButton(action.IconSpec{
+				Key:        "browser-more-btn-" + panelKey,
+				Icon:       icons.MoreHorizontal,
+				Label:      locFn(locales.Messages.CommonMore),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.CommonMore()) },
+				Size:       26,
+				IconSize:   14,
+				ShrinkZero: true,
+				Ref:        &p.moreAnchor,
+				Active:     func() bool { return moreOpenMemo.Get() || vpOpenMemo.Get() || inspectActiveMemo.Get() },
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					if lockedMemo.Peek() {
+						return
+					}
+					p.viewportMenuOpen = false
+					p.moreMenuOpen = !p.moreMenuOpen
+					p.bumpOverlay()
+				},
+			}).Style(pillBtnRadius)
+		}, func() {
+			action.IconButton(action.IconSpec{
+				Key:        "browser-vp-btn-" + panelKey,
+				Icon:       icons.Monitor,
+				Label:      locFn(locales.Messages.BrowserViewportLabel),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserViewportLabel()) },
+				Size:       26,
+				IconSize:   14,
+				ShrinkZero: true,
+				Ref:        &p.viewportAnchor,
+				Active:     func() bool { return vpOpenMemo.Get() || stateMemo.Get().curVP.Preset != domain.ViewportResponsive },
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					if lockedMemo.Peek() {
+						return
+					}
+					st := stateMemo.Peek()
+					p.viewportMenuOpen = !p.viewportMenuOpen
+					if p.viewportMenuOpen {
+						p.syncCustomViewportDraft(st.curVP)
+					}
+					p.bumpOverlay()
+				},
+			}).Style(pillBtnRadius)
+			action.IconButton(action.IconSpec{
+				Key:        "browser-inspect-btn-" + panelKey,
+				Icon:       icons.Telescope,
+				Label:      locFn(locales.Messages.BrowserInspect),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserInspect()) },
+				Size:       26,
+				IconSize:   14,
+				ShrinkZero: true,
+				Active:     inspectActiveMemo.Get,
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					if lockedMemo.Peek() {
+						return
+					}
+					p.toggleInspectMode(sidMemo.Peek(), stateMemo.Peek().handle)
+				},
+			}).Style(pillBtnRadius)
+			action.IconButton(action.IconSpec{
+				Key:        "browser-devtools-" + panelKey,
+				Icon:       icons.Code2,
+				Label:      locFn(locales.Messages.BrowserDevTools),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserDevTools()) },
+				Size:       26,
+				IconSize:   14,
+				ShrinkZero: true,
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					if lockedMemo.Peek() {
+						return
+					}
+					if mp, ok := stateMemo.Peek().handle.(*mygoPage); ok {
+						mp.ToggleDevTools()
+					}
+				},
+			}).Style(pillBtnRadius)
+			action.IconButton(action.IconSpec{
+				Key:        "browser-ext-open-" + panelKey,
+				Icon:       icons.ExternalLink,
+				Label:      locFn(locales.Messages.BrowserOpenExternal),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserOpenExternal()) },
+				Size:       26,
+				IconSize:   14,
+				ShrinkZero: true,
+				Disabled:   urlActionDisabledFn,
+				OnClick:    func() { p.openExternalFromToolbar(stateMemo.Peek()) },
+			}).Style(pillBtnRadius)
+		})
+		// 2dp 加载进度条锚定于工具栏底部内缘（零文档流占位，且 100% 位于原生 WKWebView 上方永不被遮挡）。
+		p.buildToolbarLoadingBar(r, c, panelKey, shown, stateMemo)
+	})
+
+	ui.Show(moreOpenMemo.Get, func() { p.buildMoreToolsPopover(sidMemo, stateMemo, inspectActiveMemo) })
+	ui.Show(vpOpenMemo.Get, func() { p.buildViewportPopover(r, sidMemo, compactMemo, stateMemo) })
+
+	// 地址栏输入与当前 URL 不同且命中书签时，展示轻量书签联想快捷行（锁定期间隐藏）。
+	type suggestKey struct {
+		hasTab, locked bool
+		draft, curURL  string
+		bmRev          uint64
+	}
+	ui.DynamicOn(func() suggestKey {
+		st := stateMemo.Get()
+		return suggestKey{st.activeTab != nil, lockedMemo.Get(), draftSig.Get(), st.curURL, p.bookmarkRev.Get()}
+	}, func(sk suggestKey) {
+		if !sk.hasTab || sk.locked || sk.draft == "" || sk.draft == sk.curURL {
+			return
+		}
+		hits := p.settings.MatchBookmarks(sk.draft, 5)
+		if len(hits) == 0 {
+			return
+		}
+		ui.Row().Key("browser-addr-suggest-"+panelKey).Style(
+			s.Width(s.Fill), s.Padding(theme.Space4, theme.Space8), s.Gap(theme.Space6),
+			s.Align(s.Center), s.Wrap(true), s.BorderWidth(0, 0, 0.5, 0),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(s.Background(cur.Shell), s.BorderColor(cur.LineFloat.Alpha(0.55)))
+			}),
+		).Children(func() {
+			for _, bm := range hits {
+				b := bm
+				action.Button(action.ButtonSpec{
+					Key:   "browser-sug-" + b.ID,
+					Label: func() string { return b.Title },
+					Icon:  icons.StarFilled,
+					Tone:  action.ToneGhost,
+					Size:  action.SizeXS,
+					OnClick: func() {
+						curSID := sidMemo.Peek()
+						p.navigateFromOmnibox(locNow(), curSID, cwd, b.URL, p.consumePendingNewTab(curSID))
+					},
+				})
+			}
+		})
+	})
+}
+
+// buildChromeOmnibox 渲染 Chrome Modern 风格无硬边框全胶囊地址栏：
+// 常驻稳定输入框（零锁态销毁重建）、平时无边框柔雾底色、聚焦柔亮主题光环，右侧内置收藏星标节省工具栏空间。
+func (p *Plugin) buildChromeOmnibox(
+	r ui.Reader[theme.Palette],
+	panelKey string,
+	sidMemo *ui.Memo[string],
+	cwd string,
+	draftSig *ui.Signal[string],
+	addrEl *ui.Element,
+	autoFocus bool,
+	stateMemo *ui.Memo[*browserPanelSnap],
+	lockedMemo *ui.Memo[bool],
+	bookmarkedMemo *ui.Memo[bool],
+	urlActionDisabledFn func() bool,
+) {
+	box := ui.Row().Key("browser-addr-box-"+panelKey).Style(
+		s.Width(s.Fill), s.Height(theme.HeightMD), s.Align(s.Center),
+		s.Padding(0, theme.Space4, 0, theme.Space10), s.Gap(theme.Space6), s.BorderWidth(1),
+		s.Dynamic(func() s.Attr {
+			cur, locked := r.Get(), lockedMemo.Get()
+			bg := browserOmniboxBg(cur)
+			attrs := []s.Attr{
+				s.Radius(cur.RPill),
+				s.Background(bg),
+				s.BorderColor(s.Transparent),
+				theme.HoverWithAttr(motion.FieldFocusSpec(), cur.Animating),
+			}
+			if locked {
+				attrs = append(attrs, s.Opacity(0.72))
+			} else {
+				attrs = append(attrs,
+					s.Hover(s.Background(cur.CardHover)),
+					s.FocusWithin(s.Background(cur.Shell), s.BorderColor(cur.Accent.Alpha(0.68))),
+				)
+			}
+			return s.Of(attrs...)
+		}),
+	)
+
+	box.Children(func() {
+		// 左侧站点 Favicon / 默认地球图标（锁定态同样保留清爽站点标识，严禁用状态小圆点替代 Logo）。
+		ui.DynamicOn(func() *ui.Bitmap {
+			st := stateMemo.Get()
+			if mp, ok := st.handle.(*mygoPage); ok {
+				return mp.Favicon()
+			}
+			return nil
+		}, func(fav *ui.Bitmap) {
+			if fav != nil {
+				ui.Image(fav).Key("browser-addr-fav-"+panelKey).Style(
+					s.Width(14), s.Height(14), s.Radius(3), s.NoShrink(true),
+				)
+				return
+			}
+			ui.Icon(icons.Globe).Key("browser-addr-ico-"+panelKey).Style(
+				s.Width(13), s.Height(13), s.NoShrink(true),
+				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+			)
+		})
+
+		// 非聚焦态下右侧挂载纯 GPU 14px 柔和淡出，消除长 URL 右端半字符硬劈锯齿（Row + Align(Center) 确保与左右图标严格垂直居中）。
+		inWrap := ui.Row().Key("browser-addr-in-wrap-"+panelKey).Style(
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Overflow(s.Clip),
+		)
+		inWrap.Children(func() {
+			ti := ui.TextInputBase(draftSig).
+				Placeholder(locales.BrowserAddressPlaceholder).
+				OnChange(func() {
+					if !lockedMemo.Peek() {
+						p.addrDrafts[sidMemo.Peek()] = draftSig.Peek()
+					}
+				}).
+				OnTextKey(func(k ui.TextKey) bool {
+					if lockedMemo.Peek() {
+						return true
+					}
+					if k.Key == ui.KeyEnter {
+						curSID := sidMemo.Peek()
+						p.navigateFromOmnibox(locNow(), curSID, cwd, draftSig.Peek(), p.consumePendingNewTab(curSID))
+						return true
+					}
+					return false
+				})
+			input := ti.Key("browser-addr-in-"+panelKey).
+				Label(locales.BrowserAddressPlaceholder).
+				Disabled(lockedMemo.Get).
+				ContextMenu(func(menu *ui.Menu) { menu.EditItems() }).
+				Style(
+					s.FontSize(theme.FontCaption), s.Width(s.Fill), s.MinWidth(0),
+					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+						return s.Of(s.PlaceholderColor(cur.InkFaint), s.TextColor(cur.Ink))
+					}),
+				)
+			if addrEl != nil {
+				input.Ref(addrEl)
+			}
+			if autoFocus && !lockedMemo.Peek() {
+				input.AutoFocus()
+			}
+		})
+		edgefade.Attach(inWrap, func() edgefade.Spec {
+			if addrEl != nil && addrEl.Valid() && addrEl.Focused() {
+				return edgefade.Spec{}
+			}
+			if draftSig.Get() == "" {
+				return edgefade.Spec{}
+			}
+			return edgefade.Spec{RightFade: 14}
+		})
+
+		// 右侧内嵌收藏星标按钮（与 Chrome Omnibox 一致，收进胶囊内部减少工具栏拥挤感）。
 		starTip := func() string {
 			if lockedMemo.Get() {
 				return locales.BrowserAgentLockTooltip()
@@ -215,11 +494,11 @@ func (p *Plugin) buildToolbar(
 			return locales.BrowserBookmarkAdd()
 		}
 		buildReactiveToggleIconBtn(
-			r, "browser-star-"+sessionID, starTip, bookmarkedMemo.Get, bookmarkedMemo.Get, urlActionDisabledFn,
+			r, "browser-star-"+panelKey, starTip, bookmarkedMemo.Get, bookmarkedMemo.Get, urlActionDisabledFn,
 			icons.Star, icons.StarFilled,
 			func() {
 				st := stateMemo.Peek()
-				if st.curURL == "" || st.agentLock.Locked {
+				if st.curURL == "" || lockedMemo.Peek() {
 					return
 				}
 				if p.settings.HasBookmark(st.curURL) {
@@ -230,139 +509,6 @@ func (p *Plugin) buildToolbar(
 				p.bumpBookmark()
 			},
 		)
-
-		// 窄面板收纳 4 个次级开发工具进「更多」浮层，宽面板保持直接展开。
-		ui.Show(compactMemo.Get, func() {
-			action.IconButton(action.IconSpec{
-				Key:        "browser-more-btn-" + sessionID,
-				Icon:       icons.MoreHorizontal,
-				Label:      locFn(locales.Messages.CommonMore),
-				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.CommonMore()) },
-				Size:       theme.HeightSM,
-				IconSize:   13.5,
-				ShrinkZero: true,
-				Ref:        &p.moreAnchor,
-				Active:     func() bool { return moreOpenMemo.Get() || vpOpenMemo.Get() || inspectActiveMemo.Get() },
-				Disabled:   navDisabledFn,
-				OnClick: func() {
-					if stateMemo.Peek().agentLock.Locked {
-						return
-					}
-					p.viewportMenuOpen = false
-					p.moreMenuOpen = !p.moreMenuOpen
-					p.bumpOverlay()
-				},
-			})
-		}, func() {
-			action.IconButton(action.IconSpec{
-				Key:        "browser-vp-btn-" + sessionID,
-				Icon:       icons.Monitor,
-				Label:      locFn(locales.Messages.BrowserViewportLabel),
-				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserViewportLabel()) },
-				Size:       theme.HeightSM,
-				IconSize:   13.5,
-				ShrinkZero: true,
-				Ref:        &p.viewportAnchor,
-				Active:     vpOpenMemo.Get,
-				Disabled:   navDisabledFn,
-				OnClick: func() {
-					st := stateMemo.Peek()
-					if st.agentLock.Locked {
-						return
-					}
-					p.viewportMenuOpen = !p.viewportMenuOpen
-					if p.viewportMenuOpen {
-						p.syncCustomViewportDraft(st.curVP)
-					}
-					p.bumpOverlay()
-				},
-			})
-			action.IconButton(action.IconSpec{
-				Key:        "browser-inspect-btn-" + sessionID,
-				Icon:       icons.Telescope,
-				Label:      locFn(locales.Messages.BrowserInspect),
-				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserInspect()) },
-				Size:       theme.HeightSM,
-				IconSize:   13.5,
-				ShrinkZero: true,
-				Active:     inspectActiveMemo.Get,
-				Disabled:   navDisabledFn,
-				OnClick: func() {
-					if stateMemo.Peek().agentLock.Locked {
-						return
-					}
-					p.toggleInspectMode(sessionID, stateMemo.Peek().handle)
-				},
-			})
-			action.IconButton(action.IconSpec{
-				Key:        "browser-devtools-" + sessionID,
-				Icon:       icons.Code2,
-				Label:      locFn(locales.Messages.BrowserDevTools),
-				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserDevTools()) },
-				Size:       theme.HeightSM,
-				IconSize:   13.5,
-				ShrinkZero: true,
-				Disabled:   navDisabledFn,
-				OnClick: func() {
-					if stateMemo.Peek().agentLock.Locked {
-						return
-					}
-					if mp, ok := stateMemo.Peek().handle.(*mygoPage); ok {
-						mp.ToggleDevTools()
-					}
-				},
-			})
-			action.IconButton(action.IconSpec{
-				Key:        "browser-ext-open-" + sessionID,
-				Icon:       icons.ExternalLink,
-				Label:      locFn(locales.Messages.BrowserOpenExternal),
-				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserOpenExternal()) },
-				Size:       theme.HeightSM,
-				IconSize:   13.5,
-				ShrinkZero: true,
-				Disabled:   urlActionDisabledFn,
-				OnClick:    func() { p.openExternalFromToolbar(stateMemo.Peek()) },
-			})
-		})
-	})
-
-	ui.Show(moreOpenMemo.Get, func() { p.buildMoreToolsPopover(sessionID, stateMemo, inspectActiveMemo) })
-	ui.Show(vpOpenMemo.Get, func() { p.buildViewportPopover(r, sessionID, compactMemo, stateMemo) })
-
-	// 地址栏输入与当前 URL 不同且命中书签时，展示轻量书签联想快捷行（锁定期间隐藏）。
-	type suggestKey struct {
-		hasTab, locked bool
-		draft, curURL  string
-		bmRev          uint64
-	}
-	ui.DynamicOn(func() suggestKey {
-		st := stateMemo.Get()
-		return suggestKey{st.activeTab != nil, st.agentLock.Locked, draftSig.Get(), st.curURL, p.bookmarkRev.Get()}
-	}, func(sk suggestKey) {
-		if !sk.hasTab || sk.locked || sk.draft == "" || sk.draft == sk.curURL {
-			return
-		}
-		hits := p.settings.MatchBookmarks(sk.draft, 5)
-		if len(hits) == 0 {
-			return
-		}
-		ui.Row().Key("browser-addr-suggest-"+sessionID).Style(
-			s.Width(s.Fill), s.Padding(theme.Space4, theme.Space8), s.Gap(theme.Space6),
-			s.Align(s.Center), s.Wrap(true), s.BorderWidth(0, 0, 1, 0),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Of(s.Background(cur.Sidebar), s.BorderColor(cur.LineSoft)) }),
-		).Children(func() {
-			for _, bm := range hits {
-				b := bm
-				action.Button(action.ButtonSpec{
-					Key:     "browser-sug-" + b.ID,
-					Label:   func() string { return b.Title },
-					Icon:    icons.StarFilled,
-					Tone:    action.ToneGhost,
-					Size:    action.SizeXS,
-					OnClick: func() { p.navigateFromOmnibox(locNow(), sessionID, cwd, b.URL, p.consumePendingNewTab(sessionID)) },
-				})
-			}
-		})
 	})
 }
 
@@ -384,9 +530,9 @@ func buildReactiveToggleIconBtn(
 		Tooltip:          tipFn,
 		TooltipPlacement: theme.TooltipTop,
 		Tone:             primitive.ToneGhost,
-		Radius:           primitive.RadiusBtn,
-		Width:            theme.HeightSM,
-		Height:           theme.HeightSM,
+		Radius:           primitive.RadiusPill,
+		Width:            24,
+		Height:           24,
 		Align:            s.Center,
 		Justify:          s.Center,
 		ShrinkZero:       true,
@@ -401,184 +547,6 @@ func buildReactiveToggleIconBtn(
 					ic = onIcon
 				}
 				ui.Icon(ic).Style(s.Width(13.5), s.Height(13.5), s.TextColor(st.IconColor), s.NoShrink(true))
-			})
-		},
-	})
-}
-
-func (p *Plugin) syncCustomViewportDraft(vp domain.ViewportSpec) {
-	p.ensureSignals()
-	w, h := vp.Width, vp.Height
-	if w <= 0 {
-		w = 1280
-	}
-	if h <= 0 {
-		h = 800
-	}
-	p.vpCustomWSig.Set(strconv.Itoa(w))
-	p.vpCustomHSig.Set(strconv.Itoa(h))
-}
-
-func (p *Plugin) buildViewportPopover(
-	r ui.Reader[theme.Palette],
-	sessionID string, compactMemo *ui.Memo[bool], stateMemo *ui.Memo[*browserPanelSnap],
-) {
-	p.ensureSignals()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	anchor := p.viewportAnchor
-	if compactMemo.Peek() && p.moreAnchor.Valid() {
-		anchor = p.moreAnchor
-	}
-	overlay.Popover(overlay.PopoverSpec{
-		Key:          "browser-vp-popover",
-		Anchor:       anchor,
-		Placement:    overlay.PlacementBottom,
-		Align:        overlay.AlignEnd,
-		Width:        244,
-		HandleEscape: true,
-		Label:        func() string { return locNow().BrowserViewportLabel() },
-		OnClose: func() {
-			p.viewportMenuOpen = false
-			p.bumpOverlay()
-		},
-		Body: func(_ ui.Element) {
-			curM := locNow()
-			presets := []struct {
-				preset domain.ViewportPreset
-				label  string
-			}{
-				{domain.ViewportResponsive, curM.BrowserViewportResponsive()},
-				{domain.ViewportDesktop, curM.BrowserViewportDesktop()},
-				{domain.ViewportTablet, curM.BrowserViewportTablet()},
-				{domain.ViewportMobile, curM.BrowserViewportMobile()},
-			}
-			for _, item := range presets {
-				pr := item.preset
-				overlay.MenuItem(overlay.MenuItemSpec{
-					Key:      "browser-vp-" + string(pr),
-					Title:    item.label,
-					Selected: func() bool { return stateMemo.Get().curVP.Preset == pr },
-					OnClick: func() {
-						if st := stateMemo.Peek(); st.activeTab != nil {
-							p.applyViewportFromUI(sessionID, st.activeTab.ID, domain.ViewportSpec{Preset: pr, Zoom: st.curVP.Zoom})
-						}
-						p.viewportMenuOpen = false
-						p.bumpOverlay()
-						p.bumpPanel()
-					},
-				})
-			}
-			overlay.MenuSeparator()
-			applyCustom := func() {
-				w, wErr := strconv.Atoi(strings.TrimSpace(p.vpCustomWSig.Peek()))
-				h, hErr := strconv.Atoi(strings.TrimSpace(p.vpCustomHSig.Peek()))
-				if wErr != nil || hErr != nil || w <= 0 || h <= 0 {
-					return
-				}
-				st := stateMemo.Peek()
-				if st.activeTab == nil {
-					return
-				}
-				norm := domain.NormalizeViewport(domain.ViewportSpec{
-					Preset: domain.ViewportCustom, Width: w, Height: h, Zoom: st.curVP.Zoom,
-				})
-				p.vpCustomWSig.Set(strconv.Itoa(norm.Width))
-				p.vpCustomHSig.Set(strconv.Itoa(norm.Height))
-				p.applyViewportFromUI(sessionID, st.activeTab.ID, norm)
-				p.viewportMenuOpen = false
-				p.bumpOverlay()
-				p.bumpPanel()
-			}
-			ui.Column().Key("browser-vp-custom-box").Style(s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Gap(theme.Space6)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-					ui.Text(locFn(locales.Messages.BrowserViewportCustom)).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.Grow(1))
-					ui.Text(func() string {
-						vp := stateMemo.Get().curVP
-						if vp.Preset == domain.ViewportCustom && vp.Width > 0 && vp.Height > 0 {
-							return fmt.Sprintf("%d×%d", vp.Width, vp.Height)
-						}
-						return ""
-					}).Style(s.FontSize(theme.FontLabel), s.TextColor(inkFaint))
-				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-					ui.Box().Style(s.Width(68)).Children(func() {
-						_, _ = form.TextField(form.TextFieldSpec{
-							BoxKey:      "browser-vp-w-box",
-							InputKey:    "browser-vp-w-in",
-							Value:       p.vpCustomWSig,
-							Label:       func() string { return "W" },
-							Placeholder: func() string { return "1280" },
-							Height:      theme.HeightXS,
-							FontSize:    theme.FontCaption,
-							CardBg:      true,
-							OnTextKey: func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEnter {
-									applyCustom()
-									return true
-								}
-								return false
-							},
-						})
-					})
-					ui.Text("×").Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.NoShrink(true))
-					ui.Box().Style(s.Width(68)).Children(func() {
-						_, _ = form.TextField(form.TextFieldSpec{
-							BoxKey:      "browser-vp-h-box",
-							InputKey:    "browser-vp-h-in",
-							Value:       p.vpCustomHSig,
-							Label:       func() string { return "H" },
-							Placeholder: func() string { return "800" },
-							Height:      theme.HeightXS,
-							FontSize:    theme.FontCaption,
-							CardBg:      true,
-							OnTextKey: func(k ui.TextKey) bool {
-								if k.Key == ui.KeyEnter {
-									applyCustom()
-									return true
-								}
-								return false
-							},
-						})
-					})
-					action.Button(action.ButtonSpec{
-						Key:     "browser-vp-apply",
-						Label:   locFn(locales.Messages.BrowserViewportApply),
-						Tone:    action.ToneOutline,
-						Size:    action.SizeXS,
-						OnClick: applyCustom,
-					})
-				})
-			})
-			overlay.MenuSeparator()
-			ui.Row().Key("browser-zoom-row").Style(s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-				ui.Text(locFn(locales.Messages.BrowserZoomLabel)).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.Grow(1))
-				updateZoom := func(delta float64) {
-					if st := stateMemo.Peek(); st.activeTab != nil {
-						p.applyViewportFromUI(sessionID, st.activeTab.ID, domain.ViewportSpec{
-							Preset: st.curVP.Preset, Width: st.curVP.Width, Height: st.curVP.Height, Zoom: st.curVP.Zoom + delta,
-						})
-						p.bumpPanel()
-					}
-				}
-				action.IconButton(action.IconSpec{
-					Key:      "browser-zoom-out",
-					Icon:     icons.Minus,
-					Label:    func() string { return "-" },
-					Size:     theme.HeightXS,
-					IconSize: 12,
-					OnClick:  func() { updateZoom(-0.1) },
-				})
-				ui.Text(func() string { return fmt.Sprintf("%.0f%%", stateMemo.Get().curVP.Zoom*100) }).Style(s.FontSize(theme.FontCaption), s.TextColor(ink))
-				action.IconButton(action.IconSpec{
-					Key:      "browser-zoom-in",
-					Icon:     icons.Plus,
-					Label:    func() string { return "+" },
-					Size:     theme.HeightXS,
-					IconSize: 12,
-					OnClick:  func() { updateZoom(0.1) },
-				})
 			})
 		},
 	})

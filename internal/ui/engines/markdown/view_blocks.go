@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/engines/markdown/syntax"
 )
 
 type blockKey struct {
@@ -34,6 +35,8 @@ type blockRow struct {
 	pieces                                      *ui.Signal[[]*pieceRow]
 	plain, label, text                          *ui.Signal[string]
 	textEl, el                                  ui.Element
+	textStyle                                   style.Attr
+	overlay                                     *streamOverlayState
 	ptrX, ptrY, linkLineH                       float32
 	kids                                        *ui.Signal[[]*blockRow]
 	kidMap                                      map[blockKey]*blockRow
@@ -119,7 +122,25 @@ func (st *viewState) update(text string, streaming bool) {
 		st.doc.Set(display)
 		st.docVersion++
 	}
-	st.fade = st.reveal.FadeAt(now, st.c.Preferences().ReduceMotion, st.o.Reveal)
+	if st.o.Reveal != nil && st.o.Reveal.StreamEffect != nil {
+		reduced := st.c.Preferences().ReduceMotion
+		darkMix := textColorDarkMix(st.th.Text)
+		st.fade = nil
+		st.streamEffect = st.reveal.StreamEffectAt(now, reduced, darkMix, st.o.Reveal)
+		st.streamOverlayActive = false
+		if st.streamEffect != nil && !reduced {
+			cfg := st.o.Reveal.StreamEffect().Normalized()
+			if cfg.Effect == syntax.StreamEffectDecode || cfg.Effect == syntax.StreamEffectPixelTrail {
+				st.streamOverlayActive = true
+				st.streamOverlayCfg = cfg
+				st.streamOverlayDark = darkMix
+			}
+		}
+	} else {
+		st.streamEffect = nil
+		st.streamOverlayActive = false
+		st.fade = st.reveal.FadeAt(now, st.c.Preferences().ReduceMotion, st.o.Reveal)
+	}
 	st.numberNotes()
 	st.pass++
 	st.texts = st.texts[:0]
@@ -133,7 +154,8 @@ func (st *viewState) update(text string, streaming bool) {
 		st.scrollToAnchor(st.anchor)
 	}
 	st.revealed.Set(st.reveal.Revealed())
-	if !revealing && !st.reveal.Fading() {
+	keepTick := revealing || st.reveal.Fading() || (activeStream && st.streamOverlayActive && st.streamOverlayCfg.Effect == syntax.StreamEffectDecode)
+	if !keepTick {
 		st.reveal.Last = time.Time{}
 	} else if !st.ticking {
 		st.ticking, st.stopTick = true, st.c.After(16*time.Millisecond, func() {
@@ -260,7 +282,12 @@ func (st *viewState) syncRow(r *blockRow, j, listDepth int, base spanStyle) {
 	case parser.Paragraph, parser.Heading, parser.List, parser.CodeBlock:
 	default:
 		a := float32(1)
-		if st.fade != nil {
+		if st.streamEffect != nil {
+			fx := st.streamEffect(b.Start, st.th.Text, st.th.FontSize)
+			if !fx.Settled && !fx.Transparent {
+				a = max(fx.Alpha, fx.ShadowAlpha)
+			}
+		} else if st.fade != nil {
 			a = st.fade(b.Start)
 		}
 		r.alpha.Set(a)

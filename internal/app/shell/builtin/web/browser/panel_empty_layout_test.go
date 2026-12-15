@@ -89,13 +89,13 @@ func TestBrowserEmptyStartSearchAdaptiveLayout(t *testing.T) {
 		t.Fatalf("宽面板（1000px）工具栏应展开显示 DevTools 按钮")
 	}
 
-	// 3. 矮面板（460×240）叠加 8 条书签：紧凑顶对齐 + 滚动兜底，搜索框与标题不因多书签向上越界裁切。
+	// 3. 矮面板（460×240）叠加 8 条书签：紧凑顶对齐 + 滚动兜底，搜索框与快捷应用不因多书签向上越界裁切。
 	shortTester, short := renderEmptyStart(t, 460, 240, 8)
-	if short.Y < 72-tol || short.Y+short.H > 240+tol {
+	if short.Y < 38-tol || short.Y+short.H > 240+tol {
 		t.Fatalf("矮面板多书签下搜索框越界: rect=%+v panelH=240", short)
 	}
-	if titleRect, ok := shortTester.Find(locales.BrowserEmptyTitle()); !ok || titleRect.Y < 72-tol {
-		t.Fatalf("矮面板多书签下空态标题被顶出视口: ok=%v rect=%+v", ok, titleRect)
+	if ghRect, ok := shortTester.Find("GitHub"); !ok || ghRect.Y < 38-tol {
+		t.Fatalf("矮面板多书签下快捷导航图标被顶出视口: ok=%v rect=%+v", ok, ghRect)
 	}
 
 	// 4. 窄面板（280px）在已打开标签页下点击「更多」可展开次级操作，并无缝切到视口预设浮层。

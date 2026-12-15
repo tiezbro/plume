@@ -18,6 +18,7 @@ import (
 	"plume/internal/core/session"
 	domain "plume/internal/plugin/builtin/collab/subagents"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/tokens/icons"
 )
 
 type appRunner struct{ plugin *Plugin }
@@ -200,7 +201,7 @@ func (r *appRunner) resolveChildModel(pinnedID, parentID, parentHarness string) 
 	return state.ComposerModel{}, errors.New("subagents: no model configured to run subagent")
 }
 
-// OpenPanelForTask 选中目标任务并打开/聚焦右侧「子 Agent」面板标签页。
+// OpenPanelForTask 选中目标任务并在右侧打开或聚焦该子智能体专属的顶层面板标签页（标题为对应任务标题）。
 func (p *Plugin) OpenPanelForTask(sessionID, taskID string) {
 	p.openPanelForTask(sessionID, taskID, false)
 }
@@ -209,9 +210,14 @@ func (p *Plugin) openPanelForTask(sessionID, taskID string, deferNotify bool) {
 	if p == nil || !p.enabled.Load() {
 		return
 	}
-	if sessionID != "" && taskID != "" {
-		p.selectedTask[sessionID] = taskID
-		delete(p.manualClosed, sessionID)
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" && p.app != nil {
+		sid = strings.TrimSpace(p.app.ActiveSessionID())
+	}
+	tid := strings.TrimSpace(taskID)
+	if sid != "" && tid != "" {
+		p.selectedTask[sid] = tid
+		delete(p.manualClosed, sid)
 	}
 	a := p.app
 	if a == nil {
@@ -228,41 +234,94 @@ func (p *Plugin) openPanelForTask(sessionID, taskID string, deferNotify bool) {
 		}
 		p.bumpUI(kit.DomainPanel, kit.DomainPlugins)
 	}()
+
 	kind := state.PanelTabKind(domain.PanelKind)
-	if existing := a.FindPanelTabByKind(kind); existing != nil {
-		a.DropActiveStartTab()
-		a.Panels.PanelOpen, a.Panels.ActivePanelTabID = true, existing.Id
-		if p.shellHost.SyncCurrentSessionPanelPersistence != nil {
-			p.shellHost.SyncCurrentSessionPanelPersistence()
+	tasks := p.listTasksForSession(sid)
+	if tid == "" && len(tasks) > 0 {
+		tid = p.resolveSelectedTask(sid, tasks).ID
+		if sid != "" && tid != "" {
+			p.selectedTask[sid] = tid
 		}
+	}
+
+	if tid != "" {
+		if existing := p.findPanelTabForTask(tid); existing != nil {
+			p.activatePanelTab(existing, sid, tid, tasks)
+			return
+		}
+		if emptyTab := p.findUnboundSubagentTab(tasks); emptyTab != nil {
+			p.panelTabTasks[emptyTab.Id] = tid
+			p.activatePanelTab(emptyTab, sid, tid, tasks)
+			return
+		}
+	} else if existing := p.findPreferredSubagentTab(sid); existing != nil {
+		p.activatePanelTab(existing, sid, p.panelTabTasks[existing.Id], tasks)
 		return
 	}
-	if p.shellHost.TogglePanelKindShortcut != nil {
-		p.shellHost.TogglePanelKindShortcut(kind)
-		return
-	}
+
 	a.Panels.NextPanelTabID++
+	tab := &state.PanelTab{
+		Id:    a.Panels.NextPanelTabID,
+		Kind:  kind,
+		Title: p.initialTabTitleForTask(tid, tasks),
+		Icon:  icons.Bot,
+	}
+	if tid != "" {
+		p.panelTabTasks[tab.Id] = tid
+	}
 	a.Panels.PanelOpen = true
-	a.InsertPanelTab(&state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: kind})
+	a.InsertPanelTab(tab)
+	if p.shellHost.SyncCurrentSessionPanelPersistence != nil {
+		p.shellHost.SyncCurrentSessionPanelPersistence()
+	}
 }
 
-// TogglePanel 开关右侧「子 Agent」面板（供 ⌥⌘U 与 Cmd+K 调用）。
+// TogglePanel 开关右侧子智能体面板（供 ⌥⌘U 与 Cmd+K 调用）：
+// 当前激活页已是子智能体标签时收起面板；已有未聚焦的子智能体标签时优先激活而不重复新建。
 func (p *Plugin) TogglePanel() {
 	if p == nil || !p.enabled.Load() || p.app == nil {
 		return
 	}
+	a := p.app
 	kind := state.PanelTabKind(domain.PanelKind)
+	sid := strings.TrimSpace(a.ActiveSessionID())
+	if a.Panels.PanelOpen {
+		if cur := a.ActivePanelTab(); cur != nil && cur.Kind == kind {
+			if p.shellHost.TogglePanelKindShortcut != nil {
+				p.shellHost.TogglePanelKindShortcut(kind)
+			} else {
+				a.Panels.PanelOpen = false
+			}
+			p.bumpUI(kit.DomainPanel, kit.DomainPlugins)
+			return
+		}
+	}
+	if existing := p.findPreferredSubagentTab(sid); existing != nil {
+		tasks := p.listTasksForSession(sid)
+		tid := p.panelTabTasks[existing.Id]
+		if tid == "" && len(tasks) > 0 {
+			if resolved, ok := p.resolveTaskForPanelTab(existing.Id, sid, tasks); ok {
+				tid = resolved.ID
+			}
+		}
+		p.activatePanelTab(existing, sid, tid, tasks)
+		p.bumpUI(kit.DomainPanel, kit.DomainPlugins)
+		return
+	}
 	if p.shellHost.TogglePanelKindShortcut != nil {
 		p.shellHost.TogglePanelKindShortcut(kind)
+		if opened := a.FindPanelTabByKind(kind); opened != nil {
+			tasks := p.listTasksForSession(sid)
+			if len(tasks) > 0 {
+				if resolved, ok := p.resolveTaskForPanelTab(opened.Id, sid, tasks); ok {
+					opened.Title = p.initialTabTitleForTask(resolved.ID, tasks)
+				}
+			}
+		}
 		p.bumpUI(kit.DomainPanel, kit.DomainPlugins)
 		return
 	}
-	if tab := p.app.FindPanelTabByKind(kind); tab != nil && p.app.Panels.PanelOpen && p.app.Panels.ActivePanelTabID == tab.Id {
-		p.app.Panels.PanelOpen = false
-		p.bumpUI(kit.DomainPanel, kit.DomainPlugins)
-		return
-	}
-	p.OpenPanelForTask(p.app.ActiveSessionID(), "")
+	p.OpenPanelForTask(sid, "")
 }
 
 // DraftInParentComposer 将续跑或重新派发提示词严格写入父会话主输入框草稿，绝不自动发送。

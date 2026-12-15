@@ -523,7 +523,7 @@ func HasDockedComposerPlan(a *state.App, view *state.SessionView, sid string) bo
 	if a == nil || view == nil || !HasActiveUnifiedPlan(a, view, sid) || ShouldEmbedPlanInTranscript(a, view, sid) {
 		return false
 	}
-	if envState := a.EnvCardStateFor(a.CurrentWindow().RenderPane); envState != nil && envState.RightPlanDocked {
+	if envState := a.EnvCardStateFor(a.CurrentWindow().RenderPane); envState != nil && envState.IsRightPlanDocked() {
 		return false
 	}
 	if plans := a.AgentRuntime.Workflow.Plans; plans != nil {

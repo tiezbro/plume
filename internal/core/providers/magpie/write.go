@@ -86,6 +86,11 @@ func Write(dataDir string, gw Gateway) error {
 		} else {
 			delete(entry, "context")
 		}
+		if m.MaxOutputTokens > 0 {
+			entry["maxOutputTokens"] = m.MaxOutputTokens
+		} else {
+			delete(entry, "maxOutputTokens")
+		}
 		models = append(models, entry)
 	}
 	block["models"] = models

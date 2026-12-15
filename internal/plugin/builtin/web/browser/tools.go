@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -15,8 +16,8 @@ import (
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/prompt"
 	"plume/internal/core/llm"
-	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/approval"
+	"plume/internal/infra/storage/atomicfile"
 )
 
 // ToolOptions 配置浏览器工具组的外部回调与数据目录。
@@ -111,40 +112,57 @@ func (t *openTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.
 		}
 	}
 	sid := sessionIDFromTC(tc)
+	poolSID, actor := t.mgr.ResolveActor(sid, in.AgentID, in.AgentLabel)
 	if target.Kind == TargetHTTP {
-		t.mgr.ApproveOrigin(sid, target.URL)
+		t.mgr.ApproveOrigin(poolSID, target.URL)
 	} else if target.Kind == TargetLocalHTML && target.LocalPath != "" {
-		t.mgr.ApproveFile(sid, target.LocalPath)
+		t.mgr.ApproveFile(poolSID, target.LocalPath)
 	}
 	openLabel := "打开 " + target.DisplayLabel
-	t.mgr.SetAgentLock(sid, "", openLabel, 0, 0)
-	info, handle, err := t.mgr.OpenTab(ctx, sid, target, in.NewTab, true)
+	prep, err := t.mgr.PrepareOpenTabForActor(sid, actor, target, in.NewTab, true)
 	if err != nil {
-		t.mgr.ReleaseAgentLock(sid, "open_failed")
 		t.sc.RecordFailure(tc, err.Error())
 		return agent.ToolOutput{Content: err.Error(), IsError: true, Summary: "browser_open 失败"}
 	}
-	t.mgr.SetAgentLock(sid, info.ID, openLabel, 0, 0)
+	releaseOp, lockErr := t.mgr.AcquireTabOp(ctx, poolSID, prep.Info.ID, actor, openLabel, 0, 0, true)
+	if lockErr != nil {
+		t.sc.RecordFailure(tc, lockErr.Error())
+		return agent.ToolOutput{Content: lockErr.Error(), IsError: true, Status: "stopped"}
+	}
+	defer releaseOp()
+
+	info, handle, err := t.mgr.CompleteOpenTab(ctx, prep)
+	if err != nil {
+		t.mgr.ReleaseTabAgentLock(poolSID, prep.Info.ID, actor.ID, "open_failed")
+		t.sc.RecordFailure(tc, err.Error())
+		return agent.ToolOutput{Content: err.Error(), IsError: true, Summary: "browser_open 失败"}
+	}
+	if strings.TrimSpace(in.Viewport) != "" || in.Width > 0 || in.Height > 0 {
+		vpSpec := ViewportSpec{Preset: ViewportPreset(in.Viewport), Width: in.Width, Height: in.Height, Zoom: info.Viewport.Zoom}
+		if updated, vErr := t.mgr.UpdateViewportForActor(ctx, sid, actor, info.ID, vpSpec, true); vErr == nil {
+			info = updated
+		}
+	}
 	if t.opts.OnPageOpened != nil {
-		t.opts.OnPageOpened(sid, info.ID)
+		t.opts.OnPageOpened(poolSID, info.ID)
 	}
 	if t.opts.OnAgentActivity != nil {
-		t.opts.OnAgentActivity(sid, info.ID, openLabel)
+		t.opts.OnAgentActivity(poolSID, info.ID, openLabel)
 	}
 	snap, err := t.mgr.WaitStable(ctx, handle, time.Duration(DefaultStableWaitMs)*time.Millisecond)
 	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		if ctx.Err() != nil {
-			t.mgr.ReleaseAgentLock(sid, "cancelled")
+			t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "cancelled")
 		}
 		t.sc.RecordFailure(tc, err.Error())
 		return agent.ToolOutput{Content: err.Error(), IsError: true}
 	}
 	if wall := DetectWall(snap.WallSignals); wall.Wall != WallNone {
-		// 遇到登录墙或人机验证墙时立即解除操作锁，交由用户在内置浏览器中完成验证。
-		t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
+		// 遇到登录墙或人机验证墙时立即解除当前 Agent 锁，交由用户在内置浏览器中完成验证。
+		t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "wall:"+string(wall.Wall))
 	} else {
-		// 页面打开完成进入模型思考间隙，保持锁定并将页面光标切换为思考四点脉冲态。
-		t.mgr.SetAgentThinking(sid, info.ID)
+		// 页面打开完成进入模型思考间隙，释放操作闸门并保持思考态租约，允许同页其他 Agent 无缝接棒。
+		t.mgr.SetTabAgentThinking(poolSID, info.ID, actor)
 	}
 	return formatPageSnapshotOutput(info, snap, nil, "已打开 "+target.DisplayLabel)
 }
@@ -183,7 +201,8 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 	}
 
 	sid := sessionIDFromTC(tc)
-	info, handle, err := t.mgr.ResolveHandle(ctx, sid, in.TabID, true)
+	poolSID, actor := t.mgr.ResolveActor(sid, in.AgentID, in.AgentLabel)
+	info, handle, err := t.mgr.ResolveHandleForActor(ctx, sid, actor, in.TabID, true)
 	if err != nil {
 		if !isSingleReadOnly {
 			t.sc.RecordFailure(tc, err.Error())
@@ -191,6 +210,11 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 		return agent.ToolOutput{Content: err.Error(), IsError: true}
 	}
 	if isSingleReadOnly {
+		releaseRead, rLockErr := t.mgr.AcquireTabOp(ctx, poolSID, info.ID, actor, "读取页面", 0, 0, false)
+		if rLockErr != nil {
+			return agent.ToolOutput{Content: rLockErr.Error(), IsError: true, Status: "stopped"}
+		}
+		defer releaseRead()
 		curURL := firstNonEmpty(handle.URL(), info.URL)
 		siteLabel, approved, denyReason := checkPageApprovedForContext(t.mgr, tc, t.opts, curURL, info.LocalPath)
 		if !approved {
@@ -203,23 +227,36 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 			return agent.ToolOutput{Content: rErr.Error(), IsError: true}
 		}
 		if wall := DetectWall(snap.WallSignals); wall.Wall != WallNone {
-			t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
+			t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "wall:"+string(wall.Wall))
 		}
 		if info.LastPopupLogin != nil {
-			t.mgr.ClearPopupLoginResult(sid, info.ID)
+			t.mgr.ClearPopupLoginResult(poolSID, info.ID)
 		}
 		return formatPageSnapshotOutput(info, snap, nil, "已读取页面内容")
 	}
+
+	batchMode := len(in.Steps) > 0
+	firstLabel := DescribeActLabel(steps[0])
+	firstIdx, firstTot := 0, 0
+	if batchMode {
+		firstIdx, firstTot = 1, len(steps)
+	}
+	releaseAct, opErr := t.mgr.AcquireTabOp(ctx, poolSID, info.ID, actor, firstLabel, firstIdx, firstTot, true)
+	if opErr != nil {
+		t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "cancelled")
+		t.sc.RecordFailure(tc, opErr.Error())
+		return agent.ToolOutput{Content: opErr.Error(), IsError: true, Status: "stopped"}
+	}
+	defer releaseAct()
 
 	var (
 		allDialogs  []DialogRecord
 		stepRecords []map[string]any
 		lastOutcome ActOutcome
-		batchMode   = len(in.Steps) > 0
 	)
 	for idx, stepReq := range steps {
 		if ctx.Err() != nil {
-			t.mgr.ReleaseAgentLock(sid, "cancelled")
+			t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "cancelled")
 			t.sc.RecordFailure(tc, ctx.Err().Error())
 			return agent.ToolOutput{Content: ctx.Err().Error(), IsError: true, Status: "stopped"}
 		}
@@ -231,7 +268,7 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 			return denyUnapprovedPage(info, handle, msg, "未获批页面操作已拦截")
 		}
 		if stepReq.Action == "eval" {
-			if out, blocked := t.approveEvalStep(ctx, tc, sid, info, handle, curURL, siteLabel, stepReq.Script); blocked {
+			if out, blocked := t.approveEvalStep(ctx, tc, poolSID, info, handle, curURL, siteLabel, stepReq.Script); blocked {
 				return out
 			}
 		}
@@ -242,9 +279,9 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 			if batchMode {
 				stepIdx, stepTot = idx+1, len(steps)
 			}
-			t.mgr.SetAgentLock(sid, info.ID, actLabel, stepIdx, stepTot)
+			t.mgr.SetTabAgentLock(poolSID, info.ID, actor, actLabel, stepIdx, stepTot)
 			if t.opts.OnAgentActivity != nil {
-				t.opts.OnAgentActivity(sid, info.ID, actLabel)
+				t.opts.OnAgentActivity(poolSID, info.ID, actLabel)
 			}
 		}
 
@@ -262,7 +299,7 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 			} else {
 				outcome = ActOutcome{OK: true, Message: "read snapshot", Value: snap.Title, Dialogs: snap.Dialogs}
 				if wall := DetectWall(snap.WallSignals); wall.Wall != WallNone {
-					t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
+					t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "wall:"+string(wall.Wall))
 				}
 			}
 		case "wait_for":
@@ -272,7 +309,7 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 		}
 		if aErr != nil {
 			if ctx.Err() != nil {
-				t.mgr.ReleaseAgentLock(sid, "cancelled")
+				t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "cancelled")
 			}
 			t.sc.RecordFailure(tc, aErr.Error())
 			return agent.ToolOutput{Content: aErr.Error(), IsError: true, Summary: fmt.Sprintf("browser_act(%s) 失败", stepReq.Action)}
@@ -307,19 +344,19 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 		}
 		if settledSnap, settled, sErr := settleNavigationAfterAct(ctx, t.mgr, handle, stepReq.Action, beforeURL, outcome.MayNavigate); sErr != nil {
 			if ctx.Err() != nil {
-				t.mgr.ReleaseAgentLock(sid, "cancelled")
+				t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "cancelled")
 			}
 			t.sc.RecordFailure(tc, sErr.Error())
 			return agent.ToolOutput{Content: sErr.Error(), IsError: true, Summary: fmt.Sprintf("browser_act(%s) 等待页面稳定失败", stepReq.Action)}
 		} else if settled {
 			allDialogs = MergeDialogs(allDialogs, settledSnap.Dialogs)
-			t.mgr.syncTabMeta(sid, info.ID, handle)
+			t.mgr.syncTabMeta(poolSID, info.ID, handle)
 			if strings.TrimSpace(handle.URL()) != strings.TrimSpace(beforeURL) {
-				t.mgr.ClearPopupLoginResult(sid, info.ID)
+				t.mgr.ClearPopupLoginResult(poolSID, info.ID)
 				info.LastPopupLogin = nil
 			}
 			if wall := DetectWall(settledSnap.WallSignals); wall.Wall != WallNone {
-				t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
+				t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "wall:"+string(wall.Wall))
 			}
 		}
 		if batchMode {
@@ -330,7 +367,7 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 			stepRecords = append(stepRecords, rec)
 			if idx+1 < len(steps) {
 				if pErr := paceBatchVisualStep(ctx, handle, stepReq.Action, steps[idx+1].Action); pErr != nil {
-					t.mgr.ReleaseAgentLock(sid, "cancelled")
+					t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "cancelled")
 					t.sc.RecordFailure(tc, pErr.Error())
 					return agent.ToolOutput{Content: pErr.Error(), IsError: true, Status: "stopped"}
 				}
@@ -346,16 +383,16 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 			return agent.ToolOutput{Content: rErr.Error(), IsError: true}
 		}
 		if wall := DetectWall(snap.WallSignals); wall.Wall != WallNone {
-			t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
+			t.mgr.ReleaseTabAgentLock(poolSID, info.ID, actor.ID, "wall:"+string(wall.Wall))
 		} else {
-			t.mgr.SetAgentThinking(sid, info.ID)
+			t.mgr.SetTabAgentThinking(poolSID, info.ID, actor)
 		}
 		summary := fmt.Sprintf("已执行 %s 并读取页面", steps[len(steps)-1].Action)
 		if batchMode {
 			summary = fmt.Sprintf("已完成 %d 步浏览器操作并读取页面", len(steps))
 		}
 		if info.LastPopupLogin != nil {
-			t.mgr.ClearPopupLoginResult(sid, info.ID)
+			t.mgr.ClearPopupLoginResult(poolSID, info.ID)
 		}
 		return formatPageSnapshotOutput(info, snap, &lastOutcome, summary)
 	}
@@ -377,7 +414,7 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 	if len(allDialogs) > 0 {
 		res["dialogs"] = allDialogs
 	}
-	t.mgr.SetAgentThinking(sid, info.ID)
+	t.mgr.SetTabAgentThinking(poolSID, info.ID, actor)
 	rawOut, _ := json.Marshal(res)
 	summary := fmt.Sprintf("browser_act(%s)", steps[0].Action)
 	if batchMode {
@@ -403,16 +440,23 @@ func (t *tabsTool) Execute(_ context.Context, tc *agent.ToolContext, raw json.Ra
 		return agent.ToolOutput{Content: "invalid browser_tabs input: " + err.Error(), IsError: true, SkipRepetition: true}
 	}
 	sid := sessionIDFromTC(tc)
+	poolSID, actor := t.mgr.ResolveActor(sid, in.AgentID, in.AgentLabel)
 	switch strings.ToLower(strings.TrimSpace(in.Action)) {
 	case "list":
-		tabs := t.mgr.ListTabs(sid)
-		body, _ := json.Marshal(map[string]any{"tabs": tabs, "count": len(tabs), "maxTabs": MaxTabsPerSession})
+		tabs := t.mgr.ListTabs(poolSID)
+		activeAgents := t.mgr.ActiveAgentSessions(poolSID)
+		body, _ := json.Marshal(map[string]any{
+			"tabs":             tabs,
+			"count":            len(tabs),
+			"maxTabs":          MaxTabsPerSession,
+			"activeAgentCount": len(activeAgents),
+		})
 		return agent.ToolOutput{Content: string(body), Summary: fmt.Sprintf("共 %d 个标签页", len(tabs))}
 	case "switch":
 		if reason, tripped := t.sc.Check(tc); tripped {
 			return shortCircuitOutput(ToolTabs+":switch", reason)
 		}
-		info, err := t.mgr.SwitchTab(sid, strings.TrimSpace(in.TabID), true)
+		info, err := t.mgr.SwitchTabForActor(sid, actor, strings.TrimSpace(in.TabID), true)
 		if err != nil {
 			t.sc.RecordFailure(tc, err.Error())
 			return agent.ToolOutput{Content: err.Error(), IsError: true}
@@ -423,11 +467,11 @@ func (t *tabsTool) Execute(_ context.Context, tc *agent.ToolContext, raw json.Ra
 		if reason, tripped := t.sc.Check(tc); tripped {
 			return shortCircuitOutput(ToolTabs+":close", reason)
 		}
-		if err := t.mgr.CloseTab(sid, strings.TrimSpace(in.TabID)); err != nil {
+		if err := t.mgr.CloseTab(poolSID, strings.TrimSpace(in.TabID)); err != nil {
 			t.sc.RecordFailure(tc, err.Error())
 			return agent.ToolOutput{Content: err.Error(), IsError: true}
 		}
-		tabs := t.mgr.ListTabs(sid)
+		tabs := t.mgr.ListTabs(poolSID)
 		body, _ := json.Marshal(map[string]any{"closed": in.TabID, "remaining": len(tabs)})
 		return agent.ToolOutput{Content: string(body), Summary: "已关闭标签页 " + in.TabID}
 	default:
@@ -456,7 +500,9 @@ func (t *viewportTool) Execute(ctx context.Context, tc *agent.ToolContext, raw j
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return agent.ToolOutput{Content: "invalid browser_viewport input: " + err.Error(), IsError: true, SkipRepetition: true}
 	}
-	info, err := t.mgr.UpdateViewport(ctx, sessionIDFromTC(tc), in.TabID, ViewportSpec{
+	sid := sessionIDFromTC(tc)
+	_, actor := t.mgr.ResolveActor(sid, in.AgentID, in.AgentLabel)
+	info, err := t.mgr.UpdateViewportForActor(ctx, sid, actor, in.TabID, ViewportSpec{
 		Preset: ViewportPreset(in.Preset),
 		Width:  in.Width,
 		Height: in.Height,
@@ -491,10 +537,16 @@ func (t *screenshotTool) Execute(ctx context.Context, tc *agent.ToolContext, raw
 		}
 	}
 	sid := sessionIDFromTC(tc)
-	info, handle, err := t.mgr.ResolveHandle(ctx, sid, in.TabID, true)
+	poolSID, actor := t.mgr.ResolveActor(sid, in.AgentID, in.AgentLabel)
+	info, handle, err := t.mgr.ResolveHandleForActor(ctx, sid, actor, in.TabID, true)
 	if err != nil {
 		return agent.ToolOutput{Content: err.Error(), IsError: true}
 	}
+	releaseShot, sLockErr := t.mgr.AcquireTabOp(ctx, poolSID, info.ID, actor, "截图", 0, 0, false)
+	if sLockErr != nil {
+		return agent.ToolOutput{Content: sLockErr.Error(), IsError: true, Status: "stopped"}
+	}
+	defer releaseShot()
 	curURL := firstNonEmpty(handle.URL(), info.URL)
 	if siteLabel, approved, denyReason := checkPageApprovedForContext(t.mgr, tc, t.opts, curURL, info.LocalPath); !approved {
 		msg := denyReason
@@ -507,129 +559,64 @@ func (t *screenshotTool) Execute(ctx context.Context, tc *agent.ToolContext, raw
 	if err != nil {
 		return agent.ToolOutput{Content: err.Error(), IsError: true}
 	}
-	rawOut, _ := json.Marshal(map[string]any{
+	if len(shot.PNG) == 0 {
+		return agent.ToolOutput{Content: "browser screenshot returned 0 bytes: target tab view has not finished painting yet, please retry", IsError: true}
+	}
+	outMap := map[string]any{
 		"tabId": info.ID, "url": shot.URL, "title": shot.Title,
 		"width": shot.Width, "height": shot.Height, "bytes": len(shot.PNG),
-	})
-	var imgs []llm.Content
-	if len(shot.PNG) > 0 {
-		imgs = []llm.Content{{Type: "image", MediaType: "image/png", Data: base64.StdEncoding.EncodeToString(shot.PNG)}}
 	}
+	if saveRaw := strings.TrimSpace(in.SavePath); saveRaw != "" {
+		savedPath, saveOut := saveScreenshotToFile(ctx, tc, shot.PNG, saveRaw)
+		if saveOut != nil {
+			return *saveOut
+		}
+		outMap["savedPath"] = savedPath
+	}
+	rawOut, _ := json.Marshal(outMap)
+	imgs := []llm.Content{{Type: "image", MediaType: "image/png", Data: base64.StdEncoding.EncodeToString(shot.PNG)}}
 	return agent.ToolOutput{Content: string(rawOut), Details: rawOut, Images: imgs, Summary: fmt.Sprintf("页面截图 %dx%d", shot.Width, shot.Height)}
 }
 
-func denyUnapprovedPage(info TabInfo, handle PageHandle, msg, summary string) agent.ToolOutput {
-	if !info.ActiveForBot && handle != nil {
-		handle.SetAgentMode(false)
+func saveScreenshotToFile(ctx context.Context, tc *agent.ToolContext, pngBytes []byte, rawPath string) (string, *agent.ToolOutput) {
+	if tc != nil && tc.EffectiveReadOnly {
+		out := agent.ToolOutput{Content: "计划模式（只读）下禁止将浏览器截图写入本地文件。", IsError: true, Status: "denied"}
+		return "", &out
 	}
-	return agent.ToolOutput{Content: msg, IsError: true, Status: "denied", Summary: summary}
-}
-
-func isFullAccessInteractive(tc *agent.ToolContext) bool {
-	return tc != nil && !tc.EffectiveReadOnly && agent.NormalizePermissionMode(tc.Permission) == agent.PermissionFull
-}
-
-func effectivePolicyOptions(opts ToolOptions, tc *agent.ToolContext) PolicyOptions {
-	pol := PolicyOptions{HomeDir: opts.HomeDir, DataDir: opts.DataDir}
+	var dst string
 	if tc != nil {
-		pol.CWD = tc.Scope.CWD
-		pol.ExtraRoots = tc.Scope.ExtraRoots
-		if strings.TrimSpace(pol.DataDir) == "" {
-			pol.DataDir = tc.Scope.DataDir
+		dec := approval.EvaluateWrite(tc.Scope, rawPath, approval.PermissionMode(tc.Permission), false)
+		if dec.Denied {
+			out := agent.ToolOutput{Content: dec.DenyMessage, IsError: true, Status: "denied"}
+			return "", &out
 		}
-	}
-	return pol
-}
-
-func effectiveWorkspaceScope(opts ToolOptions, tc *agent.ToolContext) workspace.Scope {
-	var scope workspace.Scope
-	if tc != nil {
-		scope = tc.Scope
-	}
-	if strings.TrimSpace(scope.DataDir) == "" && strings.TrimSpace(opts.DataDir) != "" {
-		scope.DataDir = opts.DataDir
-	}
-	return scope
-}
-
-func checkLocalFileReadPolicy(tc *agent.ToolContext, opts ToolOptions, localPath string) (allowed bool, blocked bool, denyReason string) {
-	canon := workspace.CanonicalizePath(localPath)
-	if canon == "" {
-		return false, true, "目标本地文件路径无效，已拦截。"
-	}
-	scope := effectiveWorkspaceScope(opts, tc)
-	perm := approval.PermissionAuto
-	if tc != nil {
-		perm = approval.PermissionMode(agent.NormalizePermissionMode(tc.Permission))
-	}
-	if workspace.IsSecretPath(canon) {
-		return false, true, fmt.Sprintf("目标文件 %s 命中机密凭据保护禁令，禁止通过浏览器访问。", filepath.Base(canon))
-	}
-	inScratch := workspace.IsScratchPath(scope.ScratchDirs, canon)
-	if !inScratch && (workspace.IsDataDirPath(scope.DataDir, canon) || workspace.IsDataDirPath(opts.DataDir, canon)) {
-		return false, true, "目标文件位于 Plume 受保护数据目录，禁止通过浏览器访问。"
-	}
-	readDec := approval.EvaluateRead(scope, canon, perm)
-	if readDec.MustAskHuman {
-		reason := readDec.Reason
-		if strings.TrimSpace(reason) == "" {
-			reason = "目标本地文件命中机密凭据保护禁令，禁止通过浏览器访问。"
-		}
-		return false, true, reason
-	}
-	if err := ValidateLocalHTMLReopen(canon, effectivePolicyOptions(opts, tc)); err != nil {
-		return false, true, err.Error()
-	}
-	return !readDec.NeedAsk, false, ""
-}
-
-func checkPageApprovedForContext(mgr *Manager, tc *agent.ToolContext, opts ToolOptions, curURL, infoLocalPath string) (string, bool, string) {
-	sid := sessionIDFromTC(tc)
-	trimmed := strings.TrimSpace(curURL)
-	fullAuto := isFullAccessInteractive(tc)
-	if _, origin, host, isHTTP := NormalizeOrigin(trimmed); isHTTP {
-		if IsCloudMetadataHost(host) {
-			if mgr.IsOriginApproved(sid, origin) {
-				return origin, true, ""
+		if dec.NeedAsk {
+			ok, err := tc.Approve(ctx, agent.ApprovalRequest{
+				ToolName:    ToolScreenshot,
+				Title:       "保存浏览器截图到 " + filepath.Base(dec.Path),
+				Summary:     dec.Path,
+				Reason:      dec.Reason,
+				Detail:      dec.Path,
+				Subject:     dec.Subject,
+				Plugin:      PluginID,
+				AllowAlways: dec.AllowAlways,
+			})
+			if err != nil || !ok {
+				out := agent.ToolOutput{Content: "用户拒绝保存截图到 " + dec.Path, IsError: true, Status: "denied"}
+				return "", &out
 			}
-			return origin, false, fmt.Sprintf("当前页面 %s 命中云元数据/SSRF 黑名单，禁止自动放行，请先通过 browser_open 显式审批。", origin)
 		}
-		if mgr.IsOriginApproved(sid, origin) {
-			return origin, true, ""
-		}
-		if fullAuto {
-			mgr.ApproveOrigin(sid, origin)
-			return origin, true, ""
-		}
-		return origin, false, ""
-	}
-	lower := strings.ToLower(trimmed)
-	localPath := ""
-	if strings.HasPrefix(lower, "file://") {
-		if extracted, ok := extractFileURLPath(trimmed); ok {
-			localPath = extracted
-		} else {
-			return trimmed, false, ""
-		}
-	} else if strings.TrimSpace(infoLocalPath) != "" && (trimmed == "" || strings.HasPrefix(lower, LocalScheme+"://")) {
-		localPath = infoLocalPath
+		dst = dec.Path
 	} else {
-		return trimmed, false, ""
+		dst = filepath.Clean(rawPath)
 	}
-	canon := workspace.CanonicalizePath(localPath)
-	if canon == "" {
-		return trimmed, false, ""
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		out := agent.ToolOutput{Content: "创建截图目录失败: " + err.Error(), IsError: true}
+		return "", &out
 	}
-	readAllowed, blocked, denyReason := checkLocalFileReadPolicy(tc, opts, canon)
-	if blocked {
-		return canon, false, denyReason
+	if err := atomicfile.WritePrivate(dst, pngBytes); err != nil {
+		out := agent.ToolOutput{Content: "保存截图失败: " + err.Error(), IsError: true}
+		return "", &out
 	}
-	if mgr.IsFileApproved(sid, canon) {
-		return canon, true, ""
-	}
-	if fullAuto && readAllowed {
-		mgr.ApproveFile(sid, canon)
-		return canon, true, ""
-	}
-	return canon, false, ""
+	return dst, nil
 }

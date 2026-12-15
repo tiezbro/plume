@@ -55,6 +55,12 @@ func (a *view) buildTranscriptMarkdownOpts(cp *pane.ChatPane, pal ui.Reader[them
 		Rush:         120 * time.Millisecond,
 		Direct:       true,
 		CompleteTail: true,
+		StreamEffect: func() markdown.StreamTextConfig {
+			if a.prefs == nil {
+				return markdown.DefaultStreamTextConfig()
+			}
+			return a.prefs.ResolvedStreamText()
+		},
 	}
 	syncPaneMarkdownOptions(&cp.EnsureComposer().Md, mdOpts)
 	return mdOpts
@@ -143,7 +149,7 @@ func (a *view) bindTranscriptScrollAndMenu(
 		if followReleasedSig.Peek() && !sn.holding && sn.slack == 0 && !sn.hasLater && dist <= 0.5 && cur[0] >= prev[0] && ui.Untrack(listEl.AtEnd) {
 			followReleasedSig.Set(false)
 		}
-		if !ui.Untrack(readRed) && !sn.holding && sn.slack == 0 && !sn.hasLater && dist <= 0.5 {
+		if !ui.Untrack(readRed) && !sn.holding && sn.slack == 0 && !sn.hasLater && !followReleasedSig.Peek() && (dist <= 0.5 || ui.Untrack(listEl.AtEnd)) {
 			if animPtr := updateSessionFollowAnimation(vp, now); animPtr != nil {
 				setFollowAnim(*animPtr)
 			}
@@ -382,7 +388,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 				}
 			}
 			if !initRed {
-				setFollowAnim(ui.Animation{Spring: ui.SpringOptions{Duration: 220 * time.Millisecond}})
+				setFollowAnim(ui.Animation{Spring: ui.SpringOptions{Duration: 180 * time.Millisecond}})
 			}
 			vp.ListEl = listEl
 			ui.OnCleanup(func() {

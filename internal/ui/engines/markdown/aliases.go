@@ -33,47 +33,79 @@ func BlockKindMask(kinds ...parser.Kind) uint32 {
 }
 
 type (
-	Theme         = syntax.Theme
-	Color         = syntax.Color
-	HeadingStyle  = syntax.HeadingStyle
-	Reveal        = syntax.Reveal
-	RevealUnit    = syntax.RevealUnit
-	InlineObject  = syntax.InlineObject
-	HTMLAlign     = syntax.HTMLAlign
-	HTMLContainer = syntax.HTMLContainer
-	HTMLDetails   = syntax.HTMLDetails
-	revealState   = syntax.RevealState
-	revealMark    = syntax.RevealMark
-	para          = spans.Para
-	piece         = spans.Piece
-	spanStyle     = spans.Style
-	spanBuilder   = spans.Builder
-	runMark       = spans.RunMark
-	mathObject    = spans.MathObject
+	Theme            = syntax.Theme
+	Color            = syntax.Color
+	HeadingStyle     = syntax.HeadingStyle
+	Reveal           = syntax.Reveal
+	RevealUnit       = syntax.RevealUnit
+	StreamEffectKind = syntax.StreamEffectKind
+	StreamUnitKind   = syntax.StreamUnitKind
+	SoftEdgeParams   = syntax.SoftEdgeParams
+	DecodeParams     = syntax.DecodeParams
+	PixelTrailParams = syntax.PixelTrailParams
+	BlurInParams     = syntax.BlurInParams
+	RiseParams       = syntax.RiseParams
+	StreamTextConfig = syntax.StreamTextConfig
+	InlineObject     = syntax.InlineObject
+	HTMLAlign        = syntax.HTMLAlign
+	HTMLContainer    = syntax.HTMLContainer
+	HTMLDetails      = syntax.HTMLDetails
+	revealState      = syntax.RevealState
+	revealMark       = syntax.RevealMark
+	para             = spans.Para
+	piece            = spans.Piece
+	spanStyle        = spans.Style
+	spanBuilder      = spans.Builder
+	runMark          = spans.RunMark
+	mathObject       = spans.MathObject
 )
 
 const (
-	ByWord          = syntax.ByWord
-	ByCharacter     = syntax.ByCharacter
-	BySentence      = syntax.BySentence
-	ByLine          = syntax.ByLine
-	ByParagraph     = syntax.ByParagraph
-	AtOnce          = syntax.AtOnce
-	HTMLAlignNone   = syntax.HTMLAlignNone
-	HTMLAlignLeft   = syntax.HTMLAlignLeft
-	HTMLAlignCenter = syntax.HTMLAlignCenter
-	HTMLAlignRight  = syntax.HTMLAlignRight
-	linkIconJoiner  = spans.LinkIconJoiner
+	ByWord                 = syntax.ByWord
+	ByCharacter            = syntax.ByCharacter
+	BySentence             = syntax.BySentence
+	ByLine                 = syntax.ByLine
+	ByParagraph            = syntax.ByParagraph
+	AtOnce                 = syntax.AtOnce
+	StreamEffectSoftEdge   = syntax.StreamEffectSoftEdge
+	StreamEffectDecode     = syntax.StreamEffectDecode
+	StreamEffectPixelTrail = syntax.StreamEffectPixelTrail
+	StreamEffectBlurIn     = syntax.StreamEffectBlurIn
+	StreamEffectRise       = syntax.StreamEffectRise
+	StreamUnitLetter       = syntax.StreamUnitLetter
+	StreamUnitWord         = syntax.StreamUnitWord
+	StreamUnitPhrase       = syntax.StreamUnitPhrase
+	StreamWaitBrand        = syntax.StreamWaitBrand
+	StreamWaitOrb          = syntax.StreamWaitOrb
+	StreamWaitRose         = syntax.StreamWaitRose
+	StreamWaitOrbit        = syntax.StreamWaitOrbit
+	StreamWaitPulse        = syntax.StreamWaitPulse
+	HTMLAlignNone          = syntax.HTMLAlignNone
+	HTMLAlignLeft          = syntax.HTMLAlignLeft
+	HTMLAlignCenter        = syntax.HTMLAlignCenter
+	HTMLAlignRight         = syntax.HTMLAlignRight
+	linkIconJoiner         = spans.LinkIconJoiner
 )
 
 var (
-	DefaultTheme         = syntax.DefaultTheme
-	DefaultReveal        = syntax.DefaultReveal
-	ParseHTMLContainer   = syntax.ParseHTMLContainer
-	ParseHTMLDetails     = syntax.ParseHTMLDetails
-	IsPlausibleFileCode  = syntax.IsPlausibleFileCode
-	SplitFilePathAndLine = syntax.SplitFilePathAndLine
-	FormatPathWithLine   = syntax.FormatPathWithLine
+	DefaultTheme            = syntax.DefaultTheme
+	DefaultReveal           = syntax.DefaultReveal
+	AllStreamEffects        = syntax.AllStreamEffects
+	AllStreamUnits          = syntax.AllStreamUnits
+	AllStreamWaitIndicators = syntax.AllStreamWaitIndicators
+	DefaultSoftEdgeParams   = syntax.DefaultSoftEdgeParams
+	DefaultDecodeParams     = syntax.DefaultDecodeParams
+	DefaultPixelTrailParams = syntax.DefaultPixelTrailParams
+	DefaultBlurInParams     = syntax.DefaultBlurInParams
+	DefaultRiseParams       = syntax.DefaultRiseParams
+	DefaultStreamTextConfig = syntax.DefaultStreamTextConfig
+	NormalizeStreamEffect   = syntax.NormalizeStreamEffect
+	NormalizeWaitIndicator  = syntax.NormalizeWaitIndicator
+	ParseHTMLContainer      = syntax.ParseHTMLContainer
+	ParseHTMLDetails        = syntax.ParseHTMLDetails
+	IsPlausibleFileCode     = syntax.IsPlausibleFileCode
+	SplitFilePathAndLine    = syntax.SplitFilePathAndLine
+	FormatPathWithLine      = syntax.FormatPathWithLine
 
 	resolve            = syntax.Resolve
 	detailsOpenDelta   = syntax.DetailsOpenDelta

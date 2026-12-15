@@ -8045,13 +8045,13 @@ func (msgs Messages) ChatHistoryPosition(current int, total int) string {
 	return Catalog.Format(msgs.locale, "chatHistoryPosition", map[string]any{"current": current, "total": total})
 }
 
-// ChatComposerPlaceholder says "输入消息，/ 命令，$ 技能，@ 引用"
+// ChatComposerPlaceholder says "想到什么直接说，/ 命令、$ 技能、@ 引用随手可用"
 // in the language the app shows.
 func ChatComposerPlaceholder() string {
 	return i18n.Say(func(l string) string { return In(l).ChatComposerPlaceholder() })
 }
 
-// ChatComposerPlaceholder says "输入消息，/ 命令，$ 技能，@ 引用"
+// ChatComposerPlaceholder says "想到什么直接说，/ 命令、$ 技能、@ 引用随手可用"
 // in the language of msgs.
 func (msgs Messages) ChatComposerPlaceholder() string {
 	return Catalog.Format(msgs.locale, "chatComposerPlaceholder", nil)
@@ -9221,13 +9221,13 @@ func (msgs Messages) PermFullConfirmTitle() string {
 	return Catalog.Format(msgs.locale, "permFullConfirmTitle", nil)
 }
 
-// PermFullConfirmDetail says "Plume 将直接执行操作，不再逐项请求批准。"
+// PermFullConfirmDetail says "Plume 将直接执行常规操作（含项目内 .env …"
 // in the language the app shows.
 func PermFullConfirmDetail() string {
 	return i18n.Say(func(l string) string { return In(l).PermFullConfirmDetail() })
 }
 
-// PermFullConfirmDetail says "Plume 将直接执行操作，不再逐项请求批准。"
+// PermFullConfirmDetail says "Plume 将直接执行常规操作（含项目内 .env …"
 // in the language of msgs.
 func (msgs Messages) PermFullConfirmDetail() string {
 	return Catalog.Format(msgs.locale, "permFullConfirmDetail", nil)
@@ -20293,6 +20293,18 @@ func (msgs Messages) LoopOutputLimit() string {
 	return Catalog.Format(msgs.locale, "loopOutputLimit", nil)
 }
 
+// LoopMaxStepsLimit says "单轮已达到最大执行步数上限，已暂停执行"
+// in the language the app shows.
+func LoopMaxStepsLimit() string {
+	return i18n.Say(func(l string) string { return In(l).LoopMaxStepsLimit() })
+}
+
+// LoopMaxStepsLimit says "单轮已达到最大执行步数上限，已暂停执行"
+// in the language of msgs.
+func (msgs Messages) LoopMaxStepsLimit() string {
+	return Catalog.Format(msgs.locale, "loopMaxStepsLimit", nil)
+}
+
 // LoopEmptyReplies says "模型连续返回空回复，本轮已结束"
 // in the language the app shows.
 func LoopEmptyReplies() string {
@@ -26049,6 +26061,54 @@ func (msgs Messages) BrowserCrashReload() string {
 	return Catalog.Format(msgs.locale, "browserCrashReload", nil)
 }
 
+// BrowserStopLoading says "停止加载"
+// in the language the app shows.
+func BrowserStopLoading() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStopLoading() })
+}
+
+// BrowserStopLoading says "停止加载"
+// in the language of msgs.
+func (msgs Messages) BrowserStopLoading() string {
+	return Catalog.Format(msgs.locale, "browserStopLoading", nil)
+}
+
+// BrowserLoadErrorTitle says "页面加载失败"
+// in the language the app shows.
+func BrowserLoadErrorTitle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserLoadErrorTitle() })
+}
+
+// BrowserLoadErrorTitle says "页面加载失败"
+// in the language of msgs.
+func (msgs Messages) BrowserLoadErrorTitle() string {
+	return Catalog.Format(msgs.locale, "browserLoadErrorTitle", nil)
+}
+
+// BrowserRedirectLoopNotice says "页面发生频繁自动刷新或重定向，已暂停加载"
+// in the language the app shows.
+func BrowserRedirectLoopNotice() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserRedirectLoopNotice() })
+}
+
+// BrowserRedirectLoopNotice says "页面发生频繁自动刷新或重定向，已暂停加载"
+// in the language of msgs.
+func (msgs Messages) BrowserRedirectLoopNotice() string {
+	return Catalog.Format(msgs.locale, "browserRedirectLoopNotice", nil)
+}
+
+// BrowserRedirectLoopRetry says "继续重试"
+// in the language the app shows.
+func BrowserRedirectLoopRetry() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserRedirectLoopRetry() })
+}
+
+// BrowserRedirectLoopRetry says "继续重试"
+// in the language of msgs.
+func (msgs Messages) BrowserRedirectLoopRetry() string {
+	return Catalog.Format(msgs.locale, "browserRedirectLoopRetry", nil)
+}
+
 // BrowserCmdOpen says "打开内置浏览器"
 // in the language the app shows.
 func BrowserCmdOpen() string {
@@ -26371,6 +26431,162 @@ func BrowserSettingsClearDataDone() string {
 // in the language of msgs.
 func (msgs Messages) BrowserSettingsClearDataDone() string {
 	return Catalog.Format(msgs.locale, "browserSettingsClearDataDone", nil)
+}
+
+// BrowserTabSearch says "搜索标签页…"
+// in the language the app shows.
+func BrowserTabSearch() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserTabSearch() })
+}
+
+// BrowserTabSearch says "搜索标签页…"
+// in the language of msgs.
+func (msgs Messages) BrowserTabSearch() string {
+	return Catalog.Format(msgs.locale, "browserTabSearch", nil)
+}
+
+// BrowserTabOverview says "标签页总览"
+// in the language the app shows.
+func BrowserTabOverview() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserTabOverview() })
+}
+
+// BrowserTabOverview says "标签页总览"
+// in the language of msgs.
+func (msgs Messages) BrowserTabOverview() string {
+	return Catalog.Format(msgs.locale, "browserTabOverview", nil)
+}
+
+// BrowserAgentsActiveCount says "{count} 个 Agent 运行中"
+// in the language the app shows.
+func BrowserAgentsActiveCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).BrowserAgentsActiveCount(count) })
+}
+
+// BrowserAgentsActiveCount says "{count} 个 Agent 运行中"
+// in the language of msgs.
+func (msgs Messages) BrowserAgentsActiveCount(count int) string {
+	return Catalog.Format(msgs.locale, "browserAgentsActiveCount", map[string]any{"count": count})
+}
+
+// BrowserAgentSection says "Agent 正在操作"
+// in the language the app shows.
+func BrowserAgentSection() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserAgentSection() })
+}
+
+// BrowserAgentSection says "Agent 正在操作"
+// in the language of msgs.
+func (msgs Messages) BrowserAgentSection() string {
+	return Catalog.Format(msgs.locale, "browserAgentSection", nil)
+}
+
+// BrowserTabsSection says "全部标签页"
+// in the language the app shows.
+func BrowserTabsSection() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserTabsSection() })
+}
+
+// BrowserTabsSection says "全部标签页"
+// in the language of msgs.
+func (msgs Messages) BrowserTabsSection() string {
+	return Catalog.Format(msgs.locale, "browserTabsSection", nil)
+}
+
+// BrowserAgentPhaseActing says "操作中"
+// in the language the app shows.
+func BrowserAgentPhaseActing() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserAgentPhaseActing() })
+}
+
+// BrowserAgentPhaseActing says "操作中"
+// in the language of msgs.
+func (msgs Messages) BrowserAgentPhaseActing() string {
+	return Catalog.Format(msgs.locale, "browserAgentPhaseActing", nil)
+}
+
+// BrowserAgentPhaseThinking says "思考中"
+// in the language the app shows.
+func BrowserAgentPhaseThinking() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserAgentPhaseThinking() })
+}
+
+// BrowserAgentPhaseThinking says "思考中"
+// in the language of msgs.
+func (msgs Messages) BrowserAgentPhaseThinking() string {
+	return Catalog.Format(msgs.locale, "browserAgentPhaseThinking", nil)
+}
+
+// BrowserAgentPhaseQueued says "排队中"
+// in the language the app shows.
+func BrowserAgentPhaseQueued() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserAgentPhaseQueued() })
+}
+
+// BrowserAgentPhaseQueued says "排队中"
+// in the language of msgs.
+func (msgs Messages) BrowserAgentPhaseQueued() string {
+	return Catalog.Format(msgs.locale, "browserAgentPhaseQueued", nil)
+}
+
+// BrowserAgentStopOne says "停止该 Agent"
+// in the language the app shows.
+func BrowserAgentStopOne() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserAgentStopOne() })
+}
+
+// BrowserAgentStopOne says "停止该 Agent"
+// in the language of msgs.
+func (msgs Messages) BrowserAgentStopOne() string {
+	return Catalog.Format(msgs.locale, "browserAgentStopOne", nil)
+}
+
+// BrowserAgentStopAll says "停止全部"
+// in the language the app shows.
+func BrowserAgentStopAll() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserAgentStopAll() })
+}
+
+// BrowserAgentStopAll says "停止全部"
+// in the language of msgs.
+func (msgs Messages) BrowserAgentStopAll() string {
+	return Catalog.Format(msgs.locale, "browserAgentStopAll", nil)
+}
+
+// BrowserCloseOtherTabs says "关闭其他标签页"
+// in the language the app shows.
+func BrowserCloseOtherTabs() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserCloseOtherTabs() })
+}
+
+// BrowserCloseOtherTabs says "关闭其他标签页"
+// in the language of msgs.
+func (msgs Messages) BrowserCloseOtherTabs() string {
+	return Catalog.Format(msgs.locale, "browserCloseOtherTabs", nil)
+}
+
+// BrowserTabCount says "{count} 个标签页"
+// in the language the app shows.
+func BrowserTabCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).BrowserTabCount(count) })
+}
+
+// BrowserTabCount says "{count} 个标签页"
+// in the language of msgs.
+func (msgs Messages) BrowserTabCount(count int) string {
+	return Catalog.Format(msgs.locale, "browserTabCount", map[string]any{"count": count})
+}
+
+// BrowserTabNoMatch says "没有匹配的标签页"
+// in the language the app shows.
+func BrowserTabNoMatch() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserTabNoMatch() })
+}
+
+// BrowserTabNoMatch says "没有匹配的标签页"
+// in the language of msgs.
+func (msgs Messages) BrowserTabNoMatch() string {
+	return Catalog.Format(msgs.locale, "browserTabNoMatch", nil)
 }
 
 // PreviewWebPluginName says "交互网页预览"
@@ -38065,13 +38281,13 @@ func (msgs Messages) DiagTasksTitle() string {
 	return Catalog.Format(msgs.locale, "diagTasksTitle", nil)
 }
 
-// DiagTaskEmpty says "还没有后台任务或子 Agent"
+// DiagTaskEmpty says "还没有后台任务或子智能体"
 // in the language the app shows.
 func DiagTaskEmpty() string {
 	return i18n.Say(func(l string) string { return In(l).DiagTaskEmpty() })
 }
 
-// DiagTaskEmpty says "还没有后台任务或子 Agent"
+// DiagTaskEmpty says "还没有后台任务或子智能体"
 // in the language of msgs.
 func (msgs Messages) DiagTaskEmpty() string {
 	return Catalog.Format(msgs.locale, "diagTaskEmpty", nil)
@@ -38185,13 +38401,13 @@ func (msgs Messages) DiagQueued() string {
 	return Catalog.Format(msgs.locale, "diagQueued", nil)
 }
 
-// DiagSubagent says "子 Agent"
+// DiagSubagent says "子智能体"
 // in the language the app shows.
 func DiagSubagent() string {
 	return i18n.Say(func(l string) string { return In(l).DiagSubagent() })
 }
 
-// DiagSubagent says "子 Agent"
+// DiagSubagent says "子智能体"
 // in the language of msgs.
 func (msgs Messages) DiagSubagent() string {
 	return Catalog.Format(msgs.locale, "diagSubagent", nil)
@@ -44413,25 +44629,25 @@ func (msgs Messages) SettingsCodeLetterSpacingDetail() string {
 	return Catalog.Format(msgs.locale, "settingsCodeLetterSpacingDetail", nil)
 }
 
-// ChatComposerPlaceholderSteerCompact says "正在生成…（Enter 插话 · Esc 停止）"
+// ChatComposerPlaceholderSteerCompact says "Enter 插话，Esc 停止"
 // in the language the app shows.
 func ChatComposerPlaceholderSteerCompact() string {
 	return i18n.Say(func(l string) string { return In(l).ChatComposerPlaceholderSteerCompact() })
 }
 
-// ChatComposerPlaceholderSteerCompact says "正在生成…（Enter 插话 · Esc 停止）"
+// ChatComposerPlaceholderSteerCompact says "Enter 插话，Esc 停止"
 // in the language of msgs.
 func (msgs Messages) ChatComposerPlaceholderSteerCompact() string {
 	return Catalog.Format(msgs.locale, "chatComposerPlaceholderSteerCompact", nil)
 }
 
-// ChatComposerPlaceholderSteerFull says "正在生成…（Enter 插进这一轮，⌘/Ctrl+Enter 排进下一轮，Esc 停止）"
+// ChatComposerPlaceholderSteerFull says "Enter 插话，⌘/Ctrl+Enter 排队，Esc 停止"
 // in the language the app shows.
 func ChatComposerPlaceholderSteerFull() string {
 	return i18n.Say(func(l string) string { return In(l).ChatComposerPlaceholderSteerFull() })
 }
 
-// ChatComposerPlaceholderSteerFull says "正在生成…（Enter 插进这一轮，⌘/Ctrl+Enter 排进下一轮，Esc 停止）"
+// ChatComposerPlaceholderSteerFull says "Enter 插话，⌘/Ctrl+Enter 排队，Esc 停止"
 // in the language of msgs.
 func (msgs Messages) ChatComposerPlaceholderSteerFull() string {
 	return Catalog.Format(msgs.locale, "chatComposerPlaceholderSteerFull", nil)
@@ -44735,4 +44951,1564 @@ func BackdropDropUnsupportedToast() string {
 // in the language of msgs.
 func (msgs Messages) BackdropDropUnsupportedToast() string {
 	return Catalog.Format(msgs.locale, "backdropDropUnsupportedToast", nil)
+}
+
+// SettingsNavStreaming says "流式对话"
+// in the language the app shows.
+func SettingsNavStreaming() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavStreaming() })
+}
+
+// SettingsNavStreaming says "流式对话"
+// in the language of msgs.
+func (msgs Messages) SettingsNavStreaming() string {
+	return Catalog.Format(msgs.locale, "settingsNavStreaming", nil)
+}
+
+// SettingsStreamingTitle says "流式对话效果"
+// in the language the app shows.
+func SettingsStreamingTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingTitle() })
+}
+
+// SettingsStreamingTitle says "流式对话效果"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingTitle() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingTitle", nil)
+}
+
+// SettingsStreamingSubtitle says "实时预览并微调 AI …"
+// in the language the app shows.
+func SettingsStreamingSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingSubtitle() })
+}
+
+// SettingsStreamingSubtitle says "实时预览并微调 AI …"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingSubtitle", nil)
+}
+
+// SettingsStreamingEffectSoftEdge says "柔边渐显"
+// in the language the app shows.
+func SettingsStreamingEffectSoftEdge() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectSoftEdge() })
+}
+
+// SettingsStreamingEffectSoftEdge says "柔边渐显"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectSoftEdge() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectSoftEdge", nil)
+}
+
+// SettingsStreamingEffectSoftEdgeDesc says "一道彩色渐变领跑在文字最前沿，让新字出现得柔和自然。"
+// in the language the app shows.
+func SettingsStreamingEffectSoftEdgeDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectSoftEdgeDesc() })
+}
+
+// SettingsStreamingEffectSoftEdgeDesc says "一道彩色渐变领跑在文字最前沿，让新字出现得柔和自然。"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectSoftEdgeDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectSoftEdgeDesc", nil)
+}
+
+// SettingsStreamingEffectDecode says "字符解码"
+// in the language the app shows.
+func SettingsStreamingEffectDecode() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectDecode() })
+}
+
+// SettingsStreamingEffectDecode says "字符解码"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectDecode() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectDecode", nil)
+}
+
+// SettingsStreamingEffectDecodeDesc says "尾部若干字符以微弱彩色替身闪烁解码，适合智能体与代码输出。"
+// in the language the app shows.
+func SettingsStreamingEffectDecodeDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectDecodeDesc() })
+}
+
+// SettingsStreamingEffectDecodeDesc says "尾部若干字符以微弱彩色替身闪烁解码，适合智能体与代码输出。"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectDecodeDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectDecodeDesc", nil)
+}
+
+// SettingsStreamingEffectPixelTrail says "像素拖尾"
+// in the language the app shows.
+func SettingsStreamingEffectPixelTrail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectPixelTrail() })
+}
+
+// SettingsStreamingEffectPixelTrail says "像素拖尾"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectPixelTrail() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectPixelTrail", nil)
+}
+
+// SettingsStreamingEffectPixelTrailDesc says "新字以轻盈像素块抵达并脱落几颗碎块，随后迅速清晰定格。"
+// in the language the app shows.
+func SettingsStreamingEffectPixelTrailDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectPixelTrailDesc() })
+}
+
+// SettingsStreamingEffectPixelTrailDesc says "新字以轻盈像素块抵达并脱落几颗碎块，随后迅速清晰定格。"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectPixelTrailDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectPixelTrailDesc", nil)
+}
+
+// SettingsStreamingEffectBlurIn says "模糊聚焦"
+// in the language the app shows.
+func SettingsStreamingEffectBlurIn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectBlurIn() })
+}
+
+// SettingsStreamingEffectBlurIn says "模糊聚焦"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectBlurIn() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectBlurIn", nil)
+}
+
+// SettingsStreamingEffectBlurInDesc says "每个字在落位处从柔焦迅速变得清晰，克制安静的默认方案。"
+// in the language the app shows.
+func SettingsStreamingEffectBlurInDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectBlurInDesc() })
+}
+
+// SettingsStreamingEffectBlurInDesc says "每个字在落位处从柔焦迅速变得清晰，克制安静的默认方案。"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectBlurInDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectBlurInDesc", nil)
+}
+
+// SettingsStreamingEffectRise says "轻盈上浮"
+// in the language the app shows.
+func SettingsStreamingEffectRise() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectRise() })
+}
+
+// SettingsStreamingEffectRise says "轻盈上浮"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectRise() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectRise", nil)
+}
+
+// SettingsStreamingEffectRiseDesc says "每句轻柔上浮归位并伴随轻微柔焦，最适合简短回复与标题。"
+// in the language the app shows.
+func SettingsStreamingEffectRiseDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingEffectRiseDesc() })
+}
+
+// SettingsStreamingEffectRiseDesc says "每句轻柔上浮归位并伴随轻微柔焦，最适合简短回复与标题。"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingEffectRiseDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingEffectRiseDesc", nil)
+}
+
+// SettingsStreamingParamEdge says "柔边长度"
+// in the language the app shows.
+func SettingsStreamingParamEdge() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamEdge() })
+}
+
+// SettingsStreamingParamEdge says "柔边长度"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamEdge() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamEdge", nil)
+}
+
+// SettingsStreamingParamTint says "着色强度"
+// in the language the app shows.
+func SettingsStreamingParamTint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamTint() })
+}
+
+// SettingsStreamingParamTint says "着色强度"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamTint() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamTint", nil)
+}
+
+// SettingsStreamingParamColours says "色相跨度"
+// in the language the app shows.
+func SettingsStreamingParamColours() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamColours() })
+}
+
+// SettingsStreamingParamColours says "色相跨度"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamColours() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamColours", nil)
+}
+
+// SettingsStreamingParamTail says "解码尾长"
+// in the language the app shows.
+func SettingsStreamingParamTail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamTail() })
+}
+
+// SettingsStreamingParamTail says "解码尾长"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamTail() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamTail", nil)
+}
+
+// SettingsStreamingParamFlicker says "闪烁间隔"
+// in the language the app shows.
+func SettingsStreamingParamFlicker() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamFlicker() })
+}
+
+// SettingsStreamingParamFlicker says "闪烁间隔"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamFlicker() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamFlicker", nil)
+}
+
+// SettingsStreamingParamStrength says "替身浓度"
+// in the language the app shows.
+func SettingsStreamingParamStrength() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamStrength() })
+}
+
+// SettingsStreamingParamStrength says "替身浓度"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamStrength() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamStrength", nil)
+}
+
+// SettingsStreamingParamWidth says "像素宽度"
+// in the language the app shows.
+func SettingsStreamingParamWidth() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamWidth() })
+}
+
+// SettingsStreamingParamWidth says "像素宽度"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamWidth() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamWidth", nil)
+}
+
+// SettingsStreamingParamPixel says "像素粒度"
+// in the language the app shows.
+func SettingsStreamingParamPixel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamPixel() })
+}
+
+// SettingsStreamingParamPixel says "像素粒度"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamPixel() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamPixel", nil)
+}
+
+// SettingsStreamingParamTone says "像素浓度"
+// in the language the app shows.
+func SettingsStreamingParamTone() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamTone() })
+}
+
+// SettingsStreamingParamTone says "像素浓度"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamTone() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamTone", nil)
+}
+
+// SettingsStreamingParamParticles says "脱落粒子"
+// in the language the app shows.
+func SettingsStreamingParamParticles() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamParticles() })
+}
+
+// SettingsStreamingParamParticles says "脱落粒子"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamParticles() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamParticles", nil)
+}
+
+// SettingsStreamingParamDuration says "过渡时长"
+// in the language the app shows.
+func SettingsStreamingParamDuration() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamDuration() })
+}
+
+// SettingsStreamingParamDuration says "过渡时长"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamDuration() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamDuration", nil)
+}
+
+// SettingsStreamingParamBlur says "模糊半径"
+// in the language the app shows.
+func SettingsStreamingParamBlur() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamBlur() })
+}
+
+// SettingsStreamingParamBlur says "模糊半径"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamBlur() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamBlur", nil)
+}
+
+// SettingsStreamingParamDistance says "上浮距离"
+// in the language the app shows.
+func SettingsStreamingParamDistance() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamDistance() })
+}
+
+// SettingsStreamingParamDistance says "上浮距离"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamDistance() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamDistance", nil)
+}
+
+// SettingsStreamingParamUnit says "入场粒度"
+// in the language the app shows.
+func SettingsStreamingParamUnit() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamUnit() })
+}
+
+// SettingsStreamingParamUnit says "入场粒度"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamUnit() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamUnit", nil)
+}
+
+// SettingsStreamingParamSpeed says "输出速率"
+// in the language the app shows.
+func SettingsStreamingParamSpeed() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingParamSpeed() })
+}
+
+// SettingsStreamingParamSpeed says "输出速率"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingParamSpeed() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingParamSpeed", nil)
+}
+
+// SettingsStreamingUnitLetter says "逐字"
+// in the language the app shows.
+func SettingsStreamingUnitLetter() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingUnitLetter() })
+}
+
+// SettingsStreamingUnitLetter says "逐字"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingUnitLetter() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingUnitLetter", nil)
+}
+
+// SettingsStreamingUnitWord says "逐词"
+// in the language the app shows.
+func SettingsStreamingUnitWord() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingUnitWord() })
+}
+
+// SettingsStreamingUnitWord says "逐词"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingUnitWord() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingUnitWord", nil)
+}
+
+// SettingsStreamingUnitPhrase says "逐句"
+// in the language the app shows.
+func SettingsStreamingUnitPhrase() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingUnitPhrase() })
+}
+
+// SettingsStreamingUnitPhrase says "逐句"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingUnitPhrase() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingUnitPhrase", nil)
+}
+
+// SettingsStreamingReplay says "重播"
+// in the language the app shows.
+func SettingsStreamingReplay() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingReplay() })
+}
+
+// SettingsStreamingReplay says "重播"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingReplay() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingReplay", nil)
+}
+
+// SettingsStreamingResetEffect says "恢复当前效果默认值"
+// in the language the app shows.
+func SettingsStreamingResetEffect() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingResetEffect() })
+}
+
+// SettingsStreamingResetEffect says "恢复当前效果默认值"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingResetEffect() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingResetEffect", nil)
+}
+
+// SettingsStreamingResetEffectToast says "已恢复当前效果默认参数"
+// in the language the app shows.
+func SettingsStreamingResetEffectToast() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingResetEffectToast() })
+}
+
+// SettingsStreamingResetEffectToast says "已恢复当前效果默认参数"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingResetEffectToast() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingResetEffectToast", nil)
+}
+
+// SettingsStreamingPreviewPromptZh says "写一段关于灯塔的短篇故事开头。"
+// in the language the app shows.
+func SettingsStreamingPreviewPromptZh() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingPreviewPromptZh() })
+}
+
+// SettingsStreamingPreviewPromptZh says "写一段关于灯塔的短篇故事开头。"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingPreviewPromptZh() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingPreviewPromptZh", nil)
+}
+
+// SettingsStreamingPreviewReplyZh says "…"
+// in the language the app shows.
+func SettingsStreamingPreviewReplyZh() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingPreviewReplyZh() })
+}
+
+// SettingsStreamingPreviewReplyZh says "…"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingPreviewReplyZh() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingPreviewReplyZh", nil)
+}
+
+// SettingsStreamingPreviewPromptEn says "Write the opening of a short story about a lighthouse."
+// in the language the app shows.
+func SettingsStreamingPreviewPromptEn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingPreviewPromptEn() })
+}
+
+// SettingsStreamingPreviewPromptEn says "Write the opening of a short story about a lighthouse."
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingPreviewPromptEn() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingPreviewPromptEn", nil)
+}
+
+// SettingsStreamingPreviewReplyEn says "The lighthouse had not been lit in forty years, yet every night at nine the keeper climbed the stairs. He wiped the g…"
+// in the language the app shows.
+func SettingsStreamingPreviewReplyEn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingPreviewReplyEn() })
+}
+
+// SettingsStreamingPreviewReplyEn says "The lighthouse had not been lit in forty years, yet every night at nine the keeper climbed the stairs. He wiped the g…"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingPreviewReplyEn() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingPreviewReplyEn", nil)
+}
+
+// SettingsStreamingPreviewPlaceholder says "继续追问"
+// in the language the app shows.
+func SettingsStreamingPreviewPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingPreviewPlaceholder() })
+}
+
+// SettingsStreamingPreviewPlaceholder says "继续追问"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingPreviewPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingPreviewPlaceholder", nil)
+}
+
+// SettingsStreamingPreviewThinking says "思考中"
+// in the language the app shows.
+func SettingsStreamingPreviewThinking() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingPreviewThinking() })
+}
+
+// SettingsStreamingPreviewThinking says "思考中"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingPreviewThinking() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingPreviewThinking", nil)
+}
+
+// SettingsStreamingPreviewThinkingEn says "Thinking"
+// in the language the app shows.
+func SettingsStreamingPreviewThinkingEn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingPreviewThinkingEn() })
+}
+
+// SettingsStreamingPreviewThinkingEn says "Thinking"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingPreviewThinkingEn() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingPreviewThinkingEn", nil)
+}
+
+// SettingsStreamingPreviewStopLabel says "停止预览流式输出"
+// in the language the app shows.
+func SettingsStreamingPreviewStopLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingPreviewStopLabel() })
+}
+
+// SettingsStreamingPreviewStopLabel says "停止预览流式输出"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingPreviewStopLabel() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingPreviewStopLabel", nil)
+}
+
+// SettingsStreamingPreviewSendLabel says "重新播放流式预览"
+// in the language the app shows.
+func SettingsStreamingPreviewSendLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingPreviewSendLabel() })
+}
+
+// SettingsStreamingPreviewSendLabel says "重新播放流式预览"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingPreviewSendLabel() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingPreviewSendLabel", nil)
+}
+
+// SettingsStreamingChatGroup says "真实对话联动"
+// in the language the app shows.
+func SettingsStreamingChatGroup() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingChatGroup() })
+}
+
+// SettingsStreamingChatGroup says "真实对话联动"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingChatGroup() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingChatGroup", nil)
+}
+
+// SettingsStreamingWaitIndicatorTitle says "流式等待动画"
+// in the language the app shows.
+func SettingsStreamingWaitIndicatorTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitIndicatorTitle() })
+}
+
+// SettingsStreamingWaitIndicatorTitle says "流式等待动画"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitIndicatorTitle() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitIndicatorTitle", nil)
+}
+
+// SettingsStreamingWaitIndicatorDetail says "模型首字到达前在运行行开头显示的动效标识，默认以当前模型 Logo …"
+// in the language the app shows.
+func SettingsStreamingWaitIndicatorDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitIndicatorDetail() })
+}
+
+// SettingsStreamingWaitIndicatorDetail says "模型首字到达前在运行行开头显示的动效标识，默认以当前模型 Logo …"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitIndicatorDetail() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitIndicatorDetail", nil)
+}
+
+// SettingsStreamingWaitBrand says "模型 Logo"
+// in the language the app shows.
+func SettingsStreamingWaitBrand() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitBrand() })
+}
+
+// SettingsStreamingWaitBrand says "模型 Logo"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitBrand() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitBrand", nil)
+}
+
+// SettingsStreamingWaitBrandDesc says "官方厂商徽标"
+// in the language the app shows.
+func SettingsStreamingWaitBrandDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitBrandDesc() })
+}
+
+// SettingsStreamingWaitBrandDesc says "官方厂商徽标"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitBrandDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitBrandDesc", nil)
+}
+
+// SettingsStreamingWaitOrb says "经典思考球"
+// in the language the app shows.
+func SettingsStreamingWaitOrb() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitOrb() })
+}
+
+// SettingsStreamingWaitOrb says "经典思考球"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitOrb() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitOrb", nil)
+}
+
+// SettingsStreamingWaitOrbDesc says "情绪点阵呼吸"
+// in the language the app shows.
+func SettingsStreamingWaitOrbDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitOrbDesc() })
+}
+
+// SettingsStreamingWaitOrbDesc says "情绪点阵呼吸"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitOrbDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitOrbDesc", nil)
+}
+
+// SettingsStreamingWaitRose says "三叶玫瑰"
+// in the language the app shows.
+func SettingsStreamingWaitRose() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitRose() })
+}
+
+// SettingsStreamingWaitRose says "三叶玫瑰"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitRose() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitRose", nil)
+}
+
+// SettingsStreamingWaitRoseDesc says "极坐标流光轨迹"
+// in the language the app shows.
+func SettingsStreamingWaitRoseDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitRoseDesc() })
+}
+
+// SettingsStreamingWaitRoseDesc says "极坐标流光轨迹"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitRoseDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitRoseDesc", nil)
+}
+
+// SettingsStreamingWaitOrbit says "双轨星环"
+// in the language the app shows.
+func SettingsStreamingWaitOrbit() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitOrbit() })
+}
+
+// SettingsStreamingWaitOrbit says "双轨星环"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitOrbit() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitOrbit", nil)
+}
+
+// SettingsStreamingWaitOrbitDesc says "双环对向流光"
+// in the language the app shows.
+func SettingsStreamingWaitOrbitDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitOrbitDesc() })
+}
+
+// SettingsStreamingWaitOrbitDesc says "双环对向流光"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitOrbitDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitOrbitDesc", nil)
+}
+
+// SettingsStreamingWaitPulse says "韵律矩阵"
+// in the language the app shows.
+func SettingsStreamingWaitPulse() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitPulse() })
+}
+
+// SettingsStreamingWaitPulse says "韵律矩阵"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitPulse() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitPulse", nil)
+}
+
+// SettingsStreamingWaitPulseDesc says "九点对角潮汐"
+// in the language the app shows.
+func SettingsStreamingWaitPulseDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingWaitPulseDesc() })
+}
+
+// SettingsStreamingWaitPulseDesc says "九点对角潮汐"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingWaitPulseDesc() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingWaitPulseDesc", nil)
+}
+
+// SettingsStreamingResetAllShort says "恢复默认"
+// in the language the app shows.
+func SettingsStreamingResetAllShort() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingResetAllShort() })
+}
+
+// SettingsStreamingResetAllShort says "恢复默认"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingResetAllShort() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingResetAllShort", nil)
+}
+
+// SettingsStreamingResetAllTitle says "恢复流式对话默认"
+// in the language the app shows.
+func SettingsStreamingResetAllTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingResetAllTitle() })
+}
+
+// SettingsStreamingResetAllTitle says "恢复流式对话默认"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingResetAllTitle() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingResetAllTitle", nil)
+}
+
+// SettingsStreamingResetAllDetail says "将全部 5 种入场效果的参数、粒度与速率恢复为初始推荐值。"
+// in the language the app shows.
+func SettingsStreamingResetAllDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingResetAllDetail() })
+}
+
+// SettingsStreamingResetAllDetail says "将全部 5 种入场效果的参数、粒度与速率恢复为初始推荐值。"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingResetAllDetail() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingResetAllDetail", nil)
+}
+
+// SettingsStreamingResetAllToast says "已恢复全部流式对话默认设置"
+// in the language the app shows.
+func SettingsStreamingResetAllToast() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingResetAllToast() })
+}
+
+// SettingsStreamingResetAllToast says "已恢复全部流式对话默认设置"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingResetAllToast() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingResetAllToast", nil)
+}
+
+// SettingsStreamingUnitChars says "字"
+// in the language the app shows.
+func SettingsStreamingUnitChars() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingUnitChars() })
+}
+
+// SettingsStreamingUnitChars says "字"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingUnitChars() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingUnitChars", nil)
+}
+
+// SettingsStreamingUnitEach says "颗"
+// in the language the app shows.
+func SettingsStreamingUnitEach() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingUnitEach() })
+}
+
+// SettingsStreamingUnitEach says "颗"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingUnitEach() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingUnitEach", nil)
+}
+
+// SettingsStreamingUnitChPerSec says "字/秒"
+// in the language the app shows.
+func SettingsStreamingUnitChPerSec() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStreamingUnitChPerSec() })
+}
+
+// SettingsStreamingUnitChPerSec says "字/秒"
+// in the language of msgs.
+func (msgs Messages) SettingsStreamingUnitChPerSec() string {
+	return Catalog.Format(msgs.locale, "settingsStreamingUnitChPerSec", nil)
+}
+
+// SettingsGeneralSubtitle says "配置界面语言、对话默认行为、权限边界、错误重试与系统桌面集成。"
+// in the language the app shows.
+func SettingsGeneralSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsGeneralSubtitle() })
+}
+
+// SettingsGeneralSubtitle says "配置界面语言、对话默认行为、权限边界、错误重试与系统桌面集成。"
+// in the language of msgs.
+func (msgs Messages) SettingsGeneralSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsGeneralSubtitle", nil)
+}
+
+// SettingsAppearanceSubtitle says "自定义明暗主题、强调色、界面对比度、排版字体与动效偏好。"
+// in the language the app shows.
+func SettingsAppearanceSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAppearanceSubtitle() })
+}
+
+// SettingsAppearanceSubtitle says "自定义明暗主题、强调色、界面对比度、排版字体与动效偏好。"
+// in the language of msgs.
+func (msgs Messages) SettingsAppearanceSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsAppearanceSubtitle", nil)
+}
+
+// SettingsPersonalizationSubtitle says "设定全局回复指令、身份准则预设与常用语气，让每次对话更契合你的习惯。"
+// in the language the app shows.
+func SettingsPersonalizationSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPersonalizationSubtitle() })
+}
+
+// SettingsPersonalizationSubtitle says "设定全局回复指令、身份准则预设与常用语气，让每次对话更契合你的习惯。"
+// in the language of msgs.
+func (msgs Messages) SettingsPersonalizationSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsPersonalizationSubtitle", nil)
+}
+
+// SettingsCommandsSubtitle says "管理用户级与项目级斜杠命令，统一查看可用命令与加载状态。"
+// in the language the app shows.
+func SettingsCommandsSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCommandsSubtitle() })
+}
+
+// SettingsCommandsSubtitle says "管理用户级与项目级斜杠命令，统一查看可用命令与加载状态。"
+// in the language of msgs.
+func (msgs Messages) SettingsCommandsSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsCommandsSubtitle", nil)
+}
+
+// SettingsStorageSubtitle says "查看本地 SQLite 会话库占用，按日期清理历史记录或导出全量数据。"
+// in the language the app shows.
+func SettingsStorageSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStorageSubtitle() })
+}
+
+// SettingsStorageSubtitle says "查看本地 SQLite 会话库占用，按日期清理历史记录或导出全量数据。"
+// in the language of msgs.
+func (msgs Messages) SettingsStorageSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsStorageSubtitle", nil)
+}
+
+// SettingsAboutSubtitle says "查看应用版本、运行环境与更新渠道设置，保持 Plume 处于最新状态。"
+// in the language the app shows.
+func SettingsAboutSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAboutSubtitle() })
+}
+
+// SettingsAboutSubtitle says "查看应用版本、运行环境与更新渠道设置，保持 Plume 处于最新状态。"
+// in the language of msgs.
+func (msgs Messages) SettingsAboutSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsAboutSubtitle", nil)
+}
+
+// SettingsArchivedSubtitle says "按项目浏览已归档的历史会话，支持搜索、筛选、恢复或批量彻底删除。"
+// in the language the app shows.
+func SettingsArchivedSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsArchivedSubtitle() })
+}
+
+// SettingsArchivedSubtitle says "按项目浏览已归档的历史会话，支持搜索、筛选、恢复或批量彻底删除。"
+// in the language of msgs.
+func (msgs Messages) SettingsArchivedSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsArchivedSubtitle", nil)
+}
+
+// SettingsModelsSubtitle says "管理模型服务商与密钥配置，启停可用模型并同步官方模型目录。"
+// in the language the app shows.
+func SettingsModelsSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsModelsSubtitle() })
+}
+
+// SettingsModelsSubtitle says "管理模型服务商与密钥配置，启停可用模型并同步官方模型目录。"
+// in the language of msgs.
+func (msgs Messages) SettingsModelsSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsModelsSubtitle", nil)
+}
+
+// BrowserStartMenuAddApp says "添加应用"
+// in the language the app shows.
+func BrowserStartMenuAddApp() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartMenuAddApp() })
+}
+
+// BrowserStartMenuAddApp says "添加应用"
+// in the language of msgs.
+func (msgs Messages) BrowserStartMenuAddApp() string {
+	return Catalog.Format(msgs.locale, "browserStartMenuAddApp", nil)
+}
+
+// BrowserStartMenuArrange says "整理图标"
+// in the language the app shows.
+func BrowserStartMenuArrange() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartMenuArrange() })
+}
+
+// BrowserStartMenuArrange says "整理图标"
+// in the language of msgs.
+func (msgs Messages) BrowserStartMenuArrange() string {
+	return Catalog.Format(msgs.locale, "browserStartMenuArrange", nil)
+}
+
+// BrowserStartMenuDoneArrange says "完成整理"
+// in the language the app shows.
+func BrowserStartMenuDoneArrange() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartMenuDoneArrange() })
+}
+
+// BrowserStartMenuDoneArrange says "完成整理"
+// in the language of msgs.
+func (msgs Messages) BrowserStartMenuDoneArrange() string {
+	return Catalog.Format(msgs.locale, "browserStartMenuDoneArrange", nil)
+}
+
+// BrowserStartMenuBackground says "设置背景"
+// in the language the app shows.
+func BrowserStartMenuBackground() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartMenuBackground() })
+}
+
+// BrowserStartMenuBackground says "设置背景"
+// in the language of msgs.
+func (msgs Messages) BrowserStartMenuBackground() string {
+	return Catalog.Format(msgs.locale, "browserStartMenuBackground", nil)
+}
+
+// BrowserStartMenuOpenApp says "打开"
+// in the language the app shows.
+func BrowserStartMenuOpenApp() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartMenuOpenApp() })
+}
+
+// BrowserStartMenuOpenApp says "打开"
+// in the language of msgs.
+func (msgs Messages) BrowserStartMenuOpenApp() string {
+	return Catalog.Format(msgs.locale, "browserStartMenuOpenApp", nil)
+}
+
+// BrowserStartMenuEditApp says "编辑应用"
+// in the language the app shows.
+func BrowserStartMenuEditApp() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartMenuEditApp() })
+}
+
+// BrowserStartMenuEditApp says "编辑应用"
+// in the language of msgs.
+func (msgs Messages) BrowserStartMenuEditApp() string {
+	return Catalog.Format(msgs.locale, "browserStartMenuEditApp", nil)
+}
+
+// BrowserStartMenuDeleteApp says "删除应用"
+// in the language the app shows.
+func BrowserStartMenuDeleteApp() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartMenuDeleteApp() })
+}
+
+// BrowserStartMenuDeleteApp says "删除应用"
+// in the language of msgs.
+func (msgs Messages) BrowserStartMenuDeleteApp() string {
+	return Catalog.Format(msgs.locale, "browserStartMenuDeleteApp", nil)
+}
+
+// BrowserStartArrangeBanner says "正在整理图标，拖拽可调整顺序"
+// in the language the app shows.
+func BrowserStartArrangeBanner() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartArrangeBanner() })
+}
+
+// BrowserStartArrangeBanner says "正在整理图标，拖拽可调整顺序"
+// in the language of msgs.
+func (msgs Messages) BrowserStartArrangeBanner() string {
+	return Catalog.Format(msgs.locale, "browserStartArrangeBanner", nil)
+}
+
+// BrowserStartArrangeDone says "完成"
+// in the language the app shows.
+func BrowserStartArrangeDone() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartArrangeDone() })
+}
+
+// BrowserStartArrangeDone says "完成"
+// in the language of msgs.
+func (msgs Messages) BrowserStartArrangeDone() string {
+	return Catalog.Format(msgs.locale, "browserStartArrangeDone", nil)
+}
+
+// BrowserStartEngineTitle says "切换搜索引擎"
+// in the language the app shows.
+func BrowserStartEngineTitle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineTitle() })
+}
+
+// BrowserStartEngineTitle says "切换搜索引擎"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineTitle() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineTitle", nil)
+}
+
+// BrowserStartEngineBing says "必应"
+// in the language the app shows.
+func BrowserStartEngineBing() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineBing() })
+}
+
+// BrowserStartEngineBing says "必应"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineBing() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineBing", nil)
+}
+
+// BrowserStartEngineGoogle says "Google"
+// in the language the app shows.
+func BrowserStartEngineGoogle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineGoogle() })
+}
+
+// BrowserStartEngineGoogle says "Google"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineGoogle() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineGoogle", nil)
+}
+
+// BrowserStartEngineAdd says "添加"
+// in the language the app shows.
+func BrowserStartEngineAdd() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineAdd() })
+}
+
+// BrowserStartEngineAdd says "添加"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineAdd() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineAdd", nil)
+}
+
+// BrowserStartEngineAddTitle says "添加搜索引擎"
+// in the language the app shows.
+func BrowserStartEngineAddTitle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineAddTitle() })
+}
+
+// BrowserStartEngineAddTitle says "添加搜索引擎"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineAddTitle() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineAddTitle", nil)
+}
+
+// BrowserStartEngineNameLabel says "引擎名称"
+// in the language the app shows.
+func BrowserStartEngineNameLabel() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineNameLabel() })
+}
+
+// BrowserStartEngineNameLabel says "引擎名称"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineNameLabel() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineNameLabel", nil)
+}
+
+// BrowserStartEngineNamePlaceholder says "例如 DuckDuckGo / Perplexity"
+// in the language the app shows.
+func BrowserStartEngineNamePlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineNamePlaceholder() })
+}
+
+// BrowserStartEngineNamePlaceholder says "例如 DuckDuckGo / Perplexity"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineNamePlaceholder", nil)
+}
+
+// BrowserStartEngineURLTitle says "搜索 URL 模板"
+// in the language the app shows.
+func BrowserStartEngineURLTitle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineURLTitle() })
+}
+
+// BrowserStartEngineURLTitle says "搜索 URL 模板"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineURLTitle() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineURLTitle", nil)
+}
+
+// BrowserStartEngineURLPlaceholder says "https://example.com/search?q=%s"
+// in the language the app shows.
+func BrowserStartEngineURLPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineURLPlaceholder() })
+}
+
+// BrowserStartEngineURLPlaceholder says "https://example.com/search?q=%s"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineURLPlaceholder() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineURLPlaceholder", nil)
+}
+
+// BrowserStartEngineURLHint says "使用 %s 代表搜索关键词"
+// in the language the app shows.
+func BrowserStartEngineURLHint() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineURLHint() })
+}
+
+// BrowserStartEngineURLHint says "使用 %s 代表搜索关键词"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineURLHint() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineURLHint", nil)
+}
+
+// BrowserStartEngineRemoveTip says "删除该自定义搜索引擎"
+// in the language the app shows.
+func BrowserStartEngineRemoveTip() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineRemoveTip() })
+}
+
+// BrowserStartEngineRemoveTip says "删除该自定义搜索引擎"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineRemoveTip() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineRemoveTip", nil)
+}
+
+// BrowserStartEngineInvalid says "请填写引擎名称与有效的 http/https 搜索地址"
+// in the language the app shows.
+func BrowserStartEngineInvalid() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartEngineInvalid() })
+}
+
+// BrowserStartEngineInvalid says "请填写引擎名称与有效的 http/https 搜索地址"
+// in the language of msgs.
+func (msgs Messages) BrowserStartEngineInvalid() string {
+	return Catalog.Format(msgs.locale, "browserStartEngineInvalid", nil)
+}
+
+// BrowserStartAppAddTitle says "添加应用"
+// in the language the app shows.
+func BrowserStartAppAddTitle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppAddTitle() })
+}
+
+// BrowserStartAppAddTitle says "添加应用"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppAddTitle() string {
+	return Catalog.Format(msgs.locale, "browserStartAppAddTitle", nil)
+}
+
+// BrowserStartAppEditTitle says "编辑应用"
+// in the language the app shows.
+func BrowserStartAppEditTitle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppEditTitle() })
+}
+
+// BrowserStartAppEditTitle says "编辑应用"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppEditTitle() string {
+	return Catalog.Format(msgs.locale, "browserStartAppEditTitle", nil)
+}
+
+// BrowserStartAppURLLabel says "网址"
+// in the language the app shows.
+func BrowserStartAppURLLabel() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppURLLabel() })
+}
+
+// BrowserStartAppURLLabel says "网址"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppURLLabel() string {
+	return Catalog.Format(msgs.locale, "browserStartAppURLLabel", nil)
+}
+
+// BrowserStartAppURLPlaceholder says "https://example.com"
+// in the language the app shows.
+func BrowserStartAppURLPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppURLPlaceholder() })
+}
+
+// BrowserStartAppURLPlaceholder says "https://example.com"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppURLPlaceholder() string {
+	return Catalog.Format(msgs.locale, "browserStartAppURLPlaceholder", nil)
+}
+
+// BrowserStartAppFetchIcon says "获取图标"
+// in the language the app shows.
+func BrowserStartAppFetchIcon() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppFetchIcon() })
+}
+
+// BrowserStartAppFetchIcon says "获取图标"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppFetchIcon() string {
+	return Catalog.Format(msgs.locale, "browserStartAppFetchIcon", nil)
+}
+
+// BrowserStartAppFetching says "获取中…"
+// in the language the app shows.
+func BrowserStartAppFetching() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppFetching() })
+}
+
+// BrowserStartAppFetching says "获取中…"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppFetching() string {
+	return Catalog.Format(msgs.locale, "browserStartAppFetching", nil)
+}
+
+// BrowserStartAppFetchDone says "已获取站点图标"
+// in the language the app shows.
+func BrowserStartAppFetchDone() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppFetchDone() })
+}
+
+// BrowserStartAppFetchDone says "已获取站点图标"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppFetchDone() string {
+	return Catalog.Format(msgs.locale, "browserStartAppFetchDone", nil)
+}
+
+// BrowserStartAppFetchFailed says "未能获取站点图标，已使用文字图标"
+// in the language the app shows.
+func BrowserStartAppFetchFailed() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppFetchFailed() })
+}
+
+// BrowserStartAppFetchFailed says "未能获取站点图标，已使用文字图标"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppFetchFailed() string {
+	return Catalog.Format(msgs.locale, "browserStartAppFetchFailed", nil)
+}
+
+// BrowserStartAppNameLabel says "名称"
+// in the language the app shows.
+func BrowserStartAppNameLabel() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppNameLabel() })
+}
+
+// BrowserStartAppNameLabel says "名称"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppNameLabel() string {
+	return Catalog.Format(msgs.locale, "browserStartAppNameLabel", nil)
+}
+
+// BrowserStartAppNamePlaceholder says "网站名称"
+// in the language the app shows.
+func BrowserStartAppNamePlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppNamePlaceholder() })
+}
+
+// BrowserStartAppNamePlaceholder says "网站名称"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppNamePlaceholder() string {
+	return Catalog.Format(msgs.locale, "browserStartAppNamePlaceholder", nil)
+}
+
+// BrowserStartAppIconLabel says "图标"
+// in the language the app shows.
+func BrowserStartAppIconLabel() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppIconLabel() })
+}
+
+// BrowserStartAppIconLabel says "图标"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppIconLabel() string {
+	return Catalog.Format(msgs.locale, "browserStartAppIconLabel", nil)
+}
+
+// BrowserStartAppIconAuto says "自动"
+// in the language the app shows.
+func BrowserStartAppIconAuto() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppIconAuto() })
+}
+
+// BrowserStartAppIconAuto says "自动"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppIconAuto() string {
+	return Catalog.Format(msgs.locale, "browserStartAppIconAuto", nil)
+}
+
+// BrowserStartAppIconText says "文字图标"
+// in the language the app shows.
+func BrowserStartAppIconText() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppIconText() })
+}
+
+// BrowserStartAppIconText says "文字图标"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppIconText() string {
+	return Catalog.Format(msgs.locale, "browserStartAppIconText", nil)
+}
+
+// BrowserStartAppIconUpload says "上传图片"
+// in the language the app shows.
+func BrowserStartAppIconUpload() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppIconUpload() })
+}
+
+// BrowserStartAppIconUpload says "上传图片"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppIconUpload() string {
+	return Catalog.Format(msgs.locale, "browserStartAppIconUpload", nil)
+}
+
+// BrowserStartAppIconTextLabel says "图标文字"
+// in the language the app shows.
+func BrowserStartAppIconTextLabel() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppIconTextLabel() })
+}
+
+// BrowserStartAppIconTextLabel says "图标文字"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppIconTextLabel() string {
+	return Catalog.Format(msgs.locale, "browserStartAppIconTextLabel", nil)
+}
+
+// BrowserStartAppIconTextPlaceholder says "1–3 个字符"
+// in the language the app shows.
+func BrowserStartAppIconTextPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppIconTextPlaceholder() })
+}
+
+// BrowserStartAppIconTextPlaceholder says "1–3 个字符"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppIconTextPlaceholder() string {
+	return Catalog.Format(msgs.locale, "browserStartAppIconTextPlaceholder", nil)
+}
+
+// BrowserStartAppIconColorLabel says "图标底色"
+// in the language the app shows.
+func BrowserStartAppIconColorLabel() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppIconColorLabel() })
+}
+
+// BrowserStartAppIconColorLabel says "图标底色"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppIconColorLabel() string {
+	return Catalog.Format(msgs.locale, "browserStartAppIconColorLabel", nil)
+}
+
+// BrowserStartAppUploadBtn says "选择本地图片"
+// in the language the app shows.
+func BrowserStartAppUploadBtn() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppUploadBtn() })
+}
+
+// BrowserStartAppUploadBtn says "选择本地图片"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppUploadBtn() string {
+	return Catalog.Format(msgs.locale, "browserStartAppUploadBtn", nil)
+}
+
+// BrowserStartAppInvalid says "请填写有效的网址和名称"
+// in the language the app shows.
+func BrowserStartAppInvalid() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartAppInvalid() })
+}
+
+// BrowserStartAppInvalid says "请填写有效的网址和名称"
+// in the language of msgs.
+func (msgs Messages) BrowserStartAppInvalid() string {
+	return Catalog.Format(msgs.locale, "browserStartAppInvalid", nil)
+}
+
+// BrowserStartDeleteConfirmTitle says "删除「{name}」？"
+// in the language the app shows.
+func BrowserStartDeleteConfirmTitle(name string) string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartDeleteConfirmTitle(name) })
+}
+
+// BrowserStartDeleteConfirmTitle says "删除「{name}」？"
+// in the language of msgs.
+func (msgs Messages) BrowserStartDeleteConfirmTitle(name string) string {
+	return Catalog.Format(msgs.locale, "browserStartDeleteConfirmTitle", map[string]any{"name": name})
+}
+
+// BrowserStartDeleteConfirmDetail says "将从起始页快速导航中移除该应用图标，不会影响已保存的书签。"
+// in the language the app shows.
+func BrowserStartDeleteConfirmDetail() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartDeleteConfirmDetail() })
+}
+
+// BrowserStartDeleteConfirmDetail says "将从起始页快速导航中移除该应用图标，不会影响已保存的书签。"
+// in the language of msgs.
+func (msgs Messages) BrowserStartDeleteConfirmDetail() string {
+	return Catalog.Format(msgs.locale, "browserStartDeleteConfirmDetail", nil)
+}
+
+// BrowserStartBgTitle says "起始页背景"
+// in the language the app shows.
+func BrowserStartBgTitle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgTitle() })
+}
+
+// BrowserStartBgTitle says "起始页背景"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgTitle() string {
+	return Catalog.Format(msgs.locale, "browserStartBgTitle", nil)
+}
+
+// BrowserStartBgBtn says "背景"
+// in the language the app shows.
+func BrowserStartBgBtn() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgBtn() })
+}
+
+// BrowserStartBgBtn says "背景"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgBtn() string {
+	return Catalog.Format(msgs.locale, "browserStartBgBtn", nil)
+}
+
+// BrowserStartBgPresetLabel says "背景风格"
+// in the language the app shows.
+func BrowserStartBgPresetLabel() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgPresetLabel() })
+}
+
+// BrowserStartBgPresetLabel says "背景风格"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgPresetLabel() string {
+	return Catalog.Format(msgs.locale, "browserStartBgPresetLabel", nil)
+}
+
+// BrowserStartBgNone says "纯色"
+// in the language the app shows.
+func BrowserStartBgNone() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgNone() })
+}
+
+// BrowserStartBgNone says "纯色"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgNone() string {
+	return Catalog.Format(msgs.locale, "browserStartBgNone", nil)
+}
+
+// BrowserStartBgMist says "云缎"
+// in the language the app shows.
+func BrowserStartBgMist() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgMist() })
+}
+
+// BrowserStartBgMist says "云缎"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgMist() string {
+	return Catalog.Format(msgs.locale, "browserStartBgMist", nil)
+}
+
+// BrowserStartBgAurora says "晴空"
+// in the language the app shows.
+func BrowserStartBgAurora() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgAurora() })
+}
+
+// BrowserStartBgAurora says "晴空"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgAurora() string {
+	return Catalog.Format(msgs.locale, "browserStartBgAurora", nil)
+}
+
+// BrowserStartBgDawn says "暖桃"
+// in the language the app shows.
+func BrowserStartBgDawn() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgDawn() })
+}
+
+// BrowserStartBgDawn says "暖桃"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgDawn() string {
+	return Catalog.Format(msgs.locale, "browserStartBgDawn", nil)
+}
+
+// BrowserStartBgForest says "薄荷"
+// in the language the app shows.
+func BrowserStartBgForest() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgForest() })
+}
+
+// BrowserStartBgForest says "薄荷"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgForest() string {
+	return Catalog.Format(msgs.locale, "browserStartBgForest", nil)
+}
+
+// BrowserStartBgCustomLabel says "自定义背景图"
+// in the language the app shows.
+func BrowserStartBgCustomLabel() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgCustomLabel() })
+}
+
+// BrowserStartBgCustomLabel says "自定义背景图"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgCustomLabel() string {
+	return Catalog.Format(msgs.locale, "browserStartBgCustomLabel", nil)
+}
+
+// BrowserStartBgUpload says "上传本地图片"
+// in the language the app shows.
+func BrowserStartBgUpload() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgUpload() })
+}
+
+// BrowserStartBgUpload says "上传本地图片"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgUpload() string {
+	return Catalog.Format(msgs.locale, "browserStartBgUpload", nil)
+}
+
+// BrowserStartBgBlurToggle says "背景虚化"
+// in the language the app shows.
+func BrowserStartBgBlurToggle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgBlurToggle() })
+}
+
+// BrowserStartBgBlurToggle says "背景虚化"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgBlurToggle() string {
+	return Catalog.Format(msgs.locale, "browserStartBgBlurToggle", nil)
+}
+
+// BrowserStartBgBlurLevel says "虚化程度"
+// in the language the app shows.
+func BrowserStartBgBlurLevel() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgBlurLevel() })
+}
+
+// BrowserStartBgBlurLevel says "虚化程度"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgBlurLevel() string {
+	return Catalog.Format(msgs.locale, "browserStartBgBlurLevel", nil)
+}
+
+// BrowserStartBgBlurLight says "轻柔"
+// in the language the app shows.
+func BrowserStartBgBlurLight() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgBlurLight() })
+}
+
+// BrowserStartBgBlurLight says "轻柔"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgBlurLight() string {
+	return Catalog.Format(msgs.locale, "browserStartBgBlurLight", nil)
+}
+
+// BrowserStartBgBlurMedium says "标准"
+// in the language the app shows.
+func BrowserStartBgBlurMedium() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgBlurMedium() })
+}
+
+// BrowserStartBgBlurMedium says "标准"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgBlurMedium() string {
+	return Catalog.Format(msgs.locale, "browserStartBgBlurMedium", nil)
+}
+
+// BrowserStartBgBlurHeavy says "浓雾"
+// in the language the app shows.
+func BrowserStartBgBlurHeavy() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgBlurHeavy() })
+}
+
+// BrowserStartBgBlurHeavy says "浓雾"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgBlurHeavy() string {
+	return Catalog.Format(msgs.locale, "browserStartBgBlurHeavy", nil)
+}
+
+// BrowserStartBgReset says "恢复默认"
+// in the language the app shows.
+func BrowserStartBgReset() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartBgReset() })
+}
+
+// BrowserStartBgReset says "恢复默认"
+// in the language of msgs.
+func (msgs Messages) BrowserStartBgReset() string {
+	return Catalog.Format(msgs.locale, "browserStartBgReset", nil)
+}
+
+// BrowserStartImagePickFailed says "读取图片失败：{reason}"
+// in the language the app shows.
+func BrowserStartImagePickFailed(reason string) string {
+	return i18n.Say(func(l string) string { return In(l).BrowserStartImagePickFailed(reason) })
+}
+
+// BrowserStartImagePickFailed says "读取图片失败：{reason}"
+// in the language of msgs.
+func (msgs Messages) BrowserStartImagePickFailed(reason string) string {
+	return Catalog.Format(msgs.locale, "browserStartImagePickFailed", map[string]any{"reason": reason})
 }

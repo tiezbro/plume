@@ -150,6 +150,7 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 	}
 	if a.CurrentID == "" {
 		deskwin.MigrateDraftPanelState(a, summary.ID)
+		shellbuiltin.MigrateDraftSession(a, summary.ID)
 		a.ActivePane().SessionID = summary.ID
 		a.CommitActiveSession(summary.ID)
 		a.History[a.HistoryIdx] = summary.ID

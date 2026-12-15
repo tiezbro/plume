@@ -72,6 +72,7 @@ func (a *view) buildModelsPage(m locales.Messages) {
 	r := theme.Reader()
 	a.resolveSelectedProvider()
 
+	// 模型设置是主从分栏工作台，顶部保持单行整合（左侧目录同步状态，右侧导入导出与添加供应商），避免挤占下方编辑器高度。
 	ui.Row().Key("models-page-header").Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
 		a.buildModelCatalogStatus(m)
 		transferOpenFn := func() bool {
@@ -143,7 +144,7 @@ func (a *view) buildModelsPage(m locales.Messages) {
 			s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
 			s.BorderWidth(1), s.Overflow(s.Clip),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RCard), s.Background(cur.Shell), s.BorderColor(cur.LineSoft))
+				return s.Of(s.Radius(cur.RCard), s.Background(cur.Shell), s.BorderColor(cur.LineSoft), theme.CardShadowAttr(cur.DarkMix))
 			}),
 		)
 		shell.Children(func() {

@@ -187,6 +187,14 @@ func (a *view) panelTabTooltipFor(tab *state.PanelTab, m locales.Messages) strin
 	if isBuiltinPanelKind(tab.Kind) {
 		return panelTabTooltip(tab, m)
 	}
+	if meta, ok := a.panelTabMeta(tab, m); ok {
+		if tip := strings.TrimSpace(meta.Tooltip); tip != "" {
+			return tip
+		}
+		if title := strings.TrimSpace(meta.Title); title != "" {
+			return title
+		}
+	}
 	if _, spec, ok := a.findPluginPanel(string(tab.Kind), m); ok {
 		if desc := strings.TrimSpace(spec.Description); desc != "" {
 			return desc
@@ -301,8 +309,10 @@ func (a *view) buildPluginPanelTabContent(tab *state.PanelTab, bodyW func() floa
 				)
 				return
 			}
-			if title := strings.TrimSpace(spec.Title); title != "" {
-				tab.Title = title
+			if strings.TrimSpace(tab.Title) == "" {
+				if title := strings.TrimSpace(spec.Title); title != "" {
+					tab.Title = title
+				}
 			}
 			curWin := a.currentWindow()
 			req := stateplugins.PanelBodyReq{

@@ -88,6 +88,16 @@ func ReadableInk(background, preferred s.Color) s.Color {
 	return white
 }
 
+// GlyphInk 返回状态圆盘图形（对勾、感叹号）的笔画色：白色对比达到 3∶1 即取白，否则退回黑。
+// 与 ReadableInk 的 4.5∶1 严格黑白择优分开：Ok/Danger 中深色底盘上黑色的数值对比更高，
+// 直接套用会在「彩盘亮勾」设计上画出暗勾，故此处固定偏好白色。
+func GlyphInk(background s.Color) s.Color {
+	if ContrastRatio(background, s.RGB(255, 255, 255)) >= 3 {
+		return s.RGB(255, 255, 255)
+	}
+	return s.RGB(0, 0, 0)
+}
+
 // ContrastingHexInk 根据色块的 WCAG 相对亮度选择可读前景色。
 func ContrastingHexInk(hex string) s.Color {
 	col, ok := ParseHex(hex)

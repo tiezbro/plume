@@ -150,6 +150,34 @@ func bindSessionRowRefreshTimer(c *ui.Context, refreshTick *ui.Signal[uint64], d
 	ui.Watch(refreshDurMemo.Get, func(next, _ time.Duration) { armRefresh(next) })
 }
 
+func (a *view) latestSessionSummary(fallback session.Summary) session.Summary {
+	if a.findSession != nil {
+		if cur, ok := a.findSession(fallback.ID); ok {
+			return cur
+		}
+	}
+	return fallback
+}
+
+func (a *view) sessionAgeNow(c *ui.Context, fixedNow time.Time, track bool) time.Time {
+	var tickSig *ui.Signal[uint64]
+	if a.sessionList != nil {
+		tickSig = a.sessionList.TimeTickSig
+	}
+	var tick uint64
+	if tickSig != nil {
+		if track {
+			tick = tickSig.Get()
+		} else {
+			tick = tickSig.Peek()
+		}
+	}
+	if !fixedNow.IsZero() && (tickSig == nil || tick == 0) {
+		return fixedNow
+	}
+	return kit.WallNow(c)
+}
+
 func (a *view) buildSessionRowMainButton(ctx *sessionRowViewCtx) {
 	const controlsReserve float32 = 22*3 + 2*2 + 6 + 8
 	consumeDrag := func() bool { return false }
@@ -198,15 +226,19 @@ func (a *view) buildSessionRowMainButton(ctx *sessionRowViewCtx) {
 						if dec.Active && dec.RefreshAfterMs > 0 {
 							widgetTick = ctx.refreshTk.Get()
 						}
+						curSummary := a.latestSessionSummary(ctx.summary)
+						curNow := a.sessionAgeNow(ctx.c, ctx.now, true)
 						return a.computeSidebarTrailKey(
-							ctx.summary, ctx.opts, ctx.selected(), ctx.collapsed(),
+							curSummary, ctx.opts, ctx.selected(), ctx.collapsed(),
 							dec, a.reduceMotion() || ctx.r.Peek().Reduced,
-							widgetTick, ctx.now, ctx.c.Locale(),
+							widgetTick, curNow, ctx.c.Locale(),
 						)
 					}, func(tk sidebarTrailKey) {
+						curSummary := a.latestSessionSummary(ctx.summary)
+						curNow := a.sessionAgeNow(ctx.c, ctx.now, false)
 						a.buildSidebarRowTrailing(
-							ctx.rowKey, ctx.summary, ctx.opts, tk.sel, tk.col, ctx.decMemo.Peek(),
-							tk.reduced, ctx.now, ctx.r, locales.In(tk.locale),
+							ctx.rowKey, curSummary, ctx.opts, tk.sel, tk.col, ctx.decMemo.Peek(),
+							tk.reduced, curNow, ctx.r, locales.In(tk.locale),
 						)
 					})
 				})
@@ -283,9 +315,9 @@ func (a *view) buildSessionRowLeadingStatus(ctx *sessionRowViewCtx) {
 			ui.DynamicOn(func() statusMarkKey {
 				_ = a.signals.Watch(kit.DomainSidebar)
 				_ = a.signals.Watch(kit.DomainSettings)
-				return a.computeStatusMarkKey(ctx.summary, ctx.c.Locale())
+				return a.computeStatusMarkKey(a.latestSessionSummary(ctx.summary), ctx.c.Locale())
 			}, func(_ statusMarkKey) {
-				a.sessionStatusMark(ctx.summary, ctx.r)
+				a.sessionStatusMark(a.latestSessionSummary(ctx.summary), ctx.r)
 			})
 		})
 	})

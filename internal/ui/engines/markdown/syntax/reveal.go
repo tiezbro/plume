@@ -29,6 +29,8 @@ type Reveal struct {
 	// CompleteTail heals or holds incomplete trailing Markdown syntax while streaming
 	// and defers fade marks until held bytes actually become visible.
 	CompleteTail bool
+	// StreamEffect 返回当前生效的 5 选 1 流式入场配置；nil 表示沿用默认纯透明度淡入。
+	StreamEffect func() StreamTextConfig
 }
 
 // RevealUnit is what Reveal shows at a time.
@@ -57,16 +59,22 @@ var DefaultReveal = Reveal{}
 type RevealState struct {
 	// revealing tells a stream being revealed, or done with text left to
 	// reveal.
-	revealing    bool
-	src          string
-	shown        int
-	visibleShown int
-	heldBack     bool
-	carry        float64
-	Last         time.Time
-	EndAt        time.Time
-	Marks        []RevealMark
-	fade         time.Duration
+	revealing     bool
+	src           string
+	shown         int
+	visibleShown  int
+	heldBack      bool
+	carry         float64
+	Last          time.Time
+	EndAt         time.Time
+	Marks         []RevealMark
+	fade          time.Duration
+	pacer         StreamBufferPacer
+	frontRunes    float64
+	pacerMore     bool
+	seededBytes   int
+	runeOffsets   []int
+	runeOffsetSrc string
 }
 
 // RevealMark notes that the source from At on showed at time T.
@@ -87,26 +95,53 @@ func (rs *RevealState) Step(src string, streaming bool, r *Reveal) (int, bool) {
 	// text a finished view is given shows at once, as does an edit.
 	// 用新传入的 len(src) 判断是否还有未放出的尾字，避免 Stream 切到 View 同帧追加末尾字符时漏打 revealMark。
 	edited := rs.shown > len(src) || !strings.HasPrefix(src, rs.src[:rs.shown])
-	pending := rs.revealing && (rs.shown < len(src) || (r.CompleteTail && rs.visibleShown < len(src))) && !edited
+	tailPending := false
+	if r.StreamEffect != nil && rs.revealing && !edited {
+		tailPending = rs.frontRunes < float64(utf8.RuneCountInString(src))+r.StreamEffect().Normalized().FrontTailRunes()
+	}
+	pending := rs.revealing && (rs.shown < len(src) || rs.pacerMore || tailPending || (r.CompleteTail && rs.visibleShown < len(src))) && !edited
 	rs.src = src
 	if !streaming && !pending || r.Unit == AtOnce || edited {
-		rs.shown = len(src)
-		rs.visibleShown = len(src)
-		rs.heldBack = false
-		rs.Last = now
-		rs.revealing = streaming
 		if edited {
 			rs.Marks = rs.Marks[:0]
+			rs.pacer = StreamBufferPacer{}
+			rs.frontRunes = 0
+			rs.pacerMore = false
+			rs.seededBytes = 0
+			rs.runeOffsets = rs.runeOffsets[:0]
+			rs.runeOffsetSrc = ""
 		}
-		if streaming || edited || r.Unit == AtOnce {
+		if r.StreamEffect != nil && streaming {
+			// 新一轮流式开始（包含清空后重播）必须落入下方流式节拍路径，避免空串短路漏建初始状态。
+			rs.shown = 0
+			rs.visibleShown = 0
+			rs.heldBack = false
+			rs.Last = now
+			rs.revealing = true
 			rs.EndAt = time.Time{}
-		} else if r.Rush > 0 && rs.EndAt.IsZero() && len(rs.Marks) > 0 {
-			rs.EndAt = now
+			if len(src) == 0 {
+				return 0, false
+			}
+		} else {
+			rs.shown = len(src)
+			rs.visibleShown = len(src)
+			rs.heldBack = false
+			rs.pacerMore = false
+			rs.Last = now
+			rs.revealing = streaming
+			if streaming || edited || r.Unit == AtOnce {
+				rs.EndAt = time.Time{}
+			} else if r.Rush > 0 && rs.EndAt.IsZero() && len(rs.Marks) > 0 {
+				rs.EndAt = now
+			}
+			return rs.shown, false
 		}
-		return rs.shown, false
 	}
 	rs.revealing = true
 	rs.EndAt = time.Time{}
+	if r.StreamEffect != nil {
+		return rs.stepStreamEffect(src, streaming, now, c.Preferences().ReduceMotion, r)
+	}
 	if r.Direct {
 		rs.Last = now
 		next := len(src)
@@ -201,6 +236,13 @@ func (rs *RevealState) SeedShown(src string, n int) {
 	}
 	if n > rs.shown {
 		rs.src, rs.shown = src[:n], n
+		rCount := utf8.RuneCountInString(rs.src)
+		rs.frontRunes = float64(rCount)
+		rs.pacer.FrontRunes = float64(rCount)
+		rs.pacer.LastTotalRunes = rCount
+	}
+	if n > rs.seededBytes {
+		rs.seededBytes = n
 	}
 	if n > rs.visibleShown {
 		rs.visibleShown = n
@@ -219,7 +261,11 @@ func (rs *RevealState) MarkVisible(now time.Time, visibleEnd int, streaming bool
 		rs.visibleShown = visibleEnd
 	}
 	rs.heldBack = streaming && visibleEnd < rs.shown
-	if !streaming && rs.shown >= len(rs.src) && rs.visibleShown >= len(rs.src) {
+	tailPending := false
+	if r.StreamEffect != nil {
+		tailPending = rs.pacerMore || rs.frontRunes < float64(utf8.RuneCountInString(rs.src))+r.StreamEffect().Normalized().FrontTailRunes()
+	}
+	if !streaming && rs.shown >= len(rs.src) && rs.visibleShown >= len(rs.src) && !tailPending {
 		rs.revealing = false
 		if r.Rush > 0 && rs.EndAt.IsZero() && len(rs.Marks) > 0 {
 			rs.EndAt = now
@@ -378,7 +424,7 @@ func markDoneAt(birth time.Time, fade time.Duration, endAt time.Time, rush time.
 func (rs *RevealState) Fading() bool { return len(rs.Marks) > 0 }
 
 // Active reports whether streaming reveal or fading is still in progress.
-func (rs *RevealState) Active() bool { return rs.revealing || len(rs.Marks) > 0 }
+func (rs *RevealState) Active() bool { return rs.revealing || rs.pacerMore || len(rs.Marks) > 0 }
 
 // SnapTo resets reveal state to fully visible for a static prepared document.
 func (rs *RevealState) SnapTo(src string) {
@@ -386,12 +432,16 @@ func (rs *RevealState) SnapTo(src string) {
 	rs.shown = len(src)
 	rs.visibleShown = len(src)
 	rs.revealing = false
+	rs.pacerMore = false
+	rCount := utf8.RuneCountInString(src)
+	rs.frontRunes = float64(rCount)
+	rs.pacer = StreamBufferPacer{FrontRunes: float64(rCount)}
 	rs.Marks = rs.Marks[:0]
 }
 
 // Revealed reports whether all of the source shows, done fading in.
 func (rs *RevealState) Revealed() bool {
-	return rs.shown >= len(rs.src) && rs.visibleShown >= len(rs.src) && !rs.Fading()
+	return rs.shown >= len(rs.src) && rs.visibleShown >= len(rs.src) && !rs.pacerMore && !rs.Fading()
 }
 
 // standsAloneRune 与 mygo/internal/text.StandsAlone 一致：判断中日韩表意文字与假名是否独立成词。

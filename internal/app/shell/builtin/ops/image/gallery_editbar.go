@@ -156,11 +156,12 @@ func (p *Plugin) buildGalleryEditBar(
 		modeFn := func() editActionMode {
 			_ = p.runningRev.Get()
 			_ = p.markedRev.Get()
-			if p.isSessionRunning(entry.Record.SessionID) {
-				return editModeRunning
-			}
+			// 与全局聊天输入框保持一致：有编辑内容或标绘时优先展示发送按钮，空输入且运行中才展示停止按钮。
 			if strings.TrimSpace(p.editDraftSig.Get()) != "" || len(p.markedPNG) > 0 {
 				return editModeReady
+			}
+			if p.isSessionRunning(entry.Record.SessionID) {
+				return editModeRunning
 			}
 			return editModeDisabled
 		}
@@ -195,7 +196,7 @@ func (p *Plugin) buildGalleryEditBar(
 						}
 					},
 					Children: func(_ primitive.InteractiveState) {
-						action.AnimatedIconGroup("gallery-edit-stop-ic", icons.Stop, 18, s.Color{})
+						action.AnimatedIconGroup("gallery-edit-stop-ic", icons.Stop, 15.5, s.Color{})
 					},
 				})
 			case editModeReady:

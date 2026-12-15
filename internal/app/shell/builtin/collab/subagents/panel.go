@@ -13,6 +13,7 @@ import (
 
 	"plume/internal/app/shell/builtin/childchat"
 	"plume/internal/app/shell/builtin/collab/subagents/nativeview"
+	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
@@ -28,7 +29,7 @@ import (
 
 func panelPaneID(tabID int) string { return fmt.Sprintf("subagents-tab-%d", tabID) }
 
-// PanelSpecs 声明右侧「子 Agent / Subagents」单实例面板规格（使用 Bot 图标，对齐 Electron）。
+// PanelSpecs 声明右侧子智能体多标签面板规格（每个打开的子智能体拥有独立标签并以任务标题区分）。
 func (p *Plugin) PanelSpecs(m locales.Messages) []stateplugins.PluginPanelSpec {
 	if !p.enabled.Load() {
 		return nil
@@ -42,21 +43,41 @@ func (p *Plugin) PanelSpecs(m locales.Messages) []stateplugins.PluginPanelSpec {
 	}
 	return []stateplugins.PluginPanelSpec{{
 		Kind: domain.PanelKind, Title: msg.PanelTitle, Description: desc, Icon: icons.Bot,
-		ShortcutHint: panelShortcutHint(), TailKey: ui.KeyU, Multiple: false, Order: 30,
+		ShortcutHint: panelShortcutHint(), TailKey: ui.KeyU, Multiple: true, Order: 30,
 		Available: func(ctx stateplugins.PanelAvailabilityContext) bool { return ctx.Session },
 	}}
 }
 
-// CleanupPanelTab 在关闭子 Agent 标签页时释放对应 ChildPane 审批认领与窗格状态。
+// CleanupPanelTab 在关闭单个子智能体标签页时释放对应 ChildPane 与任务绑定；
+// 仅当当前会话最后一个子智能体标签也被关闭时，才记录手动关闭抑制态。
 func (p *Plugin) CleanupPanelTab(tabID int, kind string) {
 	if kind != domain.PanelKind {
 		return
 	}
+	sid := p.resolveSessionForPanelTab(tabID)
+	delete(p.panelTabTasks, tabID)
 	if p.childPane != nil {
 		p.childPane.Release(panelPaneID(tabID))
 	}
-	if p.app != nil && p.app.ActiveSessionID() != "" {
-		p.manualClosed[p.app.ActiveSessionID()] = true
+	if p.app == nil {
+		return
+	}
+	if sid == "" {
+		sid = strings.TrimSpace(p.app.ActiveSessionID())
+	}
+	if sid == "" {
+		return
+	}
+	// 因为宿主先调用 CleanupPanelTab 再从 PanelTabs 移除元素，所以统计剩余标签时须排除当前 tabID。
+	hasOther := false
+	for _, cur := range p.app.Panels.PanelTabs {
+		if cur != nil && cur.Id != tabID && cur.Kind == state.PanelTabKind(domain.PanelKind) {
+			hasOther = true
+			break
+		}
+	}
+	if !hasOther {
+		p.manualClosed[sid] = true
 	}
 }
 
@@ -115,8 +136,9 @@ func (p *Plugin) BuildPanelBody(m locales.Messages, req stateplugins.PanelBodyRe
 		ui.DynamicOn(func() panelBodyKey {
 			_ = watchRev()
 			if tasks := listTasks(); len(tasks) > 0 {
-				sel := p.resolveSelectedTask(req.SessionID, tasks)
-				return panelBodyKey{selectedID: sel.ID, selectedSess: sel.SessionID, selectedSt: sel.State}
+				if sel, ok := p.resolveTaskForPanelTab(req.TabID, req.SessionID, tasks); ok {
+					return panelBodyKey{selectedID: sel.ID, selectedSess: sel.SessionID, selectedSt: sel.State}
+				}
 			}
 			return panelBodyKey{empty: true}
 		}, func(bk panelBodyKey) {
@@ -173,7 +195,10 @@ func (p *Plugin) buildPanelBodyFlow(
 	if len(tasks) == 0 {
 		return
 	}
-	selected := p.resolveSelectedTask(req.SessionID, tasks)
+	selected, ok := p.resolveTaskForPanelTab(req.TabID, req.SessionID, tasks)
+	if !ok {
+		return
+	}
 	selID, isNative := selected.ID, selected.IsProviderNative()
 	liveSelected := func() domain.TaskRecord {
 		if t, ok := p.Registry().Store().GetTask(selID); ok {
@@ -275,7 +300,9 @@ func (p *Plugin) buildSingleAgentDetailHeader(
 	runningMemo := ui.NewMemo(func() bool {
 		_ = watchRev()
 		if tasks := listTasks(); len(tasks) > 0 {
-			return p.resolveSelectedTask(req.SessionID, tasks).State == domain.TaskRunning
+			if sel, ok := p.resolveTaskForPanelTab(req.TabID, req.SessionID, tasks); ok {
+				return sel.State == domain.TaskRunning
+			}
 		}
 		return false
 	})
@@ -291,7 +318,10 @@ func (p *Plugin) buildSingleAgentDetailHeader(
 			return detailHeaderSnap{}
 		}
 		msg := readMsg()
-		sel := p.resolveSelectedTask(req.SessionID, tasks)
+		sel, ok := p.resolveTaskForPanelTab(req.TabID, req.SessionID, tasks)
+		if !ok {
+			return detailHeaderSnap{}
+		}
 		waiting := sel.State.IsActive() && p.hasPendingApproval(sel.SessionID)
 		metrics := p.taskMetrics(sel, uiNow())
 		act := ""
@@ -300,7 +330,7 @@ func (p *Plugin) buildSingleAgentDetailHeader(
 		}
 		av := p.taskAvatar(req.SessionID, sel.ID, sel.Agent, p.avatarMapFor(req.CWD))
 		colName := chooseStr(av.Color != "", string(av.Color), "blue")
-		desc := chooseStr(strings.TrimSpace(sel.Description) != "", strings.TrimSpace(sel.Description), msg.DefaultTaskTitle)
+		desc := taskDisplayTitle(sel, msg)
 		badge := chooseStr(waiting, msg.StatusWaitingApproval, chooseStr(metrics.Reconnecting, msg.ReconnectingLabel, msg.statusLabel(sel.State)))
 		return detailHeaderSnap{
 			id: sel.ID, agent: sel.Agent, desc: desc, badge: badge, statusText: msg.headerMetaLine(sel.State, metrics),

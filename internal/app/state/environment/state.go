@@ -165,8 +165,12 @@ type State struct {
 	lastCanDockKnown    bool
 	lastCanDock         bool
 
-	rev            *ui.Signal[uint64]
-	branchQuerySig *ui.Signal[string]
+	rev                *ui.Signal[uint64]
+	branchQuerySig     *ui.Signal[string]
+	rightPlanDockedSig *ui.Signal[bool]
+	rightPlanDockedFn  func() bool
+	composerPlanAlive  *ui.Signal[bool]
+	rightPlanAlive     *ui.Signal[bool]
 }
 
 // EnsureBodyScroll 惰性初始化并返回主体滚动状态，避免 1.0 零值 ScrollState。
@@ -215,6 +219,113 @@ func (s *State) Touch() {
 	if s != nil {
 		sig := s.RevSignal()
 		sig.Set(sig.Peek() + 1)
+	}
+}
+
+// RightPlanDockedSignal 返回宽屏右侧独立栏是否承接计划卡的原子响应式信号，
+// 彻底消除普通 bool + Post(Touch) 跨帧延迟导致的双计划卡 1 帧双影。
+func (s *State) RightPlanDockedSignal() *ui.Signal[bool] {
+	if s == nil {
+		return nil
+	}
+	if s.rightPlanDockedSig == nil {
+		s.rightPlanDockedSig = ui.NewSignal(s.RightPlanDocked)
+	}
+	return s.rightPlanDockedSig
+}
+
+// BindRightPlanDocked 将当前活跃对话窗格的 planDockedShownMemo 直接绑定为单一实时真源，
+// 使右侧与底部计划卡在同一帧 Layout 中零搬运延迟严格互斥。
+func (s *State) BindRightPlanDocked(fn func() bool) {
+	if s == nil {
+		return
+	}
+	s.rightPlanDockedFn = fn
+}
+
+// IsRightPlanDocked 响应式读取宽屏右侧独立栏当前是否承接执行态计划卡。
+func (s *State) IsRightPlanDocked() bool {
+	if s == nil {
+		return false
+	}
+	if s.rightPlanDockedFn != nil {
+		v := s.rightPlanDockedFn()
+		s.RightPlanDocked = v
+		return v
+	}
+	return s.RightPlanDockedSignal().Get()
+}
+
+// InitRightPlanDocked 在视图首次构建期静默对齐初值（绝不触发 Signal.Set）。
+func (s *State) InitRightPlanDocked(v bool) {
+	if s == nil {
+		return
+	}
+	s.RightPlanDocked = v
+	if s.rightPlanDockedSig == nil {
+		s.rightPlanDockedSig = ui.NewSignal(v)
+	}
+}
+
+// SetRightPlanDocked 同步更新字段并当帧立即推送信号，保证底部与右侧计划卡同一帧内严格互斥。
+func (s *State) SetRightPlanDocked(v bool) {
+	if s == nil {
+		return
+	}
+	s.RightPlanDocked = v
+	sig := s.RightPlanDockedSignal()
+	if sig.Peek() != v {
+		sig.Set(v)
+	}
+}
+
+// IsComposerPlanAlive 响应式报告底部输入框上方计划卡是否仍处于挂载或平滑退场中（供右侧槽位错峰接力防双影）。
+func (s *State) IsComposerPlanAlive() bool {
+	if s == nil {
+		return false
+	}
+	if s.composerPlanAlive == nil {
+		s.composerPlanAlive = ui.NewSignal(false)
+	}
+	return s.composerPlanAlive.Get()
+}
+
+// SetComposerPlanAlive 更新底部计划卡实时挂载/退场态。
+func (s *State) SetComposerPlanAlive(alive bool) {
+	if s == nil {
+		return
+	}
+	if s.composerPlanAlive == nil {
+		s.composerPlanAlive = ui.NewSignal(alive)
+		return
+	}
+	if s.composerPlanAlive.Peek() != alive {
+		s.composerPlanAlive.Set(alive)
+	}
+}
+
+// IsRightPlanAlive 响应式报告右侧停靠栏计划卡是否仍处于挂载或淡出中（供底部槽位错峰接力防双影）。
+func (s *State) IsRightPlanAlive() bool {
+	if s == nil {
+		return false
+	}
+	if s.rightPlanAlive == nil {
+		s.rightPlanAlive = ui.NewSignal(false)
+	}
+	return s.rightPlanAlive.Get()
+}
+
+// SetRightPlanAlive 更新右侧计划卡实时挂载/淡出态。
+func (s *State) SetRightPlanAlive(alive bool) {
+	if s == nil {
+		return
+	}
+	if s.rightPlanAlive == nil {
+		s.rightPlanAlive = ui.NewSignal(alive)
+		return
+	}
+	if s.rightPlanAlive.Peek() != alive {
+		s.rightPlanAlive.Set(alive)
 	}
 }
 

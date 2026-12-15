@@ -78,6 +78,8 @@ func (p *fakePage) ReadSnapshot(_ context.Context, req PageReadRequest) (PageSna
 		Offset:           req.Offset,
 		NextOffset:       next,
 		FallbackFullPage: fallback,
+		ViewportWidth:    p.viewport.Width,
+		ViewportHeight:   p.viewport.Height,
 		Elements:         append([]InteractiveElement(nil), p.elements...),
 		WallSignals:      p.wallSignals,
 	}, nil

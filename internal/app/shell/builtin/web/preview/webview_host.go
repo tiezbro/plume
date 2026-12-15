@@ -43,6 +43,10 @@ func (r realWVHandle) CapturePage() ([]byte, error) { return r.wv.CapturePage() 
 func (r realWVHandle) IsDestroyed() bool            { return r.wv == nil || r.wv.IsDestroyed() }
 func (r realWVHandle) Destroy() {
 	if r.wv != nil && !r.wv.IsDestroyed() {
+		if pg := r.wv.Page(); pg != nil {
+			pg.SetAudioMuted(true)
+			_ = pg.LoadURL("about:blank")
+		}
 		r.wv.Destroy()
 	}
 }

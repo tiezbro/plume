@@ -141,9 +141,9 @@ func TestSubagentsPanelLongReportNoBlankGapInteractiveDualTheme(t *testing.T) {
 			if pillRect.Y < 60 {
 				t.Fatalf("前置：滚回顶部后工具组胶囊应完整处于顶栏下方可视区内，got rect=%+v", pillRect)
 			}
-			reportHeaderRect, ok := tt.Find("回报给主 Agent")
+			reportHeaderRect, ok := tt.Find("回报给主智能体")
 			if !ok {
-				t.Fatalf("未找到「回报给主 Agent」卡片头，画面=%q", tt.Texts())
+				t.Fatalf("未找到「回报给主智能体」卡片头，画面=%q", tt.Texts())
 			}
 			initGap := reportHeaderRect.Y - (pillRect.Y + pillRect.H)
 			t.Logf("%s 主题初始实测：pillBottom=%.1f, reportHeadY=%.1f, gap=%.1f DIP", tc.name, pillRect.Y+pillRect.H, reportHeaderRect.Y, initGap)
@@ -167,7 +167,7 @@ func TestSubagentsPanelLongReportNoBlankGapInteractiveDualTheme(t *testing.T) {
 				if !tt.HasText("按目录统计生产/测试文件数与行数") || !tt.HasText("展开全部（共 9 项）") {
 					t.Fatalf("第 %d 轮展开工具组后未显示明细与展开全部钮，画面=%q", round, tt.Texts())
 				}
-				if expandedHead, ok := tt.Find("回报给主 Agent"); ok && expandedHead.Y <= reportHeaderRect.Y+120 {
+				if expandedHead, ok := tt.Find("回报给主智能体"); ok && expandedHead.Y <= reportHeaderRect.Y+120 {
 					t.Fatalf("第 %d 轮展开 8 项命令后回报卡片应明显下移：initY=%.1f, expandedY=%.1f", round, reportHeaderRect.Y, expandedHead.Y)
 				}
 
@@ -184,9 +184,9 @@ func TestSubagentsPanelLongReportNoBlankGapInteractiveDualTheme(t *testing.T) {
 				if !found {
 					t.Fatalf("第 %d 轮收起后找不到工具组胶囊 %q", round, pillLabel)
 				}
-				headAfter, ok := tt.Find("回报给主 Agent")
+				headAfter, ok := tt.Find("回报给主智能体")
 				if !ok {
-					t.Fatalf("第 %d 轮收起后找不到「回报给主 Agent」卡片，画面=%q", round, tt.Texts())
+					t.Fatalf("第 %d 轮收起后找不到「回报给主智能体」卡片，画面=%q", round, tt.Texts())
 				}
 				afterGap := headAfter.Y - (pillAfter.Y + pillAfter.H)
 				if math.Abs(float64(afterGap-initGap)) > 2.5 {
@@ -197,7 +197,7 @@ func TestSubagentsPanelLongReportNoBlankGapInteractiveDualTheme(t *testing.T) {
 			// 悬停回报卡片验证复制报告按钮存在且不产生异常位移。
 			tt.MoveTo(reportHeaderRect.Center())
 			tt.Frame()
-			if !tt.HasText("回报给主 Agent") {
+			if !tt.HasText("回报给主智能体") {
 				t.Fatalf("悬停回报卡片后内容缺失")
 			}
 

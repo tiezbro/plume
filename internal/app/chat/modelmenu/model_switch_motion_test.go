@@ -61,7 +61,7 @@ func TestModelSwitchTriggerHasNoOverlapGhostAndMenuClosesCleanly(t *testing.T) {
 				s.Width(s.Fill), s.Padding(14, 18, 10, 18), s.Gap(14),
 				s.Radius(p.RDialog), s.Background(p.Float), s.BorderWidth(1), s.BorderColor(p.Line),
 			).Children(func() {
-				ui.Text("输入消息，/ 命令，$ 技能，@ 引用").Style(s.FontSize(14), s.TextColor(p.InkFaint))
+				ui.Text("想到什么直接说，/ 命令、$ 技能、@ 引用随手可用").Style(s.FontSize(14), s.TextColor(p.InkFaint))
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 					BuildModelTriggerFor(a, nil, false, a.Composer.Panes.Primary)
 					ui.Text("高").Style(s.FontSize(13), s.TextColor(p.InkMuted), s.SingleLine(true), s.NoShrink(true))
@@ -75,7 +75,7 @@ func TestModelSwitchTriggerHasNoOverlapGhostAndMenuClosesCleanly(t *testing.T) {
 	tester.Advance(300 * time.Millisecond)
 	saveModelSwitchPNG(t, "01_initial_qwen4", tester)
 
-	placeholderRect, okPH := tester.Find("输入消息，/ 命令，$ 技能，@ 引用")
+	placeholderRect, okPH := tester.Find("想到什么直接说，/ 命令、$ 技能、@ 引用随手可用")
 	if !okPH {
 		t.Fatalf("未找到输入框占位文案，texts=%q", tester.Texts())
 	}

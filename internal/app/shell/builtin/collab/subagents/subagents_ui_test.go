@@ -18,6 +18,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/environment"
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
@@ -216,13 +217,18 @@ func TestAgentsPanelSwitchSourceReportChildPaneAndDraftOnly(t *testing.T) {
 			return pal
 		})
 		theme.Bind(palMemo)
-		h.plugin.BuildPanelBody(locales.In("zh-Hans"), stateplugins.PanelBodyReq{
-			TabID:     1,
-			Kind:      domain.PanelKind,
-			SessionID: "parent-1",
-			CWD:       h.wsDir,
-			PanelW:    380,
-			PanelH:    720,
+		ui.DynamicOn(func() int {
+			_ = h.app.Signals.Watch(kit.DomainPanel)
+			return h.app.Panels.ActivePanelTabID
+		}, func(tabID int) {
+			h.plugin.BuildPanelBody(locales.In("zh-Hans"), stateplugins.PanelBodyReq{
+				TabID:     tabID,
+				Kind:      domain.PanelKind,
+				SessionID: "parent-1",
+				CWD:       h.wsDir,
+				PanelW:    380,
+				PanelH:    720,
+			})
 		})
 	}, 380, 720)
 	tester.SetLocale("zh-Hans")
@@ -230,7 +236,7 @@ func TestAgentsPanelSwitchSourceReportChildPaneAndDraftOnly(t *testing.T) {
 	// 1. 浅色模式渲染：包含单行顶栏、流内 TaskBrief、结论优先报告、按严重度排序发现（中文化严重度）、单枚「接着跑」与禁用 SteerMode 输入框。
 	tester.Frame()
 	tester.Frame()
-	for _, want := range []string{"@review", "审阅并发锁", "已停止", "运行了 <1s", "主 Agent 交代的任务", "结论", "发现 1 处高危锁顺序倒置", "发现的问题 · 2", "严重", "低", "双锁死锁风险", "接着跑", "这个子 Agent 已结束"} {
+	for _, want := range []string{"@review", "审阅并发锁", "已停止", "运行了 <1s", "主智能体交代的任务", "结论", "发现 1 处高危锁顺序倒置", "发现的问题 · 2", "严重", "低", "双锁死锁风险", "接着跑", "这个子智能体已结束"} {
 		if !tester.HasText(want) {
 			t.Fatalf("panel missing expected text %q; actual=%q", want, tester.Texts())
 		}
@@ -262,7 +268,7 @@ func TestAgentsPanelSwitchSourceReportChildPaneAndDraftOnly(t *testing.T) {
 
 	// 3. 验证右侧面板顶栏已彻底移除筛选下拉菜单（零 RoleMenu 浮层、纯净 AI Mascot 单智能体详情头），
 	// 通过主会话灵动岛同源跳转入口 OpenPanelForTask 平滑切换至运行中任务并验证暗色模式与审批不认领。
-	if _, hasMenu := tester.AccessByRole(ui.RoleMenu, "子 Agent"); hasMenu {
+	if _, hasMenu := tester.AccessByRole(ui.RoleMenu, "子智能体"); hasMenu {
 		t.Fatal("right subagents panel must NOT render legacy header filter dropdown menu")
 	}
 	if _, hasDropdownTrigger := tester.AccessByRole(ui.RoleButton, "@review 审阅并发锁"); hasDropdownTrigger {
@@ -536,8 +542,8 @@ func TestPanelTabMetaMetricsCopyButtonAndParentTruncationStopsSubagent(t *testin
 	})
 	mZH := locales.In("zh-Hans")
 	meta, ok := h.plugin.PanelTabMeta(1, domain.PanelKind, mZH)
-	if !ok || !meta.Unread {
-		t.Fatalf("expected PanelTabMeta Unread=true when subagent awaits approval, got meta=%+v ok=%v", meta, ok)
+	if !ok || !meta.Unread || meta.Title != "梳理调用链" {
+		t.Fatalf("expected PanelTabMeta Unread=true and Title=梳理调用链, got meta=%+v ok=%v", meta, ok)
 	}
 	specs := h.plugin.PanelSpecs(mZH)
 	if len(specs) == 0 || !strings.Contains(specs[0].Description, "运行 go test") {
@@ -562,8 +568,13 @@ func TestPanelTabMetaMetricsCopyButtonAndParentTruncationStopsSubagent(t *testin
 			h.plugin.BuildToolCard(mZH, stateplugins.ToolCardReq{
 				SessionID: parent.ID, CallID: runningTask.ToolCallID, ToolName: "task", Done: false, Pending: true,
 			})
-			h.plugin.BuildPanelBody(mZH, stateplugins.PanelBodyReq{
-				TabID: 1, Kind: domain.PanelKind, SessionID: parent.ID, CWD: h.wsDir, PanelW: 380, PanelH: 520,
+			ui.DynamicOn(func() int {
+				_ = h.app.Signals.Watch(kit.DomainPanel)
+				return h.app.Panels.ActivePanelTabID
+			}, func(tabID int) {
+				h.plugin.BuildPanelBody(mZH, stateplugins.PanelBodyReq{
+					TabID: tabID, Kind: domain.PanelKind, SessionID: parent.ID, CWD: h.wsDir, PanelW: 380, PanelH: 520,
+				})
 			})
 		})
 	}, 420, 680)

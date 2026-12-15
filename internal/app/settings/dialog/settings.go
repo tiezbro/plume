@@ -138,7 +138,9 @@ func (a *view) buildSettingsOverlayBody(dialog *overlay.DialogHost, prewarmOnly 
 			}),
 			s.Align(s.Stretch), s.BorderWidth(1), s.Overflow(s.Clip),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RDialog), s.Background(cur.Shell), s.BorderColor(cur.LineSoft), theme.DialogShadowAttr(cur.DarkMix))
+				rightBg := s.RGB(250, 251, 252).Mix(cur.Shell, cur.DarkMix)
+				borderCol := s.RGBA(15, 23, 42, 0.08).Mix(cur.LineSoft, cur.DarkMix)
+				return s.Of(s.Radius(cur.RDialog), s.Background(rightBg), s.BorderColor(borderCol), theme.DialogShadowAttr(cur.DarkMix))
 			}),
 		).Role(ui.RoleDialog).Label(func() string {
 			return locales.In(c.Locale()).SettingsTitle()
@@ -200,9 +202,8 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 	r := theme.Reader()
 	ui.Column().Key("settings-right").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 		header := ui.Row().Key("settings-header").Style(
-			s.Height(48), s.NoShrink(true), s.Align(s.Center),
-			s.Padding(0, 10, 0, 20), s.Gap(10),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Line })),
+			s.Height(46), s.NoShrink(true), s.Align(s.Center),
+			s.Padding(0, 14, 0, 28), s.Gap(10),
 		)
 		if runtime.GOOS == "darwin" {
 			header.DragWindow()
@@ -244,17 +245,17 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 			switch pk.sec {
 			case state.SecArchived:
 				ui.Row().Key("settings-archived-shell").Style(
-					s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), padAttr(24, 24, 28),
+					s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), padAttr(22, 24, 32),
 				).Children(func() {
-					ui.Column().Key("settings-page-archived").Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(720), s.Height(s.Fill), s.Gap(24)).Children(func() {
+					ui.Column().Key("settings-page-archived").Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(740), s.Height(s.Fill), s.Gap(20)).Children(func() {
 						a.buildArchivedPage(m)
 					})
 				})
 			case state.SecModels:
 				ui.Row().Key("settings-models-shell").Style(
-					s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), padAttr(24, 20, 32),
+					s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), padAttr(22, 20, 32),
 				).Children(func() {
-					ui.Column().Key("settings-page-models").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(24)).Children(func() {
+					ui.Column().Key("settings-page-models").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(16)).Children(func() {
 						a.buildModelsPage(m)
 					})
 				})
@@ -264,8 +265,8 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 					TopInset:    6,
 					BottomInset: func() float32 { return 6 },
 				}, func() {
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), padAttr(24, 40, 28)).Children(func() {
-						ui.Column().Key("settings-page-"+string(pk.sec)).Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(720), s.Gap(24)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), padAttr(22, 40, 32)).Children(func() {
+						ui.Column().Key("settings-page-"+string(pk.sec)).Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(740), s.Gap(22)).Children(func() {
 							a.buildScrollableSettingsSection(pk.sec, m)
 						})
 					})
@@ -293,11 +294,11 @@ func (a *view) buildSettingsBreadcrumb() {
 			return crumbKey{ss.Section.Get(), a.activePluginDetailName(locales.In(loc)), loc}
 		}, func(ck crumbKey) {
 			m := locales.In(ck.loc)
-			ui.Text(m.SettingsTitle()).Style(s.FontSize(14), s.FontWeight(500), s.TextColor(inkMuted), s.NoShrink(true))
-			ui.Text("/").Style(s.FontSize(14), s.TextColor(inkFaint), s.NoShrink(true))
+			ui.Text(m.SettingsTitle()).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted), s.NoShrink(true))
+			ui.Text("/").Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.NoShrink(true))
 			secName := a.settingsSectionTitle(m, ck.sec)
 			if ck.detailName == "" {
-				ui.Text(secName).Style(s.FontSize(14), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				ui.Text(secName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				return
 			}
 			primitive.ClickableBox(primitive.ClickableBoxSpec{
@@ -316,11 +317,11 @@ func (a *view) buildSettingsBreadcrumb() {
 					}
 				},
 				Children: func(st primitive.InteractiveState) {
-					ui.Text(secName).Style(s.FontSize(14), s.FontWeight(500), s.SingleLine(true), s.TextColor(st.Fg))
+					ui.Text(secName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.SingleLine(true), s.TextColor(st.Fg))
 				},
 			})
-			ui.Text("/").Style(s.FontSize(14), s.TextColor(inkFaint), s.NoShrink(true))
-			ui.Text(ck.detailName).Style(s.FontSize(14), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+			ui.Text("/").Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.NoShrink(true))
+			ui.Text(ck.detailName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 		})
 	})
 }
@@ -329,6 +330,8 @@ func (a *view) buildScrollableSettingsSection(sec state.SettingsSectionID, m loc
 	switch sec {
 	case state.SecAppearance:
 		a.buildAppearancePage(m)
+	case state.SecStreaming:
+		a.buildStreamingSettingsPage(m)
 	case state.SecGeneral:
 		a.buildGeneralPage(m)
 	case state.SecDefaultModels:

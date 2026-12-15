@@ -15,6 +15,7 @@ import (
 	persview "plume/internal/app/settings/dialog/personalization"
 	pluginsview "plume/internal/app/settings/dialog/plugins"
 	searchset "plume/internal/app/settings/dialog/searchindex"
+	streamview "plume/internal/app/settings/dialog/streaming"
 	"plume/internal/app/settings/models"
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/settings/storage"
@@ -69,6 +70,7 @@ type Host struct {
 	index           *searchset.IndexState
 	memory          *memset.State
 	plugins         *pluginsview.State
+	streaming       *streamview.State
 }
 
 func (h *Host) orEmpty() *Host {
@@ -156,6 +158,16 @@ func (h *Host) pluginsState() *pluginsview.State {
 		h.plugins = pluginsview.NewState()
 	}
 	return h.plugins
+}
+
+func (h *Host) streamingState() *streamview.State {
+	if h == nil {
+		return streamview.NewState()
+	}
+	if h.streaming == nil {
+		h.streaming = streamview.NewState()
+	}
+	return h.streaming
 }
 
 type view struct {

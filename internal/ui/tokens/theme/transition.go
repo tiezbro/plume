@@ -91,3 +91,18 @@ func PopoverShadowAttr(darkMix float32) s.Attr {
 		s.BoxShadow{Y: 1, Blur: Lerp(3, 4, darkMix), Color: s.RGBA(0, 0, 0, Lerp(0.04, 0.14, darkMix))},
 	)
 }
+
+// CardShadowAttr 返回随 DarkMix 连续过渡的空气感卡片微投影，浅色下以极柔漫射拉出雪白卡片层次，深色下贴合收束。
+func CardShadowAttr(darkMix float32) s.Attr {
+	return s.Shadow(
+		s.BoxShadow{Y: 1, Blur: 3, Color: s.RGBA(15, 23, 42, Lerp(0.032, 0.16, darkMix))},
+		s.BoxShadow{Y: 4, Blur: 12, Spread: -4, Color: s.RGBA(15, 23, 42, Lerp(0.028, 0.12, darkMix))},
+	)
+}
+
+// PillShadowAttr 返回供雪白悬浮导航项与分段器激活胶囊使用的轻盈微投影。
+func PillShadowAttr(darkMix float32) s.Attr {
+	return s.Shadow(
+		s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(15, 23, 42, Lerp(0.055, 0.18, darkMix))},
+	)
+}

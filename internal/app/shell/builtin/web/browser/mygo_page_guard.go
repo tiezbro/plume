@@ -11,39 +11,55 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	domain "plume/internal/plugin/builtin/web/browser"
 )
 
 type mygoPageState struct {
-	policyOpts      domain.PolicyOptions
-	lastURL         string
-	lastTitle       string
-	localToken      string
-	agentMode       bool
-	agentModeSynced bool
-	lockState       domain.AgentLockState
-	lastBlockedNav  string
-	crashed         bool
-	lastCrashAt     time.Time
-	inspectOn       bool
-	loading         bool
-	canGoBack       bool
-	canGoForward    bool
-	lastPopupLogin  *domain.PopupLoginResult
+	sessionID           string
+	policyOpts          domain.PolicyOptions
+	lastURL             string
+	lastTitle           string
+	favicon             *ui.Bitmap
+	faviconOrigin       string
+	localToken          string
+	agentMode           bool
+	agentModeSynced     bool
+	lockState           domain.AgentLockState
+	lastBlockedNav      string
+	loadError           string
+	loadErrorURL        string
+	autoNavTimes        []time.Time
+	redirectLoopBlocked bool
+	redirectLoopURL     string
+	crashed             bool
+	lastCrashAt         time.Time
+	inspectOn           bool
+	loading             bool
+	canGoBack           bool
+	canGoForward        bool
+	viewport            domain.ViewportSpec
+	containerW          float32
+	lastAppliedZoom     float64
+	scrollChromeJSON    string
+	scrollChromePushed  string
+	lastPopupLogin      *domain.PopupLoginResult
 }
 
 func newMyGoPage(driver *MyGoDriver, sessionID, tabID string, wv *mygo.WebView, lastURL, lastTitle string, polOpts domain.PolicyOptions) *mygoPage {
 	mp := &mygoPage{
-		driver:    driver,
-		sessionID: sessionID,
-		tabID:     tabID,
-		wv:        wv,
+		driver: driver,
+		tabID:  tabID,
+		wv:     wv,
 	}
 	mp.st.Store(&mygoPageState{
-		policyOpts: polOpts,
-		lastURL:    lastURL,
-		lastTitle:  lastTitle,
+		sessionID:       strings.TrimSpace(sessionID),
+		policyOpts:      polOpts,
+		lastURL:         lastURL,
+		lastTitle:       lastTitle,
+		viewport:        domain.NormalizeViewport(domain.ViewportSpec{}),
+		lastAppliedZoom: 1.0,
 	})
 	return mp
 }
@@ -81,8 +97,15 @@ func (p *mygoPage) SetMounted(v bool) {
 	}
 }
 
+// SetOffscreenMounted 记录该后台标签页是否挂载于底层不可见真实宿主（供并发截图识别，不解除后台静音）。
+func (p *mygoPage) SetOffscreenMounted(v bool) {
+	if p != nil {
+		p.offscreenMount.Store(v)
+	}
+}
+
 func (p *mygoPage) screenshotTimeout(goos string) (time.Duration, bool) {
-	if goos == "windows" && !p.mounted.Load() {
+	if goos == "windows" && !p.mounted.Load() && !p.offscreenMount.Load() {
 		return hiddenWinScreenshotTimeout, true
 	}
 	return visibleScreenshotTimeout, false
@@ -117,14 +140,6 @@ func (p *mygoPage) GoForwardNonBlocking() {
 	if pg := p.wv.Page(); pg != nil {
 		p.updateState(func(s *mygoPageState) { s.loading = true })
 		pg.GoForward()
-	}
-}
-
-// ReloadNonBlocking 供 UI 工具栏主线程安全触发刷新（不调 pg.Eval 避免 await 重入）。
-func (p *mygoPage) ReloadNonBlocking() {
-	if pg := p.wv.Page(); pg != nil {
-		p.updateState(func(s *mygoPageState) { s.loading = true })
-		pg.Reload()
 	}
 }
 
@@ -175,7 +190,7 @@ func (p *mygoPage) notifyUI() {
 
 func (p *mygoPage) notifyMetaUI() {
 	if p.driver != nil && p.driver.onPageMeta != nil {
-		p.driver.onPageMeta(p.sessionID, p.tabID)
+		p.driver.onPageMeta(p.SessionID(), p.tabID)
 		return
 	}
 	p.notifyUI()
@@ -318,7 +333,7 @@ func (p *mygoPage) handleWindowOpen(req mygo.WindowOpenRequest) *mygo.WindowOpti
 		}
 	}
 	if p.driver != nil && p.driver.onBgOpen != nil {
-		go p.driver.onBgOpen(p.sessionID, rawURL)
+		go p.driver.onBgOpen(p.SessionID(), rawURL)
 	}
 	return nil
 }
@@ -358,7 +373,7 @@ func (p *mygoPage) shouldAllowNavigation(rawURL string) (bool, string) {
 		if p.driver == nil {
 			return false
 		}
-		return p.driver.isOriginApproved(p.sessionID, origin)
+		return p.driver.isOriginApproved(p.SessionID(), origin)
 	})
 }
 

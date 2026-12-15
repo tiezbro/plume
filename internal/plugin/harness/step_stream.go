@@ -126,11 +126,11 @@ func (h *DefaultHarness) streamStep(
 	return reply, finalThinkingMS, finalDiscarded, modelErr
 }
 
-// handleAbnormalReply 处理输出截断（纯文本续写/工具调用截断拆小）与完全空回复自愈。
+// handleAbnormalReply 处理输出截断（纯文本续写/纯思考收敛降档/工具调用截断拆小）与完全空回复自愈。
 func (h *DefaultHarness) handleAbnormalReply(
-	ctx context.Context, req agent.TurnRequest, reply llm.Message, calls []llm.Content,
+	ctx context.Context, req agent.TurnRequest, stepOpts llm.StreamOptions, reply llm.Message, calls []llm.Content,
 	thinkingMS int64, stepSpend *compaction.SpendStepContext, cb agent.TurnCallbacks,
-	recovery *guard.RecoveryTracker, nextNote *string,
+	recovery *guard.RecoveryTracker, nextNote *string, thinkingOverride *llm.ThinkingEffort,
 ) (handled, cont bool, stopReason session.TurnStopReason, stopErr string, err error) {
 	if reply.StopReason == llm.StopLength {
 		h.recordStepSpend(ctx, req.SessionID, req.ProviderID, req.ModelID, req.Pricing, reply, thinkingMS, 0, 0, 0, stepSpend)
@@ -143,6 +143,21 @@ func (h *DefaultHarness) handleAbnormalReply(
 			}
 			if exhausted {
 				return true, false, session.StopReasonError, reason, nil
+			}
+			*nextNote = note
+			return true, true, "", "", nil
+		}
+		if isThinkingOnlyReply(reply) {
+			note, exhausted, reason := recovery.OnThinkingMaxTokens()
+			if exhausted {
+				return true, false, session.StopReasonMaxTurns, reason, nil
+			}
+			if thinkingOverride != nil {
+				supportsThinking := stepOpts.SupportsThinking == nil || *stepOpts.SupportsThinking
+				curEffort := llm.EffectiveThinking(stepOpts.Thinking, supportsThinking, stepOpts.ThinkingOptions)
+				if stepped := llm.StepDownThinkingEffort(curEffort, stepOpts.ThinkingOptions); stepped != "" && stepped != curEffort {
+					*thinkingOverride = stepped
+				}
 			}
 			*nextNote = note
 			return true, true, "", "", nil
@@ -291,6 +306,18 @@ func hasDeliverableContent(m llm.Message) bool {
 			if b.Data != "" || b.Path != "" {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func isThinkingOnlyReply(m llm.Message) bool {
+	if hasDeliverableContent(m) {
+		return false
+	}
+	for _, b := range m.Content {
+		if b.Type == "thinking" && strings.TrimSpace(b.Thinking) != "" {
+			return true
 		}
 	}
 	return false

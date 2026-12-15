@@ -594,3 +594,21 @@ func TestGlobalRestrainedRadiusScale(t *testing.T) {
 		}
 	}
 }
+
+func TestGlyphInkPrefersWhiteOnStatusDiscs(t *testing.T) {
+	white, black := s.RGB(255, 255, 255), s.RGB(0, 0, 0)
+	// 状态盘（Ok 压暗、Danger 红）上白色对比均达 3∶1，必须取白，杜绝 ReadableInk 数值择优画出的暗勾。
+	for _, disc := range []s.Color{
+		s.Hex("#3ecf8e").MixOklab(s.RGB(0, 0, 0), 0.34),
+		s.Hex("#3ecf8e").MixOklab(s.RGB(0, 0, 0), 0.22),
+		s.Hex("#f2555a"),
+		s.Hex("#c92a30"),
+	} {
+		if got := GlyphInk(disc); got != white {
+			t.Fatalf("状态盘 %v 上的字形墨色应为白，got=%v", disc, got)
+		}
+	}
+	if got := GlyphInk(s.RGB(250, 250, 250)); got != black {
+		t.Fatalf("近白底盘上应退回黑，got=%v", got)
+	}
+}

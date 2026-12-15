@@ -30,12 +30,7 @@ var shellStartupFiles = map[string]bool{
 	".login":        true,
 }
 
-// IsSecretPath 判断路径是否命中敏感凭据/私钥/.env 文件（.env.example 仅豁免 .env 规则，绝不绕过敏感目录规则）。
-func IsSecretPath(path string) bool {
-	slash := filepath.ToSlash(Canonical(path))
-	if secretDirOrCredPattern.MatchString(slash) {
-		return true
-	}
+func isDotEnvSecretPath(slash string) bool {
 	if !secretEnvPattern.MatchString(slash) {
 		return false
 	}
@@ -48,6 +43,45 @@ func IsSecretPath(path string) bool {
 		}
 	}
 	return true
+}
+
+// IsHostSecretPath 判断路径是否命中宿主机凭据目录、Plume 应用密钥文件或私钥/证书文件（不含普通项目 .env）。
+func IsHostSecretPath(path string) bool {
+	slash := filepath.ToSlash(Canonical(path))
+	return secretDirOrCredPattern.MatchString(slash)
+}
+
+// IsWorkspaceEnvPath 判断目标路径经规范化解软链后是否为严格位于当前工作区根目录（CWD 或 ExtraRoots）内的本地 .env 配置文件，
+// 且不属于宿主机私钥/凭据目录、Plume DataDir 或宿主持久化后门路径。
+func IsWorkspaceEnvPath(scope Scope, path string) bool {
+	abs, ok := expandAndAbsChecked(scope.CWD, path)
+	if !ok || abs == "" {
+		return false
+	}
+	if IsHostSecretPath(abs) || IsDataDirPath(scope.DataDir, abs) || IsPersistenceOrCredWritePath(abs) {
+		return false
+	}
+	if !isDotEnvSecretPath(filepath.ToSlash(abs)) {
+		return false
+	}
+	if scope.CWD != "" && WithinOrIs(scope.CWD, abs) {
+		return true
+	}
+	for _, extra := range scope.ExtraRoots {
+		if extra != "" && WithinOrIs(extra, abs) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsSecretPath 判断路径是否命中敏感凭据/私钥/.env 文件（.env.example 仅豁免 .env 规则，绝不绕过敏感目录规则）。
+func IsSecretPath(path string) bool {
+	slash := filepath.ToSlash(Canonical(path))
+	if secretDirOrCredPattern.MatchString(slash) {
+		return true
+	}
+	return isDotEnvSecretPath(slash)
 }
 
 // IsSensitiveWritePath 判断写入 target 是否落在用户主目录敏感区或工作区外的系统保护目录。
@@ -268,12 +302,13 @@ func CheckRead(scope Scope, target string) Decision {
 	// 密钥文件与 DataDir 硬保护优先于用户附带文件夹白名单，杜绝通过附带大目录绕过凭据/数据目录防护。
 	if IsSecretPath(abs) {
 		return Decision{
-			Verdict:      VerdictAsk,
-			Path:         abs,
-			Reason:       locales.WorkspaceReadSecret(),
-			MustAskHuman: true,
-			AllowAlways:  false,
-			IsSecret:     true,
+			Verdict:        VerdictAsk,
+			Path:           abs,
+			Reason:         locales.WorkspaceReadSecret(),
+			MustAskHuman:   true,
+			AllowAlways:    false,
+			IsSecret:       true,
+			IsWorkspaceEnv: IsWorkspaceEnvPath(scope, abs),
 		}
 	}
 	if IsScratchPath(scope.ScratchDirs, abs) {
@@ -345,13 +380,14 @@ func CheckWrite(scope Scope, target string) Decision {
 	}
 	if IsSecretPath(abs) {
 		return Decision{
-			Verdict:       VerdictAsk,
-			Path:          abs,
-			Reason:        locales.WorkspaceWriteSecret(),
-			MustAskHuman:  true,
-			AllowAlways:   false,
-			IsSecret:      true,
-			SymlinkEscape: symlinkEscaped,
+			Verdict:        VerdictAsk,
+			Path:           abs,
+			Reason:         locales.WorkspaceWriteSecret(),
+			MustAskHuman:   true,
+			AllowAlways:    false,
+			IsSecret:       true,
+			IsWorkspaceEnv: !symlinkEscaped && IsWorkspaceEnvPath(scope, abs),
+			SymlinkEscape:  symlinkEscaped,
 		}
 	}
 	if IsPersistenceOrCredWritePath(abs) {

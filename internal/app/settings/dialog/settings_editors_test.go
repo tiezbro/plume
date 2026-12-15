@@ -65,7 +65,7 @@ func TestSettingsPreferredEditorShowsIconAndSwitches(t *testing.T) {
 	h.app.Settings.SettingsOpen = true
 	h.app.Settings.SettingsSection = state.SecGeneral
 	h.settle()
-	kit.EnsureScroll(&h.app.Settings.SettingsScroll).ScrollTo(0, 240)
+	kit.EnsureScroll(&h.app.Settings.SettingsScroll).ScrollTo(0, 320)
 	h.settle()
 	if _, ready := kit.CachedInstalledEditors(); ready || !h.tester.HasExactText("VS Code") {
 		t.Fatalf("预热前设置页只应显示已知名称，不应触发探测：ready=%t", ready)

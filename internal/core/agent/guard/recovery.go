@@ -22,6 +22,8 @@ const (
 const (
 	// OutputContinueNote 在模型输出触达 max_tokens 时的内部续写指令。
 	OutputContinueNote = "Your previous response was cut off at the output token limit. Continue immediately from where you stopped without repeating completed content."
+	// ThinkingLimitContinueNote 在模型仅在内部思考阶段就耗尽 max_tokens、尚未产生任何正文或工具调用时的收敛续写指令。
+	ThinkingLimitContinueNote = "Your previous step exhausted the output token limit while still in internal reasoning before producing any user-visible answer or tool call. Keep internal reasoning very brief and immediately output your concrete answer or next tool call now."
 	// EmptyReplyNote 在模型返回完全空白回复时的内部催促指令。
 	EmptyReplyNote = "Your last response was empty. Either continue the task with the next concrete step or summarize what has been completed for the user."
 	// TruncatedCallsNote 在工具调用参数被截断时的内部拆小重跑指令。
@@ -75,6 +77,15 @@ func (r *RecoveryTracker) OnMaxTokens() (prompt string, exhausted bool, reason s
 		return "", true, locales.LoopOutputLimit()
 	}
 	return OutputContinueNote, false, ""
+}
+
+// OnThinkingMaxTokens 记录一次纯思考阶段耗尽输出上限（无正文且无工具调用）；与 OnMaxTokens 共享续写上限，返回收敛思考提示。
+func (r *RecoveryTracker) OnThinkingMaxTokens() (prompt string, exhausted bool, reason string) {
+	r.outputContinues++
+	if r.outputContinues > MaxOutputContinuations {
+		return "", true, locales.LoopOutputLimit()
+	}
+	return ThinkingLimitContinueNote, false, ""
 }
 
 // OnEmptyReply 记录一次完全空回复；若存在后台等待者提示优先采用该提示。

@@ -5,7 +5,6 @@ package browser
 import (
 	"context"
 	"fmt"
-	"plume/internal/core/workspace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +25,9 @@ type Manager struct {
 	epoch               uint64
 	touchSeq            atomic.Int64
 	nextTabSeq          atomic.Int64
+	poolResolver        SessionPoolResolver
 	onChange            func()
+	onActivityChange    func()
 	onTabRevoke         func(sessionID, tabID string)
 	onSessionRevoke     func(sessionID string)
 	onAllRevoke         func()
@@ -70,7 +71,13 @@ func (m *Manager) Settings() *SettingsStore { return m.settings }
 // PrepareOpenTab 同步预留或更新标签页槽位（纯内存无阻塞，严禁调用 PageHandle/BrowserDriver），
 // 供 UI 主线程零阻塞开页后交由后台协程调用 CompleteOpenTab 完成 WebView 创建与导航。
 func (m *Manager) PrepareOpenTab(sessionID string, target ResolvedTarget, newTab bool, fromAgent bool) (PreparedOpenTab, error) {
-	sid := normalizeSessionID(sessionID)
+	return m.PrepareOpenTabForActor(sessionID, AgentActor{}, target, newTab, fromAgent)
+}
+
+// PrepareOpenTabForActor 按指定 AgentActor 同步预留或复用标签页槽位：
+// 多 Agent 并发打开不同网址时各自绑定独立标签，绝不互相覆盖正在操作的页面；同 URL 默认去重以支持同页协同。
+func (m *Manager) PrepareOpenTabForActor(sessionID string, actor AgentActor, target ResolvedTarget, newTab bool, fromAgent bool) (PreparedOpenTab, error) {
+	sid, normActor := m.ResolveActor(sessionID, actor.ID, actor.Label)
 	urlKey := CanonicalURLKey(target.URL)
 	defaultVP := m.defaultViewport()
 
@@ -93,9 +100,15 @@ func (m *Manager) PrepareOpenTab(sessionID string, target ResolvedTarget, newTab
 		}
 	}
 	if tab == nil && !newTab {
-		if fromAgent && pool.agentActiveID != "" {
-			tab = findTabLocked(pool, pool.agentActiveID)
-		} else if !fromAgent && pool.userActiveID != "" {
+		if fromAgent {
+			candID := pool.agentTabs[normActor.ID]
+			if candID == "" {
+				candID = pool.agentActiveID
+			}
+			if cand := findTabLocked(pool, candID); cand != nil && !otherAgentOwnsTabLocked(cand, normActor.ID) {
+				tab = cand
+			}
+		} else if pool.userActiveID != "" {
 			tab = findTabLocked(pool, pool.userActiveID)
 		}
 	}
@@ -106,13 +119,19 @@ func (m *Manager) PrepareOpenTab(sessionID string, target ResolvedTarget, newTab
 			m.mu.Unlock()
 			return PreparedOpenTab{}, ErrTabLimitReached
 		}
+		// Agent 主动新开页默认采用桌面视口（1280×800，由前端按面板宽等比 Fit-to-Panel 展示），
+		// 避免 PC 管理后台与常规网页在窄右侧面板里首帧被挤压变形影响操作与视觉验收。
+		initVP := defaultVP
+		if fromAgent {
+			initVP = NormalizeViewport(ViewportSpec{Preset: ViewportDesktop, Zoom: defaultVP.Zoom})
+		}
 		tab = &managedTab{
 			id:        fmt.Sprintf("tab-%d", m.nextTabSeq.Add(1)),
 			sessionID: sid,
 			target:    target,
 			url:       target.URL,
 			title:     target.DisplayLabel,
-			viewport:  defaultVP,
+			viewport:  initVP,
 		}
 		pool.tabs = append(pool.tabs, tab)
 		createdNewTab = true
@@ -125,8 +144,13 @@ func (m *Manager) PrepareOpenTab(sessionID string, target ResolvedTarget, newTab
 		if tab.title == "" {
 			tab.title = target.DisplayLabel
 		}
+		// Agent 复用仍停留在 responsive 模式的旧标签时自动升级为桌面视口（1280×800），避免窄面板压碎 PC 页面。
+		if fromAgent && tab.viewport.Preset == ViewportResponsive {
+			tab.viewport = NormalizeViewport(ViewportSpec{Preset: ViewportDesktop, Zoom: tab.viewport.Zoom})
+		}
 	}
 	if fromAgent {
+		pool.agentTabs[normActor.ID] = tab.id
 		pool.agentActiveID = tab.id
 		if pool.userActiveID == "" {
 			pool.userActiveID = tab.id
@@ -175,6 +199,9 @@ func (m *Manager) CompleteOpenTab(ctx context.Context, prep PreparedOpenTab) (Ta
 		if err := handle.Load(ctx, prep.target); err != nil {
 			return TabInfo{}, nil, err
 		}
+		if prep.fromAgent && prep.Info.Viewport.Preset != ViewportResponsive {
+			_ = handle.SetViewport(ctx, prep.Info.Viewport)
+		}
 	}
 	handle.SetAgentMode(prep.fromAgent)
 	m.syncTabMeta(prep.sessionID, prep.tabID, handle)
@@ -185,7 +212,12 @@ func (m *Manager) CompleteOpenTab(ctx context.Context, prep PreparedOpenTab) (Ta
 
 // OpenTab 按会话打开或去重复用标签页；fromAgent 为 true 时不抢夺用户当前激活视角（除非尚无用户激活页）。
 func (m *Manager) OpenTab(ctx context.Context, sessionID string, target ResolvedTarget, newTab bool, fromAgent bool) (TabInfo, PageHandle, error) {
-	prep, err := m.PrepareOpenTab(sessionID, target, newTab, fromAgent)
+	return m.OpenTabForActor(ctx, sessionID, AgentActor{}, target, newTab, fromAgent)
+}
+
+// OpenTabForActor 按指定 AgentActor 打开或复用标签页并完成句柄加载。
+func (m *Manager) OpenTabForActor(ctx context.Context, sessionID string, actor AgentActor, target ResolvedTarget, newTab bool, fromAgent bool) (TabInfo, PageHandle, error) {
+	prep, err := m.PrepareOpenTabForActor(sessionID, actor, target, newTab, fromAgent)
 	if err != nil {
 		return TabInfo{}, nil, err
 	}
@@ -203,7 +235,13 @@ func (m *Manager) notifyChange() {
 
 // ResolveHandle 获取指定会话与标签页的活句柄；若该会话此前被 LRU 卸载，则自动按原目标重载。
 func (m *Manager) ResolveHandle(ctx context.Context, sessionID, tabID string, forAgent bool) (TabInfo, PageHandle, error) {
-	sid := normalizeSessionID(sessionID)
+	return m.ResolveHandleForActor(ctx, sessionID, AgentActor{}, tabID, forAgent)
+}
+
+// ResolveHandleForActor 按指定 AgentActor 解析目标标签页的活句柄；
+// 未指定 tabID 时优先命中该 Agent 自己绑定的活跃页，互不干扰其他并发 Agent。
+func (m *Manager) ResolveHandleForActor(ctx context.Context, sessionID string, actor AgentActor, tabID string, forAgent bool) (TabInfo, PageHandle, error) {
+	sid, normActor := m.ResolveActor(sessionID, actor.ID, actor.Label)
 	m.mu.Lock()
 	pool := m.sessions[sid]
 	if pool == nil || len(pool.tabs) == 0 {
@@ -217,7 +255,7 @@ func (m *Manager) ResolveHandle(ctx context.Context, sessionID, tabID string, fo
 	targetID := strings.TrimSpace(tabID)
 	if targetID == "" {
 		if forAgent {
-			targetID = pool.agentActiveID
+			targetID = firstNonEmpty(pool.agentTabs[normActor.ID], pool.agentActiveID)
 		} else {
 			targetID = pool.userActiveID
 		}
@@ -227,6 +265,14 @@ func (m *Manager) ResolveHandle(ctx context.Context, sessionID, tabID string, fo
 		tab = pool.tabs[len(pool.tabs)-1]
 	}
 	target, resolvedID := tab.target, tab.id
+	upgradedVP := false
+	var nextVP ViewportSpec
+	// Agent 接管仍处于 responsive 的旧标签时自动切至 desktop 1280×800，保障复杂 PC 后台布局完整可读。
+	if forAgent && tab.viewport.Preset == ViewportResponsive {
+		tab.viewport = NormalizeViewport(ViewportSpec{Preset: ViewportDesktop, Zoom: tab.viewport.Zoom})
+		upgradedVP = true
+		nextVP = tab.viewport
+	}
 	toEvict := m.evictExcessSessionsLocked()
 	m.mu.Unlock()
 
@@ -236,8 +282,14 @@ func (m *Manager) ResolveHandle(ctx context.Context, sessionID, tabID string, fo
 	if err != nil {
 		return TabInfo{}, nil, err
 	}
+	if upgradedVP {
+		_ = handle.SetViewport(ctx, nextVP)
+	}
 	handle.SetAgentMode(forAgent)
 	m.syncTabMeta(sid, resolvedID, handle)
+	if upgradedVP {
+		m.notifyChange()
+	}
 	info, _ := m.TabInfoByID(sid, resolvedID)
 	return info, handle, nil
 }
@@ -337,8 +389,13 @@ func (m *Manager) ensureTabHandle(
 
 		tab.handle = h
 		tab.loaded = true
+		tab.lastPushedLock = lockPushSig{}
 		vp := tab.viewport
 		latestTarget := tab.target
+		var lockSync *tabLockSyncItem
+		if len(tab.leases) > 0 {
+			_, lockSync = collectTabLockSyncLocked(tab, "")
+		}
 		postEvict := m.evictExcessSessionsLocked()
 		cb := m.onChange
 		m.mu.Unlock()
@@ -350,8 +407,8 @@ func (m *Manager) ensureTabHandle(
 		if vp.Preset != ViewportResponsive || vp.Zoom != 1.0 || vp.Width > 0 {
 			_ = h.SetViewport(ctx, vp)
 		}
-		if curLock := m.AgentLock(sid); curLock.Locked {
-			syncLockToHandles([]PageHandle{h}, curLock)
+		if lockSync != nil {
+			pushTabLockSyncs([]tabLockSyncItem{*lockSync})
 		}
 		if cb != nil {
 			cb()
@@ -362,13 +419,14 @@ func (m *Manager) ensureTabHandle(
 
 // UnloadSessionHandles 关闭并卸载指定会话的全部已加载标签页句柄（弹出/收回窗或 WebView 工厂切换时调用）。
 func (m *Manager) UnloadSessionHandles(sessionID string) int {
-	sid := normalizeSessionID(sessionID)
+	sid := m.resolvePoolSID(sessionID)
 	m.mu.Lock()
 	pool := m.sessions[sid]
 	var toClose []PageHandle
 	if pool != nil {
 		for _, t := range pool.tabs {
 			t.gen++
+			t.lastPushedLock = lockPushSig{}
 			if t.handle != nil {
 				toClose = append(toClose, t.handle)
 				t.handle = nil
@@ -387,7 +445,7 @@ func (m *Manager) UnloadSessionHandles(sessionID string) int {
 
 // MarkTurnUsingBrowser 标记指定会话在当前轮次中正在使用浏览器，确保不被 LRU 卸载。
 func (m *Manager) MarkTurnUsingBrowser(sessionID string) {
-	sid := normalizeSessionID(sessionID)
+	sid := m.resolvePoolSID(sessionID)
 	m.mu.Lock()
 	m.turnActive[sid] = true
 	if pool := m.sessions[sid]; pool != nil {
@@ -396,27 +454,89 @@ func (m *Manager) MarkTurnUsingBrowser(sessionID string) {
 	m.mu.Unlock()
 }
 
-// OnTurnFinished 在轮次结束后解除该会话的轮次保活锁、释放操作锁定并执行一次 LRU 检查。
+// OnTurnFinished 在轮次结束后仅释放该调用方 Agent 的租约，并在无其他活跃 Agent 时解除轮次保活并执行 LRU 检查。
 func (m *Manager) OnTurnFinished(sessionID string) {
-	sid := normalizeSessionID(sessionID)
+	rawSID := normalizeSessionID(sessionID)
+	poolSID, actor := m.ResolveActor(sessionID, "", "")
 	m.mu.Lock()
-	delete(m.turnActive, sid)
-	wasLocked, unlockHandles := m.clearLockLocked(sid)
+	wasLocked := false
+	var syncs []tabLockSyncItem
+	if poolSID != rawSID {
+		// 子 Agent 轮次结束：仅释放自身租约，绝不误解父会话或其他并行子 Agent 的锁态。
+		if pool := m.sessions[poolSID]; pool != nil {
+			for _, t := range pool.tabs {
+				if t.leases != nil {
+					if _, ok := t.leases[actor.ID]; ok {
+						delete(t.leases, actor.ID)
+						wasLocked = true
+						if _, item := collectTabLockSyncLocked(t, "turn_finished"); item != nil {
+							syncs = append(syncs, *item)
+						}
+					}
+				}
+			}
+		}
+		if prev, ok := m.agentLocks[poolSID]; ok && prev.Locked && prev.AgentID == actor.ID {
+			delete(m.agentLocks, poolSID)
+			wasLocked = true
+		}
+		m.refreshSessionLockSummaryLocked(poolSID)
+	} else {
+		// 顶层会话轮次结束：释放该主会话 Agent 租约（若无子 Agent 仍在活跃则顺便释放残余预锁）。
+		if pool := m.sessions[poolSID]; pool != nil {
+			for _, t := range pool.tabs {
+				if t.leases != nil {
+					if _, ok := t.leases[actor.ID]; ok {
+						delete(t.leases, actor.ID)
+						wasLocked = true
+						if _, item := collectTabLockSyncLocked(t, "turn_finished"); item != nil {
+							syncs = append(syncs, *item)
+						}
+					}
+				}
+			}
+		}
+		if prev, ok := m.agentLocks[poolSID]; ok && prev.Locked && (prev.AgentID == actor.ID || prev.AgentID == "" || prev.TabID == "") {
+			delete(m.agentLocks, poolSID)
+			wasLocked = true
+		}
+		m.refreshSessionLockSummaryLocked(poolSID)
+	}
+	if !hasAnyPoolLeaseLocked(m.sessions[poolSID]) {
+		delete(m.turnActive, poolSID)
+	}
 	toClose := m.evictExcessSessionsLocked()
 	cb := m.onChange
+	actCB := m.onActivityChange
 	m.mu.Unlock()
-	if wasLocked {
-		syncLockToHandles(unlockHandles, AgentLockState{Locked: false, Reason: "turn_finished"})
-	}
+
+	pushTabLockSyncs(syncs)
 	closeHandles(toClose)
-	if (len(toClose) > 0 || wasLocked) && cb != nil {
+	if len(toClose) > 0 && cb != nil {
 		cb()
+	} else if wasLocked {
+		if actCB != nil {
+			actCB()
+		} else if cb != nil {
+			cb()
+		}
 	}
 }
 
-// OnSessionDeleted 在会话删除时关闭并清理该会话的全部标签页、锁态与资源。
+// OnSessionDeleted 在会话删除时关闭并清理该会话的全部标签页（子会话删除仅释放其自身租约，不误删父池标签）。
 func (m *Manager) OnSessionDeleted(sessionID string) {
-	sid := normalizeSessionID(sessionID)
+	rawSID := normalizeSessionID(sessionID)
+	poolSID, actor := m.ResolveActor(sessionID, "", "")
+	if poolSID != rawSID {
+		m.ReleaseAgentLockForActor(sessionID, actor.ID, "session_deleted")
+		m.mu.Lock()
+		if pool := m.sessions[poolSID]; pool != nil && pool.agentTabs != nil {
+			delete(pool.agentTabs, actor.ID)
+		}
+		m.mu.Unlock()
+		return
+	}
+	sid := poolSID
 	m.mu.Lock()
 	delete(m.turnActive, sid)
 	delete(m.agentLocks, sid)
@@ -429,6 +549,7 @@ func (m *Manager) OnSessionDeleted(sessionID string) {
 	if pool != nil {
 		for _, t := range pool.tabs {
 			t.gen++
+			clear(t.leases)
 			if t.handle != nil {
 				toClose = append(toClose, t.handle)
 				t.handle = nil
@@ -475,155 +596,4 @@ func (m *Manager) CloseAll() {
 		revokeAll()
 	}
 	closeHandles(toClose)
-}
-
-// ApproveOrigin 将已通过用户审批的 http/https 站点 origin 记入指定会话的获批白名单。
-func (m *Manager) ApproveOrigin(sessionID, rawURL string) {
-	_, origin, _, ok := NormalizeOrigin(rawURL)
-	if !ok {
-		return
-	}
-	sid := normalizeSessionID(sessionID)
-	m.mu.Lock()
-	set := m.approvedOrigins[sid]
-	if set == nil {
-		set = map[string]struct{}{}
-		m.approvedOrigins[sid] = set
-	}
-	set[origin] = struct{}{}
-	m.mu.Unlock()
-}
-
-// IsOriginApproved 判断给定 URL 或 origin 是否已位于指定会话的已获批站点集合中（兼容官方规范镜像站点）。
-func (m *Manager) IsOriginApproved(sessionID, rawURL string) bool {
-	_, origin, _, ok := NormalizeOrigin(rawURL)
-	if !ok {
-		return false
-	}
-	sid := normalizeSessionID(sessionID)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	set := m.approvedOrigins[sid]
-	if set == nil {
-		return false
-	}
-	if _, allowed := set[origin]; allowed {
-		return true
-	}
-	for approvedOrigin := range set {
-		if isCanonicalMirrorOrigin(approvedOrigin, origin) {
-			return true
-		}
-	}
-	return false
-}
-
-// ApproveFile 将已通过用户审批的本地单 .html 规范绝对路径记入指定会话的获批文件白名单。
-func (m *Manager) ApproveFile(sessionID, localPath string) {
-	canon := workspace.CanonicalizePath(localPath)
-	if canon == "" {
-		return
-	}
-	sid := normalizeSessionID(sessionID)
-	m.mu.Lock()
-	set := m.approvedFiles[sid]
-	if set == nil {
-		set = map[string]struct{}{}
-		m.approvedFiles[sid] = set
-	}
-	set[canon] = struct{}{}
-	m.mu.Unlock()
-}
-
-// IsFileApproved 判断给定本地文件路径是否已位于指定会话的已获批文件集合中。
-func (m *Manager) IsFileApproved(sessionID, localPath string) bool {
-	canon := workspace.CanonicalizePath(localPath)
-	if canon == "" {
-		return false
-	}
-	sid := normalizeSessionID(sessionID)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	set := m.approvedFiles[sid]
-	if set == nil {
-		return false
-	}
-	_, allowed := set[canon]
-	return allowed
-}
-
-// ApproveEvalOrigin 记录指定会话内已允许执行页面脚本（eval）的站点标识（严格按会话与 Origin 隔离，不跨会话持久化）。
-func (m *Manager) ApproveEvalOrigin(sessionID, siteLabel string) {
-	key := normalizeEvalSiteKey(siteLabel)
-	if key == "" {
-		return
-	}
-	sid := normalizeSessionID(sessionID)
-	m.mu.Lock()
-	set := m.approvedEvalOrigins[sid]
-	if set == nil {
-		set = map[string]struct{}{}
-		m.approvedEvalOrigins[sid] = set
-	}
-	set[key] = struct{}{}
-	m.mu.Unlock()
-}
-
-// IsEvalApproved 判断指定会话是否已授予目标站点（同一 Origin 或同一本地 HTML）会话级脚本执行授权。
-func (m *Manager) IsEvalApproved(sessionID, siteLabel string) bool {
-	key := normalizeEvalSiteKey(siteLabel)
-	if key == "" {
-		return false
-	}
-	sid := normalizeSessionID(sessionID)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	set := m.approvedEvalOrigins[sid]
-	if set == nil {
-		return false
-	}
-	if _, ok := set[key]; ok {
-		return true
-	}
-	if _, _, _, isHTTP := NormalizeOrigin(key); isHTTP {
-		for approved := range set {
-			if isCanonicalMirrorOrigin(approved, key) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func normalizeEvalSiteKey(siteLabel string) string {
-	trimmed := strings.TrimSpace(siteLabel)
-	if trimmed == "" {
-		return ""
-	}
-	if _, origin, _, isHTTP := NormalizeOrigin(trimmed); isHTTP {
-		return origin
-	}
-	return workspace.CanonicalizePath(trimmed)
-}
-
-// checkPageApproved 统一复核当前页面（http/https origin 或本地 .html 规范路径）是否处于会话已获批集合，
-// 并返回用于审批与 TOCTOU 严格比对的规范页面标识（origin 或规范本地路径）。
-func (m *Manager) checkPageApproved(sessionID, curURL, infoLocalPath string) (string, bool) {
-	trimmed := strings.TrimSpace(curURL)
-	if _, origin, _, isHTTP := NormalizeOrigin(trimmed); isHTTP {
-		return origin, m.IsOriginApproved(sessionID, origin)
-	}
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "file://") {
-		if extracted, ok := extractFileURLPath(trimmed); ok {
-			canon := workspace.CanonicalizePath(extracted)
-			return canon, canon != "" && m.IsFileApproved(sessionID, canon)
-		}
-		return trimmed, false
-	}
-	if strings.TrimSpace(infoLocalPath) != "" && (trimmed == "" || strings.HasPrefix(lower, LocalScheme+"://")) {
-		canon := workspace.CanonicalizePath(infoLocalPath)
-		return canon, canon != "" && m.IsFileApproved(sessionID, canon)
-	}
-	return trimmed, false
 }

@@ -202,7 +202,11 @@ func FormatToolCallLabelFor(m locales.Messages, tc *state.ToolCallEntry, running
 		}
 		verb := toolDisplayNameFor(m, tc.Name)
 		if running {
-			verb = m.ToolVerbRunningGeneric(verb)
+			if strings.HasPrefix(lang, "zh") && len(verb) > 0 && verb[0] < 0x80 {
+				verb = m.ToolVerbRunningGeneric(" " + verb)
+			} else {
+				verb = m.ToolVerbRunningGeneric(verb)
+			}
 		}
 		return ToolCallLabel{Verb: verb, Subject: SummarizeToolInput(tc.Name, args.Effective)}
 	}

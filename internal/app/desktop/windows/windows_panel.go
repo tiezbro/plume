@@ -313,27 +313,10 @@ func (a *view) buildPanelWindowView(pw *state.PanelPopoutWindow) {
 		ui.Row().Key(fmt.Sprintf("pw-hdr-%d", pw.Id)).Style(
 			s.Height(headerH), s.NoShrink(true), s.Width(s.Fill),
 			s.Padding(0, rightPad, 0, leftPad), leftPadAttr, s.Gap(8), s.Align(s.Center),
-			s.BorderWidth(0, 0, 1, 0),
-			s.BorderColor(theme.ColorOf(palReader, func(cur theme.Palette) s.Color { return cur.LineSoft })),
+			s.BorderWidth(0, 0, 0.5, 0),
+			s.BorderColor(theme.ColorOf(palReader, func(cur theme.Palette) s.Color { return cur.LineFloat.Alpha(0.65) })),
 		).DragWindow().Children(func() {
-			ui.Icon(func() *ui.SVG {
-				a.signals.Watch(kit.DomainPanel)
-				if a.host.PanelTabIcon != nil {
-					return a.host.PanelTabIcon(pw.Tab)
-				}
-				return icons.Folder
-			}).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-			ui.Text(func() string {
-				a.signals.Watch(kit.DomainPanel)
-				m := locales.In(c.Locale())
-				if a.host.PanelTabLabel != nil {
-					return a.host.PanelTabLabel(pw.Tab, m)
-				}
-				return ""
-			}).Style(
-				s.FontSize(13.5), s.FontWeight(600), s.TextColor(s.Palette.Text),
-				s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-			)
+			a.buildPopoutHeaderTitleOrInlineTabs(pw, palReader, c)
 
 			a.popoutPinButton(fmt.Sprintf("pw-pin-%d", pw.Id), pinnedSig, palReader, func() {
 				pw.AlwaysOnTop = !pw.AlwaysOnTop

@@ -60,12 +60,16 @@ type Settings struct {
 	DefaultOpenLinks bool `json:"defaultOpenLinks"`
 	// DefaultZoom 指定新建浏览器标签页的默认缩放倍率（0.5..2.0，默认 1.0）。
 	DefaultZoom float64 `json:"defaultZoom,omitempty"`
-	// SearchEngine 为预置搜索引擎 ID（google|bing|duckduckgo|baidu|custom）。
+	// SearchEngine 为预置或自定义搜索引擎 ID（bing|google|duckduckgo|baidu|custom|<customID>）。
 	SearchEngine string `json:"searchEngine"`
 	// CustomSearchURL 仅在 SearchEngine == "custom" 时生效，包含 %s 或 {query} 占位符。
 	CustomSearchURL string `json:"customSearchUrl,omitempty"`
+	// CustomSearchEngines 保存用户在起始页新增的自定义搜索引擎列表。
+	CustomSearchEngines []SearchEnginePreset `json:"customSearchEngines,omitempty"`
 	// Bookmarks 保存用户收藏的网址书签。
 	Bookmarks []Bookmark `json:"bookmarks,omitempty"`
+	// StartPage 保存内置浏览器默认起始页（新标签页）的虚化背景与快速导航应用配置。
+	StartPage StartPageConfig `json:"startPage,omitempty"`
 	// ChromeCookieSync 控制 macOS 下是否启用单向 Chrome Cookie 同步（默认关闭）。
 	ChromeCookieSync bool `json:"chromeCookieSync"`
 	// ChromeSyncConfirmed 标记用户是否已在开启前通过温和确认弹窗明确授权。
@@ -80,6 +84,7 @@ func DefaultSettings() Settings {
 		DefaultOpenLinks: true,
 		DefaultZoom:      1.0,
 		SearchEngine:     defaultEngineID,
+		StartPage:        DefaultStartPageConfig(),
 		ChromeCookieSync: false,
 		ChromeProfile:    "",
 	}
@@ -95,12 +100,21 @@ func (s Settings) Normalize() Settings {
 	} else if out.DefaultZoom > 2.0 {
 		out.DefaultZoom = 2.0
 	}
+	out.CustomSearchEngines = normalizeCustomSearchEngines(out.CustomSearchEngines)
 	out.SearchEngine = strings.TrimSpace(strings.ToLower(out.SearchEngine))
 	validEngine := out.SearchEngine == customEngineID
 	for _, p := range BuiltinSearchEngines() {
 		if p.ID == out.SearchEngine {
 			validEngine = true
 			break
+		}
+	}
+	if !validEngine {
+		for _, c := range out.CustomSearchEngines {
+			if c.ID == out.SearchEngine {
+				validEngine = true
+				break
+			}
 		}
 	}
 	if !validEngine {
@@ -142,6 +156,7 @@ func (s Settings) Normalize() Settings {
 		}
 		out.Bookmarks = cleaned
 	}
+	out.StartPage = out.StartPage.Normalize()
 	return out
 }
 
@@ -153,10 +168,20 @@ func (s Settings) SearchURL(query string) string {
 	if norm.SearchEngine == customEngineID && norm.CustomSearchURL != "" {
 		tmpl = norm.CustomSearchURL
 	} else {
-		for _, p := range BuiltinSearchEngines() {
-			if p.ID == norm.SearchEngine {
-				tmpl = p.Template
+		matched := false
+		for _, c := range norm.CustomSearchEngines {
+			if c.ID == norm.SearchEngine && strings.TrimSpace(c.Template) != "" {
+				tmpl = c.Template
+				matched = true
 				break
+			}
+		}
+		if !matched {
+			for _, p := range BuiltinSearchEngines() {
+				if p.ID == norm.SearchEngine {
+					tmpl = p.Template
+					break
+				}
 			}
 		}
 	}
@@ -230,10 +255,7 @@ func (s *SettingsStore) Get() Settings {
 		return DefaultSettings()
 	}
 	s.mu.RLock()
-	cp := s.cur
-	if len(s.cur.Bookmarks) > 0 {
-		cp.Bookmarks = append([]Bookmark(nil), s.cur.Bookmarks...)
-	}
+	cp := cloneSettings(s.cur)
 	s.mu.RUnlock()
 	return cp
 }
@@ -276,10 +298,7 @@ func (s *SettingsStore) Update(fn func(*Settings)) (Settings, error) {
 		return st.Normalize(), nil
 	}
 	s.mu.Lock()
-	next := s.cur
-	if len(s.cur.Bookmarks) > 0 {
-		next.Bookmarks = append([]Bookmark(nil), s.cur.Bookmarks...)
-	}
+	next := cloneSettings(s.cur)
 	if fn != nil {
 		fn(&next)
 	}

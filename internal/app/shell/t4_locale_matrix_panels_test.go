@@ -433,7 +433,7 @@ func TestT4Matrix4BuiltinPagesSD1AndPopoutSessionPanelWindows(t *testing.T) {
 		h.settle()
 		panelframe.LaunchPanelKind(&h.app.App, &h.app.panels.frame, state.PanelTabKind("subagents"))
 		h.settle()
-		assertT4HasAnyTextOrLabel(t, "子智能体面板-中文", h.tester, "子 Agent")
+		assertT4HasAnyTextOrLabel(t, "子智能体面板-中文", h.tester, "子智能体")
 
 		h.tester.SetLocale("en")
 		h.settle()
@@ -441,7 +441,7 @@ func TestT4Matrix4BuiltinPagesSD1AndPopoutSessionPanelWindows(t *testing.T) {
 
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
-		assertT4HasAnyTextOrLabel(t, "子智能体面板-回中文", h.tester, "子 Agent")
+		assertT4HasAnyTextOrLabel(t, "子智能体面板-回中文", h.tester, "子智能体")
 		if h.viewRuns != rootBefore {
 			t.Fatalf("内置子智能体面板往返切语言发生根重建：%d -> %d", rootBefore, h.viewRuns)
 		}

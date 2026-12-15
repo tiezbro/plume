@@ -66,6 +66,7 @@ type ChatPane struct {
 	BranchChipHandle       ui.Element
 	MainColWidthSig        *ui.Signal[float32]
 	StageWSig              *ui.Signal[float32]
+	PanelHandoverSig       *ui.Signal[PanelHandoverState]
 	ComposerDockHSig       *ui.Signal[float32]
 	EffDockHSig            *ui.Signal[float32]
 	ApprovalFloatHSig      *ui.Signal[float32]

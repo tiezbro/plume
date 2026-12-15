@@ -77,12 +77,16 @@ func TestThemeSmoothOklabTransitionAndReversal(t *testing.T) {
 	h.app.Settings.SettingsSection = state.SecAppearance
 	h.notifyAll()
 	h.settle()
+	presetRect, ok := h.tester.Find("配色预设")
+	if !ok {
+		t.Fatal("外观页未找到「配色预设」行")
+	}
+	// 取「浅色/深色主题」设置卡片内配色预设行中部留白（避开左侧文字与右侧色点，且不受顶部页面标题高度影响）。
+	cardX, cardY := int(presetRect.X+180), int(presetRect.Y+presetRect.H/2)
 	h.tester.SetDark(true)
 	h.tester.Advance(34 * time.Millisecond)
 	midSetImg := h.tester.Image()
 	headerPx := midSetImg.RGBAAt(620, 81)
-	// 取「浅色/深色主题」设置卡片内配色预设行留白，避免采到上方主题缩略图里的固定白/黑示意块。
-	const cardX, cardY = 640, 325
 	cardPx := midSetImg.RGBAAt(cardX, cardY)
 	if lHdr := pixelLuma(headerPx); !(lHdr < lStart-25 && lHdr > lDark+10) {
 		t.Fatalf("设置弹窗顶栏在明暗过渡中应迅速同步变色，50ms 亮度=%.1f (light=%.1f dark=%.1f)", lHdr, lStart, lDark)

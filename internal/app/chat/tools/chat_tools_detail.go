@@ -6,6 +6,8 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
+	"math"
 	"path/filepath"
 	"strings"
 
@@ -17,6 +19,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/modelpicker"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/codeview"
 	"plume/internal/ui/molecules/overlay"
@@ -29,19 +32,22 @@ type toolDetailSnap struct {
 	bgStatus, effStatus, locale  string
 }
 
-func (a *view) buildLiveOutputBox(key string, tc *state.ToolCallEntry, codeFont string, codeSize float32, maxRunes int, pal ui.Reader[theme.Palette]) {
-	c := ui.Current()
-	liveMemo := ui.NewMemo(func() string {
+// liveBox 常量：限高滚动区最大高度与高亮预算。
+const (
+	liveBoxMaxHeight    = 260
+	liveHighlightBudget = 16000 // 对齐 codeview.maxHighlightBytes：超限会整体退化为纯文本，预算内始终保留词法高亮
+	liveTailScrollGapPx = 8     // 回底重跟判定：距底部小于该像素即恢复自动跟底
+	liveTextLineHeight  = 1.48
+)
+
+// buildLiveOutputBox 渲染运行中工具调用的实时输出区：限高滚动 + 尾部高亮窗口 + 自动跟底，
+// 用户上滚立即脱离跟随、滚回底部恢复；正文经 reactive Spans 原位刷新，流式期间零销毁重建、零抖动。
+func (a *view) buildLiveOutputBox(key string, tc *state.ToolCallEntry, codeFont string, codeSize float32, pal ui.Reader[theme.Palette]) {
+	liveLenMemo := ui.NewMemo(func() int {
 		_ = a.signals.Watch(kit.DomainChat)
-		raw := tc.LiveOutput
-		if maxRunes > 0 && len(raw) > maxRunes {
-			if rs := []rune(raw); len(rs) > maxRunes {
-				return string(rs[:maxRunes])
-			}
-		}
-		return raw
+		return len(tc.LiveOutput)
 	})
-	ui.Show(func() bool { return liveMemo.Get() != "" }, func() {
+	ui.Show(func() bool { return liveLenMemo.Get() > 0 }, func() {
 		ui.Column().Key(key).Style(
 			s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
@@ -49,7 +55,7 @@ func (a *view) buildLiveOutputBox(key string, tc *state.ToolCallEntry, codeFont 
 			}),
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 6, 0, 10), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return codeviewLabelsForLocale(c.Locale()).Output }).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(palFaint(pal)))
+				ui.Text(func() string { return codeviewLabelsForLocale(ui.Current().Locale()).Output }).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(palFaint(pal)))
 				ui.Spacer()
 				kit.CopyPillButton(kit.CopyPillSpec{
 					Key:      key + "-copy",
@@ -61,10 +67,72 @@ func (a *view) buildLiveOutputBox(key string, tc *state.ToolCallEntry, codeFont 
 				})
 			})
 			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(theme.ColorOf(pal, codeview.SectionDivider)))
-			ui.Box().Style(s.Width(s.Fill), s.Padding(8, 12)).Children(func() {
-				ui.Text(liveMemo.Get).Style(s.Width(s.Fill), s.Font(codeFont), s.FontSize(codeSize), s.LineHeight(1.48), s.TextColor(palMuted(pal))).Selectable()
-			})
+			a.buildLiveOutputScroll(key+"-scroll", tc, codeFont, codeSize, pal)
 		})
+	})
+}
+
+// buildLiveOutputScroll 是实时输出区的限高滚动主体：跟底状态机 + 尾部高亮窗口 spans。
+// 跟底脱离/恢复只由用户滚轮与滚动条拖拽驱动；每块输出到达时在 Post 中瞬跳到底，绝不打断用户阅读位置。
+func (a *view) buildLiveOutputScroll(key string, tc *state.ToolCallEntry, codeFont string, codeSize float32, pal ui.Reader[theme.Palette]) {
+	c := ui.Current()
+	scrollSt := ui.NewScrollState()
+	followOn := ui.NewSignal(true)
+	layout.NativeScroll(key, scrollSt, layout.NativeScrollOptions{
+		MaxHeight: liveBoxMaxHeight, Shrink: true, GuardNested: true,
+		TopInset: 2, BottomInset: func() float32 { return 2 },
+		ShowBarOnHover: true,
+		OnScrollEvent: func(ev ui.ScrollEvent) {
+			if ev.DY < 0 {
+				followOn.Set(false)
+				return
+			}
+			if !followOn.Peek() && scrollSt.Y() >= scrollSt.MaxY()-liveTailScrollGapPx {
+				followOn.Set(true)
+			}
+		},
+		OnUserDrag: func() { followOn.Set(false) },
+	}, func() {
+		liveLenMemo := ui.NewMemo(func() int {
+			_ = a.signals.Watch(kit.DomainChat)
+			return len(tc.LiveOutput)
+		})
+		// ui.Watch 挂载期会以 (initVal, zero) 同步触发一次，Post 延帧后执行对空内容无害。
+		ui.Watch(liveLenMemo.Get, func(_, _ int) {
+			if !followOn.Peek() {
+				return
+			}
+			c.Post(func() { scrollSt.ScrollTo(0, math.MaxFloat32) })
+		})
+		// 高亮窗口 spans：内容哈希或主题变化才重算，正文按行边界取尾部预算内片段，保证始终高亮。
+		var cacheHash uint64
+		var cacheTheme theme.Palette
+		var cacheSpans []ui.Span
+		haveCache := false
+		ui.Spans(func() []ui.Span {
+			_ = a.signals.Watch(kit.DomainChat)
+			_ = pal.Get()
+			cur := pal.Peek()
+			raw := tc.LiveOutput
+			h := fnv.New64a()
+			_, _ = h.Write([]byte(raw))
+			if haveCache && h.Sum64() == cacheHash && cur == cacheTheme {
+				return cacheSpans
+			}
+			tail := raw
+			if len(tail) > liveHighlightBudget {
+				tail = tail[len(tail)-liveHighlightBudget:]
+				for len(tail) > 0 && tail[0]&0xC0 == 0x80 {
+					tail = tail[1:]
+				}
+				if i := strings.IndexByte(tail, '\n'); i >= 0 && i < len(tail)-1 {
+					tail = tail[i+1:]
+				}
+			}
+			spans := codeview.FormatOutput(tail, tc.Name, false, 0, "", codeFont, codeSize, a.replyMarkdownTheme(cur).CodeColors, cur).Spans
+			cacheHash, cacheTheme, cacheSpans, haveCache = h.Sum64(), cur, spans, true
+			return spans
+		}).Style(s.Width(s.Fill), s.Font(codeFont), s.FontSize(codeSize), s.LineHeight(liveTextLineHeight)).Selectable()
 	})
 }
 
@@ -88,7 +156,7 @@ func (a *view) buildToolCallDetail(sessionID, itemKey string, tc *state.ToolCall
 		}
 	})
 	renderRunningLive := func(boxKey string, m locales.Messages) {
-		a.buildLiveOutputBox(boxKey, tc, codeFont, codeSize, maxOutputRunes, pal)
+		a.buildLiveOutputBox(boxKey, tc, codeFont, codeSize, pal)
 		ui.Text(runningElapsedSignal(m, tc.StartedAt).Get).Style(s.FontSize(12), s.TextColor(palFaint(pal)), s.FontFeatures("tnum"))
 	}
 	ui.Column().Key(itemKey+"-detail").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {

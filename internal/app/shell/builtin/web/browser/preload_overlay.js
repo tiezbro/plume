@@ -26,11 +26,23 @@
   let lockState = {
     locked: false,
     phase: "",
+    agentLabel: "",
+    colorIndex: 0,
     actionLabel: "",
     stepIndex: 0,
     stepTotal: 0,
+    activeCount: 0,
+    queuedCount: 0,
     thinkingLabel: "",
   };
+  const agentColorPalette = [
+    { fill: "#3b82f6", border: "rgba(59, 130, 246, 0.72)", rippleBg: "rgba(59, 130, 246, 0.22)", glow: "rgba(59, 130, 246, 0.18)" },
+    { fill: "#8b5cf6", border: "rgba(139, 92, 246, 0.72)", rippleBg: "rgba(139, 92, 246, 0.22)", glow: "rgba(139, 92, 246, 0.18)" },
+    { fill: "#10b981", border: "rgba(16, 185, 129, 0.72)", rippleBg: "rgba(16, 185, 129, 0.22)", glow: "rgba(16, 185, 129, 0.18)" },
+    { fill: "#f59e0b", border: "rgba(245, 158, 11, 0.72)", rippleBg: "rgba(245, 158, 11, 0.22)", glow: "rgba(245, 158, 11, 0.18)" },
+    { fill: "#ec4899", border: "rgba(236, 72, 153, 0.72)", rippleBg: "rgba(236, 72, 153, 0.22)", glow: "rgba(236, 72, 153, 0.18)" },
+    { fill: "#06b6d4", border: "rgba(6, 182, 212, 0.72)", rippleBg: "rgba(6, 182, 212, 0.22)", glow: "rgba(6, 182, 212, 0.18)" },
+  ];
   let internalDepth = 0;
   let hostEl = null;
   let shadow = null;
@@ -42,6 +54,57 @@
   let inspectTagEl = null;
   let inspectNameEl = null;
   let inspectDimEl = null;
+  let sbVTrackEl = null;
+  let sbVThumbEl = null;
+  let sbHTrackEl = null;
+  let sbHThumbEl = null;
+
+  let scrollCfg = {
+    scale: 1,
+    holdMs: 800,
+    hitW: 10,
+    wakeW: 10,
+    restW: 4,
+    hoverW: 6,
+    minThumb: 28,
+    rightInset: 2,
+    pageJumpRatio: 0.85,
+    restAlpha: 0.36,
+    hoverAlpha: 0.60,
+    dragAlpha: 0.74,
+    inkMutedRGB: "100,106,118",
+    inkRGB: "24,24,27",
+    isDark: false,
+  };
+  let sbBound = false;
+  let sbRafId = 0;
+  let sbVActive = false;
+  let sbHActive = false;
+  let sbVEdgeHot = false;
+  let sbHEdgeHot = false;
+  let sbVDragging = false;
+  let sbHDragging = false;
+  let sbVHoldTimer = 0;
+  let sbHHoldTimer = 0;
+  let sbLastX = 0;
+  let sbLastY = 0;
+  let sbHasLastPos = false;
+  let sbResizeObserver = null;
+  let sbDragState = null;
+  let sbLastRender = {
+    vOverflow: false,
+    hOverflow: false,
+    vVisible: false,
+    hVisible: false,
+    vThumbW: 0,
+    vThumbH: 0,
+    vThumbTop: 0,
+    hThumbH: 0,
+    hThumbW: 0,
+    hThumbLeft: 0,
+    maxX: 0,
+    maxY: 0,
+  };
 
   let cursorX = 0;
   let cursorY = 0;
@@ -116,8 +179,10 @@
 
     hostEl = document.createElement("div");
     hostEl.setAttribute("data-plume-agent-overlay", "1");
+    // 禁止使用 contain:layout 与 0x0 尺寸：contain:layout 会把 hostEl 变成后代 position:fixed 的包含块，
+    // 导致贴边滚动条（right:0/bottom:0）与全屏遮罩塌缩到左上角 0x0；用 inset:0 + pointer-events:none 严密贴合视口。
     hostEl.style.cssText =
-      "position:fixed;inset:0;width:0;height:0;pointer-events:none;z-index:2147483647;contain:layout style;";
+      "position:fixed;inset:0;pointer-events:none;z-index:2147483647;contain:style;";
     shadow = hostEl.attachShadow({ mode: "closed" });
 
     const style = document.createElement("style");
@@ -127,27 +192,26 @@
         position: fixed;
         inset: 0;
         pointer-events: none;
-        --plume-arrow-fill: #111216;
+        --plume-arrow-fill: #3b82f6;
         --plume-arrow-stroke: #ffffff;
         --plume-arrow-shadow: drop-shadow(0 1.5px 3.5px rgba(0, 0, 0, 0.24));
-        --plume-dot-color: #2b2c30;
-        --plume-pill-bg: #1a1a1e;
-        --plume-pill-border: #2c2c32;
-        --plume-pill-fg: #d4d4da;
-        --plume-pill-shadow: 0 4px 12px rgba(0, 0, 0, 0.26);
+        --plume-dot-color: #3b82f6;
+        --plume-pill-bg: #3b82f6;
+        --plume-pill-border: rgba(255, 255, 255, 0.28);
+        --plume-pill-fg: #ffffff;
+        --plume-pill-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+        --plume-ripple-border: rgba(59, 130, 246, 0.72);
+        --plume-ripple-bg: rgba(59, 130, 246, 0.22);
+        --plume-ripple-glow: rgba(59, 130, 246, 0.18);
         --plume-inspect-tag-bg: rgba(24, 24, 28, 0.94);
         --plume-inspect-tag-fg: #f4f4f6;
         --plume-inspect-tag-dim: #a1a1aa;
         --plume-inspect-tag-border: rgba(255, 255, 255, 0.12);
       }
       .plume-root.dark-page {
-        --plume-arrow-fill: #e2e2e6;
-        --plume-arrow-stroke: rgba(16, 16, 18, 0.78);
+        --plume-arrow-stroke: rgba(16, 16, 18, 0.85);
         --plume-arrow-shadow: drop-shadow(0 1.5px 4px rgba(0, 0, 0, 0.60));
-        --plume-dot-color: #e2e2e6;
-        --plume-pill-bg: #f1f1f4;
-        --plume-pill-border: #d2d2d8;
-        --plume-pill-fg: #2b2b30;
+        --plume-pill-border: rgba(255, 255, 255, 0.22);
         --plume-pill-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
         --plume-inspect-tag-bg: rgba(241, 241, 244, 0.96);
         --plume-inspect-tag-fg: #18181b;
@@ -160,10 +224,53 @@
         pointer-events: none;
         background: transparent;
         cursor: default;
-        z-index: 1;
+        z-index: 3;
       }
       .plume-shield.locked {
         pointer-events: auto;
+      }
+      .plume-sb-track {
+        position: fixed;
+        pointer-events: none;
+        z-index: 2;
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: none;
+      }
+      .plume-sb-track.interactive {
+        pointer-events: auto;
+      }
+      .plume-sb-v {
+        top: 0;
+        right: 0;
+        bottom: 0;
+      }
+      .plume-sb-h {
+        left: 0;
+        right: 0;
+        bottom: 0;
+      }
+      .plume-sb-thumb {
+        position: absolute;
+        border-radius: 9999px;
+        opacity: 0;
+        pointer-events: none;
+        will-change: transform, opacity, width, height;
+        transition:
+          opacity 280ms cubic-bezier(0.22, 1, 0.36, 1),
+          width 120ms cubic-bezier(0.22, 1, 0.36, 1),
+          height 120ms cubic-bezier(0.22, 1, 0.36, 1),
+          background-color 120ms ease;
+      }
+      .plume-sb-thumb.visible {
+        transition:
+          opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+          width 120ms cubic-bezier(0.22, 1, 0.36, 1),
+          height 120ms cubic-bezier(0.22, 1, 0.36, 1),
+          background-color 120ms ease;
+      }
+      .plume-sb-thumb.dragging {
+        transition: background-color 80ms ease;
       }
       .plume-cursor {
         position: fixed;
@@ -306,10 +413,10 @@
         border-radius: 50%;
         box-sizing: border-box;
         padding: 3px;
-        border: 1.75px solid rgba(63, 112, 245, 0.68);
-        background: rgba(68, 114, 246, 0.22);
+        border: 1.75px solid var(--plume-ripple-border);
+        background: var(--plume-ripple-bg);
         background-clip: content-box;
-        box-shadow: 0 0 0 3px rgba(68, 114, 246, 0.14), 0 0 12px rgba(68, 114, 246, 0.18);
+        box-shadow: 0 0 0 3px var(--plume-ripple-glow), 0 0 12px var(--plume-ripple-glow);
         pointer-events: none;
         z-index: 5;
         transform: scale(0.30);
@@ -411,6 +518,7 @@
         .plume-thinking-dot,
         .plume-cursor.visible.thinking .plume-thinking-dot { animation: none; opacity: 0.8; }
         .plume-arrow-wrap, .plume-thinking-dots, .plume-inspect-box, .plume-inspect-tag { transition: opacity 90ms ease; }
+        .plume-sb-thumb, .plume-sb-thumb.visible { transition: none; }
       }
     `;
     shadow.appendChild(style);
@@ -421,6 +529,21 @@
     shieldEl = document.createElement("div");
     shieldEl.className = "plume-shield";
     rootLayer.appendChild(shieldEl);
+
+    sbVTrackEl = document.createElement("div");
+    sbVTrackEl.className = "plume-sb-track plume-sb-v";
+    sbVThumbEl = document.createElement("div");
+    sbVThumbEl.className = "plume-sb-thumb";
+    sbVTrackEl.appendChild(sbVThumbEl);
+    rootLayer.appendChild(sbVTrackEl);
+
+    sbHTrackEl = document.createElement("div");
+    sbHTrackEl.className = "plume-sb-track plume-sb-h";
+    sbHThumbEl = document.createElement("div");
+    sbHThumbEl.className = "plume-sb-thumb";
+    sbHTrackEl.appendChild(sbHThumbEl);
+    rootLayer.appendChild(sbHTrackEl);
+    bindScrollbarTrackEvents();
 
     inspectBoxEl = document.createElement("div");
     inspectBoxEl.className = "plume-inspect-box";
@@ -510,14 +633,38 @@
     }
   }
 
+  function formatActorPill(baseText) {
+    const body = String(baseText || "").trim();
+    const who = String(lockState.agentLabel || "").trim();
+    const extra = (lockState.activeCount | 0) > 1 ? ` (+${(lockState.activeCount | 0) - 1})` : "";
+    if (who && body) return `${who} · ${body}${extra}`;
+    if (body) return `${body}${extra}`;
+    if (who) return `${who}${extra}`;
+    return "";
+  }
+
   function renderThinkingText() {
     const elapsed = Math.max(1, Math.floor((Date.now() - thinkingStartMs) / 1000) + 1);
-    setPillText(`${defaultThinkingWord()} (${elapsed}s)…`);
+    setPillText(formatActorPill(`${defaultThinkingWord()} (${elapsed}s)…`));
+  }
+
+  function applyAgentColorTheme() {
+    if (!rootLayer) return;
+    const idx = Math.abs(lockState.colorIndex | 0) % agentColorPalette.length;
+    const theme = agentColorPalette[idx];
+    rootLayer.style.setProperty("--plume-arrow-fill", theme.fill);
+    rootLayer.style.setProperty("--plume-dot-color", theme.fill);
+    rootLayer.style.setProperty("--plume-pill-bg", theme.fill);
+    rootLayer.style.setProperty("--plume-pill-fg", "#ffffff");
+    rootLayer.style.setProperty("--plume-ripple-border", theme.border);
+    rootLayer.style.setProperty("--plume-ripple-bg", theme.rippleBg);
+    rootLayer.style.setProperty("--plume-ripple-glow", theme.glow);
   }
 
   function setCursorMode(mode, actionText) {
     if (!ensureOverlayDOM()) return;
     syncPageTone();
+    applyAgentColorTheme();
     if (mode === "thinking") {
       if (curMode !== "thinking") {
         curMode = "thinking";
@@ -542,7 +689,7 @@
     if (typeof actionText === "string" && actionText.trim()) {
       lastActionText = actionText.trim();
     }
-    setPillText(lastActionText);
+    setPillText(formatActorPill(lastActionText));
   }
 
   function scheduleAutoThinking() {
@@ -701,9 +848,13 @@
     lockState = {
       locked: !!(next && next.locked),
       phase: (next && next.phase) || "",
+      agentLabel: (next && next.agentLabel) || "",
+      colorIndex: (next && next.colorIndex) | 0,
       actionLabel: (next && next.actionLabel) || "",
       stepIndex: (next && next.stepIndex) | 0,
       stepTotal: (next && next.stepTotal) | 0,
+      activeCount: (next && next.activeCount) | 0,
+      queuedCount: (next && next.queuedCount) | 0,
       thinkingLabel: (next && next.thinkingLabel) || "",
     };
     if (isTopFrame) {
@@ -915,6 +1066,382 @@
     return !!(el && hostEl && (el === hostEl || hostEl.contains(el)));
   }
 
+  function sbInvScale() {
+    const s = Number(scrollCfg.scale);
+    if (!Number.isFinite(s) || s <= 0) return 1;
+    return 1 / Math.max(0.25, Math.min(3.0, s));
+  }
+
+  function getRootScrollMetrics() {
+    const docEl = document.documentElement;
+    const se = document.scrollingElement || docEl || document.body;
+    if (!se || !docEl) {
+      return { x: 0, y: 0, maxX: 0, maxY: 0, vw: 0, vh: 0, sw: 0, sh: 0 };
+    }
+    const vw = docEl.clientWidth || window.innerWidth || 0;
+    const vh = docEl.clientHeight || window.innerHeight || 0;
+    const sw = Math.max(se.scrollWidth || 0, vw);
+    const sh = Math.max(se.scrollHeight || 0, vh);
+    const x = typeof window.scrollX === "number" ? window.scrollX : (se.scrollLeft || 0);
+    const y = typeof window.scrollY === "number" ? window.scrollY : (se.scrollTop || 0);
+    return {
+      x,
+      y,
+      maxX: Math.max(0, sw - vw),
+      maxY: Math.max(0, sh - vh),
+      vw,
+      vh,
+      sw,
+      sh,
+    };
+  }
+
+  function resolveThumbColor(dragging, hovered, active) {
+    const pageDark = detectPageDark();
+    const samePolarity = pageDark === !!scrollCfg.isDark;
+    const mutedRGB = samePolarity ? (scrollCfg.inkMutedRGB || "100,106,118") : (pageDark ? "204,210,222" : "82,88,100");
+    const inkRGB = samePolarity ? (scrollCfg.inkRGB || "24,24,27") : (pageDark ? "244,246,250" : "24,24,27");
+    const restA = pageDark ? Math.max(0.44, Number(scrollCfg.restAlpha) || 0.44) : Math.min(0.40, Number(scrollCfg.restAlpha) || 0.36);
+    const hoverA = pageDark ? Math.max(0.68, Number(scrollCfg.hoverAlpha) || 0.68) : Math.min(0.64, Number(scrollCfg.hoverAlpha) || 0.60);
+    const dragA = pageDark ? Math.max(0.82, Number(scrollCfg.dragAlpha) || 0.82) : Math.min(0.78, Number(scrollCfg.dragAlpha) || 0.74);
+    if (dragging) return { color: `rgb(${inkRGB})`, opacity: dragA };
+    if (hovered) return { color: `rgb(${mutedRGB})`, opacity: hoverA };
+    if (active) return { color: `rgb(${mutedRGB})`, opacity: restA };
+    return { color: `rgb(${mutedRGB})`, opacity: 0 };
+  }
+
+  function bumpScrollAxis(axis) {
+    const hold = Math.max(250, Number(scrollCfg.holdMs) || 800);
+    if (axis === "v") {
+      sbVActive = true;
+      if (sbVHoldTimer) clearTimeout(sbVHoldTimer);
+      sbVHoldTimer = setTimeout(() => {
+        sbVHoldTimer = 0;
+        sbVActive = false;
+        scheduleScrollbarRender();
+      }, hold);
+    } else {
+      sbHActive = true;
+      if (sbHHoldTimer) clearTimeout(sbHHoldTimer);
+      sbHHoldTimer = setTimeout(() => {
+        sbHHoldTimer = 0;
+        sbHActive = false;
+        scheduleScrollbarRender();
+      }, hold);
+    }
+    scheduleScrollbarRender();
+  }
+
+  function scheduleScrollbarRender() {
+    if (!isTopFrame) return;
+    if (sbRafId) return;
+    if (typeof requestAnimationFrame === "function") {
+      sbRafId = requestAnimationFrame(() => {
+        sbRafId = 0;
+        renderOverlayScrollbars();
+      });
+      return;
+    }
+    renderOverlayScrollbars();
+  }
+
+  function renderOverlayScrollbars() {
+    if (!isTopFrame) return;
+    const m = getRootScrollMetrics();
+    const hasV = m.maxY > 1 && m.vh > 24;
+    const hasH = m.maxX > 2 && m.vw > 24;
+    if (!hasV && !hasH && !hostEl) {
+      sbLastRender.vOverflow = false;
+      sbLastRender.hOverflow = false;
+      sbLastRender.vVisible = false;
+      sbLastRender.hVisible = false;
+      sbLastRender.maxX = m.maxX;
+      sbLastRender.maxY = m.maxY;
+      return;
+    }
+    if (!ensureOverlayDOM() || !sbVTrackEl || !sbVThumbEl || !sbHTrackEl || !sbHThumbEl) return;
+
+    const inv = sbInvScale();
+    const hitW = (Number(scrollCfg.hitW) || 10) * inv;
+    const inset = (Number(scrollCfg.rightInset) || 2) * inv;
+    const restW = (Number(scrollCfg.restW) || 4) * inv;
+    const hoverW = (Number(scrollCfg.hoverW) || 6) * inv;
+    const minThumb = (Number(scrollCfg.minThumb) || 28) * inv;
+    const cornerGap = hasV && hasH ? hitW : 0;
+
+    // 竖向 Overlay 滚动条（按 1/scale 反向补偿物理尺寸，保证窄面板与宽屏屏幕上恒定 4dp→6dp）。
+    const vInteractive = hasV && !lockState.locked && (sbVDragging || sbVEdgeHot);
+    sbVTrackEl.style.width = hitW.toFixed(2) + "px";
+    sbVTrackEl.style.bottom = cornerGap.toFixed(2) + "px";
+    sbVTrackEl.classList.toggle("interactive", vInteractive);
+    if (hasV) {
+      const trackLen = Math.max(0, m.vh - inset * 2 - cornerGap);
+      const thumbLen = Math.min(trackLen, Math.max(minThumb, (m.vh / m.sh) * trackLen));
+      const travel = Math.max(0, trackLen - thumbLen);
+      const ratio = m.maxY > 0 ? Math.max(0, Math.min(1, m.y / m.maxY)) : 0;
+      const top = inset + ratio * travel;
+      const w = (sbVDragging || sbVEdgeHot) ? hoverW : restW;
+      const tone = resolveThumbColor(sbVDragging, sbVEdgeHot, sbVActive);
+      const vis = tone.opacity > 0.005;
+      sbVThumbEl.style.right = inset.toFixed(2) + "px";
+      sbVThumbEl.style.top = "0px";
+      sbVThumbEl.style.width = w.toFixed(2) + "px";
+      sbVThumbEl.style.height = thumbLen.toFixed(2) + "px";
+      sbVThumbEl.style.transform = `translate3d(0, ${top.toFixed(2)}px, 0)`;
+      sbVThumbEl.style.backgroundColor = tone.color;
+      sbVThumbEl.style.opacity = String(tone.opacity);
+      sbVThumbEl.classList.toggle("visible", vis);
+      sbVThumbEl.classList.toggle("dragging", sbVDragging);
+      sbLastRender.vThumbW = w;
+      sbLastRender.vThumbH = thumbLen;
+      sbLastRender.vThumbTop = top;
+      sbLastRender.vVisible = vis;
+    } else {
+      sbVThumbEl.style.opacity = "0";
+      sbVThumbEl.classList.remove("visible", "dragging");
+      sbLastRender.vVisible = false;
+      sbLastRender.vThumbW = 0;
+      sbLastRender.vThumbH = 0;
+      sbLastRender.vThumbTop = 0;
+    }
+
+    // 横向 Overlay 滚动条：仅当内容真实存在横向溢出（maxX > 2）时按需浮现，平时零占位零拦截。
+    const hInteractive = hasH && !lockState.locked && (sbHDragging || sbHEdgeHot);
+    sbHTrackEl.style.height = hitW.toFixed(2) + "px";
+    sbHTrackEl.style.right = cornerGap.toFixed(2) + "px";
+    sbHTrackEl.classList.toggle("interactive", hInteractive);
+    if (hasH) {
+      const trackLen = Math.max(0, m.vw - inset * 2 - cornerGap);
+      const thumbLen = Math.min(trackLen, Math.max(minThumb, (m.vw / m.sw) * trackLen));
+      const travel = Math.max(0, trackLen - thumbLen);
+      const ratio = m.maxX > 0 ? Math.max(0, Math.min(1, m.x / m.maxX)) : 0;
+      const left = inset + ratio * travel;
+      const h = (sbHDragging || sbHEdgeHot) ? hoverW : restW;
+      const tone = resolveThumbColor(sbHDragging, sbHEdgeHot, sbHActive);
+      const vis = tone.opacity > 0.005;
+      sbHThumbEl.style.bottom = inset.toFixed(2) + "px";
+      sbHThumbEl.style.left = "0px";
+      sbHThumbEl.style.height = h.toFixed(2) + "px";
+      sbHThumbEl.style.width = thumbLen.toFixed(2) + "px";
+      sbHThumbEl.style.transform = `translate3d(${left.toFixed(2)}px, 0, 0)`;
+      sbHThumbEl.style.backgroundColor = tone.color;
+      sbHThumbEl.style.opacity = String(tone.opacity);
+      sbHThumbEl.classList.toggle("visible", vis);
+      sbHThumbEl.classList.toggle("dragging", sbHDragging);
+      sbLastRender.hThumbH = h;
+      sbLastRender.hThumbW = thumbLen;
+      sbLastRender.hThumbLeft = left;
+      sbLastRender.hVisible = vis;
+    } else {
+      sbHThumbEl.style.opacity = "0";
+      sbHThumbEl.classList.remove("visible", "dragging");
+      sbLastRender.hVisible = false;
+      sbLastRender.hThumbH = 0;
+      sbLastRender.hThumbW = 0;
+      sbLastRender.hThumbLeft = 0;
+    }
+
+    sbLastRender.vOverflow = hasV;
+    sbLastRender.hOverflow = hasH;
+    sbLastRender.maxX = m.maxX;
+    sbLastRender.maxY = m.maxY;
+  }
+
+  function handleTrackPointerDown(axis, e) {
+    if (!e || e.button !== 0 || lockState.locked) return;
+    const m = getRootScrollMetrics();
+    const inv = sbInvScale();
+    const inset = (Number(scrollCfg.rightInset) || 2) * inv;
+    const hitW = (Number(scrollCfg.hitW) || 10) * inv;
+    const minThumb = (Number(scrollCfg.minThumb) || 28) * inv;
+    const jumpRatio = Number(scrollCfg.pageJumpRatio) || 0.85;
+    const hasV = m.maxY > 1 && m.vh > 24;
+    const hasH = m.maxX > 2 && m.vw > 24;
+    const cornerGap = hasV && hasH ? hitW : 0;
+
+    if (axis === "v") {
+      if (!hasV) return;
+      const trackLen = Math.max(0, m.vh - inset * 2 - cornerGap);
+      const thumbLen = Math.min(trackLen, Math.max(minThumb, (m.vh / m.sh) * trackLen));
+      const travel = Math.max(0, trackLen - thumbLen);
+      const thumbTop = inset + (m.maxY > 0 ? (m.y / m.maxY) * travel : 0);
+      const y = e.clientY;
+      e.preventDefault();
+      e.stopPropagation();
+      if (y < thumbTop || y > thumbTop + thumbLen) {
+        const dir = y < thumbTop ? -1 : 1;
+        const target = Math.max(0, Math.min(m.maxY, m.y + dir * m.vh * jumpRatio));
+        window.scrollTo({ top: target, behavior: prefersReducedMotion() ? "instant" : "smooth" });
+        bumpScrollAxis("v");
+        return;
+      }
+      sbVDragging = true;
+      sbDragState = {
+        axis: "v",
+        pointerId: e.pointerId,
+        startClient: y,
+        startScroll: m.y,
+        travel: Math.max(1, travel),
+        maxScroll: m.maxY,
+      };
+      try { sbVTrackEl.setPointerCapture(e.pointerId); } catch (_) {}
+      bumpScrollAxis("v");
+      renderOverlayScrollbars();
+      return;
+    }
+
+    if (!hasH) return;
+    const trackLen = Math.max(0, m.vw - inset * 2 - cornerGap);
+    const thumbLen = Math.min(trackLen, Math.max(minThumb, (m.vw / m.sw) * trackLen));
+    const travel = Math.max(0, trackLen - thumbLen);
+    const thumbLeft = inset + (m.maxX > 0 ? (m.x / m.maxX) * travel : 0);
+    const x = e.clientX;
+    e.preventDefault();
+    e.stopPropagation();
+    if (x < thumbLeft || x > thumbLeft + thumbLen) {
+      const dir = x < thumbLeft ? -1 : 1;
+      const target = Math.max(0, Math.min(m.maxX, m.x + dir * m.vw * jumpRatio));
+      window.scrollTo({ left: target, behavior: prefersReducedMotion() ? "instant" : "smooth" });
+      bumpScrollAxis("h");
+      return;
+    }
+    sbHDragging = true;
+    sbDragState = {
+      axis: "h",
+      pointerId: e.pointerId,
+      startClient: x,
+      startScroll: m.x,
+      travel: Math.max(1, travel),
+      maxScroll: m.maxX,
+    };
+    try { sbHTrackEl.setPointerCapture(e.pointerId); } catch (_) {}
+    bumpScrollAxis("h");
+    renderOverlayScrollbars();
+  }
+
+  function handleTrackPointerMove(e) {
+    if (!sbDragState || !e) return;
+    if (e.pointerId !== undefined && sbDragState.pointerId !== undefined && e.pointerId !== sbDragState.pointerId) return;
+    e.preventDefault();
+    if (sbDragState.axis === "v") {
+      const delta = e.clientY - sbDragState.startClient;
+      const target = Math.max(0, Math.min(sbDragState.maxScroll, sbDragState.startScroll + (delta / sbDragState.travel) * sbDragState.maxScroll));
+      window.scrollTo({ top: target, behavior: "instant" });
+      bumpScrollAxis("v");
+      renderOverlayScrollbars();
+    } else {
+      const delta = e.clientX - sbDragState.startClient;
+      const target = Math.max(0, Math.min(sbDragState.maxScroll, sbDragState.startScroll + (delta / sbDragState.travel) * sbDragState.maxScroll));
+      window.scrollTo({ left: target, behavior: "instant" });
+      bumpScrollAxis("h");
+      renderOverlayScrollbars();
+    }
+  }
+
+  function finishTrackDrag(e) {
+    if (!sbDragState) return;
+    const axis = sbDragState.axis;
+    const pid = sbDragState.pointerId;
+    sbDragState = null;
+    if (axis === "v") {
+      sbVDragging = false;
+      try { if (sbVTrackEl && pid !== undefined) sbVTrackEl.releasePointerCapture(pid); } catch (_) {}
+      bumpScrollAxis("v");
+    } else {
+      sbHDragging = false;
+      try { if (sbHTrackEl && pid !== undefined) sbHTrackEl.releasePointerCapture(pid); } catch (_) {}
+      bumpScrollAxis("h");
+    }
+    renderOverlayScrollbars();
+  }
+
+  function bindScrollbarTrackEvents() {
+    if (!sbVTrackEl || !sbHTrackEl) return;
+    sbVTrackEl.addEventListener("pointerdown", (e) => handleTrackPointerDown("v", e));
+    sbVTrackEl.addEventListener("pointermove", handleTrackPointerMove);
+    sbVTrackEl.addEventListener("pointerup", finishTrackDrag);
+    sbVTrackEl.addEventListener("pointercancel", finishTrackDrag);
+    sbHTrackEl.addEventListener("pointerdown", (e) => handleTrackPointerDown("h", e));
+    sbHTrackEl.addEventListener("pointermove", handleTrackPointerMove);
+    sbHTrackEl.addEventListener("pointerup", finishTrackDrag);
+    sbHTrackEl.addEventListener("pointercancel", finishTrackDrag);
+  }
+
+  function bindGlobalScrollbarListeners() {
+    if (!isTopFrame || sbBound) return;
+    sbBound = true;
+    window.addEventListener("scroll", () => {
+      const m = getRootScrollMetrics();
+      if (!sbHasLastPos) {
+        sbHasLastPos = true;
+        sbLastX = m.x;
+        sbLastY = m.y;
+        if (m.y > 0.5) bumpScrollAxis("v");
+        if (m.x > 0.5) bumpScrollAxis("h");
+        return;
+      }
+      if (Math.abs(m.y - sbLastY) > 0.5) {
+        sbLastY = m.y;
+        bumpScrollAxis("v");
+      }
+      if (Math.abs(m.x - sbLastX) > 0.5) {
+        sbLastX = m.x;
+        bumpScrollAxis("h");
+      }
+    }, { passive: true });
+
+    window.addEventListener("pointermove", (e) => {
+      if (!e || sbVDragging || sbHDragging) return;
+      const m = getRootScrollMetrics();
+      const wake = (Number(scrollCfg.wakeW) || 10) * sbInvScale();
+      const nextV = m.maxY > 1 && m.vw > 0 && e.clientX >= m.vw - wake;
+      const nextH = m.maxX > 2 && m.vh > 0 && e.clientY >= m.vh - wake;
+      if (nextV !== sbVEdgeHot || nextH !== sbHEdgeHot) {
+        const leftV = sbVEdgeHot && !nextV;
+        const leftH = sbHEdgeHot && !nextH;
+        sbVEdgeHot = nextV;
+        sbHEdgeHot = nextH;
+        if (leftV) bumpScrollAxis("v");
+        if (leftH) bumpScrollAxis("h");
+        scheduleScrollbarRender();
+      }
+    }, { passive: true });
+
+    window.addEventListener("pointerleave", () => {
+      if (sbVEdgeHot || sbHEdgeHot) {
+        if (sbVEdgeHot) bumpScrollAxis("v");
+        if (sbHEdgeHot) bumpScrollAxis("h");
+        sbVEdgeHot = false;
+        sbHEdgeHot = false;
+        scheduleScrollbarRender();
+      }
+    }, { passive: true });
+
+    window.addEventListener("resize", scheduleScrollbarRender, { passive: true });
+    const observeRoot = () => {
+      if (typeof ResizeObserver === "function" && document.documentElement && !sbResizeObserver) {
+        sbResizeObserver = new ResizeObserver(scheduleScrollbarRender);
+        sbResizeObserver.observe(document.documentElement);
+      }
+      scheduleScrollbarRender();
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", observeRoot, { once: true });
+    } else {
+      observeRoot();
+    }
+  }
+
+  function setScrollChrome(next) {
+    if (next && typeof next === "object") {
+      scrollCfg = Object.assign({}, scrollCfg, next);
+    }
+    bindGlobalScrollbarListeners();
+    scheduleScrollbarRender();
+  }
+
+  bindGlobalScrollbarListeners();
+
   lockProp("__plumeBrowserSetLock", setAgentLock);
   lockProp("__plumeOverlay", {
     setLock: setAgentLock,
@@ -927,6 +1454,24 @@
     inspectPickPulse,
     inspectClear,
     isOverlayNode,
+    setScrollChrome,
+    scrollOverlayState: () => ({
+      installed: !!sbVThumbEl,
+      scale: Number(scrollCfg.scale) || 1,
+      invScale: sbInvScale(),
+      vOverflow: sbLastRender.vOverflow,
+      hOverflow: sbLastRender.hOverflow,
+      vVisible: sbLastRender.vVisible,
+      hVisible: sbLastRender.hVisible,
+      vThumbW: sbLastRender.vThumbW,
+      vThumbH: sbLastRender.vThumbH,
+      vThumbTop: sbLastRender.vThumbTop,
+      hThumbH: sbLastRender.hThumbH,
+      hThumbW: sbLastRender.hThumbW,
+      hThumbLeft: sbLastRender.hThumbLeft,
+      maxX: sbLastRender.maxX,
+      maxY: sbLastRender.maxY,
+    }),
     cursorPos: () => ({ x: cursorX, y: cursorY, placed: cursorPlaced }),
   });
 })();

@@ -131,9 +131,24 @@ func (a *view) resetAllFilesDragStates() {
 	}
 }
 
+func pausePanelPreviewMedia(tabs ...*state.PanelTab) {
+	for _, tab := range tabs {
+		if tab == nil || tab.Kind != state.PanelPreview || tab.Preview == nil {
+			continue
+		}
+		if tab.Preview.VideoPlayer != nil {
+			tab.Preview.VideoPlayer.Pause()
+		}
+		if tab.Preview.AudioPlayer != nil {
+			tab.Preview.AudioPlayer.Pause()
+		}
+	}
+}
+
 func (a *view) closePanel() {
 	a.closePanelAddMenu()
 	a.resetAllFilesDragStates()
+	pausePanelPreviewMedia(a.panels.PanelTabs...)
 	if !a.panels.PanelOpen {
 		return
 	}
@@ -295,6 +310,9 @@ func (a *view) selectPanelTab(id int) {
 	}
 	for _, tab := range a.panels.PanelTabs {
 		if tab.Id == id {
+			if prev := a.activePanelTab(); prev != nil && prev.Id != id {
+				pausePanelPreviewMedia(prev)
+			}
 			a.panels.ActivePanelTabID = id
 			a.syncPanelPersistence()
 			a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)

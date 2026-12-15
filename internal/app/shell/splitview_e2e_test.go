@@ -406,6 +406,8 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	h.app.Settings.SettingsSection = state.SecGeneral
 	h.app.Signals.Notify()
 	h.settle()
+	h.tester.Scroll(ui.Point{X: 600, Y: 400}, 0, 360)
+	h.settle()
 	if !h.tester.HasText(m.SplitPluginName()) {
 		t.Fatalf("设置 › 常规页应展示内建分屏开关 %q，画面=%q", m.SplitPluginName(), h.tester.Texts())
 	}

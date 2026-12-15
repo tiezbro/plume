@@ -56,6 +56,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/llm/anthropic"
 	"plume/internal/core/llm/ops"
+	"plume/internal/core/providers"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
 	"plume/internal/core/skinstudio"
@@ -313,13 +314,23 @@ func (a *app) close() {
 }
 
 func anthropicModel(gateway magpie.Gateway, modelID string) agent.Model {
+	gm := magpie.Model{ID: modelID}
+	for _, item := range gateway.Models {
+		if item.ID == modelID {
+			gm = item
+			break
+		}
+	}
+	maxOut := providers.ResolveMagpieProviderModel(gateway.BaseURL, gm).MaxOutputTokens
 	if api := llm.APIFormat(gateway.API); api == llm.APIOpenAIResponses || api == llm.APIOpenAIChat {
 		return ops.NewProviderClient(llm.ProviderConfig{
 			ID: "magpie", Name: "Magpie", API: api, BaseURL: gateway.BaseURL, APIKey: gateway.APIKey, Enabled: true,
-		}, modelID, llm.DefaultMaxOutputTokens, nil)
+		}, modelID, maxOut, nil)
 	}
 	// Magpie 的网关替 Chat Completions、Responses、Anthropic Messages 都做翻译，默认走 Messages 协议。
-	return anthropic.NewAnthropic(anthropic.AnthropicConfig{BaseURL: gateway.BaseURL, APIKey: gateway.APIKey, Model: modelID, Provider: "magpie"})
+	return anthropic.NewAnthropic(anthropic.AnthropicConfig{
+		BaseURL: gateway.BaseURL, APIKey: gateway.APIKey, Model: modelID, Provider: "magpie", MaxTokens: maxOut,
+	})
 }
 
 func (a *app) inspectLocalPluginDir(dir string) (turnhost.LocalInspectInfo, error) {

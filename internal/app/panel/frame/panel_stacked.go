@@ -221,13 +221,12 @@ func BuildMainStageLayout(a *state.App, h *Host, cfg MainStageLayout, chatConten
 func (a *view) buildStackedBottomPanel(snapMemo *ui.Memo[stackedStageSnap]) {
 	pal := theme.Reader()
 	shellBg := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Shell })
-	lineFloat := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineFloat })
 	shell := ui.Column().Key("panel-shell").Ref(&a.panels.PanelHandle).Style(
 		s.Height(func() s.Length { return s.Px(snapMemo.Get().shownH) }),
 		s.NoShrink(true), s.Width(s.Fill), s.Background(shellBg),
-		s.BorderWidth(1, 0, 0, 0),
+		s.BorderWidth(0.5, 0, 0, 0),
 		s.BorderColor(func() s.Color {
-			return pal.Get().LineFloat.Alpha(max(float32(0), 1-snapMemo.Get().maxProgress))
+			return pal.Get().LineFloat.Alpha(0.68 * max(float32(0), 1-snapMemo.Get().maxProgress))
 		}),
 		s.Overflow(s.Clip),
 	).IgnoreInput(func() bool { return !snapMemo.Get().panelOpen })
@@ -256,7 +255,7 @@ func (a *view) buildStackedBottomPanel(snapMemo *ui.Memo[stackedStageSnap]) {
 			ui.Row().Key("panel-stacked-header").Style(
 				s.Height(kit.MainToolbarHeight), s.NoShrink(true), s.Width(s.Fill),
 				s.Align(s.Center), s.Padding(0, 8, 0, 10),
-				s.BorderWidth(0, 0, 1, 0), s.BorderColor(lineFloat),
+				s.BorderWidth(0, 0, 0.5, 0), s.BorderColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineFloat.Alpha(0.65) })),
 			).Children(func() {
 				a.buildPanelHeaderControlsLive(func() bool { return snapMemo.Get().compact }, true, func() bool { return snapMemo.Get().maxProgress > 0 })
 			})

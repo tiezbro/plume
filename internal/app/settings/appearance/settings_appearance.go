@@ -15,6 +15,7 @@ import (
 	"plume/internal/core/skinstudio/background"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -32,6 +33,12 @@ func (a *view) buildAppearancePage(m locales.Messages) {
 	diffLabels := []string{m.SettingsDiffMarkersColor(), m.SettingsDiffMarkersSymbols()}
 
 	ss := a.settingsSignals()
+	kit.SettingsPageHeader(table.PageHeaderSpec{
+		Key:      "appearance-header",
+		Icon:     icons.Palette,
+		Title:    func() string { return m.SettingsNavAppearance() },
+		Subtitle: func() string { return m.SettingsAppearanceSubtitle() },
+	})
 	darkMemo := a.newDarkModeMemo()
 	skinMemo := ui.NewMemo(func() skinBannerKey {
 		_ = ss.Theme.Get()
@@ -86,13 +93,15 @@ func (a *view) buildSkinBanner(m locales.Messages, k skinBannerKey) {
 		return
 	}
 	ui.Row().Key("settings-skin-entry").Style(
-		s.Width(s.Fill), s.Wrap(true), s.Padding(10, 12), s.GapX(10), s.GapY(8),
+		s.Width(s.Fill), s.Wrap(true), s.Padding(12, 16), s.GapX(12), s.GapY(8),
 		s.Align(s.Center), s.BorderWidth(1),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.LineFloat), s.Background(cur.Card))
+			bg := s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
+			bd := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
+			return s.Of(s.Radius(14), s.BorderColor(bd), s.Background(bg), theme.CardShadowAttr(cur.DarkMix))
 		}),
 	).Children(func() {
-		ui.Icon(icons.Palette).Style(s.Width(16), s.Height(16), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Icon })), s.NoShrink(true))
+		ui.Icon(icons.Paintbrush).Style(s.Width(16), s.Height(16), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
 		ui.Column().Style(s.Grow(1), s.Basis(200), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(2)).Children(func() {
 			ui.Text(m.SkinStudioTitle()).Style(s.FontSize(13), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true))
 			ui.Text(m.SkinStudioDesc()).Style(s.FontSize(12), s.TextColor(inkMuted))
@@ -104,7 +113,7 @@ func (a *view) buildSkinBanner(m locales.Messages, k skinBannerKey) {
 func (a *view) buildTypographySection(m locales.Messages, diffLabels, widthLabels, todoPosLabels []string) {
 	ss := a.settingsSignals()
 	kit.SettingsSectionBlock(m.SettingsAppearanceTypographyGroup(), func() {
-		kit.SettingsRow(m.SettingsFontSizeTitle(), m.SettingsFontSizeDetail(), func() {
+		kit.SettingsRowIcon(icons.Type, m.SettingsFontSizeTitle(), m.SettingsFontSizeDetail(), func() {
 			fontSizeSig := watchFineSignal(ss.FontSize, func() float64 { return float64(a.prefs.FontSizeValue()) })
 			form.NumberField(form.NumberFieldSpec{
 				Key:   "set-fontsize",
@@ -121,7 +130,7 @@ func (a *view) buildTypographySection(m locales.Messages, diffLabels, widthLabel
 			})
 		})
 		if runtime.GOOS == "darwin" {
-			kit.SettingsRow(m.SettingsFontSmoothingTitle(), m.SettingsFontSmoothingDetail(), func() {
+			kit.SettingsRowIcon(icons.Eye, m.SettingsFontSmoothingTitle(), m.SettingsFontSmoothingDetail(), func() {
 				kit.SettingsSwitch("set-fontsmoothing", m.SettingsFontSmoothingTitle(), ss.FontSmoothing, func(on bool) {
 					if a.host.SetFontSmoothingPreference != nil {
 						a.host.SetFontSmoothingPreference(on, m.SettingsFontSmoothingRestartToast())
@@ -131,7 +140,7 @@ func (a *view) buildTypographySection(m locales.Messages, diffLabels, widthLabel
 				})
 			})
 		}
-		kit.SettingsRow(m.SettingsDiffMarkersTitle(), m.SettingsDiffMarkersDetail(), func() {
+		kit.SettingsRowIcon(icons.GitCompare, m.SettingsDiffMarkersTitle(), m.SettingsDiffMarkersDetail(), func() {
 			diffSig := watchFineSignal(ss.DiffMarkers, func() int {
 				if a.prefs.DiffMarkersMode() == "symbols" {
 					return 1
@@ -147,7 +156,7 @@ func (a *view) buildTypographySection(m locales.Messages, diffLabels, widthLabel
 				a.saveAndNotify(kit.DomainSettings)
 			})
 		})
-		kit.SettingsRow(m.SettingsChatWidthTitle(), m.SettingsChatWidthDetail(), func() {
+		kit.SettingsRowIcon(icons.Columns, m.SettingsChatWidthTitle(), m.SettingsChatWidthDetail(), func() {
 			widthSig := watchFineSignal(ss.WideChat, func() int {
 				if a.prefs.WideChat {
 					return 1
@@ -159,7 +168,7 @@ func (a *view) buildTypographySection(m locales.Messages, diffLabels, widthLabel
 				a.saveAndNotify(kit.DomainSettings)
 			})
 		})
-		kit.SettingsRow(m.SettingsTodoPositionTitle(), m.SettingsTodoPositionDetail(), func() {
+		kit.SettingsRowIcon(icons.ListTodo, m.SettingsTodoPositionTitle(), m.SettingsTodoPositionDetail(), func() {
 			todoSig := watchFineSignal(ss.TodoPosition, func() int {
 				if a.prefs.TodoInTranscript() {
 					return 1
@@ -181,7 +190,7 @@ func (a *view) buildTypographySection(m locales.Messages, diffLabels, widthLabel
 func (a *view) buildMotionSection(m locales.Messages, runStyleLabels, reduceMotionLabels []string) {
 	ss := a.settingsSignals()
 	kit.SettingsSectionBlock(m.SettingsAppearanceMotionGroup(), func() {
-		kit.SettingsRow(m.SettingsRunningIndicatorTitle(), m.SettingsRunningIndicatorDetail(), func() {
+		kit.SettingsRowIcon(icons.Activity, m.SettingsRunningIndicatorTitle(), m.SettingsRunningIndicatorDetail(), func() {
 			runSig := watchFineSignal(ss.RunningIndicator, func() int {
 				if a.prefs.RunningIndicatorStyle() == "spinner" {
 					return 1
@@ -193,7 +202,7 @@ func (a *view) buildMotionSection(m locales.Messages, runStyleLabels, reduceMoti
 				a.saveAndNotify(kit.DomainSettings)
 			})
 		})
-		kit.SettingsRow(m.SettingsReduceMotionTitle(), m.SettingsReduceMotionDetail(), func() {
+		kit.SettingsRowIcon(icons.Sparkles, m.SettingsReduceMotionTitle(), m.SettingsReduceMotionDetail(), func() {
 			rmSig := watchFineSignal(ss.ReduceMotion, func() int {
 				cur := a.prefs.ReduceMotionMode()
 				for i, v := range kit.ReduceMotionValues {

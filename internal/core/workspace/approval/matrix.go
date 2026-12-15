@@ -38,13 +38,14 @@ func EvaluateRead(scope workspace.Scope, rawPath string, perm PermissionMode) Fi
 
 	switch perm {
 	case PermissionFull:
-		// 完全访问下只读 <dataDir> 非密钥不问；密钥仍强制人工确认。
-		if dec.IsSecret {
+		// 完全访问下只读 <dataDir> 非密钥与当前工作区内本地 .env 不问；宿主机私钥、DataDir 密钥与工作区外 .env 仍强制人工确认。
+		if dec.IsSecret && !dec.IsWorkspaceEnv {
 			out.NeedAsk = true
 			out.MustAskHuman = true
 			out.AllowAlways = false
 			return out
 		}
+		out.MustAskHuman = false
 		return out
 	case PermissionAuto:
 		// 帮我批准下读工作区外普通非密钥文件不问；密钥或非 scratch DataDir 询问。
@@ -108,6 +109,12 @@ func EvaluateWrite(scope workspace.Scope, rawPath string, perm PermissionMode, r
 
 	switch perm {
 	case PermissionFull:
+		// 当前工作区内且未软链逃逸的本地 .env 配置文件在完全访问下直接放行，与读写/Bash 保持对称；
+		// 宿主机私钥/凭据、Plume DataDir、持久化后门及工作区外 .env 仍强制人工确认。
+		if dec.IsWorkspaceEnv && !dec.IsDataDir && !dec.SymlinkEscape && !workspace.IsPersistenceOrCredWritePath(dec.Path) {
+			out.MustAskHuman = false
+			return out
+		}
 		if dec.MustAskHuman || dec.IsDataDir || dec.IsSecret {
 			out.NeedAsk = true
 			out.MustAskHuman = true
@@ -187,6 +194,7 @@ func EvaluateBash(scope workspace.Scope, command string, perm PermissionMode, re
 		Risk:        risk,
 		Reason:      risk.Reason,
 		AllowAlways: risk.AllowAlways,
+		Subject:     risk.Subject,
 		Plugin:      PluginTools,
 	}
 
@@ -245,7 +253,11 @@ func EvaluateBash(scope workspace.Scope, command string, perm PermissionMode, re
 			if out.Reason == "" {
 				out.Reason = locales.ToolAskBashReasonModeAsk()
 			}
-			out.AllowAlways = !risk.Risky
+			if risk.Risky {
+				out.AllowAlways = risk.AllowAlways && risk.Subject != ""
+			} else {
+				out.AllowAlways = true
+			}
 		}
 	default: // PermissionAuto
 		out.Sandbox = SandboxWorkspaceWrite
@@ -259,15 +271,23 @@ func EvaluateBash(scope workspace.Scope, command string, perm PermissionMode, re
 			out.NeedAsk = true
 			out.Reason = readDecision.Reason
 			out.MustAskHuman = readDecision.MustAskHuman
-			out.AllowAlways = false
+			out.AllowAlways = readDecision.AllowAlways && !readDecision.MustAskHuman && readDecision.Subject != ""
+			out.Subject = readDecision.Subject
+			if readDecision.Plugin != "" {
+				out.Plugin = readDecision.Plugin
+			}
 		}
 	}
 
-	if out.NeedAsk && out.Subject == "" && out.AllowAlways {
-		if risk.Risky || risk.MustAskHuman || !CanAllowAlwaysCommand(command) {
+	if out.NeedAsk && out.AllowAlways {
+		if out.Subject == "" {
+			if risk.Risky || risk.MustAskHuman || !CanAllowAlwaysCommand(command) {
+				out.AllowAlways = false
+			} else {
+				out.Subject = "bash:" + strings.TrimSpace(command)
+			}
+		} else if risk.MustAskHuman {
 			out.AllowAlways = false
-		} else {
-			out.Subject = "bash:" + strings.TrimSpace(command)
 		}
 	}
 	return out
@@ -398,6 +418,7 @@ type CommandRisk struct {
 	Reason       string
 	MustAskHuman bool // 命中密钥、写 Plume 数据目录或提权时，连完全访问模式也必须人工确认
 	AllowAlways  bool
+	Subject      string // 可选稳定授权主体（非硬红线但需按目录/动作记忆「总是允许」时由风控填充）
 }
 
 // FileDecision 描述一次文件读/写操作在特定权限档与只读态下的统一裁决。

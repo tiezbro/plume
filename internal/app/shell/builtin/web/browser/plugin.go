@@ -87,7 +87,11 @@ type Plugin struct {
 	pendingNewTab                                                        map[string]bool // sessionID -> ⌘T/+ 新建标签待回车以 newTab=true 打开
 	addrEls                                                              map[string]*ui.Element
 	emptyAddrEls                                                         map[string]*ui.Element
-	popoutState                                                          map[int]bool // tabID -> 上一帧是否独立窗（变化时卸载该会话句柄按新工厂重建）
+	popoutState                                                          map[int]bool      // tabID -> 上一帧是否独立窗（变化时卸载该会话句柄按新工厂重建）
+	panelTabSessions                                                     map[int]string    // panelTabID -> poolSessionID，供关标签时精准静音销毁句柄
+	userDismissedPanel                                                   map[string]bool   // poolSessionID -> 本轮用户主动收起/关闭浏览器面板，禁止 Agent 强弹打断
+	lastPanelTabTitle                                                    map[string]string // poolSessionID -> 上次已广播给外层面板顶栏的标题（去重防导航风暴重绘）
+	userPinnedTab                                                        map[string]bool   // sessionID -> 用户在多 Agent 运行期间手动切过标签，避免强制拉回视角
 	viewportMenuOpen                                                     bool
 	viewportAnchor                                                       ui.Element
 	moreMenuOpen                                                         bool
@@ -97,6 +101,7 @@ type Plugin struct {
 	inspectCard                                                          *InspectCapture
 	inspectSession                                                       string
 	settingsUI                                                           browserSettingsUIState
+	startPage                                                            *startPageController
 }
 
 // New 构造绑定指定共享应用内核的 plume.browser 插件实例。
@@ -108,24 +113,28 @@ func New(a *state.App, h *Host) *Plugin {
 	sh := h.orEmpty()
 	st := domain.NewSettingsStore(dataDir)
 	p := &Plugin{
-		app:           a,
-		shellHost:     sh,
-		settings:      st,
-		panelRev:      ui.NewSignal[uint64](0),
-		settingsRev:   ui.NewSignal[uint64](0),
-		bookmarkRev:   ui.NewSignal[uint64](0),
-		inspectRev:    ui.NewSignal[uint64](0),
-		overlayRev:    ui.NewSignal[uint64](0),
-		focusRev:      ui.NewSignal[uint64](0),
-		addrDrafts:    map[string]string{},
-		addrDraftSigs: map[string]*ui.Signal[string]{},
-		addrFocused:   map[string]bool{},
-		pendingNewTab: map[string]bool{},
-		addrEls:       map[string]*ui.Element{},
-		emptyAddrEls:  map[string]*ui.Element{},
-		popoutState:   map[int]bool{},
-		vpCustomWSig:  ui.NewSignal("1280"),
-		vpCustomHSig:  ui.NewSignal("800"),
+		app:                a,
+		shellHost:          sh,
+		settings:           st,
+		panelRev:           ui.NewSignal[uint64](0),
+		settingsRev:        ui.NewSignal[uint64](0),
+		bookmarkRev:        ui.NewSignal[uint64](0),
+		inspectRev:         ui.NewSignal[uint64](0),
+		overlayRev:         ui.NewSignal[uint64](0),
+		focusRev:           ui.NewSignal[uint64](0),
+		addrDrafts:         map[string]string{},
+		addrDraftSigs:      map[string]*ui.Signal[string]{},
+		addrFocused:        map[string]bool{},
+		pendingNewTab:      map[string]bool{},
+		addrEls:            map[string]*ui.Element{},
+		emptyAddrEls:       map[string]*ui.Element{},
+		popoutState:        map[int]bool{},
+		panelTabSessions:   map[int]string{},
+		userDismissedPanel: map[string]bool{},
+		lastPanelTabTitle:  map[string]string{},
+		userPinnedTab:      map[string]bool{},
+		vpCustomWSig:       ui.NewSignal("1280"),
+		vpCustomHSig:       ui.NewSignal("800"),
 	}
 	p.driver = NewMyGoDriver(a, sh.MainWindow, p.openBackgroundTab, p.notifyLocalUI)
 	p.driver.onPageMeta = p.onPageMetaChanged
@@ -133,7 +142,9 @@ func New(a *state.App, h *Host) *Plugin {
 	p.driver.onPopupLogin = func(sessionID, tabID string, res domain.PopupLoginResult) {
 		p.mgr.RecordPopupLoginResult(sessionID, tabID, res)
 	}
+	p.mgr.SetSessionPoolResolver(p.resolveWorkspacePool)
 	p.mgr.SetOnChange(p.requestRepaint)
+	p.mgr.SetOnActivityChange(p.notifyLocalUI)
 	p.mgr.SetRevokeCallbacks(RevokeLocalHTMLByTab, RevokeLocalHTMLBySession, RevokeAllLocalHTML)
 	p.driver.SetApprovedOriginChecker(p.mgr.IsOriginApproved)
 	p.syncer = domain.NewChromeSyncer(nil, p.driver)
@@ -148,6 +159,18 @@ func New(a *state.App, h *Host) *Plugin {
 		domain.NewSkillPromptHook(),
 		domain.NewBatchResetHook(p.batchSC),
 	}
+	p.startPage = newStartPageController(startPageHost{
+		Settings: st,
+		LifeCtx:  p.lifeCtx,
+		OpenInput: func(sessionID, cwd, raw string) {
+			p.consumePendingNewTab(sessionID)
+			p.navigateFromOmnibox(locNow(), sessionID, cwd, raw, true)
+		},
+		NotifyToast: p.notifyToast,
+		NotifySearchEngineChanged: func() {
+			p.bumpSignal(p.settingsRev)
+		},
+	})
 	return p
 }
 
@@ -196,6 +219,18 @@ func (p *Plugin) Activate(ctx stateplugins.HostContext) error {
 
 	if ctx != nil && strings.TrimSpace(ctx.DataDir()) != "" && p.settings.Path() == "" {
 		p.settings = domain.NewSettingsStore(ctx.DataDir())
+		p.startPage = newStartPageController(startPageHost{
+			Settings: p.settings,
+			LifeCtx:  p.lifeCtx,
+			OpenInput: func(sessionID, cwd, raw string) {
+				p.consumePendingNewTab(sessionID)
+				p.navigateFromOmnibox(locNow(), sessionID, cwd, raw, true)
+			},
+			NotifyToast: p.notifyToast,
+			NotifySearchEngineChanged: func() {
+				p.bumpSignal(p.settingsRev)
+			},
+		})
 	}
 	settingsErr := p.settings.Reload()
 	cur := p.settings.Get()
@@ -274,6 +309,9 @@ func (p *Plugin) Deactivate(_ context.Context) error {
 	RevokeAllLocalHTML()
 	p.driver.Close()
 	p.closeAllBrowserPanels()
+	if p.startPage != nil {
+		p.startPage.resetTransient()
+	}
 	p.uiNotif.Clear()
 	if old != nil && old.host != nil {
 		old.host.RequestRepaint()
@@ -353,50 +391,57 @@ func (p *Plugin) openBackgroundTab(sessionID, rawURL string) {
 
 func (p *Plugin) onAgentOpenedPage(sessionID, _ string) {
 	p.requestRepaint()
-	p.postAutoRevealPanel(sessionID)
+	p.postRevealPanelForAgent(sessionID)
 }
 
 func (p *Plugin) onAgentActivity(sessionID, _, _ string) {
-	p.requestRepaint()
-	p.postAutoRevealPanel(sessionID)
+	// 高频动作步进仅刷新浏览器局部视图，绝不借 DomainPanel 触发主窗口整壳重排；
+	// 礼貌揭示：不抢走用户正在使用的「侧边聊天」等其他面板标签，也不在用户手动关闭后反复强弹。
+	p.notifyLocalUI()
+	p.postRevealPanelForAgent(sessionID)
 }
 
-// postAutoRevealPanel 从后台工具协程安全切回 UI 主线程，仅当目标会话正是当前活跃会话时自动展开内置浏览器面板。
-func (p *Plugin) postAutoRevealPanel(sessionID string) {
-	if !p.enabled.Load() || p.app == nil || p.app.RT == nil || !p.app.RT.HasDispatch() {
-		return
-	}
-	sid := strings.TrimSpace(sessionID)
-	p.app.RT.PostUI(func() {
-		if !p.enabled.Load() || p.app == nil {
-			return
-		}
-		active := strings.TrimSpace(p.app.ActiveSessionID())
-		if sid != "" && active != "" && sid != active {
-			return
-		}
-		p.ensurePanelOpen(sid)
-		p.bumpPanel()
-	})
-}
-
-// OpenPanelForSession 在 UI 主线程展开或聚焦指定会话对应的右侧内置浏览器面板（供对话流胶囊快捷跳转）。
+// OpenPanelForSession 在 UI 主线程主动展开或聚焦指定会话对应的右侧内置浏览器面板（用户主动操作清除本轮抑制）。
 func (p *Plugin) OpenPanelForSession(sessionID string) {
 	if !p.enabled.Load() {
 		return
 	}
+	poolSID, _ := p.mgr.ResolveActor(sessionID, "", "")
+	delete(p.userDismissedPanel, poolSID)
 	p.ensurePanelOpen(sessionID)
 	p.bumpPanel()
 }
 
-// stopAgentAndUnlock 在 UI 主线程响应「停止并接管」按钮：先立即解除浏览器锁定，再中断当前会话的 AI 轮次。
+// stopAgentAndUnlock 在 UI 主线程响应「停止并接管」按钮：解除该工作区全部 Agent 锁并中断活跃 Agent 轮次。
 func (p *Plugin) stopAgentAndUnlock(sessionID string) {
+	agents := p.mgr.ActiveAgentSessions(sessionID)
 	p.mgr.ReleaseAgentLock(sessionID, "user_stop")
 	if p.shellHost != nil && p.shellHost.StopSession != nil {
-		p.shellHost.StopSession(sessionID)
+		stopped := map[string]struct{}{}
+		if strings.TrimSpace(sessionID) != "" {
+			p.shellHost.StopSession(sessionID)
+			stopped[sessionID] = struct{}{}
+		}
+		for _, ag := range agents {
+			if ag.AgentID != "" {
+				if _, seen := stopped[ag.AgentID]; !seen {
+					p.shellHost.StopSession(ag.AgentID)
+					stopped[ag.AgentID] = struct{}{}
+				}
+			}
+		}
 	}
 	p.bumpPanel()
 	p.requestRepaint()
+}
+
+// stopSingleAgentAndUnlock 仅停止单个指定 Agent 并释放其租约，不影响其他并发 Agent 继续工作。
+func (p *Plugin) stopSingleAgentAndUnlock(sessionID, agentID string) {
+	p.mgr.ReleaseAgentLockForActor(sessionID, agentID, "user_stop_agent")
+	if p.shellHost != nil && p.shellHost.StopSession != nil && strings.TrimSpace(agentID) != "" {
+		p.shellHost.StopSession(agentID)
+	}
+	p.notifyLocalUI()
 }
 
 // --- AgentContributor ---
@@ -427,8 +472,10 @@ func (p *Plugin) OnSessionEvent(ev stateplugins.SessionEvent) {
 	}
 	switch ev.Kind {
 	case stateplugins.EventTurnStarted:
-		p.mgr.ReleaseAgentLock(ev.SessionID, "turn_started")
+		poolSID, actor := p.mgr.ResolveActor(ev.SessionID, "", "")
+		p.mgr.ReleaseAgentLockForActor(ev.SessionID, actor.ID, "turn_started")
 		p.batchSC.ResetTurn(ev.SessionID, ev.TurnID)
+		delete(p.userDismissedPanel, poolSID)
 	case stateplugins.EventTurnFinished:
 		p.mgr.OnTurnFinished(ev.SessionID)
 		p.batchSC.ResetTurn(ev.SessionID, "")
@@ -442,6 +489,8 @@ func (p *Plugin) OnSessionEvent(ev stateplugins.SessionEvent) {
 		delete(p.pendingNewTab, ev.SessionID)
 		delete(p.addrEls, ev.SessionID)
 		delete(p.emptyAddrEls, ev.SessionID)
+		delete(p.userPinnedTab, ev.SessionID)
+		delete(p.userDismissedPanel, ev.SessionID)
 		p.bumpPanel()
 	}
 }
@@ -492,6 +541,22 @@ func (p *Plugin) onPageMetaChanged(sessionID, tabID string) {
 		if !p.enabled.Load() || !p.shouldNotifyPanelForPageMeta(sid, tid) {
 			return
 		}
+		// 仅当外层面板标题实际变化时通知 DomainPanel，彻底避免 404/SPA 高频 URL 跳转引发外层面板风暴重绘。
+		poolSID, _ := p.mgr.ResolveActor(sid, "", "")
+		nextTitle := ""
+		for _, t := range p.mgr.ListTabs(poolSID) {
+			if t.ActiveForUser {
+				nextTitle = strings.TrimSpace(t.Title)
+				break
+			}
+		}
+		if p.lastPanelTabTitle == nil {
+			p.lastPanelTabTitle = map[string]string{}
+		}
+		if prev, seen := p.lastPanelTabTitle[poolSID]; seen && prev == nextTitle {
+			return
+		}
+		p.lastPanelTabTitle[poolSID] = nextTitle
 		p.app.Signals.Notify(kit.DomainPanel)
 	})
 }

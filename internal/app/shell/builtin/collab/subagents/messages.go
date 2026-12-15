@@ -141,23 +141,23 @@ func bundleByLang(en bool) msgBundle {
 		}
 	}
 	return msgBundle{
-		en: false, PluginName: "子 Agent", PanelTitle: "子 Agent", EnvSectionTitle: "子 Agent", MentionCategory: "子 Agent 角色",
+		en: false, PluginName: "子智能体", PanelTitle: "子智能体", EnvSectionTitle: "子智能体", MentionCategory: "子智能体角色",
 		PluginDesc: "后台并行派发专职子智能体（内置 8 种角色、支持自定义 Markdown 角色、检查点护栏与实时插话查看）。",
 		PanelDesc:  "查看后台子智能体运行进度、结构化结论与发现，并在运行中实时插话。",
-		EmptyTitle: "还没有派出子 Agent", EmptySubtitle: "可在输入框输入 @explore / @review 提及角色，或让助手并行派发后台子任务。",
+		EmptyTitle: "还没有派出子智能体", EmptySubtitle: "可在输入框输入 @explore / @review 提及角色，或让助手并行派发后台子任务。",
 		NoSessionTitle: "先打开一个对话", NoOutputTitle: "没有最终回报", DefaultTaskTitle: "子任务",
-		TaskBriefHeader: "主 Agent 交代的任务", ExpandAll: "展开全部", CollapseText: "收起",
-		ReportToParent: "回报给主 Agent", ReportIncomplete: "未完成的回报", ReportUnsent: "已保存，未送达主 Agent", EmptyValue: "无",
+		TaskBriefHeader: "主智能体交代的任务", ExpandAll: "展开全部", CollapseText: "收起",
+		ReportToParent: "回报给主智能体", ReportIncomplete: "未完成的回报", ReportUnsent: "已保存，未送达主智能体", EmptyValue: "无",
 		ContinueBtn: "接着跑", RedispatchBtn: "重新派发", DraftedBtn: "已放入输入框", WayBackTip: "填入主对话输入框，你可以修改后再发",
-		StopBtn: "停止", StopTaskTip: "停止这个子 Agent（不会影响主对话）", OpenPanelTip: "在右侧面板查看",
+		StopBtn: "停止", StopTaskTip: "停止这个子智能体（不会影响主对话）", OpenPanelTip: "在右侧面板查看",
 		DraftFilledToast: "已放入父会话输入框，确认后手动发送",
 		StatusQueued:     "排队中", StatusRunning: "进行中", StatusStarting: "正在启动", StatusDone: "已完成", StatusFailed: "失败", StatusStopped: "已停止",
 		StatusWaitingApproval: "等待审批", ReconnectingLabel: "重连中",
-		CmdOpenPanel: "打开 / 收起子 Agent 面板", CmdStopAll: "停止当前会话全部运行中子 Agent",
-		DeliveryFromOne: "消息来自 @%s", DeliveryFromMany: "消息来自 %d 个子 Agent",
+		CmdOpenPanel: "打开 / 收起子智能体面板", CmdStopAll: "停止当前会话全部运行中子智能体",
+		DeliveryFromOne: "消息来自 @%s", DeliveryFromMany: "消息来自 %d 个子智能体",
 		DeliveryFailedOne: "出错", DeliveryFailedMany: "%d 个出错", DeliveryIncomplete: "没做完",
-		SteerPlaceholderRunning: "插话给这个子 Agent，可添加附件", SteerPlaceholderQueued: "排队等待开始…",
-		SteerPlaceholderFinished: "这个子 Agent 已结束", SteerPlaceholderEmpty: "还没有派出子 Agent",
+		SteerPlaceholderRunning: "插话给这个子智能体，可添加附件", SteerPlaceholderQueued: "排队等待开始…",
+		SteerPlaceholderFinished: "这个子智能体已结束", SteerPlaceholderEmpty: "还没有派出子智能体",
 		ModelBadgeTip:   "派它出去时定下的，跑着的时候换不了。要换，去 设置 › 智能体。",
 		CopyReportLabel: "复制报告", CopiedLabel: "已复制", PassedTrue: "通过", PassedFalse: "没通过", BoolYes: "是", BoolNo: "否",
 	}
@@ -265,7 +265,7 @@ func (b msgBundle) continueDraft(t domain.TaskRecord) string {
 	if b.en {
 		return fmt.Sprintf("Continue sub-agent @%s (resume %s): %s", t.Agent, t.ID, t.Description)
 	}
-	return fmt.Sprintf("请用 task 的 resume 继续子 Agent「%s」（ID：%s），保留它的上下文与原身份，接着完成未做完的工作。", t.Description, t.ID)
+	return fmt.Sprintf("请用 task 的 resume 继续子智能体「%s」（ID：%s），保留它的上下文与原身份，接着完成未做完的工作。", t.Description, t.ID)
 }
 
 func (b msgBundle) redispatchDraft(t domain.TaskRecord) string {

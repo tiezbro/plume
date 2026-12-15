@@ -15,6 +15,7 @@ import (
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -40,6 +41,12 @@ func (a *view) buildArchivedPage(m locales.Messages) {
 		}
 	})
 	ap := newArchivedPalette()
+	kit.SettingsPageHeader(table.PageHeaderSpec{
+		Key:      "archived-header",
+		Icon:     icons.Archive,
+		Title:    func() string { return m.SettingsNavArchived() },
+		Subtitle: func() string { return m.SettingsArchivedSubtitle() },
+	})
 	resolveData := func(peek bool) archivedViewData {
 		raw := querySig.Get()
 		if peek {

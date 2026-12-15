@@ -124,6 +124,58 @@ func OpenBrowserOmnibox(a *state.App, sessionID, cwd, raw string) {
 	}
 }
 
+// MigrateDraftSession 在欢迎页草稿转正为首个正式会话时，将内置浏览器草稿池（"" / "_default"）
+// 已打开的网页标签与原生 WebView 句柄零重建过继给新会话，确保 Agent 与右侧面板看到同一套标签页。
+func MigrateDraftSession(a *state.App, newSessionID string) {
+	if a == nil || strings.TrimSpace(newSessionID) == "" {
+		return
+	}
+	if bp, ok := enabledPlugin[*webbrowser.Plugin](a, "plume.browser"); ok {
+		bp.MigrateSession("", newSessionID)
+	}
+}
+
+// BrowserPanelTabSnapshot 是暴露给 turnctl 的内置浏览器网页标签只读值快照（解耦 web/browser 内部包依赖）。
+type BrowserPanelTabSnapshot struct {
+	TabID         string
+	Title         string
+	URL           string
+	LocalPath     string
+	Active        bool
+	Loading       bool
+	ViewportLabel string
+	AgentCount    int
+}
+
+// SnapshotBrowserPanelContext 返回指定会话（含空串草稿池）当前内置浏览器全部网页标签的只读快照。
+func SnapshotBrowserPanelContext(a *state.App, sessionID string) []BrowserPanelTabSnapshot {
+	if a == nil {
+		return nil
+	}
+	bp, ok := enabledPlugin[*webbrowser.Plugin](a, "plume.browser")
+	if !ok {
+		return nil
+	}
+	raw := bp.SnapshotSessionTabs(sessionID)
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]BrowserPanelTabSnapshot, 0, len(raw))
+	for _, item := range raw {
+		out = append(out, BrowserPanelTabSnapshot{
+			TabID:         item.TabID,
+			Title:         item.Title,
+			URL:           item.URL,
+			LocalPath:     item.LocalPath,
+			Active:        item.Active,
+			Loading:       item.Loading,
+			ViewportLabel: item.ViewportLabel,
+			AgentCount:    item.AgentCount,
+		})
+	}
+	return out
+}
+
 // OpenPullRequest 从开始页直达拉取请求页并选中指定 PR。
 func OpenPullRequest(a *state.App, prKey string) {
 	if prp, ok := enabledPlugin[*vcspullrequests.Plugin](a, "plume.pull-requests"); ok {

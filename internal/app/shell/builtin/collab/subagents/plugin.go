@@ -70,6 +70,7 @@ type Plugin struct {
 	childPane        *childchat.ChildPane
 	enabled          atomic.Bool
 	selectedTask     map[string]string
+	panelTabTasks    map[int]string
 	ui               *panelUIState
 	manualClosed     map[string]bool
 	cancelTruncation func()
@@ -84,7 +85,7 @@ func New(a *state.App, h *Host) *Plugin {
 	st := domain.NewMemoryStore()
 	p := &Plugin{
 		app: a, shellHost: h, store: st, childPane: childchat.New(h.ChildChat),
-		selectedTask: map[string]string{}, ui: newPanelUIState(),
+		selectedTask: map[string]string{}, panelTabTasks: map[int]string{}, ui: newPanelUIState(),
 		manualClosed: map[string]bool{}, settings: newSettingsUIState(),
 	}
 	p.reg = p.newRegistry(st)
@@ -208,6 +209,7 @@ func (p *Plugin) Deactivate(_ context.Context) error {
 		p.childPane.ReleaseAll()
 	}
 	clear(p.selectedTask)
+	clear(p.panelTabTasks)
 	p.ui = newPanelUIState()
 	clear(p.manualClosed)
 	p.resetSettingsOverlaysQuiet()
@@ -252,6 +254,7 @@ func (p *Plugin) OnSessionEvent(ev stateplugins.SessionEvent) {
 	case stateplugins.EventSessionDeleted:
 		reg.OnParentRemoved(ev.SessionID, true)
 		delete(p.selectedTask, ev.SessionID)
+		p.clearSessionTabBindings(ev.SessionID)
 		delete(p.manualClosed, ev.SessionID)
 		p.requestRepaint()
 	case stateplugins.EventSessionArchived:

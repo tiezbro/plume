@@ -16,6 +16,7 @@ import (
 
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/collab/subagents"
@@ -208,7 +209,7 @@ func TestElectronParityTaskBriefFoldStructuredReportDedupAndWayBack(t *testing.T
 	tester.Frame()
 
 	// 1. 长任务简报默认折叠并提供「展开全部」，点击后切为「收起」。
-	for _, want := range []string{"主 Agent 交代的任务", "展开全部", "未完成的回报", "没通过", "高", "中", "备注", "a.go:42", "竞态崩溃", "race", "这份结果有 1 处不符合约定的格式", "重新派发"} {
+	for _, want := range []string{"主智能体交代的任务", "展开全部", "未完成的回报", "没通过", "高", "中", "备注", "a.go:42", "竞态崩溃", "race", "这份结果有 1 处不符合约定的格式", "重新派发"} {
 		if !tester.HasText(want) {
 			t.Fatalf("panel missing %q; texts=%q", want, tester.Texts())
 		}
@@ -291,7 +292,7 @@ func TestElectronParityBatchDeliveryFlowRowAndCollabHubPlumbing(t *testing.T) {
 	}, 520, 80)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
-	for _, want := range []string{"消息来自 2 个子 Agent", "@explore · @verify", "1 个出错"} {
+	for _, want := range []string{"消息来自 2 个子智能体", "@explore · @verify", "1 个出错"} {
 		if !tester.HasText(want) {
 			t.Fatalf("multi-report FlowRow missing %q; texts=%q", want, tester.Texts())
 		}
@@ -331,8 +332,13 @@ func TestElectronParityReviewRegressions(t *testing.T) {
 		pal := theme.Compute(false, theme.AccentBlue, 0.6)
 		pal.Reduced = true
 		theme.Bind(ui.NewSignal(pal))
-		h.plugin.BuildPanelBody(locales.In(ui.Current().Locale()), stateplugins.PanelBodyReq{
-			TabID: 4, Kind: domain.PanelKind, SessionID: "parent-1", CWD: h.wsDir, PanelW: 420, PanelH: 900,
+		ui.DynamicOn(func() int {
+			_ = h.app.Signals.Watch(kit.DomainPanel)
+			return h.app.Panels.ActivePanelTabID
+		}, func(tabID int) {
+			h.plugin.BuildPanelBody(locales.In(ui.Current().Locale()), stateplugins.PanelBodyReq{
+				TabID: tabID, Kind: domain.PanelKind, SessionID: "parent-1", CWD: h.wsDir, PanelW: 420, PanelH: 900,
+			})
 		})
 	}, 420, 900)
 	tester.SetLocale("zh-Hans")
@@ -428,7 +434,7 @@ func TestElectronParityReviewRegressions(t *testing.T) {
 	}, 600, 80)
 	rowTester.SetLocale("zh-Hans")
 	rowTester.Frame()
-	for _, want := range []string{"消息来自 4 个子 Agent", "@explore · @review · @verify · @plan"} {
+	for _, want := range []string{"消息来自 4 个子智能体", "@explore · @review · @verify · @plan"} {
 		if !rowTester.HasText(want) {
 			t.Fatalf("4-agent FlowRow missing %q; texts=%q", want, rowTester.Texts())
 		}
@@ -443,7 +449,7 @@ func TestElectronParitySecondWaveFullAlignment(t *testing.T) {
 	h := newUITestHarness(t)
 	st := h.plugin.Registry().Store()
 
-	// 1. TaskDone 且 Reported=false 展示「已保存，未送达主 Agent」，而非「未完成的回报」。
+	// 1. TaskDone 且 Reported=false 展示「已保存，未送达主智能体」，而非「未完成的回报」。
 	notReported := false
 	unsentTask := domain.TaskRecord{
 		ID: "sa-unsent", ParentID: "parent-1", SessionID: "child-stop",
@@ -455,20 +461,27 @@ func TestElectronParitySecondWaveFullAlignment(t *testing.T) {
 	h.plugin.OpenPanelForTask("parent-1", unsentTask.ID)
 
 	curSession := ui.NewSignal("parent-1")
+	type panelHostKey struct {
+		sid   string
+		tabID int
+	}
 	tester := ui.NewTester(func() {
 		pal := theme.Compute(false, theme.AccentBlue, 0.6)
 		pal.Reduced = true
 		theme.Bind(ui.NewSignal(pal))
-		ui.DynamicOn(curSession.Get, func(sid string) {
+		ui.DynamicOn(func() panelHostKey {
+			_ = h.app.Signals.Watch(kit.DomainPanel)
+			return panelHostKey{sid: curSession.Get(), tabID: h.app.Panels.ActivePanelTabID}
+		}, func(k panelHostKey) {
 			h.plugin.BuildPanelBody(locales.In("zh-Hans"), stateplugins.PanelBodyReq{
-				TabID: 6, Kind: domain.PanelKind, SessionID: sid, CWD: h.wsDir, PanelW: 420, PanelH: 900,
+				TabID: k.tabID, Kind: domain.PanelKind, SessionID: k.sid, CWD: h.wsDir, PanelW: 420, PanelH: 900,
 			})
 		})
 	}, 420, 900)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
 	tester.Frame()
-	if !tester.HasText("已保存，未送达主 Agent") || tester.HasText("未完成的回报") {
+	if !tester.HasText("已保存，未送达主智能体") || tester.HasText("未完成的回报") {
 		t.Fatalf("done+unreported task should show ReportUnsent instead of ReportIncomplete; texts=%q", tester.Texts())
 	}
 

@@ -194,15 +194,20 @@ func (a *app) buildChatStageContent(palRes ui.Reader[theme.Palette], inCardChatT
 				}),
 			).Children(func() {
 				ui.DynamicOn(titleMemo.Get, func(tk topTitleKey) {
-					stageW := geomMemo.Peek().stageW
+					g := geomMemo.Peek()
+					stageW := g.stageW
+					judgeW := g.targetStageW
+					if judgeW <= 0 {
+						judgeW = stageW
+					}
 					if tk.show {
 						mainWin := a.MainWindow()
-						if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(stageW); changed {
+						if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(judgeW); changed {
 							ui.Current().Post(mainWin.EnvCard.Touch)
 						}
 						a.sessions.BuildChatTitleControl()
 						ui.Spacer().Style(s.MinWidth(4))
-						a.buildMainSessionToolbar(palRes, stageW)
+						a.buildMainSessionToolbar(palRes, judgeW)
 					} else {
 						ui.Spacer()
 						sidebarrail.BuildTopRightMetersInline(&a.App, &a.sidebar.rail, stageW, false)
@@ -308,15 +313,20 @@ func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState
 					}),
 				).DragWindow().Children(func() {
 					ui.DynamicOn(a.topTitleKey, func(tk topTitleKey) {
-						stageW := vs.geomMemo.Peek().stageW
+						g := vs.geomMemo.Peek()
+						stageW := g.stageW
+						judgeW := g.targetStageW
+						if judgeW <= 0 {
+							judgeW = stageW
+						}
 						if tk.show {
 							mainWin := a.MainWindow()
-							if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(stageW); changed {
+							if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(judgeW); changed {
 								ui.Current().Post(mainWin.EnvCard.Touch)
 							}
 							a.sessions.BuildChatTitleControl()
 							ui.Spacer().Style(s.MinWidth(4))
-							a.buildMainSessionToolbar(palRes, stageW)
+							a.buildMainSessionToolbar(palRes, judgeW)
 						} else {
 							ui.Spacer()
 							sidebarrail.BuildTopRightMetersInline(&a.App, &a.sidebar.rail, stageW, false)

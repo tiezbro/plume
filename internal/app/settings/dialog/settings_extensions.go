@@ -17,6 +17,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -414,12 +415,12 @@ func (a *view) buildPluginsSettingsPage(m locales.Messages) {
 func (a *view) buildPluginDrivenSettingsPage(m locales.Messages, pluginID, title, intro, disabledMsg string, icon *ui.SVG, requireEnabled bool) {
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	ui.Column().Key("plugin-settings-page-"+pluginID).Style(s.Width(s.Fill), s.Gap(theme.Space24)).Children(func() {
-		ui.Column().Key("plugin-settings-header-"+pluginID).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
-			ui.Text(title).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })))
-			if intro != "" {
-				ui.Text(intro).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
-			}
+	ui.Column().Key("plugin-settings-page-"+pluginID).Style(s.Width(s.Fill), s.Gap(22)).Children(func() {
+		kit.SettingsPageHeader(table.PageHeaderSpec{
+			Key:      "plugin-settings-header-" + pluginID,
+			Icon:     icon,
+			Title:    func() string { return title },
+			Subtitle: func() string { return intro },
 		})
 		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && (!requireEnabled || a.rt.Ext.Plugins.IsEnabled(pluginID)) {
 			if sc := a.rt.Ext.Plugins.SettingsContributorFor(pluginID); sc != nil {

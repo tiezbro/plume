@@ -32,10 +32,10 @@ const (
 	followFlowTauMs                  = 800.0
 	followChaseLag                   = 36.0
 	followChaseMax                   = 200.0
-	followTauMinMs                   = 12.0
+	followTauMinMs                   = 11.0
 	followTauMaxMs                   = 60.0
-	followBoost                      = 1400.0
-	FollowDurMin                     = 120 * time.Millisecond
+	followBoost                      = 900.0
+	FollowDurMin                     = 110 * time.Millisecond
 	FollowDurMax                     = 440 * time.Millisecond
 )
 
@@ -48,8 +48,8 @@ func updateSessionFollowAnimation(vp *state.TranscriptViewport, now time.Time) *
 	}
 	dtMs := max(0.0, float64(now.Sub(f.At))/float64(time.Millisecond))
 	kept, added := f.Amount*math.Exp(-dtMs/followFlowTauMs), 0.0
-	if f.LastMaxY > 0 && grew >= 1 && grew <= followChaseMax {
-		added = grew
+	if f.LastMaxY > 0 && grew >= 1 {
+		added = min(grew, followChaseMax)
 	}
 	if added > 0 && kept < 1 {
 		f.Since = now
@@ -57,12 +57,13 @@ func updateSessionFollowAnimation(vp *state.TranscriptViewport, now time.Time) *
 	f.Amount, f.At, f.LastMaxY = kept+added, now, maxY
 	elapsedMs := max(150.0, float64(now.Sub(f.Since))/float64(time.Millisecond))
 	rate, lag := f.Amount/(followFlowTauMs*(1-math.Exp(-elapsedMs/followFlowTauMs))), max(0.0, float64(maxY-curY))
-	omega := min(1.0/followTauMinMs, max(1.0/followTauMaxMs, (3.0*rate)/followChaseLag, (lag-followChaseLag)/followBoost))
+	omega := min(1.0/followTauMinMs, max(1.0/followTauMaxMs, (3.0*rate)/followChaseLag, (lag-followChaseLag*0.5)/followBoost))
 	dur := min(FollowDurMax, max(FollowDurMin, time.Duration(math.Round((2*math.Pi*1.15)/omega/10.0)*10.0)*time.Millisecond))
 	f.Anim = ui.Animation{Spring: ui.SpringOptions{Duration: dur}}
 	if !f.ChaseAt.IsZero() {
 		if age := now.Sub(f.ChaseAt); age <= 300*time.Millisecond {
-			w, wFlow := 2*f.ChaseOmega*1000, (2*math.Pi)/dur.Seconds()
+			wFlow := (2 * math.Pi) / dur.Seconds()
+			w := max(wFlow, 2*f.ChaseOmega*1000)
 			if age > 100*time.Millisecond {
 				w += (wFlow - w) * float64(age-100*time.Millisecond) / float64(200*time.Millisecond)
 			}
@@ -329,14 +330,23 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, isChild, isPopout bool,
 		return a.paneInitialWidth(cp, 0)
 	}
 	envState := a.envCardStateFor(cp)
+	panelHandoverSig := cp.EnsurePanelHandover()
+	readDockJudgeW := func() float32 {
+		if !isChild && !isPopout && !a.composer.Panes.IsSplit() && panelHandoverSig != nil {
+			if ho := panelHandoverSig.Get(); ho.Active && ho.TargetStageW > 0 {
+				return ho.TargetStageW
+			}
+		}
+		return readRawW()
+	}
 	ownsEnvMemo := ui.NewMemo(func() bool {
 		a.watchDomains(kit.DomainLayout, kit.DomainPanel)
 		ap := a.activePane()
 		return !isChild && envState != nil && (isPopout || !a.composer.Panes.IsSplit() || ap == nil || ap.ID == cp.ID)
 	})
-	canDockMemo := ui.NewMemo(func() bool { return ownsEnvMemo.Get() && envState.CanDockWidth(readRawW()) })
+	canDockMemo := ui.NewMemo(func() bool { return ownsEnvMemo.Get() && envState.CanDockWidth(readDockJudgeW()) })
 	firstWidthSync := true
-	ui.Watch(readRawW, func(w, _ float32) {
+	ui.Watch(readDockJudgeW, func(w, _ float32) {
 		if ui.Untrack(ownsEnvMemo.Get) {
 			if firstWidthSync {
 				if _, changed := envState.SyncStageWidthQuiet(w); changed {
@@ -365,48 +375,31 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, isChild, isPopout bool,
 		return envOpenMemo.Get() || planDockWantMemo.Get()
 	})
 	dockAnim := ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.04}}
-	dockProgress := ui.NewAnimated(boolFloat(ui.Untrack(dockWantMemo.Get)), dockAnim)
-	type dockWatchKey struct {
-		sid  string
-		want bool
-	}
-	lastDockSID := initSess.sid
-	firstDockWatch := true
-	ui.Watch(func() dockWatchKey {
-		return dockWatchKey{sid: sessionMemo.Get().sid, want: dockWantMemo.Get()}
-	}, func(cur, _ dockWatchKey) {
-		if firstDockWatch {
-			firstDockWatch = false
-			return
-		}
-		switched := cur.sid != lastDockSID
-		lastDockSID = cur.sid
-		instant := switched || ui.Untrack(readRed) || !ui.Untrack(ownsEnvMemo.Get) || (envState != nil && !ui.Untrack(canDockMemo.Get) && envState.OverlayOpen)
-		anim.JumpOrAnimate(dockProgress, boolFloat(cur.want), dockAnim, instant)
-	})
-	curDockWMemo := ui.NewMemo(func() float32 {
-		if !ownsEnvMemo.Get() || envState == nil {
-			return 0
-		}
-		prog, want := dockProgress.Get(), dockWantMemo.Get()
-		if want && prog > 0.995 {
-			prog = 1
-		} else if !want && prog < 0.005 {
-			prog = 0
-		}
-		return kit.SplitShellWidth(envState.DockLaneWidth(), prog)
-	})
-	dockShownMemo := ui.NewMemo(func() bool { return ownsEnvMemo.Get() && (dockWantMemo.Get() || curDockWMemo.Get() >= 0.5) })
+	dockLayoutMemo := bindDockHandoverController(
+		initSess.sid,
+		func() string { return sessionMemo.Get().sid },
+		ownsEnvMemo, canDockMemo, dockWantMemo,
+		panelHandoverSig, envState, readRed, dockAnim,
+	)
+	curDockWMemo := ui.NewMemo(func() float32 { return dockLayoutMemo.Get().width })
+	dockShownMemo := ui.NewMemo(func() bool { return ownsEnvMemo.Get() && dockLayoutMemo.Get().shellShown })
+	dockContentShownMemo := ui.NewMemo(func() bool { return ownsEnvMemo.Get() && dockLayoutMemo.Get().contentShown })
+	dockRevealMemo := ui.NewMemo(func() float32 { return dockLayoutMemo.Get().reveal })
 	envDockedShownMemo := ui.NewMemo(func() bool {
-		return ownsEnvMemo.Get() && (envOpenMemo.Get() || (!planDockWantMemo.Get() && dockShownMemo.Get()))
+		return ownsEnvMemo.Get() && (envOpenMemo.Get() || (!planDockWantMemo.Get() && dockContentShownMemo.Get()))
 	})
 	planDockedShownMemo := ui.NewMemo(func() bool { return ownsEnvMemo.Get() && planDockWantMemo.Get() })
 	type dockFlagKey struct {
 		sid   string
 		shown bool
 	}
-	if envState != nil && ui.Untrack(ownsEnvMemo.Get) && initSess.sid != "" {
-		envState.ResetForSession(initSess.sid, a.paneCWD(cp, initSess.sv))
+	if envState != nil && ui.Untrack(ownsEnvMemo.Get) {
+		if initSess.sid != "" {
+			envState.ResetForSession(initSess.sid, a.paneCWD(cp, initSess.sv))
+		}
+		envState.InitRightPlanDocked(ui.Untrack(planDockedShownMemo.Get))
+		envState.BindRightPlanDocked(planDockedShownMemo.Get)
+		ui.OnCleanup(func() { envState.BindRightPlanDocked(nil) })
 	}
 	ui.Watch(func() dockFlagKey {
 		return dockFlagKey{sid: sessionMemo.Get().sid, shown: envDockedShownMemo.Get()}
@@ -418,20 +411,23 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, isChild, isPopout bool,
 			envState.DockedActive = cur.shown
 		}
 	})
+	firstRightPlanWatch := true
 	ui.Watch(func() dockFlagKey {
 		return dockFlagKey{sid: sessionMemo.Get().sid, shown: planDockedShownMemo.Get()}
 	}, func(cur, _ dockFlagKey) {
+		if firstRightPlanWatch {
+			firstRightPlanWatch = false
+			if envState != nil && ui.Untrack(ownsEnvMemo.Get) {
+				envState.RightPlanDocked = cur.shown
+			}
+			return
+		}
 		if envState != nil && ui.Untrack(ownsEnvMemo.Get) {
 			if cur.sid != "" {
 				envState.ResetForSession(cur.sid, a.paneCWD(cp, sessionMemo.Peek().sv))
 			}
-			changed := envState.RightPlanDocked != cur.shown
-			envState.RightPlanDocked = cur.shown
-			if changed {
-				if curCtx := ui.Current(); curCtx != nil {
-					curCtx.Post(envState.Touch)
-				}
-			}
+			// 同步推送响应式信号（非 Post 延后 1 帧），杜绝底部与右侧计划卡同帧双影。
+			envState.SetRightPlanDocked(cur.shown)
 		}
 	})
 	stage := ui.Box().Key(paneScopedKey(cp, "chat-stage-row")).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Height(s.Fill))
@@ -492,40 +488,42 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, isChild, isPopout bool,
 				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.ZIndex(25),
 				s.Width(func() s.Length { return s.Px(curDockWMemo.Get()) }), s.NoShrink(true), s.Align(s.Stretch),
 				s.Dynamic(func() s.Attr {
-					if dockProgress.Get() < 0.999 {
+					if dockRevealMemo.Get() < 0.999 {
 						return s.Overflow(s.Clip)
 					}
 					return s.Attr{}
 				}),
 			).PassThrough(true).Children(func() {
-				ui.Column().Key(paneScopedKey(cp, "env-dock-col")).Style(
-					s.Width(envState.DockLaneWidth()), s.NoShrink(true), s.Height(s.Fill), s.Padding(12, 14, 12, 0), s.Gap(12),
-				).PassThrough(true).IgnoreInput(func() bool { return !dockWantMemo.Get() }).Children(func() {
-					ui.Show(envDockedShownMemo.Get, func() {
-						if a.host.BuildEnvironmentCard != nil {
-							curWin := a.currentWindow()
-							pPrev := curWin.RenderPane
-							curWin.RenderPane = cp
-							a.host.BuildEnvironmentCard(ui.Untrack(sessionMemo.Get).sv, ui.Untrack(readRawW))
-							curWin.RenderPane = pPrev
-						}
-					})
-					curWin := a.currentWindow()
-					pPrev := curWin.RenderPane
-					curWin.RenderPane = cp
-					a.buildDockedTodoCardForPane(cp, func() *state.SessionView {
-						return sessionMemo.Get().sv
-					}, func() float32 {
-						return max(paneH.Get(), cp.PaneRect.H)
-					}, envOpenMemo.Get)
-					curWin.RenderPane = pPrev
-					ui.Show(func() bool { return dockProgress.Get() < 0.999 }, func() {
-						ui.Box().Style(
-							absFillStyles(
-								s.Background(palShell(pal)),
-								ui.LiveOpacity(func() float32 { return max(float32(0), 1-dockProgress.Get()) }),
-							)...,
-						).IgnoreInput(true)
+				ui.Show(dockContentShownMemo.Get, func() {
+					ui.Column().Key(paneScopedKey(cp, "env-dock-col")).Style(
+						s.Width(envState.DockLaneWidth()), s.NoShrink(true), s.Height(s.Fill), s.Padding(12, 14, 12, 0), s.Gap(12),
+						ui.LiveOpacity(dockRevealMemo),
+						ui.LivePose(func() s.Transform {
+							rev := dockRevealMemo.Get()
+							if rev >= 0.999 {
+								return s.Transform{}
+							}
+							return s.Transform{X: 8 * (1 - rev)}
+						}),
+					).PassThrough(true).IgnoreInput(func() bool { return !dockWantMemo.Get() }).Children(func() {
+						ui.Show(envDockedShownMemo.Get, func() {
+							if a.host.BuildEnvironmentCard != nil {
+								curWin := a.currentWindow()
+								pPrev := curWin.RenderPane
+								curWin.RenderPane = cp
+								a.host.BuildEnvironmentCard(ui.Untrack(sessionMemo.Get).sv, ui.Untrack(readDockJudgeW))
+								curWin.RenderPane = pPrev
+							}
+						})
+						curWin := a.currentWindow()
+						pPrev := curWin.RenderPane
+						curWin.RenderPane = cp
+						a.buildDockedTodoCardForPane(cp, func() *state.SessionView {
+							return sessionMemo.Get().sv
+						}, func() float32 {
+							return max(paneH.Get(), cp.PaneRect.H)
+						}, envOpenMemo.Get)
+						curWin.RenderPane = pPrev
 					})
 				})
 			})
