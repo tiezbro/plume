@@ -912,3 +912,102 @@ func TestBridgeReviewRegressionsCancelHooksAndInputAwareReadOnly(t *testing.T) {
 		t.Fatal("timed out waiting for cancelled slow_tool HTTP response")
 	}
 }
+
+func TestBridgeToolsListReadOnlyHintAnnotations(t *testing.T) {
+	reg := agent.NewRegistry()
+	reg.RegisterTool(&stubTool{name: "collab_read", desc: "Read only tool", readOnly: true})
+	reg.RegisterTool(&stubTool{name: "custom_write", desc: "Write tool", readOnly: false})
+	reg.RegisterTool(&stubTool{name: "submit_plan", desc: "Submit plan", readOnly: false})
+	reg.RegisterTool(&inputAwareStubTool{
+		stubTool:    stubTool{name: "mcp_call", desc: "Input aware bridge tool", readOnly: false},
+		readOnlyFor: func(in json.RawMessage) bool { return strings.Contains(string(in), `"ro":true`) },
+	})
+
+	srv := NewServer(ServerConfig{Registry: reg})
+	t.Cleanup(func() { _ = srv.Close(context.Background()) })
+	client := newLoopbackHTTPClient()
+
+	decodeRawTools := func(t *testing.T, body []byte) map[string]map[string]any {
+		t.Helper()
+		env := decodeRPCReply(t, body)
+		if env.Error != nil {
+			t.Fatalf("unexpected rpc error: %+v", env.Error)
+		}
+		var res struct {
+			Tools []map[string]any `json:"tools"`
+		}
+		if err := json.Unmarshal(env.Result, &res); err != nil {
+			t.Fatalf("unmarshal tools/list raw result: %v", err)
+		}
+		byName := make(map[string]map[string]any, len(res.Tools))
+		for _, item := range res.Tools {
+			name, _ := item["name"].(string)
+			byName[name] = item
+		}
+		return byName
+	}
+
+	assertReadOnlyHint := func(t *testing.T, tools map[string]map[string]any, name string, wantHint bool) {
+		t.Helper()
+		raw, ok := tools[name]
+		if !ok {
+			t.Fatalf("expected tool %q in tools/list, got keys=%v", name, tools)
+		}
+		ann, hasAnn := raw["annotations"].(map[string]any)
+		if wantHint {
+			if !hasAnn || ann["readOnlyHint"] != true {
+				t.Fatalf("tool %q expected annotations.readOnlyHint=true, got %#v", name, raw["annotations"])
+			}
+			return
+		}
+		if hasAnn {
+			if v, ok := ann["readOnlyHint"].(bool); ok && v {
+				t.Fatalf("tool %q must NOT falsely set readOnlyHint=true, got %#v", name, raw["annotations"])
+			}
+		}
+	}
+
+	// 1. 普通顶层回合（非 Plan 模式）：仅只读工具带 readOnlyHint=true；写工具、非 Plan 的 submit_plan 与静态非只读 mcp_call 绝不伪标。
+	epNormal, ok, err := srv.BindTurn(TurnBinding{
+		SessionID: "s-ann", TurnID: "t-normal", IsTopLevel: true, ReadOnly: false, PlanMode: false,
+	})
+	if err != nil || !ok {
+		t.Fatalf("BindTurn normal failed: ok=%v err=%v", ok, err)
+	}
+	_, body := postJSONRPC(t, client, epNormal, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	normalTools := decodeRawTools(t, body)
+	assertReadOnlyHint(t, normalTools, "collab_read", true)
+	assertReadOnlyHint(t, normalTools, "custom_write", false)
+	assertReadOnlyHint(t, normalTools, "submit_plan", false)
+	assertReadOnlyHint(t, normalTools, "mcp_call", false)
+
+	// 2. 顶层 Plan 只读回合：只读工具与顶层放行的 submit_plan 均标注 readOnlyHint=true；写工具被过滤；mcp_call 仍不伪标 true。
+	epPlan, ok, err := srv.BindTurn(TurnBinding{
+		SessionID: "s-ann", TurnID: "t-plan", IsTopLevel: true, ReadOnly: true, PlanMode: true,
+	})
+	if err != nil || !ok {
+		t.Fatalf("BindTurn plan failed: ok=%v err=%v", ok, err)
+	}
+	_, body = postJSONRPC(t, client, epPlan, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+	planTools := decodeRawTools(t, body)
+	assertReadOnlyHint(t, planTools, "collab_read", true)
+	assertReadOnlyHint(t, planTools, "submit_plan", true)
+	assertReadOnlyHint(t, planTools, "mcp_call", false)
+	if _, hasWrite := planTools["custom_write"]; hasWrite {
+		t.Fatal("custom_write must not appear in read-only Plan mode tools/list")
+	}
+
+	// 3. 子会话即使标记 PlanMode：submit_plan 被作用域过滤不可见，只读工具仍带 readOnlyHint=true。
+	epChild, ok, err := srv.BindTurn(TurnBinding{
+		SessionID: "s-ann-child", TurnID: "t-child", IsTopLevel: false, ReadOnly: true, PlanMode: true,
+	})
+	if err != nil || !ok {
+		t.Fatalf("BindTurn child failed: ok=%v err=%v", ok, err)
+	}
+	_, body = postJSONRPC(t, client, epChild, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+	childTools := decodeRawTools(t, body)
+	assertReadOnlyHint(t, childTools, "collab_read", true)
+	if _, hasSubmit := childTools["submit_plan"]; hasSubmit {
+		t.Fatal("submit_plan must not appear in subsession tools/list")
+	}
+}

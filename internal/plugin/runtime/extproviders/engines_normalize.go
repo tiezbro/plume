@@ -41,6 +41,13 @@ func (r *AgentRegistry) applyCatalogLocked(
 			}
 		}
 	}
+	if len(provByEngine) > 0 {
+		// 因为单插件可声明多个引擎槽位（部分 CLI 未安装时返回 0 模型），
+		// 所以只要整插件返回了有效目录就记录本代际 catalogGen，避免空槽位反复击穿内存与磁盘缓存。
+		if cur := r.plugins[pid]; cur != nil {
+			cur.catalogGen = cur.gen
+		}
+	}
 }
 
 func (r *AgentRegistry) recordPluginError(pid string, startGen uint64, err error) {
@@ -102,14 +109,33 @@ func (r *AgentRegistry) collectPluginDiskPayloadLocked(
 	return models, cmds
 }
 
+func (r *AgentRegistry) pluginCatalogLoadedLocked(pid string) bool {
+	plug := r.plugins[pid]
+	return plug != nil && plug.gen > 0 && plug.catalogGen == plug.gen
+}
+
+func (r *AgentRegistry) isAgentCatalogReadyLocked(agentID string) bool {
+	if r.loadedAgents[agentID] {
+		return true
+	}
+	tgt, ok := r.byAgent[agentID]
+	if !ok {
+		return false
+	}
+	return r.pluginCatalogLoadedLocked(tgt.pluginID)
+}
+
 func (r *AgentRegistry) isAgentLoaded(agentID string) bool {
 	r.mu.RLock()
-	ok := r.loadedAgents[agentID]
+	ok := r.isAgentCatalogReadyLocked(agentID)
 	r.mu.RUnlock()
 	return ok
 }
 
 func (r *AgentRegistry) pluginNeedsModelLoadLocked(pid string, decls []pluginapi.EngineDecl) bool {
+	if r.pluginCatalogLoadedLocked(pid) {
+		return false
+	}
 	for _, d := range decls {
 		if d.EffectiveModelMode() == pluginapi.EngineModelModeOwnModels && !r.loadedAgents[AgentID(pid, d.ID)] {
 			return true

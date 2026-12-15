@@ -65,10 +65,15 @@ type mcpInitializeResult struct {
 	Instructions    string          `json:"instructions,omitempty"`
 }
 
+type mcpToolAnnotations struct {
+	ReadOnlyHint bool `json:"readOnlyHint,omitempty"`
+}
+
 type mcpTool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string              `json:"name"`
+	Description string              `json:"description,omitempty"`
+	InputSchema map[string]any      `json:"inputSchema"`
+	Annotations *mcpToolAnnotations `json:"annotations,omitempty"`
 }
 
 type mcpToolsListResult struct {
@@ -177,13 +182,31 @@ func (s *Server) handleToolsList(w http.ResponseWriter, rc requestContext, req r
 				"properties": map[string]any{},
 			}
 		}
+		var annotations *mcpToolAnnotations
+		if isToolListReadOnlyHint(rc.reg, def.Name, rc.active) {
+			annotations = &mcpToolAnnotations{ReadOnlyHint: true}
+		}
 		tools = append(tools, mcpTool{
 			Name:        codec.Encode(def.Name),
 			Description: def.Description,
 			InputSchema: schema,
+			Annotations: annotations,
 		})
 	}
 	writeRPCResult(w, rc.routeID, req.ID, mcpToolsListResult{Tools: tools})
+}
+
+// isToolListReadOnlyHint 判断工具在 MCP tools/list 中是否应标注 readOnlyHint=true：
+// 仅对静态只读工具或顶层 Plan 模式下明确放行的 submit_plan 返回 true，避免普通写工具被误放行。
+func isToolListReadOnlyHint(reg *agent.Registry, toolName string, active *activeTurn) bool {
+	if active != nil && isPlanModeSubmitAllowed(toolName, active.isTopLevel, active.planMode) {
+		return true
+	}
+	if reg == nil {
+		return false
+	}
+	tool, ok := reg.Lookup(toolName)
+	return ok && tool != nil && tool.ReadOnly()
 }
 
 func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requestContext, req rpcRequest) {
