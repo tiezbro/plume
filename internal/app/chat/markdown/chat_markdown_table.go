@@ -103,6 +103,7 @@ func resolveTableColAnims(gs *tableGrowState, opts tableColAnimOpts) []*ui.Anima
 
 type mdTableGridCtx struct {
 	tableKey     string
+	isReplyBody  bool
 	pal          ui.Reader[theme.Palette]
 	aligns       []parser.Align
 	mc           *TableMeasureCache
@@ -176,8 +177,16 @@ func buildMarkdownTableGrid(ctx mdTableGridCtx, hscroll *ui.ScrollState, headRow
 				}
 				if rd.header {
 					rowAttrs = append(rowAttrs, s.BorderWidth(0, 0, 1, 0), theme.StyleOf(ctx.pal, func(cur theme.Palette) s.Attr {
-						return s.Of(s.Background(cur.Card), s.BorderColor(cur.Line))
+						bg := cur.Card
+						if ctx.isReplyBody {
+							bg = bg.Mix(cur.Ink, 0.02)
+						}
+						return s.Of(s.Background(bg), s.BorderColor(cur.Line))
 					}))
+				} else if ctx.isReplyBody && rowIdx < len(ctx.mc.rows)-1 {
+					rowAttrs = append(rowAttrs, s.BorderWidth(0, 0, 1, 0), s.BorderColor(theme.ColorOf(ctx.pal, func(cur theme.Palette) s.Color {
+						return cur.LineSoft
+					})))
 				}
 				rowEl := ui.Row().Role(ui.RoleRow).Style(rowAttrs...)
 				if rd.header && rowIdx == 0 {
@@ -311,19 +320,27 @@ func (a *view) buildMarkdownTableWrapOverlay(
 }
 
 // buildMarkdownTable 对齐旧 Plume MarkdownTable.tsx + growing-width.ts + markdown.css：
-// - 外框 1px solid line + 6px 圆角画在撑满栏宽的外层容器上，仅表头底边保留横线，表体不画行间线；
+// - 外框由外层容器绘制，助手回复的表体行之间另加细横线；
 // - 默认不换行，未溢出时按比例铺满外框，溢出时在框内横向滚动并绘制底边悬停细横滚滑块；
 // - 单元格交由 markdown.MeasureCell / RenderCell 渲染，保留完整行内格式、可点击链接、文件芯片、悬停预览、右键菜单与流式逐字淡入，数值用 tabular-nums；
 // - 流式阶段列宽只增不缩并按 200ms easePlumeOut 平滑过渡，外栏 resize 直接落位，静态历史表格直接按计算宽排版不播动画。
-func (a *view) buildMarkdownTable(d *parser.Document, tableIdx int, opts *markdown.Options, msgID int, cwd, sessionID, paneID string, imageRev uint64) {
+func (a *view) buildMarkdownTable(
+	d *parser.Document, tableIdx int, opts *markdown.Options, msgID int, cwd, sessionID, paneID string,
+	pal ui.Reader[theme.Palette], isReplyBody bool,
+) {
 	b := d.Block(tableIdx)
 	cols := len(b.Align)
 	if cols == 0 {
 		return
 	}
 	c := ui.Current()
-	pal := theme.Reader()
-	th := a.replyMarkdownTheme(pal.Peek())
+	// 自定义块延迟构建时可能已退出 theme.With，沿用装配正文时捕获的色板读取器。
+	var th *markdown.Theme
+	if isReplyBody {
+		th = a.replyMarkdownTheme(pal.Peek())
+	} else {
+		th = a.baseMarkdownTheme(pal.Peek())
+	}
 	tableKey := formatTableKey(paneID, sessionID, msgID, b.Start)
 	initWrapped := a.composer.MdTableWrap[tableKey]
 	readRed := func() bool { return a.reduceMotion() || theme.ReducedOf(pal)() }
@@ -332,7 +349,7 @@ func (a *view) buildMarkdownTable(d *parser.Document, tableIdx int, opts *markdo
 	padX := th.FontSize * th.TableCellPadding[0]
 	padY := th.FontSize * th.TableCellPadding[1]
 	rt := lookupTableRuntime(tableKey, msgID, opts)
-	mc := a.measureMarkdownTableFor(&rt.measure, d, tableIdx, th, padX, 2*padX+2, cwd, sessionID, imageRev)
+	mc := a.measureMarkdownTableFor(&rt.measure, d, tableIdx, th, padX, 2*padX+2, cwd, sessionID, opts.ImageRevision())
 	if len(mc.rows) == 0 {
 		return
 	}
@@ -385,7 +402,7 @@ func (a *view) buildMarkdownTable(d *parser.Document, tableIdx int, opts *markdo
 	hscroll := kit.EnsureScroll(&rt.scroll)
 	var headRowSize ui.Reader[ui.Size]
 	gridCtx := mdTableGridCtx{
-		tableKey: tableKey, pal: pal, aligns: b.Align, mc: mc, colAnims: colAnims,
+		tableKey: tableKey, isReplyBody: isReplyBody, pal: pal, aligns: b.Align, mc: mc, colAnims: colAnims,
 		padX: padX, padY: padY, wrappedSig: wrappedSig,
 		availWMemo: availWMemo, naturalWMemo: naturalWMemo, overflowMemo: overflowMemo,
 	}

@@ -68,7 +68,7 @@ func TestMarkdownStreamAlignRevealPhraseRushAndFollowSpring(t *testing.T) {
 		t.Fatalf("FollowAnimation 自适应弹簧周期应在 [%v, %v]，实际 %v", chattranscript.FollowDurMin, chattranscript.FollowDurMax, fa.Spring.Duration)
 	}
 
-	// 验证 Markdown 主题正文/标题字距对齐 Electron markdown.css，且用户气泡主题关闭正文字距。
+	// 流式正文和标题都使用字体的自然字距，避免中文标题挤压。
 	thFn := h.app.Composer.Md.Theme
 	if thFn == nil {
 		t.Fatal("buildTranscript 应配置 a.md.Theme")
@@ -77,13 +77,12 @@ func TestMarkdownStreamAlignRevealPhraseRushAndFollowSpring(t *testing.T) {
 	if th == nil {
 		t.Fatal("a.md.Theme() 应返回非 nil 主题")
 	}
-	if th.LetterSpacing != 0.012 {
-		t.Fatalf("replyMarkdownTheme.LetterSpacing = %v, want 0.012", th.LetterSpacing)
+	if th.LetterSpacing != 0 {
+		t.Fatalf("replyMarkdownTheme.LetterSpacing = %v, want 0", th.LetterSpacing)
 	}
-	wantHeadings := [6]float32{-0.015, -0.012, -0.01, -0.005, -0.005, -0.005}
-	for i, want := range wantHeadings {
-		if th.Headings[i].LetterSpacing != want {
-			t.Fatalf("replyMarkdownTheme.Headings[%d].LetterSpacing = %v, want %v", i, th.Headings[i].LetterSpacing, want)
+	for i, heading := range th.Headings {
+		if heading.LetterSpacing != 0 || heading.Top <= heading.Bottom {
+			t.Fatalf("回复标题 H%d 字距或上下留白不符：%+v", i+1, heading)
 		}
 	}
 	bubbleTh := chatmd.BubbleMarkdownTheme(&h.app.App, h.app.Composer.MdThemeKey.Palette)

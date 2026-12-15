@@ -152,7 +152,7 @@ func (a *app) wireSettingsHosts() {
 func (a *app) wirePanelHosts() {
 	s := &a.App
 	notifyPopout := func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) }
-	editorTheme, replyMdTheme := bind2R(s, chatmd.PlumeEditorTheme), bind1R(s, chatmd.ReplyMarkdownTheme)
+	editorTheme, replyMdTheme := bind2R(s, chatmd.PlumeEditorTheme), bind1R(s, chatmd.PreviewMarkdownTheme)
 	docMdTheme := bind1R(s, chatmd.DocumentMarkdownTheme)
 	openPreview := func(path string) { panelpreview.OpenFilePreview(s, &a.panels.preview, path) }
 	openPreviewLine := func(path string, line int) { panelpreview.OpenFilePreviewAtLine(s, &a.panels.preview, path, line) }

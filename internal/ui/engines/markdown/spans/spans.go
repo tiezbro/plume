@@ -3,6 +3,7 @@ package spans
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
@@ -107,6 +108,7 @@ type Builder struct {
 	Fade         func(src int) float32                                                     // the opacity of text at a source offset, while revealing
 	StreamEffect func(src int, base style.Color, fontSize float32) syntax.StreamSpanEffect // 流式 5 选 1 逐字节样式计算器
 	style        Style
+	codeOverhang float32
 	// html is the stack of inline HTML tags open, as <b>.
 	html []string
 	// Notes numbers footnotes by their definitions' order.
@@ -149,6 +151,7 @@ func (sb *Builder) Build(p *Para, base Style) {
 	sb.html = sb.html[:0]
 	sb.style = base
 	sb.cur = nil
+	sb.codeOverhang = 0
 	sb.inlines(0, len(sb.in), base)
 	// 从复用池按三索引切出每个 piece 独立只读区间，零额外切片分配且互不串写。
 	for i := range p.Pieces {
@@ -166,11 +169,34 @@ func (sb *Builder) piece(link int) *Piece {
 	return sb.cur
 }
 
-func (sb *Builder) pushSpan(link int, sp ui.Span) *Piece {
+func (sb *Builder) pushSpan(link int, sp ui.Span, codeOverhang float32) *Piece {
+	// 流式揭示可能把一段代码拆成多个 span，只在整段边缘留白，保留复制时的原文偏移。
+	if n := len(sb.p.SpanPool); n > 0 && sb.Theme.InlineCodeMargin > 0 {
+		prev := &sb.p.SpanPool[n-1]
+		switch {
+		case codeOverhang > 0 && sb.codeOverhang == 0:
+			r, _ := utf8.DecodeLastRuneInString(prev.Text)
+			sp.Style = style.Of(sp.Style, style.MarginStart(sb.codeMargin(r, codeOverhang)))
+		case codeOverhang == 0 && sb.codeOverhang > 0:
+			r, _ := utf8.DecodeRuneInString(sp.Text)
+			prev.Style = style.Of(prev.Style, style.MarginEnd(sb.codeMargin(r, sb.codeOverhang)))
+		}
+	}
+	sb.codeOverhang = codeOverhang
 	pc := sb.piece(link)
 	sb.p.SpanPool = append(sb.p.SpanPool, sp)
 	pc.SpanEnd = len(sb.p.SpanPool)
 	return pc
+}
+
+func (sb *Builder) codeMargin(neighbor rune, overhang float32) float32 {
+	if unicode.IsSpace(neighbor) {
+		return 0
+	}
+	if unicode.IsPunct(neighbor) {
+		return overhang
+	}
+	return overhang + sb.Theme.Em(sb.Theme.InlineCodeMargin)
 }
 
 // add adds text, which comes from the source's [src, end) (exact when it

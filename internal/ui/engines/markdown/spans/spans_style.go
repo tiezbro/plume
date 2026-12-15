@@ -198,7 +198,12 @@ func (sb *Builder) addSpanWithEffect(text string, src, end int, exact bool, s St
 	if sb.Fade != nil || sb.StreamEffect != nil {
 		sb.p.Fading = sb.p.Fading || !fx.Settled
 	}
-	sb.pushSpan(link, sp)
+	var overhang float32
+	if s.Code && padX == 0 {
+		// MyGo 的圆角背景在无内边距时向两侧外扩，取值与 ui/spanpaint.go 一致。
+		overhang = min(size*0.22, radius)
+	}
+	sb.pushSpan(link, sp, overhang)
 	sb.p.Marks = append(sb.p.Marks, RunMark{Rune: sb.p.Runes, Src: src, End: end, Exact: exact})
 	sb.p.Runes += utf8.RuneCountInString(text)
 }

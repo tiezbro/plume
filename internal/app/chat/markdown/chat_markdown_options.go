@@ -354,7 +354,7 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 	opts.Block = func(d *parser.Document, i int) bool {
 		switch d.Block(i).Kind {
 		case parser.Table:
-			a.buildMarkdownTable(d, i, opts, msgID, cwd, sessionID, paneID, opts.ImageRevision())
+			a.buildMarkdownTable(d, i, opts, msgID, cwd, sessionID, paneID, pal, isReplyBody)
 			return true
 		case parser.HTMLBlock:
 			if a.buildMarkdownDetails(d, i, opts, msgID, sessionID, paneID) {

@@ -40,3 +40,38 @@ func TestAppendCodeSpanFadeSplit(t *testing.T) {
 		t.Fatalf("流式代码片段切分异常：fading=%v spans=%+v", fading, got)
 	}
 }
+
+func TestInlineCodeMarginAtRunBoundaries(t *testing.T) {
+	th := syntax.DefaultTheme(ui.LightTheme())
+	th.FontSize = 16
+	th.InlineCodeMargin = 0.125
+	doc := parser.Parse("看`ab`，`x`和 `y` 好")
+	sb := Builder{Doc: doc, Theme: th, Block: 1}
+	sb.Fade = func(offset int) float32 {
+		if doc.Source()[offset] == 'b' {
+			return 0.5
+		}
+		return 1
+	}
+	var p Para
+	sb.Build(&p, Style{})
+	overhang := th.Em(th.CodeSize) * 0.22
+	want := map[string][2]float32{
+		"a": {overhang + 2, 0},
+		"b": {0, overhang},
+		"x": {overhang, overhang + 2},
+		"y": {0, 0},
+	}
+	for _, span := range p.SpanPool {
+		if margins, ok := want[span.Text]; ok {
+			got := s.Resolve(span.Style).Margin()
+			if got.Left != margins[0] || got.Right != margins[1] {
+				t.Errorf("%q 边距为 %v，期望 %v", span.Text, got, margins)
+			}
+			delete(want, span.Text)
+		}
+	}
+	if len(want) > 0 || p.Runes != 10 {
+		t.Fatalf("流式切分或原文字数异常：缺失 %v，共 %d 字符", want, p.Runes)
+	}
+}

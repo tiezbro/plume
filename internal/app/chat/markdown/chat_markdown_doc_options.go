@@ -116,7 +116,7 @@ func (a *view) configureDocumentMarkdownOptions(opts *markdown.Options, p theme.
 	opts.Block = func(d *parser.Document, i int) bool {
 		switch d.Block(i).Kind {
 		case parser.Table:
-			a.buildMarkdownTable(d, i, opts, 0, docDir, "", "", opts.ImageRevision())
+			a.buildMarkdownTable(d, i, opts, 0, docDir, "", "", pal, false)
 			return true
 		case parser.HTMLBlock:
 			if a.buildMarkdownDetails(d, i, opts, 0, "", "") {

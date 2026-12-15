@@ -103,6 +103,7 @@ func SwapInteractiveState(a, b *ComposerUIState) {
 type SharedComposerCaches struct {
 	MediaBitmaps      MediaBitmapCache
 	MarkdownImages    MarkdownImageCache
+	BaseMDTheme       *markdown.Theme
 	MdTheme           *markdown.Theme
 	BubbleMDTheme     *markdown.Theme
 	ThinkingMDTheme   *markdown.Theme

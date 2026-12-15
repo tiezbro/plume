@@ -221,6 +221,11 @@ func DocumentMarkdownTheme(a *state.App, p theme.Palette) *markdown.Theme {
 	return newView(a, nil).documentMarkdownTheme(p)
 }
 
+// PreviewMarkdownTheme 供文件面板独立预览，避免套用助手回复的章节与代码间距。
+func PreviewMarkdownTheme(a *state.App, p theme.Palette) *markdown.Theme {
+	return newView(a, nil).baseMarkdownTheme(p)
+}
+
 func ReplyMarkdownTheme(a *state.App, p theme.Palette) *markdown.Theme {
 	return newView(a, nil).replyMarkdownTheme(p)
 }

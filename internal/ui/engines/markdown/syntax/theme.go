@@ -51,6 +51,8 @@ type Theme struct {
 	CodeSize             float32
 	// CodePaddingX pads inline code backgrounds in DIPs. 默认 0：MyGo 绘制带 Radius 的 Span 背景已自带约 3px 胶囊留白，非零值会触发 O(lines^2) 逐行重排。
 	CodePaddingX float32
+	// InlineCodeMargin 是行内代码底色与相邻正文的间距（em），零值沿用紧排。
+	InlineCodeMargin float32
 	// CodeRadius sets inline code corner radius in DIPs; zero falls back to max(3, size/4).
 	CodeRadius float32
 	// Kbd colors the background of <kbd> keys in the prose font. Its
@@ -237,6 +239,7 @@ func Resolve(th *Theme, def *Theme) Theme {
 	c(&out.CodeBackground, def.CodeBackground)
 	f(&out.CodeSize, def.CodeSize)
 	f(&out.CodePaddingX, def.CodePaddingX)
+	f(&out.InlineCodeMargin, def.InlineCodeMargin)
 	f(&out.CodeRadius, def.CodeRadius)
 	c(&out.Kbd, out.CodeBackground)
 	c(&out.KbdBorder, def.KbdBorder)

@@ -29,18 +29,29 @@ func TestBodyMarkdownFontSizeIsInterfacePlusOneAndWideChatScalesWithWindow(t *te
 
 	// 默认界面字号 14 -> 正文阅读字号对齐 Electron (--text-body = --plume-ui-size = 14)，气泡字号同样为 14。
 	th := chatmd.ReplyMarkdownTheme(&h.app.App, p)
-	if th.FontSize != 14 || th.LineHeight != 1.6 || th.LetterSpacing != 0.012 {
-		t.Fatalf("默认正文主题参数不符：size=%v lh=%v ls=%v", th.FontSize, th.LineHeight, th.LetterSpacing)
+	if th.FontSize != 14 || th.LineHeight != 1.72 || th.LetterSpacing != 0 || th.StrongWeight != 600 {
+		t.Fatalf("默认正文主题参数不符：size=%v lh=%v ls=%v weight=%v", th.FontSize, th.LineHeight, th.LetterSpacing, th.StrongWeight)
+	}
+	if th.Em(th.BlockSpacing) != 12 || th.Em(th.ItemSpacing) != 6 || th.Em(th.ListIndent) != 22 {
+		t.Fatalf("正文段距、列表项间距与缩进不符：%v %v %v", th.Em(th.BlockSpacing), th.Em(th.ItemSpacing), th.Em(th.ListIndent))
 	}
 	bth := chatmd.BubbleMarkdownTheme(&h.app.App, p)
 	if bth.FontSize != 14 {
 		t.Fatalf("用户气泡字号应保持界面字号 14，got=%v", bth.FontSize)
 	}
+	if th.CodeBackground != p.Ink.Alpha(0.04) || bth.CodeBackground != p.InlineCodeBg || bth.InlineCodeMargin != 0 {
+		t.Fatalf("助手回复与用户气泡的行内代码样式应独立：%v %v", th.CodeBackground, bth.CodeBackground)
+	}
 
 	h.app.Prefs.FontSize = 16
 	th16 := chatmd.ReplyMarkdownTheme(&h.app.App, p)
-	if th16.FontSize != 16 {
-		t.Fatalf("界面字号 16 时正文应为 16，got=%v", th16.FontSize)
+	if th16.FontSize != 16 || th16.CodeSize != th.CodeSize || th16.BlockSpacing != th.BlockSpacing {
+		t.Fatalf("正文调至 16 时行内代码和段距应同比缩放：%v %v %v", th16.FontSize, th16.CodeSize, th16.BlockSpacing)
+	}
+	h.app.Prefs.CodeFontSize = 13
+	custom := chatmd.ReplyMarkdownTheme(&h.app.App, p)
+	if custom.Em(custom.CodeSize) != 13 {
+		t.Fatalf("显式选择代码字号 13 应覆盖随正文缩放的默认值，实际 %v", custom.Em(custom.CodeSize))
 	}
 
 	// 宽档固定为 1120px（与 95f1c993 基线一致），且侧栏开合不改目标列宽。

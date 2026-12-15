@@ -113,6 +113,12 @@ func TestMarkdownTableHorizontalScrollThumbWrapModeAndDrag(t *testing.T) {
 	}
 
 	tblRect := tableWrapRectFromHost(hostEl.Bounds())
+	// 表格块会延迟挂载，表头仍应采用正文所在的深色作用域。
+	header := tt.Image().RGBAAt(int(tblRect.X)+8, int(tblRect.Y)+8)
+	wantHeader := pal.Card.Mix(pal.Ink, 0.02)
+	if colorDiffMax(header.R, header.G, header.B, wantHeader.R, wantHeader.G, wantHeader.B) > 2 {
+		t.Fatalf("深色表头底色不符：实际 %v，期望 %v", header, wantHeader)
+	}
 
 	// 1. 悬停表格：单行横滚态底边应渲染横向滚动条滑块，且按住拖拽可驱动 ScrollState.X 增长。
 	tt.MoveTo(ui.Point{X: tblRect.X + 40, Y: tblRect.Y + tblRect.H/2})
