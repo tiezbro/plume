@@ -450,3 +450,79 @@ func TestServerQueryDuplicateCursorProtection(t *testing.T) {
 		t.Fatal("重复游标应立即报错中止，防止死循环")
 	}
 }
+
+func TestUsageUIPaletteAndChartInteractionsContract(t *testing.T) {
+	_, _, uiFS := NewServer(pluginapi.Identity{})
+	cssRaw, err := fs.ReadFile(uiFS, "ui/styles.css")
+	if err != nil {
+		t.Fatalf("读取 ui/styles.css 失败: %v", err)
+	}
+	css := string(cssRaw)
+	for _, want := range []string{
+		"--u-s0: #4F7CFF;",
+		"--u-s1: #2BB69B;",
+		"--u-s2: #8B7CF6;",
+		"--u-s0: #6B93FF;",
+		"--u-s1: #42CFAF;",
+		"--u-s2: #A495FF;",
+		`:root[data-theme="dark"]`,
+		"@media (prefers-reduced-motion: reduce)",
+		"@keyframes barGrowY",
+		"@keyframes missBarGrowX",
+		"@keyframes hmCellFadeIn",
+		".chart-popover",
+		".donut-arc",
+	} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("ui/styles.css 缺少柔和配色或交互动画契约 %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		"--u-s2: var(--plume-warning",
+		"--u-s5: color-mix(in srgb, var(--u-s0) 50%",
+		"fill: var(--plume-warning",
+	} {
+		if strings.Contains(css, forbidden) {
+			t.Fatalf("ui/styles.css 不应继续把语义告警色或脏 sRGB 混色直接用于图表: %q", forbidden)
+		}
+	}
+
+	jsRaw, err := fs.ReadFile(uiFS, "ui/app.js")
+	if err != nil {
+		t.Fatalf("读取 ui/app.js 失败: %v", err)
+	}
+	js := string(jsRaw)
+	for _, want := range []string{
+		"function niceMax(",
+		"function syncHostTheme(",
+		"function prefersReducedMotion(",
+		"function setHighlight(",
+		"function updateStackedPopover(",
+		"function showHeatPopover(",
+		"function setSkeletonVisible(",
+		"function setRefreshingVisual(",
+		"loadReport({ silent: true })",
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("ui/app.js 缺少刻度规整/主题同步/交互动画/分级骨架屏钩子 %q", want)
+		}
+	}
+
+	htmlRaw, err := fs.ReadFile(uiFS, "ui/index.html")
+	if err != nil {
+		t.Fatalf("读取 ui/index.html 失败: %v", err)
+	}
+	htmlStr := string(htmlRaw)
+	for _, want := range []string{
+		`id="loading-skeleton"`,
+		`aria-busy="true"`,
+		`plume-skeleton`,
+		`plume-skeleton-ring`,
+		`id="content-panels" class="panels is-hidden"`,
+		`id="refresh-indicator"`,
+	} {
+		if !strings.Contains(htmlStr, want) {
+			t.Fatalf("ui/index.html 缺少首屏统一骨架屏契约 %q", want)
+		}
+	}
+}

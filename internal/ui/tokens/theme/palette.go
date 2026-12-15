@@ -147,9 +147,9 @@ func Compute(dark bool, accent s.Color, contrast float64) Palette {
 			Ok:             s.Hex("#3ecf8e"),
 			Warning:        s.Hex("#fbbf24"),
 			Danger:         s.Hex("#f2555a"),
-			Chart2:         s.Hex("#34d399"),
-			Chart3:         s.Hex("#fbbf24"),
-			Chart5:         s.Hex("#f472b6"),
+			Chart2:         s.Hex("#42CFAF"),
+			Chart3:         s.Hex("#F0BC56"),
+			Chart5:         s.Hex("#EC8BB7"),
 			BubbleUserBg:   bg.Mix(fg, 0.03),
 			ComposerTray:   fg.Alpha(0.05),
 			CodeBg:         bg.Mix(s.RGB(0, 0, 0), 0.18),
@@ -201,9 +201,9 @@ func Compute(dark bool, accent s.Color, contrast float64) Palette {
 		Ok:             s.Hex("#3ecf8e"),
 		Warning:        s.Hex("#d97706"),
 		Danger:         s.Hex("#c92a30"),
-		Chart2:         s.Hex("#10b981"),
-		Chart3:         s.Hex("#f59e0b"),
-		Chart5:         s.Hex("#ec4899"),
+		Chart2:         s.Hex("#2BB69B"),
+		Chart3:         s.Hex("#E5A93B"),
+		Chart5:         s.Hex("#E272A4"),
 		BubbleUserBg:   fg.Alpha(0.05),
 		ComposerTray:   fg.Alpha(0.03),
 		CodeBg:         bg.Mix(s.RGB(0, 0, 0), 0.04),
@@ -220,6 +220,46 @@ func Compute(dark bool, accent s.Color, contrast float64) Palette {
 		RBubble:        rDialog,
 		RPill:          999,
 	}
+}
+
+// lightChartColors 与 darkChartColors 定义感知明度均衡的 8 阶 Satin 数据可视化色板，
+// 替代高饱和语义告警/危险色（避免浅色下出现暗土棕橙与猪肝红），供全仓原生图表统一消费。
+var (
+	lightChartColors = [8]s.Color{
+		s.Hex("#4F7CFF"), // 沉稳靛蓝
+		s.Hex("#2BB69B"), // 清润海沫青
+		s.Hex("#8B7CF6"), // 柔雅薰衣草紫
+		s.Hex("#F08A6C"), // 明快暖珊瑚桃
+		s.Hex("#38A8D8"), // 清透晴空蓝
+		s.Hex("#E5A93B"), // 柔亮暖琥珀金
+		s.Hex("#E272A4"), // 柔蔷薇粉
+		s.Hex("#68B984"), // 柔鼠尾草绿
+	}
+	darkChartColors = [8]s.Color{
+		s.Hex("#6B93FF"),
+		s.Hex("#42CFAF"),
+		s.Hex("#A495FF"),
+		s.Hex("#F59B80"),
+		s.Hex("#52BCE8"),
+		s.Hex("#F0BC56"),
+		s.Hex("#EC8BB7"),
+		s.Hex("#7CC998"),
+	}
+)
+
+// ChartColors 返回随 Palette.DarkMix 在 Oklab 色彩空间平滑插值的 8 阶原生数据可视化柔和色板。
+func ChartColors(p Palette) [8]s.Color {
+	if p.DarkMix <= SnapEpsilon {
+		return lightChartColors
+	}
+	if p.DarkMix >= 1-SnapEpsilon {
+		return darkChartColors
+	}
+	var out [8]s.Color
+	for i := range out {
+		out[i] = lightChartColors[i].MixOklab(darkChartColors[i], p.DarkMix)
+	}
+	return out
 }
 
 // Mix 在感知均匀的 Oklab 色彩空间中对任意两套色板做连续插值，避免 sRGB 混合发灰与亮度断层。

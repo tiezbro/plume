@@ -81,6 +81,9 @@ func BuildPaletteCSS(p theme.Palette) string {
 		{"--plume-ink-faint", p.InkFaint}, {"--plume-accent", p.Accent}, {"--plume-accent-dim", p.AccentDim},
 		{"--plume-on-accent", p.OnAccent}, {"--plume-line", p.Line}, {"--plume-line-soft", p.LineSoft},
 		{"--plume-danger", p.Danger}, {"--plume-success", p.Ok}, {"--plume-warning", p.Warning},
+		{"--plume-skeleton-base", p.Ink.Alpha(theme.Lerp(0.065, 0.11, p.DarkMix))},
+		{"--plume-skeleton-sheen", s.RGB(255, 255, 255).Alpha(theme.Lerp(0.55, 0.11, p.DarkMix))},
+		{"--plume-skeleton-border", p.LineSoft},
 	}
 	var b strings.Builder
 	b.Grow(640)

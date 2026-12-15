@@ -4,6 +4,7 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   const OTHER_SERIES_KEY = "__other__";
   const REFRESH_STEPS = [0, 5, 30, 60];
+  const NICE_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
 
   const I18N = {
     "zh-Hans": {
@@ -70,6 +71,9 @@
       emptyTitle: "当前筛选条件下暂无用量账本记录。",
       emptySub: "按区间、供应商与模型多维分析 Token、费用、缓存命中率、吐字速度、耗时构成与 53 周热力图。",
       pickExportDirTitle: "选择 CSV 导出目录",
+      donutTotal: "总计",
+      reqUnit: "次请求",
+      moreSeriesSuffix: "项其他",
     },
     en: {
       rangeToday: "Today",
@@ -135,6 +139,9 @@
       emptyTitle: "No spend records match the current filters.",
       emptySub: "Analyze tokens, spend, cache hit rate, throughput, latency breakdown, and 53-week activity heatmap.",
       pickExportDirTitle: "Select CSV Export Directory",
+      donutTotal: "Total",
+      reqUnit: "reqs",
+      moreSeriesSuffix: "more",
     },
   };
 
@@ -145,6 +152,50 @@
     const m = String(d.getMonth() + 1).padStart(2, "0");
     const day = String(d.getDate()).padStart(2, "0");
     return y + "-" + m + "-" + day;
+  }
+
+  const reducedMotionMQ = typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : null;
+
+  function prefersReducedMotion() {
+    return !!(reducedMotionMQ && reducedMotionMQ.matches);
+  }
+
+  // 同步宿主动态注入的 --plume-dark / color-scheme 至 :root[data-theme]，确保系统浅色 + 应用深色等组合配色完全准确。
+  function syncHostTheme() {
+    const root = document.documentElement;
+    if (!root || typeof window.getComputedStyle !== "function") return;
+    const cs = window.getComputedStyle(root);
+    const darkVar = cs.getPropertyValue("--plume-dark").trim();
+    if (darkVar !== "") {
+      const n = Number(darkVar);
+      if (!Number.isNaN(n)) {
+        root.dataset.theme = n >= 0.5 ? "dark" : "light";
+        return;
+      }
+    }
+    const scheme = cs.getPropertyValue("color-scheme").trim().toLowerCase();
+    if (scheme === "dark" || scheme === "light") {
+      root.dataset.theme = scheme;
+    }
+  }
+
+  function watchHostTheme() {
+    syncHostTheme();
+    if (typeof MutationObserver === "function") {
+      const mo = new MutationObserver(() => syncHostTheme());
+      if (document.head) {
+        mo.observe(document.head, { childList: true, subtree: true, characterData: true });
+      }
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+    }
+    if (typeof window.matchMedia === "function") {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      if (mq && typeof mq.addEventListener === "function") {
+        mq.addEventListener("change", syncHostTheme);
+      }
+    }
   }
 
   const state = {
@@ -163,11 +214,15 @@
     searchDebounce: null,
     loading: false,
     exportBusy: false,
+    hasLoadedOnce: false,
+    refreshDelayTimer: null,
     querySeq: 0,
+    renderSeq: 0,
     lastHeight: 0,
     report: null,
     providers: [],
     hoveredBucket: -1,
+    hoveredSeriesKey: "",
     hiddenStacked: new Set(),
     hiddenTokenParts: new Set(),
     hiddenTiming: new Set(),
@@ -192,7 +247,9 @@
     emptyState: document.getElementById("empty-state"),
     emptyTitle: document.getElementById("empty-title"),
     emptySub: document.getElementById("empty-sub"),
+    loadingSkeleton: document.getElementById("loading-skeleton"),
     contentPanels: document.getElementById("content-panels"),
+    refreshIndicator: document.getElementById("refresh-indicator"),
     kpiGrid: document.getElementById("kpi-grid"),
     stackedTitle: document.getElementById("stacked-title"),
     metricSeg: document.getElementById("metric-seg"),
@@ -240,6 +297,29 @@
     return node;
   }
 
+  function trimTrailingZeros(str) {
+    return str.indexOf(".") >= 0 ? str.replace(/\.?0+$/, "") : str;
+  }
+
+  // niceMax 将坐标轴上限规整为干净整数刻度（如 12M / 9M / 6M / 3M / 0），避免 10.91M / 8.18M 怪小数。
+  function niceMax(rawMax, tickCount) {
+    const count = Math.max(1, tickCount || 4);
+    const val = Number(rawMax) || 0;
+    if (val <= 0) return count;
+    const rawStep = val / count;
+    const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    const norm = rawStep / mag;
+    let niceNorm = NICE_STEPS[NICE_STEPS.length - 1];
+    for (let i = 0; i < NICE_STEPS.length; i += 1) {
+      if (norm <= NICE_STEPS[i] + 1e-9) {
+        niceNorm = NICE_STEPS[i];
+        break;
+      }
+    }
+    const niceStep = niceNorm * mag;
+    return niceStep * count;
+  }
+
   function formatCompact(v) {
     const n = Number(v) || 0;
     const av = Math.abs(n);
@@ -249,11 +329,29 @@
     return String(Math.round(n));
   }
 
+  function formatAxisCompact(v) {
+    const n = Number(v) || 0;
+    const av = Math.abs(n);
+    if (av === 0) return "0";
+    if (av >= 1e9) return trimTrailingZeros((n / 1e9).toFixed(2)) + "B";
+    if (av >= 1e6) return trimTrailingZeros((n / 1e6).toFixed(2)) + "M";
+    if (av >= 1e3) return trimTrailingZeros((n / 1e3).toFixed(1)) + "K";
+    return trimTrailingZeros(n.toFixed(1));
+  }
+
   function formatCost(v, unpriced) {
     const n = Number(v) || 0;
     const prefix = unpriced ? "≥ $" : "$";
     if (n > 0 && n < 0.01) return prefix + n.toFixed(4);
     return prefix + n.toFixed(2);
+  }
+
+  function formatAxisCost(v) {
+    const n = Number(v) || 0;
+    if (n === 0) return "$0";
+    if (n < 0.01) return "$" + trimTrailingZeros(n.toFixed(4));
+    if (n >= 10) return "$" + trimTrailingZeros(n.toFixed(1));
+    return "$" + trimTrailingZeros(n.toFixed(2));
   }
 
   function formatDurationMS(ms) {
@@ -269,6 +367,20 @@
     if (metric === "requests") return String(Math.round(n));
     if (metric === "speed") return Math.round(n) + " t/s";
     return formatCompact(n);
+  }
+
+  function formatAxisMetricValue(metric, v) {
+    const n = Number(v) || 0;
+    if (metric === "cost") return formatAxisCost(n);
+    if (metric === "requests") return formatAxisCompact(Math.round(n));
+    if (metric === "speed") return Math.round(n) + " t/s";
+    return formatAxisCompact(n);
+  }
+
+  function truncateLabel(text, maxChars) {
+    const s = String(text || "");
+    if (s.length <= maxChars) return s;
+    return s.slice(0, Math.max(1, maxChars - 1)) + "…";
   }
 
   function tokenPartLabel(key) {
@@ -449,9 +561,13 @@
       { label: t("kpiSpeed"), value: speedVal, sub: ttftSub, tone: "tone-accent" },
     ];
 
+    const reduced = prefersReducedMotion();
     for (let i = 0; i < cards.length; i += 1) {
       const card = document.createElement("article");
       card.className = "kpi-card";
+      if (!reduced) {
+        card.style.animationDelay = (i * 28) + "ms";
+      }
       const lbl = document.createElement("div");
       lbl.className = "kpi-label";
       lbl.textContent = cards[i].label;
@@ -468,7 +584,64 @@
     }
   }
 
+  function formatMonthLabel(month) {
+    const m = Math.max(1, Math.min(12, Number(month) || 1));
+    if (state.locale === "en") {
+      const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      return names[m - 1];
+    }
+    return m + "月";
+  }
+
+  function positionPopover(container, popover, opts) {
+    const cw = container.clientWidth || 640;
+    const ch = container.clientHeight || 196;
+    const pw = popover.offsetWidth || 180;
+    const ph = popover.offsetHeight || 64;
+    const pad = 8;
+    const minTop = typeof opts.minTop === "number" ? opts.minTop : pad;
+
+    let left;
+    if (opts.preferAbove) {
+      left = opts.anchorX - pw / 2;
+      if (left < pad) left = pad;
+      if (left + pw > cw - pad) left = Math.max(pad, cw - pw - pad);
+    } else {
+      const gap = opts.gap || 12;
+      const rightEdge = typeof opts.railRight === "number" ? opts.railRight : opts.anchorX;
+      const leftEdge = typeof opts.railLeft === "number" ? opts.railLeft : opts.anchorX;
+      left = rightEdge + gap;
+      if (left + pw > cw - pad) {
+        left = leftEdge - pw - gap;
+      }
+      if (left < pad) left = pad;
+    }
+
+    let top;
+    if (opts.preferAbove) {
+      const aboveTop = opts.anchorY - ph - 10;
+      const belowTop = opts.anchorY + (opts.anchorH || 12) + 10;
+      // 顶部空间不足（避免遮挡卡片标题与月份轴）时自动翻转至格子正下方弹出。
+      top = aboveTop >= minTop ? aboveTop : belowTop;
+      if (top + ph > ch - pad) {
+        top = Math.max(minTop, ch - ph - pad);
+      }
+    } else {
+      top = opts.anchorY - ph / 2;
+      if (top < minTop) top = minTop;
+      if (top + ph > ch - pad) top = Math.max(minTop, ch - ph - pad);
+    }
+
+    popover.style.left = Math.round(left) + "px";
+    popover.style.top = Math.round(top) + "px";
+  }
+
   function renderStackedChart(sc) {
+    state.renderSeq += 1;
+    const renderID = state.renderSeq;
+    state.hoveredBucket = -1;
+    state.hoveredSeriesKey = "";
+
     el.stackedTitle.textContent = t("stackedTitle");
     renderSegmented(
       el.metricSeg,
@@ -524,7 +697,7 @@
       }
     }
 
-    let maxY = 0;
+    let rawMaxY = 0;
     const totalsPerBucket = new Array(buckets.length).fill(0);
     for (let bi = 0; bi < buckets.length; bi += 1) {
       const vals = buckets[bi].values || {};
@@ -534,49 +707,177 @@
         if (v > 0) sum += v;
       }
       totalsPerBucket[bi] = sum;
-      if (sum > maxY) maxY = sum;
+      if (sum > rawMaxY) rawMaxY = sum;
     }
-    if (maxY <= 0) maxY = 1;
+    const tickCount = 4;
+    const maxY = rawMaxY > 0 ? niceMax(rawMaxY, tickCount) : 4;
 
     const width = 680;
-    const height = 196;
+    const height = 200;
     const padL = 56;
-    const padR = 12;
-    const padT = 10;
+    const padR = 14;
+    const padT = 12;
     const padB = 26;
     const plotW = width - padL - padR;
     const plotH = height - padT - padB;
+    const baseY = padT + plotH;
+
     const svg = svgEl("svg", {
       viewBox: "0 0 " + width + " " + height,
       class: "stacked-svg",
       role: "img",
       "aria-label": t("stackedTitle"),
     });
+    const defs = svgEl("defs");
+    svg.appendChild(defs);
 
-    const tickCount = 4;
     for (let ti = 0; ti <= tickCount; ti += 1) {
       const frac = ti / tickCount;
       const y = padT + plotH * (1 - frac);
-      svg.appendChild(svgEl("line", { x1: padL, y1: y, x2: width - padR, y2: y, class: "grid-line" }));
-      const lbl = svgEl("text", { x: padL - 6, y: y + 3.5, "text-anchor": "end", class: "axis-label" });
-      lbl.textContent = formatMetricValue(sc.metric, maxY * frac);
+      svg.appendChild(svgEl("line", { x1: padL, y1: y.toFixed(1), x2: width - padR, y2: y.toFixed(1), class: "grid-line" }));
+      const lbl = svgEl("text", { x: padL - 7, y: (y + 3.5).toFixed(1), "text-anchor": "end", class: "axis-label" });
+      lbl.textContent = formatAxisMetricValue(sc.metric, maxY * frac);
       svg.appendChild(lbl);
     }
 
     const slotW = plotW / Math.max(1, buckets.length);
-    const barW = Math.max(3, Math.min(28, slotW * 0.72));
+    const barW = Math.max(4, Math.min(30, slotW * 0.68));
+    const railW = Math.min(slotW - 2, barW + 12);
     const maxXTicks = 8;
     const xStep = Math.max(1, Math.ceil(buckets.length / maxXTicks));
-    const rectRefsByBucket = new Array(buckets.length);
+    const reduced = prefersReducedMotion();
+
+    const colWraps = new Array(buckets.length);
+    const railRefs = new Array(buckets.length);
+    const allSegRects = [];
+    const legendChipsByKey = new Map();
+
+    const popover = document.createElement("div");
+    popover.className = "chart-popover";
+    popover.setAttribute("role", "status");
+    popover.setAttribute("aria-hidden", "true");
+
+    function applySeriesHighlight(focusKey) {
+      state.hoveredSeriesKey = focusKey || "";
+      for (let i = 0; i < allSegRects.length; i += 1) {
+        const rect = allSegRects[i];
+        const sk = rect.dataset.series || "";
+        const match = !focusKey || sk === focusKey;
+        rect.classList.toggle("is-dimmed", !!focusKey && !match);
+        rect.classList.toggle("is-series-focus", !!focusKey && match);
+      }
+      legendChipsByKey.forEach((chip, key) => {
+        chip.classList.toggle("is-highlighted", !!focusKey && key === focusKey);
+        chip.classList.toggle("is-dimmed", !!focusKey && key !== focusKey && !state.hiddenStacked.has(key));
+      });
+    }
+
+    function updateStackedPopover(idx) {
+      if (idx < 0 || idx >= buckets.length) {
+        popover.classList.remove("is-visible");
+        popover.setAttribute("aria-hidden", "true");
+        return;
+      }
+      const b = buckets[idx];
+      clearNode(popover);
+
+      const head = document.createElement("div");
+      head.className = "popover-head";
+      const titleEl = document.createElement("span");
+      titleEl.className = "popover-title";
+      titleEl.textContent = b.label;
+      const totEl = document.createElement("span");
+      totEl.className = "popover-total";
+      totEl.textContent = formatMetricValue(sc.metric, totalsPerBucket[idx]);
+      head.appendChild(titleEl);
+      head.appendChild(totEl);
+      popover.appendChild(head);
+
+      const vals = b.values || {};
+      const breakdown = [];
+      for (let si = 0; si < visibleSeries.length; si += 1) {
+        const item = visibleSeries[si];
+        const v = Number(vals[item.key]) || 0;
+        if (v > 0) {
+          breakdown.push({
+            name: item.key === OTHER_SERIES_KEY ? t("otherSeries") : item.key,
+            colorIdx: item.colorIdx,
+            value: v,
+          });
+        }
+      }
+      breakdown.sort((a, bItem) => bItem.value - a.value);
+
+      if (breakdown.length > 0) {
+        const list = document.createElement("div");
+        list.className = "popover-list";
+        const maxRows = 6;
+        const shown = Math.min(breakdown.length, maxRows);
+        for (let r = 0; r < shown; r += 1) {
+          const item = breakdown[r];
+          const row = document.createElement("div");
+          row.className = "popover-row";
+          const dot = document.createElement("span");
+          dot.className = "popover-dot c-s" + item.colorIdx;
+          const nameEl = document.createElement("span");
+          nameEl.className = "popover-name";
+          nameEl.textContent = item.name;
+          const valEl = document.createElement("span");
+          valEl.className = "popover-val";
+          valEl.textContent = formatMetricValue(sc.metric, item.value);
+          row.appendChild(dot);
+          row.appendChild(nameEl);
+          row.appendChild(valEl);
+          list.appendChild(row);
+        }
+        if (breakdown.length > maxRows) {
+          const more = document.createElement("div");
+          more.className = "popover-meta";
+          more.textContent = "+" + (breakdown.length - maxRows) + " " + t("moreSeriesSuffix");
+          list.appendChild(more);
+        }
+        popover.appendChild(list);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "popover-meta";
+      meta.textContent = (b.requests || 0) + " " + t("reqUnit");
+      popover.appendChild(meta);
+
+      const svgRect = svg.getBoundingClientRect();
+      const chartRect = el.stackedChart.getBoundingClientRect();
+      const scaleX = svgRect.width > 0 ? svgRect.width / width : 1;
+      const scaleY = svgRect.height > 0 ? svgRect.height / height : 1;
+      const cxSvg = padL + idx * slotW + slotW / 2;
+      const topFrac = Math.min(1, totalsPerBucket[idx] / maxY);
+      const topYSvg = baseY - topFrac * plotH;
+      const baseLeft = svgRect.left - chartRect.left;
+      const anchorX = baseLeft + cxSvg * scaleX;
+      const railLeft = baseLeft + (cxSvg - railW / 2) * scaleX;
+      const railRight = baseLeft + (cxSvg + railW / 2) * scaleX;
+      const anchorY = (svgRect.top - chartRect.top) + Math.max(padT + 14, topYSvg) * scaleY;
+
+      popover.classList.add("is-visible");
+      popover.setAttribute("aria-hidden", "false");
+      positionPopover(el.stackedChart, popover, {
+        anchorX,
+        anchorY,
+        railLeft,
+        railRight,
+        gap: 12,
+        preferAbove: false,
+      });
+    }
 
     function setHoverBucket(idx) {
       state.hoveredBucket = idx;
-      for (let bi = 0; bi < rectRefsByBucket.length; bi += 1) {
-        const list = rectRefsByBucket[bi];
-        if (!list) continue;
-        const dim = idx >= 0 && bi !== idx;
-        for (let k = 0; k < list.length; k += 1) {
-          list[k].classList.toggle("is-dimmed", dim);
+      for (let bi = 0; bi < colWraps.length; bi += 1) {
+        const wrap = colWraps[bi];
+        const rail = railRefs[bi];
+        if (rail) rail.classList.toggle("is-active", bi === idx);
+        if (wrap) {
+          wrap.classList.toggle("is-dimmed", idx >= 0 && bi !== idx);
+          wrap.classList.toggle("is-hovered", bi === idx);
         }
       }
       if (idx >= 0 && idx < buckets.length) {
@@ -586,34 +887,102 @@
       } else {
         el.stackedTip.textContent = "";
       }
+      updateStackedPopover(idx);
     }
+
+    const segGap = 1.5;
+    const cornerR = Math.min(4, barW * 0.45);
+    const staggerMs = buckets.length > 1 ? Math.min(22, Math.floor(260 / buckets.length)) : 0;
 
     for (let bi = 0; bi < buckets.length; bi += 1) {
       const b = buckets[bi];
       const cx = padL + bi * slotW + slotW / 2;
       const x = cx - barW / 2;
-      let accY = 0;
-      const bucketRects = [];
       const vals = b.values || {};
+
+      const rail = svgEl("rect", {
+        x: (cx - railW / 2).toFixed(1),
+        y: (padT - 2).toFixed(1),
+        width: Math.max(4, railW).toFixed(1),
+        height: (plotH + 4).toFixed(1),
+        rx: 6,
+        class: "bar-hover-rail",
+      });
+      svg.appendChild(rail);
+      railRefs[bi] = rail;
+
+      const activeSegs = [];
       for (let si = 0; si < visibleSeries.length; si += 1) {
         const sItem = visibleSeries[si];
         const v = Number(vals[sItem.key]) || 0;
-        if (v <= 0) continue;
-        const segH = Math.max(1, (v / maxY) * plotH);
-        const y = padT + plotH - ((accY + v) / maxY) * plotH;
-        const rect = svgEl("rect", {
-          x: x.toFixed(1),
-          y: y.toFixed(1),
-          width: barW.toFixed(1),
-          height: segH.toFixed(1),
-          rx: 1.5,
-          class: "bar-rect c-s" + sItem.colorIdx,
-        });
-        svg.appendChild(rect);
-        bucketRects.push(rect);
-        accY += v;
+        if (v > 0) activeSegs.push({ key: sItem.key, colorIdx: sItem.colorIdx, value: v });
       }
-      rectRefsByBucket[bi] = bucketRects;
+
+      const colWrap = svgEl("g", { class: "bar-col-wrap" });
+      if (activeSegs.length > 0) {
+        const totalH = Math.max(2, (totalsPerBucket[bi] / maxY) * plotH);
+        const topY = baseY - totalH;
+        const clipID = "bar-clip-" + renderID + "-" + bi;
+        const clipPath = svgEl("clipPath", { id: clipID });
+        const effR = Math.min(cornerR, totalH * 0.5);
+        clipPath.appendChild(svgEl("rect", {
+          x: x.toFixed(1),
+          y: topY.toFixed(1),
+          width: barW.toFixed(1),
+          height: totalH.toFixed(1),
+          rx: effR.toFixed(1),
+          ry: effR.toFixed(1),
+        }));
+        if (totalH > effR * 2) {
+          clipPath.appendChild(svgEl("rect", {
+            x: x.toFixed(1),
+            y: (topY + effR).toFixed(1),
+            width: barW.toFixed(1),
+            height: (totalH - effR).toFixed(1),
+          }));
+        }
+        defs.appendChild(clipPath);
+
+        const colAnim = svgEl("g", {
+          class: "bar-col-anim",
+          "clip-path": "url(#" + clipID + ")",
+        });
+        colAnim.style.transformOrigin = cx.toFixed(1) + "px " + baseY.toFixed(1) + "px";
+        if (!reduced) {
+          colAnim.style.animationDelay = Math.min(280, bi * staggerMs) + "ms";
+        }
+
+        const totalGapH = Math.max(0, (activeSegs.length - 1) * segGap);
+        const usableH = Math.max(activeSegs.length * 1.5, totalH - (totalH > totalGapH + activeSegs.length * 2 ? totalGapH : 0));
+        const effGap = totalH > totalGapH + activeSegs.length * 2 ? segGap : 0;
+        let curBottom = baseY;
+        const sumV = totalsPerBucket[bi] || 1;
+        for (let si = 0; si < activeSegs.length; si += 1) {
+          const seg = activeSegs[si];
+          const isTop = si === activeSegs.length - 1;
+          let segH = (seg.value / sumV) * usableH;
+          if (segH < 1.5) segH = 1.5;
+          let segY = curBottom - segH;
+          if (isTop) {
+            segY = Math.min(segY, topY);
+            segH = Math.max(1.5, curBottom - segY);
+          }
+          const rect = svgEl("rect", {
+            x: x.toFixed(1),
+            y: segY.toFixed(1),
+            width: barW.toFixed(1),
+            height: segH.toFixed(1),
+            class: "bar-rect c-s" + seg.colorIdx,
+          });
+          rect.dataset.series = seg.key;
+          colAnim.appendChild(rect);
+          allSegRects.push(rect);
+          curBottom = segY - effGap;
+        }
+        colWrap.appendChild(colAnim);
+      }
+      svg.appendChild(colWrap);
+      colWraps[bi] = colWrap;
 
       const hit = svgEl("rect", {
         x: (padL + bi * slotW).toFixed(1),
@@ -621,6 +990,7 @@
         width: slotW.toFixed(1),
         height: plotH,
         fill: "transparent",
+        class: "bar-hit",
       });
       hit.addEventListener("mouseenter", () => setHoverBucket(bi));
       hit.addEventListener("mouseleave", () => setHoverBucket(-1));
@@ -634,6 +1004,7 @@
     }
 
     el.stackedChart.appendChild(svg);
+    el.stackedChart.appendChild(popover);
 
     for (let i = 0; i < series.length; i += 1) {
       const sKey = series[i];
@@ -644,17 +1015,22 @@
       if (sc.metric !== "speed" && sc.shares && Object.prototype.hasOwnProperty.call(sc.shares, sKey)) {
         valText += " (" + (Number(sc.shares[sKey] || 0) * 100).toFixed(1) + "%)";
       }
-      el.stackedLegend.appendChild(
-        createLegendChip(name, valText, "c-s" + (i % 10), hidden, () => {
-          if (state.hiddenStacked.has(sKey)) state.hiddenStacked.delete(sKey);
-          else state.hiddenStacked.add(sKey);
-          renderStackedChart(sc);
-        }),
-      );
+      const chip = createLegendChip(name, valText, "c-s" + (i % 10), hidden, () => {
+        if (state.hiddenStacked.has(sKey)) state.hiddenStacked.delete(sKey);
+        else state.hiddenStacked.add(sKey);
+        renderStackedChart(sc);
+      }, {
+        onEnter: () => {
+          if (!state.hiddenStacked.has(sKey)) applySeriesHighlight(sKey);
+        },
+        onLeave: () => applySeriesHighlight(""),
+      });
+      legendChipsByKey.set(sKey, chip);
+      el.stackedLegend.appendChild(chip);
     }
   }
 
-  function createLegendChip(label, valText, colorClass, hidden, onToggle) {
+  function createLegendChip(label, valText, colorClass, hidden, onToggle, hoverHandlers) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "legend-chip" + (hidden ? " is-hidden-series" : "");
@@ -671,25 +1047,33 @@
     btn.appendChild(name);
     if (valText) btn.appendChild(val);
     btn.addEventListener("click", onToggle);
+    if (hoverHandlers && typeof hoverHandlers.onEnter === "function") {
+      btn.addEventListener("mouseenter", hoverHandlers.onEnter);
+    }
+    if (hoverHandlers && typeof hoverHandlers.onLeave === "function") {
+      btn.addEventListener("mouseleave", hoverHandlers.onLeave);
+    }
     return btn;
   }
 
-  function renderDonutSVG(container, slices, centerText) {
+  // renderDonutSVG 绘制支持顺时针展开、扇区径向突出与图例双向悬停联动及中心数值动态切换的环形图。
+  function renderDonutSVG(container, slices, defaultVal, defaultSub, onHoverKey) {
     clearNode(container);
-    const size = 124;
-    const cx = 62;
-    const cy = 62;
-    const r = 46;
-    const strokeW = 18;
+    const size = 132;
+    const cx = 66;
+    const cy = 66;
+    const r = 47;
+    const baseStrokeW = 17;
+    const activeStrokeW = 22;
     const circ = 2 * Math.PI * r;
-    const svg = svgEl("svg", { viewBox: "0 0 " + size + " " + size, width: size, height: size });
+    const svg = svgEl("svg", { viewBox: "0 0 " + size + " " + size, width: size, height: size, class: "donut-svg" });
 
     svg.appendChild(
       svgEl("circle", {
         cx,
         cy,
         r,
-        "stroke-width": strokeW,
+        "stroke-width": baseStrokeW,
         class: "donut-track",
       }),
     );
@@ -699,40 +1083,102 @@
       total += slices[i].value;
     }
 
+    const arcByKey = new Map();
+    const sliceByKey = new Map();
+    const reduced = prefersReducedMotion();
+    const targets = [];
+
     if (total > 0) {
       let offset = 0;
-      const gap = slices.length > 1 ? 1.5 : 0;
+      const gap = slices.length > 1 ? 1.8 : 0;
       for (let i = 0; i < slices.length; i += 1) {
-        const segLen = Math.max(0, (slices[i].value / total) * circ - gap);
+        const sl = slices[i];
+        const frac = sl.value / total;
+        const arcLen = frac * circ;
+        const segLen = Math.max(0, arcLen - gap);
         if (segLen <= 0) {
-          offset += (slices[i].value / total) * circ;
+          offset += arcLen;
           continue;
         }
+        const targetDash = segLen.toFixed(2) + " " + Math.max(0, circ - segLen).toFixed(2);
+        const targetOffset = (-offset).toFixed(2);
         const arc = svgEl("circle", {
           cx,
           cy,
           r,
-          fill: "none",
-          stroke: slices[i].strokeVar || "currentColor",
-          "stroke-width": strokeW,
-          "stroke-dasharray": segLen.toFixed(2) + " " + (circ - segLen).toFixed(2),
-          "stroke-dashoffset": (-offset).toFixed(2),
+          stroke: sl.strokeVar || "currentColor",
+          "stroke-width": baseStrokeW,
+          "stroke-dasharray": reduced ? targetDash : "0 " + circ.toFixed(2),
+          "stroke-dashoffset": reduced ? targetOffset : "0",
           transform: "rotate(-90 " + cx + " " + cy + ")",
+          class: "donut-arc",
+        });
+        arc.dataset.key = sl.key;
+        arc.addEventListener("mouseenter", () => {
+          setHighlight(sl.key);
+          if (onHoverKey) onHoverKey(sl.key);
+        });
+        arc.addEventListener("mouseleave", () => {
+          setHighlight("");
+          if (onHoverKey) onHoverKey("");
         });
         svg.appendChild(arc);
-        offset += (slices[i].value / total) * circ;
+        arcByKey.set(sl.key, arc);
+        sliceByKey.set(sl.key, sl);
+        targets.push({ arc, dash: targetDash, offset: targetOffset });
+        offset += arcLen;
       }
     }
 
-    const txt = svgEl("text", {
+    const centerVal = svgEl("text", {
       x: cx,
-      y: cy + 4,
+      y: cy - 1,
       "text-anchor": "middle",
-      class: "donut-center-text",
+      class: "donut-center-val",
     });
-    txt.textContent = centerText;
-    svg.appendChild(txt);
+    centerVal.textContent = defaultVal;
+    const centerSub = svgEl("text", {
+      x: cx,
+      y: cy + 13,
+      "text-anchor": "middle",
+      class: "donut-center-sub",
+    });
+    centerSub.textContent = defaultSub || t("donutTotal");
+    svg.appendChild(centerVal);
+    svg.appendChild(centerSub);
     container.appendChild(svg);
+
+    if (!reduced && targets.length > 0) {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          for (let i = 0; i < targets.length; i += 1) {
+            targets[i].arc.setAttribute("stroke-dasharray", targets[i].dash);
+            targets[i].arc.setAttribute("stroke-dashoffset", targets[i].offset);
+          }
+        });
+      });
+    }
+
+    function setHighlight(activeKey) {
+      const hasFocus = !!activeKey && arcByKey.has(activeKey);
+      arcByKey.forEach((arc, key) => {
+        const active = hasFocus && key === activeKey;
+        arc.setAttribute("stroke-width", active ? String(activeStrokeW) : String(baseStrokeW));
+        arc.classList.toggle("is-active", active);
+        arc.classList.toggle("is-dimmed", hasFocus && !active);
+      });
+      if (hasFocus) {
+        const sl = sliceByKey.get(activeKey);
+        const pct = total > 0 ? Math.round((sl.value / total) * 100) : 0;
+        centerVal.textContent = sl.formattedVal;
+        centerSub.textContent = truncateLabel(sl.label, 6) + " · " + pct + "%";
+      } else {
+        centerVal.textContent = defaultVal;
+        centerSub.textContent = defaultSub || t("donutTotal");
+      }
+    }
+
+    return { setHighlight };
   }
 
   function makeBadge(text, tone) {
@@ -761,29 +1207,55 @@
     for (let i = 0; i < allSlices.length; i += 1) {
       const sl = allSlices[i];
       if (!state.hiddenTokenParts.has(sl.key) && sl.value > 0) {
-        active.push({ value: sl.value, colorClass: "", strokeVar: "var(--u-s" + (i % 10) + ")" });
+        active.push({
+          key: sl.key,
+          label: tokenPartLabel(sl.key),
+          value: sl.value,
+          formattedVal: formatCompact(sl.value),
+          strokeVar: "var(--u-s" + (i % 10) + ")",
+        });
         visibleTotal += sl.value;
       }
     }
-    renderDonutSVG(el.tokenDonut, active, formatCompact(visibleTotal));
+
+    const chipByKey = new Map();
+    function syncLegendHover(activeKey) {
+      chipByKey.forEach((chip, key) => {
+        chip.classList.toggle("is-highlighted", !!activeKey && key === activeKey);
+        chip.classList.toggle("is-dimmed", !!activeKey && key !== activeKey && !state.hiddenTokenParts.has(key));
+      });
+    }
+
+    const ctrl = renderDonutSVG(el.tokenDonut, active, formatCompact(visibleTotal), t("donutTotal"), syncLegendHover);
 
     clearNode(el.tokenLegend);
     for (let i = 0; i < allSlices.length; i += 1) {
       const sl = allSlices[i];
       const valText = formatCompact(sl.value) + " (" + Math.round(Number(sl.share || 0) * 100) + "%)";
-      el.tokenLegend.appendChild(
-        createLegendChip(tokenPartLabel(sl.key), valText, "c-s" + (i % 10), state.hiddenTokenParts.has(sl.key), () => {
-          if (state.hiddenTokenParts.has(sl.key)) state.hiddenTokenParts.delete(sl.key);
-          else state.hiddenTokenParts.add(sl.key);
-          renderTokenDonut(tb);
-        }),
-      );
+      const chip = createLegendChip(tokenPartLabel(sl.key), valText, "c-s" + (i % 10), state.hiddenTokenParts.has(sl.key), () => {
+        if (state.hiddenTokenParts.has(sl.key)) state.hiddenTokenParts.delete(sl.key);
+        else state.hiddenTokenParts.add(sl.key);
+        renderTokenDonut(tb);
+      }, {
+        onEnter: () => {
+          if (!state.hiddenTokenParts.has(sl.key) && sl.value > 0) {
+            ctrl.setHighlight(sl.key);
+            syncLegendHover(sl.key);
+          }
+        },
+        onLeave: () => {
+          ctrl.setHighlight("");
+          syncLegendHover("");
+        },
+      });
+      chipByKey.set(sl.key, chip);
+      el.tokenLegend.appendChild(chip);
     }
   }
 
   function renderTimingDonut(tm) {
     el.timingTitle.textContent = t("timingTitle");
-    const stageVars = ["var(--u-s2)", "var(--u-s3)", "var(--u-s0)", "var(--u-s1)"];
+    const stageVars = ["var(--u-s4)", "var(--u-s2)", "var(--u-s0)", "var(--u-s1)"];
     const stageClasses = ["c-tm0", "c-tm1", "c-tm2", "c-tm3"];
     const allSlices = Array.isArray(tm.slices) ? tm.slices : [];
     const active = [];
@@ -791,23 +1263,49 @@
     for (let i = 0; i < allSlices.length; i += 1) {
       const sl = allSlices[i];
       if (!state.hiddenTiming.has(sl.key) && sl.value > 0) {
-        active.push({ value: sl.value, colorClass: "", strokeVar: stageVars[i % stageVars.length] });
+        active.push({
+          key: sl.key,
+          label: timingStageLabel(sl.key),
+          value: sl.value,
+          formattedVal: formatDurationMS(sl.value),
+          strokeVar: stageVars[i % stageVars.length],
+        });
         visibleTotal += sl.value;
       }
     }
-    renderDonutSVG(el.timingDonut, active, formatDurationMS(visibleTotal));
+
+    const chipByKey = new Map();
+    function syncLegendHover(activeKey) {
+      chipByKey.forEach((chip, key) => {
+        chip.classList.toggle("is-highlighted", !!activeKey && key === activeKey);
+        chip.classList.toggle("is-dimmed", !!activeKey && key !== activeKey && !state.hiddenTiming.has(key));
+      });
+    }
+
+    const ctrl = renderDonutSVG(el.timingDonut, active, formatDurationMS(visibleTotal), t("donutTotal"), syncLegendHover);
 
     clearNode(el.timingLegend);
     for (let i = 0; i < allSlices.length; i += 1) {
       const sl = allSlices[i];
       const valText = formatDurationMS(sl.value) + " (" + Math.round(Number(sl.share || 0) * 100) + "%)";
-      el.timingLegend.appendChild(
-        createLegendChip(timingStageLabel(sl.key), valText, stageClasses[i % stageClasses.length], state.hiddenTiming.has(sl.key), () => {
-          if (state.hiddenTiming.has(sl.key)) state.hiddenTiming.delete(sl.key);
-          else state.hiddenTiming.add(sl.key);
-          renderTimingDonut(tm);
-        }),
-      );
+      const chip = createLegendChip(timingStageLabel(sl.key), valText, stageClasses[i % stageClasses.length], state.hiddenTiming.has(sl.key), () => {
+        if (state.hiddenTiming.has(sl.key)) state.hiddenTiming.delete(sl.key);
+        else state.hiddenTiming.add(sl.key);
+        renderTimingDonut(tm);
+      }, {
+        onEnter: () => {
+          if (!state.hiddenTiming.has(sl.key) && sl.value > 0) {
+            ctrl.setHighlight(sl.key);
+            syncLegendHover(sl.key);
+          }
+        },
+        onLeave: () => {
+          ctrl.setHighlight("");
+          syncLegendHover("");
+        },
+      });
+      chipByKey.set(sl.key, chip);
+      el.timingLegend.appendChild(chip);
     }
 
     clearNode(el.timingMeta);
@@ -835,6 +1333,8 @@
     el.missBadges.appendChild(makeBadge("+" + formatCost(cm.totalMissCost, false), "tone-danger"));
 
     const list = Array.isArray(cm.byCause) ? cm.byCause : [];
+    const reduced = prefersReducedMotion();
+    let rowIdx = 0;
     for (let i = 0; i < list.length; i += 1) {
       const st = list[i];
       if (!st.count) continue;
@@ -853,17 +1353,24 @@
       head.appendChild(stat);
 
       const barPct = Math.max(2, Math.min(100, Number(st.share || 0) * 100));
-      const barSvg = svgEl("svg", { viewBox: "0 0 100 6", preserveAspectRatio: "none", class: "miss-bar-svg" });
-      barSvg.appendChild(svgEl("rect", { x: 0, y: 0, width: 100, height: 6, rx: 3, class: "miss-bar-track" }));
-      barSvg.appendChild(svgEl("rect", { x: 0, y: 0, width: barPct.toFixed(1), height: 6, rx: 3, class: "miss-bar-fill" }));
+      const track = document.createElement("div");
+      track.className = "miss-track";
+      const fill = document.createElement("div");
+      fill.className = "miss-fill";
+      fill.style.width = barPct.toFixed(1) + "%";
+      if (!reduced) {
+        fill.style.animationDelay = Math.min(240, rowIdx * 45) + "ms";
+      }
+      track.appendChild(fill);
 
       row.appendChild(head);
-      row.appendChild(barSvg);
+      row.appendChild(track);
       el.missBody.appendChild(row);
+      rowIdx += 1;
     }
   }
 
-  function renderHeatmap(hm) {
+  function renderHeatmap(hm, animateEntrance) {
     el.heatmapTitle.textContent = t("heatmapTitle");
     el.heatmapNote.textContent = t("heatmapNote");
     el.heatmapReadout.textContent = "";
@@ -879,6 +1386,8 @@
     const step = cellSize + gap;
     const svgW = Math.ceil(weeks * step);
     const svgH = Math.ceil(topH + 7 * step + 2);
+    const reduced = prefersReducedMotion();
+    const shouldEnter = !!animateEntrance && !reduced;
 
     const svg = svgEl("svg", {
       viewBox: "0 0 " + svgW + " " + svgH,
@@ -890,38 +1399,114 @@
     for (let i = 0; i < monthLabels.length; i += 1) {
       const ml = monthLabels[i];
       const lbl = svgEl("text", { x: (ml.week * step).toFixed(1), y: 11, class: "axis-label" });
-      lbl.textContent = ml.month + "M";
+      lbl.textContent = formatMonthLabel(ml.month);
       svg.appendChild(lbl);
     }
 
+    const heatHost = el.heatmapChart.closest(".card") || el.heatmapChart;
+    const oldPop = heatHost.querySelector(":scope > .heatmap-popover");
+    if (oldPop && oldPop.parentNode) oldPop.parentNode.removeChild(oldPop);
+    const popover = document.createElement("div");
+    popover.className = "chart-popover heatmap-popover";
+    popover.setAttribute("role", "status");
+    popover.setAttribute("aria-hidden", "true");
+
+    function showHeatPopover(c, xSvg, ySvg) {
+      clearNode(popover);
+      const head = document.createElement("div");
+      head.className = "popover-head";
+      const dEl = document.createElement("span");
+      dEl.className = "popover-title";
+      dEl.textContent = c.date;
+      const tEl = document.createElement("span");
+      tEl.className = "popover-total";
+      tEl.textContent = formatCompact(c.tokens) + " tok";
+      head.appendChild(dEl);
+      head.appendChild(tEl);
+      popover.appendChild(head);
+
+      const meta = document.createElement("div");
+      meta.className = "popover-meta";
+      meta.textContent = formatCost(c.cost, false) + " · " + (c.requests || 0) + " " + t("reqUnit");
+      popover.appendChild(meta);
+
+      const svgRect = svg.getBoundingClientRect();
+      const hostRect = heatHost.getBoundingClientRect();
+      const scaleX = svgRect.width > 0 ? svgRect.width / svgW : 1;
+      const scaleY = svgRect.height > 0 ? svgRect.height / svgH : 1;
+      const anchorX = (svgRect.left - hostRect.left) + (xSvg + cellSize / 2) * scaleX;
+      const anchorY = (svgRect.top - hostRect.top) + ySvg * scaleY;
+      // 以热力图网格上沿为安全天花板：前 3 行悬停时自动向下弹出，绝不遮盖卡片标题与月份轴。
+      const gridTopY = (svgRect.top - hostRect.top) + topH * scaleY;
+
+      popover.classList.add("is-visible");
+      popover.setAttribute("aria-hidden", "false");
+      positionPopover(heatHost, popover, {
+        anchorX,
+        anchorY,
+        anchorH: cellSize * scaleY,
+        minTop: gridTopY,
+        preferAbove: true,
+      });
+    }
+
+    function hideHeatPopover() {
+      popover.classList.remove("is-visible");
+      popover.setAttribute("aria-hidden", "true");
+    }
+
     let hoveredRect = null;
+    const cellRefs = [];
     for (let i = 0; i < cells.length; i += 1) {
       const c = cells[i];
       if (c.inFuture) continue;
-      const lvl = state.hiddenHeatLevels.has(c.level) ? 0 : Math.max(0, Math.min(4, Number(c.level) || 0));
+      const rawLvl = Math.max(0, Math.min(4, Number(c.level) || 0));
+      const hiddenLvl = state.hiddenHeatLevels.has(rawLvl);
+      const lvl = hiddenLvl ? 0 : rawLvl;
+      const xPos = c.week * step;
+      const yPos = topH + c.weekday * step;
       const rect = svgEl("rect", {
-        x: (c.week * step).toFixed(1),
-        y: (topH + c.weekday * step).toFixed(1),
+        x: xPos.toFixed(1),
+        y: yPos.toFixed(1),
         width: cellSize,
         height: cellSize,
-        rx: 2,
-        class: "hm-cell hm-l" + lvl,
+        rx: 2.2,
+        class: "hm-cell hm-l" + lvl + (shouldEnter ? " is-entering" : "") + (hiddenLvl ? " is-filtered-out" : ""),
       });
+      if (shouldEnter) {
+        rect.style.animationDelay = Math.min(200, Math.round((c.week / Math.max(1, weeks)) * 200)) + "ms";
+      }
       rect.addEventListener("mouseenter", () => {
         if (hoveredRect) hoveredRect.classList.remove("is-hovered");
         hoveredRect = rect;
         rect.classList.add("is-hovered");
         el.heatmapReadout.textContent =
           c.date + " · " + formatCompact(c.tokens) + " tok · " + formatCost(c.cost, false) + " · " + (c.requests || 0) + " req";
+        showHeatPopover(c, xPos, yPos);
       });
       rect.addEventListener("mouseleave", () => {
         rect.classList.remove("is-hovered");
         if (hoveredRect === rect) hoveredRect = null;
         el.heatmapReadout.textContent = "";
+        hideHeatPopover();
       });
       svg.appendChild(rect);
+      cellRefs.push({ rect, rawLvl });
     }
     el.heatmapChart.appendChild(svg);
+    heatHost.appendChild(popover);
+
+    function syncHeatmapFilterVisual() {
+      for (let i = 0; i < cellRefs.length; i += 1) {
+        const entry = cellRefs[i];
+        const isHidden = state.hiddenHeatLevels.has(entry.rawLvl);
+        const effLvl = isHidden ? 0 : entry.rawLvl;
+        entry.rect.setAttribute(
+          "class",
+          "hm-cell hm-l" + effLvl + (isHidden ? " is-filtered-out" : "") + (entry.rect === hoveredRect ? " is-hovered" : ""),
+        );
+      }
+    }
 
     for (let lvl = 0; lvl < 5; lvl += 1) {
       const level = lvl;
@@ -937,16 +1522,40 @@
       btn.addEventListener("click", () => {
         if (state.hiddenHeatLevels.has(level)) state.hiddenHeatLevels.delete(level);
         else state.hiddenHeatLevels.add(level);
-        renderHeatmap(hm);
+        btn.classList.toggle("is-hidden-lvl", state.hiddenHeatLevels.has(level));
+        syncHeatmapFilterVisual();
       });
       el.heatmapLegend.appendChild(btn);
     }
   }
 
-  function renderReport() {
+  function setSkeletonVisible(visible) {
+    if (!el.loadingSkeleton) return;
+    el.loadingSkeleton.classList.toggle("is-hidden", !visible);
+    el.loadingSkeleton.setAttribute("aria-busy", visible ? "true" : "false");
+  }
+
+  function clearRefreshDelay() {
+    if (state.refreshDelayTimer) {
+      window.clearTimeout(state.refreshDelayTimer);
+      state.refreshDelayTimer = null;
+    }
+  }
+
+  function setRefreshingVisual(active) {
+    if (el.contentPanels) {
+      el.contentPanels.classList.toggle("is-refreshing", !!active);
+    }
+    if (el.refreshIndicator) {
+      el.refreshIndicator.classList.toggle("is-hidden", !active);
+    }
+  }
+
+  function renderReport(revealFromSkeleton) {
     renderToolbar();
     const rep = state.report;
     if (!rep) {
+      setSkeletonVisible(false);
       el.emptyState.classList.add("is-hidden");
       el.contentPanels.classList.add("is-hidden");
       scheduleResize();
@@ -954,6 +1563,7 @@
     }
 
     const isEmpty = (!rep.kpi || !rep.kpi.requestCount) && (!rep.heatmap || !rep.heatmap.activeDays);
+    setSkeletonVisible(false);
     el.emptyState.classList.toggle("is-hidden", !isEmpty);
     el.contentPanels.classList.toggle("is-hidden", isEmpty);
 
@@ -964,12 +1574,21 @@
       return;
     }
 
+    if (revealFromSkeleton && !prefersReducedMotion()) {
+      el.contentPanels.classList.remove("is-content-entering");
+      // 触发重排以平稳衔接触发首次内容淡入。
+      void el.contentPanels.offsetWidth;
+      el.contentPanels.classList.add("is-content-entering");
+    } else {
+      el.contentPanels.classList.remove("is-content-entering");
+    }
+
     renderKPI(rep.kpi || {});
     renderStackedChart(rep.stacked || {});
     renderTokenDonut(rep.tokenParts || {});
     renderTimingDonut(rep.timing || {});
     renderCacheMiss(rep.cacheMiss || {});
-    renderHeatmap(rep.heatmap || {});
+    renderHeatmap(rep.heatmap || {}, true);
     scheduleResize();
   }
 
@@ -982,21 +1601,46 @@
     if (sec > 0) {
       state.refreshTimer = window.setInterval(() => {
         if (!state.loading && !document.hidden) {
-          loadReport();
+          // 自动定时刷新走后台静默模式，绝不切回骨架屏打断用户悬停看图。
+          loadReport({ silent: true });
         }
       }, sec * 1000);
     }
   }
 
-  async function loadReport() {
+  async function loadReport(opts) {
     if (!window.plume || !window.plume.remote) return;
+    const silent = !!(opts && opts.silent);
+    const isFirstLoad = !state.hasLoadedOnce && !state.report;
     const seq = ++state.querySeq;
-    state.loading = true;
-    updateActionButtons();
-    showError("");
+
+    clearRefreshDelay();
+    if (!silent) {
+      state.loading = true;
+      updateActionButtons();
+      showError("");
+      if (isFirstLoad) {
+        setSkeletonVisible(true);
+        el.emptyState.classList.add("is-hidden");
+        el.contentPanels.classList.add("is-hidden");
+        setRefreshingVisual(false);
+        scheduleResize();
+      } else {
+        // 已有数据时不立刻重绘骨架屏，超过 150ms 仍未返回再进入柔和加载视觉态，避免本地快速查询闪烁。
+        state.refreshDelayTimer = window.setTimeout(() => {
+          state.refreshDelayTimer = null;
+          if (state.loading && seq === state.querySeq) {
+            setRefreshingVisual(true);
+          }
+        }, 150);
+      }
+    }
+
     try {
       const resp = await window.plume.remote.call("usage.query", { filter: buildFilterPayload() });
       if (seq !== state.querySeq) return;
+      clearRefreshDelay();
+      setRefreshingVisual(false);
       if (resp && typeof resp.locale === "string" && I18N[resp.locale]) {
         state.locale = resp.locale;
         document.documentElement.lang = resp.locale;
@@ -1005,10 +1649,17 @@
         ? resp.providers
         : (resp && resp.report && Array.isArray(resp.report.providers) ? resp.report.providers : []);
       state.report = resp && resp.report ? resp.report : null;
-      renderReport();
+      const wasFirst = !state.hasLoadedOnce;
+      state.hasLoadedOnce = true;
+      renderReport(wasFirst);
     } catch (err) {
       if (seq !== state.querySeq) return;
-      showError(err && err.message ? err.message : String(err || "Query failed"));
+      clearRefreshDelay();
+      setRefreshingVisual(false);
+      setSkeletonVisible(false);
+      if (!silent) {
+        showError(err && err.message ? err.message : String(err || "Query failed"));
+      }
       scheduleResize();
     } finally {
       if (seq === state.querySeq) {
@@ -1086,6 +1737,7 @@
     }
   }
 
+  watchHostTheme();
   bindEvents();
   renderToolbar();
   loadReport();
