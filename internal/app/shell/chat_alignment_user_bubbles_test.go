@@ -352,7 +352,8 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 			t.Fatalf("未观察到 overshoot 微弹峰值：rPeak=%+v rEnd=%+v", rPeak, rEnd)
 		}
 
-		// 3 秒窗口内切到另一会话再切回，绝不重播入场动画。
+		// 3 秒窗口内切到另一会话再切回，单条用户气泡绝不重播自身的右锚点缩放入场动画；
+		// 外层容器仅执行 Arc UI 6px 纵向呼吸落位，384ms 收敛后气泡几何位置与切走前完全一致。
 		h.app.sessions.OpenSession(s2.ID)
 		h.applyUntil("加载 s2", func() bool {
 			v := h.app.CurrentView()
@@ -364,8 +365,22 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 		if !ok {
 			t.Fatalf("切回 s1 后找不到气泡")
 		}
-		if math.Abs(float64(rBack.W-rEnd.W)) > 0.5 || math.Abs(float64(rBack.Y-rEnd.Y)) > 0.5 {
-			t.Fatalf("切回会话不应重播动画：rBack=%+v rEnd=%+v", rBack, rEnd)
+		if math.Abs(float64(rBack.W-rEnd.W)) > 0.5 || math.Abs(float64(rBack.X-rEnd.X)) > 0.5 {
+			t.Fatalf("切回会话不应重播气泡缩放动画：rBack=%+v rEnd=%+v", rBack, rEnd)
+		}
+		if math.Abs(float64(rBack.Y-rEnd.Y)) > 6.5 {
+			t.Fatalf("切回会话首帧纵向偏移超出容器微升上限 6.5px：rBack=%+v rEnd=%+v", rBack, rEnd)
+		}
+		for range 24 {
+			h.tester.Advance(16 * time.Millisecond)
+			h.tester.Frame()
+		}
+		rBackSettled, ok := h.tester.Find("ok，我知道了")
+		if !ok {
+			t.Fatalf("切回 s1 收敛后找不到气泡")
+		}
+		if math.Abs(float64(rBackSettled.W-rEnd.W)) > 0.5 || math.Abs(float64(rBackSettled.Y-rEnd.Y)) > 0.5 {
+			t.Fatalf("切回会话收敛后气泡应精确落回原位：rBackSettled=%+v rEnd=%+v", rBackSettled, rEnd)
 		}
 	})
 

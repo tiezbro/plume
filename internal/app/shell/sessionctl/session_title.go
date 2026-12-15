@@ -3,7 +3,6 @@ package sessionctl
 
 import (
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -12,21 +11,51 @@ import (
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
 const (
 	chatTitleProjectMaxWidth float32 = 220
 	chatTitleProjectHeight   float32 = 26
-	chatTitleSwitchDur               = 110 * time.Millisecond
-	chatTitleSwitchAlpha             = float32(0.25)
-	chatTitleSwitchOffsetY   float32 = 2
 )
+
+func sessionTitleSwitchDir(sessions []session.Summary, prevID, nextID string) int {
+	if prevID == nextID {
+		return 0
+	}
+	if prevID == "" {
+		return 1
+	}
+	if nextID == "" {
+		return -1
+	}
+	prevIdx, nextIdx := -1, -1
+	for i := range sessions {
+		switch sessions[i].ID {
+		case prevID:
+			prevIdx = i
+		case nextID:
+			nextIdx = i
+		}
+		if prevIdx >= 0 && nextIdx >= 0 {
+			break
+		}
+	}
+	if prevIdx >= 0 && nextIdx >= 0 && prevIdx != nextIdx {
+		if nextIdx < prevIdx {
+			return -1
+		}
+		return 1
+	}
+	return 1
+}
 
 func formatProjectBreadcrumbTooltip(proj *project.Project) string {
 	if proj == nil {
@@ -95,9 +124,15 @@ func (c *Controller) BuildChatTitleControlForPane(sessionID string, cp *state.Ch
 	if c.lastTitleSID == nil {
 		c.lastTitleSID = map[string]string{}
 	}
+	if c.lastTitleSeen == nil {
+		c.lastTitleSeen = map[string]bool{}
+	}
+	seenTitle := c.lastTitleSeen[keyPrefix]
 	prevTitleSID := c.lastTitleSID[keyPrefix]
+	c.lastTitleSeen[keyPrefix] = true
 	c.lastTitleSID[keyPrefix] = sessionID
-	animateTitle := prevTitleSID != "" && sessionID != "" && prevTitleSID != sessionID && !a.ReduceMotion() && !r.Peek().Reduced
+	reduced := a.ReduceMotion() || r.Peek().Reduced
+	animateTitle := seenTitle && prevTitleSID != sessionID && !reduced
 
 	titleEl := ui.Text(func() string {
 		_ = a.Signals.Watch(kit.DomainSidebar)
@@ -112,20 +147,9 @@ func (c *Controller) BuildChatTitleControlForPane(sessionID string, cp *state.Ch
 		s.TextColor(inkCol), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
 	)
 	if animateTitle {
-		spec := ui.Animation{Duration: chatTitleSwitchDur, Ease: theme.EasePlumeOut, NonMotion: true}
-		alpha := ui.NewAnimated(chatTitleSwitchAlpha, spec)
-		offsetY := ui.NewAnimated(chatTitleSwitchOffsetY, spec)
-		alpha.Animate(1, spec)
-		offsetY.Animate(0, spec)
-		titleEl.Style(
-			ui.LiveOpacity(alpha),
-			ui.LivePose(func() s.Transform {
-				if y := offsetY.Get(); y > 0.05 || y < -0.05 {
-					return s.Transform{Y: y}
-				}
-				return s.Transform{}
-			}),
-		)
+		dir := sessionTitleSwitchDir(a.Sessions, prevTitleSID, sessionID)
+		reveal := motion.NewContentRevealEntering(motion.RevealLabel, dir, reduced)
+		titleEl.Style(reveal.Attr())
 	}
 
 	type stewardTitleKey struct{ owner, locale string }

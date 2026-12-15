@@ -109,7 +109,10 @@ func TestSwitchFromNewSessionNoFlicker(t *testing.T) {
 		beforeY := kit.ScrollY(v.ScrollState)
 		beforeImg := cloneImage(h.tester.Image())
 
-		// 切到新对话再切回该会话，检查消息区位置、贴底状态与输入框边框色首帧即到位，无重排与边框过渡闪烁。
+		// 切到新对话再切回该会话：
+		// 1. 贴底状态、滚动位置与输入框位置/聚焦边框首帧即精确到位、零边框闪烁；
+		// 2. 普通模式下正文区执行 Arc UI 6px 微升显影并在 384ms 后逐像素落回 beforeImg；
+		// 3. ReduceMotion="on" 模式下正文区首帧即与 beforeImg 零像素差异。
 		h.app.sessions.OpenSession("")
 		h.tester.Frame()
 		h.settle()
@@ -132,26 +135,56 @@ func TestSwitchFromNewSessionNoFlicker(t *testing.T) {
 		if math.Abs(float64(kit.ScrollY(v.ScrollState)-beforeY)) > 0.5 {
 			t.Fatalf("切回会话后滚动位置漂移：before=%.1f after=%.1f", beforeY, kit.ScrollY(v.ScrollState))
 		}
-		if math.Abs(float64(afterHd.X-beforeHd.X)) > 0.5 || math.Abs(float64(afterHd.Y-beforeHd.Y)) > 0.5 {
-			t.Fatalf("切回会话后正文位置漂移：before=%+v after=%+v", beforeHd, afterHd)
+		if math.Abs(float64(afterHd.X-beforeHd.X)) > 0.5 || math.Abs(float64(afterHd.Y-beforeHd.Y)) > 6.5 {
+			t.Fatalf("切回会话后首帧正文位置超出微升上限：before=%+v after=%+v", beforeHd, afterHd)
 		}
 		if math.Abs(float64(afterInp.X-beforeInp.X)) > 0.5 || math.Abs(float64(afterInp.W-beforeInp.W)) > 0.5 {
 			t.Fatalf("切回会话后输入框位置/宽度漂移：before=%+v after=%+v", beforeInp, afterInp)
 		}
-		if changed := diffPixels(beforeImg, afterImg0, 400, 45, 1495, 760); changed != 0 {
-			t.Fatalf("切回会话后正文区域与切换前存在 %d px 差异，说明发生了重排或位置跳动", changed)
-		}
 
-		// 推进若干动画帧：输入框首帧即应处于聚焦态边框色，不应出现 HoverColors 边框过渡闪烁。
+		// 推进若干动画帧：输入框卡片及聚焦边框首帧即应处于聚焦态边框色，不应出现 HoverColors 边框过渡闪烁。
+		// 采样范围精确限定在输入框卡片不透明主体内（避开卡片圆角外侧与上方露出的正文流显影像素）。
+		cardRect := h.app.Composer.ComposerHandle.Bounds()
+		cx0 := int(cardRect.X) + 16
+		cy0 := int(cardRect.Y)
+		cx1 := int(cardRect.X+cardRect.W) - 16
+		cy1 := int(cardRect.Y + cardRect.H)
 		prev := afterImg0
 		for step := 1; step <= 4; step++ {
 			h.tester.Advance(16 * time.Millisecond)
 			h.tester.Frame()
 			cur := cloneImage(h.tester.Image())
-			if changed := diffPixels(prev, cur, 400, 760, 1495, 940); changed != 0 {
+			if changed := diffPixels(prev, cur, cx0, cy0, cx1, cy1); changed != 0 {
 				t.Fatalf("切回后第 %d 帧输入框区域仍有 %d px 变化（边框聚焦过渡闪烁）", step, changed)
 			}
 			prev = cur
+		}
+		for range 22 {
+			h.tester.Advance(16 * time.Millisecond)
+			h.tester.Frame()
+		}
+		settledHd, ok := h.tester.Find("旁路：配置与状态")
+		if !ok {
+			t.Fatal("切回收敛后找不到正文标题")
+		}
+		if math.Abs(float64(settledHd.X-beforeHd.X)) > 0.5 || math.Abs(float64(settledHd.Y-beforeHd.Y)) > 0.5 {
+			t.Fatalf("切回会话收敛后正文位置漂移：before=%+v settled=%+v", beforeHd, settledHd)
+		}
+		if changed := diffPixels(beforeImg, h.tester.Image(), 400, 45, 1495, 760); changed != 0 {
+			t.Fatalf("切回会话收敛后正文区域与切换前存在 %d px 差异，说明发生了重排或未收敛", changed)
+		}
+
+		// ReduceMotion="on" 切回时正文首帧应零像素差异直达稳态。
+		h.app.Prefs.ReduceMotion = "on"
+		h.notifyAll()
+		h.settle()
+		h.app.sessions.OpenSession("")
+		h.tester.Frame()
+		h.settle()
+		h.app.sessions.OpenSession(s.ID)
+		h.tester.Frame()
+		if changed := diffPixels(beforeImg, h.tester.Image(), 400, 45, 1495, 760); changed != 0 {
+			t.Fatalf("ReduceMotion=on 切回会话首帧正文区域应零差异，实际存在 %d px 差异", changed)
 		}
 	})
 

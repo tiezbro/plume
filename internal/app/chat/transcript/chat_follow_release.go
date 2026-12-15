@@ -17,56 +17,6 @@ import (
 )
 
 const (
-	transcriptRevealDuration   = 115 * time.Millisecond
-	transcriptRevealStartAlpha = float32(0.30)
-)
-
-// setupTranscriptReveal 在跨会话切换时为中栏新内容施加 115ms 纯 GPU 轻呼吸显影（Opacity 0.30→1.0，零位偏移、零白屏闪屏），
-// 旧内容已同步卸载零叠字，Draft→Persisted 晋升与 ReduceMotion 不触发闪烁。
-func setupTranscriptReveal(
-	cp *pane.ChatPane,
-	readSession func() (string, *state.SessionView),
-	readRed func() bool,
-) *ui.Animated {
-	revealSpec := ui.Animation{Duration: transcriptRevealDuration, Ease: anim.EaseOutCubic, NonMotion: true}
-	alpha := ui.NewAnimated(float32(1), revealSpec)
-	if cp != nil {
-		cp.TranscriptRevealAlpha = alpha.Peek
-	}
-	type sessPair struct {
-		sid string
-		sv  *state.SessionView
-	}
-	initPair := ui.Untrack(func() sessPair {
-		sid, sv := readSession()
-		return sessPair{sid: sid, sv: sv}
-	})
-	lastSID, lastSV := initPair.sid, initPair.sv
-	first := true
-	ui.Watch(func() sessPair {
-		sid, sv := readSession()
-		return sessPair{sid: sid, sv: sv}
-	}, func(cur, _ sessPair) {
-		if first {
-			first = false
-			return
-		}
-		switched := cur.sv != nil && lastSV != nil && cur.sv != lastSV && cur.sid != lastSID
-		lastSID, lastSV = cur.sid, cur.sv
-		if !switched {
-			return
-		}
-		if ui.Untrack(readRed) {
-			alpha.Jump(1)
-			return
-		}
-		alpha.Jump(transcriptRevealStartAlpha)
-		alpha.Animate(1, revealSpec)
-	})
-	return alpha
-}
-
-const (
 	FollowReleaseMs, followReleaseFastRate, followReleaseTailMs = 40.0, 0.5, 80.0
 	followGapMaxMs, followGapResetMs, followGapAlpha            = 300.0, 1500.0, 0.3
 	followTail, followJumpMax                                   = time.Second, 600.0

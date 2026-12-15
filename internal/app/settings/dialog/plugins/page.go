@@ -15,6 +15,7 @@ import (
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -63,95 +64,120 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 	}
 	st.ensureSignals()
 	c := ui.Current()
+	r := theme.Reader()
+	detailReveal := motion.NewContentReveal(motion.RevealContent)
+	lastSel := ui.Untrack(st.selectedSig.Get)
+	firstSel := true
+	ui.Watch(st.selectedSig.Get, func(next, _ string) {
+		if firstSel {
+			firstSel = false
+			lastSel = next
+			return
+		}
+		if next == lastSel {
+			return
+		}
+		dir := 1
+		if next == "" {
+			dir = -1
+		}
+		lastSel = next
+		detailReveal.Trigger(dir, r.Peek().Reduced)
+	})
 
-	ui.DynamicOn(func() string {
-		sel := st.selectedSig.Get()
-		if sel == "" || host.BuildSettingsBody == nil {
-			return ""
-		}
-		_ = st.pageRev.Get()
-		if item, ok := findPluginByID(catalogOf(host, m), sel); ok && item.HasSettings {
-			return sel
-		}
-		// 目标插件已卸载或不再支持配置时立即清字段回退列表，并延后同步信号避免视图构建期内写信号。
-		st.SelectedPluginID = ""
-		c.Post(func() {
-			if st.selectedSig != nil && st.selectedSig.Peek() != st.SelectedPluginID {
-				st.selectedSig.Set(st.SelectedPluginID)
+	ui.Column().Key("plugins-detail-reveal").Style(
+		s.Width(s.Fill),
+		detailReveal.Attr(),
+	).Children(func() {
+		ui.DynamicOn(func() string {
+			sel := st.selectedSig.Get()
+			if sel == "" || host.BuildSettingsBody == nil {
+				return ""
 			}
-		})
-		return ""
-	}, func(detailID string) {
-		if detailID != "" {
-			if item, ok := findPluginByID(catalogOf(host, m), detailID); ok {
-				buildPluginDetailPage(m, st, host, item)
-				return
+			_ = st.pageRev.Get()
+			if item, ok := findPluginByID(catalogOf(host, m), sel); ok && item.HasSettings {
+				return sel
 			}
-		}
-
-		ui.Column().Key("plugins-page").Style(s.Width(s.Fill), s.Gap(22)).Children(func() {
-			table.PageHeader(table.PageHeaderSpec{
-				Key:      "plugins-header",
-				Icon:     icons.Box,
-				Title:    func() string { return m.SettingsPluginsTitle() },
-				Subtitle: func() string { return m.SettingsPluginsSubtitle() },
+			// 目标插件已卸载或不再支持配置时立即清字段回退列表，并延后同步信号避免视图构建期内写信号。
+			st.SelectedPluginID = ""
+			c.Post(func() {
+				if st.selectedSig != nil && st.selectedSig.Peek() != st.SelectedPluginID {
+					st.selectedSig.Set(st.SelectedPluginID)
+				}
 			})
-
-			ui.DynamicOn(st.errSig.Get, func(errMsg string) {
-				if errMsg == "" {
+			return ""
+		}, func(detailID string) {
+			if detailID != "" {
+				if item, ok := findPluginByID(catalogOf(host, m), detailID); ok {
+					buildPluginDetailPage(m, st, host, item)
 					return
 				}
-				feedback.Banner(feedback.BannerSpec{
-					Key:    "plugins-error",
-					Tone:   feedback.BannerDanger,
-					Icon:   icons.CircleAlert,
-					Detail: func() string { return errMsg },
-				})
-			})
+			}
 
-			buildPluginGroup("builtin", m.SettingsPluginsSectionBuiltin(), func() int {
-				_ = st.pageRev.Get()
-				b, _ := splitPluginsBySource(catalogOf(host, m))
-				return len(b)
-			}, func() {
-				ui.DynamicOn(func() string {
+			ui.Column().Key("plugins-page").Style(s.Width(s.Fill), s.Gap(22)).Children(func() {
+				table.PageHeader(table.PageHeaderSpec{
+					Key:      "plugins-header",
+					Icon:     icons.Box,
+					Title:    func() string { return m.SettingsPluginsTitle() },
+					Subtitle: func() string { return m.SettingsPluginsSubtitle() },
+				})
+
+				ui.DynamicOn(st.errSig.Get, func(errMsg string) {
+					if errMsg == "" {
+						return
+					}
+					feedback.Banner(feedback.BannerSpec{
+						Key:    "plugins-error",
+						Tone:   feedback.BannerDanger,
+						Icon:   icons.CircleAlert,
+						Detail: func() string { return errMsg },
+					})
+				})
+
+				buildPluginGroup("builtin", m.SettingsPluginsSectionBuiltin(), func() int {
 					_ = st.pageRev.Get()
 					b, _ := splitPluginsBySource(catalogOf(host, m))
-					return pluginGroupStructKey(b)
-				}, func(string) {
-					builtins, _ := splitPluginsBySource(catalogOf(host, m))
-					if len(builtins) == 0 {
-						buildEmptyPluginRow("plugins-empty-builtin", icons.Box, m.SettingsPluginsEmptyBuiltin(), false)
-						return
-					}
-					for idx, item := range builtins {
-						buildBuiltinPluginRow(m, st, host, item, idx > 0)
-					}
+					return len(b)
+				}, func() {
+					ui.DynamicOn(func() string {
+						_ = st.pageRev.Get()
+						b, _ := splitPluginsBySource(catalogOf(host, m))
+						return pluginGroupStructKey(b)
+					}, func(string) {
+						builtins, _ := splitPluginsBySource(catalogOf(host, m))
+						if len(builtins) == 0 {
+							buildEmptyPluginRow("plugins-empty-builtin", icons.Box, m.SettingsPluginsEmptyBuiltin(), false)
+							return
+						}
+						for idx, item := range builtins {
+							buildBuiltinPluginRow(m, st, host, item, idx > 0)
+						}
+					})
 				})
-			})
 
-			buildPluginGroup("external", m.SettingsPluginsSectionExternal(), func() int {
-				_ = st.pageRev.Get()
-				_, ext := splitPluginsBySource(catalogOf(host, m))
-				return len(ext)
-			}, func() {
-				hasAutoUpdate := host.OnToggleMarketAutoUpdate != nil
-				if hasAutoUpdate {
-					buildMarketAutoUpdateRow(m, st, host)
-				}
-				ui.DynamicOn(func() string {
+				buildPluginGroup("external", m.SettingsPluginsSectionExternal(), func() int {
 					_ = st.pageRev.Get()
 					_, ext := splitPluginsBySource(catalogOf(host, m))
-					return pluginGroupStructKey(ext)
-				}, func(string) {
-					_, externals := splitPluginsBySource(catalogOf(host, m))
-					if len(externals) == 0 {
-						buildEmptyPluginRow("plugins-empty-external", icons.Shield, m.SettingsPluginsEmptyExternal(), hasAutoUpdate)
-						return
+					return len(ext)
+				}, func() {
+					hasAutoUpdate := host.OnToggleMarketAutoUpdate != nil
+					if hasAutoUpdate {
+						buildMarketAutoUpdateRow(m, st, host)
 					}
-					for idx, item := range externals {
-						buildExternalPluginRow(m, st, host, item, hasAutoUpdate || idx > 0)
-					}
+					ui.DynamicOn(func() string {
+						_ = st.pageRev.Get()
+						_, ext := splitPluginsBySource(catalogOf(host, m))
+						return pluginGroupStructKey(ext)
+					}, func(string) {
+						_, externals := splitPluginsBySource(catalogOf(host, m))
+						if len(externals) == 0 {
+							buildEmptyPluginRow("plugins-empty-external", icons.Shield, m.SettingsPluginsEmptyExternal(), hasAutoUpdate)
+							return
+						}
+						for idx, item := range externals {
+							buildExternalPluginRow(m, st, host, item, hasAutoUpdate || idx > 0)
+						}
+					})
 				})
 			})
 		})

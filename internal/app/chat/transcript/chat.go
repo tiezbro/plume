@@ -181,7 +181,13 @@ func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 		if !isChild {
 			a.buildChatPaneBanners(cp, readMsgs, pal)
 		}
+		hasStageInit := false
+		prevStageMode := uint8(0)
+		prevStageKey := ""
 		ui.DynamicOn(stageMemo.Get, func(sk chatPaneStageKey) {
+			prevMode, prevKey := prevStageMode, prevStageKey
+			wasInit := hasStageInit
+			hasStageInit, prevStageMode, prevStageKey = true, sk.mode, sk.sessionKey
 			switch sk.mode {
 			case 0:
 				a.buildEmptyPanePlaceholder(cp, isPopout, locales.WindowLoadingSession, pal)
@@ -191,10 +197,18 @@ func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 					a.buildEmptyPanePlaceholder(cp, isPopout, locales.WindowNoMessages, pal)
 					a.buildComposerFor(cp)
 				} else {
-					a.buildWelcomeFor(cp, func() { a.buildComposerCenteredFor(true, cp) })
+					animateWelcome := wasInit && (prevMode == 2 || (prevMode == 1 && sk.sessionKey != prevKey))
+					a.buildWelcomeWithReveal(cp, animateWelcome, pal)
 				}
 			default:
-				a.buildChatStageWithDock(cp, isChild, isPopout, paneW, paneH, pal)
+				// 仅从欢迎页切入已有历史会话（paneSessionID 非空）时触发入场微升；
+				// 欢迎页直接发送首条消息时草稿尚无正式 ID，保持气泡与布局零位移直出。
+				curSID := paneSessionID(cp, a.viewForPane(cp))
+				a.buildChatStageWithDock(cp, stageBuildOpts{
+					isChild:      isChild,
+					isPopout:     isPopout,
+					enterOnMount: wasInit && prevMode == 1 && curSID != "",
+				}, paneW, paneH, pal)
 			}
 		})
 		ui.Show(dragOver, func() { BuildFileDropOverlay(paneScopedKey(cp, "chat-drop-overlay")) })
@@ -283,7 +297,14 @@ type stageSessionKey struct {
 	sessionKey string
 }
 
-func (a *view) buildChatStageWithDock(cp *pane.ChatPane, isChild, isPopout bool, paneW, paneH *ui.Signal[float32], pal ui.Reader[theme.Palette]) {
+type stageBuildOpts struct {
+	isChild      bool
+	isPopout     bool
+	enterOnMount bool
+}
+
+func (a *view) buildChatStageWithDock(cp *pane.ChatPane, opts stageBuildOpts, paneW, paneH *ui.Signal[float32], pal ui.Reader[theme.Palette]) {
+	isChild, isPopout := opts.isChild, opts.isPopout
 	c := ui.Current()
 	readRed := a.reducedReader(pal)
 	stageWSig := cp.EnsureStageW()
@@ -468,19 +489,23 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, isChild, isPopout bool,
 			cp.SetMainColWidth(w)
 		}
 	})
-	revealAlpha := setupTranscriptReveal(cp, func() (string, *state.SessionView) {
+	reveal := setupTranscriptReveal(cp, opts.enterOnMount, func() (string, *state.SessionView) {
 		sk := sessionMemo.Get()
 		return sk.sid, sk.sv
-	}, readRed)
+	}, a.sessions, readRed)
 	stage.Children(func() {
-		ui.Box().Key(paneScopedKey(cp, "transcript-reveal-host")).Style(
-			s.Width(s.Fill), s.Height(s.Fill),
-			ui.LiveOpacity(revealAlpha),
+		ui.Box().Key(paneScopedKey(cp, "transcript-reveal-clip")).Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
 		).Children(func() {
-			ui.DynamicOn(sessionMemo.Get, func(sk stageSessionKey) {
-				if sk.sv != nil {
-					a.buildTranscriptForWithDock(sk.sv, cp, curDockWMemo.Get, true)
-				}
+			ui.Box().Key(paneScopedKey(cp, "transcript-reveal-host")).Style(
+				s.Width(s.Fill), s.Height(s.Fill),
+				reveal.Attr(),
+			).Children(func() {
+				ui.DynamicOn(sessionMemo.Get, func(sk stageSessionKey) {
+					if sk.sv != nil {
+						a.buildTranscriptForWithDock(sk.sv, cp, curDockWMemo.Get, true)
+					}
+				})
 			})
 		})
 		ui.Show(dockShownMemo.Get, func() {

@@ -298,7 +298,8 @@ func TestSettingsOverlayInteractionsParity(t *testing.T) {
 		t.Fatalf("700px(<760) 窄窗口下设置导航应切为 56px 紧凑图标栏，实际按钮宽=%.1f", navCompact.W)
 	}
 
-	// 7. 切换设置章节立即渲染且无 SmallFade 飘入动画（首帧像素与 300ms 后完全一致）。
+	// 7. 切换设置章节：普通模式下执行 Arc UI 微升显影并在 350ms 内完全收敛停钟；
+	//    ReduceMotion="on" 模式下首帧立即到位（首帧像素与 300ms 后完全一致）。
 	h.tester.Resize(1240, 760)
 	h.app.Settings.SettingsSection = state.SecAppearance
 	h.app.Settings.SettingsOpen = true
@@ -308,11 +309,32 @@ func TestSettingsOverlayInteractionsParity(t *testing.T) {
 		t.Fatalf("点击常规章节失败：%v", err)
 	}
 	rightPane := image.Rect(300, 120, 1180, 680)
-	switchedPix := regionPix(h.tester.Image(), rightPane)
+	switchedPix0 := regionPix(h.tester.Image(), rightPane)
+	for range 24 {
+		h.tester.Advance(16 * time.Millisecond)
+		h.tester.Frame()
+	}
+	settledPix := regionPix(h.tester.Image(), rightPane)
+	if bytes.Equal(switchedPix0, settledPix) {
+		t.Fatal("普通模式下切换设置章节应呈现平滑 Arc UI 显影过渡，而非生硬瞬切")
+	}
+	h.tester.Advance(200 * time.Millisecond)
+	h.tester.Frame()
+	if !bytes.Equal(settledPix, regionPix(h.tester.Image(), rightPane)) {
+		t.Fatal("切换设置章节在 384ms 后应已完全收敛，不得继续漂移")
+	}
+
+	h.app.Prefs.ReduceMotion = "on"
+	h.notifyAll()
+	h.settle()
+	if err := h.tester.Click("外观"); err != nil {
+		t.Fatalf("ReduceMotion 模式下点击外观章节失败：%v", err)
+	}
+	rmPix0 := regionPix(h.tester.Image(), rightPane)
 	h.tester.Advance(300 * time.Millisecond)
 	h.tester.Frame()
-	if !bytes.Equal(switchedPix, regionPix(h.tester.Image(), rightPane)) {
-		t.Fatal("切换设置章节应立即到位，不得存在 SmallFade 飘入过渡")
+	if !bytes.Equal(rmPix0, regionPix(h.tester.Image(), rightPane)) {
+		t.Fatal("ReduceMotion=on 时切换设置章节应首帧立即到位，无过渡延迟")
 	}
 }
 
