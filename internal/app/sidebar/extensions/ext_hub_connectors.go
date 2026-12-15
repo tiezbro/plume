@@ -21,6 +21,7 @@ import (
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -95,16 +96,29 @@ func buildConnectorsTab(st *stateext.HubState, sig *extmarket.HubSignals, host H
 					Title:    func() string { return "暂无已安装连接器" },
 					Subtitle: locales.ExtConnectorsEmpty,
 					Actions: func() {
-						action.Button(action.ButtonSpec{
-							Key:   "ext-conn-empty-add",
-							Label: locales.ExtAddConnector,
-							Icon:  ic.Plus,
-							Tone:  action.TonePrimary,
-							Size:  action.SizeMD,
-							OnClick: func() {
-								st.ServerEditor.OpenNew(store.ScopeUser)
-								sig.SyncFromState()
-							},
+						ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(theme.Space8)).Children(func() {
+							action.Button(action.ButtonSpec{
+								Key:   "ext-conn-empty-browse",
+								Label: locales.ExtFilterAll,
+								Icon:  icons.LayoutGrid,
+								Tone:  action.TonePrimary,
+								Size:  action.SizeMD,
+								OnClick: func() {
+									st.Market.SetFilter(stateext.TabConnectors, stateext.FilterAll)
+									sig.SyncFromState()
+								},
+							})
+							action.Button(action.ButtonSpec{
+								Key:   "ext-conn-empty-add",
+								Label: locales.ExtAddConnector,
+								Icon:  ic.Plus,
+								Tone:  action.ToneOutline,
+								Size:  action.SizeMD,
+								OnClick: func() {
+									st.ServerEditor.OpenNew(store.ScopeUser)
+									sig.SyncFromState()
+								},
+							})
 						})
 					},
 				})
@@ -160,32 +174,40 @@ func buildConnectorCard(lc extmarket.LiveColors, st *stateext.HubState, sig *ext
 	attrs := []s.Attr{
 		s.Width(s.Fill), s.Overflow(s.Clip),
 		s.Radius(func() float32 { return lc.R.Get().RCard }),
-		extmarket.CardInteractiveStyleFunc(func() bool { return sig.SelectedServerID.Get() == serverID }),
+		extmarket.ArcGalleryCardStyle(func() bool { return sig.SelectedServerID.Get() == serverID }),
 	}
 	if !wide {
-		attrs = append(attrs, s.Height(s.Fill), s.MinHeight(124))
+		attrs = append(attrs, s.Height(s.Fill), s.MinHeight(extmarket.ArcGalleryCardH))
 	}
-	ui.Column().Key("ext-conn-card-" + serverID).Style(attrs...).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space12+2), s.Gap(theme.Space8)).Children(func() {
+	ui.Column().Key("ext-conn-card-" + serverID).Group().Style(attrs...).Children(func() {
+		bodyAttrs := []s.Attr{s.Width(s.Fill), s.Padding(16, 18, 14, 18)}
+		if !wide {
+			bodyAttrs = append(bodyAttrs, s.Grow(1), s.Height(s.Fill))
+		}
+		ui.Column().Style(bodyAttrs...).Children(func() {
 			buildConnectorCardHeader(lc, st, sig, host, serverID, initItem)
-			if ep := connectorEndpointText(initItem.Config); ep != "" {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-					epIcon := ic.Terminal
-					if initItem.Config.Transport != mcp.TransportStdio {
-						epIcon = ic.Globe
-					}
-					ui.Icon(epIcon).Style(s.Width(12), s.Height(12), s.TextColor(lc.InkFaint), s.NoShrink(true))
-					ui.Text(func() string {
-						_ = sig.Rev.Get()
-						if cur, ok := readItem(); ok {
-							return connectorEndpointText(cur.Config)
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 0, 0), s.Gap(5)).Children(func() {
+				buildConnectorCardTitle(lc, st, sig, host, serverID, initItem)
+				if ep := connectorEndpointText(initItem.Config); ep != "" {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+						epIcon := ic.Terminal
+						if initItem.Config.Transport != mcp.TransportStdio {
+							epIcon = ic.Globe
 						}
-						return ep
-					}).Style(s.Font("monospace"), s.FontSize(theme.FontCaption), s.TextColor(lc.InkMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-				})
-			}
-			buildConnectorDiagnostics(lc, sig, serverID, readItem, ic)
-			buildConnectorControls(st, sig, host, serverID, initItem, readItem, ic)
+						ui.Icon(epIcon).Style(s.Width(12), s.Height(12), s.TextColor(lc.InkFaint), s.NoShrink(true))
+						ui.Text(func() string {
+							_ = sig.Rev.Get()
+							if cur, ok := readItem(); ok {
+								return connectorEndpointText(cur.Config)
+							}
+							return ep
+						}).Style(s.Font("monospace"), s.FontSize(theme.FontCaption), s.LineHeight(1.48), s.TextColor(lc.InkMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					})
+				}
+				buildConnectorDiagnostics(lc, sig, serverID, readItem, ic)
+			})
+			ui.Spacer().Style(s.MinHeight(12))
+			buildConnectorControls(st, sig, host, serverID, initItem, readItem, wide, ic)
 		})
 		ui.Show(func() bool {
 			_ = sig.Rev.Get()
@@ -224,77 +246,75 @@ func buildConnectorCardHeader(lc extmarket.LiveColors, st *stateext.HubState, si
 	}
 	swSig := ui.NewSignal(initItem.Config.Enabled)
 	extmarket.SyncSignalOnRev(sig.Rev, swSig, func() bool { return readItem().Config.Enabled })
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
-		extmarket.BuildEntryIconDynamic(initItem.Config.Name, st.Market.IconForEntryOrID(initItem.Config.Plugin, "", ""), 36, lc.R.Peek().RBtn, func() bool { return !swSig.Get() })
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-				ui.Box().Style(
-					s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true),
-					theme.StyleOf(lc.R, func(cur theme.Palette) s.Attr {
-						_ = sig.Rev.Get()
-						stKind := readItem().Status.State
-						col := serverStateColor(cur, stKind)
-						if stKind == mcp.StateDisabled {
-							return s.Of(s.BorderWidth(1.2), s.BorderColor(col), s.Background(s.Transparent))
-						}
-						return s.Background(col)
-					}),
-				)
-				primitive.ClickableBox(primitive.ClickableBoxSpec{
-					Key:        "ext-conn-select-" + serverID,
-					Label:      func() string { return initItem.Config.Name },
-					Tone:       primitive.ToneBare,
-					ExtraStyle: []s.Attr{s.MinWidth(0), s.Shrink(1)},
-					OnClick: func() {
-						st.SelectedServerID = serverID
-						sig.SyncFromState()
-					},
-					Children: func(_ primitive.InteractiveState) {
-						nameFn := extmarket.OnRev(sig.Rev, func() string { return readItem().Config.Name })
-						ui.Text(nameFn).Style(
-							s.FontSize(theme.FontTitle), s.FontWeight(s.Weight(theme.WeightMedium)),
-							s.TextColor(lc.Ink), s.SingleLine(true),
-						)
-					},
-				})
-			})
-			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-				stateTextFn := extmarket.OnRev(sig.Rev, func() string { return serverStateLabel(readItem().Status) })
-				stateColorFn := extmarket.OnRev(sig.Rev, func() s.Color {
-					return serverStateColor(lc.R.Get(), readItem().Status.State)
-				})
-				ui.Text(stateTextFn).Style(
-					s.FontSize(theme.FontCaption),
-					s.TextColor(stateColorFn),
-					s.SingleLine(true),
-				)
-				ui.Text("· "+connectorScopeLabel(initItem)).Style(
-					s.FontSize(theme.FontCaption), s.TextColor(lc.InkFaint), s.SingleLine(true),
-				)
-				toolCountFn := extmarket.OnRev(sig.Rev, func() string {
-					return fmt.Sprintf("· %d 工具", readItem().ToolCount())
-				})
-				ui.Text(toolCountFn).Style(
-					s.FontSize(theme.FontCaption), s.TextColor(lc.InkFaint), s.SingleLine(true),
-				)
-			})
-		})
-		if !initItem.CanToggleEnabled() {
-			display.Badge(display.BadgeSpec{
-				Text:     func() string { return "只读托管" },
-				Tone:     display.BadgeNeutral,
-				Outlined: true,
-			})
-		} else {
-			form.Switch("ext-conn-enable-"+serverID, "启用连接器 "+initItem.Config.Name, swSig, func(next bool) {
-				if host.OnToggleServer != nil {
-					if !applyHubErr(st, host.OnToggleServer(serverID, next)) {
-						swSig.Set(readItem().Config.Enabled)
+	ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
+			extmarket.BuildGalleryIcon(initItem.Config.Name, st.Market.IconForEntryOrID(initItem.Config.Plugin, "", ""), func() bool { return !swSig.Get() })
+			ui.Box().Style(
+				s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true),
+				theme.StyleOf(lc.R, func(cur theme.Palette) s.Attr {
+					_ = sig.Rev.Get()
+					stKind := readItem().Status.State
+					col := serverStateColor(cur, stKind)
+					if stKind == mcp.StateDisabled {
+						return s.Of(s.BorderWidth(1.2), s.BorderColor(col), s.Background(s.Transparent))
 					}
-					sig.SyncFromState()
-				}
+					return s.Background(col)
+				}),
+			)
+		})
+		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
+			stateTextFn := extmarket.OnRev(sig.Rev, func() string { return serverStateLabel(readItem().Status) })
+			stateColorFn := extmarket.OnRev(sig.Rev, func() s.Color {
+				return serverStateColor(lc.R.Get(), readItem().Status.State)
 			})
+			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				ui.Text(stateTextFn).Style(s.FontSize(11.5), s.TextColor(stateColorFn), s.SingleLine(true))
+				ui.Text("· "+connectorScopeLabel(initItem)).Style(s.FontSize(11.5), s.TextColor(lc.InkFaint), s.SingleLine(true))
+			})
+			if !initItem.CanToggleEnabled() {
+				display.Badge(display.BadgeSpec{
+					Text:     func() string { return "只读托管" },
+					Tone:     display.BadgeNeutral,
+					Outlined: true,
+				})
+			} else {
+				form.Switch("ext-conn-enable-"+serverID, "启用连接器 "+initItem.Config.Name, swSig, func(next bool) {
+					if host.OnToggleServer != nil {
+						if !applyHubErr(st, host.OnToggleServer(serverID, next)) {
+							swSig.Set(readItem().Config.Enabled)
+						}
+						sig.SyncFromState()
+					}
+				})
+			}
+		})
+	})
+}
+
+func buildConnectorCardTitle(lc extmarket.LiveColors, st *stateext.HubState, sig *extmarket.HubSignals, host HubHost, serverID string, initItem stateext.ConnectorItem) {
+	readItem := func() stateext.ConnectorItem {
+		if cur, ok := findConnectorByID(host.connectors(), serverID); ok {
+			return cur
 		}
+		return initItem
+	}
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:       "ext-conn-select-" + serverID,
+		Label:     func() string { return initItem.Config.Name },
+		Tone:      primitive.ToneBare,
+		FillWidth: true,
+		Align:     s.Stretch,
+		OnClick: func() {
+			st.SelectedServerID = serverID
+			sig.SyncFromState()
+		},
+		Children: func(_ primitive.InteractiveState) {
+			nameFn := extmarket.OnRev(sig.Rev, func() string { return readItem().Config.Name })
+			ui.Text(nameFn).Style(
+				s.FontSize(14.5), s.FontWeight(s.Weight(theme.WeightSemibold)),
+				s.TextColor(lc.Ink), s.SingleLine(true), s.Width(s.Fill),
+			)
+		},
 	})
 }
 
@@ -305,6 +325,7 @@ func buildConnectorControls(
 	serverID string,
 	initItem stateext.ConnectorItem,
 	readItem func() (stateext.ConnectorItem, bool),
+	wide bool,
 	ic Icons,
 ) {
 	curItem := func() stateext.ConnectorItem {
@@ -397,57 +418,59 @@ func buildConnectorControls(
 				sig.SyncFromState()
 			},
 		})
-		canReconnectFn := extmarket.OnRev(sig.Rev, func() bool {
-			return host.OnReconnectServer != nil && curItem().Config.Enabled
+		extmarket.BuildGalleryActionReveal("ext-conn-sec-acts-"+serverID, wide, func() {
+			canReconnectFn := extmarket.OnRev(sig.Rev, func() bool {
+				return host.OnReconnectServer != nil && curItem().Config.Enabled
+			})
+			ui.Show(canReconnectFn, func() {
+				action.IconButton(action.IconSpec{
+					Key:      "ext-conn-reconnect-" + serverID,
+					Icon:     ic.Refresh,
+					Label:    func() string { return locales.ExtConnectorReconnect() + " " + initItem.Config.Name },
+					Tooltip:  locales.ExtConnectorReconnect,
+					Size:     theme.HeightSM,
+					IconSize: 13,
+					OnClick: func() {
+						applyHubErr(st, host.OnReconnectServer(serverID))
+						sig.SyncFromState()
+					},
+				})
+			})
+			if canEdit {
+				action.IconButton(action.IconSpec{
+					Key:      "ext-conn-edit-" + serverID,
+					Icon:     ic.Edit,
+					Label:    func() string { return locales.ExtEdit() + " " + initItem.Config.Name },
+					Tooltip:  locales.ExtEdit,
+					Size:     theme.HeightSM,
+					IconSize: 13,
+					Active:   extmarket.OnRev(sig.Rev, func() bool { return st.InlineEditFor(serverID) != nil }),
+					OnClick: func() {
+						st.ActionError = ""
+						if st.InlineEditFor(serverID) != nil {
+							st.CloseInlineEdit(serverID)
+						} else {
+							st.OpenInlineEdit(curItem())
+						}
+						sig.SyncFromState()
+					},
+				})
+				action.IconButton(action.IconSpec{
+					Key:      "ext-conn-del-" + serverID,
+					Icon:     ic.Trash,
+					Label:    func() string { return locales.ExtDelete() + " " + initItem.Config.Name },
+					Tooltip:  locales.ExtDelete,
+					Tone:     action.IconToneDangerHover,
+					Size:     theme.HeightSM,
+					IconSize: 13,
+					OnClick: func() {
+						st.ActionError = ""
+						st.OpenDeleteServerConfirm(curItem().Config)
+						sig.SyncFromState()
+					},
+				})
+			}
 		})
-		ui.Show(canReconnectFn, func() {
-			action.IconButton(action.IconSpec{
-				Key:      "ext-conn-reconnect-" + serverID,
-				Icon:     ic.Refresh,
-				Label:    func() string { return locales.ExtConnectorReconnect() + " " + initItem.Config.Name },
-				Tooltip:  locales.ExtConnectorReconnect,
-				Size:     theme.HeightSM,
-				IconSize: 13,
-				OnClick: func() {
-					applyHubErr(st, host.OnReconnectServer(serverID))
-					sig.SyncFromState()
-				},
-			})
-		})
-		if canEdit {
-			action.IconButton(action.IconSpec{
-				Key:      "ext-conn-edit-" + serverID,
-				Icon:     ic.Edit,
-				Label:    func() string { return locales.ExtEdit() + " " + initItem.Config.Name },
-				Tooltip:  locales.ExtEdit,
-				Size:     theme.HeightSM,
-				IconSize: 13,
-				Active:   extmarket.OnRev(sig.Rev, func() bool { return st.InlineEditFor(serverID) != nil }),
-				OnClick: func() {
-					st.ActionError = ""
-					if st.InlineEditFor(serverID) != nil {
-						st.CloseInlineEdit(serverID)
-					} else {
-						st.OpenInlineEdit(curItem())
-					}
-					sig.SyncFromState()
-				},
-			})
-			action.IconButton(action.IconSpec{
-				Key:      "ext-conn-del-" + serverID,
-				Icon:     ic.Trash,
-				Label:    func() string { return locales.ExtDelete() + " " + initItem.Config.Name },
-				Tooltip:  locales.ExtDelete,
-				Tone:     action.IconToneDangerHover,
-				Size:     theme.HeightSM,
-				IconSize: 13,
-				OnClick: func() {
-					st.ActionError = ""
-					st.OpenDeleteServerConfirm(curItem().Config)
-					sig.SyncFromState()
-				},
-			})
-		}
 	})
 }
 

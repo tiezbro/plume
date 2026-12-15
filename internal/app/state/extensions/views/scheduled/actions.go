@@ -70,6 +70,7 @@ func (st *pageState) loadTasks(clearError bool) {
 
 	st.callRPC(rpcList, map[string]any{}, func(res json.RawMessage, err error) {
 		st.loadingSig.Set(false)
+		st.initialLoadedSig.Set(true)
 		if err != nil {
 			st.errorBannerSig.Set(err.Error())
 		} else if gen == st.loadGen && st.snapshotSeq == baseSeq {

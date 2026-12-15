@@ -295,13 +295,14 @@ func buildDetailPane(
 					buildPRDiffSection(r, c, ws, v, deps, itemID, st.detail, codeScroll, widthFn, isDisposed)
 					return
 				}
+				if bk.loading {
+					ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Padding(theme.Space8, theme.Space20)).Children(func() {
+						buildPRDetailBodySkeleton(r, "pr-diff-sk-"+itemID, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineSoft }))
+					})
+					return
+				}
 				ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Text(func() string {
-						if bk.loading {
-							return locales.PrRefreshing()
-						}
-						return locales.PrNoDiff()
-					}).Style(s.FontSize(theme.FontSmall), s.TextColor(inkFaint))
+					ui.Text(locales.PrNoDiff).Style(s.FontSize(theme.FontSmall), s.TextColor(inkFaint))
 				})
 				return
 			}

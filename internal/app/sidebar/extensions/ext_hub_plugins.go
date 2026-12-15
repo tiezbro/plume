@@ -18,6 +18,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -130,11 +131,14 @@ func buildPluginsReserveTab(st *stateext.HubState, sig *extmarket.HubSignals, ho
 }
 
 func buildPluginReserveCard(lc extmarket.LiveColors, st *stateext.HubState, entry stateext.PluginReserveEntry) {
-	statusText, tone := locales.ExtReserveStatusDefault, display.BadgeNeutral
+	statusText := locales.ExtReserveStatusDefault
+	statusColFn := func(cur theme.Palette) s.Color { return cur.InkFaint }
 	if entry.Enabled != nil && *entry.Enabled {
-		statusText, tone = locales.ExtReserveStatusEnabled, display.BadgeSuccess
+		statusText = locales.ExtReserveStatusEnabled
+		statusColFn = func(cur theme.Palette) s.Color { return cur.Ok }
 	} else if entry.Enabled != nil {
-		statusText, tone = locales.ExtReserveStatusDisabled, display.BadgeWarning
+		statusText = locales.ExtReserveStatusDisabled
+		statusColFn = func(cur theme.Palette) s.Color { return cur.Warning }
 	}
 	metaFn := func() string {
 		meta := locales.ExtReserveEnvCount(fmt.Sprintf("%d", entry.EnvCount))
@@ -143,21 +147,29 @@ func buildPluginReserveCard(lc extmarket.LiveColors, st *stateext.HubState, entr
 		}
 		return meta
 	}
-	ui.Row().Key("ext-plugin-card-"+entry.PluginID).Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(84), s.Padding(theme.Space12, theme.Space12+2), s.Gap(theme.Space12),
-		s.Radius(func() float32 { return lc.R.Get().RCard }), s.Align(s.Start), extmarket.CardInteractiveStyle(false),
+	ui.Column().Key("ext-plugin-card-"+entry.PluginID).Group().Style(
+		s.Width(s.Fill), s.Height(extmarket.ArcGalleryCardH),
+		s.Padding(16, 18, 14, 18),
+		s.Radius(func() float32 { return lc.R.Get().RCard }),
+		extmarket.ArcGalleryCardStyle(nil),
 	).Children(func() {
-		extmarket.BuildEntryIcon(entry.PluginID, st.Market.IconForEntryOrID(entry.PluginID, "", ""), 40, lc.R.Peek().RBtn, false)
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-				ui.Text(entry.PluginID).Style(
-					s.Font("monospace"), s.FontSize(theme.FontTitle),
-					s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(lc.Ink),
-					s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-				)
-				display.Badge(display.BadgeSpec{Text: statusText, Tone: tone, Dot: true})
-			})
-			ui.Text(metaFn).Style(s.FontSize(theme.FontControl), s.TextColor(lc.InkFaint), s.MaxLines(2))
+		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
+			extmarket.BuildGalleryIcon(entry.PluginID, st.Market.IconForEntryOrID(entry.PluginID, "", ""), nil)
+			extmarket.BuildGalleryMetaTag(lc.R, icons.Circle, statusText, statusColFn, false)
+		})
+		ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 0, 0), s.Gap(5)).Children(func() {
+			ui.Text(entry.PluginID).Style(
+				s.Font("monospace"), s.FontSize(14.5),
+				s.FontWeight(s.Weight(theme.WeightSemibold)), s.TextColor(lc.Ink),
+				s.SingleLine(true), s.Width(s.Fill),
+			)
+			ui.Text(metaFn).Style(s.FontSize(theme.FontControl), s.LineHeight(1.48), s.TextColor(lc.InkMuted), s.MaxLines(2))
+		})
+		ui.Spacer().Style(s.MinHeight(12))
+		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
+			extmarket.BuildGalleryMetaTag(lc.R, icons.Sliders, func() string {
+				return locales.ExtReserveEnvCount(fmt.Sprintf("%d", entry.EnvCount))
+			}, nil, false)
 		})
 	})
 }

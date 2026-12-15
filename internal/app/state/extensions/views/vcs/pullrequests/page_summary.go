@@ -89,11 +89,7 @@ func buildSummaryView(
 			buildMetaGrid(r, pr, detail, meta)
 
 			if loading && detail == nil {
-				ui.Box().Style(s.Width(s.Fill), s.Padding(theme.Space16, 0)).Children(func() {
-					ui.Text(prWSLocFn(locales.Messages.PrRefreshing)).Style(
-						s.FontSize(theme.FontSmall), s.TextColor(inkFaint),
-					)
-				})
+				buildPRDetailBodySkeleton(r, "pr-summary-sk-"+key, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineSoft }))
 				return
 			}
 

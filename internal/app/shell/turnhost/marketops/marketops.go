@@ -4,7 +4,9 @@ package marketops
 import (
 	"context"
 	"log"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -211,15 +213,46 @@ func RunUpdateAllAsync(s *state.App, deps Deps) {
 	})
 }
 
-// EnsureCatalogAsync 异步拉取或命中缓存刷新市场目录，并补全缺失条目 PNG 图标。
+// EnsureCatalogAsync 异步拉取或静默增量校验市场目录，并补全缺失条目 PNG 图标。
+// 冷启动未加载时置 CatalogLoading=true 呈现 1:1 骨架屏；已加载状态下非强制重进则走后台 ETag/SHA-256 增量校验，
+// 绝不闪回骨架屏，仅当远端条目或本机已安装映射发生实质变化时才刷新界面并拉取新增图标。
 func EnsureCatalogAsync(s *state.App, force bool) {
 	if s == nil || s.RT == nil || s.RT.Ext == nil || s.RT.Ext.MarketClient == nil || s.AgentRuntime.ExtensionsHub.Market.CatalogLoading {
 		return
 	}
-	if !force && !s.RT.Ext.MarketClient.NeedsRefresh() {
-		snap := s.RT.Ext.MarketClient.Cached()
-		if s.RT.Ext.MarketStore != nil {
-			snap.Installed = s.RT.Ext.MarketStore.ListInstalled()
+	client, mktStore, pctx := s.RT.Ext.MarketClient, s.RT.Ext.MarketStore, lifeCtxOrBg(s)
+	alreadyLoaded := s.AgentRuntime.ExtensionsHub.Market.Catalog.Loaded
+	if !force && alreadyLoaded {
+		spawnBG(s, func() {
+			snap, changed, err := client.RevalidateCatalog(pctx, false)
+			if err != nil {
+				return
+			}
+			var installed map[string]coremarket.InstalledItem
+			if mktStore != nil {
+				installed = mktStore.ListInstalled()
+			}
+			postUI(s, func() {
+				cur := s.AgentRuntime.ExtensionsHub.Market.Catalog
+				installedChanged := !maps.EqualFunc(cur.Installed, installed, func(a, b coremarket.InstalledItem) bool {
+					return a.ID == b.ID && a.Kind == b.Kind && a.Version == b.Version &&
+						a.Dir == b.Dir && a.InstalledAt == b.InstalledAt && slices.Equal(a.ServerIDs, b.ServerIDs)
+				})
+				if !changed && !installedChanged {
+					return
+				}
+				snap.Installed = installed
+				s.AgentRuntime.ExtensionsHub.Market.Catalog = snap
+				notifyAppSignals(s)
+				EnsureMissingIconsAsync(s, snap.Entries)
+			})
+		})
+		return
+	}
+	if !force && !client.NeedsRefresh() {
+		snap := client.Cached()
+		if mktStore != nil {
+			snap.Installed = mktStore.ListInstalled()
 		}
 		s.AgentRuntime.ExtensionsHub.Market.Catalog = snap
 		notifyAppSignals(s)
@@ -231,7 +264,6 @@ func EnsureCatalogAsync(s *state.App, force bool) {
 	}
 	s.AgentRuntime.ExtensionsHub.Market.CatalogLoading = true
 	notifyAppSignals(s)
-	client, mktStore, pctx := s.RT.Ext.MarketClient, s.RT.Ext.MarketStore, lifeCtxOrBg(s)
 	spawnBG(s, func() {
 		snap, _ := client.FetchCatalog(pctx, force)
 		if mktStore != nil {

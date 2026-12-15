@@ -445,9 +445,10 @@ func findPluginSource(sources []coremarket.ResolvedPluginSource, id string) (cor
 
 func catalogCallbacksForTab(st *stateext.HubState, sig *extmarket.HubSignals, host HubHost, kind coremarket.Kind, colsFn func() int) extmarket.CatalogCallbacks {
 	return extmarket.CatalogCallbacks{
-		ColsFunc:      colsFn,
-		PluginSources: host.pluginSources,
-		PluginMeta:    host.pluginMeta,
+		ColsFunc:       colsFn,
+		PluginSources:  host.pluginSources,
+		PluginMeta:     host.pluginMeta,
+		CanLoadCatalog: host.OnEnsureMarketCatalog != nil,
 		EntriesFunc: func() []coremarket.Entry {
 			_ = sig.Rev.Get()
 			return coremarket.EntriesByKind(st.Market.Catalog.Entries, kind)

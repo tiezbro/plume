@@ -461,9 +461,6 @@ func TestMarketHeaderAndFilterBarElectronTypographyParity(t *testing.T) {
 					ClearSearchLabel:   func() string { return "清空搜索" },
 					AddSkillLabel:      func() string { return "添加技能" },
 					ShowAddSkill:       func() bool { return true },
-					ShowRefresh:        func() bool { return true },
-					RefreshLabel:       func() string { return "刷新" },
-					OnRefresh:          func() {},
 				})
 				BuildFilterBar(
 					&hub, stateext.TabSkills, shelves,

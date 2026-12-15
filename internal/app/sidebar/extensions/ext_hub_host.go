@@ -18,7 +18,9 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -251,13 +253,22 @@ func BuildHubPage(st *stateext.HubState, host HubHost) {
 	sig, _ := extmarket.AcquireHubSignals(st)
 	extmarket.WatchExternalRevision(host.Revision, sig.SyncFromState)
 	ic := host.Icons.Resolve()
-	if host.OnEnsureMarketCatalog != nil && !st.Market.Catalog.Loaded && !st.Market.CatalogLoading && st.Market.Catalog.CatalogError == "" {
-		// 首次拉取会修改 loading 与宿主信号，必须离开保留视图反应体后再执行。
-		ui.Current().Post(func() {
-			if !st.Market.Catalog.Loaded && !st.Market.CatalogLoading && st.Market.Catalog.CatalogError == "" {
-				host.OnEnsureMarketCatalog(false)
-			}
-		})
+	if host.OnEnsureMarketCatalog != nil && !st.Market.CatalogLoading {
+		if !st.Market.Catalog.Loaded && st.Market.Catalog.CatalogError == "" {
+			// 首次冷启动：离开保留视图反应体后触发拉取并呈现 1:1 骨架屏。
+			ui.Current().Post(func() {
+				if !st.Market.Catalog.Loaded && !st.Market.CatalogLoading && st.Market.Catalog.CatalogError == "" {
+					host.OnEnsureMarketCatalog(false)
+				}
+			})
+		} else if st.Market.Catalog.Loaded {
+			// 重新打开页面：后台静默发起 HTTP 304 / SHA-256 增量校验（受 30s 防抖保护，不闪回骨架屏）。
+			ui.Current().Post(func() {
+				if st.Market.Catalog.Loaded && !st.Market.CatalogLoading {
+					host.OnEnsureMarketCatalog(false)
+				}
+			})
+		}
 	}
 
 	page := ui.Column().Key("ext-hub-page").Style(
@@ -335,6 +346,7 @@ func BuildHubPage(st *stateext.HubState, host HubHost) {
 
 func buildHubMainContainer(st *stateext.HubState, sig *extmarket.HubSignals, host HubHost, colsFn func() int, ic Icons, reducedFn func() bool) {
 	initReduced := ui.Untrack(reducedFn)
+	headerSpec := buildMarketKindHeaderSpec(st, sig, host)
 	extmarket.BuildTabSlideLayout(
 		sig.ActiveTab,
 		func() float32 {
@@ -350,49 +362,86 @@ func buildHubMainContainer(st *stateext.HubState, sig *extmarket.HubSignals, hos
 			return st.Market.ScrollViewH
 		},
 		initReduced,
-		func() { buildMarketKindHeader(st, sig, host) },
+		func() { extmarket.BuildKindHeader(st, headerSpec) },
 		func(tab stateext.HubTab, interactive bool) {
-			extmarket.BuildTabFilterBarFor(st, tab, interactive, locales.ExtFilterInstalled, locales.ExtFilterAll, locales.ExtFilterMore, locales.ExtFilterOther)
+			extmarket.BuildTabFilterBarFor(
+				st, tab, interactive,
+				locales.ExtFilterInstalled, locales.ExtFilterAll, locales.ExtFilterMore, locales.ExtFilterOther,
+				func() {
+					extmarket.BuildSecondaryFilterActions(st, tab, interactive, headerSpec)
+				},
+			)
 			if interactive {
 				buildHubNotices(st, sig, ic)
 			}
-			ui.DynamicOn(func() bool { return sig.FilterSignal(tab).Get() == stateext.FilterInstalled }, func(installed bool) {
-				switch tab {
-				case stateext.TabConnectors:
-					if installed {
-						buildConnectorsTab(st, sig, host, colsFn, ic)
+			filterSig := sig.FilterSignal(tab)
+			filterReveal := motion.NewContentReveal(motion.RevealContent)
+			if interactive {
+				lastFilter := ui.Untrack(filterSig.Get)
+				firstFilter := true
+				ui.Watch(filterSig.Get, func(next, _ string) {
+					if firstFilter {
+						firstFilter = false
+						lastFilter = next
 						return
 					}
-					extmarket.BuildCatalogView(st, stateext.TabConnectors, 0, nil, "", "", catalogCallbacksForTab(st, sig, host, coremarket.KindConnector, colsFn))
-				case stateext.TabPlugins:
-					if installed {
-						buildPluginsReserveTab(st, sig, host, colsFn, ic)
+					if next == lastFilter {
 						return
 					}
-					ui.DynamicOn(func() bool {
-						_ = sig.Rev.Get()
-						return len(coremarket.EntriesByKind(st.Market.Catalog.Entries, coremarket.KindPlugin)) == 0 && !st.Market.CatalogLoading
-					}, func(useReserve bool) {
-						if useReserve {
+					dir := 1
+					if next == stateext.FilterInstalled {
+						dir = -1
+					}
+					lastFilter = next
+					filterReveal.Trigger(dir, ui.Untrack(reducedFn))
+				})
+			}
+			ui.Column().Key("ext-hub-filter-stage-"+string(tab)).Style(
+				s.Width(s.Fill),
+				filterReveal.Attr(),
+			).Children(func() {
+				ui.DynamicOn(func() bool { return filterSig.Get() == stateext.FilterInstalled }, func(installed bool) {
+					switch tab {
+					case stateext.TabConnectors:
+						if installed {
+							buildConnectorsTab(st, sig, host, colsFn, ic)
+							return
+						}
+						extmarket.BuildCatalogView(st, stateext.TabConnectors, 0, nil, "", "", catalogCallbacksForTab(st, sig, host, coremarket.KindConnector, colsFn))
+					case stateext.TabPlugins:
+						if installed {
 							buildPluginsReserveTab(st, sig, host, colsFn, ic)
 							return
 						}
-						extmarket.BuildCatalogView(st, stateext.TabPlugins, 0, nil, "", "", catalogCallbacksForTab(st, sig, host, coremarket.KindPlugin, colsFn))
-					})
-				default:
-					if installed {
-						buildSkillsTab(st, sig, host, colsFn, ic)
-						return
+						ui.DynamicOn(func() bool {
+							_ = sig.Rev.Get()
+							// 首次拉取尚未完成前（含首帧 c.Post 窗口）不得误退回预留页，交由市场视图展示 1:1 骨架屏。
+							if host.OnEnsureMarketCatalog != nil && !st.Market.Catalog.Loaded && st.Market.Catalog.CatalogError == "" {
+								return false
+							}
+							return len(coremarket.EntriesByKind(st.Market.Catalog.Entries, coremarket.KindPlugin)) == 0 && !st.Market.CatalogLoading
+						}, func(useReserve bool) {
+							if useReserve {
+								buildPluginsReserveTab(st, sig, host, colsFn, ic)
+								return
+							}
+							extmarket.BuildCatalogView(st, stateext.TabPlugins, 0, nil, "", "", catalogCallbacksForTab(st, sig, host, coremarket.KindPlugin, colsFn))
+						})
+					default:
+						if installed {
+							buildSkillsTab(st, sig, host, colsFn, ic)
+							return
+						}
+						extmarket.BuildCatalogView(st, stateext.TabSkills, 0, nil, "", "", catalogCallbacksForTab(st, sig, host, coremarket.KindSkill, colsFn))
 					}
-					extmarket.BuildCatalogView(st, stateext.TabSkills, 0, nil, "", "", catalogCallbacksForTab(st, sig, host, coremarket.KindSkill, colsFn))
-				}
+				})
 			})
 		},
 	)
 }
 
-func buildMarketKindHeader(st *stateext.HubState, sig *extmarket.HubSignals, host HubHost) {
-	extmarket.BuildKindHeader(st, extmarket.KindHeaderSpec{
+func buildMarketKindHeaderSpec(st *stateext.HubState, sig *extmarket.HubSignals, host HubHost) extmarket.KindHeaderSpec {
+	return extmarket.KindHeaderSpec{
 		TabPluginsLabel:    locales.ExtTabPlugins,
 		TabSkillsLabel:     locales.ExtTabSkills,
 		TabConnectorsLabel: locales.ExtTabConnectors,
@@ -405,7 +454,6 @@ func buildMarketKindHeader(st *stateext.HubState, sig *extmarket.HubSignals, hos
 			return locales.ExtSearchPlugins()
 		},
 		ClearSearchLabel:   locales.ExtClearSearch,
-		RefreshLabel:       locales.ExtRefresh,
 		AddSkillLabel:      locales.ExtAddSkillLabel,
 		AddConnectorLabel:  locales.ExtAddConnector,
 		PersonalLabel:      locales.ExtPersonalSkillsLabel,
@@ -415,7 +463,6 @@ func buildMarketKindHeader(st *stateext.HubState, sig *extmarket.HubSignals, hos
 		OpenSkillDirLabel:  locales.ExtOpenSkillDirLabel,
 		OpenSkillDirDetail: locales.ExtOpenSkillDirDetail,
 		Projects:           host.projects,
-		ShowRefresh:        func() bool { return host.OnRefresh != nil || host.OnEnsureMarketCatalog != nil },
 		ShowProject: func() bool {
 			return sig.ActiveTab.Get() == stateext.TabSkills && sig.SkillsFilter.Get() == stateext.FilterInstalled
 		},
@@ -430,13 +477,14 @@ func buildMarketKindHeader(st *stateext.HubState, sig *extmarket.HubSignals, hos
 			_ = sig.Rev.Get()
 			return extmarket.CountOutdatedEntriesForSources(st.Market.Catalog, host.pluginSources())
 		},
-		OnRefresh: func() {
-			if host.OnRefresh != nil {
-				host.OnRefresh()
-			}
-			if host.OnEnsureMarketCatalog != nil {
-				host.OnEnsureMarketCatalog(true)
-			}
+		SearchItems: func(tab stateext.HubTab) []form.ExpandingSearchItem {
+			return buildHubSearchItems(st, host, tab)
+		},
+		SearchSuggestions: func(tab stateext.HubTab) []form.ExpandingSearchItem {
+			return buildHubSearchSuggestions(st, host, tab)
+		},
+		OnSelectSearchItem: func(tab stateext.HubTab, item form.ExpandingSearchItem) {
+			handleHubSearchSelect(st, sig, host, tab, item)
 		},
 		OnSelectProject: host.OnSelectProject, OnWriteSkill: host.OnWriteSkillWithAgent,
 		OnOpenSkillDir: host.OnOpenPersonalSkillsDir, OnCreatePlugin: host.OnCreatePluginWithAI,
@@ -452,7 +500,15 @@ func buildMarketKindHeader(st *stateext.HubState, sig *extmarket.HubSignals, hos
 			st.ServerEditor.OpenNew(store.ScopeUser)
 			sig.SyncFromState()
 		},
-	})
+		OnToggleConnectorFilter: func() {
+			if st.Market.FilterFor(stateext.TabConnectors) == stateext.FilterInstalled {
+				st.Market.SetFilter(stateext.TabConnectors, stateext.FilterAll)
+			} else {
+				st.Market.SetFilter(stateext.TabConnectors, stateext.FilterInstalled)
+			}
+			sig.SyncFromState()
+		},
+	}
 }
 
 // Icons 聚合扩展中心与对话区扩展组件引用的线形 SVG 图标（全部复用 internal/ui/tokens/icons）。

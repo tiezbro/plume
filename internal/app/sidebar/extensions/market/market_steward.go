@@ -14,6 +14,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/molecules/overlay"
@@ -362,16 +363,25 @@ func buildDetailReadmeSection(
 			}
 		},
 	}
-	renderBody := func(rawBody string, loading bool, errText string) {
-		if loading && strings.TrimSpace(rawBody) == "" {
-			ui.Text(locales.ExtMarketLoadingReadme).Style(style.FontSize(marketFontDetail), style.TextColor(inkFaint))
-			return
+	type readmeKey struct {
+		body    string
+		loading bool
+		errText string
+	}
+	readKey := func() readmeKey {
+		if readmeFn != nil {
+			_ = sig.Rev.Get()
+			b, l, e := readmeFn()
+			return readmeKey{body: b, loading: l, errText: e}
 		}
-		if reason := strings.TrimSpace(errText); reason != "" && strings.TrimSpace(rawBody) == "" {
+		return readmeKey{body: readme, loading: loadingReadme, errText: readmeErr}
+	}
+	renderBody := func(rk readmeKey) {
+		if reason := strings.TrimSpace(rk.errText); reason != "" && strings.TrimSpace(rk.body) == "" {
 			ui.Text(func() string { return locales.ExtMarketReadmeError(reason) }).Style(style.FontSize(marketFontDetail), style.TextColor(inkFaint))
 			return
 		}
-		body := strings.TrimSpace(rawBody)
+		body := strings.TrimSpace(rk.body)
 		if body == "" {
 			body = strings.TrimSpace(entry.Description)
 		}
@@ -381,22 +391,38 @@ func buildDetailReadmeSection(
 		}
 		markdown.View(body, mdOpts)
 	}
-	type readmeKey struct {
-		body    string
-		loading bool
-		errText string
-	}
 	ui.Column().Key("market-detail-readme-"+entry.ID).Style(style.Width(style.Fill), style.Gap(theme.Space8)).Children(func() {
-		if readmeFn != nil {
-			ui.DynamicOn(func() readmeKey {
-				_ = sig.Rev.Get()
-				b, l, e := readmeFn()
-				return readmeKey{body: b, loading: l, errText: e}
-			}, func(rk readmeKey) {
-				renderBody(rk.body, rk.loading, rk.errText)
-			})
+		if readmeFn == nil {
+			if loadingReadme && strings.TrimSpace(readme) == "" {
+				buildDetailReadmeSkeleton("market-detail-readme-sk-" + entry.ID)
+				return
+			}
+			renderBody(readmeKey{body: readme, loading: loadingReadme, errText: readmeErr})
 			return
 		}
-		renderBody(readme, loadingReadme, readmeErr)
+		feedback.SkeletonCrossFade(feedback.SkeletonCrossFadeSpec{
+			Key: "market-detail-readme-cf-" + entry.ID,
+			Loading: func() bool {
+				rk := readKey()
+				return rk.loading && strings.TrimSpace(rk.body) == ""
+			},
+			Skeleton: func() {
+				buildDetailReadmeSkeleton("market-detail-readme-sk-" + entry.ID)
+			},
+			Content: func() {
+				ui.DynamicOn(readKey, func(rk readmeKey) {
+					renderBody(rk)
+				})
+			},
+		})
+	})
+}
+
+func buildDetailReadmeSkeleton(prefix string) {
+	ui.Column().Key(prefix).Style(style.Width(style.Fill), style.Padding(theme.Space8, 0), style.Gap(theme.Space16)).Children(func() {
+		feedback.Skeleton(feedback.SkeletonSpec{Key: prefix + "-h1", Shape: feedback.SkeletonText, Width: style.Percent(42), Height: 18})
+		feedback.SkeletonLines(prefix+"-p1", 4, 12, 9)
+		feedback.Skeleton(feedback.SkeletonSpec{Key: prefix + "-code", Shape: feedback.SkeletonRect, Width: style.Fill, Height: 78, Radius: 8})
+		feedback.SkeletonLines(prefix+"-p2", 3, 12, 9)
 	})
 }

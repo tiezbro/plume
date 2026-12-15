@@ -5,6 +5,7 @@ package market
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,8 @@ const (
 	DefaultCatalogURL = "https://wjiaaa.github.io/plume-plugins/registry-v2.json"
 	// CacheTTL 是市场索引内存缓存有效期（5 分钟）。
 	CacheTTL = 5 * time.Minute
+	// RevalidateMinInterval 是重新打开市场页静默增量校验的最小防抖间隔（30 秒），避免高频切页重复请求。
+	RevalidateMinInterval = 30 * time.Second
 
 	maxIndexBytes   int64 = 8 * 1024 * 1024
 	maxReadmeBytes  int64 = 1 * 1024 * 1024
@@ -59,14 +62,19 @@ type Client struct {
 	target        string
 	now           func() time.Time
 
-	mu          sync.RWMutex
-	entries     []Entry
-	fetchedAt   time.Time
-	loaded      bool
-	lastErr     string
-	readmeCache map[string]string
-	iconCache   map[string][]byte
-	iconFlights map[string]*iconFlight
+	mu                  sync.RWMutex
+	entries             []Entry
+	fetchedAt           time.Time
+	lastRevalidateAt    time.Time
+	loaded              bool
+	lastErr             string
+	catalogETag         string
+	catalogLastModified string
+	catalogHash         [32]byte
+	hasCatalogHash      bool
+	readmeCache         map[string]string
+	iconCache           map[string][]byte
+	iconFlights         map[string]*iconFlight
 }
 
 // NewClient 构造市场客户端；未显式传入 CatalogURL 时读取 PLUME_MARKET_URL 或回退 DefaultCatalogURL。
@@ -142,28 +150,102 @@ func (c *Client) FetchCatalog(ctx context.Context, force bool) (CatalogSnapshot,
 	if !force && !c.NeedsRefresh() {
 		return c.Cached(), nil
 	}
+	snap, _, err := c.fetchCatalogConditional(ctx, true)
+	return snap, err
+}
+
+// RevalidateCatalog 以 HTTP ETag / Last-Modified 条件请求及内容 SHA-256 增量校验远端索引，
+// 返回最新快照与条目是否发生实质变化（changed=false 时零重解析、零图标重拉，供重进市场页后台无感增量刷新）。
+func (c *Client) RevalidateCatalog(ctx context.Context, force bool) (CatalogSnapshot, bool, error) {
+	if c == nil {
+		return CatalogSnapshot{}, false, errors.New("market: nil client")
+	}
+	if !force {
+		c.mu.RLock()
+		loaded := c.loaded
+		lastAt := c.lastRevalidateAt
+		c.mu.RUnlock()
+		if loaded && !lastAt.IsZero() && c.now().Sub(lastAt) < RevalidateMinInterval {
+			return c.Cached(), false, nil
+		}
+	}
+	return c.fetchCatalogConditional(ctx, force)
+}
+
+func (c *Client) fetchCatalogConditional(ctx context.Context, recordErr bool) (CatalogSnapshot, bool, error) {
 	base, err := AllowedURL(c.catalogURL)
 	if err != nil {
-		c.setError(err.Error())
-		return c.Cached(), err
+		if recordErr {
+			c.setError(err.Error())
+		}
+		return c.Cached(), false, err
 	}
-	body, err := c.fetchBytes(ctx, base, maxIndexBytes, indexTimeout)
+	c.mu.RLock()
+	etag, lastMod := c.catalogETag, c.catalogLastModified
+	prevHash, hasHash := c.catalogHash, c.hasCatalogHash
+	wasLoaded := c.loaded
+	c.mu.RUnlock()
+
+	body, notModified, newETag, newLastMod, err := c.fetchBytesConditional(ctx, base, maxIndexBytes, indexTimeout, etag, lastMod)
 	if err != nil {
-		c.setError(err.Error())
-		return c.Cached(), err
+		if recordErr {
+			c.setError(err.Error())
+		}
+		return c.Cached(), false, err
+	}
+	now := c.now()
+	if notModified && wasLoaded {
+		c.mu.Lock()
+		c.fetchedAt = now
+		c.lastRevalidateAt = now
+		c.lastErr = ""
+		if newETag != "" {
+			c.catalogETag = newETag
+		}
+		if newLastMod != "" {
+			c.catalogLastModified = newLastMod
+		}
+		c.mu.Unlock()
+		return c.Cached(), false, nil
+	}
+	sum := sha256.Sum256(body)
+	if wasLoaded && hasHash && sum == prevHash {
+		c.mu.Lock()
+		c.fetchedAt = now
+		c.lastRevalidateAt = now
+		c.lastErr = ""
+		if newETag != "" {
+			c.catalogETag = newETag
+		}
+		if newLastMod != "" {
+			c.catalogLastModified = newLastMod
+		}
+		c.mu.Unlock()
+		return c.Cached(), false, nil
 	}
 	entries, err := parseCatalogJSON(body, base, c.target)
 	if err != nil {
-		c.setError(err.Error())
-		return c.Cached(), err
+		if recordErr {
+			c.setError(err.Error())
+		}
+		return c.Cached(), false, err
 	}
 	c.mu.Lock()
 	c.entries = entries
-	c.fetchedAt = c.now()
+	c.fetchedAt = now
+	c.lastRevalidateAt = now
 	c.loaded = true
 	c.lastErr = ""
+	c.catalogHash = sum
+	c.hasCatalogHash = true
+	if newETag != "" {
+		c.catalogETag = newETag
+	}
+	if newLastMod != "" {
+		c.catalogLastModified = newLastMod
+	}
 	c.mu.Unlock()
-	return c.Cached(), nil
+	return c.Cached(), true, nil
 }
 
 // FetchReadme 按条目 ID 与版本拉取并缓存 README.md 文本。
@@ -324,8 +406,15 @@ func (c *Client) setError(msg string) {
 }
 
 func (c *Client) fetchBytes(ctx context.Context, target *url.URL, limit int64, timeout time.Duration) ([]byte, error) {
+	raw, _, _, _, err := c.fetchBytesConditional(ctx, target, limit, timeout, "", "")
+	return raw, err
+}
+
+func (c *Client) fetchBytesConditional(
+	ctx context.Context, target *url.URL, limit int64, timeout time.Duration, ifNoneMatch, ifModifiedSince string,
+) (raw []byte, notModified bool, etag, lastMod string, err error) {
 	if _, err := AllowedURLForBase(target.String(), c.allowLoopback); err != nil {
-		return nil, err
+		return nil, false, "", "", err
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -335,25 +424,36 @@ func (c *Client) fetchBytes(ctx context.Context, target *url.URL, limit int64, t
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
 	if err != nil {
-		return nil, err
+		return nil, false, "", "", err
+	}
+	if strings.TrimSpace(ifNoneMatch) != "" {
+		req.Header.Set("If-None-Match", strings.TrimSpace(ifNoneMatch))
+	}
+	if strings.TrimSpace(ifModifiedSince) != "" {
+		req.Header.Set("If-Modified-Since", strings.TrimSpace(ifModifiedSince))
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, false, "", "", err
 	}
 	defer resp.Body.Close()
+	etag = strings.TrimSpace(resp.Header.Get("ETag"))
+	lastMod = strings.TrimSpace(resp.Header.Get("Last-Modified"))
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, true, etag, lastMod, nil
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("market: %s HTTP %d", target.Path, resp.StatusCode)
+		return nil, false, "", "", fmt.Errorf("market: %s HTTP %d", target.Path, resp.StatusCode)
 	}
 	if resp.ContentLength > limit {
-		return nil, fmt.Errorf("market: %s exceeds limit (%d > %d)", target.Path, resp.ContentLength, limit)
+		return nil, false, "", "", fmt.Errorf("market: %s exceeds limit (%d > %d)", target.Path, resp.ContentLength, limit)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	raw, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, false, "", "", err
 	}
 	if int64(len(raw)) > limit {
-		return nil, fmt.Errorf("market: %s exceeds limit (%d bytes)", target.Path, limit)
+		return nil, false, "", "", fmt.Errorf("market: %s exceeds limit (%d bytes)", target.Path, limit)
 	}
-	return raw, nil
+	return raw, false, etag, lastMod, nil
 }

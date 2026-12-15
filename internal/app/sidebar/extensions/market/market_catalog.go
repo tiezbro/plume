@@ -28,9 +28,10 @@ type CatalogCallbacks struct {
 	PluginMeta    func() map[string]stateext.InstalledPluginMeta
 
 	// 可选 1.0 响应式读源：非空时优先于参数使用。
-	EntriesFunc func() []coremarket.Entry
-	ColsFunc    func() int
-	QueryFunc   func() string
+	EntriesFunc    func() []coremarket.Entry
+	ColsFunc       func() int
+	QueryFunc      func() string
+	CanLoadCatalog bool
 }
 
 // CountOutdatedEntries 统计目录快照中存在可用更新的已安装条目数量。
@@ -79,8 +80,18 @@ func BuildCatalogView(
 		return query
 	}
 
+	isCatalogLoading := func() bool {
+		_ = sig.Rev.Get()
+		snap := st.Market.Catalog
+		allEntries := readEntries()
+		if snap.Loaded || len(allEntries) > 0 {
+			return false
+		}
+		return st.Market.CatalogLoading || (cb.CanLoadCatalog && strings.TrimSpace(snap.CatalogError) == "")
+	}
+
 	type catalogLayoutKey struct {
-		mode       uint8 // 0=loading, 1=empty, 2=shelves, 3=flat
+		mode       uint8 // 1=empty, 2=shelves, 3=flat
 		cols       int
 		filter     string
 		query      string
@@ -93,11 +104,6 @@ func BuildCatalogView(
 		q := readQuery()
 		curCols := readCols()
 		allEntries := readEntries()
-		snap := st.Market.Catalog
-		if st.Market.CatalogLoading && !snap.Loaded && len(allEntries) == 0 {
-			cachedFiltered = nil
-			return catalogLayoutKey{mode: 0}
-		}
 		filtered := filterCatalogEntries(allEntries, filter, q)
 		cachedFiltered = filtered
 		if len(filtered) == 0 {
@@ -114,7 +120,11 @@ func BuildCatalogView(
 		}
 		mode := uint8(3)
 		if tab == stateext.TabPlugins && filter == stateext.FilterAll {
-			mode = 2
+			// 仅当单分类或各货架平均至少 2 张卡时按货架分节；稀疏多货架单卡自动平铺画廊网格，消除右半屏大面积空洞。
+			shelves := coremarket.Shelves(filtered)
+			if len(shelves) == 1 || len(filtered) >= len(shelves)*2 {
+				mode = 2
+			}
 		}
 		return catalogLayoutKey{mode: mode, cols: curCols, filter: filter, entriesKey: b.String()}
 	})
@@ -137,79 +147,86 @@ func BuildCatalogView(
 			})
 		})
 
-		ui.DynamicOn(layoutMemo.Get, func(lk catalogLayoutKey) {
-			switch lk.mode {
-			case 0:
-				ui.Box().Key("market-catalog-loading").Style(s.Width(s.Fill), s.Padding(theme.Space24, 0, 0, 0)).Children(func() {
-					feedback.EmptyState(feedback.EmptySpec{
-						Key:      "market-loading-state",
-						Icon:     icons.Store,
-						Title:    locales.ExtMarketLoadingTitle,
-						Subtitle: locales.ExtMarketLoadingSubtitle,
+		feedback.SkeletonCrossFade(feedback.SkeletonCrossFadeSpec{
+			Key:     "market-catalog-cf-" + string(tab),
+			Loading: isCatalogLoading,
+			Skeleton: func() {
+				ui.Box().Key("market-catalog-loading").Style(s.Width(s.Fill), s.Padding(theme.Space20, 0, 0, 0)).Children(func() {
+					ui.DynamicOn(readCols, func(skCols int) {
+						BuildGallerySkeletonGrid("market-catalog-sk-"+string(tab), skCols, 6)
 					})
 				})
-				return
-			case 1:
-				titleFn := locales.ExtMarketEmptyCategoryTitle
-				subFn := locales.ExtMarketEmptyCategorySubtitle
-				if lk.query != "" {
-					q := lk.query
-					titleFn = locales.ExtMarketNoMatchTitle
-					subFn = func() string { return locales.ExtMarketNoMatchQuery(q) }
-				}
-				ui.Box().Key("market-catalog-empty-wrap").Style(s.Width(s.Fill), s.Padding(theme.Space20, 0, 0, 0)).Children(func() {
-					feedback.EmptyState(feedback.EmptySpec{
-						Key:      "market-catalog-empty",
-						Icon:     icons.Store,
-						Title:    titleFn,
-						Subtitle: subFn,
-					})
-				})
-				return
-			}
-
-			filtered := append([]coremarket.Entry(nil), cachedFiltered...)
-			renderCard := func(item coremarket.Entry) {
-				buildCatalogCardLive(r, st, sig, item, otherLabel, cb)
-			}
-			if lk.mode == 2 {
-				shelves := coremarket.Shelves(filtered)
-				ui.Column().Key("market-plugin-shelves").Style(s.Width(s.Fill), s.Gap(theme.Space24), s.Padding(theme.Space20, 0, 0, 0)).Children(func() {
-					for _, shelf := range shelves {
-						shelfCat := shelf.Category
-						titleFn := func() string {
-							if shelfCat == coremarket.UnfiledCategory {
-								if otherLabel != "" {
-									return otherLabel
-								}
-								return locales.ExtFilterOther()
-							}
-							return shelfCat
+			},
+			Content: func() {
+				ui.DynamicOn(layoutMemo.Get, func(lk catalogLayoutKey) {
+					if lk.mode == 1 {
+						titleFn := locales.ExtMarketEmptyCategoryTitle
+						subFn := locales.ExtMarketEmptyCategorySubtitle
+						if lk.query != "" {
+							q := lk.query
+							titleFn = locales.ExtMarketNoMatchTitle
+							subFn = func() string { return locales.ExtMarketNoMatchQuery(q) }
 						}
-						items := shelf.Entries
-						ui.Column().Key("market-shelf-" + shelfCat).Style(s.Width(s.Fill)).Children(func() {
-							BuildShelfHeader("market-shelf-hd-"+shelfCat, titleFn, len(items), "", false, nil)
-							BuildCardGrid("market-shelf-grid-"+shelfCat, lk.cols, len(items), func(idx int) {
-								renderCard(items[idx])
+						ui.Box().Key("market-catalog-empty-wrap").Style(s.Width(s.Fill), s.Padding(theme.Space20, 0, 0, 0)).Children(func() {
+							feedback.EmptyState(feedback.EmptySpec{
+								Key:      "market-catalog-empty",
+								Icon:     icons.Store,
+								Title:    titleFn,
+								Subtitle: subFn,
 							})
 						})
+						return
 					}
-				})
-				return
-			}
 
-			ui.Box().Key("market-flat-grid-wrap").Style(s.Width(s.Fill), s.Padding(theme.Space20, 0, 0, 0)).Children(func() {
-				colsVal, countVal := lk.cols, len(filtered)
-				BuildCardGridWindowed(CardGridWindowSpec{
-					Key:            "market-flat-grid-" + string(tab) + "-" + lk.filter,
-					Cols:           func() int { return colsVal },
-					Count:          func() int { return countVal },
-					ScrollState:    st.HubScrollState(),
-					ViewHeight:     func() float32 { return sig.ScrollViewH.Get() },
-					ContentTopFunc: func() (float32, bool) { return sig.ScrollContentTop.Get(), sig.ScrollContentReady.Get() },
-					Render:         func(idx int) { renderCard(filtered[idx]) },
+					filtered := append([]coremarket.Entry(nil), cachedFiltered...)
+					renderCard := func(item coremarket.Entry) {
+						buildCatalogCardLive(r, st, sig, item, otherLabel, cb)
+					}
+					if lk.mode == 2 {
+						shelves := coremarket.Shelves(filtered)
+						ui.Column().Key("market-plugin-shelves").Style(s.Width(s.Fill), s.Gap(theme.Space24), s.Padding(theme.Space20, 0, 0, 0)).Children(func() {
+							for _, shelf := range shelves {
+								shelfCat := shelf.Category
+								titleFn := func() string {
+									if shelfCat == coremarket.UnfiledCategory {
+										if otherLabel != "" {
+											return otherLabel
+										}
+										return locales.ExtFilterOther()
+									}
+									return shelfCat
+								}
+								items := shelf.Entries
+								ui.Column().Key("market-shelf-" + shelfCat).Style(s.Width(s.Fill)).Children(func() {
+									BuildShelfHeader("market-shelf-hd-"+shelfCat, titleFn, len(items), "", false, nil)
+									BuildCardGrid("market-shelf-grid-"+shelfCat, lk.cols, len(items), func(idx int) {
+										renderCard(items[idx])
+									})
+								})
+							}
+						})
+						return
+					}
+
+					ui.Box().Key("market-flat-grid-wrap").Style(s.Width(s.Fill), s.Padding(theme.Space20, 0, 0, 0)).Children(func() {
+						colsVal, countVal := lk.cols, len(filtered)
+						rowH := defaultMarketGridRowH
+						if tab != stateext.TabSkills {
+							rowH = ArcGalleryCardH
+						}
+						BuildCardGridWindowed(CardGridWindowSpec{
+							Key:            "market-flat-grid-" + string(tab) + "-" + lk.filter,
+							Cols:           func() int { return colsVal },
+							Count:          func() int { return countVal },
+							ScrollState:    st.HubScrollState(),
+							ViewHeight:     func() float32 { return sig.ScrollViewH.Get() },
+							ContentTopFunc: func() (float32, bool) { return sig.ScrollContentTop.Get(), sig.ScrollContentReady.Get() },
+							RowHeight:      rowH,
+							Render:         func(idx int) { renderCard(filtered[idx]) },
+						})
+					})
 				})
-			})
+			},
 		})
 	})
 }
@@ -243,6 +260,13 @@ func BuildCatalogCard(
 		meta = cb.PluginMeta()
 	}
 	itemState := ResolveCatalogItemState(snap, entry, sources, meta)
+	if entry.Kind != coremarket.KindSkill {
+		isBusy := busyID == entry.ID
+		buildArcGalleryCatalogCard(r, entry, logo, otherLabel, cb, func() (CatalogItemState, bool) {
+			return itemState, isBusy
+		})
+		return
+	}
 	buildCatalogCardFrame(r, entry, logo, otherLabel, cb, func() {
 		buildCatalogCardAction(r, entry, itemState, busyID == entry.ID, cb.OnInstall, cb.OnOpenDetail)
 	})
@@ -252,26 +276,31 @@ func buildCatalogCardLive(
 	r ui.Reader[theme.Palette], st *stateext.HubState, sig *HubSignals,
 	entry coremarket.Entry, otherLabel string, cb CatalogCallbacks,
 ) {
+	logo := st.Market.Icons[entry.IconURL]
+	readState := func() (CatalogItemState, bool) {
+		_ = sig.Rev.Get()
+		var sources []coremarket.ResolvedPluginSource
+		if cb.PluginSources != nil {
+			sources = cb.PluginSources()
+		}
+		var meta map[string]stateext.InstalledPluginMeta
+		if cb.PluginMeta != nil {
+			meta = cb.PluginMeta()
+		}
+		return ResolveCatalogItemState(st.Market.Catalog, entry, sources, meta), st.Market.BusyEntryID == entry.ID
+	}
+	if entry.Kind != coremarket.KindSkill {
+		buildArcGalleryCatalogCard(r, entry, logo, otherLabel, cb, readState)
+		return
+	}
 	type cardActionKey struct {
 		st   CatalogItemState
 		busy bool
 	}
-	logo := st.Market.Icons[entry.IconURL]
 	buildCatalogCardFrame(r, entry, logo, otherLabel, cb, func() {
 		ui.DynamicOn(func() cardActionKey {
-			_ = sig.Rev.Get()
-			var sources []coremarket.ResolvedPluginSource
-			if cb.PluginSources != nil {
-				sources = cb.PluginSources()
-			}
-			var meta map[string]stateext.InstalledPluginMeta
-			if cb.PluginMeta != nil {
-				meta = cb.PluginMeta()
-			}
-			return cardActionKey{
-				st:   ResolveCatalogItemState(st.Market.Catalog, entry, sources, meta),
-				busy: st.Market.BusyEntryID == entry.ID,
-			}
+			itemSt, busy := readState()
+			return cardActionKey{st: itemSt, busy: busy}
 		}, func(ak cardActionKey) {
 			buildCatalogCardAction(r, entry, ak.st, ak.busy, cb.OnInstall, cb.OnOpenDetail)
 		})

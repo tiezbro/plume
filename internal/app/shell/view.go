@@ -27,6 +27,7 @@ import (
 	"plume/internal/infra/locales"
 	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -533,40 +534,57 @@ func (a *app) buildMainFrame(palRes ui.Reader[theme.Palette], vs *shellViewState
 		}
 		return pageKey{mode: "chat"}
 	})
+	pageReveal := motion.NewContentReveal(motion.RevealContent)
+	firstPage := true
+	ui.Watch(pageMemo.Get, func(next, prev pageKey) {
+		if firstPage || next == prev {
+			firstPage = false
+			return
+		}
+		// 仅对原生插件独立页（如拉取请求/定时任务/SSH）触发柔和入场微升；
+		// 切回对话/欢迎页严守首帧输入框零垂直跳变契约，插件市场与 WebView 页各自托管过渡，均直接归零。
+		if next.mode != "rail" || a.extUI == nil || !a.extUI.IsNativeRailPage(next.railID) {
+			pageReveal.Reset()
+			return
+		}
+		pageReveal.Trigger(1, a.ReduceMotion())
+	})
 	mainFrame.Children(func() {
-		ui.DynamicOn(pageMemo.Get, func(pk pageKey) {
-			switch pk.mode {
-			case "ext":
-				turnhost.BuildExtensionsHubPage(&a.App, &a.turnHost)
-			case "rail":
-				ui.DynamicOn(func() [2]float32 {
-					g := vs.geomMemo.Get()
-					return [2]float32{g.frameInnerW, g.stageH}
-				}, func(sz [2]float32) {
-					m := locales.In(ui.Untrack(ui.Current().Locale))
-					if a.extUI != nil && a.extUI.HasRailPage(pk.railID) {
-						ui.Box().Key("plugin-rail-page-"+pk.railID).Style(
-							s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
-							s.Background(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.Shell })),
-						).Children(func() { a.extUI.BuildRailPage(m, pk.railID, sz[0], sz[1]) })
-					}
-				})
-			default:
-				a.buildStageBodySlot(palRes, vs.stageW, vs.stageFrozen, vs.stageVeilProgress, func() {
-					panelframe.BuildMainStageLayout(&a.App, &a.panels.frame, panelframe.MainStageLayout{
-						StageH: vs.stageH, PanelProgress: vs.panelProgress, MaxProgress: vs.maxProgress,
-						Stacked: vs.singleStacked, Compact: vs.narrowDrawer,
-					}, func() { a.buildChatStageContent(palRes, inCardChatTop, vs.geomMemo) })
-				})
-				ui.Show(func() bool { return !vs.singleStacked() }, func() {
-					panelframe.BuildPanelLive(&a.App, &a.panels.frame, panelframe.PanelLiveLayout{
-						InnerPanelW:   func() float32 { return vs.geomMemo.Get().geom.TargetInnerW },
-						PanelProgress: vs.panelProgress, MaxProgress: vs.maxProgress,
-						InCardHeader: vs.hasHeaderBar, Compact: vs.narrowDrawer,
-						ToggleRightPad: func() float32 { return vs.layoutMemo.Get().panelTogglePad },
+		ui.Row().Key("main-stage-reveal-host").Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0), pageReveal.Attr()).Children(func() {
+			ui.DynamicOn(pageMemo.Get, func(pk pageKey) {
+				switch pk.mode {
+				case "ext":
+					turnhost.BuildExtensionsHubPage(&a.App, &a.turnHost)
+				case "rail":
+					ui.DynamicOn(func() [2]float32 {
+						g := vs.geomMemo.Get()
+						return [2]float32{g.frameInnerW, g.stageH}
+					}, func(sz [2]float32) {
+						m := locales.In(ui.Untrack(ui.Current().Locale))
+						if a.extUI != nil && a.extUI.HasRailPage(pk.railID) {
+							ui.Box().Key("plugin-rail-page-"+pk.railID).Style(
+								s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
+								s.Background(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.Shell })),
+							).Children(func() { a.extUI.BuildRailPage(m, pk.railID, sz[0], sz[1]) })
+						}
 					})
-				})
-			}
+				default:
+					a.buildStageBodySlot(palRes, vs.stageW, vs.stageFrozen, vs.stageVeilProgress, func() {
+						panelframe.BuildMainStageLayout(&a.App, &a.panels.frame, panelframe.MainStageLayout{
+							StageH: vs.stageH, PanelProgress: vs.panelProgress, MaxProgress: vs.maxProgress,
+							Stacked: vs.singleStacked, Compact: vs.narrowDrawer,
+						}, func() { a.buildChatStageContent(palRes, inCardChatTop, vs.geomMemo) })
+					})
+					ui.Show(func() bool { return !vs.singleStacked() }, func() {
+						panelframe.BuildPanelLive(&a.App, &a.panels.frame, panelframe.PanelLiveLayout{
+							InnerPanelW:   func() float32 { return vs.geomMemo.Get().geom.TargetInnerW },
+							PanelProgress: vs.panelProgress, MaxProgress: vs.maxProgress,
+							InCardHeader: vs.hasHeaderBar, Compact: vs.narrowDrawer,
+							ToggleRightPad: func() float32 { return vs.layoutMemo.Get().panelTogglePad },
+						})
+					})
+				}
+			})
 		})
 		ui.Show(func() bool { return pageMemo.Get().mode != "chat" }, func() {
 			ui.Row().Key("non-chat-approval-float").Style(

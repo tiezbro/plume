@@ -207,6 +207,19 @@ func (a *ExternalUIAdapter) HasRailPage(pageID string) bool {
 	return ok
 }
 
+// IsNativeRailPage 报告目标独立主舞台页是否由内置原生视图承载（非外置 WKWebView OpHole）。
+func (a *ExternalUIAdapter) IsNativeRailPage(pageID string) bool {
+	if a == nil || a.cfg.Manager == nil {
+		return false
+	}
+	e, ok := a.findSlot(pluginapi.UISlotPage, strings.TrimSpace(pageID))
+	if !ok {
+		return false
+	}
+	_, hasNative := a.cfg.Manager.LookupNativeView(e)
+	return hasNative
+}
+
 // BuildRailPage 渲染目标插件独立主舞台页面：内置可信槽位命中注册键时渲染原生 Go 视图，外置插件挂载隔离 HTML。
 func (a *ExternalUIAdapter) BuildRailPage(_ locales.Messages, pageID string, width, height float32) {
 	if e, ok := a.findSlot(pluginapi.UISlotPage, pageID); ok {

@@ -16,9 +16,9 @@ import (
 const marketTabSlideSettleThreshold = float64(0.9985)
 
 var (
-	// marketTabSlideSpring 对齐侧栏主体切换：280ms 临界阻尼弹簧（零过冲），推拉沉稳干脆。
+	// marketTabSlideSpring 与一/二级滑动指示器同频：240ms 临界阻尼弹簧（零过冲），推拉干脆利落。
 	marketTabSlideSpring = ui.SpringOptions{
-		Duration: 280 * time.Millisecond,
+		Duration: 240 * time.Millisecond,
 		Bounce:   0,
 	}
 	marketTabSlideSettle = marketTabSlideSpring.SettleTime()
@@ -209,7 +209,8 @@ func BuildTabSlideLayout(
 		if inTx != 0 && inAlpha > 0.996 {
 			inAlpha = 0.996
 		}
-		outAlpha := max(float32(0), 1-0.45*prog)
+		// 退场层在滑行 74% 前彻底淡出归零，避免末段归位期旧页卡片边框露在视口左缘。
+		outAlpha := max(float32(0), 1-1.35*prog)
 		st.lastInTx = inTx
 		outTxSig.Set(outTx)
 		inTxSig.Set(inTx)

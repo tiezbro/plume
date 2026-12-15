@@ -217,71 +217,84 @@ func BuildPluginSourceCard(
 
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
+	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	id := src.ID
-	card := ui.Row().Key("ext-plugin-src-"+id).Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(92),
-		s.Padding(theme.Space12, theme.Space12+2), s.Gap(theme.Space12),
-		s.Radius(func() float32 { return r.Get().RCard }), s.Align(s.Start),
-		CardInteractiveStyle(false),
+	var openDetail func()
+	if cb.OnOpenDetail != nil {
+		openDetail = func() { cb.OnOpenDetail(id) }
+	}
+	card := ui.Column().Key("ext-plugin-src-"+id).Group().Style(
+		s.Width(s.Fill), s.Height(ArcGalleryCardH),
+		s.Padding(16, 18, 14, 18),
+		s.Radius(func() float32 { return r.Get().RCard }),
+		ArcGalleryCardStyle(nil),
 	)
 	card.Children(func() {
-		BuildEntryIcon(id, st.Market.IconForEntryOrID(id, src.Dir, ""), 40, r.Peek().RBtn, false)
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-				titleSpec := primitive.ClickableBoxSpec{
-					Key:        "ext-plugin-src-open-" + id,
-					Label:      func() string { return id },
-					Tone:       primitive.ToneBare,
-					ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
-					Children: func(_ primitive.InteractiveState) {
-						ui.Text(id).Style(
-							s.Font("monospace"), s.FontSize(theme.FontTitle), s.FontWeight(theme.WeightMedium),
-							s.TextColor(ink), s.SingleLine(true), s.Width(s.Fill),
-						)
-					},
-				}
-				if cb.OnOpenDetail != nil {
-					titleSpec.OnClick = func() { cb.OnOpenDetail(id) }
-				} else {
-					titleSpec.ExtraStyle = append(titleSpec.ExtraStyle, s.Cursor(s.CursorDefault))
-				}
-				primitive.ClickableBox(titleSpec)
-				display.Badge(display.BadgeSpec{Text: originFn, Tone: display.BadgeInfo})
+		// Band 1：左上 22×22 精致小图标，右上无框来源微标与覆盖提示。
+		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
+			BuildGalleryIcon(id, st.Market.IconForEntryOrID(id, src.Dir, ""), nil)
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
 				if shadowsMarket {
-					display.Badge(display.BadgeSpec{
-						Text: locales.ExtMarketOverridesMarket,
-						Tone: display.BadgeWarning,
-					})
+					BuildGalleryMetaTag(r, icons.Layers, locales.ExtMarketOverridesMarket, func(cur theme.Palette) s.Color { return cur.Warning }, false)
 				}
+				BuildGalleryMetaTag(r, icons.Box, originFn, func(cur theme.Palette) s.Color { return cur.Accent }, false)
 			})
+		})
+
+		// Band 2：左对齐标题与 2 行路径/兼容说明。
+		ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 0, 0), s.Gap(5)).Children(func() {
+			titleSpec := primitive.ClickableBoxSpec{
+				Key:       "ext-plugin-src-open-" + id,
+				Label:     func() string { return id },
+				Tone:      primitive.ToneBare,
+				FillWidth: true,
+				Align:     s.Stretch,
+				OnClick:   openDetail,
+				Children: func(_ primitive.InteractiveState) {
+					ui.Text(id).Style(
+						s.Font("monospace"), s.FontSize(arcGalleryTitle), s.FontWeight(theme.WeightSemibold),
+						s.TextColor(ink), s.SingleLine(true), s.Width(s.Fill),
+					)
+				},
+			}
+			if openDetail == nil {
+				titleSpec.ExtraStyle = []s.Attr{s.Cursor(s.CursorDefault)}
+			}
+			primitive.ClickableBox(titleSpec)
+
 			detail := src.Dir
 			if src.SDKCompat.Notice != "" {
 				detail = src.SDKCompat.Notice
 			}
 			if detail != "" {
-				if cb.OnOpenDetail != nil {
+				if openDetail != nil {
 					primitive.ClickableBox(primitive.ClickableBoxSpec{
 						Key:       "ext-plugin-src-desc-" + id,
 						Label:     func() string { return locales.ExtMarketViewDetailNamed(id) },
 						Tone:      primitive.ToneBare,
 						FillWidth: true,
 						Align:     s.Stretch,
-						OnClick:   func() { cb.OnOpenDetail(id) },
+						OnClick:   openDetail,
 						Children: func(_ primitive.InteractiveState) {
-							ui.Text(detail).Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.MaxLines(2), s.Width(s.Fill))
+							ui.Text(detail).Style(s.FontSize(theme.FontControl), s.LineHeight(1.48), s.TextColor(inkMuted), s.MaxLines(2), s.Width(s.Fill))
 						},
 					})
 				} else {
-					ui.Text(detail).Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.MaxLines(2))
+					ui.Text(detail).Style(s.FontSize(theme.FontControl), s.LineHeight(1.48), s.TextColor(inkMuted), s.MaxLines(2))
 				}
 			}
+		})
+
+		// Band 3：留白 + 底栏（左来源元信息，右本地卸载操作悬停/聚焦浮现）。
+		ui.Spacer().Style(s.MinHeight(12))
+		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
+			BuildGalleryMetaTag(r, icons.Folder, func() string { return string(src.Origin) }, nil, true)
 			if src.Origin == coremarket.OriginLocal && cb.OnUninstallLocal != nil {
 				btnLabelFn, btnIcon := locales.ExtMarketUninstallLocal, icons.Trash2
 				if shadowsMarket {
 					btnLabelFn, btnIcon = locales.ExtMarketUninstallLocalRestore, icons.RotateCcw
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Padding(theme.Space4, 0, 0, 0)).Children(func() {
+				BuildGalleryActionReveal("ext-plugin-src-act-"+id, false, func() {
 					action.Button(action.ButtonSpec{
 						Key:   "ext-plugin-uninstall-local-" + id,
 						Label: btnLabelFn,

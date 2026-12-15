@@ -12,6 +12,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/edgefade"
+	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/pluginsurface"
@@ -126,11 +127,15 @@ func BuildSidebarWithDeps(v pluginsurface.View, deps SidebarDeps) {
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
 
 	ui.Column().Key(kp+"pr-sidebar-root").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		isInitLoading := func() bool {
+			_ = ws.revSig.Get()
+			return ws.isInitialLoading(v.Call != nil)
+		}
 		// 1. 顶部固定区：未登录添加胶囊、刷新/设置行、常驻保焦搜索框、三态筛选条、多账号切换胶囊。
 		ui.Column().Key(kp+"pr-sidebar-top").Style(
 			s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 10, 4, 10), s.Gap(6),
 		).Children(func() {
-			ui.Show(func() bool { return !hasAcctsMemo.Get() }, func() {
+			ui.Show(func() bool { return !isInitLoading() && !hasAcctsMemo.Get() }, func() {
 				buildSidebarAddAccountCapsule(r, kp, v, ws, isDisposed)
 			})
 			ui.Show(hasAcctsMemo.Get, func() {
@@ -160,68 +165,85 @@ func BuildSidebarWithDeps(v pluginsurface.View, deps SidebarDeps) {
 			},
 		}, func() {
 			ui.Column().Key(kp+"pr-list-body").Style(s.Width(s.Fill), s.Padding(6, 10, 8, 10)).Children(func() {
-				ui.Show(func() bool { return !hasAcctsMemo.Get() }, func() {
-					ui.Column().Key(kp+"pr-sidebar-signed-out").Style(
-						s.Width(s.Fill), s.Padding(24, 8), s.Gap(6), s.Align(s.Center),
-					).Children(func() {
-						ui.Text(prWSLocFn(locales.Messages.PrEmptyNoAccountsTitle)).Style(
-							s.FontSize(13), s.LineHeight(1.5), s.TextColor(inkFaint), s.TextAlign(s.Center),
-						)
-						ui.Text(prWSLocFn(locales.Messages.PrHostsSupported)).Style(
-							s.FontSize(11.5), s.LineHeight(1.45), s.TextColor(inkFaint), s.TextAlign(s.Center),
-						)
-					})
-				})
-				ui.DynamicOn(func() string { return listSnapMemo.Get().firstErr }, func(errMsg string) {
-					if errMsg == "" {
-						return
-					}
-					ui.Box().Key(kp+"pr-acct-err-notice").Style(
-						s.Width(s.Fill), s.Margin(0, 0, 8, 0), s.Padding(6, 10), s.BorderWidth(1),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(s.Radius(cur.RBtn), s.BorderColor(cur.Line))
-						}),
-					).Children(func() {
-						ui.Text(errMsg).Style(s.FontSize(11.5), s.TextColor(danger), s.LineHeight(1.45))
-					})
-				})
-				listEmptyFn := func() bool {
-					st := listSnapMemo.Get()
-					return st.hasAccts && st.totalVisible == 0 && !st.loading
-				}
-				ui.Show(listEmptyFn, func() {
-					ui.Column().Key(kp+"pr-sidebar-empty").Style(
-						s.Width(s.Fill), s.Padding(24, 8), s.Align(s.Center),
-					).Children(func() {
-						ui.Text(prWSLocFn(locales.Messages.PrEmptyListTitle)).Style(
-							s.FontSize(13), s.LineHeight(1.625), s.TextColor(inkFaint), s.TextAlign(s.Center),
-						)
-					})
-				})
+				feedback.SkeletonCrossFade(feedback.SkeletonCrossFadeSpec{
+					Key:     kp + "pr-sidebar-cf",
+					Reduced: reducedFn,
+					Loading: func() bool {
+						if isInitLoading() {
+							return true
+						}
+						st := listSnapMemo.Get()
+						return st.hasAccts && st.loading && !ws.listLoaded && st.totalVisible == 0
+					},
+					OverlayBg: func(cur theme.Palette) s.Color { return cur.Sidebar },
+					Skeleton: func() {
+						buildPRSidebarSkeleton(kp + "pr-sidebar-sk")
+					},
+					Content: func() {
+						ui.Show(func() bool { return !hasAcctsMemo.Get() }, func() {
+							ui.Column().Key(kp+"pr-sidebar-signed-out").Style(
+								s.Width(s.Fill), s.Padding(24, 8), s.Gap(6), s.Align(s.Center),
+							).Children(func() {
+								ui.Text(prWSLocFn(locales.Messages.PrEmptyNoAccountsTitle)).Style(
+									s.FontSize(13), s.LineHeight(1.5), s.TextColor(inkFaint), s.TextAlign(s.Center),
+								)
+								ui.Text(prWSLocFn(locales.Messages.PrHostsSupported)).Style(
+									s.FontSize(11.5), s.LineHeight(1.45), s.TextColor(inkFaint), s.TextAlign(s.Center),
+								)
+							})
+						})
+						ui.DynamicOn(func() string { return listSnapMemo.Get().firstErr }, func(errMsg string) {
+							if errMsg == "" {
+								return
+							}
+							ui.Box().Key(kp+"pr-acct-err-notice").Style(
+								s.Width(s.Fill), s.Margin(0, 0, 8, 0), s.Padding(6, 10), s.BorderWidth(1),
+								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+									return s.Of(s.Radius(cur.RBtn), s.BorderColor(cur.Line))
+								}),
+							).Children(func() {
+								ui.Text(errMsg).Style(s.FontSize(11.5), s.TextColor(danger), s.LineHeight(1.45))
+							})
+						})
+						listEmptyFn := func() bool {
+							st := listSnapMemo.Get()
+							return st.hasAccts && st.totalVisible == 0 && !st.loading
+						}
+						ui.Show(listEmptyFn, func() {
+							ui.Column().Key(kp+"pr-sidebar-empty").Style(
+								s.Width(s.Fill), s.Padding(24, 8), s.Align(s.Center),
+							).Children(func() {
+								ui.Text(prWSLocFn(locales.Messages.PrEmptyListTitle)).Style(
+									s.FontSize(13), s.LineHeight(1.625), s.TextColor(inkFaint), s.TextAlign(s.Center),
+								)
+							})
+						})
 
-				onRowSelected := func() {
-					if ic.Drawer && deps.CloseDrawer != nil {
-						deps.CloseDrawer()
-					}
-				}
-				emitGroup := func(group prWSGroup, titleFn func() string, emphasize bool, isFirstFn func() bool) {
-					ui.Show(func() bool { return len(listSnapMemo.Get().visible.itemsOf(group)) > 0 }, func() {
-						buildPRGroupSection(
-							r, c, kp, ws, v.Call, isDisposed, onRowSelected,
-							group, titleFn, emphasize, isFirstFn,
-							listSnapMemo, ic.VibrantOuter, scroll, scrollTopY, reducedFn,
-						)
-					})
-				}
-				emitGroup(prGroupWaitingReview, prWSLocFn(locales.Messages.PrGroupWaitingReview), true, func() bool {
-					return true
-				})
-				emitGroup(prGroupAuthored, prWSLocFn(locales.Messages.PrGroupAuthored), false, func() bool {
-					return len(listSnapMemo.Get().visible.waitingReview) == 0
-				})
-				emitGroup(prGroupReviewed, prWSLocFn(locales.Messages.PrGroupReviewed), false, func() bool {
-					vis := listSnapMemo.Get().visible
-					return len(vis.waitingReview) == 0 && len(vis.authored) == 0
+						onRowSelected := func() {
+							if ic.Drawer && deps.CloseDrawer != nil {
+								deps.CloseDrawer()
+							}
+						}
+						emitGroup := func(group prWSGroup, titleFn func() string, emphasize bool, isFirstFn func() bool) {
+							ui.Show(func() bool { return len(listSnapMemo.Get().visible.itemsOf(group)) > 0 }, func() {
+								buildPRGroupSection(
+									r, c, kp, ws, v.Call, isDisposed, onRowSelected,
+									group, titleFn, emphasize, isFirstFn,
+									listSnapMemo, ic.VibrantOuter, scroll, scrollTopY, reducedFn,
+								)
+							})
+						}
+						emitGroup(prGroupWaitingReview, prWSLocFn(locales.Messages.PrGroupWaitingReview), true, func() bool {
+							return true
+						})
+						emitGroup(prGroupAuthored, prWSLocFn(locales.Messages.PrGroupAuthored), false, func() bool {
+							return len(listSnapMemo.Get().visible.waitingReview) == 0
+						})
+						emitGroup(prGroupReviewed, prWSLocFn(locales.Messages.PrGroupReviewed), false, func() bool {
+							vis := listSnapMemo.Get().visible
+							return len(vis.waitingReview) == 0 && len(vis.authored) == 0
+						})
+					},
 				})
 			})
 		})

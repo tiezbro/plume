@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -598,5 +599,76 @@ func TestSafeHTTPClientAllowsTUNFakeIPForPublicDomainsAndBlocksLiteralFakeIP(t *
 		if _, err := client.Get(blocked); err == nil || !strings.Contains(err.Error(), "SSRF") {
 			t.Fatalf("字面非公网地址 %q 必须继续被 SSRF 拦下，got=%v", blocked, err)
 		}
+	}
+}
+
+func TestRevalidateCatalogIncremental304AndDeltaUpdate(t *testing.T) {
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	var (
+		mu      sync.Mutex
+		etag    = `"v1"`
+		entries = []map[string]any{
+			{
+				"id": "p-alpha", "name": "Alpha", "kind": "plugin", "version": "1.0.0",
+				"runtime": "native-bin", "protocolVersion": 2,
+				"builds": map[string]any{"any": map[string]any{"path": "pkgs/a.tgz", "sha256": sha, "size": 100}},
+			},
+		}
+		hits int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		hits++
+		if r.Header.Get("If-None-Match") == etag {
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		raw, _ := json.Marshal(map[string]any{"registryVersion": 2, "entries": entries})
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	client := NewClient(ClientOptions{
+		CatalogURL: srv.URL + "/registry-v2.json",
+		Clock:      func() time.Time { return now },
+	})
+
+	// 1. 首次冷拉：返回条目并记录 ETag。
+	snap1, changed1, err := client.RevalidateCatalog(context.Background(), false)
+	if err != nil || !changed1 || len(snap1.Entries) != 1 {
+		t.Fatalf("首次增量拉取应返回 1 条目且 changed=true，got len=%d changed=%v err=%v", len(snap1.Entries), changed1, err)
+	}
+
+	// 2. 防抖窗口内（10s < 30s）：零网络直接短路返回 changed=false。
+	now = now.Add(10 * time.Second)
+	_, changedDebounce, err := client.RevalidateCatalog(context.Background(), false)
+	if err != nil || changedDebounce || hits != 1 {
+		t.Fatalf("30s 防抖内不应发请求，hits=%d changed=%v err=%v", hits, changedDebounce, err)
+	}
+
+	// 3. 超过防抖窗口且服务端返回 304 Not Modified：changed=false，保留已有快照。
+	now = now.Add(RevalidateMinInterval + time.Second)
+	snap304, changed304, err := client.RevalidateCatalog(context.Background(), false)
+	if err != nil || changed304 || hits != 2 || len(snap304.Entries) != 1 {
+		t.Fatalf("命中 304 应返回 changed=false 且保留快照，hits=%d changed=%v len=%d err=%v", hits, changed304, len(snap304.Entries), err)
+	}
+
+	// 4. 远端新增条目并推进 ETag：再次增量校验返回 changed=true 并包含新条目。
+	mu.Lock()
+	etag = `"v2"`
+	entries = append(entries, map[string]any{
+		"id": "p-beta", "name": "Beta", "kind": "plugin", "version": "1.1.0",
+		"runtime": "native-bin", "protocolVersion": 2,
+		"builds": map[string]any{"any": map[string]any{"path": "pkgs/b.tgz", "sha256": sha, "size": 100}},
+	})
+	mu.Unlock()
+	now = now.Add(RevalidateMinInterval + time.Second)
+	snap2, changed2, err := client.RevalidateCatalog(context.Background(), false)
+	if err != nil || !changed2 || len(snap2.Entries) != 2 {
+		t.Fatalf("远端发布新条目后增量校验应返回 2 条目且 changed=true，got len=%d changed=%v err=%v", len(snap2.Entries), changed2, err)
 	}
 }

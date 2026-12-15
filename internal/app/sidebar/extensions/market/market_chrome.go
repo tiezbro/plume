@@ -10,30 +10,29 @@ import (
 
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/infra/locales"
-	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
-	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
 // 插件市场字阶（主分类页签对齐全站独立页 FontH1=20，详情标题=21，正文=14，辅助=13，说明=12）。
 const (
-	marketFontDisplay float32 = theme.FontH1
-	marketFontHeading float32 = 21
-	marketFontLabel   float32 = theme.FontTitle
-	marketFontDetail  float32 = theme.FontControl
-	marketFontCaption float32 = theme.FontCaption
+	marketFontDisplay       float32 = theme.FontH1
+	marketFontHeading       float32 = 21
+	marketFontLabel         float32 = theme.FontTitle
+	marketFontDetail        float32 = theme.FontControl
+	marketFontCaption       float32 = theme.FontCaption
+	marketPrimaryActionMinW float32 = 128
 )
 
-// KindHeaderSpec 配置「插件市场」页头的三类文案、右侧工具栏动作与响应式读源。
+// KindHeaderSpec 配置「插件市场」页头的三类文案、展开式搜索索引、浅色胶囊连体按钮组动作与响应式读源。
 type KindHeaderSpec struct {
 	TabPluginsLabel    func() string
 	TabSkillsLabel     func() string
 	TabConnectorsLabel func() string
 	SearchPlaceholder  func() string
 	ClearSearchLabel   func() string
-	RefreshLabel       func() string
 	AddSkillLabel      func() string
 	AddConnectorLabel  func() string
 	PersonalLabel      func() string
@@ -43,24 +42,26 @@ type KindHeaderSpec struct {
 	OpenSkillDirLabel  func() string
 	OpenSkillDirDetail func() string
 
-	Projects       func() []stateext.ProjectOption
-	LoadingCatalog bool
-	ShowRefresh    func() bool
-	ShowProject    func() bool
-	ShowAddSkill   func() bool
-	ShowAddConn    func() bool
-	ShowNewPlugin  func() bool
-	OutdatedCount  func() int
+	Projects          func() []stateext.ProjectOption
+	LoadingCatalog    bool
+	ShowProject       func() bool
+	ShowAddSkill      func() bool
+	ShowAddConn       func() bool
+	ShowNewPlugin     func() bool
+	OutdatedCount     func() int
+	SearchItems       func(tab stateext.HubTab) []form.ExpandingSearchItem
+	SearchSuggestions func(tab stateext.HubTab) []form.ExpandingSearchItem
 
-	OnSelectTab       func(tab stateext.HubTab)
-	OnRefresh         func()
-	OnSelectProject   func(path string)
-	OnWriteSkill      func()
-	OnOpenSkillDir    func()
-	OnAddConnector    func()
-	OnCreatePlugin    func()
-	OnPickLocalPlugin func()
-	OnUpdateAll       func()
+	OnSelectTab             func(tab stateext.HubTab)
+	OnSelectSearchItem      func(tab stateext.HubTab, item form.ExpandingSearchItem)
+	OnSelectProject         func(path string)
+	OnWriteSkill            func()
+	OnOpenSkillDir          func()
+	OnAddConnector          func()
+	OnToggleConnectorFilter func()
+	OnCreatePlugin          func()
+	OnPickLocalPlugin       func()
+	OnUpdateAll             func()
 }
 
 // BuildBreadcrumbs 绘制窗口顶行（或无顶栏兜底）面包屑：「插件市场 › 分类 [› 名称]」。
@@ -180,213 +181,210 @@ func labelReader(fn func() string) func() string {
 	return func() string { return "" }
 }
 
-// BuildKindHeader 渲染 Electron KindTabs 大标题字页头（插件 / 技能 / 连接器）与右端工具条。
+// BuildKindHeader 渲染一级大标题滑动 Tabs（插件 / 技能 / 连接器）与右端零跳动 Arc 两件套（展开式搜索正圆 + 浅色全圆角胶囊连体按钮组）。
 func BuildKindHeader(st *stateext.HubState, spec KindHeaderSpec) {
 	if st == nil {
 		return
 	}
-	r := theme.Reader()
 	sig, _ := AcquireHubSignals(st)
-	tabs := []struct {
-		id    stateext.HubTab
-		label func() string
-	}{
-		{stateext.TabPlugins, labelReader(spec.TabPluginsLabel)},
-		{stateext.TabSkills, labelReader(spec.TabSkillsLabel)},
-		{stateext.TabConnectors, labelReader(spec.TabConnectorsLabel)},
-	}
-
-	boolOf := func(fn func() bool) func() bool {
-		return func() bool {
-			_ = sig.ActiveTab.Get()
-			_ = sig.Rev.Get()
-			if fn != nil {
-				return fn()
-			}
-			return false
-		}
+	tabItems := []form.TabItem{
+		{ID: string(stateext.TabPlugins), Key: "market-kind-tab-" + string(stateext.TabPlugins), Label: labelReader(spec.TabPluginsLabel)},
+		{ID: string(stateext.TabSkills), Key: "market-kind-tab-" + string(stateext.TabSkills), Label: labelReader(spec.TabSkillsLabel)},
+		{ID: string(stateext.TabConnectors), Key: "market-kind-tab-" + string(stateext.TabConnectors), Label: labelReader(spec.TabConnectorsLabel)},
 	}
 
 	ui.Row().Key("market-kind-header").Style(
-		s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space16), s.Padding(theme.Space20, 0, theme.Space16, 0),
+		s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space16), s.Padding(theme.Space20, 0, theme.Space16, 0),
 	).Children(func() {
-		ui.Row().Key("market-kind-tabs").Style(s.Align(s.Center), s.Gap(theme.Space20), s.NoShrink(true)).Children(func() {
-			for _, t := range tabs {
-				tab := t
-				activeFn := func() bool { return sig.ActiveTab.Get() == tab.id }
-				primitive.ClickableBox(primitive.ClickableBoxSpec{
-					Key:        "market-kind-tab-" + string(tab.id),
-					Label:      tab.label,
-					Tone:       primitive.ToneBare,
-					Padding:    s.Padding(theme.Space2, 0),
-					ExtraStyle: []s.Attr{theme.LivePressMotion()},
-					OnClick: func() {
-						st.SetTab(tab.id)
-						sig.SyncFromState()
-						if spec.OnSelectTab != nil {
-							spec.OnSelectTab(tab.id)
-						}
-					},
-					Children: func(_ primitive.InteractiveState) {
-						ui.Text(tab.label).Style(
-							s.FontSize(marketFontDisplay), s.FontWeight(s.Weight(theme.WeightSemibold)),
-							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								return s.Of(
-									s.TextColor(cur.InkFaint),
-									s.GroupHover(s.TextColor(cur.InkMuted)),
-									s.When(activeFn, s.TextColor(cur.Ink)),
-									theme.HoverAttr(cur.Animating),
-								)
-							}),
-							s.SingleLine(true),
-						)
-					},
-				})
-			}
+		form.TabStrip(form.TabStripSpec{
+			Key:        "market-kind-tabs",
+			Variant:    form.TabVariantUnderline,
+			Items:      tabItems,
+			FontSize:   marketFontDisplay,
+			FontWeight: theme.WeightSemibold,
+			Gap:        theme.Space20,
+			ActiveID:   func() string { return string(sig.ActiveTab.Get()) },
+			OnSelect: func(id string) {
+				next := stateext.NormalizeHubTab(stateext.HubTab(id))
+				st.SetTab(next)
+				sig.SyncFromState()
+				if spec.OnSelectTab != nil {
+					spec.OnSelectTab(next)
+				}
+			},
 		})
 
 		ui.Spacer().Style(s.MinWidth(theme.Space8))
 
+		// 右侧工具条采用两件套右端锚定布局（ExpandingSearch 向左生长至 Spacer 留白区 + 固定宽浅色胶囊 ButtonGroup），
+		// 任意页签、筛选态切换与搜索框展开/收起下按钮组几何坐标与高度零漂移；刷新改由重进页面静默增量校验承担。
 		ui.Row().Key("market-kind-trailing").Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
-			buildSearchField(st, sig, spec)
-			ui.Show(boolOf(spec.ShowProject), func() {
-				buildProjectScopeButton(st, sig, spec)
-			})
-			ui.Show(func() bool {
-				return spec.OnRefresh != nil && boolOf(spec.ShowRefresh)()
-			}, func() {
-				action.IconButton(action.IconSpec{
-					Key:      "market-refresh",
-					Icon:     icons.RefreshCw,
-					Label:    labelReader(spec.RefreshLabel),
-					Tooltip:  labelReader(spec.RefreshLabel),
-					Size:     theme.HeightForm,
-					IconSize: 14,
-					Radius:   r.Peek().RBtn,
-					Tone:     action.IconToneMuted,
-					OnClick: func() {
-						st.ActionError = ""
-						st.ActionNotice = ""
-						sig.SyncFromState()
-						spec.OnRefresh()
-					},
-				})
-			})
-			ui.Show(boolOf(spec.ShowAddSkill), func() {
-				buildAddSkillButton(st, sig, spec)
-			})
-			ui.Show(func() bool {
-				return spec.OnAddConnector != nil && boolOf(spec.ShowAddConn)()
-			}, func() {
-				action.Button(action.ButtonSpec{
-					Key:   "market-add-connector",
-					Label: labelReader(spec.AddConnectorLabel),
-					Icon:  icons.Plus,
-					Tone:  action.TonePrimary,
-					Size:  action.SizeXL,
-					OnClick: func() {
-						st.Market.CloseMenu()
-						sig.SyncFromState()
-						spec.OnAddConnector()
-					},
-				})
-			})
-			ui.Show(func() bool {
-				_ = sig.ActiveTab.Get()
-				_ = sig.Rev.Get()
-				if spec.OnUpdateAll == nil || spec.OutdatedCount == nil {
-					return false
-				}
-				return spec.OutdatedCount() > 0
-			}, func() {
-				action.Button(action.ButtonSpec{
-					Key:     "market-update-all",
-					Label:   locales.ExtMarketUpdateAll,
-					Icon:    icons.Download,
-					Tone:    action.ToneAccent,
-					Size:    action.SizeXL,
-					OnClick: spec.OnUpdateAll,
-				})
-			})
-			ui.Show(func() bool {
-				return (spec.OnCreatePlugin != nil || spec.OnPickLocalPlugin != nil) &&
-					boolOf(spec.ShowNewPlugin)()
-			}, func() {
-				buildNewPluginButton(st, sig, spec)
-			})
+			buildExpandingSearchField(st, sig, spec)
+			buildKindActionButtonGroup(st, sig, spec)
 		})
 	})
 }
 
-func buildSearchField(st *stateext.HubState, sig *HubSignals, spec KindHeaderSpec) {
-	r := theme.Reader()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	ui.DynamicOn(sig.ActiveTab.Get, func(tab stateext.HubTab) {
-		queryPtr := st.QueryPtr(tab)
-		focusPtr := st.FocusFieldPtr(tab)
-		handlePtr := st.SearchHandleFor(tab)
-		focusTag := stateext.SearchFocusTag(tab)
-		querySig := sig.QuerySignal(tab)
-		focusSig := sig.FocusSignal(tab)
-		ui.Watch(focusSig.Get, func(cur, _ string) {
-			*focusPtr = cur
-		})
-		placeholder := labelReader(spec.SearchPlaceholder)
+const marketExpandingSearchFocusTag = "market-expanding-search"
 
-		box := ui.Row().Key("ext-search-box-"+string(tab)).Style(
-			s.Width(220), s.Height(theme.HeightLG), s.Padding(0, theme.Space12), s.Gap(theme.Space6),
-			s.BorderWidth(1), s.Align(s.Center),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(
-					s.Radius(cur.RBtn),
-					s.Background(cur.Card.Alpha(theme.Lerp(0.7, 0.55, cur.DarkMix))),
-					s.BorderColor(cur.LineSoft),
-					s.Hover(s.BorderColor(cur.Line)),
-					s.FocusWithin(s.BorderColor(cur.Accent.Alpha(0.55))),
-					theme.HoverWithAttr(motion.FieldFocusSpec(), cur.Animating),
-				)
-			}),
-		)
-		box.Children(func() {
-			ui.Icon(icons.Search).Style(s.Width(13), s.Height(13), s.TextColor(inkFaint), s.NoShrink(true))
-			ui.TextInputBase(querySig).
-				Placeholder(placeholder).
-				OnChange(func() {
-					*queryPtr = querySig.Peek()
-					sig.Bump()
-				}).
-				OnTextKey(func(k ui.TextKey) bool {
-					if k.Mods == 0 && k.Key == ui.KeyEscape {
-						*focusPtr = ""
-						focusSig.Set("")
-						return true
-					}
-					return false
-				}).
-				Key("ext-search-input-"+string(tab)).
-				Ref(handlePtr).
-				FocusBind(focusSig, focusTag).
-				Label(placeholder).
-				Style(s.PlaceholderColor(inkFaint), s.FontSize(marketFontLabel), s.TextColor(ink), s.Grow(1), s.MinWidth(0)).
-				ContextMenu(func(menu *ui.Menu) { menu.EditItems() })
-			ui.Show(func() bool { return querySig.Get() != "" }, func() {
-				action.IconButton(action.IconSpec{
-					Key:      "ext-search-clear-" + string(tab),
-					Icon:     icons.Close,
-					Label:    labelReader(spec.ClearSearchLabel),
-					Size:     18,
-					IconSize: 11,
-					Radius:   r.Peek().RSM,
-					OnClick: func() {
-						*queryPtr = ""
-						*focusPtr = focusTag
-						querySig.Set("")
-						focusSig.Set(focusTag)
-						sig.Bump()
-					},
-				})
-			})
-		})
+func buildExpandingSearchField(st *stateext.HubState, sig *HubSignals, spec KindHeaderSpec) {
+	placeholder := func() string {
+		_ = sig.ActiveTab.Get()
+		return readLabel(spec.SearchPlaceholder)
+	}
+	initTab := sig.ActiveTab.Peek()
+	activeQuerySig := ui.NewSignal(sig.QuerySignal(initTab).Peek())
+	initFocus := ""
+	if sig.FocusSignal(initTab).Peek() == stateext.SearchFocusTag(initTab) {
+		initFocus = marketExpandingSearchFocusTag
+	}
+	activeFocusSig := ui.NewSignal(initFocus)
+	var (
+		activeInputEl ui.Element
+		syncing       bool
+	)
+
+	syncTabHandle := func(tab stateext.HubTab, el ui.Element) {
+		if h := st.SearchHandleFor(tab); h != nil {
+			*h = el
+		}
+	}
+
+	// 跨页签切换时外壳不重建，将目标页签的独立查询词与焦点平滑同步到桥接信号，三类搜索互不串扰。
+	firstTabWatch := true
+	ui.Watch(sig.ActiveTab.Get, func(tab, prev stateext.HubTab) {
+		if firstTabWatch {
+			firstTabWatch = false
+			return
+		}
+		syncing = true
+		if prev != "" && prev != tab {
+			syncTabHandle(prev, ui.Element{})
+		}
+		syncTabHandle(tab, activeInputEl)
+		activeQuerySig.Set(sig.QuerySignal(tab).Peek())
+		if sig.FocusSignal(tab).Peek() == stateext.SearchFocusTag(tab) {
+			activeFocusSig.Set(marketExpandingSearchFocusTag)
+		} else {
+			activeFocusSig.Set("")
+		}
+		syncing = false
+	})
+
+	// 同步外部代码（如状态恢复、快捷键或测试）写入当前页签查询词与焦点信号的变更。
+	firstExtQ := true
+	ui.Watch(func() string {
+		return sig.QuerySignal(sig.ActiveTab.Get()).Get()
+	}, func(q, _ string) {
+		if firstExtQ {
+			firstExtQ = false
+			return
+		}
+		if syncing || activeQuerySig.Peek() == q {
+			return
+		}
+		syncing = true
+		activeQuerySig.Set(q)
+		syncing = false
+	})
+
+	firstExtF := true
+	ui.Watch(func() string {
+		tab := sig.ActiveTab.Get()
+		return sig.FocusSignal(tab).Get()
+	}, func(tag, _ string) {
+		if firstExtF {
+			firstExtF = false
+			return
+		}
+		if syncing {
+			return
+		}
+		tab := sig.ActiveTab.Peek()
+		want := ""
+		if tag == stateext.SearchFocusTag(tab) {
+			want = marketExpandingSearchFocusTag
+		}
+		if activeFocusSig.Peek() == want {
+			return
+		}
+		syncing = true
+		activeFocusSig.Set(want)
+		syncing = false
+	})
+
+	firstLocalF := true
+	ui.Watch(activeFocusSig.Get, func(tag, _ string) {
+		if firstLocalF {
+			firstLocalF = false
+			return
+		}
+		if syncing {
+			return
+		}
+		tab := sig.ActiveTab.Peek()
+		mapped := ""
+		if tag == marketExpandingSearchFocusTag {
+			mapped = stateext.SearchFocusTag(tab)
+		}
+		syncing = true
+		*st.FocusFieldPtr(tab) = mapped
+		sig.FocusSignal(tab).Set(mapped)
+		syncing = false
+	})
+
+	form.ExpandingSearch(form.ExpandingSearchSpec{
+		Key:                   "ext-search-box",
+		InputKey:              "ext-search-input",
+		ClearKey:              "ext-search-clear",
+		Query:                 activeQuerySig,
+		Label:                 placeholder,
+		Placeholder:           placeholder,
+		ClearLabel:            labelReader(spec.ClearSearchLabel),
+		SuggestionsTitle:      locales.AskUserRecommendedBadge,
+		EmptyTitle:            locales.ExtMarketNoMatchTitle,
+		Height:                theme.HeightLG,
+		ExpandedWidth:         256,
+		MaxResults:            5,
+		FocusSignal:           activeFocusSig,
+		FocusTag:              marketExpandingSearchFocusTag,
+		PreserveQueryOnEscape: true,
+		Items: func() []form.ExpandingSearchItem {
+			tab := sig.ActiveTab.Get()
+			_ = sig.Rev.Get()
+			if spec.SearchItems != nil {
+				return spec.SearchItems(tab)
+			}
+			return nil
+		},
+		Suggestions: func() []form.ExpandingSearchItem {
+			tab := sig.ActiveTab.Get()
+			_ = sig.Rev.Get()
+			if spec.SearchSuggestions != nil {
+				return spec.SearchSuggestions(tab)
+			}
+			return nil
+		},
+		OnInputElement: func(el ui.Element) {
+			activeInputEl = el
+			syncTabHandle(sig.ActiveTab.Peek(), el)
+		},
+		OnChange: func(v string) {
+			if syncing {
+				return
+			}
+			tab := sig.ActiveTab.Peek()
+			syncing = true
+			*st.QueryPtr(tab) = v
+			sig.QuerySignal(tab).Set(v)
+			sig.Bump()
+			syncing = false
+		},
+		OnSelect: func(item form.ExpandingSearchItem) {
+			tab := sig.ActiveTab.Peek()
+			if spec.OnSelectSearchItem != nil {
+				spec.OnSelectSearchItem(tab, item)
+			}
+		},
 	})
 }

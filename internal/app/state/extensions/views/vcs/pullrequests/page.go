@@ -16,7 +16,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/infra/locales"
-	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -175,16 +175,30 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 		s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0),
 		s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })),
 	).Children(func() {
-		ui.DynamicOn(stageMemo.Get, func(sk prStageKey) {
-			if sk.signedOut {
-				buildSignedOutStagePane(r, ws, v, isDisposed)
-				return
-			}
-			if sk.selectedID == "" {
-				buildEmptyDetailPane(r)
-				return
-			}
-			buildDetailPane(r, c, ws, v, deps, sk.selectedID, widthFn, reducedFn, isDisposed)
+		feedback.SkeletonCrossFade(feedback.SkeletonCrossFadeSpec{
+			Key:        "pr-page-cf",
+			FillHeight: true,
+			Reduced:    reducedFn,
+			Loading: func() bool {
+				_ = ws.revSig.Get()
+				return ws.isInitialLoading(v.Call != nil)
+			},
+			Skeleton: func() {
+				buildPRStageSkeleton(r, "pr-stage-sk")
+			},
+			Content: func() {
+				ui.DynamicOn(stageMemo.Get, func(sk prStageKey) {
+					if sk.signedOut {
+						buildSignedOutStagePane(r, ws, v, isDisposed)
+						return
+					}
+					if sk.selectedID == "" {
+						buildEmptyDetailPane(r)
+						return
+					}
+					buildDetailPane(r, c, ws, v, deps, sk.selectedID, widthFn, reducedFn, isDisposed)
+				})
+			},
 		})
 	})
 
@@ -193,47 +207,6 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 		return ws.pendingConfirm != nil
 	}, func() {
 		buildReviewConfirmDialog(r, c, ws, v.Call, isDisposed)
-	})
-}
-
-func buildSignedOutStagePane(
-	r ui.Reader[theme.Palette],
-	ws *prWorkspaceState,
-	v pluginsurface.View,
-	isDisposed func() bool,
-) {
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
-	ui.Column().Key("pr-stage-signed-out").Style(
-		s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
-		s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })),
-		s.Padding(theme.Space24), s.Gap(theme.Space12), s.Align(s.Center), s.Justify(s.Center),
-	).Children(func() {
-		ui.Icon(icons.GitPullRequestArrow).Style(s.Width(24), s.Height(24), s.TextColor(inkFaint))
-		ui.Text(prWSLocFn(locales.Messages.PrEmptyNoAccountsTitle)).Style(
-			s.FontSize(theme.FontTitle), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.TextAlign(s.Center),
-		)
-		ui.Text(prWSLocFn(locales.Messages.PrHostsSupported)).Style(
-			s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.TextAlign(s.Center),
-		)
-		action.Button(action.ButtonSpec{
-			Key:     "pr-stage-open-hosting-settings",
-			Label:   prWSLocFn(locales.Messages.PrEmptyAddAccount),
-			Icon:    icons.UserPlus,
-			Tone:    action.ToneOutline,
-			Size:    action.SizeMD,
-			OnClick: func() { ws.openHostingSettings(v, isDisposed) },
-		})
-		ui.DynamicOn(func() string {
-			_ = ws.revSig.Get()
-			return ws.settingsErr
-		}, func(errMsg string) {
-			if errMsg == "" {
-				return
-			}
-			ui.Text(errMsg).Style(s.FontSize(theme.FontCaption), s.TextColor(danger), s.TextAlign(s.Center))
-		})
 	})
 }
 

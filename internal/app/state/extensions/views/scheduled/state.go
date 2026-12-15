@@ -124,6 +124,7 @@ type pageState struct {
 
 	backendLocaleSig *ui.Signal[string]
 	serverNowSig     *ui.Signal[int64]
+	initialLoadedSig *ui.Signal[bool]
 	loadingSig       *ui.Signal[bool]
 	creatingSig      *ui.Signal[bool]
 	deletingSig      *ui.Signal[bool]
@@ -157,6 +158,7 @@ func newPageState(v pluginsurface.View, c *ui.Context) *pageState {
 		scroll:           ui.NewScrollState(),
 		backendLocaleSig: backendLocale,
 		serverNowSig:     ui.NewSignal(int64(0)),
+		initialLoadedSig: ui.NewSignal(v.Call == nil),
 		loadingSig:       ui.NewSignal(false),
 		creatingSig:      ui.NewSignal(false),
 		deletingSig:      ui.NewSignal(false),

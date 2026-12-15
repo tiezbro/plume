@@ -4,6 +4,7 @@ package ssh
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/edgefade"
+	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/pluginsurface"
@@ -283,26 +285,49 @@ func BuildSidebar(v pluginsurface.View) {
 				return st.handleListKey(snapMemo.Peek(), ev)
 			})
 			listCol.Children(func() {
-				ui.Show(func() bool { return len(snapMemo.Get().ByID) == 0 }, func() {
-					ui.Column().Key(kp+"ssh-sidebar-empty").Style(
-						s.Width(s.Fill), s.Padding(24, 8), s.Align(s.Center),
-					).Children(func() {
-						ui.Text(func() string {
-							m := sidebarMessages(c)
-							if strings.TrimSpace(snapMemo.Get().Query) != "" {
-								return m.ToolSummaryMatchNotFound()
+				feedback.SkeletonCrossFade(feedback.SkeletonCrossFadeSpec{
+					Key:     kp + "ssh-hosts-cf",
+					Reduced: reducedFn,
+					Loading: func() bool {
+						_ = st.ws.hostsRev.Get()
+						return st.view.Call != nil && !st.ws.initialLoaded && len(st.ws.hosts) == 0
+					},
+					OverlayBg: func(cur theme.Palette) s.Color { return cur.Sidebar },
+					Skeleton: func() {
+						ui.Column().Key(kp+"ssh-hosts-sk").Style(s.Width(s.Fill), s.Padding(theme.Space6, 0), s.Gap(theme.Space8)).Children(func() {
+							feedback.Skeleton(feedback.SkeletonSpec{Key: kp + "ssh-sk-hd", Shape: feedback.SkeletonText, Width: s.Px(68), Height: 10})
+							widths := []float32{78, 66, 86, 72, 62}
+							for i, pct := range widths {
+								ui.Row().Key(fmt.Sprintf("%sssh-sk-row-%d", kp, i)).Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+									feedback.Skeleton(feedback.SkeletonSpec{Key: fmt.Sprintf("%sssh-sk-dot-%d", kp, i), Shape: feedback.SkeletonCircle, Height: 10})
+									feedback.Skeleton(feedback.SkeletonSpec{Key: fmt.Sprintf("%sssh-sk-lbl-%d", kp, i), Shape: feedback.SkeletonText, Width: s.Percent(pct), Height: 12})
+								})
 							}
-							return m.SshHostsEmpty()
-						}).Style(
-							s.FontSize(13), s.LineHeight(1.625),
-							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-						)
-					})
-				})
-				ui.Show(func() bool { return len(snapMemo.Get().ByID) > 0 }, func() {
-					ui.For(secKeysMemo, func(k string) string { return k }, func(secKey string) {
-						st.buildHostSectionGroup(secKey, snapMemo, secKeysMemo, applyStickyBg, reducedFn)
-					})
+						})
+					},
+					Content: func() {
+						ui.Show(func() bool { return len(snapMemo.Get().ByID) == 0 }, func() {
+							ui.Column().Key(kp+"ssh-sidebar-empty").Style(
+								s.Width(s.Fill), s.Padding(24, 8), s.Align(s.Center),
+							).Children(func() {
+								ui.Text(func() string {
+									m := sidebarMessages(c)
+									if strings.TrimSpace(snapMemo.Get().Query) != "" {
+										return m.ToolSummaryMatchNotFound()
+									}
+									return m.SshHostsEmpty()
+								}).Style(
+									s.FontSize(13), s.LineHeight(1.625),
+									s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+								)
+							})
+						})
+						ui.Show(func() bool { return len(snapMemo.Get().ByID) > 0 }, func() {
+							ui.For(secKeysMemo, func(k string) string { return k }, func(secKey string) {
+								st.buildHostSectionGroup(secKey, snapMemo, secKeysMemo, applyStickyBg, reducedFn)
+							})
+						})
+					},
 				})
 			})
 		})

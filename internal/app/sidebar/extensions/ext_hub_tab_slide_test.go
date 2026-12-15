@@ -168,9 +168,12 @@ func TestHubTabSlideDirectionAndStaticHeader(t *testing.T) {
 	}
 	skillCol1Rest := hubMustFind(t, tester, "Beta Skill 1")
 	skillCol3Rest := hubMustFind(t, tester, "Beta Skill 3")
-	if math.Abs(float64(skillCol1Rest.X-col1Rest.X)) > 0.5 || math.Abs(float64(skillCol3Rest.X-col3Rest.X)) > 0.5 {
-		t.Fatalf("技能收敛后列 X 应归位对齐：c1=%+v/%+v c3=%+v/%+v", skillCol1Rest, col1Rest, skillCol3Rest, col3Rest)
+	// 技能卡保持横排左图标（相对 Arc 垂直三段插件卡标题缩进固定差值），列宽步距与静止归位均须严格一致。
+	if math.Abs(float64((skillCol3Rest.X-skillCol1Rest.X)-(col3Rest.X-col1Rest.X))) > 0.5 {
+		t.Fatalf("技能收敛后 3 列网格步距应与插件一致：skill=(%.1f..%.1f) plugin=(%.1f..%.1f)", skillCol1Rest.X, skillCol3Rest.X, col1Rest.X, col3Rest.X)
 	}
+	hubStepFrame(tester, 200*time.Millisecond)
+	hubAssertRectNear(t, "技能收敛静止归位", hubMustFind(t, tester, "Beta Skill 1"), skillCol1Rest, 0.5)
 
 	// 2. 继续向右切：技能(1) -> 连接器(2)
 	hubMustClick(t, tester, "连接器")
@@ -306,8 +309,13 @@ func TestHubTabSlideSameTabNoOpAndReducedMotionInstantCut(t *testing.T) {
 		t.Fatal("减弱动效切换后不应残留插件退场层")
 	}
 	skillNow := hubMustFind(t, redTester, "Beta Skill 1")
-	if math.Abs(float64(skillNow.X-redRest.X)) > 0.5 {
-		t.Fatalf("减弱动效切换后技能卡片应即刻对齐列原点：got=%+v rest=%+v", skillNow, redRest)
+	hubStepFrame(redTester, 300*time.Millisecond)
+	hubAssertRectNear(t, "减弱动效切换技能零位移静止", hubMustFind(t, redTester, "Beta Skill 1"), skillNow, 0.5)
+	hubMustClick(t, redTester, "连接器")
+	redTester.Frame()
+	connNow := hubMustFind(t, redTester, "Gamma Connector 1")
+	if math.Abs(float64(connNow.X-redRest.X)) > 0.5 {
+		t.Fatalf("减弱动效切换连接器应即刻对齐同结构插件列原点：got=%+v rest=%+v", connNow, redRest)
 	}
 }
 

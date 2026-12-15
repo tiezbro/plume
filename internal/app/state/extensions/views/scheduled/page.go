@@ -4,6 +4,7 @@ package scheduled
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -157,30 +158,41 @@ func BuildPage(v pluginsurface.View) {
 					// 仅当异步 RPC 操作失败（如网络/存储错误或执行会话不存在）时按需呈现轻量错误条，常态零占位。
 					buildErrorNotice(st)
 
-					// 2. 空态与任务卡片列表：列表用 ui.For 按任务 ID 精准保活，增删其它任务不销毁已有卡片输入框焦点。
-					ui.Show(func() bool { return !hasTasksMemo.Get() }, func() {
-						ui.Column().Key("scheduled-empty-state").Style(
-							s.Width(s.Fill), s.Padding(64, 0), s.Align(s.Center), s.Gap(theme.Space2),
-						).Children(func() {
-							ui.Text(func() string { return st.readCopy().Empty }).Style(
-								s.FontSize(theme.FontControl), s.LineHeight(1.5),
-								s.TextColor(inkFaintCol), s.TextAlign(s.Center),
-							)
-							ui.Text(func() string { return st.readCopy().EmptyHint }).Style(
-								s.FontSize(theme.FontControl), s.LineHeight(1.5),
-								s.TextColor(inkFaintCol), s.TextAlign(s.Center),
-							)
-						})
-					})
-
-					ui.Show(hasTasksMemo, func() {
-						ui.Column().Key("scheduled-list").Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
-							ui.For(taskIDsMemo, func(id string) string { return id }, func(taskID string) {
-								if item, ok := st.taskByID(taskID); ok {
-									buildTaskCard(r, st, item)
-								}
+					// 2. 首屏骨架屏与 180ms 交叉淡出：首次 loadTasks 完成前绝不先误闪「暂无定时任务」空态。
+					feedback.SkeletonCrossFade(feedback.SkeletonCrossFadeSpec{
+						Key: "scheduled-list-cf",
+						Loading: func() bool {
+							return !st.initialLoadedSig.Get()
+						},
+						Skeleton: func() {
+							buildScheduledSkeletonList(r, "scheduled-sk")
+						},
+						Content: func() {
+							ui.Show(func() bool { return !hasTasksMemo.Get() }, func() {
+								ui.Column().Key("scheduled-empty-state").Style(
+									s.Width(s.Fill), s.Padding(64, 0), s.Align(s.Center), s.Gap(theme.Space2),
+								).Children(func() {
+									ui.Text(func() string { return st.readCopy().Empty }).Style(
+										s.FontSize(theme.FontControl), s.LineHeight(1.5),
+										s.TextColor(inkFaintCol), s.TextAlign(s.Center),
+									)
+									ui.Text(func() string { return st.readCopy().EmptyHint }).Style(
+										s.FontSize(theme.FontControl), s.LineHeight(1.5),
+										s.TextColor(inkFaintCol), s.TextAlign(s.Center),
+									)
+								})
 							})
-						})
+
+							ui.Show(hasTasksMemo, func() {
+								ui.Column().Key("scheduled-list").Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
+									ui.For(taskIDsMemo, func(id string) string { return id }, func(taskID string) {
+										if item, ok := st.taskByID(taskID); ok {
+											buildTaskCard(r, st, item)
+										}
+									})
+								})
+							})
+						},
 					})
 				})
 			})
@@ -190,6 +202,37 @@ func BuildPage(v pluginsurface.View) {
 	// 3. 页内浮层：时间选择下拉弹层与删除确认弹窗按各自状态细粒度门控。
 	buildTimeMenuOverlay(st)
 	buildDeleteDialogOverlay(st)
+}
+
+func buildScheduledSkeletonList(r ui.Reader[theme.Palette], prefix string) {
+	cardStyle := theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+		return s.Of(
+			s.Background(cur.Float.MixOklab(cur.Card, cur.DarkMix)),
+			s.BorderColor(cur.LineSoft),
+			s.Radius(cur.RCard),
+		)
+	})
+	ui.Column().Key(prefix).Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
+		for i := range 3 {
+			ui.Column().Key(fmt.Sprintf("%s-card-%d", prefix, i)).Style(
+				s.Width(s.Fill), s.Padding(theme.Space16, theme.Space20), s.Gap(theme.Space12),
+				s.BorderWidth(1), cardStyle,
+			).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+					feedback.Skeleton(feedback.SkeletonSpec{Key: fmt.Sprintf("%s-t-%d", prefix, i), Shape: feedback.SkeletonText, Width: s.Percent(36 + float32(i)*8), Height: 16})
+					ui.Spacer()
+					feedback.Skeleton(feedback.SkeletonSpec{Key: fmt.Sprintf("%s-sw-%d", prefix, i), Shape: feedback.SkeletonPill, Width: s.Px(34), Height: 18})
+				})
+				feedback.SkeletonLines(fmt.Sprintf("%s-p-%d", prefix, i), 2, 12, 8)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+					feedback.Skeleton(feedback.SkeletonSpec{Key: fmt.Sprintf("%s-sch-%d", prefix, i), Shape: feedback.SkeletonRect, Width: s.Px(140), Height: 26, Radius: 6})
+					feedback.Skeleton(feedback.SkeletonSpec{Key: fmt.Sprintf("%s-tm-%d", prefix, i), Shape: feedback.SkeletonRect, Width: s.Px(84), Height: 26, Radius: 6})
+					ui.Spacer()
+					feedback.Skeleton(feedback.SkeletonSpec{Key: fmt.Sprintf("%s-run-%d", prefix, i), Shape: feedback.SkeletonRect, Width: s.Px(68), Height: 26, Radius: 6})
+				})
+			})
+		}
+	})
 }
 
 func buildHeaderAddButton(r ui.Reader[theme.Palette], st *pageState) {

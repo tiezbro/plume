@@ -25,6 +25,7 @@ type sshWorkspace struct {
 	sidebarMounted bool
 
 	stateGen           uint64
+	initialLoaded      bool
 	loadingState       bool
 	stateReloadPending bool
 	stateReloadView    pluginsurface.View
@@ -282,10 +283,16 @@ func (ws *sshWorkspace) loadAllState(v pluginsurface.View, onDone ...func(error)
 			return
 		}
 		ws.loadingState = false
+		ws.initialLoaded = true
 		if err != nil {
 			ws.ReportError(err.Error())
+			bumpRev(ws.hostsRev)
+			bumpRev(ws.sessionsRev)
 		} else if ok {
 			ws.ApplyState(acc)
+		} else {
+			bumpRev(ws.hostsRev)
+			bumpRev(ws.sessionsRev)
 		}
 		for _, cb := range cbs {
 			cb(err)
@@ -303,6 +310,7 @@ func (ws *sshWorkspace) loadAllState(v pluginsurface.View, onDone ...func(error)
 
 // ApplyState 合并权威 terminal_session.state 响应，保留已采集指标、未关闭断连恢复态与传输终态守卫。
 func (ws *sshWorkspace) ApplyState(resp pluginapi.TerminalSessionStateResponse) {
+	ws.initialLoaded = true
 	ws.hosts = slices.Clone(resp.Hosts)
 	ws.groups = slices.Clone(resp.Groups)
 	ws.totalHosts = max(resp.TotalHosts, len(resp.Hosts))

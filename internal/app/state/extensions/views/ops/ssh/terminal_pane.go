@@ -106,96 +106,112 @@ func buildCenterTerminalPane(ctrl *pageCtrl) {
 	buildConnectErrorBanner(ctrl, c)
 	buildInfoNoticeBanner(ctrl, c)
 
-	// 3. 空态 / 5s 监控条 + 受管终端主画布（仅按活跃 connectionID 保活，监控心跳绝不重建终端）
-	ui.DynamicOn(func() string {
-		_ = ctrl.ws.sessionsRev.Get()
-		ss, ok := ctrl.ws.ActiveConnection()
-		if !ok {
-			return ""
-		}
-		return ss.ConnectionID
-	}, func(connID string) {
-		if connID == "" {
-			ui.Box().Key("ssh-term-empty-wrap").Style(
-				s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
-				s.Align(s.Center), s.Justify(s.Center), s.Padding(theme.Space24),
-			).Children(func() {
-				feedback.EmptyState(feedback.EmptySpec{
-					Key:      "ssh-term-empty",
-					Icon:     icons.SquareTerminal,
-					Title:    locales.SshRailTitle,
-					Subtitle: locales.SshTermEmpty,
-				})
+	// 3. 首屏骨架屏 + 空态 / 5s 监控条 + 受管终端主画布（仅按活跃 connectionID 保活，监控心跳绝不重建终端）
+	feedback.SkeletonCrossFade(feedback.SkeletonCrossFadeSpec{
+		Key:        "ssh-term-cf",
+		FillHeight: true,
+		Loading: func() bool {
+			_ = ctrl.ws.sessionsRev.Get()
+			return ctrl.v.Call != nil && !ctrl.ws.initialLoaded && len(ctrl.ws.sessions) == 0
+		},
+		Skeleton: func() {
+			ui.Column().Key("ssh-term-sk").Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(theme.Space20), s.Gap(theme.Space12)).Children(func() {
+				feedback.Skeleton(feedback.SkeletonSpec{Key: "ssh-term-sk-bar", Shape: feedback.SkeletonRect, Width: s.Fill, Height: 28, Radius: 6})
+				feedback.Skeleton(feedback.SkeletonSpec{Key: "ssh-term-sk-body", Shape: feedback.SkeletonRect, Width: s.Fill, Height: 220, Radius: 10})
 			})
-			return
-		}
-
-		// 5s 资源监控条（严格读取当前 connID 的独立指标，跨连接绝不串投）
-		buildMetricsBar(ctrl, connID)
-
-		// 交互式受管终端画布（由宿主经 Deps.BuildTerminal 渲染）
-		ui.Column().Key("ssh-term-body-"+connID).Style(
-			s.Grow(1), s.MinHeight(120), s.Width(s.Fill), s.Overflow(s.Clip),
-		).Children(func() {
-			ui.Box().Key("ssh-term-view-"+connID).Style(
-				s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
-			).Children(func() {
-				if ctrl.deps.BuildTerminal != nil {
-					ctrl.deps.BuildTerminal(connID)
+		},
+		Content: func() {
+			ui.DynamicOn(func() string {
+				_ = ctrl.ws.sessionsRev.Get()
+				ss, ok := ctrl.ws.ActiveConnection()
+				if !ok {
+					return ""
+				}
+				return ss.ConnectionID
+			}, func(connID string) {
+				if connID == "" {
+					ui.Box().Key("ssh-term-empty-wrap").Style(
+						s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+						s.Align(s.Center), s.Justify(s.Center), s.Padding(theme.Space24),
+					).Children(func() {
+						feedback.EmptyState(feedback.EmptySpec{
+							Key:      "ssh-term-empty",
+							Icon:     icons.SquareTerminal,
+							Title:    locales.SshRailTitle,
+							Subtitle: locales.SshTermEmpty,
+						})
+					})
 					return
 				}
-				ui.Box().Key("ssh-term-placeholder-"+connID).Style(
-					s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center),
-				).Children(func() {
-					ui.Text(func() string {
-						_ = ctrl.ws.sessionsRev.Get()
-						if ss, ok := ctrl.ws.FindSession(connID); ok {
-							return fmt.Sprintf("%s@%s", ss.User, ss.Addr)
-						}
-						return connID
-					}).Style(s.FontSize(theme.FontCaption), s.TextColor(themeFaint(r)))
-				})
-			})
 
-			// 断连恢复底条（保留标签与终端输出以便操作员查看并一键重连）
-			ui.Show(func() bool {
-				_ = ctrl.ws.sessionsRev.Get()
-				ss, ok := ctrl.ws.FindSession(connID)
-				return ok && !ss.Connected
-			}, func() {
-				ui.Row().Key("ssh-term-disc-"+connID).Style(
-					s.NoShrink(true), s.Width(s.Fill), s.Padding(theme.Space6, theme.Space12),
-					s.Gap(theme.Space8), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0),
-					s.BorderColor(themeLineSoft(r)),
+				// 5s 资源监控条（严格读取当前 connID 的独立指标，跨连接绝不串投）
+				buildMetricsBar(ctrl, connID)
+
+				// 交互式受管终端画布（由宿主经 Deps.BuildTerminal 渲染）
+				ui.Column().Key("ssh-term-body-"+connID).Style(
+					s.Grow(1), s.MinHeight(120), s.Width(s.Fill), s.Overflow(s.Clip),
 				).Children(func() {
-					ui.Text(func() string {
-						_ = ctrl.ws.sessionsRev.Get()
-						if ss, ok := ctrl.ws.FindSession(connID); ok {
-							if code, hasCode := ctrl.ws.DisconnectedExitCode(connID); hasCode {
-								return fmt.Sprintf("%s@%s %s (code %d)", ss.User, ss.Addr, liveMessages(c).SshHostDisconnect(), code)
-							}
-							return fmt.Sprintf("%s@%s %s", ss.User, ss.Addr, liveMessages(c).SshHostDisconnect())
+					ui.Box().Key("ssh-term-view-"+connID).Style(
+						s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
+					).Children(func() {
+						if ctrl.deps.BuildTerminal != nil {
+							ctrl.deps.BuildTerminal(connID)
+							return
 						}
-						return liveMessages(c).SshHostDisconnect()
-					}).Style(
-						s.FontSize(theme.FontCaption), s.Grow(1), s.MinWidth(0),
-						s.TextColor(themeDanger(r)),
-					)
-					action.Button(action.ButtonSpec{
-						Key:   "ssh-reconnect-" + connID,
-						Label: locales.SshHostReconnect,
-						Icon:  icons.RefreshCw,
-						Tone:  action.ToneOutline,
-						Size:  action.SizeXS,
-						OnClick: func() {
-							if ss, ok := ctrl.ws.FindSession(connID); ok {
-								ctrl.reconnectSession(ss)
-							}
-						},
+						ui.Box().Key("ssh-term-placeholder-"+connID).Style(
+							s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+						).Children(func() {
+							ui.Text(func() string {
+								_ = ctrl.ws.sessionsRev.Get()
+								if ss, ok := ctrl.ws.FindSession(connID); ok {
+									return fmt.Sprintf("%s@%s", ss.User, ss.Addr)
+								}
+								return connID
+							}).Style(s.FontSize(theme.FontCaption), s.TextColor(themeFaint(r)))
+						})
+					})
+
+					// 断连恢复底条（保留标签与终端输出以便操作员查看并一键重连）
+					ui.Show(func() bool {
+						_ = ctrl.ws.sessionsRev.Get()
+						ss, ok := ctrl.ws.FindSession(connID)
+						return ok && !ss.Connected
+					}, func() {
+						ui.Row().Key("ssh-term-disc-"+connID).Style(
+							s.NoShrink(true), s.Width(s.Fill), s.Padding(theme.Space6, theme.Space12),
+							s.Gap(theme.Space8), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0),
+							s.BorderColor(themeLineSoft(r)),
+						).Children(func() {
+							ui.Text(func() string {
+								_ = ctrl.ws.sessionsRev.Get()
+								if ss, ok := ctrl.ws.FindSession(connID); ok {
+									if code, hasCode := ctrl.ws.DisconnectedExitCode(connID); hasCode {
+										return fmt.Sprintf("%s@%s %s (code %d)", ss.User, ss.Addr, liveMessages(c).SshHostDisconnect(), code)
+									}
+									return fmt.Sprintf("%s@%s %s", ss.User, ss.Addr, liveMessages(c).SshHostDisconnect())
+								}
+								return liveMessages(c).SshHostDisconnect()
+							}).Style(
+								s.FontSize(theme.FontCaption), s.Grow(1), s.MinWidth(0),
+								s.TextColor(themeDanger(r)),
+							)
+							action.Button(action.ButtonSpec{
+								Key:   "ssh-reconnect-" + connID,
+								Label: locales.SshHostReconnect,
+								Icon:  icons.RefreshCw,
+								Tone:  action.ToneOutline,
+								Size:  action.SizeXS,
+								OnClick: func() {
+									if ss, ok := ctrl.ws.FindSession(connID); ok {
+										ctrl.reconnectSession(ss)
+									}
+								},
+							})
+						})
 					})
 				})
 			})
-		})
+		},
 	})
 }
 

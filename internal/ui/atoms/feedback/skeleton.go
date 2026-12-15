@@ -182,7 +182,7 @@ func Skeleton(spec SkeletonSpec) ui.Element {
 			return
 		}
 		cur := r.Peek()
-		baseAlpha := theme.Lerp(0.065, 0.11, cur.DarkMix)
+		baseAlpha := theme.Lerp(0.095, 0.13, cur.DarkMix)
 		baseCol := cur.Ink.Alpha(baseAlpha)
 
 		if spec.Shape == SkeletonRing {

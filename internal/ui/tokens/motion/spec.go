@@ -99,6 +99,27 @@ func HoverColors() s.Attr {
 	return HoverColorsSpec().Attr()
 }
 
+// TabLabelColorSpec 返回 Tab 触发器文字颜色过渡规格（150ms EaseOutStrong，仅过渡颜色严禁缩放或变字重防抖宽）。
+func TabLabelColorSpec() Spec {
+	return Spec{
+		Transition: ui.Transition{
+			Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: EaseOutStrong},
+			Colors:    true,
+		},
+	}
+}
+
+// CardActionRevealSpec 返回 Arc UI 画廊卡片悬停/聚焦浮现动作过渡规格（160ms EaseEnter，透明度 + 2px 轻升）。
+func CardActionRevealSpec() Spec {
+	return Spec{
+		Transition: ui.Transition{
+			Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: EaseEnter},
+			Opacity:   true,
+			Pose:      true,
+		},
+	}
+}
+
 // ButtonTransitionSpec 返回按钮颜色、阴影与按压姿态过渡规格（120ms EaseOut）。
 func ButtonTransitionSpec() Spec {
 	return Spec{

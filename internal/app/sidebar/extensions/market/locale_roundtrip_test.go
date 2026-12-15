@@ -82,7 +82,7 @@ func TestMarketLocaleRoundTripZeroRebuild(t *testing.T) {
 		theme.With(pal, func() {
 			ui.Current().Root().Style(s.Background(pal.Shell))
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-				BuildKindHeader(&hub, KindHeaderSpec{
+				headerSpec := KindHeaderSpec{
 					TabPluginsLabel:    locales.ExtTabPlugins,
 					TabSkillsLabel:     locales.ExtTabSkills,
 					TabConnectorsLabel: locales.ExtTabConnectors,
@@ -93,6 +93,10 @@ func TestMarketLocaleRoundTripZeroRebuild(t *testing.T) {
 					OnPickLocalPlugin:  func() {},
 					OutdatedCount:      func() int { return 1 },
 					OnUpdateAll:        func() {},
+				}
+				BuildKindHeader(&hub, headerSpec)
+				ui.Row().Style(s.Width(s.Fill)).Children(func() {
+					BuildSecondaryFilterActions(&hub, stateext.TabPlugins, true, headerSpec)
 				})
 				BuildCatalogView(&hub, stateext.TabPlugins, 2, []coremarket.Entry{pluginEntry}, "", "", CatalogCallbacks{})
 				BuildCatalogCard(skillEntry, hub.Market.Catalog, nil, "", "", CatalogCallbacks{})
