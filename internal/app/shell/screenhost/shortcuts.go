@@ -389,7 +389,7 @@ func (s *Service) bindEntryOnMain(key shortcutKey, entry *shortcutEntry) {
 			s.cfg.OnShortcutTriggered(pid, pluginapi.ShortcutTriggeredEvent{
 				ID:           sid,
 				Accelerator:  acc,
-				GestureToken: s.mintGestureToken("hk"),
+				GestureToken: s.issueGesture(pid, "shortcut:"+sid),
 			})
 		}
 	})

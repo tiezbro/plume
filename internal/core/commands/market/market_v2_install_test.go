@@ -59,9 +59,9 @@ func TestPluginInstallLocalOverrideRestoreAndSDKCompat(t *testing.T) {
 		t.Fatalf("Kind 应为 plugin，got=%q", res.Item.Kind)
 	}
 
-	// 2. 验证 build.json SDK 版本旧/新提示且绝不拒绝加载（默认宿主 SDK 为 2.0.0）。
+	// 2. 验证 build.json SDK 版本旧/新提示且绝不拒绝加载（默认宿主 SDK 为 2.2.0）。
 	compatOld := CheckSDKCompat(res.Item.Dir, DefaultHostSDKVersion)
-	if compatOld.Status != SDKCompatOlder || compatOld.HostSDK != "2.0.0" || !strings.Contains(compatOld.Notice, "1.0.0") {
+	if compatOld.Status != SDKCompatOlder || compatOld.HostSDK != "2.2.0" || !strings.Contains(compatOld.Notice, "1.0.0") {
 		t.Fatalf("旧版 SDK 提示不符：%+v", compatOld)
 	}
 	compatNew := CheckSDKCompat(res.Item.Dir, "0.9.0")

@@ -95,6 +95,27 @@ func (m *Manager) IssueDeclarativeGesture(pluginID, instanceGeneration, surfaceI
 	return m.issueGestureInternal(pluginID, instanceGeneration, surfaceID, 0, actionID, targetID, false, true)
 }
 
+// NewActivePluginGestureIssuer 返回绑定活跃实例代际解析器的宿主手势签发函数，
+// 供 screenhost 等宿主原生交互服务在截屏确认与全局快捷键触发时复用单源一次性手势登记表。
+func (m *Manager) NewActivePluginGestureIssuer(
+	generationOf func(pluginID string) (string, bool),
+) func(pluginID, actionID string) string {
+	return func(pluginID, actionID string) string {
+		if m == nil || generationOf == nil {
+			return ""
+		}
+		gen, ok := generationOf(pluginID)
+		if !ok || strings.TrimSpace(gen) == "" {
+			return ""
+		}
+		tok, err := m.IssueDeclarativeGesture(pluginID, gen, "", actionID, "")
+		if err != nil {
+			return ""
+		}
+		return tok
+	}
+}
+
 func (m *Manager) issueGestureInternal(
 	pluginID, instanceGeneration, surfaceID string,
 	mountSeq uint64,

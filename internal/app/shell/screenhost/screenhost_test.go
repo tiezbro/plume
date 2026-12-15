@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	"plume/internal/infra/platform/screencap"
 	"plume/internal/plugin/runtime/capext"
 )
 
@@ -93,6 +94,9 @@ func TestShortcutsSuspendConflictAndPluginCleanup(t *testing.T) {
 		OnShortcutTriggered: func(_ string, ev pluginapi.ShortcutTriggeredEvent) {
 			triggered = append(triggered, ev)
 		},
+		IssueGesture: func(pluginID, actionID string) string {
+			return pluginID + ":" + actionID
+		},
 	})
 	ctx := context.Background()
 
@@ -128,6 +132,60 @@ func TestShortcutsSuspendConflictAndPluginCleanup(t *testing.T) {
 	binder.trigger("Alt+A")
 	if len(triggered) != 2 {
 		t.Fatal("shortcut must be unregistered after ClosePlugin")
+	}
+}
+
+func TestScreenHostGestureIssuerNeverFabricatesTokens(t *testing.T) {
+	binder := newFakeBinder()
+	var gotEvents []pluginapi.ShortcutTriggeredEvent
+	noIssuer := New(Config{
+		HotkeyBinder: binder,
+		OnShortcutTriggered: func(_ string, ev pluginapi.ShortcutTriggeredEvent) {
+			gotEvents = append(gotEvents, ev)
+		},
+	})
+	if st, err := noIssuer.RegisterShortcut(context.Background(), "com.plumeai.screenshot", "capture", "Alt+B", 1); err != nil || !st.Registered {
+		t.Fatalf("RegisterShortcut failed: st=%+v err=%v", st, err)
+	}
+	binder.trigger("Alt+B")
+	if len(gotEvents) != 1 || gotEvents[0].GestureToken != "" {
+		t.Fatalf("without IssueGesture, screenhost must not fabricate a fake token, got %+v", gotEvents)
+	}
+
+	var issued []string
+	winCreated := make(chan struct{}, 1)
+	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	withIssuer := New(Config{
+		PermissionAllowedFn: func() bool { return true },
+		SaveMedia:           func(_ context.Context, _ string, _ []byte) (string, error) { return "media://_screencap/1.png", nil },
+		CaptureScreenFn: func(context.Context) (*screencap.CaptureResult, error) {
+			return &screencap.CaptureResult{Image: img, Bounds: img.Bounds(), Scale: 1}, nil
+		},
+		WindowFactory: func(mygo.WindowOptions) WindowHandle {
+			winCreated <- struct{}{}
+			return &fakeWin{}
+		},
+		IssueGesture: func(pluginID, actionID string) string {
+			issued = append(issued, pluginID+":"+actionID)
+			return "0123456789abcdef0123456789abcdef"
+		},
+	})
+	doneCh := make(chan capext.CaptureInteractiveResult, 1)
+	go func() {
+		res, err := withIssuer.CaptureInteractive(context.Background(), "com.plumeai.screenshot", capext.CaptureInteractiveRequest{})
+		if err != nil {
+			t.Errorf("CaptureInteractive error: %v", err)
+		}
+		doneCh <- res
+	}()
+	<-winCreated
+	withIssuer.closeCaptureWindow(captureOutcome{action: "copy", png: []byte{1, 2, 3}, width: 16, height: 16})
+	res := <-doneCh
+	if res.GestureToken != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("CaptureInteractive GestureToken = %q, want issued token", res.GestureToken)
+	}
+	if len(issued) != 1 || issued[0] != "com.plumeai.screenshot:capture:copy" {
+		t.Fatalf("unexpected IssueGesture calls: %+v", issued)
 	}
 }
 

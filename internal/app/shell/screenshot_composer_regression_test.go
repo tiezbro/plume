@@ -9,14 +9,17 @@ import (
 	"image/png"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	"plume/internal/app/shell/pluginui"
+	"plume/internal/app/shell/screenhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
 	"plume/internal/infra/locales"
+	"plume/internal/infra/platform/screencap"
 	"plume/internal/ui/engines/pluginsurface"
 )
 
@@ -169,5 +172,100 @@ func TestExternalComposerIconButtonDynamicSettingsNavAndMediaDraft(t *testing.T)
 	})
 	if len(h.app.Composer.Attachments) != 1 {
 		t.Fatalf("attachMediaRefs 应插入 1 个图片附件到当前输入框，got=%d", len(h.app.Composer.Attachments))
+	}
+}
+
+type stubScreenHotkeyBinder struct {
+	fn func()
+}
+
+func (b *stubScreenHotkeyBinder) Register(_ string, fn func()) error {
+	b.fn = fn
+	return nil
+}
+
+func (b *stubScreenHotkeyBinder) Unregister(_ string) { b.fn = nil }
+
+type stubScreenWindow struct {
+	onClosed func()
+}
+
+func (w *stubScreenWindow) Close() {
+	if w.onClosed != nil {
+		w.onClosed()
+	}
+}
+func (w *stubScreenWindow) Focus() {}
+func (w *stubScreenWindow) OnClosed(fn func()) func() {
+	w.onClosed = fn
+	return func() { w.onClosed = nil }
+}
+
+// TestScreenHostGesturesVerifyWithPluginUIManager 验证 screenhost 签发的快捷键与截屏手势令牌
+// 必须来自 pluginui.Manager 单源登记表，且能被 VerifyHostActionGesture 一次性核验通过，
+// 同时拒绝重放、跨插件冒用与旧实例代际。
+func TestScreenHostGesturesVerifyWithPluginUIManager(t *testing.T) {
+	const (
+		pluginID = "com.plumeai.screenshot"
+		gen      = "inst:com.plumeai.screenshot:1"
+	)
+	mgr := pluginui.NewManager(pluginui.ManagerConfig{})
+	t.Cleanup(mgr.Close)
+
+	activeGen := gen
+	issuer := mgr.NewActivePluginGestureIssuer(func(pid string) (string, bool) {
+		if pid == pluginID && activeGen != "" {
+			return activeGen, true
+		}
+		return "", false
+	})
+
+	binder := &stubScreenHotkeyBinder{}
+	var gotShortcut pluginapi.ShortcutTriggeredEvent
+	svc := screenhost.New(screenhost.Config{
+		HotkeyBinder: binder,
+		OnShortcutTriggered: func(_ string, ev pluginapi.ShortcutTriggeredEvent) {
+			gotShortcut = ev
+		},
+		IssueGesture:        issuer,
+		PermissionAllowedFn: func() bool { return true },
+		CaptureScreenFn: func(context.Context) (*screencap.CaptureResult, error) {
+			img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+			return &screencap.CaptureResult{Image: img, Bounds: img.Bounds(), Scale: 1}, nil
+		},
+		WindowFactory: func(mygo.WindowOptions) screenhost.WindowHandle { return &stubScreenWindow{} },
+	})
+	t.Cleanup(svc.CloseAll)
+
+	if st, err := svc.RegisterShortcut(context.Background(), pluginID, "capture", "Alt+A", 1); err != nil || !st.Registered {
+		t.Fatalf("RegisterShortcut failed: st=%+v err=%v", st, err)
+	}
+	if binder.fn == nil {
+		t.Fatal("hotkey handler was not registered")
+	}
+	binder.fn()
+	if gotShortcut.GestureToken == "" {
+		t.Fatal("shortcut event must include a gestureToken")
+	}
+	if mgr.VerifyHostActionGesture("com.other.plugin", gen, "", string(uischema.HostActionDraftInSession), "", gotShortcut.GestureToken) {
+		t.Fatal("gestureToken must be rejected for another plugin")
+	}
+	if mgr.VerifyHostActionGesture(pluginID, "inst:com.plumeai.screenshot:2", "", string(uischema.HostActionDraftInSession), "", gotShortcut.GestureToken) {
+		t.Fatal("gestureToken must be rejected for a different generation")
+	}
+	if !mgr.VerifyHostActionGesture(pluginID, gen, "", string(uischema.HostActionDraftInSession), "", gotShortcut.GestureToken) {
+		t.Fatalf("shortcut gestureToken %q was rejected by pluginui.Manager.VerifyHostActionGesture", gotShortcut.GestureToken)
+	}
+	if mgr.VerifyHostActionGesture(pluginID, gen, "", string(uischema.HostActionDraftInSession), "", gotShortcut.GestureToken) {
+		t.Fatalf("replayed shortcut gestureToken %q must be rejected", gotShortcut.GestureToken)
+	}
+
+	// 验证未运行的插件不会获签手势令牌，以及 capture 动作的签发令牌可经同一校验链通过。
+	if tok := issuer(pluginID, "capture:copy"); tok == "" || !mgr.VerifyHostActionGesture(pluginID, gen, "", string(uischema.HostActionDraftInSession), "", tok) {
+		t.Fatalf("capture gestureToken %q must verify for HostActionDraftInSession", tok)
+	}
+	activeGen = ""
+	if tok := issuer(pluginID, "capture:copy"); tok != "" {
+		t.Fatalf("inactive plugin must not receive gestureToken, got %q", tok)
 	}
 }

@@ -217,7 +217,7 @@ func (s *Service) CaptureInteractive(ctx context.Context, pluginID string, req c
 		return capext.CaptureInteractiveResult{
 			Action:       "color",
 			ColorHex:     out.colorHex,
-			GestureToken: s.mintGestureToken("cap"),
+			GestureToken: s.issueGesture(pluginID, "capture:color"),
 		}, nil
 	}
 	if len(out.png) == 0 {
@@ -236,7 +236,7 @@ func (s *Service) CaptureInteractive(ctx context.Context, pluginID string, req c
 		Width:        out.width,
 		Height:       out.height,
 		Bounds:       out.bounds,
-		GestureToken: s.mintGestureToken("cap"),
+		GestureToken: s.issueGesture(pluginID, "capture:"+out.action),
 	}, nil
 }
 

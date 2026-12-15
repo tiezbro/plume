@@ -386,6 +386,7 @@ func (a *app) initScreenHost(pluginRT *pluginruntime.Runtime, dataDir string) {
 			return mimeType, raw, err
 		},
 		WriteClipboardText: a.Host.WriteClipboardText, WriteClipboardImage: a.Host.WriteClipboardImage, OnShortcutTriggered: pluginRT.SendShortcutTriggered,
+		IssueGesture: a.pluginUIMgr.NewActivePluginGestureIssuer(pluginRT.InstanceGeneration),
 	})
 	if a.MainWindow().OnboardingOpen {
 		a.screenHost.SetShortcutsSuspended(true)

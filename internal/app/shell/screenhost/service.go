@@ -7,7 +7,6 @@ package screenhost
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -55,6 +54,8 @@ type Config struct {
 	WriteClipboardText  func(text string)
 	WriteClipboardImage func(png []byte) error
 	OnShortcutTriggered func(pluginID string, ev pluginapi.ShortcutTriggeredEvent)
+	// IssueGesture 由宿主单源手势登记表签发一次性手势令牌（未注入时返回空串，绝不伪造本地假令牌）。
+	IssueGesture func(pluginID, actionID string) string
 
 	// 以下为可选测试钩子，留空时走生产平台实现。
 	HotkeyBinder        HotkeyBinder
@@ -305,6 +306,10 @@ func (s *Service) reduceMotion() bool {
 	return ui.Current().Preferences().ReduceMotion
 }
 
-func (s *Service) mintGestureToken(prefix string) string {
-	return fmt.Sprintf("%s-%d-%d", prefix, time.Now().UnixMilli(), s.gestureSeq.Add(1))
+// issueGesture 委托宿主单源手势签发器为插件生成一次性手势令牌；未配置时返回空串。
+func (s *Service) issueGesture(pluginID, actionID string) string {
+	if s == nil || s.cfg.IssueGesture == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.cfg.IssueGesture(pluginID, actionID))
 }

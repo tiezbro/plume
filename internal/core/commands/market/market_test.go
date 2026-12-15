@@ -70,8 +70,18 @@ func TestAllowedURLPolicy(t *testing.T) {
 	if DefaultCatalogURL != "https://wjiaaa.github.io/plume-plugins/registry-v2.json" {
 		t.Fatalf("DefaultCatalogURL 应指向全新 v2 索引，got=%q", DefaultCatalogURL)
 	}
-	if DefaultHostSDKVersion != "2.0.0" {
-		t.Fatalf("DefaultHostSDKVersion 应升级为 2.0.0，got=%q", DefaultHostSDKVersion)
+	if DefaultHostSDKVersion != "2.2.0" {
+		t.Fatalf("DefaultHostSDKVersion 应与当前宿主 v2.2 契约对齐为 2.2.0，got=%q", DefaultHostSDKVersion)
+	}
+	sdkDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sdkDir, "dist"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sdkDir, "dist", "build.json"), []byte(`{"sdkVersion":"2.2.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if compat := CheckSDKCompat(sdkDir, DefaultHostSDKVersion); compat.Status != SDKCompatMatch || compat.Notice != "" {
+		t.Fatalf("2.2.0 插件应与默认宿主 SDK 完全匹配且无误报提示，got=%+v", compat)
 	}
 	for _, okURL := range []string{
 		DefaultCatalogURL,

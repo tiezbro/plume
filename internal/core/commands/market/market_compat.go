@@ -16,8 +16,8 @@ import (
 const (
 	// MaxReadmeImageBytes 是 README 相对路径本地图片允许的最大字节数（5 MiB）。
 	MaxReadmeImageBytes int64 = 5 * 1024 * 1024
-	// DefaultHostSDKVersion 是当前 Plume 宿主内建的插件 SDK v2 语义版本。
-	DefaultHostSDKVersion = "2.0.0"
+	// DefaultHostSDKVersion 是当前 Plume 宿主内建的插件 SDK v2 语义版本（与 HostAPIRange v2.2 对齐）。
+	DefaultHostSDKVersion = "2.2.0"
 
 	maxManifestBytes int64 = 128 * 1024
 )
