@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"plume/internal/core/agent"
+	"plume/internal/core/llm"
 )
 
 const (
@@ -166,6 +167,7 @@ func (s *Server) handleToolsList(w http.ResponseWriter, rc requestContext, req r
 	}
 	opts := rc.active.filterOptions(resolveBaseFilter(rc.filterFn), rc.active.effectiveReadOnly())
 	defs := CollectAllowedToolsWithOptions(rc.reg, rc.sessionID, opts)
+	codec := llm.NewToolNameCodec(defs, nil)
 	tools := make([]mcpTool, 0, len(defs))
 	for _, def := range defs {
 		schema := def.InputSchema
@@ -176,7 +178,7 @@ func (s *Server) handleToolsList(w http.ResponseWriter, rc requestContext, req r
 			}
 		}
 		tools = append(tools, mcpTool{
-			Name:        def.Name,
+			Name:        codec.Encode(def.Name),
 			Description: def.Description,
 			InputSchema: schema,
 		})
@@ -212,26 +214,32 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requ
 		return
 	}
 
-	callOpts := rc.active.filterOptions(resolveBaseFilter(rc.filterFn), rc.active.readOnly)
-	tool, found := rc.reg.LookupFor(rc.sessionID, name, BuildToolFilterWithOptions(callOpts))
+	effectiveReadOnly := rc.active.effectiveReadOnly()
+	callOpts := rc.active.filterOptions(resolveBaseFilter(rc.filterFn), effectiveReadOnly)
+	defs := CollectAllowedToolsWithOptions(rc.reg, rc.sessionID, callOpts)
+	codec := llm.NewToolNameCodec(defs, nil)
+	canonicalName := codec.Decode(name)
+
+	// 编码与 tools/list 共用实际可见范围，查找时保留上下文收紧只读后按入参返回拒绝结果的语义。
+	callOpts.ReadOnly = rc.active.readOnly
+	tool, found := rc.reg.LookupFor(rc.sessionID, canonicalName, BuildToolFilterWithOptions(callOpts))
 	if !found || tool == nil {
-		writeRPCError(w, rc.routeID, req.ID, rpcCodeInvalidParams, fmt.Sprintf("tool not available: %s", name))
+		writeRPCError(w, rc.routeID, req.ID, rpcCodeInvalidParams, fmt.Sprintf("tool not available: %s", canonicalName))
 		return
 	}
 	if !rc.active.isTopLevel {
 		if tl, isTL := tool.(agent.TopLevelOnlyTool); isTL && tl.TopLevelOnly() {
-			writeRPCError(w, rc.routeID, req.ID, rpcCodeInvalidParams, fmt.Sprintf("tool not available in subsession: %s", name))
+			writeRPCError(w, rc.routeID, req.ID, rpcCodeInvalidParams, fmt.Sprintf("tool not available in subsession: %s", canonicalName))
 			return
 		}
 	}
 
-	effectiveReadOnly := rc.active.effectiveReadOnly()
-	planSubmitAllowed := isPlanModeSubmitAllowed(name, rc.active.isTopLevel, rc.active.planMode)
+	planSubmitAllowed := isPlanModeSubmitAllowed(canonicalName, rc.active.isTopLevel, rc.active.planMode)
 	if effectiveReadOnly && !isToolCallReadOnlyAllowed(tool, argsRaw) && !planSubmitAllowed {
 		writeRPCResult(w, rc.routeID, req.ID, mcpCallToolResult{
 			Content: []any{mcpTextContent{
 				Type: "text",
-				Text: fmt.Sprintf("tool %q is denied in read-only mode", name),
+				Text: fmt.Sprintf("tool %q is denied in read-only mode", canonicalName),
 			}},
 			IsError: true,
 		})
@@ -269,9 +277,9 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requ
 
 	var out agent.ToolOutput
 	if rc.execFn != nil {
-		out = rc.execFn(execCtx, &tcCopy, name, argsRaw)
+		out = rc.execFn(execCtx, &tcCopy, canonicalName, argsRaw)
 	} else {
-		out = executeDirectWithHooks(execCtx, rc.reg, tool, &tcCopy, name, argsRaw, planSubmitAllowed)
+		out = executeDirectWithHooks(execCtx, rc.reg, tool, &tcCopy, canonicalName, argsRaw, planSubmitAllowed)
 	}
 	writeRPCResult(w, rc.routeID, req.ID, toolOutputToMCPResult(out))
 }

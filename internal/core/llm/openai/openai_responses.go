@@ -119,7 +119,8 @@ func (o *OpenAIResponses) streamOnce(
 		return finish(llm.StopError, err)
 	}
 
-	req, sent, err := o.newRequestCompat(ctx, providerName, history, opts)
+	codec := llm.NewToolNameCodec(opts.Tools, history)
+	req, sent, err := o.newRequestCompat(ctx, providerName, history, opts, codec)
 	sentParams = sent
 	if err != nil {
 		return failed(err)
@@ -182,7 +183,7 @@ func (o *OpenAIResponses) streamOnce(
 				if itemID == "" {
 					itemID = ev.Item.CallID
 				}
-				tc := &respToolAccum{itemID: itemID, callID: ev.Item.CallID, name: ev.Item.Name}
+				tc := &respToolAccum{itemID: itemID, callID: ev.Item.CallID, name: codec.Decode(ev.Item.Name)}
 				initArgs := strings.TrimSpace(ev.Item.Arguments)
 				if initArgs != "" && initArgs != "null" && !llm.IsEmptyJSONObject([]byte(initArgs)) {
 					tc.args.WriteString(initArgs)
@@ -217,7 +218,7 @@ func (o *OpenAIResponses) streamOnce(
 				}
 				tc := toolsByItem[itemID]
 				if tc == nil {
-					tc = &respToolAccum{itemID: itemID, callID: ev.Item.CallID, name: ev.Item.Name}
+					tc = &respToolAccum{itemID: itemID, callID: ev.Item.CallID, name: codec.Decode(ev.Item.Name)}
 					toolsByItem[itemID] = tc
 					toolOrder = append(toolOrder, itemID)
 				} else {
@@ -225,7 +226,7 @@ func (o *OpenAIResponses) streamOnce(
 						tc.callID = ev.Item.CallID
 					}
 					if tc.name == "" && ev.Item.Name != "" {
-						tc.name = ev.Item.Name
+						tc.name = codec.Decode(ev.Item.Name)
 					}
 				}
 				if ev.Item.Arguments != "" && tc.args.Len() == 0 {
@@ -333,18 +334,25 @@ func (o *OpenAIResponses) streamOnce(
 }
 
 func (o *OpenAIResponses) newRequest(ctx context.Context, history []llm.Message, opts llm.StreamOptions) (*http.Request, error) {
-	req, _, err := o.newRequestCompat(ctx, o.config.Provider, history, opts)
+	codec := llm.NewToolNameCodec(opts.Tools, history)
+	req, _, err := o.newRequestCompat(ctx, o.config.Provider, history, opts, codec)
 	return req, err
 }
 
-func (o *OpenAIResponses) newRequestCompat(ctx context.Context, providerID string, history []llm.Message, opts llm.StreamOptions) (*http.Request, llm.SentParams, error) {
+func (o *OpenAIResponses) newRequestCompat(
+	ctx context.Context,
+	providerID string,
+	history []llm.Message,
+	opts llm.StreamOptions,
+	codec *llm.ToolNameCodec,
+) (*http.Request, llm.SentParams, error) {
 	maxTokens := resolveOpenAIMaxTokens(o.config.MaxTokens, opts)
 
 	route := strings.TrimSpace(opts.Route)
 	if route == "" {
 		route = strings.TrimSpace(o.config.Route)
 	}
-	payload, sent, err := buildResponsesPayload(providerID, o.config.Model, route, maxTokens, history, opts)
+	payload, sent, err := buildResponsesPayload(providerID, o.config.Model, route, maxTokens, history, opts, codec)
 	if err != nil {
 		return nil, sent, err
 	}

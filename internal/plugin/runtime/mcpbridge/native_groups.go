@@ -36,11 +36,22 @@ func AllNativeToolGroups() []string {
 	return slices.Clone(canonicalNativeToolGroups)
 }
 
+// 仅官方插件的指定工具复用裸名路由，第三方同名工具仍按完整规范名处理。
+func orchestrationName(name string) string {
+	switch name {
+	case "plume.subagents/task", "plume.subagents/stop_subagent", "plume.subagents/yield", "plume.spawn-session/spawn_session":
+		_, local, _ := strings.Cut(name, "/")
+		return local
+	default:
+		return name
+	}
+}
+
 // ToolGroup 返回工具名归属的 8 组原生工具组名（忽略首尾空白与大小写）；
 // 不属于这 8 组的宿主/插件/外部 MCP 工具返回 ("", false)。
 func ToolGroup(toolName string) (string, bool) {
 	name := strings.ToLower(strings.TrimSpace(toolName))
-	switch name {
+	switch orchestrationName(name) {
 	case "read", "write", "edit", "ls":
 		return GroupFS, true
 	case "bash", "bash_output":

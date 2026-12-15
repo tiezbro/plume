@@ -356,16 +356,7 @@ func AppendMCPToolsPrompt(
 		PlanMode:    planMode,
 		NativeTools: nativeTools,
 	})
-	if len(defs) == 0 {
-		return base
-	}
-	names := make([]string, 0, len(defs))
-	for _, def := range defs {
-		if name := strings.TrimSpace(def.Name); name != "" {
-			names = append(names, name)
-		}
-	}
-	note := strings.TrimSpace(ExternalEngineToolsPrompt(names))
+	note := externalEngineToolsPrompt(defs)
 	if note == "" {
 		return base
 	}

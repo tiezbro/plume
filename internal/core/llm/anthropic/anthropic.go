@@ -169,7 +169,8 @@ func (a *Anthropic) streamOnce(
 		return finish(llm.StopError, err)
 	}
 
-	request, err := a.newRequest(ctx, history, opts)
+	codec := llm.NewToolNameCodec(opts.Tools, history)
+	request, err := a.newRequestWithCodec(ctx, history, opts, codec)
 	if err != nil {
 		return finish(llm.StopError, err)
 	}
@@ -212,7 +213,7 @@ func (a *Anthropic) streamOnce(
 				b.kind = cbStart.Type
 				if cbStart.Type == "tool_use" {
 					b.id = cbStart.ID
-					b.name = cbStart.Name
+					b.name = codec.Decode(cbStart.Name)
 					if cb.OnToolUseStart != nil && b.id != "" {
 						cb.OnToolUseStart(b.id, b.name)
 					}

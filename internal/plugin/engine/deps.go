@@ -4,15 +4,16 @@ package engine
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/core/agent/delivery"
+	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/core/workspace/scratch"
+	"plume/internal/plugin/runtime/mcpbridge"
 )
 
 // TaskEventSink 定义外部执行引擎向宿主统一任务中心直写原生子任务流式事件与回合收敛的窄接口契约。
@@ -92,58 +93,43 @@ func NormalizePlumeMCPToolName(name string) (string, bool) {
 	return trimmed, false
 }
 
-// ExternalEngineToolsPrompt 严格依据经差集过滤后实际暴露的宿主工具列表生成简洁路由指引，
-// 不硬编码假设外部引擎必然具备或缺少任何原生工具组。
+// ExternalEngineToolsPrompt 将差集过滤后的宿主工具规范名转换为使用 MCP 实际 wire 名的路由指引。
 func ExternalEngineToolsPrompt(exposedTools []string) string {
-	have := make(map[string]bool, len(exposedTools))
-	names := make([]string, 0, len(exposedTools))
-	for _, raw := range exposedTools {
-		n := strings.TrimSpace(raw)
-		if n == "" || have[n] {
-			continue
-		}
-		have[n] = true
-		names = append(names, n)
+	defs := make([]llm.ToolDefinition, len(exposedTools))
+	for i, name := range exposedTools {
+		defs[i].Name = strings.TrimSpace(name)
 	}
-	if len(names) == 0 {
+	return externalEngineToolsPrompt(defs)
+}
+
+func externalEngineToolsPrompt(defs []llm.ToolDefinition) string {
+	routes, others := mcpbridge.ToolRoutingNames(defs)
+	if len(routes) == 0 && len(others) == 0 {
 		return ""
 	}
-	slices.Sort(names)
 
 	lines := []string{
 		"<plume_orchestration_routing>",
 		"Plume host tools exposed over MCP for this session:",
 	}
-	handled := map[string]bool{}
-	if have["task"] {
-		line := "- Use Plume's `task` tool when delegating to Plume roles (such as `@explore`, `@review`, `@verify`, `@plan`, or custom `.plume/agents/` roles)."
-		handled["task"] = true
-		if have["stop_subagent"] {
-			line += " Use `stop_subagent` to cancel a running Plume sub-agent."
-			handled["stop_subagent"] = true
+	stop := routes["stop_subagent"]
+	if task := routes["task"]; task != "" {
+		line := "- Use Plume's `" + task + "` tool when delegating to Plume roles (such as `@explore`, `@review`, `@verify`, `@plan`, or custom `.plume/agents/` roles)."
+		if stop != "" {
+			line += " Use `" + stop + "` to cancel a running Plume sub-agent."
 		}
 		lines = append(lines, line)
-	} else if have["stop_subagent"] {
-		lines = append(lines, "- Use Plume's `stop_subagent` tool to cancel a running Plume sub-agent.")
-		handled["stop_subagent"] = true
+	} else if stop != "" {
+		lines = append(lines, "- Use Plume's `"+stop+"` tool to cancel a running Plume sub-agent.")
 	}
-	if have["yield"] {
-		lines = append(lines, "- Use Plume's `yield` tool to return structured sub-agent output to the parent session.")
-		handled["yield"] = true
+	if yield := routes["yield"]; yield != "" {
+		lines = append(lines, "- Use Plume's `"+yield+"` tool to return structured sub-agent output to the parent session.")
 	}
-	if have["spawn_session"] {
-		lines = append(lines, "- Use Plume's `spawn_session` tool to open an independent sibling Plume session or git worktree.")
-		handled["spawn_session"] = true
+	if spawn := routes["spawn_session"]; spawn != "" {
+		lines = append(lines, "- Use Plume's `"+spawn+"` tool to open an independent sibling Plume session or git worktree.")
 	}
-	if have["submit_plan"] {
-		lines = append(lines, "- Use Plume's `submit_plan` tool to submit a structured implementation plan for user approval.")
-		handled["submit_plan"] = true
-	}
-	var others []string
-	for _, n := range names {
-		if !handled[n] {
-			others = append(others, n)
-		}
+	if submit := routes["submit_plan"]; submit != "" {
+		lines = append(lines, "- Use Plume's `"+submit+"` tool to submit a structured implementation plan for user approval.")
 	}
 	if len(others) > 0 {
 		lines = append(lines, "- Additional host tools: "+strings.Join(others, ", ")+".")

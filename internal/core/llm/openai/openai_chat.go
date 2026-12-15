@@ -83,6 +83,7 @@ func (o *OpenAIChat) streamOnce(
 	var thinkField string
 	thinkSplitter := llm.NewThinkTagSplitter()
 	var sentParams llm.SentParams
+	codec := llm.NewToolNameCodec(opts.Tools, history)
 	var toolSlots []*chatToolAccum
 	slotByIndex := map[int]*chatToolAccum{}
 	slotByID := map[string]*chatToolAccum{}
@@ -126,6 +127,32 @@ func (o *OpenAIChat) streamOnce(
 		return acc
 	}
 
+	startTool := func(acc *chatToolAccum, final bool) {
+		if acc.started || acc.name == "" {
+			return
+		}
+		// 代理可能把工具名和参数同时拆片。仅当名称仍可能是某个声明的前缀时才暂缓回调。
+		if !final {
+			for _, tool := range opts.Tools {
+				wire := codec.Encode(tool.Name)
+				if wire != acc.name && strings.HasPrefix(wire, acc.name) {
+					return
+				}
+			}
+		}
+		acc.started = true
+		acc.emittedID = acc.id
+		if acc.emittedID == "" {
+			acc.emittedID = fmt.Sprintf("call_%d", acc.slotIdx)
+		}
+		if cb.OnToolUseStart != nil {
+			cb.OnToolUseStart(acc.emittedID, codec.Decode(acc.name))
+		}
+		if cb.OnToolUseDelta != nil && acc.args.Len() > 0 {
+			cb.OnToolUseDelta(acc.emittedID, acc.args.String())
+		}
+	}
+
 	collectTools := func() []llm.Content {
 		var out []llm.Content
 		for i, tc := range toolSlots {
@@ -145,7 +172,7 @@ func (o *OpenAIChat) streamOnce(
 			out = append(out, llm.Content{
 				Type:           "tool_use",
 				ID:             id,
-				Name:           tc.name,
+				Name:           codec.Decode(tc.name),
 				Input:          normalized,
 				RawInput:       strings.TrimSpace(raw),
 				InputMalformed: malformed,
@@ -184,7 +211,7 @@ func (o *OpenAIChat) streamOnce(
 		return finish(llm.StopError, err)
 	}
 
-	req, sent, err := o.newRequestCompat(ctx, providerName, history, opts)
+	req, sent, err := o.newRequestCompat(ctx, providerName, history, opts, codec)
 	sentParams = sent
 	if err != nil {
 		return finish(llm.StopError, err)
@@ -261,21 +288,16 @@ func (o *OpenAIChat) streamOnce(
 			for _, tc := range d.ToolCalls {
 				acc := findToolSlot(tc.Index, tc.ID)
 				if tc.Function.Name != "" {
-					acc.name += tc.Function.Name
-				}
-				if !acc.started && acc.name != "" {
-					acc.started = true
-					acc.emittedID = acc.id
-					if acc.emittedID == "" {
-						acc.emittedID = fmt.Sprintf("call_%d", acc.slotIdx)
-					}
 					emitted = true
-					if cb.OnToolUseStart != nil {
-						cb.OnToolUseStart(acc.emittedID, acc.name)
-					}
+					acc.name += tc.Function.Name
+					startTool(acc, false)
 				}
 				if tc.Function.Arguments != "" {
 					emitted = true
+					// 后续分片仅携带参数不再追加工具名时，说明前缀重合的合法名（如 bash vs bash_output）已完整，立即放行流式回调。
+					if tc.Function.Name == "" && !acc.started && acc.name != "" {
+						startTool(acc, true)
+					}
 					acc.args.WriteString(tc.Function.Arguments)
 					if cb.OnToolUseDelta != nil && acc.emittedID != "" {
 						cb.OnToolUseDelta(acc.emittedID, tc.Function.Arguments)
@@ -287,6 +309,10 @@ func (o *OpenAIChat) streamOnce(
 	})
 	if err != nil {
 		return failed(err)
+	}
+	// 无参数且名称恰好是另一工具前缀的调用（如空参 bash），在流正常结束时补发暂缓的回调。
+	for _, acc := range toolSlots {
+		startTool(acc, true)
 	}
 	applyChatThinkSegments(thinkSplitter.End(), &thinkBuf, &textBuf, &thinkField, &reply.FirstWordAt, &emitted, cb)
 	if refusalBuf.Len() > 0 && textBuf.Len() == 0 && len(toolSlots) == 0 {
@@ -329,16 +355,25 @@ func (o *OpenAIChat) streamOnce(
 }
 
 func (o *OpenAIChat) newRequest(ctx context.Context, history []llm.Message, opts llm.StreamOptions) (*http.Request, error) {
-	req, _, err := o.newRequestCompat(ctx, o.config.Provider, history, opts)
+	codec := llm.NewToolNameCodec(opts.Tools, history)
+	req, _, err := o.newRequestCompat(ctx, o.config.Provider, history, opts, codec)
 	return req, err
 }
 
-func (o *OpenAIChat) newRequestCompat(ctx context.Context, providerID string, history []llm.Message, opts llm.StreamOptions) (*http.Request, llm.SentParams, error) {
+func (o *OpenAIChat) newRequestCompat(
+	ctx context.Context,
+	providerID string,
+	history []llm.Message,
+	opts llm.StreamOptions,
+	codec *llm.ToolNameCodec,
+) (*http.Request, llm.SentParams, error) {
 	maxTokens := resolveOpenAIMaxTokens(o.config.MaxTokens, opts)
 
 	replay := llm.GetReasoningReplay(providerID, o.config.Model)
 	padMissing := llm.PadsMissingReasoning(providerID, o.config.Model)
-	msgs, err := encodeOpenAIChatMessagesCompat(opts.System, history, opts.MediaDir, llm.SupportsImagesFlag(opts.SupportsImages), replay, padMissing)
+	msgs, err := encodeOpenAIChatMessagesCompat(
+		opts.System, history, opts.MediaDir, llm.SupportsImagesFlag(opts.SupportsImages), replay, padMissing, codec,
+	)
 	if err != nil {
 		return nil, llm.SentParams{}, err
 	}
@@ -356,7 +391,7 @@ func (o *OpenAIChat) newRequestCompat(ctx context.Context, providerID string, hi
 			tools = append(tools, map[string]any{
 				"type": "function",
 				"function": map[string]any{
-					"name":        t.Name,
+					"name":        codec.Encode(t.Name),
 					"description": t.Description,
 					"parameters":  t.InputSchema,
 				},

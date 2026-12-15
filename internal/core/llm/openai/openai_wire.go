@@ -14,7 +14,7 @@ import (
 )
 
 func encodeOpenAIChatMessages(system string, history []llm.Message, mediaDir string, supportsImages bool) ([]map[string]any, error) {
-	return encodeOpenAIChatMessagesCompat(system, history, mediaDir, supportsImages, llm.ReasoningReplayAll, false)
+	return encodeOpenAIChatMessagesCompat(system, history, mediaDir, supportsImages, llm.ReasoningReplayAll, false, nil)
 }
 
 func encodeOpenAIChatMessagesCompat(
@@ -24,6 +24,7 @@ func encodeOpenAIChatMessagesCompat(
 	supportsImages bool,
 	replay llm.ReasoningReplay,
 	padMissing bool,
+	codec *llm.ToolNameCodec,
 ) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(history)+1)
 	if strings.TrimSpace(system) != "" {
@@ -116,7 +117,7 @@ func encodeOpenAIChatMessagesCompat(
 							"id":   c.ID,
 							"type": "function",
 							"function": map[string]any{
-								"name":      c.Name,
+								"name":      codec.Encode(c.Name),
 								"arguments": string(llm.ReplayToolArguments(c)),
 							},
 						})
@@ -141,7 +142,7 @@ func encodeOpenAIChatMessagesCompat(
 }
 
 func encodeOpenAIResponsesInput(history []llm.Message, mediaDir string, supportsImages bool, imageMode string, toolNamespace string) ([]map[string]any, error) {
-	return encodeOpenAIResponsesInputCompat(history, mediaDir, supportsImages, imageMode, toolNamespace, "", llm.ReasoningReplayAll)
+	return encodeOpenAIResponsesInputCompat(history, mediaDir, supportsImages, imageMode, toolNamespace, "", llm.ReasoningReplayAll, nil)
 }
 
 func encodeOpenAIResponsesInputCompat(
@@ -152,6 +153,7 @@ func encodeOpenAIResponsesInputCompat(
 	toolNamespace string,
 	curProvider string,
 	replay llm.ReasoningReplay,
+	codec *llm.ToolNameCodec,
 ) ([]map[string]any, error) {
 	lifted := strings.EqualFold(strings.TrimSpace(imageMode), "lifted")
 	var out []map[string]any
@@ -237,7 +239,7 @@ func encodeOpenAIResponsesInputCompat(
 						callItem := map[string]any{
 							"type":      "function_call",
 							"call_id":   c.ID,
-							"name":      c.Name,
+							"name":      codec.Encode(c.Name),
 							"arguments": string(llm.ReplayToolArguments(c)),
 						}
 						if toolNamespace != "" {
@@ -376,7 +378,7 @@ func resolveResponsesBearer(ctx context.Context, staticKey string, source func(c
 	return strings.TrimSpace(tok), nil
 }
 
-func buildResponsesToolsPayload(tools []llm.ToolDefinition, isChatGPTPlan bool) []map[string]any {
+func buildResponsesToolsPayload(tools []llm.ToolDefinition, isChatGPTPlan bool, codec *llm.ToolNameCodec) []map[string]any {
 	if len(tools) == 0 {
 		return nil
 	}
@@ -384,7 +386,7 @@ func buildResponsesToolsPayload(tools []llm.ToolDefinition, isChatGPTPlan bool) 
 	for _, t := range tools {
 		wireTools = append(wireTools, map[string]any{
 			"type":        "function",
-			"name":        t.Name,
+			"name":        codec.Encode(t.Name),
 			"description": t.Description,
 			"parameters":  t.InputSchema,
 		})

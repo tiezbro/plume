@@ -280,6 +280,7 @@ func buildResponsesPayload(
 	maxTokens int,
 	history []llm.Message,
 	opts llm.StreamOptions,
+	codec *llm.ToolNameCodec,
 ) (map[string]any, llm.SentParams, error) {
 	isChatGPTPlan := route == llm.ProviderRouteChatGPTPlan
 	toolNamespace := ""
@@ -287,7 +288,10 @@ func buildResponsesPayload(
 		toolNamespace = "plume"
 	}
 	replay := llm.GetReasoningReplay(providerID, modelID)
-	input, err := encodeOpenAIResponsesInputCompat(history, opts.MediaDir, llm.SupportsImagesFlag(opts.SupportsImages), opts.ResponsesImageMode, toolNamespace, providerID, replay)
+	input, err := encodeOpenAIResponsesInputCompat(
+		history, opts.MediaDir, llm.SupportsImagesFlag(opts.SupportsImages), opts.ResponsesImageMode,
+		toolNamespace, providerID, replay, codec,
+	)
 	if err != nil {
 		return nil, llm.SentParams{}, err
 	}
@@ -305,7 +309,7 @@ func buildResponsesPayload(
 		payload["instructions"] = opts.System
 	}
 	sent := applyResponsesCompatParams(payload, providerID, modelID, opts, isChatGPTPlan)
-	if wireTools := buildResponsesToolsPayload(opts.Tools, isChatGPTPlan); len(wireTools) > 0 {
+	if wireTools := buildResponsesToolsPayload(opts.Tools, isChatGPTPlan, codec); len(wireTools) > 0 {
 		payload["tools"] = wireTools
 	}
 	return payload, sent, nil

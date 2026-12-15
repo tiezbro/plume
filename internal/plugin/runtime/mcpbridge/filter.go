@@ -42,7 +42,7 @@ func BuildToolFilterWithOptions(opts ToolFilterOptions) agent.SessionToolFilter 
 }
 
 func isToolAllowedForSessionScope(lowerName string, isTopLevel bool) bool {
-	switch lowerName {
+	switch orchestrationName(lowerName) {
 	case "task", "stop_subagent", "submit_plan":
 		return isTopLevel
 	case "yield":

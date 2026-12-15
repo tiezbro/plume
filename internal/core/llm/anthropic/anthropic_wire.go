@@ -13,6 +13,16 @@ import (
 var ephemeralCacheControl = &anthropicCacheControl{Type: "ephemeral"}
 
 func (a *Anthropic) newRequest(ctx context.Context, history []llm.Message, opts llm.StreamOptions) (*http.Request, error) {
+	codec := llm.NewToolNameCodec(opts.Tools, history)
+	return a.newRequestWithCodec(ctx, history, opts, codec)
+}
+
+func (a *Anthropic) newRequestWithCodec(
+	ctx context.Context,
+	history []llm.Message,
+	opts llm.StreamOptions,
+	codec *llm.ToolNameCodec,
+) (*http.Request, error) {
 	maxTokens := opts.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = a.config.MaxTokens
@@ -52,7 +62,7 @@ func (a *Anthropic) newRequest(ctx context.Context, history []llm.Message, opts 
 	sanitized := llm.SanitizeHistory(history)
 	messages := make([]anthropicMessage, 0, len(sanitized))
 	for _, message := range sanitized {
-		blocks, err := encodeAnthropicBlocks(message, opts.MediaDir, supportsImages)
+		blocks, err := encodeAnthropicBlocks(message, opts.MediaDir, supportsImages, codec)
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +99,7 @@ func (a *Anthropic) newRequest(ctx context.Context, history []llm.Message, opts 
 		tools = make([]anthropicTool, len(opts.Tools))
 		for i, t := range opts.Tools {
 			tools[i] = anthropicTool{
-				Name:        t.Name,
+				Name:        codec.Encode(t.Name),
 				Description: t.Description,
 				InputSchema: t.InputSchema,
 			}
@@ -160,7 +170,9 @@ func isEmptyAnthropicBlock(b anthropicContentBlock) bool {
 	}
 }
 
-func encodeAnthropicBlocks(message llm.Message, mediaDir string, supportsImages bool) ([]anthropicContentBlock, error) {
+func encodeAnthropicBlocks(
+	message llm.Message, mediaDir string, supportsImages bool, codec *llm.ToolNameCodec,
+) ([]anthropicContentBlock, error) {
 	blocks := make([]anthropicContentBlock, 0, len(message.Content))
 	var hoistedImages []anthropicContentBlock
 	msgImageCount := countMessageImages(message.Content)
@@ -183,7 +195,7 @@ func encodeAnthropicBlocks(message llm.Message, mediaDir string, supportsImages 
 				blocks = append(blocks, anthropicContentBlock{
 					Type:  "tool_use",
 					ID:    part.ID,
-					Name:  part.Name,
+					Name:  codec.Encode(part.Name),
 					Input: llm.ReplayToolArguments(part),
 				})
 			}

@@ -100,7 +100,7 @@ func TestOpenAIChat_CompatDowngradePaddingAndThinkTagRoundtrip(t *testing.T) {
 	}
 
 	// 验证编码下一轮历史时把 <think> 块原样包回 content 前。
-	nextMsgs, err := encodeOpenAIChatMessagesCompat("", append(history, reply), "", false, llm.ReasoningReplayAll, true)
+	nextMsgs, err := encodeOpenAIChatMessagesCompat("", append(history, reply), "", false, llm.ReasoningReplayAll, true, nil)
 	if err != nil {
 		t.Fatalf("encode next turn: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestOpenAIResponses_CompatSummaryDowngradeAndEncryptedRoundtrip(t *testing.
 	}
 
 	// 验证第 2 轮把 encrypted_content 作为 reasoning input item 原样回传。
-	nextInput, err := encodeOpenAIResponsesInputCompat(append(history, reply), "", false, "", "", "oai-resp-test", llm.ReasoningReplayAll)
+	nextInput, err := encodeOpenAIResponsesInputCompat(append(history, reply), "", false, "", "", "oai-resp-test", llm.ReasoningReplayAll, nil)
 	if err != nil {
 		t.Fatalf("encodeOpenAIResponsesInputCompat: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestOpenAIResponses_CompatSummaryDowngradeAndEncryptedRoundtrip(t *testing.
 	}
 
 	// 切换到不同供应商或 Anthropic 历史思考块时，禁止跨协议/跨供应商泄漏签名或密文。
-	crossProv, err := encodeOpenAIResponsesInputCompat(append(history, reply), "", false, "", "", "other-provider", llm.ReasoningReplayAll)
+	crossProv, err := encodeOpenAIResponsesInputCompat(append(history, reply), "", false, "", "", "other-provider", llm.ReasoningReplayAll, nil)
 	if err != nil {
 		t.Fatalf("crossProv encode: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestOpenAIResponses_CompatSummaryDowngradeAndEncryptedRoundtrip(t *testing.
 			},
 		},
 	}
-	fromClaude, err := encodeOpenAIResponsesInputCompat(claudeHist, "", false, "", "", "openai", llm.ReasoningReplayAll)
+	fromClaude, err := encodeOpenAIResponsesInputCompat(claudeHist, "", false, "", "", "openai", llm.ReasoningReplayAll, nil)
 	if err != nil {
 		t.Fatalf("fromClaude encode: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestOpenAIResponses_CompatSummaryDowngradeAndEncryptedRoundtrip(t *testing.
 	// 验证 chatgpt-plan 路由默认也携带 include: ["reasoning.encrypted_content"]（遇拒再降级）。
 	planPayload, _, err := buildResponsesPayload("chatgpt-plan", "gpt-5", llm.ProviderRouteChatGPTPlan, 4096, history, llm.StreamOptions{
 		Thinking: llm.ThinkingMedium, SupportsThinking: &supports,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("buildResponsesPayload chatgpt-plan: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestOpenAIChat_ReasoningFieldPreservationAndPlainTextPadding(t *testing.T) 
 			{Type: "text", Text: "compacted plain ack"},
 		}},
 	}
-	msgs, err := encodeOpenAIChatMessagesCompat("", hist, "", false, llm.ReasoningReplayAll, true)
+	msgs, err := encodeOpenAIChatMessagesCompat("", hist, "", false, llm.ReasoningReplayAll, true, nil)
 	if err != nil {
 		t.Fatalf("encodeOpenAIChatMessagesCompat: %v", err)
 	}
@@ -308,7 +308,7 @@ func TestOpenAIThinkingAutoExpandsMaxTokens(t *testing.T) {
 	// 1. 高思考档位下，OpenAI Chat 与 Responses 均自动扩容至 >= 32768（24576 预算 + 8192 正文留余）。
 	chatReq, _, err := chatClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
 		Thinking: llm.ThinkingHigh, SupportsThinking: &supports,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("chat newRequestCompat: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestOpenAIThinkingAutoExpandsMaxTokens(t *testing.T) {
 	}
 	respReq, _, err := respClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
 		Thinking: llm.ThinkingHigh, SupportsThinking: &supports,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("responses newRequestCompat: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestOpenAIThinkingAutoExpandsMaxTokens(t *testing.T) {
 	// 2. 关闭思考保持 DefaultMaxTokens (16384)；短探活（<=1024）绝不被扩容。
 	offReq, _, err := chatClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
 		Thinking: llm.ThinkingOff, SupportsThinking: &supports,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("chat off newRequestCompat: %v", err)
 	}
@@ -337,7 +337,7 @@ func TestOpenAIThinkingAutoExpandsMaxTokens(t *testing.T) {
 	}
 	probeReq, _, err := chatClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
 		Thinking: llm.ThinkingHigh, SupportsThinking: &supports, MaxTokens: 256,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("chat probe newRequestCompat: %v", err)
 	}
@@ -348,7 +348,7 @@ func TestOpenAIThinkingAutoExpandsMaxTokens(t *testing.T) {
 	// 3. 模型本身显式配置更大上限（65536）时绝不被缩水。
 	largeReq, _, err := chatClient.newRequestCompat(context.Background(), "magpie", hist, llm.StreamOptions{
 		Thinking: llm.ThinkingHigh, SupportsThinking: &supports, MaxTokens: 65536,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("chat large newRequestCompat: %v", err)
 	}

@@ -26,20 +26,35 @@ func buildInitializeInstructions(rc requestContext) string {
 	return BuildTurnInstructions(defs, activeResourceSchemes(rc))
 }
 
-// BuildTurnInstructions 依据实际通过差集过滤后暴露的工具定义与只读资源协议动态生成简洁说明。
-func BuildTurnInstructions(defs []llm.ToolDefinition, resourceSchemes []string) string {
-	have := make(map[string]bool, len(defs))
-	names := make([]string, 0, len(defs))
+// ToolRoutingNames 为 MCP 初始化说明和外部引擎提示词提供编排工具的实际 wire 名及排序后的其他工具名。
+func ToolRoutingNames(defs []llm.ToolDefinition) (map[string]string, []string) {
+	codec := llm.NewToolNameCodec(defs, nil)
+	routes := make(map[string]string)
+	seen := make(map[string]bool, len(defs))
+	var others []string
 	for _, def := range defs {
-		name := strings.TrimSpace(def.Name)
-		if name == "" || have[name] {
+		if def.Name == "" || seen[def.Name] {
 			continue
 		}
-		have[name] = true
-		names = append(names, name)
+		seen[def.Name] = true
+		wire := codec.Encode(def.Name)
+		route := orchestrationName(def.Name)
+		switch route {
+		case "task", "stop_subagent", "yield", "spawn_session", "submit_plan":
+			if routes[route] == "" {
+				routes[route] = wire
+				continue
+			}
+		}
+		others = append(others, wire)
 	}
-	slices.Sort(names)
+	slices.Sort(others)
+	return routes, others
+}
 
+// BuildTurnInstructions 依据实际通过差集过滤后暴露的工具定义与只读资源协议动态生成简洁说明。
+func BuildTurnInstructions(defs []llm.ToolDefinition, resourceSchemes []string) string {
+	routes, others := ToolRoutingNames(defs)
 	var cleanSchemes []string
 	seenScheme := make(map[string]bool, len(resourceSchemes))
 	for _, raw := range resourceSchemes {
@@ -52,43 +67,32 @@ func BuildTurnInstructions(defs []llm.ToolDefinition, resourceSchemes []string) 
 	}
 	slices.Sort(cleanSchemes)
 
-	if len(names) == 0 && len(cleanSchemes) == 0 {
+	hasTools := len(routes) > 0 || len(others) > 0
+	if !hasTools && len(cleanSchemes) == 0 {
 		return minimalBridgeInstructions
 	}
 
 	var lines []string
-	if len(names) > 0 {
+	if hasTools {
 		lines = append(lines, "Plume host tools exposed in this session:")
-		handled := map[string]bool{}
-		if have["task"] {
-			line := "- task: dispatch Plume role-based sub-agents."
-			handled["task"] = true
-			if have["stop_subagent"] {
-				line += " Use stop_subagent to cancel a running Plume sub-agent."
-				handled["stop_subagent"] = true
+		stop := routes["stop_subagent"]
+		if task := routes["task"]; task != "" {
+			line := "- " + task + ": dispatch Plume role-based sub-agents."
+			if stop != "" {
+				line += " Use " + stop + " to cancel a running Plume sub-agent."
 			}
 			lines = append(lines, line)
-		} else if have["stop_subagent"] {
-			lines = append(lines, "- stop_subagent: cancel a running Plume sub-agent.")
-			handled["stop_subagent"] = true
+		} else if stop != "" {
+			lines = append(lines, "- "+stop+": cancel a running Plume sub-agent.")
 		}
-		if have["yield"] {
-			lines = append(lines, "- yield: submit structured sub-agent output back to the parent session.")
-			handled["yield"] = true
+		if yield := routes["yield"]; yield != "" {
+			lines = append(lines, "- "+yield+": submit structured sub-agent output back to the parent session.")
 		}
-		if have["spawn_session"] {
-			lines = append(lines, "- spawn_session: open an independent sibling Plume session.")
-			handled["spawn_session"] = true
+		if spawn := routes["spawn_session"]; spawn != "" {
+			lines = append(lines, "- "+spawn+": open an independent sibling Plume session.")
 		}
-		if have["submit_plan"] {
-			lines = append(lines, "- submit_plan: submit a structured implementation plan for user approval.")
-			handled["submit_plan"] = true
-		}
-		var others []string
-		for _, n := range names {
-			if !handled[n] {
-				others = append(others, n)
-			}
+		if submit := routes["submit_plan"]; submit != "" {
+			lines = append(lines, "- "+submit+": submit a structured implementation plan for user approval.")
 		}
 		if len(others) > 0 {
 			lines = append(lines, "- Additional host tools: "+strings.Join(others, ", ")+".")
