@@ -24,17 +24,49 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+// settingsCanvasColor 返回与设置弹窗右侧画布（settings.go）像素级一致的连续明暗混合底色，
+// 浅色为 #fafbfc，深色平滑过渡至 p.Shell，消除隔离 WebView 与设置页之间的白色矩形边界。
+func settingsCanvasColor(p theme.Palette) s.Color {
+	return s.RGB(250, 251, 252).Mix(p.Shell, p.DarkMix)
+}
+
+// surfaceCardColor 返回与设置页原生卡片（table/section.go）一致的连续明暗混合卡片底色。
+func surfaceCardColor(p theme.Palette) s.Color {
+	return s.RGB(255, 255, 255).Mix(p.Card, p.DarkMix)
+}
+
+// surfaceBorderColor 返回与设置页原生卡片一致的柔和低对比度细边框色。
+func surfaceBorderColor(p theme.Palette) s.Color {
+	return s.RGBA(15, 23, 42, 0.055).Mix(p.LineSoft, p.DarkMix)
+}
+
+func surfaceBgColorForSlot(slot uischema.SlotKind, shellBg, settingsBg string) string {
+	if slot == uischema.SlotSettings && settingsBg != "" {
+		return settingsBg
+	}
+	return shellBg
+}
+
+// shouldScrollToContainer 判定该 HTML 槽位是否嵌入外层原生滚动容器并以完整内容高度展开：
+// 设置页与对话流卡片开启 ScrollToContainer，使鼠标位于 WebView 区域内滚动滚轮时顺畅驱动外层原生滚动条；
+// 独立全高页、右侧面板与文档查看器保持自身内部滚动。
+func shouldScrollToContainer(slot uischema.SlotKind) bool {
+	return slot == uischema.SlotSettings || isCardSlot(slot)
+}
+
 func (m *Manager) createIsolatedWebView(win *mygo.Window, desc SurfaceDescriptor) (WebViewHandle, error) {
-	var bgColor string
+	var bgColor, settingsBgColor string
 	if m != nil && m.st != nil {
 		m.mu.RLock()
 		bgColor = m.st.bgColor
+		settingsBgColor = m.st.settingsBgColor
 		m.mu.RUnlock()
 	}
 	// 初始 URL 留空，避免先加载 about:blank 再立刻 LoadURL 消耗 MyGo 单布尔 programmatic 标志导致 Untrusted 导航被取消。
 	opts := mygo.WebViewOptions{
-		BackgroundColor: bgColor,
-		Page:            mygo.PageOptions{Session: mygo.NewEphemeralSession(), Untrusted: true, DevTools: mygo.DevToolsDisabled},
+		BackgroundColor:   surfaceBgColorForSlot(desc.Slot, bgColor, settingsBgColor),
+		ScrollToContainer: shouldScrollToContainer(desc.Slot),
+		Page:              mygo.PageOptions{Session: mygo.NewEphemeralSession(), Untrusted: true, DevTools: mygo.DevToolsDisabled},
 	}
 	if desc.NewWebView != nil {
 		wv := desc.NewWebView(opts)
@@ -75,8 +107,9 @@ func BuildPaletteCSS(p theme.Palette) string {
 		name string
 		col  s.Color
 	}{
-		{"--plume-bg", p.Shell}, {"--plume-shell", p.Shell}, {"--plume-sidebar", p.Sidebar},
-		{"--plume-card", p.Card}, {"--plume-card-hover", p.CardHover}, {"--plume-elevated", p.Elevated},
+		{"--plume-bg", p.Shell}, {"--plume-shell", p.Shell}, {"--plume-settings-bg", settingsCanvasColor(p)},
+		{"--plume-sidebar", p.Sidebar}, {"--plume-card", p.Card}, {"--plume-surface-card", surfaceCardColor(p)},
+		{"--plume-surface-border", surfaceBorderColor(p)}, {"--plume-card-hover", p.CardHover}, {"--plume-elevated", p.Elevated},
 		{"--plume-input", p.Input}, {"--plume-ink", p.Ink}, {"--plume-ink-muted", p.InkMuted},
 		{"--plume-ink-faint", p.InkFaint}, {"--plume-accent", p.Accent}, {"--plume-accent-dim", p.AccentDim},
 		{"--plume-on-accent", p.OnAccent}, {"--plume-line", p.Line}, {"--plume-line-soft", p.LineSoft},
@@ -116,20 +149,26 @@ func (m *Manager) SyncTheme() {
 	css := BuildPaletteCSS(p)
 	hash := hashThemeCSS(css)
 	bgColor := strings.ToLower(theme.ColorToHex(p.Shell))
+	settingsBgColor := strings.ToLower(theme.ColorToHex(settingsCanvasColor(p)))
 	type evalTarget struct {
 		pluginID string
+		slot     uischema.SlotKind
 		handle   WebViewHandle
 	}
 	var changed, bgChanged bool
 	var targets []evalTarget
 	m.mu.Lock()
-	if !m.st.closed && (m.st.themeHash != hash || m.st.bgColor != bgColor) {
-		bgChanged = m.st.bgColor != bgColor
-		m.st.themeCSS, m.st.themeHash, m.st.bgColor, changed = css, hash, bgColor, true
+	if !m.st.closed && (m.st.themeHash != hash || m.st.bgColor != bgColor || m.st.settingsBgColor != settingsBgColor) {
+		bgChanged = m.st.bgColor != bgColor || m.st.settingsBgColor != settingsBgColor
+		m.st.themeCSS = css
+		m.st.themeHash = hash
+		m.st.bgColor = bgColor
+		m.st.settingsBgColor = settingsBgColor
+		changed = true
 		targets = make([]evalTarget, 0, len(m.st.instances))
 		for _, inst := range m.st.instances {
 			if inst != nil && inst.handle != nil {
-				targets = append(targets, evalTarget{pluginID: inst.desc.PluginID, handle: inst.handle})
+				targets = append(targets, evalTarget{pluginID: inst.desc.PluginID, slot: inst.desc.Slot, handle: inst.handle})
 			}
 		}
 	}
@@ -144,7 +183,8 @@ func (m *Manager) SyncTheme() {
 		}
 		if bgChanged {
 			if wv := t.handle.WebView(); wv != nil {
-				_ = wv.SetBackgroundColor(bgColor) // 同步 WebView 底色防深浅切换闪白，失败不阻断脚本刷新
+				targetBg := surfaceBgColorForSlot(t.slot, bgColor, settingsBgColor)
+				_ = wv.SetBackgroundColor(targetBg) // 同步 WebView 底色防深浅切换闪白，失败不阻断脚本刷新
 			}
 		}
 		if err := t.handle.Eval(js); err != nil {

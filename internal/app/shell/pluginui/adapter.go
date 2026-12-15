@@ -135,7 +135,7 @@ func (a *ExternalUIAdapter) buildHTMLSurface(desc SurfaceDescriptor, width, fixe
 		_ = ver.Get()
 		return !desc.Popout && mgr.IsOccludedFor(desc.Slot)
 	}, func(occluded bool) {
-		ok := a.renderHTMLSurfaceBranch(r, mgr, desc, title, width, heightAttr, occluded, fallback)
+		ok := a.renderHTMLSurfaceBranch(r, mgr, ver, desc, title, width, heightAttr, occluded, fallback)
 		if firstRun {
 			firstRun, initialOK = false, ok
 		}
@@ -144,7 +144,7 @@ func (a *ExternalUIAdapter) buildHTMLSurface(desc SurfaceDescriptor, width, fixe
 }
 
 func (a *ExternalUIAdapter) renderHTMLSurfaceBranch(
-	r ui.Reader[theme.Palette], mgr *Manager, desc SurfaceDescriptor, title string,
+	r ui.Reader[theme.Palette], mgr *Manager, ver *ui.Signal[uint64], desc SurfaceDescriptor, title string,
 	width float32, heightAttr s.Attr, occluded bool, fallback func(),
 ) bool {
 	if occluded {
@@ -173,7 +173,17 @@ func (a *ExternalUIAdapter) renderHTMLSurfaceBranch(
 		if width > 0 {
 			wAttr = s.Width(width)
 		}
-		ui.WebView(inst.WebView()).Key("ext-wv-"+desc.SurfaceID).Style(wAttr, heightAttr)
+		// 因为 MyGo 的 scene.OpHole 按绘制序擦除透明度，所以底层挂载真实 WebView 以完成后台加载与测高，
+		// 在其后叠加不透明原生统一骨架屏覆盖层，确保冷启动第 0ms 即呈骨架屏、零白框闪烁，就绪后零重建撤罩。
+		ui.Box().Key("ext-wv-stage-"+desc.SurfaceID).Style(wAttr, heightAttr, s.Position(s.Relative), s.Overflow(s.Clip)).Children(func() {
+			ui.WebView(inst.WebView()).Key("ext-wv-"+desc.SurfaceID).Style(s.Width(s.Fill), s.Height(s.Fill))
+			ui.Show(func() bool {
+				_ = ver.Get()
+				return !mgr.IsSurfaceReady(desc.SurfaceID)
+			}, func() {
+				renderSurfaceLoadingSkeleton(r, desc)
+			})
+		})
 		return true
 	}
 	if fallback != nil {

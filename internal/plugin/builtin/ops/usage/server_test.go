@@ -465,6 +465,10 @@ func TestUsageUIPaletteAndChartInteractionsContract(t *testing.T) {
 		"--u-s0: #6B93FF;",
 		"--u-s1: #42CFAF;",
 		"--u-s2: #A495FF;",
+		"--plume-settings-bg",
+		"--plume-surface-card",
+		"--plume-surface-border",
+		"--u-miss-bar:",
 		`:root[data-theme="dark"]`,
 		"@media (prefers-reduced-motion: reduce)",
 		"@keyframes barGrowY",
@@ -481,9 +485,12 @@ func TestUsageUIPaletteAndChartInteractionsContract(t *testing.T) {
 		"--u-s2: var(--plume-warning",
 		"--u-s5: color-mix(in srgb, var(--u-s0) 50%",
 		"fill: var(--plume-warning",
+		".refresh-indicator",
+		"refreshSweep",
+		".is-refreshing",
 	} {
 		if strings.Contains(css, forbidden) {
-			t.Fatalf("ui/styles.css 不应继续把语义告警色或脏 sRGB 混色直接用于图表: %q", forbidden)
+			t.Fatalf("ui/styles.css 不应包含已废弃配色或多余进度条样式: %q", forbidden)
 		}
 	}
 
@@ -500,11 +507,17 @@ func TestUsageUIPaletteAndChartInteractionsContract(t *testing.T) {
 		"function updateStackedPopover(",
 		"function showHeatPopover(",
 		"function setSkeletonVisible(",
-		"function setRefreshingVisual(",
+		"function signalSurfaceReady(",
+		"window.plume.ready",
 		"loadReport({ silent: true })",
 	} {
 		if !strings.Contains(js, want) {
-			t.Fatalf("ui/app.js 缺少刻度规整/主题同步/交互动画/分级骨架屏钩子 %q", want)
+			t.Fatalf("ui/app.js 缺少刻度规整/主题同步/交互动画/首帧就绪契约 %q", want)
+		}
+	}
+	for _, forbidden := range []string{"setRefreshingVisual", "refreshIndicator", "stackedTip"} {
+		if strings.Contains(js, forbidden) {
+			t.Fatalf("ui/app.js 不应保留已移除的进度条或重复提示节点 %q", forbidden)
 		}
 	}
 
@@ -514,15 +527,20 @@ func TestUsageUIPaletteAndChartInteractionsContract(t *testing.T) {
 	}
 	htmlStr := string(htmlRaw)
 	for _, want := range []string{
+		`data-plume-manual-ready="1"`,
 		`id="loading-skeleton"`,
 		`aria-busy="true"`,
 		`plume-skeleton`,
 		`plume-skeleton-ring`,
 		`id="content-panels" class="panels is-hidden"`,
-		`id="refresh-indicator"`,
 	} {
 		if !strings.Contains(htmlStr, want) {
-			t.Fatalf("ui/index.html 缺少首屏统一骨架屏契约 %q", want)
+			t.Fatalf("ui/index.html 缺少首屏统一骨架屏与手动就绪契约 %q", want)
+		}
+	}
+	for _, forbidden := range []string{`id="refresh-indicator"`, `id="stacked-tip"`} {
+		if strings.Contains(htmlStr, forbidden) {
+			t.Fatalf("ui/index.html 不应保留已移除的进度条或重复提示节点 %q", forbidden)
 		}
 	}
 }

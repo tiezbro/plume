@@ -155,6 +155,7 @@ type surfaceInstance struct {
 	mountCancel context.CancelFunc
 	mountSeq    uint64
 	visible     bool
+	ready       bool
 	height      float32
 	lastUsedSeq uint64
 }

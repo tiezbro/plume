@@ -23,12 +23,14 @@ import (
 )
 
 const (
-	minSurfaceHeight  float32 = 48
-	maxSurfaceHeight  float32 = 2400
-	defaultEntryPath          = "ui/index.html"
-	mountRPCTimeout           = 5 * time.Second
-	unmountRPCTimeout         = 2 * time.Second
-	slotInvokeTimeout         = 5 * time.Second
+	minSurfaceHeight          float32 = 48
+	maxSurfaceHeight          float32 = 2400
+	defaultEntryPath                  = "ui/index.html"
+	mountRPCTimeout                   = 5 * time.Second
+	unmountRPCTimeout                 = 2 * time.Second
+	slotInvokeTimeout                 = 5 * time.Second
+	surfaceReadyFallbackDelay         = 900 * time.Millisecond
+	surfaceReadyHardTimeout           = 2500 * time.Millisecond
 )
 
 var _ BridgeReceiver = (*Manager)(nil)
@@ -36,7 +38,7 @@ var _ BridgeReceiver = (*Manager)(nil)
 type managerState struct {
 	closed, modalOccluded, mainModalOpen, settingsModalOpen, secondaryAboveSettings bool
 	seq, mountSeq                                                                   uint64
-	themeCSS, themeHash, bgColor                                                    string
+	themeCSS, themeHash, bgColor, settingsBgColor                                   string
 	instances                                                                       map[string]*surfaceInstance
 	boundPages                                                                      map[*mygo.Page]pageBinding
 	heights                                                                         map[string]float32
@@ -50,8 +52,10 @@ func newManagerState() *managerState {
 	initialPal := theme.Compute(false, s.Color{}, 0.5)
 	initialCSS := BuildPaletteCSS(initialPal)
 	return &managerState{
-		themeCSS: initialCSS, themeHash: hashThemeCSS(initialCSS), bgColor: strings.ToLower(theme.ColorToHex(initialPal.Shell)),
-		instances: map[string]*surfaceInstance{}, boundPages: map[*mygo.Page]pageBinding{}, heights: map[string]float32{},
+		themeCSS: initialCSS, themeHash: hashThemeCSS(initialCSS),
+		bgColor:         strings.ToLower(theme.ColorToHex(initialPal.Shell)),
+		settingsBgColor: strings.ToLower(theme.ColorToHex(settingsCanvasColor(initialPal))),
+		instances:       map[string]*surfaceInstance{}, boundPages: map[*mygo.Page]pageBinding{}, heights: map[string]float32{},
 		gestures: map[string]gestureRecord{}, gestureRates: map[string][]time.Time{}, slotMeta: map[string]SlotMeta{}, nativeMounts: map[string]string{},
 	}
 }
@@ -219,6 +223,9 @@ func (m *Manager) HandleBridgeCall(ctx context.Context, pluginID, surfaceID stri
 		return marshalRaw(map[string]string{"sessionId": sid})
 	case "resize":
 		return m.handleResize(surfaceID, req.Height)
+	case "surface.ready":
+		m.MarkSurfaceReady(surfaceID)
+		return marshalRaw(map[string]any{"ok": true})
 	case "host_action":
 		return m.handleHostAction(ctx, pluginID, surfaceID, req)
 	case "send":

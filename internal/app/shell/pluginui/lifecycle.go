@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -120,6 +121,7 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	m.mu.Unlock()
 
 	m.teardownAll(evicted, "lru_evicted")
+	m.attachSurfaceReadyGuard(mountCtx, handle.WebView(), norm.SurfaceID, mountSeq)
 	if lErr := handle.LoadURL(SurfaceURL(norm.PluginID, norm.SurfaceID, norm.Entry)); lErr != nil {
 		mountCancel()
 		m.rollbackMounted(norm.SurfaceID, handle)
@@ -128,6 +130,98 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	}
 	m.notifyMountAsync(mountCtx, norm, mountSeq)
 	return mounted, nil
+}
+
+// IsSurfaceReady 报告指定隔离 HTML 视图是否已完成首帧就绪上报（就绪前由原生统一骨架屏覆盖防白框）。
+func (m *Manager) IsSurfaceReady(surfaceID string) bool {
+	if surfaceID = strings.TrimSpace(surfaceID); m == nil || m.st == nil || surfaceID == "" {
+		return false
+	}
+	m.mu.RLock()
+	inst := m.st.instances[surfaceID]
+	ready := inst != nil && inst.ready
+	m.mu.RUnlock()
+	return ready
+}
+
+// MarkSurfaceReady 标记指定隔离 HTML 视图已完成首帧绘制，解锁后通知 Retained 视图撤除原生骨架遮罩。
+func (m *Manager) MarkSurfaceReady(surfaceID string) {
+	m.markSurfaceReadyForSeq(surfaceID, 0)
+}
+
+func (m *Manager) markSurfaceReadyForSeq(surfaceID string, mountSeq uint64) {
+	if surfaceID = strings.TrimSpace(surfaceID); m == nil || m.st == nil || surfaceID == "" {
+		return
+	}
+	changed := false
+	m.mu.Lock()
+	if !m.st.closed {
+		if inst := m.st.instances[surfaceID]; inst != nil && !inst.ready && (mountSeq == 0 || inst.mountSeq == mountSeq) {
+			inst.ready = true
+			changed = true
+		}
+	}
+	m.mu.Unlock()
+	if changed {
+		m.invalidate()
+	}
+}
+
+// attachSurfaceReadyGuard 为真实 WebView 挂载安全兜底阀：若页面脚本异常或未主动调用 window.plume.ready()，
+// 在加载完成后的短兜底延迟或硬超时到期后自动放行，严防永久停留在原生骨架屏；所有监听与计时器严格随 mountCtx 回收。
+func (m *Manager) attachSurfaceReadyGuard(mountCtx context.Context, wv *mygo.WebView, surfaceID string, mountSeq uint64) {
+	if wv == nil || mountCtx == nil {
+		return
+	}
+	pg := wv.Page()
+	if pg == nil {
+		return
+	}
+	var offFinish, offFail atomic.Pointer[func()]
+	cleanup := func() {
+		if fn := offFinish.Swap(nil); fn != nil && *fn != nil {
+			(*fn)()
+		}
+		if fn := offFail.Swap(nil); fn != nil && *fn != nil {
+			(*fn)()
+		}
+	}
+	scheduleFallback := func(delay time.Duration) {
+		if delay <= 0 {
+			m.markSurfaceReadyForSeq(surfaceID, mountSeq)
+			return
+		}
+		go func() {
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-mountCtx.Done():
+			case <-timer.C:
+				m.markSurfaceReadyForSeq(surfaceID, mountSeq)
+			}
+		}()
+	}
+	finishUnsub := pg.OnDidFinishLoad(func() {
+		cleanup()
+		scheduleFallback(surfaceReadyFallbackDelay)
+	})
+	offFinish.Store(&finishUnsub)
+	failUnsub := pg.OnDidFailLoad(func(*mygo.LoadError) {
+		cleanup()
+		m.markSurfaceReadyForSeq(surfaceID, mountSeq)
+	})
+	offFail.Store(&failUnsub)
+	go func() {
+		timer := time.NewTimer(surfaceReadyHardTimeout)
+		defer timer.Stop()
+		select {
+		case <-mountCtx.Done():
+			cleanup()
+		case <-timer.C:
+			cleanup()
+			m.markSurfaceReadyForSeq(surfaceID, mountSeq)
+		}
+	}()
 }
 
 // MarkCardVisible 更新对话流卡片的视口可见性；可见时刷新 LRU 序号，滚出视口时立即卸载释放 WebView。

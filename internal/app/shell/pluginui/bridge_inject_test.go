@@ -81,11 +81,24 @@ func TestBuildPaletteCSSAndUIPrimitivesSkeletonTokens(t *testing.T) {
 	darkCSS := BuildPaletteCSS(theme.Compute(true, s.Hex("#339cff"), 0.6))
 
 	for name, css := range map[string]string{"light": lightCSS, "dark": darkCSS} {
-		for _, tok := range []string{"--plume-skeleton-base:", "--plume-skeleton-sheen:", "--plume-skeleton-border:"} {
+		for _, tok := range []string{
+			"--plume-settings-bg:",
+			"--plume-surface-card:",
+			"--plume-surface-border:",
+			"--plume-skeleton-base:",
+			"--plume-skeleton-sheen:",
+			"--plume-skeleton-border:",
+		} {
 			if !strings.Contains(css, tok) {
-				t.Fatalf("%s BuildPaletteCSS 缺少骨架屏语义变量 %q:\n%s", name, tok, css)
+				t.Fatalf("%s BuildPaletteCSS 缺少主题或骨架屏语义变量 %q:\n%s", name, tok, css)
 			}
 		}
+	}
+	if !strings.Contains(lightCSS, "--plume-settings-bg: #fafbfc;") {
+		t.Fatalf("浅色 BuildPaletteCSS 的 --plume-settings-bg 必须精确对齐设置页右侧画布 #fafbfc:\n%s", lightCSS)
+	}
+	if !strings.Contains(lightCSS, "--plume-surface-card: #ffffff;") {
+		t.Fatalf("浅色 BuildPaletteCSS 的 --plume-surface-card 必须精确对齐设置页卡片 #ffffff:\n%s", lightCSS)
 	}
 	if lightCSS == darkCSS {
 		t.Fatal("浅色与深色 BuildPaletteCSS 骨架屏语义色应随 DarkMix 独立计算")
@@ -102,6 +115,8 @@ func TestBuildPaletteCSSAndUIPrimitivesSkeletonTokens(t *testing.T) {
 		".plume-skeleton-card",
 		"@keyframes plume-skeleton-shimmer",
 		"@media (prefers-reduced-motion: reduce)",
+		`kind: "surface.ready"`,
+		`data-plume-manual-ready`,
 	} {
 		if !strings.Contains(injected, needle) {
 			t.Fatalf("InjectBridgeAndThemeHTML 缺少统一骨架屏原语 %q", needle)

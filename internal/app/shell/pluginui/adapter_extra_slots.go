@@ -48,7 +48,7 @@ func (a *ExternalUIAdapter) BuildPluginSettingsBody(pluginID string) {
 		a.renderNativeSettingsSection(pluginID, nativeSlots, nativeDocs)
 		for _, e := range htmlSlots {
 			sid := externalSlotKey(e.PluginID, e.Slot.ID)
-			a.buildHTMLSurface(descriptorFromEntry(e, sid, uischema.SlotSettings, ""), 0, 0, defaultSettingsHeight, true, nil)
+			a.buildHTMLSurface(descriptorFromEntry(e, sid, uischema.SlotSettings, ""), 0, 0, settingsFallbackHeight(e.PluginID), true, nil)
 		}
 	})
 }

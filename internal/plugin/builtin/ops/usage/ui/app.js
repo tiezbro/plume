@@ -215,6 +215,7 @@
     loading: false,
     exportBusy: false,
     hasLoadedOnce: false,
+    readySignaled: false,
     refreshDelayTimer: null,
     querySeq: 0,
     renderSeq: 0,
@@ -249,12 +250,10 @@
     emptySub: document.getElementById("empty-sub"),
     loadingSkeleton: document.getElementById("loading-skeleton"),
     contentPanels: document.getElementById("content-panels"),
-    refreshIndicator: document.getElementById("refresh-indicator"),
     kpiGrid: document.getElementById("kpi-grid"),
     stackedTitle: document.getElementById("stacked-title"),
     metricSeg: document.getElementById("metric-seg"),
     groupSeg: document.getElementById("group-seg"),
-    stackedTip: document.getElementById("stacked-tip"),
     stackedChart: document.getElementById("stacked-chart"),
     stackedLegend: document.getElementById("stacked-legend"),
     tokenPartsTitle: document.getElementById("token-parts-title"),
@@ -446,16 +445,35 @@
   }
 
   function notifyResize() {
-    if (!window.plume || typeof window.plume.resize !== "function" || !el.root) return;
+    if (!window.plume || typeof window.plume.resize !== "function" || !el.root) {
+      return Promise.resolve();
+    }
     const raw = Math.ceil(el.root.scrollHeight + 16);
     const clamped = Math.max(320, Math.min(2400, raw));
-    if (Math.abs(clamped - state.lastHeight) < 2) return;
+    if (Math.abs(clamped - state.lastHeight) < 2) {
+      return Promise.resolve();
+    }
     state.lastHeight = clamped;
-    window.plume.resize(clamped).catch(() => {});
+    return window.plume.resize(clamped).catch(() => {});
   }
 
   function scheduleResize() {
-    window.requestAnimationFrame(notifyResize);
+    window.requestAnimationFrame(() => {
+      notifyResize();
+    });
+  }
+
+  async function signalSurfaceReady() {
+    if (state.readySignaled) return;
+    state.readySignaled = true;
+    await notifyResize();
+    const raf = typeof window.requestAnimationFrame === "function"
+      ? window.requestAnimationFrame.bind(window)
+      : (fn) => window.setTimeout(fn, 16);
+    await new Promise((resolve) => raf(() => raf(resolve)));
+    if (window.plume && typeof window.plume.ready === "function") {
+      window.plume.ready().catch(() => {});
+    }
   }
 
   function renderSegmented(container, items, activeValue, onSelect) {
@@ -678,7 +696,6 @@
 
     clearNode(el.stackedChart);
     clearNode(el.stackedLegend);
-    el.stackedTip.textContent = "";
 
     const series = Array.isArray(sc.series) ? sc.series : [];
     const buckets = Array.isArray(sc.buckets) ? sc.buckets : [];
@@ -709,8 +726,8 @@
       totalsPerBucket[bi] = sum;
       if (sum > rawMaxY) rawMaxY = sum;
     }
-    const tickCount = 4;
-    const maxY = rawMaxY > 0 ? niceMax(rawMaxY, tickCount) : 4;
+    const tickCount = 3;
+    const maxY = rawMaxY > 0 ? niceMax(rawMaxY, tickCount) : 3;
 
     const width = 680;
     const height = 200;
@@ -879,13 +896,6 @@
           wrap.classList.toggle("is-dimmed", idx >= 0 && bi !== idx);
           wrap.classList.toggle("is-hovered", bi === idx);
         }
-      }
-      if (idx >= 0 && idx < buckets.length) {
-        const b = buckets[idx];
-        el.stackedTip.textContent =
-          b.label + " · " + formatMetricValue(sc.metric, totalsPerBucket[idx]) + " (" + (b.requests || 0) + " req)";
-      } else {
-        el.stackedTip.textContent = "";
       }
       updateStackedPopover(idx);
     }
@@ -1542,15 +1552,6 @@
     }
   }
 
-  function setRefreshingVisual(active) {
-    if (el.contentPanels) {
-      el.contentPanels.classList.toggle("is-refreshing", !!active);
-    }
-    if (el.refreshIndicator) {
-      el.refreshIndicator.classList.toggle("is-hidden", !active);
-    }
-  }
-
   function renderReport(revealFromSkeleton) {
     renderToolbar();
     const rep = state.report;
@@ -1615,22 +1616,27 @@
     const seq = ++state.querySeq;
 
     clearRefreshDelay();
+    let showedSkeleton = false;
     if (!silent) {
       state.loading = true;
       updateActionButtons();
       showError("");
       if (isFirstLoad) {
+        showedSkeleton = true;
         setSkeletonVisible(true);
         el.emptyState.classList.add("is-hidden");
         el.contentPanels.classList.add("is-hidden");
-        setRefreshingVisual(false);
         scheduleResize();
       } else {
-        // 已有数据时不立刻重绘骨架屏，超过 150ms 仍未返回再进入柔和加载视觉态，避免本地快速查询闪烁。
+        // 已有数据时不画进度条或灰化旧图，仅在慢查询超过 150ms 时平稳切换至统一骨架屏占位。
         state.refreshDelayTimer = window.setTimeout(() => {
           state.refreshDelayTimer = null;
           if (state.loading && seq === state.querySeq) {
-            setRefreshingVisual(true);
+            showedSkeleton = true;
+            setSkeletonVisible(true);
+            el.emptyState.classList.add("is-hidden");
+            el.contentPanels.classList.add("is-hidden");
+            scheduleResize();
           }
         }, 150);
       }
@@ -1640,7 +1646,6 @@
       const resp = await window.plume.remote.call("usage.query", { filter: buildFilterPayload() });
       if (seq !== state.querySeq) return;
       clearRefreshDelay();
-      setRefreshingVisual(false);
       if (resp && typeof resp.locale === "string" && I18N[resp.locale]) {
         state.locale = resp.locale;
         document.documentElement.lang = resp.locale;
@@ -1651,16 +1656,21 @@
       state.report = resp && resp.report ? resp.report : null;
       const wasFirst = !state.hasLoadedOnce;
       state.hasLoadedOnce = true;
-      renderReport(wasFirst);
+      renderReport(wasFirst || showedSkeleton);
+      if (wasFirst) {
+        await signalSurfaceReady();
+      }
     } catch (err) {
       if (seq !== state.querySeq) return;
       clearRefreshDelay();
-      setRefreshingVisual(false);
       setSkeletonVisible(false);
       if (!silent) {
         showError(err && err.message ? err.message : String(err || "Query failed"));
       }
       scheduleResize();
+      if (!state.readySignaled) {
+        await signalSurfaceReady();
+      }
     } finally {
       if (seq === state.querySeq) {
         state.loading = false;

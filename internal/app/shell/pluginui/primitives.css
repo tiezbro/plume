@@ -73,8 +73,8 @@
 }
 
 .plume-skeleton-card {
-  background: var(--plume-card, #ffffff);
-  border: 1px solid var(--plume-skeleton-border, var(--plume-line-soft, rgba(128, 128, 128, 0.18)));
+  background: var(--plume-surface-card, var(--plume-card, #ffffff));
+  border: 1px solid var(--plume-surface-border, var(--plume-skeleton-border, var(--plume-line-soft, rgba(128, 128, 128, 0.14))));
   border-radius: var(--plume-radius-card, 10px);
   pointer-events: none;
   user-select: none;
