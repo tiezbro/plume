@@ -1,6 +1,6 @@
-// delivery_row.go 实现对话流子智能体回报投递行原生视图（BuildDelivery，对应 UISlotAgentDelivery）。
-// 单条展示 14px AgentAvatar 与描述，多条批量回报以 AvatarPile 紧凑汇总，点击跳转对应子智能体面板；
-// 对非子智能体投递类型提供干净的通用回退行。
+// delivery_row.go 实现对话流子智能体回报投递行原生视图（BuildDelivery，对应 UISlotAgentDelivery），
+// 1:1 对齐旧版无框 24px 紧凑送回行（单条 14px 头像「消息来自 @角色 · 描述」、多条 14px 叠堆「消息来自 N 个子 Agent · @role」、行尾 Chevron 与明细 Tooltip），
+// 点击跳转对应子智能体面板，对非子智能体投递类型提供通用回退行。
 package subagents
 
 import (
@@ -127,21 +127,26 @@ func parseDeliveryEntriesJSON(raw json.RawMessage) []DeliveryEntry {
 }
 
 func parseDeliveryEntriesFromBody(body, summary, sourceSession, status string) []DeliveryEntry {
-	matches := deliveryXMLTagPattern.FindAllStringSubmatch(body, -1)
+	matches := deliveryXMLTagPattern.FindAllStringSubmatchIndex(body, -1)
 	if len(matches) == 0 {
 		return nil
 	}
 	out := make([]DeliveryEntry, 0, len(matches))
-	for _, m := range matches {
+	for i, loc := range matches {
 		attrs := make(map[string]string)
-		for _, pair := range deliveryXMLAttrPattern.FindAllStringSubmatch(m[1], -1) {
+		for _, pair := range deliveryXMLAttrPattern.FindAllStringSubmatch(body[loc[2]:loc[3]], -1) {
 			attrs[strings.ToLower(pair[1])] = pair[2]
 		}
+		nextStart := len(body)
+		if i+1 < len(matches) {
+			nextStart = matches[i+1][0]
+		}
+		bodyDesc := extractSubagentBodyDescription(body, loc[1], nextStart)
 		e := DeliveryEntry{
 			TaskID:      firstNonEmpty(attrs["id"], attrs["task_id"]),
 			SessionID:   firstNonEmpty(attrs["session_id"], sourceSession),
 			Agent:       firstNonEmpty(attrs["agent"], "general"),
-			Description: firstNonEmpty(attrs["description"], summary),
+			Description: firstNonEmpty(attrs["description"], bodyDesc, summary),
 			Status:      firstNonEmpty(attrs["status"], status),
 			StopReason:  attrs["stop_reason"],
 		}
@@ -150,6 +155,33 @@ func parseDeliveryEntriesFromBody(body, summary, sourceSession, status string) [
 		}
 	}
 	return out
+}
+
+// extractSubagentBodyDescription 从 <subagent_result> 块正文首行提取 FormatSubagentResult 写入的 "Description: ..."，
+// 兼容未在 XML 属性或 Delivery.Summary 中携带描述的历史落库记录。
+func extractSubagentBodyDescription(body string, bodyStart, nextTagStart int) string {
+	if bodyStart < 0 || bodyStart >= len(body) {
+		return ""
+	}
+	end := len(body)
+	if nextTagStart > bodyStart && nextTagStart < end {
+		end = nextTagStart
+	}
+	segment := body[bodyStart:end]
+	if closeIdx := strings.Index(segment, "</subagent_result>"); closeIdx >= 0 {
+		segment = segment[:closeIdx]
+	}
+	for _, line := range strings.Split(segment, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if desc, ok := strings.CutPrefix(trimmed, "Description:"); ok {
+			return strings.TrimSpace(desc)
+		}
+		return ""
+	}
+	return ""
 }
 
 func deliveryEntryState(e DeliveryEntry) pluginapi.CollabTaskState {
@@ -167,13 +199,108 @@ func deliveryEntryState(e DeliveryEntry) pluginapi.CollabTaskState {
 	}
 }
 
-func deliveryEntryIncomplete(e DeliveryEntry) bool {
+func deliveryEntryMoodAndFailed(e DeliveryEntry) (display.AvatarMood, bool) {
 	st := deliveryEntryState(e)
-	if st == pluginapi.CollabTaskStateFailed || st == pluginapi.CollabTaskStateStopped {
-		return true
-	}
 	sr := strings.ToLower(strings.TrimSpace(e.StopReason))
-	return sr != "" && sr != "done" && sr != "completed"
+	if st == pluginapi.CollabTaskStateFailed {
+		return display.AvatarMoodFailed, true
+	}
+	if st == pluginapi.CollabTaskStateStopped || (sr != "" && sr != "done" && sr != "completed") {
+		return display.AvatarMoodStopped, false
+	}
+	return display.AvatarMoodDone, false
+}
+
+func deliveryEntryOutcomeText(e DeliveryEntry) string {
+	st := deliveryEntryState(e)
+	sr := strings.ToLower(strings.TrimSpace(e.StopReason))
+	if st == pluginapi.CollabTaskStateFailed {
+		return localeText("出错", "failed")
+	}
+	if st == pluginapi.CollabTaskStateStopped || (sr != "" && sr != "done" && sr != "completed") {
+		return localeText("没做完", "incomplete")
+	}
+	return ""
+}
+
+func deliveryStatusLabel(st pluginapi.CollabTaskState) string {
+	switch st {
+	case pluginapi.CollabTaskStateQueued:
+		return localeText("排队中", "Queued")
+	case pluginapi.CollabTaskStateRunning:
+		return localeText("进行中", "Working")
+	case pluginapi.CollabTaskStateDone:
+		return localeText("已完成", "Done")
+	case pluginapi.CollabTaskStateFailed:
+		return localeText("失败", "Failed")
+	case pluginapi.CollabTaskStateStopped:
+		return localeText("已停止", "Stopped")
+	default:
+		return string(st)
+	}
+}
+
+func deliveryTooltipLine(e DeliveryEntry, fallbackSummary string) string {
+	label := firstNonEmpty(e.Description, fallbackSummary)
+	outcome := deliveryEntryOutcomeText(e)
+	if outcome == "" && strings.TrimSpace(e.Status) != "" {
+		outcome = deliveryStatusLabel(deliveryEntryState(e))
+	}
+	agent := normalizeAgentName(e.Agent)
+	head := "@" + agent
+	if label != "" {
+		if isEnglishUI() {
+			head = fmt.Sprintf("%s (@%s)", label, agent)
+		} else {
+			head = fmt.Sprintf("%s（@%s）", label, agent)
+		}
+	}
+	if outcome == "" {
+		return head
+	}
+	if !isEnglishUI() && strings.HasSuffix(head, "）") {
+		return head + "— " + outcome
+	}
+	return head + " — " + outcome
+}
+
+func deliveryTooltipText(sn DeliveryRowSnapshot) string {
+	if len(sn.Entries) == 0 {
+		return firstNonEmpty(sn.Summary, localeText("消息来自子 Agent", "Message from sub-agent"))
+	}
+	lines := make([]string, 0, len(sn.Entries))
+	fallback := ""
+	if len(sn.Entries) == 1 {
+		fallback = sn.Summary
+	}
+	for _, e := range sn.Entries {
+		lines = append(lines, deliveryTooltipLine(e, fallback))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func deliveryLabelAttrs(r ui.Reader[theme.Palette]) []s.Attr {
+	return []s.Attr{
+		s.FontSize(theme.FontCaption), s.SingleLine(true), s.NoShrink(true),
+		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+			return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
+		}),
+	}
+}
+
+func deliveryFailAttrs(r ui.Reader[theme.Palette]) []s.Attr {
+	return []s.Attr{s.FontSize(theme.FontLabel), s.TextColor(palDanger(r)), s.SingleLine(true), s.NoShrink(true)}
+}
+
+func buildDeliveryFlowDot(r ui.Reader[theme.Palette]) {
+	ui.Box().Style(
+		s.Width(2), s.Height(2), s.Radius(1), s.NoShrink(true),
+		s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint.Alpha(0.45) })),
+	)
+}
+
+func buildDeliveryChevron(r ui.Reader[theme.Palette]) {
+	ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(palFaint(r)), s.NoShrink(true))
 }
 
 // BuildDelivery 渲染对话流中的后台回报投递行（对应 UISlotAgentDelivery）。
@@ -242,12 +369,6 @@ func BuildDelivery(v pluginsurface.View, _ Deps) {
 		var target DeliveryEntry
 		if len(sn.Entries) > 0 {
 			target = sn.Entries[0]
-			for _, e := range sn.Entries {
-				if deliveryEntryIncomplete(e) {
-					target = e
-					break
-				}
-			}
 		}
 		var token string
 		if v.Gesture != nil {
@@ -298,30 +419,28 @@ func buildSubagentDeliveryRow(
 	r ui.Reader[theme.Palette], rowKey string,
 	snapMemo *ui.Memo[*DeliveryRowSnapshot], hovered *ui.Signal[bool], onOpen func(),
 ) {
-	labelFn := func() string {
-		return deliveryRowAriaLabel(*snapMemo.Get())
+	tooltipFn := func() string {
+		return deliveryTooltipText(*snapMemo.Get())
 	}
 	primitive.ClickableBox(primitive.ClickableBoxSpec{
 		Key:     rowKey,
-		Label:   labelFn,
-		Tooltip: func() string { return localeText("在右侧面板查看回报", "View report in panel") },
+		Label:   tooltipFn,
+		Tooltip: tooltipFn,
 		Tone:    primitive.ToneBare,
 		Radius:  primitive.RadiusSM,
 		Height:  24,
-		Padding: s.Padding(0, theme.Space4, 0, 0),
 		Align:   s.Center,
 		ExtraStyle: []s.Attr{
 			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Hover(s.Background(cur.CardHover.Alpha(0.6))) }),
 			theme.HoverOf(r),
 		},
 		OnHover: hovered.Set,
 		OnClick: onOpen,
-		Children: func(_ primitive.InteractiveState) {
+		Children: func(st primitive.InteractiveState) {
 			ui.DynamicOn(func() int { return len(snapMemo.Get().Entries) }, func(count int) {
 				switch {
 				case count > 1:
-					buildMultiDeliveryContent(r, rowKey, snapMemo, hovered)
+					buildMultiDeliveryContent(r, rowKey, snapMemo, st.Hovered)
 				case count == 1:
 					buildSingleDeliveryContent(r, rowKey, snapMemo, hovered)
 				default:
@@ -336,6 +455,21 @@ func buildSingleDeliveryContent(
 	r ui.Reader[theme.Palette], rowKey string,
 	snapMemo *ui.Memo[*DeliveryRowSnapshot], hovered *ui.Signal[bool],
 ) {
+	hasDescMemo := ui.NewMemo(func() bool {
+		sn := snapMemo.Get()
+		if len(sn.Entries) == 0 {
+			return false
+		}
+		return firstNonEmpty(sn.Entries[0].Description, sn.Summary) != ""
+	})
+	isFailMemo := ui.NewMemo(func() bool {
+		entries := snapMemo.Get().Entries
+		if len(entries) == 0 {
+			return false
+		}
+		_, isFail := deliveryEntryMoodAndFailed(entries[0])
+		return isFail
+	})
 	ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MaxWidth(s.Percent(100))).Children(func() {
 		ui.DynamicOn(func() string {
 			entries := snapMemo.Get().Entries
@@ -348,14 +482,14 @@ func buildSingleDeliveryContent(
 			if len(entries) == 0 {
 				return
 			}
-			e := entries[0]
-			av := display.HashedAvatar(normalizeAgentName(e.Agent), nil)
+			av := display.HashedAvatar(normalizeAgentName(entries[0].Agent), nil)
 			display.AgentAvatarAnimated(rowKey+"-av", av, 14, func() display.AvatarMood {
 				cur := snapMemo.Get().Entries
 				if len(cur) == 0 {
 					return display.AvatarMoodDone
 				}
-				return AvatarMoodForTask(deliveryEntryState(cur[0]), false)
+				mood, _ := deliveryEntryMoodAndFailed(cur[0])
+				return mood
 			}, hovered)
 		})
 		ui.Text(func() string {
@@ -363,122 +497,94 @@ func buildSingleDeliveryContent(
 			if len(entries) == 0 {
 				return ""
 			}
-			return normalizeAgentName(entries[0].Agent)
-		}).Style(
-			s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.SingleLine(true), s.NoShrink(true),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
-			}),
-		)
-		ui.Box().Style(s.Width(2), s.Height(2), s.Radius(1), s.NoShrink(true),
-			s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint.Alpha(0.55) })))
-		ui.Text(func() string {
-			sn := snapMemo.Get()
-			if len(sn.Entries) == 0 {
-				return firstNonEmpty(sn.Summary, localeText("已回报", "Reported"))
-			}
-			e := sn.Entries[0]
-			desc := firstNonEmpty(e.Description, sn.Summary, localeText("已回报", "Reported"))
-			if deliveryEntryIncomplete(e) {
-				st := deliveryEntryState(e)
-				tag := localeText("未完成", "Incomplete")
-				if st == pluginapi.CollabTaskStateFailed {
-					tag = localeText("失败", "Failed")
-				} else if st == pluginapi.CollabTaskStateStopped {
-					tag = localeText("已停止", "Stopped")
+			return fmt.Sprintf(localeText("消息来自 @%s", "Message from @%s"), normalizeAgentName(entries[0].Agent))
+		}).Style(deliveryLabelAttrs(r)...)
+		ui.Show(hasDescMemo.Get, func() {
+			buildDeliveryFlowDot(r)
+			ui.Text(func() string {
+				sn := snapMemo.Get()
+				if len(sn.Entries) == 0 {
+					return ""
 				}
-				return desc + " · " + tag
-			}
-			return desc
-		}).Style(
-			s.FontSize(theme.FontCaption), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-			s.TextColor(func() s.Color {
-				cur := r.Get()
-				if entries := snapMemo.Get().Entries; len(entries) > 0 && deliveryEntryIncomplete(entries[0]) {
-					return cur.Danger
+				return firstNonEmpty(sn.Entries[0].Description, sn.Summary)
+			}).Style(s.FontSize(theme.FontCaption), s.TextColor(palFaint(r)), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+		})
+		ui.Show(isFailMemo.Get, func() {
+			ui.Text(func() string {
+				entries := snapMemo.Get().Entries
+				if len(entries) == 0 {
+					return ""
 				}
-				return cur.InkMuted
-			}),
-		)
+				return deliveryEntryOutcomeText(entries[0])
+			}).Style(deliveryFailAttrs(r)...)
+		})
+		buildDeliveryChevron(r)
 	})
 }
 
 func buildMultiDeliveryContent(
 	r ui.Reader[theme.Palette], rowKey string,
-	snapMemo *ui.Memo[*DeliveryRowSnapshot], hovered *ui.Signal[bool],
+	snapMemo *ui.Memo[*DeliveryRowSnapshot], hoveredFn func() bool,
 ) {
+	failedCountMemo := ui.NewMemo(func() int {
+		count := 0
+		for _, e := range snapMemo.Get().Entries {
+			if _, isFail := deliveryEntryMoodAndFailed(e); isFail {
+				count++
+			}
+		}
+		return count
+	})
 	ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MaxWidth(s.Percent(100))).Children(func() {
 		ui.DynamicOn(func() string {
 			entries := snapMemo.Get().Entries
-			darkFlag := "L"
-			if r.Get().Dark {
-				darkFlag = "D"
-			}
-			parts := make([]string, 0, len(entries)+1)
-			parts = append(parts, darkFlag)
+			parts := make([]string, 0, len(entries))
 			for _, e := range entries {
-				parts = append(parts, e.TaskID+":"+e.Agent+":"+e.Status)
+				parts = append(parts, e.TaskID+":"+e.Agent+":"+e.Status+":"+e.StopReason)
 			}
 			return strings.Join(parts, "|")
 		}, func(_ string) {
 			entries := snapMemo.Peek().Entries
 			roleSlots := make(map[string]int, len(entries))
 			items := make([]display.AvatarPileItem, 0, len(entries))
-			focusID := ""
 			for idx, e := range entries {
 				role := normalizeAgentName(e.Agent)
 				slot := roleSlots[role]
 				roleSlots[role] = slot + 1
-				id := firstNonEmpty(e.TaskID, fmt.Sprintf("e-%d", idx))
-				if focusID == "" && deliveryEntryIncomplete(e) {
-					focusID = id
-				}
+				mood, _ := deliveryEntryMoodAndFailed(e)
 				items = append(items, display.AvatarPileItem{
-					ID:     id,
+					ID:     firstNonEmpty(e.TaskID, fmt.Sprintf("e-%d", idx)) + ":" + role,
 					Avatar: display.DistinctAvatarVariant(display.HashedAvatar(role, nil), slot),
-					Mood:   AvatarMoodForTask(deliveryEntryState(e), false),
+					Mood:   mood,
 				})
 			}
 			display.AvatarPile(display.AvatarPileOptions{
 				Key:      rowKey + "-pile",
 				Items:    items,
-				FocusID:  focusID,
-				Size:     16,
-				Max:      3,
-				Surface:  r.Peek().Shell,
-				Expanded: hovered.Get,
+				Size:     14,
+				Max:      4,
+				Expanded: hoveredFn,
 			})
 		})
 		ui.Text(func() string {
+			n := len(snapMemo.Get().Entries)
+			return fmt.Sprintf(localeText("消息来自 %d 个子 Agent", "Messages from %d sub-agents"), n)
+		}).Style(deliveryLabelAttrs(r)...)
+		buildDeliveryFlowDot(r)
+		ui.Text(func() string {
 			entries := snapMemo.Get().Entries
-			failed := 0
+			names := make([]string, 0, len(entries))
 			for _, e := range entries {
-				if deliveryEntryIncomplete(e) {
-					failed++
-				}
+				names = append(names, "@"+normalizeAgentName(e.Agent))
 			}
-			if failed > 0 {
-				return localeText(
-					fmt.Sprintf("%d 个子智能体已回报（%d 项未完成）", len(entries), failed),
-					fmt.Sprintf("%d sub-agents reported (%d incomplete)", len(entries), failed),
-				)
-			}
-			return localeText(
-				fmt.Sprintf("%d 个子智能体已回报", len(entries)),
-				fmt.Sprintf("%d sub-agents reported", len(entries)),
-			)
-		}).Style(
-			s.FontSize(theme.FontCaption), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-			s.TextColor(func() s.Color {
-				cur := r.Get()
-				for _, e := range snapMemo.Get().Entries {
-					if deliveryEntryIncomplete(e) {
-						return cur.Danger
-					}
-				}
-				return cur.InkMuted
-			}),
-		)
+			return strings.Join(names, " · ")
+		}).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(palFaint(r)), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+		ui.Show(func() bool { return failedCountMemo.Get() > 0 }, func() {
+			ui.Text(func() string {
+				return fmt.Sprintf(localeText("%d 个出错", "%d failed"), failedCountMemo.Get())
+			}).Style(deliveryFailAttrs(r)...)
+		})
+		buildDeliveryChevron(r)
 	})
 }
 
@@ -489,29 +595,13 @@ func buildFallbackSubagentDeliveryContent(
 	ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MaxWidth(s.Percent(100))).Children(func() {
 		av := display.HashedAvatar("general", nil)
 		display.AgentAvatarAnimated(rowKey+"-fallback-av", av, 14, func() display.AvatarMood {
-			return AvatarMoodForTask(deliveryEntryState(DeliveryEntry{Status: snapMemo.Get().Status}), false)
+			mood, _ := deliveryEntryMoodAndFailed(DeliveryEntry{Status: snapMemo.Get().Status})
+			return mood
 		}, hovered)
 		ui.Text(func() string {
 			sn := snapMemo.Get()
-			return firstNonEmpty(sn.Summary, localeText("子智能体已回报", "Sub-agent reported"))
-		}).Style(
-			s.FontSize(theme.FontCaption), s.TextColor(palMuted(r)),
-			s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-		)
+			return firstNonEmpty(sn.Summary, localeText("消息来自子 Agent", "Message from sub-agent"))
+		}).Style(deliveryLabelAttrs(r)...)
+		buildDeliveryChevron(r)
 	})
-}
-
-func deliveryRowAriaLabel(sn DeliveryRowSnapshot) string {
-	switch len(sn.Entries) {
-	case 0:
-		return firstNonEmpty(sn.Summary, localeText("子智能体已回报", "Sub-agent reported"))
-	case 1:
-		e := sn.Entries[0]
-		return normalizeAgentName(e.Agent) + " · " + firstNonEmpty(e.Description, sn.Summary, localeText("已回报", "Reported"))
-	default:
-		return localeText(
-			fmt.Sprintf("%d 个子智能体已回报", len(sn.Entries)),
-			fmt.Sprintf("%d sub-agents reported", len(sn.Entries)),
-		)
-	}
 }

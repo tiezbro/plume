@@ -151,6 +151,12 @@ func TestStateToolLineRuleRegistrationAliasOverrideAndRemoval(t *testing.T) {
 	if !ok || gotLookup.Verb != "Read A" {
 		t.Fatalf("alias lookup failed: got=(%+v, %v)", gotLookup, ok)
 	}
+	if qEval, qOK := st.EvalToolLineFor("plugin.a/issue_get", "zh-CN", map[string]any{"id": "A-Q"}, nil); !qOK || qEval.Verb != "插件A查看" || qEval.Target != "A-Q" {
+		t.Fatalf("qualified owner/tool lookup failed: got=(%+v, %v)", qEval, qOK)
+	}
+	if qAlias, qOK := st.LookupToolLineRule("plugin.a/jira_get"); !qOK || qAlias.Verb != "Read A" {
+		t.Fatalf("qualified owner/alias lookup failed: got=(%+v, %v)", qAlias, qOK)
+	}
 	// 修改返回副本不得污染内部状态。
 	gotLookup.VerbByLang["zh"] = "tampered"
 	gotEval, ok := st.EvalToolLineFor("jira_get", "zh-CN", map[string]any{"id": "A-1"}, nil)

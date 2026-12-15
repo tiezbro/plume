@@ -3,6 +3,7 @@ package transcript
 
 import (
 	"math"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -314,6 +315,19 @@ func isHumanUserMsg(m *state.ChatMessage) bool {
 	return isRegularUserMsg(m) && m.Delivery == nil && m.Peer == nil
 }
 
+// isRelayUserBubble 判断携带 Delivery 的用户侧消息是否应以用户气泡而非后台投递行呈现：
+// 因为侧边聊天派单与 Steward 外部代管转话本质上是发往主会话的用户指令，需要保留气泡样式与来源标注；
+// 而子智能体回报（plume.subagents）等后台交付走 BuildDeliveryRow 紧凑投递行。
+func isRelayUserBubble(m *state.ChatMessage) bool {
+	if m == nil {
+		return false
+	}
+	if strings.TrimSpace(m.FromPlugin) == "plume.side-chat" {
+		return true
+	}
+	return m.Delivery != nil && strings.EqualFold(strings.TrimSpace(m.Delivery.Kind), "steward")
+}
+
 // countTranscriptRounds 按与 buildTranscriptItemsInternal 一致的切轮规则统计会话总回合数。
 func countTranscriptRounds(messages []*state.ChatMessage) (rounds int) {
 	for i, m := range messages {
@@ -463,7 +477,7 @@ func recordVisiblePluginCardItem(it state.TranscriptItem, sessionID string, sv *
 			}
 		}
 	case state.ItemUser:
-		if it.Msg != nil && it.Msg.Delivery != nil && it.Msg.Seq >= 0 {
+		if it.Msg != nil && (it.Msg.Delivery != nil || cards.IsSpawnedReportDelivery(it.Msg)) && !isRelayUserBubble(it.Msg) && it.Msg.Seq >= 0 {
 			out.DeliverySeqs[it.Msg.Seq] = struct{}{}
 		}
 	case state.ItemReply:

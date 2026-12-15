@@ -54,12 +54,36 @@ func TestToolCategoryGroupingAndSpecialChineseLabels(t *testing.T) {
 			wantSub: "翻看主会话",
 		},
 		{
+			tc:      &state.ToolCallEntry{Name: "plume.side-chat/read_main_chat", Input: json.RawMessage(`{"limit":10}`)},
+			wantSub: "翻看主会话",
+		},
+		{
 			tc:      &state.ToolCallEntry{Name: "control_main", Input: json.RawMessage(`{"action":"pause"}`)},
+			wantSub: "暂停主会话",
+		},
+		{
+			tc:      &state.ToolCallEntry{Name: "plume.side-chat/control_main", Input: json.RawMessage(`{"action":"pause"}`)},
 			wantSub: "暂停主会话",
 		},
 		{
 			tc:      &state.ToolCallEntry{Name: "send_to_session", Input: json.RawMessage(`{"title":"重构分支"}`)},
 			wantSub: "发给其他会话",
+		},
+		{
+			tc:      &state.ToolCallEntry{Name: "plume.side-chat/send_to_session", Input: json.RawMessage(`{"to":"重构分支"}`)},
+			wantSub: "发给其他会话",
+		},
+		{
+			tc:      &state.ToolCallEntry{Name: "plume.spawn-session/spawn_session", Input: json.RawMessage(`{"title":"拆分任务"}`)},
+			wantSub: m.ToolVerbSpawnSession(),
+		},
+		{
+			tc:      &state.ToolCallEntry{Name: "plume.subagents/stop_subagent", Details: json.RawMessage(`{"agent":"review"}`)},
+			wantSub: m.ToolVerbStopSubagent(),
+		},
+		{
+			tc:      &state.ToolCallEntry{Name: "plume.subagents/yield"},
+			wantSub: m.ToolVerbYield(),
 		},
 		{
 			tc:      &state.ToolCallEntry{Name: "monitor", Input: json.RawMessage(`{"description":"服务日志"}`)},

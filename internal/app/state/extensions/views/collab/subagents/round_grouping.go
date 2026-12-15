@@ -357,10 +357,10 @@ func (tr *AutoOpenTracker) Evaluate(parentID string, sessionTasks []pluginapi.Co
 	return false, ""
 }
 
-// MatchesTaskCardTool 判断给定工具名是否应由子智能体任务卡接管渲染（含 MCP 别名与原生 subagent/Agent）。
+// MatchesTaskCardTool 判断给定工具名是否应由子智能体任务卡接管渲染（含 plume.subagents/task、MCP 别名与原生 subagent/Agent）。
 func MatchesTaskCardTool(toolName string) bool {
 	switch strings.TrimSpace(toolName) {
-	case "task", "subagent", "Agent", "mcp__plume__task", "mcp__plume_direct__task", "mcp__plume-direct__task":
+	case "task", "plume.subagents/task", "subagent", "Agent", "mcp__plume__task", "mcp__plume_direct__task", "mcp__plume-direct__task":
 		return true
 	default:
 		return false

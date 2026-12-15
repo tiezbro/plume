@@ -461,7 +461,7 @@ func (a *view) renderTranscriptRow(rc *transcriptRowCtx, it state.TranscriptItem
 		}
 		if it.Msg != nil && it.Msg.Peer != nil {
 			a.buildPeerLetterMessageFor(cp, it.Msg)
-		} else if it.Msg != nil && (it.Msg.Delivery != nil || cards.IsSpawnedReportDelivery(it.Msg)) && it.Msg.FromPlugin == "" {
+		} else if it.Msg != nil && (it.Msg.Delivery != nil || cards.IsSpawnedReportDelivery(it.Msg)) && !isRelayUserBubble(it.Msg) {
 			a.buildDeliveryMessageFor(view, cp, it.Msg, ui.Untrack(readBubbleW))
 		} else if isChildFirstUserMsg(view, cp, it.Msg) && cp.Child.RenderFirstUserMsg(it.Msg.SpokenText(), it.Msg.Id, ui.Untrack(readBubbleW)) {
 		} else {

@@ -488,7 +488,7 @@ func formatSubagentToolLabel(m locales.Messages, tc *state.ToolCallEntry, runnin
 		return ToolCallLabel{}, false
 	}
 	raw := tc.EffectiveInput()
-	switch tc.Name {
+	switch canonicalBuiltinToolName(tc.Name) {
 	case "spawn_session":
 		return ToolCallLabel{Verb: m.ToolVerbSpawnSession(), Subject: strings.TrimSpace(ExtractToolJSONString(raw, "title"))}, true
 	case "hand_off_to_session":

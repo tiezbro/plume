@@ -584,5 +584,6 @@ func (a *view) buildNonChatApprovalBanner() {
 }
 
 func isSubagentDispatchTool(name string) bool {
-	return name == "task" || name == "subagent" || name == "mcp__plume__task" || name == "mcp__plume_direct__task" || name == "mcp__plume-direct__task"
+	canon := canonicalBuiltinToolName(name)
+	return canon == "task" || canon == "subagent" || canon == "mcp__plume__task" || canon == "mcp__plume_direct__task" || canon == "mcp__plume-direct__task"
 }

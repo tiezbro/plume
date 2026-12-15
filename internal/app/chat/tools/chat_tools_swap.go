@@ -190,7 +190,8 @@ func (a *view) effectiveToolCallStatus(sessionID string, tc *state.ToolCallEntry
 	if snap, ok := a.bgJobSnapshotForCall(sessionID, tc); ok && snap.Status == bgjobs.StatusStopped {
 		return "stopped"
 	}
-	if (tc.Name == "cron_create" || tc.Name == "schedule_wakeup") && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Wakeups != nil && a.rt.Ext.Wakeups.IsCallDropped(sessionID, tc.Id) {
+	canon := canonicalBuiltinToolName(tc.Name)
+	if (canon == "cron_create" || canon == "schedule_wakeup") && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Wakeups != nil && a.rt.Ext.Wakeups.IsCallDropped(sessionID, tc.Id) {
 		return "stopped"
 	}
 	return ""

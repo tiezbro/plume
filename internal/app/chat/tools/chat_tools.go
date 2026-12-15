@@ -66,20 +66,34 @@ var toolSemanticIcons = map[string]*ui.SVG{
 	"read": icons.FileText, "write": icons.FilePlus, "edit": icons.FileCode, "ls": icons.FolderTree, "glob": icons.Search, "grep": icons.Search, "recall": icons.Search,
 	"bash": icons.Terminal, "bash_output": icons.ListTodo, "bg_delivery": icons.Terminal, "monitor": icons.Eye, "schedule_wakeup": icons.AlarmClock,
 	"cron_create": icons.Repeat, "cron_list": icons.Repeat, "cron_delete": icons.Repeat, "skill": icons.BookOpen, "web_search": icons.Globe, "web_fetch": icons.Globe,
-	"browser_open": icons.Compass, "browser_act": icons.Compass, "browser_tabs": icons.Compass, "browser_viewport": icons.Compass, "browser_screenshot": icons.Compass,
+	"browser_open": icons.Compass, "browser_read": icons.Compass, "browser_act": icons.Compass,
+	"browser_tabs": icons.Compass, "browser_viewport": icons.Compass, "browser_screenshot": icons.Compass,
 	"mcp_search": icons.Plug, "mcp_call": icons.Plug, "learn": icons.Brain, "lsp": icons.Code2, "symbol": icons.Code2, "skin_studio_theme": icons.Palette,
 	"todo_write": icons.ListTodo, "ask_user": icons.Sparkles, "submit_plan": icons.FileText, "read_main_chat": icons.MessagesSquare, "control_main": icons.Sliders,
 	"send_to_session": icons.Send, "spawn_session": icons.SquarePen, "hand_off_to_session": icons.Forward, "dismiss_task": icons.Undo2,
 	"archive_session": icons.Archive, "stop_subagent": icons.UserX, "yield": icons.CornerLeftUp,
-	"subagent": icons.Bot, "mcp__plume__task": icons.Bot, "mcp__plume_direct__task": icons.Bot, "mcp__plume-direct__task": icons.Bot,
+	"task": icons.Bot, "subagent": icons.Bot, "mcp__plume__task": icons.Bot, "mcp__plume_direct__task": icons.Bot, "mcp__plume-direct__task": icons.Bot,
+}
+
+// canonicalBuiltinToolName 剥离官方内置插件命名空间前缀（plume.<id>/<tool> -> <tool>）；
+// 第三方外部插件保持原规范名不剥离，防止外置插件冒充内置工具分类或语义图标。
+func canonicalBuiltinToolName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if strings.HasPrefix(trimmed, "plume.") {
+		if _, local, ok := strings.Cut(trimmed, "/"); ok && local != "" {
+			return local
+		}
+	}
+	return trimmed
 }
 
 // ToolSemanticIcon 对齐旧 Plume tool-icons.tsx 的工具语义图标。
 func ToolSemanticIcon(name string) *ui.SVG {
-	if ic, ok := toolSemanticIcons[name]; ok {
+	canon := canonicalBuiltinToolName(name)
+	if ic, ok := toolSemanticIcons[canon]; ok {
 		return ic
 	}
-	if strings.HasPrefix(name, "mcp__") {
+	if strings.HasPrefix(canon, "mcp__") {
 		return icons.Plug
 	}
 	return icons.Terminal
@@ -95,24 +109,25 @@ func ToolCategory(tc *state.ToolCallEntry) string {
 
 // toolKindCategory 对齐旧 Plume tool-category.ts 的归类。
 func toolKindCategory(name string, raw json.RawMessage) string {
-	switch name {
+	canon := canonicalBuiltinToolName(name)
+	switch canon {
 	case "read", "ls", "glob", "grep", "recall", "symbol":
 		return "explore"
 	case "write", "edit":
 		return "files"
 	case "bash", "bash_output", "monitor", "bg_delivery":
-		if name == "bash" && agent.IsReadOnlyShellCommand(ExtractToolJSONString(raw, "command")) {
+		if canon == "bash" && agent.IsReadOnlyShellCommand(ExtractToolJSONString(raw, "command")) {
 			return "explore"
 		}
 		return "terminal"
 	case "web_search", "web_fetch":
 		return "web"
-	case "browser_open", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
+	case "browser_open", "browser_read", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
 		return "browser"
 	case "mcp_search", "mcp_call":
 		return "mcp"
 	default:
-		if strings.HasPrefix(name, "mcp__") {
+		if strings.HasPrefix(canon, "mcp__") {
 			return "mcp"
 		}
 		return name
@@ -130,10 +145,11 @@ func ToolCategoryMerges(cat string) bool {
 }
 
 func toolDisplayNameFor(m locales.Messages, name string) string {
-	if fixed, ok := fixedToolDisplayNames[name]; ok {
+	canon := canonicalBuiltinToolName(name)
+	if fixed, ok := fixedToolDisplayNames[canon]; ok {
 		return fixed
 	}
-	switch name {
+	switch canon {
 	case "read":
 		return m.ToolVerbRead()
 	case "write":
@@ -170,6 +186,8 @@ func toolDisplayNameFor(m locales.Messages, name string) string {
 		return m.ToolVerbWebFetch()
 	case "browser_open":
 		return m.ToolVerbBrowserOpen()
+	case "browser_read":
+		return m.ToolVerbBrowserRead()
 	case "browser_act":
 		return m.BrowserPanelTitle()
 	case "browser_tabs":
@@ -197,10 +215,10 @@ func toolDisplayNameFor(m locales.Messages, name string) string {
 	case "submit_plan":
 		return m.ToolVerbSubmitPlan()
 	}
-	if strings.HasPrefix(name, "mcp__") {
+	if strings.HasPrefix(canon, "mcp__") {
 		return m.ToolVerbMCPCall()
 	}
-	return name
+	return canon
 }
 
 type toolGroupSnap struct {

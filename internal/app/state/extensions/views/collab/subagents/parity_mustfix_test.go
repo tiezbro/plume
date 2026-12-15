@@ -264,10 +264,10 @@ func TestTaskCardFallbackErrorAndDeliveryRowModes(t *testing.T) {
 	}, 460, 80)
 	ttSingle.SetLocale("zh-Hans")
 	ttSingle.Frame()
-	if !ttSingle.HasText("review") || !ttSingle.HasText("Audit diff") {
-		t.Fatalf("expected single delivery row with agent & description; texts=%q", ttSingle.Texts())
+	if !ttSingle.HasText("消息来自 @review") || !ttSingle.HasText("Audit diff") {
+		t.Fatalf("expected legacy single delivery row with '消息来自 @review' & description; texts=%q", ttSingle.Texts())
 	}
-	if err := ttSingle.Click("review · Audit diff"); err != nil {
+	if err := ttSingle.Click("Audit diff（@review）— 已完成"); err != nil {
 		t.Fatalf("click single delivery row failed: %v", err)
 	}
 	if len(hDeliv.calls) != 1 || hDeliv.calls[0].method != rpcSubagentsSelectTask || hDeliv.calls[0].args["taskId"] != "sa-d1" {
@@ -293,8 +293,8 @@ func TestTaskCardFallbackErrorAndDeliveryRowModes(t *testing.T) {
 	}, 460, 80)
 	ttMulti.SetLocale("zh-Hans")
 	ttMulti.Frame()
-	if !ttMulti.HasText("2 个子智能体已回报（1 项未完成）") {
-		t.Fatalf("expected multi delivery summary with incomplete count; texts=%q", ttMulti.Texts())
+	if !ttMulti.HasText("消息来自 2 个子 Agent") || !ttMulti.HasText("@explore · @verify") || !ttMulti.HasText("1 个出错") {
+		t.Fatalf("expected legacy multi delivery row with role list & failed badge; texts=%q", ttMulti.Texts())
 	}
 
 	hGen := newTaskCardTestHarness()
@@ -314,7 +314,7 @@ func TestTaskCardFallbackErrorAndDeliveryRowModes(t *testing.T) {
 	}, 460, 80)
 	ttGen.SetLocale("zh-Hans")
 	ttGen.Frame()
-	if !ttGen.HasText("Build completed") || strings.Contains(strings.Join(ttGen.Texts(), " "), "子智能体") {
+	if !ttGen.HasText("Build completed") || strings.Contains(strings.Join(ttGen.Texts(), " "), "子 Agent") {
 		t.Fatalf("expected generic non-subagent delivery fallback; texts=%q", ttGen.Texts())
 	}
 
@@ -325,4 +325,82 @@ func TestTaskCardFallbackErrorAndDeliveryRowModes(t *testing.T) {
 		t.Fatalf("expected parallel RoleSlot to preserve shape and shift color: av0=%+v av1=%+v", av0, av1)
 	}
 	_ = json.RawMessage(nil)
+}
+
+func TestBuildDeliveryParsesDescriptionLineFromSubagentResultBody(t *testing.T) {
+	darkSig := ui.NewSignal(false)
+	h := newTaskCardTestHarness()
+	legacyBody := "<subagent_result id=\"sa-hist-1\" agent=\"explore\" status=\"done\">\n" +
+		"Description: 梳理 shell 装配与 state 状态内核\n" +
+		"shell 是唯一装配主壳。\n" +
+		"</subagent_result>"
+	v := h.view("surf-deliv-hist", "parent-hist", map[string]any{
+		"sessionId":     "parent-hist",
+		"sourceSession": "child-hist-1",
+		"toolCallId":    "sa-hist-1",
+		"body":          legacyBody,
+	})
+	tt := ui.NewTester(func() {
+		palMemo := ui.NewMemo(func() theme.Palette {
+			pal := theme.Compute(darkSig.Get(), theme.AccentBlue, 0.6)
+			pal.Reduced = true
+			return pal
+		})
+		theme.Bind(palMemo)
+		BuildDelivery(v, h.deps())
+	}, 520, 80)
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	if !tt.HasText("消息来自 @explore") || !tt.HasText("梳理 shell 装配与 state 状态内核") {
+		t.Fatalf("历史 <subagent_result> 正文中的 Description 行应直接展示在投递行，texts=%q", tt.Texts())
+	}
+	if err := tt.Click("梳理 shell 装配与 state 状态内核（@explore）— 已完成"); err != nil {
+		t.Fatalf("点击历史子智能体投递行失败：%v", err)
+	}
+	if len(h.calls) != 1 || h.calls[0].method != rpcSubagentsSelectTask || h.calls[0].args["taskId"] != "sa-hist-1" {
+		t.Fatalf("点击投递行应打开对应子任务 sa-hist-1，实际=%+v", h.calls)
+	}
+
+	// 验证零重建英文热切与单条失败红字。
+	tt.SetLocale("en")
+	tt.Frame()
+	if !tt.HasText("Message from @explore") || !tt.HasText("梳理 shell 装配与 state 状态内核") {
+		t.Fatalf("切换英文后应渲染 'Message from @explore'，texts=%q", tt.Texts())
+	}
+	if unt := tt.Untracked(); len(unt) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", unt)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Fatalf("unexpected static effects: %v", st)
+	}
+
+	hFail := newTaskCardTestHarness()
+	vFail := hFail.view("surf-deliv-fail", "parent-hist", map[string]any{
+		"sessionId": "parent-hist",
+		"body":      "<subagent_result id=\"sa-fail-1\" agent=\"verify\" status=\"failed\">\nDescription: 运行验证\nboom\n</subagent_result>",
+	})
+	ttFail := ui.NewTester(func() {
+		palMemo := ui.NewMemo(func() theme.Palette {
+			pal := theme.Compute(darkSig.Get(), theme.AccentBlue, 0.6)
+			pal.Reduced = true
+			return pal
+		})
+		theme.Bind(palMemo)
+		BuildDelivery(vFail, hFail.deps())
+	}, 520, 80)
+	ttFail.SetLocale("zh-Hans")
+	ttFail.Frame()
+	if !ttFail.HasText("消息来自 @verify") || !ttFail.HasText("运行验证") || !ttFail.HasText("出错") {
+		t.Fatalf("单条失败投递行应独立展示「出错」，texts=%q", ttFail.Texts())
+	}
+
+	batchRaw, _ := json.Marshal(map[string]any{
+		"sessionId": "parent-hist",
+		"body": "<subagent_result id=\"sa-b1\" agent=\"explore\" status=\"done\">\nDescription: 任务甲\n正文甲\n</subagent_result>\n" +
+			"<subagent_result id=\"sa-b2\" agent=\"review\" status=\"failed\">\nDescription: 任务乙\n正文乙\n</subagent_result>",
+	})
+	snap := ParseDeliveryRowContext(batchRaw, "parent-hist")
+	if len(snap.Entries) != 2 || snap.Entries[0].Description != "任务甲" || snap.Entries[1].Description != "任务乙" {
+		t.Fatalf("批量 <subagent_result> 应逐块解析各自 Description 行，got=%+v", snap.Entries)
+	}
 }

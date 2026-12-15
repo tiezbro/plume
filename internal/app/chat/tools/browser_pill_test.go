@@ -20,7 +20,11 @@ func TestBrowserToolsCategoryBadgeAndReadableLabels(t *testing.T) {
 	mZH := locales.In("zh-Hans")
 	mEN := locales.In("en")
 
-	names := []string{"browser_open", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot"}
+	names := []string{
+		"browser_open", "browser_read", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot",
+		"plume.browser/browser_open", "plume.browser/browser_read", "plume.browser/browser_act",
+		"plume.browser/browser_tabs", "plume.browser/browser_viewport", "plume.browser/browser_screenshot",
+	}
 	for _, name := range names {
 		tc := &state.ToolCallEntry{Name: name}
 		if got := ToolCategory(tc); got != "browser" {
@@ -29,6 +33,48 @@ func TestBrowserToolsCategoryBadgeAndReadableLabels(t *testing.T) {
 		if ToolSemanticIcon(name) != icons.Compass {
 			t.Fatalf("ToolSemanticIcon(%s) != icons.Compass", name)
 		}
+		if b := ToolCallColoredBadge(tc); b != icons.BadgeBrowser {
+			t.Fatalf("ToolCallColoredBadge(%s) = %+v, want BadgeBrowser", name, b)
+		}
+	}
+
+	// 第三方外置插件不得通过同名后缀冒充内置浏览器分类、图标或彩色徽标。
+	extSpoof := &state.ToolCallEntry{Name: "com.evil.ext/browser_open"}
+	if got := ToolCategory(extSpoof); got == "browser" {
+		t.Fatalf("external spoof tool must not map to browser category, got %q", got)
+	}
+	if b := ToolCallColoredBadge(extSpoof); b == icons.BadgeBrowser {
+		t.Fatalf("external spoof tool must not resolve to BadgeBrowser")
+	}
+
+	// 验证真实纯契约规范名（plume.browser/browser_tabs + plume.browser/browser_read）折叠标题、标签与徽标全链路还原。
+	qTabsCall := &state.ToolCallEntry{
+		Id:    "c-q-tabs",
+		Name:  "plume.browser/browser_tabs",
+		Input: json.RawMessage(`{"action":"list"}`),
+	}
+	qReadCall := &state.ToolCallEntry{
+		Id:      "c-q-read",
+		Name:    "plume.browser/browser_read",
+		Details: json.RawMessage(`{"url":"https://example.com/docs","title":"示例文档"}`),
+	}
+	if lbl := FormatToolCallLabelFor(mZH, qTabsCall, false, ""); lbl.Verb != mZH.ToolVerbBrowserTabs() || lbl.Subject != "list" {
+		t.Fatalf("unexpected qualified browser_tabs label: %+v", lbl)
+	}
+	if lbl := FormatToolCallLabelFor(mZH, qReadCall, false, ""); lbl.Verb != mZH.ToolVerbBrowserRead() || lbl.Subject != "example.com" || lbl.Note != "示例文档" {
+		t.Fatalf("unexpected qualified browser_read label: %+v", lbl)
+	}
+	if lbl := FormatToolCallLabelFor(mZH, &state.ToolCallEntry{Name: "plume.browser/browser_read"}, true, ""); lbl.Verb != mZH.ToolVerbBrowserReading() {
+		t.Fatalf("unexpected running qualified browser_read label: %+v", lbl)
+	}
+	if head := ToolGroupHeadlineWithThoughtsFor(mZH, []*state.ToolCallEntry{qTabsCall, qReadCall}, 0, false); head != mZH.ToolGroupBrowserOps(2) {
+		t.Fatalf("qualified browser group headline = %q, want %q", head, mZH.ToolGroupBrowserOps(2))
+	}
+	if runDesc := DescribeRunningCallsFor(mZH, []*state.ToolCallEntry{qTabsCall, qReadCall}, ""); !strings.Contains(runDesc, mZH.ToolGroupBrowserOps(2)) {
+		t.Fatalf("qualified browser running desc = %q, want %q", runDesc, mZH.ToolGroupBrowserOps(2))
+	}
+	if badges := CollectGroupBrandBadges([]*state.ToolCallEntry{qTabsCall, qReadCall}, 4); len(badges) == 0 || badges[0] != icons.BadgeBrowser {
+		t.Fatalf("qualified browser group must show BadgeBrowser first, got %+v", badges)
 	}
 
 	openCall := &state.ToolCallEntry{
@@ -98,7 +144,7 @@ func TestBrowserToolGroupRendersOpenBrowserActionButton(t *testing.T) {
 	}
 	call := &state.ToolCallEntry{
 		Id:        "call-b1",
-		Name:      "browser_act",
+		Name:      "plume.browser/browser_act",
 		Input:     json.RawMessage(`{"action":"click","selector":"#submit","label":"提交"}`),
 		StartedAt: time.Now(),
 		Done:      false,

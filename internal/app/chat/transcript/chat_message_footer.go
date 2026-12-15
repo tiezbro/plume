@@ -298,6 +298,7 @@ func (a *view) buildResumeRowFor(
 		Icon:    icon,
 		Text:    func() string { return note },
 		Compact: true,
+		Inline:  true,
 	}
 	switch {
 	case continueAction != nil && retryAction != nil:
@@ -308,7 +309,7 @@ func (a *view) buildResumeRowFor(
 					Label:   func() string { return readMsgs().ChatContinue() },
 					Tooltip: func() string { return readMsgs().ChatContinueTooltip() },
 					Icon:    icons.Play,
-					Tone:    action.ToneSecondary,
+					Tone:    action.ToneOutline,
 					Size:    action.SizeSM,
 					OnClick: continueAction,
 				})

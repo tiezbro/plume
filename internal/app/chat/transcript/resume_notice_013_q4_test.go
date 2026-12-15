@@ -107,6 +107,13 @@ func TestResumeNotice013Q4NoticeBarActionsAndBgWorkSuppression(t *testing.T) {
 		if !ttAbort.HasText(m.ResumeStoppedUser()) || !ttAbort.HasText(m.ChatContinue()) {
 			t.Fatalf("[dark=%v] 用户停止 NoticeBar 缺少说明或「继续」按钮，画面=%q", dark, ttAbort.Texts())
 		}
+		if pausedRect, ok := ttAbort.Find(m.ResumeStoppedUser()); ok {
+			if contRect, ok2 := ttAbort.Find(m.ChatContinue()); ok2 {
+				if gap := contRect.X - (pausedRect.X + pausedRect.W); gap > 80 {
+					t.Fatalf("[dark=%v] 暂停提示条文案与「继续」按钮间距过大（未收紧内容宽）: gap=%.1f paused=%+v cont=%+v", dark, gap, pausedRect, contRect)
+				}
+			}
+		}
 		for _, txt := range ttAbort.Texts() {
 			if strings.TrimSpace(txt) == "·" {
 				t.Fatalf("[dark=%v] 用户停止行不应残留孤立「·」，画面=%q", dark, ttAbort.Texts())

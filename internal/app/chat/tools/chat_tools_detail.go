@@ -377,7 +377,7 @@ func (a *view) buildSpecializedToolMetaRows(sessionID, itemKey string, tc *state
 			rows = append(rows, detailKVRow{label: label, value: v})
 		}
 	}
-	switch tc.Name {
+	switch canonicalBuiltinToolName(tc.Name) {
 	case "read_main_chat":
 		add("检索词", ExtractToolJSONString(raw, "query"))
 		add("方向", ExtractToolJSONString(raw, "start"))

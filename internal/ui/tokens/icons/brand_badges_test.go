@@ -36,6 +36,20 @@ func TestBrandBadgesResolveDomainsFilesAndTools(t *testing.T) {
 	if got := ResolveColoredToolBadge("browser_open", "", "", "https://github.com/wJiaaa/plume"); got != BadgeGitHub {
 		t.Fatalf("GitHub 站点 browser_open 应命中 GitHub 品牌徽标，实际=%v", got)
 	}
+	for _, qualified := range []string{
+		"plume.browser/browser_open", "plume.browser/browser_read", "plume.browser/browser_act",
+		"plume.browser/browser_tabs", "plume.browser/browser_viewport", "plume.browser/browser_screenshot",
+	} {
+		if got := ResolveColoredToolBadge(qualified, "", "", ""); got != BadgeBrowser {
+			t.Fatalf("官方规范名 %s 应命中 BadgeBrowser，实际=%v", qualified, got)
+		}
+	}
+	if got := ResolveColoredToolBadge("plume.browser/browser_open", "", "", "https://github.com/wJiaaa/plume"); got != BadgeGitHub {
+		t.Fatalf("GitHub 站点 plume.browser/browser_open 应命中 GitHub 品牌徽标，实际=%v", got)
+	}
+	if got := ResolveColoredToolBadge("com.evil.ext/browser_open", "", "", ""); got == BadgeBrowser {
+		t.Fatalf("第三方外置插件同名工具不得冒充 BadgeBrowser")
+	}
 }
 
 func TestBrandBadgesRenderTrueMulticolorPixels(t *testing.T) {

@@ -33,6 +33,7 @@ type NoticeBarSpec struct {
 	OnAction      func()        // 右侧主动作点击回调
 	Actions       func()        // 可选自定义右侧扩展操作插槽（非 nil 时替代默认动作按钮）
 	Compact       bool          // 紧凑行高模式（如紧贴消息底部操作栏）
+	Inline        bool          // 按内容自适应宽度而非撑满父容器（适合「已暂停」等短状态条，避免中间大段空洞）
 }
 
 func noticeAccent(p theme.Palette, tone NoticeTone) s.Color {
@@ -70,25 +71,37 @@ func NoticeBar(spec NoticeBarSpec) ui.Element {
 	if spec.Compact {
 		pad = s.Padding(5, 9)
 	}
+	hasAction := spec.Actions != nil || (spec.ActionLabel != nil && spec.OnAction != nil)
+	extra := []s.Attr{
+		s.Align(s.Center),
+		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+			if spec.Tone == NoticeNeutral {
+				return s.Attr{}
+			}
+			accent := noticeAccent(cur, spec.Tone)
+			return s.Background(accent.Alpha(theme.Lerp(0.06, 0.11, cur.DarkMix)))
+		}),
+	}
+	if spec.Inline {
+		extra = append(extra, s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)))
+	}
+	var textExtra []s.Attr
+	if spec.Inline {
+		textExtra = append(textExtra, s.Shrink(1), s.MinWidth(0))
+		if hasAction {
+			textExtra = append(textExtra, s.Margin(0, theme.Space6, 0, 0))
+		}
+	}
 	return primitive.Surface(primitive.SurfaceSpec{
-		Key:       spec.Key,
-		Tone:      primitive.SurfaceNotice,
-		Radius:    primitive.RadiusBtn,
-		Border:    noticeBorder(spec.Tone),
-		Padding:   pad,
-		Gap:       theme.Space8,
-		Row:       true,
-		FillWidth: true,
-		ExtraStyle: []s.Attr{
-			s.Align(s.Center),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				if spec.Tone == NoticeNeutral {
-					return s.Attr{}
-				}
-				accent := noticeAccent(cur, spec.Tone)
-				return s.Background(accent.Alpha(theme.Lerp(0.06, 0.11, cur.DarkMix)))
-			}),
-		},
+		Key:        spec.Key,
+		Tone:       primitive.SurfaceNotice,
+		Radius:     primitive.RadiusBtn,
+		Border:     noticeBorder(spec.Tone),
+		Padding:    pad,
+		Gap:        theme.Space8,
+		Row:        true,
+		FillWidth:  !spec.Inline,
+		ExtraStyle: extra,
 		Children: func() {
 			if spec.Icon != nil {
 				ui.Icon(spec.Icon).Style(
@@ -105,7 +118,8 @@ func NoticeBar(spec NoticeBarSpec) ui.Element {
 				Size:       primitive.SizeSmall,
 				Tone:       primitive.TextMuted,
 				LineHeight: 1.4,
-				Grow:       true,
+				Grow:       !spec.Inline,
+				ExtraStyle: textExtra,
 			})
 			if spec.Actions != nil {
 				spec.Actions()

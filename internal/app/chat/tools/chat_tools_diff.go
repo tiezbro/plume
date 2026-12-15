@@ -188,7 +188,7 @@ func extractToolJSONInt(raw json.RawMessage, key string) (int, bool) {
 }
 
 func SummarizeToolInput(name string, raw json.RawMessage) string {
-	switch name {
+	switch canonicalBuiltinToolName(name) {
 	case "read", "write", "edit", "ls":
 		return ExtractToolJSONString(raw, "path")
 	case "glob", "grep":
@@ -268,10 +268,11 @@ func extractBgDeliveryCount(tc *state.ToolCallEntry) int {
 // formatSpecializedToolLabel 为 bash_output、后台送达、monitor、协作工具、定时唤醒与 MCP 工具生成专属中文标签。
 func formatSpecializedToolLabel(m locales.Messages, tc *state.ToolCallEntry, running bool, zh bool) (ToolCallLabel, bool) {
 	raw := tc.EffectiveInput()
-	switch tc.Name {
+	canon := canonicalBuiltinToolName(tc.Name)
+	switch canon {
 	case "stop_subagent", "yield", "spawn_session", "hand_off_to_session", "dismiss_task", "archive_session":
 		return formatSubagentToolLabel(m, tc, running)
-	case "browser_open", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
+	case "browser_open", "browser_read", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
 		return formatBrowserToolLabel(m, tc, running), true
 	case "bg_delivery":
 		lbl := strings.TrimSpace(tc.Summary)
@@ -409,8 +410,8 @@ func formatSpecializedToolLabel(m locales.Messages, tc *state.ToolCallEntry, run
 }
 
 func isBrowserToolName(name string) bool {
-	switch name {
-	case "browser_open", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
+	switch canonicalBuiltinToolName(name) {
+	case "browser_open", "browser_read", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
 		return true
 	default:
 		return false
@@ -459,7 +460,7 @@ func formatBrowserToolLabel(m locales.Messages, tc *state.ToolCallEntry, running
 	if r := []rune(titleNote); len(r) > 24 {
 		titleNote = string(r[:24]) + "…"
 	}
-	switch tc.Name {
+	switch canonicalBuiltinToolName(tc.Name) {
 	case "browser_open":
 		verb := m.ToolVerbBrowserOpen()
 		if running {
@@ -470,6 +471,19 @@ func formatBrowserToolLabel(m locales.Messages, tc *state.ToolCallEntry, running
 			note = titleNote
 		}
 		return ToolCallLabel{Verb: verb, Subject: hostNote, Note: note}
+	case "browser_read":
+		verb := m.ToolVerbBrowserRead()
+		if running {
+			verb = m.ToolVerbBrowserReading()
+		}
+		subj := cmp.Or(compactBrowserSelector(ExtractToolJSONString(raw, "selector")), hostNote, titleNote)
+		note := ""
+		if hostNote != "" && subj != hostNote {
+			note = hostNote
+		} else if titleNote != "" && !strings.EqualFold(titleNote, subj) {
+			note = titleNote
+		}
+		return ToolCallLabel{Verb: verb, Subject: subj, Note: note}
 	case "browser_tabs":
 		verb := m.ToolVerbBrowserTabs()
 		if running {

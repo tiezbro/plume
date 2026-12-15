@@ -4,6 +4,7 @@ package pluginsurface
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
@@ -115,8 +116,14 @@ func (st *State) rebuildToolRuleIndex() {
 	for _, owner := range st.toolRuleOwners {
 		for _, rule := range st.toolRulesByOwner[owner] {
 			idx[rule.Tool] = rule
+			if owner != "" && !strings.Contains(rule.Tool, "/") {
+				idx[owner+"/"+rule.Tool] = rule
+			}
 			for _, alias := range rule.Aliases {
 				idx[alias] = rule
+				if owner != "" && !strings.Contains(alias, "/") {
+					idx[owner+"/"+alias] = rule
+				}
 			}
 		}
 	}

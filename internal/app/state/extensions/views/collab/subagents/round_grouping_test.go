@@ -188,7 +188,7 @@ func TestRoundEngineMetaFallbackAndTaskAvatars(t *testing.T) {
 	}
 
 	// 工具匹配与 MCP sa-* 反查。
-	for _, accepted := range []string{"task", "subagent", "mcp__plume__task", "mcp__plume_direct__task", "Agent"} {
+	for _, accepted := range []string{"task", "plume.subagents/task", "subagent", "mcp__plume__task", "mcp__plume_direct__task", "Agent"} {
 		if !MatchesTaskCardTool(accepted) {
 			t.Fatalf("expected MatchesTaskCardTool(%q) = true", accepted)
 		}

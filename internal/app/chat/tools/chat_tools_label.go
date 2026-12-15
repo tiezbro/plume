@@ -36,7 +36,7 @@ func FormatToolCallLabel(tc *state.ToolCallEntry, running bool, cwd string) Tool
 func FormatToolCallLabelFor(m locales.Messages, tc *state.ToolCallEntry, running bool, cwd string) ToolCallLabel {
 	args := tc.EnsureParsedArgs()
 
-	switch tc.Name {
+	switch canonicalBuiltinToolName(tc.Name) {
 	case "read":
 		fp := strings.TrimSpace(args.Path)
 		if fp != "" {
@@ -256,7 +256,8 @@ func ToolGroupHeadlineWithThoughtsFor(m locales.Messages, calls []*state.ToolCal
 
 	for _, tc := range calls {
 		failed := tc.IsRealFailure()
-		switch tc.Name {
+		canon := canonicalBuiltinToolName(tc.Name)
+		switch canon {
 		case "read", "write", "edit":
 			fp := tc.EnsureParsedArgs().Path
 			// 流式 pending 还未出路径时不先占虚位，防数字回跳
@@ -266,13 +267,13 @@ func ToolGroupHeadlineWithThoughtsFor(m locales.Messages, calls []*state.ToolCal
 			if fp == "" {
 				fp = tc.Id
 			}
-			add(tc.Name, fp, failed)
+			add(canon, fp, failed)
 		case "web_search", "web_fetch":
 			add("web", "", failed)
-		case "browser_open", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
+		case "browser_open", "browser_read", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
 			add("browser", "", failed)
 		case "ls", "glob", "grep", "bash", "bash_output", "recall", "symbol":
-			add(tc.Name, "", failed)
+			add(canon, "", failed)
 		case "bg_delivery":
 			for n := extractBgDeliveryCount(tc); n > 0; n-- {
 				add("bg_delivery", "", failed)
@@ -280,9 +281,9 @@ func ToolGroupHeadlineWithThoughtsFor(m locales.Messages, calls []*state.ToolCal
 		case "mcp_search", "mcp_call":
 			add("mcp", "", failed)
 		default:
-			if isSubagentDispatchTool(tc.Name) {
+			if isSubagentDispatchTool(canon) {
 				add("subagent", "", failed)
-			} else if strings.HasPrefix(tc.Name, "mcp__") {
+			} else if strings.HasPrefix(canon, "mcp__") {
 				add("mcp", "", failed)
 			} else {
 				add("other", "", failed)
@@ -366,17 +367,18 @@ func DescribeRunningCallsFor(m locales.Messages, active []*state.ToolCallEntry, 
 	}
 	counts := map[string]int{}
 	for _, tc := range active {
-		switch tc.Name {
+		canon := canonicalBuiltinToolName(tc.Name)
+		switch canon {
 		case "read", "ls", "glob", "grep", "write", "edit", "bash", "recall", "symbol":
-			counts[tc.Name]++
+			counts[canon]++
 		case "mcp_search", "mcp_call":
 			counts["mcp"]++
-		case "browser_open", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
+		case "browser_open", "browser_read", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
 			counts["browser"]++
 		default:
-			if isSubagentDispatchTool(tc.Name) {
+			if isSubagentDispatchTool(canon) {
 				counts["subagent"]++
-			} else if strings.HasPrefix(tc.Name, "mcp__") {
+			} else if strings.HasPrefix(canon, "mcp__") {
 				counts["mcp"]++
 			} else {
 				counts["other"]++

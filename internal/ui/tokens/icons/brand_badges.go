@@ -237,11 +237,24 @@ func ResolveBrandBadgeForFile(path string) *BrandBadge {
 	}
 }
 
+// canonicalBuiltinToolName 剥离官方内置插件命名空间前缀（plume.<id>/<tool> -> <tool>）；
+// 第三方外部插件保持原规范名不剥离，防止外置插件冒充内置工具的彩色官方徽标。
+func canonicalBuiltinToolName(toolName string) string {
+	trimmed := strings.TrimSpace(toolName)
+	if strings.HasPrefix(trimmed, "plume.") {
+		if _, local, ok := strings.Cut(trimmed, "/"); ok && local != "" {
+			return local
+		}
+	}
+	return trimmed
+}
+
 // ResolveColoredToolBadge 根据工具名、路径、命令或文本内容智能解析出最高辨识度的彩色官方图标。
 func ResolveColoredToolBadge(toolName, path, command, hintText string) *BrandBadge {
+	canonName := canonicalBuiltinToolName(toolName)
 	lowCmd := strings.ToLower(strings.TrimSpace(command))
 	lowHint := strings.ToLower(hintText)
-	switch toolName {
+	switch canonName {
 	case "web_search":
 		if b := ResolveBrandBadgeForHost(hintText); b != BadgeWeb {
 			return b
@@ -259,7 +272,7 @@ func ResolveColoredToolBadge(toolName, path, command, hintText string) *BrandBad
 			}
 		}
 		return BadgeBrowser
-	case "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
+	case "browser_read", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
 		return BadgeBrowser
 	case "read":
 		if path != "" {

@@ -166,3 +166,43 @@ func TestParentQueueCascadeSideChatTruncatedPrecision(t *testing.T) {
 		t.Fatalf("expected only qA2 & qB1 remaining, got %+v", remaining)
 	}
 }
+
+func TestParentQueueEnqueuePopulatesSubagentDeliveryMeta(t *testing.T) {
+	ctx := context.Background()
+	store := openTestSessionStore(t)
+	parent, err := store.Create(ctx)
+	if err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	child, err := store.CreateWithOptions(ctx, session.CreateOptions{
+		ParentID: parent.ID,
+		Owner:    "plume.subagents",
+	})
+	if err != nil {
+		t.Fatalf("create child: %v", err)
+	}
+
+	ops := NewDefaultParentQueueOps(ParentQueueConfig{Store: store})
+	if _, err := ops.Enqueue(ctx, "plume.subagents", pluginapi.ParentEnqueueRequest{
+		ParentSessionID: parent.ID,
+		ChildID:         child.ID,
+		TaskID:          "sa-meta-1",
+		Origin:          "subagent",
+		Title:           "梳理插件契约边界",
+		Text:            "<subagent_result id=\"sa-meta-1\" agent=\"explore\" status=\"done\">\nok\n</subagent_result>",
+	}); err != nil {
+		t.Fatalf("enqueue subagent result: %v", err)
+	}
+
+	items, err := store.ListQueue(ctx, parent.ID)
+	if err != nil {
+		t.Fatalf("list queue: %v", err)
+	}
+	if len(items) != 1 || items[0].Delivery == nil {
+		t.Fatalf("expected queued item with delivery meta, got %+v", items)
+	}
+	got := items[0].Delivery
+	if got.Kind != "subagent" || got.Summary != "梳理插件契约边界" || got.FromPlugin != "plume.subagents" || got.SourceSession != child.ID || got.ToolCallID != "sa-meta-1" {
+		t.Fatalf("subagent delivery meta mismatch: got=%+v", got)
+	}
+}

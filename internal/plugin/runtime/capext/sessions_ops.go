@@ -351,9 +351,17 @@ func buildParentQueueItem(parentID, fromPlugin, text string, req pluginapi.Paren
 		Steered: req.Steer, CreatedAt: createdAtMs,
 	}
 	if tid := strings.TrimSpace(req.TaskID); tid != "" || item.ChildID != "" || item.FromPlugin != "" {
+		kind := ""
+		if strings.EqualFold(item.Origin, "subagent") || item.FromPlugin == "plume.subagents" {
+			kind = "subagent"
+		}
 		item.Delivery = &session.RecordDeliveryMeta{
-			FromPlugin: item.FromPlugin, SourceSession: item.ChildID,
-			TargetSession: parentID, ToolCallID: tid,
+			Kind:          kind,
+			FromPlugin:    item.FromPlugin,
+			SourceSession: item.ChildID,
+			TargetSession: parentID,
+			ToolCallID:    tid,
+			Summary:       item.Preview,
 		}
 	}
 	return item
