@@ -48,6 +48,8 @@ func (p *browserPlugin) rpcAction(
 				Refresh: true,
 			}, nil
 		}
+		removed := p.clearPendingApprovalsForTargets(sessionID, "navigation", targetURL, openResp.Tab.URL)
+		p.notifyClearedApprovals(ctx, host, sessionID, removed, false)
 		p.afterTabsMutated(ctx, host, sessionID, openResp.Tab.ID, true)
 		if tok := strings.TrimSpace(req.GestureToken); tok != "" {
 			_ = p.openBrowserPanelWithGesture(ctx, host, tok)
@@ -68,7 +70,7 @@ func (p *browserPlugin) rpcAction(
 			title = pending.Title
 			subject = subj
 		}
-		p.removePendingApproval(sessionID, approvalID)
+		p.clearPendingApprovalByIDOrOrigin(sessionID, approvalID, kind, origin)
 		_ = p.publishPanelEvent(ctx, host, eventSurfaceApprovalResolved, map[string]any{
 			"sessionId":  sessionID,
 			"approvalId": approvalID,
@@ -184,11 +186,8 @@ func (p *browserPlugin) rpcAction(
 		return pluginapi.WebSurfaceActionResponse{OK: true, OpenURL: targetURL}, nil
 
 	case "stop_takeover":
-		p.mu.Lock()
-		if st, ok := p.sessions[normalizeSessionKey(sessionID)]; ok {
-			st.shortCircuitReason = ""
-		}
-		p.mu.Unlock()
+		removed := p.clearTurnBlockedApprovals(sessionID)
+		p.notifyClearedApprovals(ctx, host, sessionID, removed, false)
 		_ = p.publishPanelEvent(ctx, host, eventSurfaceStopTakeover, map[string]any{
 			"sessionId": sessionID,
 			"reason":    "user_stop",
@@ -242,42 +241,32 @@ func (p *browserPlugin) handleApproveOriginAction(
 	}
 
 	// 按 kind 精确隔离授权集合：eval 仅写 approvedEvalOrigins，local_file 仅写 approvedFiles，
-	// 其余导航归入 approvedOrigins，避免不同风险维度的会话授权相互污染。
+	// 其余导航仅放行有效 http(s) origin 或本地 .html，绝不把空白页/非法协议写入白名单。
 	switch kind {
 	case "eval":
-		site := origin
 		if _, normOrigin, _, ok := normalizeOrigin(origin); ok {
-			site = normOrigin
-		}
-		if site != "" {
-			st.approvedEvalOrigins[site] = true
+			st.approvedEvalOrigins[normOrigin] = true
+		} else if parsed, err := classifyTarget(origin); err == nil && parsed.kind == targetLocalHTML {
+			st.approvedEvalOrigins[parsed.normalizedURL] = true
 		}
 	case "local_file":
-		fileKey := origin
 		if parsed, err := classifyTarget(origin); err == nil && parsed.kind == targetLocalHTML {
-			fileKey = parsed.normalizedURL
-		}
-		if fileKey != "" {
-			st.approvedFiles[fileKey] = true
+			st.approvedFiles[parsed.normalizedURL] = true
 		}
 	default:
 		if kind == "" {
 			kind = "navigation"
 		}
-		if origin != "" {
-			if _, normOrigin, _, ok := normalizeOrigin(origin); ok {
-				st.approvedOrigins[normOrigin] = true
-			} else if parsed, err := classifyTarget(origin); err == nil && parsed.kind == targetLocalHTML {
-				kind = "local_file"
-				st.approvedFiles[parsed.normalizedURL] = true
-			} else {
-				st.approvedOrigins[origin] = true
-			}
+		if _, normOrigin, _, ok := normalizeOrigin(origin); ok {
+			st.approvedOrigins[normOrigin] = true
+		} else if parsed, err := classifyTarget(origin); err == nil && parsed.kind == targetLocalHTML {
+			kind = "local_file"
+			st.approvedFiles[parsed.normalizedURL] = true
 		}
 	}
 	p.mu.Unlock()
 
-	p.removePendingApproval(sessionID, approvalID)
+	p.clearPendingApprovalByIDOrOrigin(sessionID, approvalID, kind, origin)
 	activeID := ""
 	if openURL != "" && kind != "eval" && host != nil {
 		if openResp, err := host.WebBrowser().WithSession(sessionID).Open(ctx, pluginapi.WebBrowserOpenRequest{
@@ -286,6 +275,7 @@ func (p *browserPlugin) handleApproveOriginAction(
 			FromAgent: false,
 		}); err == nil && !openResp.Denied {
 			activeID = openResp.Tab.ID
+			p.clearPendingApprovalsForTargets(sessionID, kind, openURL, openResp.Tab.URL)
 			p.afterTabsMutated(ctx, host, sessionID, activeID, false)
 		}
 	}

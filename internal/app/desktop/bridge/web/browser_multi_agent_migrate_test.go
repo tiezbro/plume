@@ -253,7 +253,7 @@ func TestMigrateSessionDefaultViewportAndRedirectLoopBreaker(t *testing.T) {
 	drv := newSpyMultiDriver()
 	mgr := NewBrowserManager(nil, drv, NewBrowserSettingsStore(""))
 
-	// 1. 用户开页 responsive，Agent 开页默认 desktop 1280x800，复用 responsive 页自动升级 desktop。
+	// 1. 用户开页与 Agent 复用/新建默认均遵循自适应 responsive 视口，仅显式请求时切 desktop 1280×800。
 	userTab, _, err := mgr.OpenTab(context.Background(), "", ResolvedTarget{
 		Kind: TargetHTTP, URL: "https://github.com/", DisplayLabel: "GitHub",
 	}, true, false)
@@ -292,8 +292,22 @@ func TestMigrateSessionDefaultViewportAndRedirectLoopBreaker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reused.Info.Viewport.Preset != ViewportDesktop || reused.Info.Viewport.Width != 1280 || reused.Info.Viewport.Height != 800 {
-		t.Fatalf("Agent 复用 responsive 旧标签应升级为 desktop 1280×800，实际 %+v", reused.Info.Viewport)
+	if reused.Info.Viewport.Preset != ViewportResponsive {
+		t.Fatalf("Agent 复用 responsive 旧标签应保持自适应视口避免窄栏强制缩放，实际 %+v", reused.Info.Viewport)
+	}
+	// 显式请求桌面视口后应切换为 desktop 1280×800，且后续 Agent 复用继续保持显式设定。
+	desktopTab, err := mgr.UpdateViewport(context.Background(), "sess-new-1", reused.Info.ID, ViewportSpec{Preset: ViewportDesktop}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desktopTab.Viewport.Preset != ViewportDesktop || desktopTab.Viewport.Width != 1280 || desktopTab.Viewport.Height != 800 {
+		t.Fatalf("显式切桌面视口应为 desktop 1280×800，实际 %+v", desktopTab.Viewport)
+	}
+	reusedDesktop, err := mgr.PrepareOpenTab("sess-new-1", ResolvedTarget{
+		Kind: TargetHTTP, URL: "https://github.com/", DisplayLabel: "GitHub",
+	}, false, true)
+	if err != nil || reusedDesktop.Info.Viewport.Preset != ViewportDesktop {
+		t.Fatalf("显式设置 desktop 后复用应保持 desktop，实际 %+v err=%v", reusedDesktop.Info.Viewport, err)
 	}
 
 	// 2. 重定向死循环熔断与加载失败记录

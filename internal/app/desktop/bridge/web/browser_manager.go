@@ -221,7 +221,7 @@ func (m *BrowserManager) PrepareOpenTabWithLease(
 }
 
 // PrepareOpenTabForActor 按指定 AgentActor 同步预留或复用标签页槽位：
-// 多 Agent 并发打开不同网址时各自绑定独立标签，绝不互相覆盖正在操作的页面；Agent 页默认采用桌面视口 1280×800。
+// 多 Agent 并发打开不同网址时各自绑定独立标签，绝不互相覆盖正在操作的页面；默认遵循自适应视口，避免窄分栏强开非整倍桌面缩放。
 func (m *BrowserManager) PrepareOpenTabForActor(
 	lease Lease,
 	sessionID, surfaceID string,
@@ -293,13 +293,11 @@ func (m *BrowserManager) PrepareOpenTabForActor(
 			if newTabID == "" {
 				newTabID = fmt.Sprintf("tab-%d", m.nextTabSeq.Add(1))
 			}
-			initVP := defaultVP
-			if fromAgent {
-				initVP = NormalizeViewport(ViewportSpec{Preset: ViewportDesktop, Zoom: defaultVP.Zoom})
-			}
+			// 遵循当前默认自适应视口，避免在窄分栏里无故强制桌面 1280×800 触发非整倍私有缩放重排；
+			// 仅当用户或工具显式指定视口（UpdateViewport/SetViewport）时才切桌面或定制视口。
 			tab = &managedTab{
 				id: newTabID, sessionID: sid, lease: normLease, surfaceID: surf, mountSeq: mountSeq,
-				target: target, url: target.URL, title: target.DisplayLabel, viewport: initVP,
+				target: target, url: target.URL, title: target.DisplayLabel, viewport: defaultVP,
 				opGate: make(chan struct{}, 1),
 			}
 			pool.tabs = append(pool.tabs, tab)
@@ -314,9 +312,6 @@ func (m *BrowserManager) PrepareOpenTabForActor(
 			tab.target, tab.url = target, target.URL
 			if tab.title == "" {
 				tab.title = target.DisplayLabel
-			}
-			if fromAgent && tab.viewport.Preset == ViewportResponsive {
-				tab.viewport = NormalizeViewport(ViewportSpec{Preset: ViewportDesktop, Zoom: tab.viewport.Zoom})
 			}
 		}
 		if fromAgent {

@@ -20,11 +20,22 @@
 
   // 彻底隐藏根文档原生 15px 占宽滚动条（避免 macOS WebKit 18+ 在 scrollbar-width:thin 下屏蔽 ::-webkit-scrollbar
   // 回退 15px 占位灰轨并挤出底边横向条），根文档改由 preload_overlay.js 封闭 Shadow DOM 提供 Plume 同款悬浮细滚动条；
-  // 局部非根容器仅用纯 ::-webkit-scrollbar（严禁写 scrollbar-width）维持 5px 透明轨悬浮视觉。
+  // 因为在 macOS 上对局部容器覆写 ::-webkit-scrollbar{width:5px} 会把原生 0px 悬浮滚动条降级为 5px 占宽经典滚动条，
+  // 从而在评论区等高度临界容器引发折行与重排振荡，所以 macOS 保留局部容器原生悬浮滚动条，仅在非 macOS 平台细化局部滚动条。
+  const isMacPlatform = (() => {
+    try {
+      const p = String((navigator && (navigator.platform || navigator.userAgent)) || "");
+      return /Mac|iPhone|iPad|iPod/i.test(p);
+    } catch (_) {
+      return false;
+    }
+  })();
   const PLUME_SCROLLBAR_ID = "__plume_browser_scrollbar__";
-  const PLUME_SCROLLBAR_CSS = [
+  const PLUME_SCROLLBAR_ROOT_CSS = [
     "html,body{scrollbar-width:none !important;}",
     "html::-webkit-scrollbar,body::-webkit-scrollbar{display:none !important;width:0 !important;height:0 !important;background:transparent !important;}",
+  ].join("");
+  const PLUME_SCROLLBAR_LOCAL_CSS = [
     "*:not(html):not(body)::-webkit-scrollbar{width:5px;height:5px;background:transparent;}",
     "*:not(html):not(body)::-webkit-scrollbar-track{background:transparent;}",
     "*:not(html):not(body)::-webkit-scrollbar-corner{background:transparent;}",
@@ -35,8 +46,11 @@
     "*:not(html):not(body)::-webkit-scrollbar-thumb{background:rgba(190,196,208,0.36);}",
     "*:not(html):not(body)::-webkit-scrollbar-thumb:hover{background:rgba(190,196,208,0.60);}",
     "*:not(html):not(body)::-webkit-scrollbar-thumb:active{background:rgba(190,196,208,0.76);}",
-    "}"
+    "}",
   ].join("");
+  const PLUME_SCROLLBAR_CSS = isMacPlatform
+    ? PLUME_SCROLLBAR_ROOT_CSS
+    : PLUME_SCROLLBAR_ROOT_CSS + PLUME_SCROLLBAR_LOCAL_CSS;
 
   function ensurePlumeScrollbarStyle() {
     try {
@@ -720,9 +734,102 @@
     return out;
   }
 
+  // 顶层帧 SPA 路由变更监听：拦截 history.pushState / replaceState 与 popstate / hashchange，
+  // 轻量防抖并去重后记录与上报最新 location.href 与 document.title，避免单页应用登录后地址栏滞留旧路径。
+  const isTopFrame = (() => {
+    try {
+      return window === window.top;
+    } catch (_) {
+      return false;
+    }
+  })();
+  let routeSeq = 0;
+  let routeTimer = 0;
+  let lastRouteState = { url: "", title: "", seq: 0 };
+
+  function isBlankRouteURL(raw) {
+    const low = String(raw || "").trim().toLowerCase();
+    return low === "" || low === "about:blank" || low === "about:srcdoc";
+  }
+
+  function flushRouteChange() {
+    routeTimer = 0;
+    if (!isTopFrame) return;
+    let href = "";
+    let title = "";
+    try {
+      href = String((window.location && window.location.href) || "").trim();
+      title = String(document.title || "").trim();
+    } catch (_) {
+      return;
+    }
+    if (isBlankRouteURL(href)) return;
+    if (href === lastRouteState.url && title === lastRouteState.title) return;
+    routeSeq++;
+    lastRouteState = { url: href, title, seq: routeSeq };
+    const payload = stringifyJSON(lastRouteState);
+    try {
+      if (typeof window.__plumeReportRoute === "function") {
+        window.__plumeReportRoute(payload);
+      }
+    } catch (_) {}
+  }
+
+  function scheduleRouteChange() {
+    if (!isTopFrame) return;
+    if (routeTimer) {
+      clearTimeout(routeTimer);
+    }
+    routeTimer = setTimeout(flushRouteChange, 40);
+  }
+
+  if (isTopFrame) {
+    try {
+      const hist = window.history;
+      if (hist) {
+        if (typeof hist.pushState === "function") {
+          const origPushState = hist.pushState;
+          hist.pushState = function (...args) {
+            const ret = origPushState.apply(this, args);
+            scheduleRouteChange();
+            return ret;
+          };
+        }
+        if (typeof hist.replaceState === "function") {
+          const origReplaceState = hist.replaceState;
+          hist.replaceState = function (...args) {
+            const ret = origReplaceState.apply(this, args);
+            scheduleRouteChange();
+            return ret;
+          };
+        }
+      }
+    } catch (_) {}
+    try {
+      window.addEventListener("popstate", scheduleRouteChange, true);
+      window.addEventListener("hashchange", scheduleRouteChange, true);
+    } catch (_) {}
+    flushRouteChange();
+  }
+
+  function readRouteState() {
+    if (isTopFrame) {
+      try {
+        const href = String((window.location && window.location.href) || "").trim();
+        const title = String(document.title || "").trim();
+        if (!isBlankRouteURL(href) && (href !== lastRouteState.url || title !== lastRouteState.title)) {
+          routeSeq++;
+          lastRouteState = { url: href, title, seq: routeSeq };
+        }
+      } catch (_) {}
+    }
+    return stringifyJSON(lastRouteState);
+  }
+
   lockBridgeProp("__plumeBrowserSetMode", setBrowserMode);
   lockBridgeProp("__plumeProbeStable", probeStable);
   lockBridgeProp("__plumeReadSnapshot", readSnapshot);
+  lockBridgeProp("__plumeReadRouteState", readRouteState);
   lockBridgeProp("__plumeAct", performAct);
   lockBridgeProp("__plumeSetInspect", setInspect);
   lockBridgeProp("__plumePopInspect", popInspect);

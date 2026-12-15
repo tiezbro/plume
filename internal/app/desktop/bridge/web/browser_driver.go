@@ -357,7 +357,6 @@ func (d *MyGoDriver) NewBrowserPage(ctx context.Context, req BrowserPageCreateRe
 		return newFallbackPage(req.Target.URL, req.Target.DisplayLabel), nil
 	}
 	bp := newBrowserPage(d, d.svc, req.Binding, wv, req.Target.URL, req.Target.DisplayLabel, req.PolicyOpts, req.FromAgent)
-	bp.wireEvents()
 	if pg := wv.Page(); pg != nil {
 		navURL := req.Target.URL
 		if req.Target.Kind == TargetLocalHTML && req.Target.LocalPath != "" {
@@ -369,8 +368,12 @@ func (d *MyGoDriver) NewBrowserPage(ctx context.Context, req BrowserPageCreateRe
 			bp.updateState(func(s *browserPageState) { s.localToken = tok })
 			navURL = localURL
 		}
+		// 因为初始建页是 about:blank，所以先置入加载态与令牌再挂接事件，确保迟到的空白页回调绝不覆写目标 URL。
 		if strings.TrimSpace(navURL) != "" {
 			bp.updateState(func(s *browserPageState) { s.loading = true })
+		}
+		bp.wireEvents()
+		if strings.TrimSpace(navURL) != "" {
 			if lErr := pg.LoadURL(navURL); lErr != nil {
 				bp.Close()
 				return nil, lErr

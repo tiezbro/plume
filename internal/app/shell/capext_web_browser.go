@@ -131,10 +131,18 @@ func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req p
 		return pluginapi.WebBrowserActResponse{}, mapWebHostErr(err)
 	}
 	curURL := cmp.Or(strings.TrimSpace(handle.URL()), info.URL)
-	if reason, ok := mgr.CheckPageApproved(poolSID, curURL, info.LocalPath); !ok {
+	if siteKey, ok := mgr.CheckPageApproved(poolSID, curURL, info.LocalPath); !ok {
+		// 因为 CheckPageApproved 返回的是规范站点键而非可读原因，所以必须先转换为面向用户的阻断说明再写入 Message。
+		msg, respURL := "当前页面尚未完成导航或仍是空白页，请先打开目标网址并等待加载完成后再重试。", ""
+		if _, origin, _, isHTTP := deskweb.NormalizeOrigin(cmp.Or(siteKey, curURL)); isHTTP {
+			msg, respURL = "目标站点 "+origin+" 尚未获批，请先通过 browser_open 或在面板批准后再继续。", curURL
+		} else if lower := strings.ToLower(curURL); strings.TrimSpace(info.LocalPath) != "" ||
+			strings.HasPrefix(lower, "file://") || strings.HasPrefix(lower, deskweb.LocalScheme+"://") {
+			msg, respURL = "当前本地页面尚未获批，请先通过 browser_open 审批后再继续。", curURL
+		}
 		return pluginapi.WebBrowserActResponse{
-			TabID: info.ID, URL: curURL, Title: cmp.Or(handle.Title(), info.Title),
-			Action: req.Action, Denied: true, Message: reason,
+			TabID: info.ID, URL: respURL, Title: cmp.Or(handle.Title(), info.Title),
+			Action: req.Action, Denied: true, Message: msg,
 		}, nil
 	}
 	if isSingleRead {

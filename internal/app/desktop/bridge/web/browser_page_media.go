@@ -27,10 +27,7 @@ func (p *browserPage) PauseAndMuteMedia() {
 		return
 	}
 	p.hiddenMuted.Store(true)
-	if p.wv == nil || p.wv.IsDestroyed() {
-		return
-	}
-	if pg := p.wv.Page(); pg != nil {
+	if pg := p.activePage(); pg != nil {
 		pg.SetAudioMuted(true)
 		p.evalAsyncWithTimeout(browserdata.PausePageMediaJS, 250*time.Millisecond)
 	}
@@ -38,16 +35,10 @@ func (p *browserPage) PauseAndMuteMedia() {
 
 // RestoreHiddenMute 在浏览器面板重新回到可见状态时恢复非用户手动静音的音频输出。
 func (p *browserPage) RestoreHiddenMute() {
-	if p == nil || p.closed.Load() {
+	if p == nil || p.closed.Load() || !p.hiddenMuted.Swap(false) || p.userMuted.Load() {
 		return
 	}
-	if !p.hiddenMuted.Swap(false) {
-		return
-	}
-	if p.userMuted.Load() || p.wv == nil || p.wv.IsDestroyed() {
-		return
-	}
-	if pg := p.wv.Page(); pg != nil {
+	if pg := p.activePage(); pg != nil {
 		pg.SetAudioMuted(false)
 	}
 }
@@ -58,24 +49,17 @@ func (p *browserPage) SetUserMuted(muted bool) {
 		return
 	}
 	p.userMuted.Store(muted)
-	if p.wv == nil || p.wv.IsDestroyed() {
-		return
-	}
-	if pg := p.wv.Page(); pg != nil {
+	if pg := p.activePage(); pg != nil {
 		pg.SetAudioMuted(muted || p.hiddenMuted.Load())
 	}
 	p.notifyUI()
 }
 
 // IsAudible 报告页面当前是否正在发声（来自原生 WebKit/WebView2 音频状态回调）。
-func (p *browserPage) IsAudible() bool {
-	return p != nil && !p.closed.Load() && p.audible.Load()
-}
+func (p *browserPage) IsAudible() bool { return p != nil && !p.closed.Load() && p.audible.Load() }
 
 // IsAudioMuted 报告页面当前是否处于用户静音态。
-func (p *browserPage) IsAudioMuted() bool {
-	return p != nil && !p.closed.Load() && p.userMuted.Load()
-}
+func (p *browserPage) IsAudioMuted() bool { return p != nil && !p.closed.Load() && p.userMuted.Load() }
 
 // SetOffscreenMounted 标记当前页面是否正处于后台持久保活栈槽位中。
 func (p *browserPage) SetOffscreenMounted(v bool) {
@@ -106,17 +90,10 @@ func (p *browserPage) silenceBeforeDestroy() {
 
 // ReloadNonBlocking 供 UI 工具栏主线程安全触发刷新（不调 pg.Eval 避免 await 重入），同时复位循环熔断与错误态。
 func (p *browserPage) ReloadNonBlocking() {
-	if p == nil || p.wv == nil || p.wv.IsDestroyed() {
-		return
-	}
-	if pg := p.wv.Page(); pg != nil {
+	if pg := p.activePage(); pg != nil {
 		p.updateState(func(st *browserPageState) {
 			st.loading = true
-			st.loadError = ""
-			st.loadErrorURL = ""
-			st.redirectLoopBlocked = false
-			st.redirectLoopURL = ""
-			st.autoNavTimes = nil
+			resetLoadState(st)
 		})
 		pg.Reload()
 		p.notifyUI()
@@ -128,10 +105,8 @@ func (p *browserPage) StopLoadingNonBlocking() {
 	if p == nil {
 		return
 	}
-	if p.wv != nil && !p.wv.IsDestroyed() {
-		if pg := p.wv.Page(); pg != nil {
-			pg.Stop()
-		}
+	if pg := p.activePage(); pg != nil {
+		pg.Stop()
 	}
 	p.updateState(func(st *browserPageState) { st.loading = false })
 	p.notifyUI()
@@ -155,13 +130,7 @@ func (p *browserPage) evaluateWillNavigate(targetURL string, userInitiated bool,
 			return false, true, ""
 		}
 	} else {
-		p.updateState(func(st *browserPageState) {
-			st.redirectLoopBlocked = false
-			st.redirectLoopURL = ""
-			st.autoNavTimes = nil
-			st.loadError = ""
-			st.loadErrorURL = ""
-		})
+		p.updateState(resetLoadState)
 	}
 	allowed, reason := p.shouldAllowNavigation(targetURL)
 	if !allowed {
@@ -178,10 +147,17 @@ func (p *browserPage) evaluateWillNavigate(targetURL string, userInitiated bool,
 	return true, false, ""
 }
 
-func (p *browserPage) recordLoadFailure(err *mygo.LoadError) {
+func (p *browserPage) recordLoadFailure(err *mygo.LoadError) bool {
+	if p == nil || p.closed.Load() {
+		return false
+	}
+	// 初始占位 about:blank / about:srcdoc 被真实目标 LoadURL 取消时，绝不提前将 loading 清为 false。
+	if err != nil && isBlankOrUncommittedURL(err.URL) && hasCommittedTarget(p.loadState()) {
+		return false
+	}
 	if err == nil || err.Code == -999 || strings.Contains(strings.ToLower(err.Description), "cancel") {
 		p.updateState(func(st *browserPageState) { st.loading = false })
-		return
+		return true
 	}
 	msg := strings.TrimSpace(err.Description)
 	if msg == "" {
@@ -192,6 +168,7 @@ func (p *browserPage) recordLoadFailure(err *mygo.LoadError) {
 		st.loadError = msg
 		st.loadErrorURL = strings.TrimSpace(err.URL)
 	})
+	return true
 }
 
 // LoadErrorState 返回页面最近一次非取消类加载失败的错误文案与失败 URL。
@@ -214,9 +191,7 @@ func (p *browserPage) Favicon() *ui.Bitmap {
 	return p.loadState().favicon
 }
 
-func pageOriginKey(rawURL string) string {
-	return browserdata.PageOriginKey(rawURL, LocalScheme)
-}
+func pageOriginKey(rawURL string) string { return browserdata.PageOriginKey(rawURL, LocalScheme) }
 
 func decodeFaviconDataURL(raw string) *ui.Bitmap {
 	if img := browserdata.DecodeFaviconPNG(raw); img != nil {
@@ -232,11 +207,11 @@ type pageMetaFaviconPayload struct {
 }
 
 func (p *browserPage) schedulePageMetaAndFaviconSync() {
-	if p == nil || p.closed.Load() || p.wv == nil || p.wv.IsDestroyed() {
+	if p.activePage() == nil {
 		return
 	}
 	curURL := strings.TrimSpace(p.URL())
-	if curURL == "" || curURL == "about:blank" || strings.HasPrefix(curURL, LocalScheme+"://") {
+	if isBlankOrUncommittedURL(curURL) || strings.HasPrefix(curURL, LocalScheme+"://") {
 		return
 	}
 	origin := pageOriginKey(curURL)
@@ -247,28 +222,14 @@ func (p *browserPage) schedulePageMetaAndFaviconSync() {
 		defer cancel()
 
 		tryOnce := func() bool {
-			if p.closed.Load() || p.metaSyncGen.Load() != gen || p.wv == nil || p.wv.IsDestroyed() {
-				return true
-			}
-			pg := p.wv.Page()
-			if pg == nil {
+			if p.metaSyncGen.Load() != gen {
 				return true
 			}
 			evalCtx, evalCancel := context.WithTimeout(ctx, 800*time.Millisecond)
-			val, err := pg.EvalContext(evalCtx, browserdata.KickPageMetaAndFaviconJS)
-			evalCancel()
-			if err != nil {
-				return true
-			}
-			raw, _ := val.(string)
-			if strings.TrimSpace(raw) == "" {
-				return true
-			}
 			var out pageMetaFaviconPayload
-			if json.Unmarshal([]byte(raw), &out) != nil {
-				return true
-			}
-			if p.closed.Load() || p.metaSyncGen.Load() != gen {
+			ok, err := p.evalJSON(evalCtx, browserdata.KickPageMetaAndFaviconJS, &out)
+			evalCancel()
+			if err != nil || !ok || p.closed.Load() || p.metaSyncGen.Load() != gen {
 				return true
 			}
 			if title := strings.TrimSpace(out.Title); title != "" {
@@ -356,27 +317,15 @@ func (p *browserPage) pumpLockPush() {
 
 // ProbeStable 实现 QuickProbePage，通过无回流轻探针判断页面稳定，大幅降低多 Agent 并发加载时的 CPU 与回流开销。
 func (p *browserPage) ProbeStable(ctx context.Context) (QuickProbe, bool) {
-	if p == nil || p.wv == nil || p.wv.IsDestroyed() {
-		return QuickProbe{}, false
-	}
-	pg := p.wv.Page()
-	if pg == nil {
-		return QuickProbe{}, false
-	}
-	val, err := pg.EvalContext(ctx, "window.__plumeProbeStable ? window.__plumeProbeStable() : ''")
-	if err != nil {
-		return QuickProbe{}, false
-	}
-	raw, _ := val.(string)
-	if strings.TrimSpace(raw) == "" {
-		return QuickProbe{}, false
-	}
 	var out QuickProbe
-	if json.Unmarshal([]byte(raw), &out) != nil {
+	ok, err := p.evalJSON(ctx, "window.__plumeProbeStable ? window.__plumeProbeStable() : ''", &out)
+	if err != nil || !ok {
 		return QuickProbe{}, false
 	}
-	if strings.HasPrefix(out.URL, LocalScheme+"://") {
+	if strings.HasPrefix(out.URL, LocalScheme+"://") || isBlankOrUncommittedURL(out.URL) {
 		out.URL = p.URL()
+	} else {
+		p.handleRouteUpdate(out.URL, out.Title, nil, nil)
 	}
 	return out, true
 }
@@ -401,6 +350,11 @@ func (p *browserPage) SyncViewportLayoutOnUI(vp ViewportSpec, availW float32) {
 
 func (p *browserPage) syncViewportLayout(vp ViewportSpec, availW float32, dispatchToUI bool) {
 	norm := NormalizeViewport(vp)
+	cur := p.loadState()
+	// 视口配置未变且容器宽浮动小于 1px 时跳过状态写与缩放重算，消除面板布局亚像素抖动诱发的冗余重排。
+	if cur.viewport == norm && availW > 0 && cur.containerW > 0 && math.Abs(float64(availW-cur.containerW)) < 1.0 {
+		return
+	}
 	p.updateState(func(st *browserPageState) {
 		st.viewport = norm
 		if availW > 0 {
@@ -414,37 +368,43 @@ func (p *browserPage) applyEffectiveZoom(force, dispatchToUI bool) {
 	st := p.loadState()
 	norm := NormalizeViewport(st.viewport)
 	fit := browserdata.ComputeViewportFit(string(norm.Preset), norm.Width, norm.Height, norm.Zoom, st.containerW, 0)
+	isIdentity := math.Abs(fit.EffectiveZoom-1.0) <= browserdata.ViewportZoomEps
+	// 默认 1.0 倍且从未激活非 1.0 视图缩放时，即使 OnDidFinishLoad(force=true) 也不触碰私有缩放 SPI。
+	if isIdentity && !st.scaleApplied {
+		return
+	}
 	if !force && math.Abs(fit.EffectiveZoom-st.lastAppliedZoom) <= browserdata.ViewportZoomEps {
 		return
 	}
-	p.updateState(func(cur *browserPageState) { cur.lastAppliedZoom = fit.EffectiveZoom })
+	nextScale := fit.EffectiveZoom
+	if isIdentity {
+		nextScale = 1.0
+	}
+	p.updateState(func(cur *browserPageState) {
+		cur.lastAppliedZoom = nextScale
+		cur.scaleApplied = !isIdentity
+	})
 	if p.zoomApplyFn != nil {
-		p.zoomApplyFn(fit.EffectiveZoom)
+		p.zoomApplyFn(nextScale)
 		return
 	}
-	if p.wv == nil || p.wv.IsDestroyed() {
+	if p.activePage() == nil {
 		return
 	}
-	pg := p.wv.Page()
-	if pg == nil {
-		return
-	}
-	scale := fit.EffectiveZoom
 	apply := func() {
-		if p.closed.Load() || p.wv == nil || p.wv.IsDestroyed() {
-			return
-		}
-		curPG := p.wv.Page()
+		curPG := p.activePage()
 		if curPG == nil {
 			return
 		}
-		if platform.SetWebViewScale(curPG.NativeHandle(), scale) {
+		if platform.SetWebViewScale(curPG.NativeHandle(), nextScale) {
 			if math.Abs(curPG.ZoomFactor()-1.0) > browserdata.ViewportZoomEps {
 				curPG.SetZoomFactor(1.0)
 			}
 			return
 		}
-		curPG.SetZoomFactor(scale)
+		if math.Abs(curPG.ZoomFactor()-nextScale) > browserdata.ViewportZoomEps {
+			curPG.SetZoomFactor(nextScale)
+		}
 	}
 	if dispatchToUI && runtime.GOOS == "darwin" && p.svc != nil && p.svc.opts.PostUI != nil {
 		p.svc.opts.PostUI(apply)
@@ -532,30 +492,13 @@ func (p *browserPage) screenshotTimeout(goos string) (time.Duration, bool) {
 	return visibleScreenshotTimeout, false
 }
 
-func (p *browserPage) syncNavFlagsFromPage(pg *mygo.Page, loading *bool) {
-	if pg == nil {
-		return
-	}
-	back, fwd := pg.CanGoBack(), pg.CanGoForward()
-	p.updateState(func(s *browserPageState) {
-		s.canGoBack = back
-		s.canGoForward = fwd
-		if loading != nil {
-			s.loading = *loading
-		}
-	})
-}
-
 func (p *browserPage) evalAsyncWithTimeout(code string, timeout time.Duration) {
-	if p == nil || p.wv == nil || p.wv.IsDestroyed() {
-		return
-	}
-	pg := p.wv.Page()
+	pg := p.activePage()
 	if pg == nil {
 		return
 	}
 	go func() {
-		if p.wv == nil || p.wv.IsDestroyed() {
+		if p.activePage() == nil {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -564,21 +507,32 @@ func (p *browserPage) evalAsyncWithTimeout(code string, timeout time.Duration) {
 	}()
 }
 
-func (p *browserPage) drainDialogs(ctx context.Context) []DialogRecord {
-	pg := p.wv.Page()
-	if pg == nil {
-		return nil
+func (p *browserPage) evalJSON(ctx context.Context, code string, dst any) (bool, error) {
+	if p == nil {
+		return false, ErrDriverUnavailable
 	}
-	val, err := pg.EvalContext(ctx, "window.__plumeDrainDialogs ? window.__plumeDrainDialogs() : ''")
+	fn := p.evalFn
+	if fn == nil {
+		pg := p.activePage()
+		if pg == nil {
+			return false, ErrDriverUnavailable
+		}
+		fn = pg.EvalContext
+	}
+	val, err := fn(ctx, code)
 	if err != nil {
-		return nil
+		return false, err
 	}
 	raw, _ := val.(string)
 	if strings.TrimSpace(raw) == "" {
-		return nil
+		return false, nil
 	}
+	return true, json.Unmarshal([]byte(raw), dst)
+}
+
+func (p *browserPage) drainDialogs(ctx context.Context) []DialogRecord {
 	var out []DialogRecord
-	if json.Unmarshal([]byte(raw), &out) != nil {
+	if ok, err := p.evalJSON(ctx, "window.__plumeDrainDialogs ? window.__plumeDrainDialogs() : ''", &out); err != nil || !ok {
 		return nil
 	}
 	return out
@@ -599,20 +553,96 @@ func (p *browserPage) notifyMetaUI() {
 }
 
 func (p *browserPage) applyTitleUpdate(rawTitle string) bool {
-	trimmed := strings.TrimSpace(rawTitle)
-	if trimmed == "" {
+	return p.handleRouteUpdate("", rawTitle, nil, nil)
+}
+
+// syncPageRoute 从原生页面读取实时 URL 与前进/后退状态，并与可选标题一并同步；
+// 在已有真实目标时忽略 about:blank/about:srcdoc 占位页状态，未变化时短路零通知。
+func (p *browserPage) syncPageRoute(pg *mygo.Page, rawTitle string) {
+	if p == nil || p.closed.Load() {
+		return
+	}
+	if pg == nil {
+		p.handleRouteUpdate("", rawTitle, nil, nil)
+		return
+	}
+	liveURL := strings.TrimSpace(pg.URL())
+	if isBlankOrUncommittedURL(liveURL) && hasCommittedTarget(p.loadState()) {
+		return
+	}
+	title := strings.TrimSpace(rawTitle)
+	if title == "" && (isBlankOrUncommittedURL(liveURL) || strings.HasPrefix(liveURL, LocalScheme+"://") || p.loadState().lastURL == liveURL) {
+		return
+	}
+	back, fwd := pg.CanGoBack(), pg.CanGoForward()
+	p.handleRouteUpdate(liveURL, title, &back, &fwd)
+}
+
+func (p *browserPage) handleRouteBridgePayload(raw string) bool {
+	var msg struct {
+		URL   string `json:"url"`
+		Title string `json:"title"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &msg) != nil {
 		return false
 	}
+	u := strings.TrimSpace(msg.URL)
+	if isBlankOrUncommittedURL(u) || strings.HasPrefix(u, LocalScheme+"://") {
+		return false
+	}
+	return p.handleRouteUpdate(u, msg.Title, nil, nil)
+}
+
+// handleRouteUpdate 统一接收来自 SPA 路由消息、快照/探针或实时 WebView URL 的地址与标题变更，
+// 过滤空白与 plume-local 地址并在状态真实变化时通知地址栏刷新。
+func (p *browserPage) handleRouteUpdate(rawURL, rawTitle string, back, fwd *bool) bool {
+	if p == nil || p.closed.Load() {
+		return false
+	}
+	if u := strings.TrimSpace(rawURL); u != "" && isBlankOrUncommittedURL(u) {
+		return false
+	}
+	title := strings.TrimSpace(rawTitle)
 	changed := false
 	p.updateState(func(s *browserPageState) {
-		if s.lastTitle != trimmed {
-			s.lastTitle = trimmed
+		if applyPageURL(s, rawURL) {
+			changed = true
+		}
+		if title != "" && s.lastTitle != title {
+			s.lastTitle = title
+			changed = true
+		}
+		if back != nil && s.canGoBack != *back {
+			s.canGoBack = *back
+			changed = true
+		}
+		if fwd != nil && s.canGoForward != *fwd {
+			s.canGoForward = *fwd
 			changed = true
 		}
 	})
-	if !changed {
-		return false
+	if changed {
+		p.notifyMetaUI()
 	}
-	p.notifyMetaUI()
-	return true
+	return changed
+}
+
+func (p *browserPage) startRouteSyncLoop(pg *mygo.Page) {
+	if p == nil || pg == nil || p.stopCh == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(350 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-p.stopCh:
+				return
+			case <-ticker.C:
+				if p.mounted.Load() && p.activePage() != nil {
+					p.syncPageRoute(pg, "")
+				}
+			}
+		}
+	}()
 }

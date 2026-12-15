@@ -43,26 +43,28 @@ type surfaceMountState struct {
 }
 
 type sessionState struct {
-	approvedOrigins     map[string]bool
-	approvedFiles       map[string]bool
-	approvedEvalOrigins map[string]bool
-	pendingApprovals    []pluginapi.WebSurfaceApprovalView
-	pendingSubjects     map[string]string
-	inspectActive       bool
-	inspectCapture      *pluginapi.BrowserInspectCaptureView
-	lastWall            *pluginapi.BrowserWallInfo
-	activeTabID         string
-	shortCircuitReason  string
-	publishedStartID    string
-	lastTabs            []pluginapi.BrowserTabView
+	approvedOrigins         map[string]bool
+	approvedFiles           map[string]bool
+	approvedEvalOrigins     map[string]bool
+	pendingApprovals        []pluginapi.WebSurfaceApprovalView
+	pendingSubjects         map[string]string
+	approvalBlockedThisStep map[string]bool
+	inspectActive           bool
+	inspectCapture          *pluginapi.BrowserInspectCaptureView
+	lastWall                *pluginapi.BrowserWallInfo
+	activeTabID             string
+	shortCircuitReason      string
+	publishedStartID        string
+	lastTabs                []pluginapi.BrowserTabView
 }
 
 func newSessionState() *sessionState {
 	return &sessionState{
-		approvedOrigins:     make(map[string]bool),
-		approvedFiles:       make(map[string]bool),
-		approvedEvalOrigins: make(map[string]bool),
-		pendingSubjects:     make(map[string]string),
+		approvedOrigins:         make(map[string]bool),
+		approvedFiles:           make(map[string]bool),
+		approvedEvalOrigins:     make(map[string]bool),
+		pendingSubjects:         make(map[string]string),
+		approvalBlockedThisStep: make(map[string]bool),
 	}
 }
 
@@ -327,12 +329,9 @@ func (p *browserPlugin) handleHookEvent(ctx context.Context, ev pluginapi.HookEv
 		return nil
 
 	case pluginapi.EventTurnFinished:
-		p.mu.Lock()
-		if st, ok := p.sessions[normalizeSessionKey(sid)]; ok {
-			st.shortCircuitReason = ""
-		}
-		p.mu.Unlock()
+		removed := p.clearTurnBlockedApprovals(sid)
 		if host != nil {
+			p.notifyClearedApprovals(ctx, host, sid, removed, false)
 			// 通过合法的 tabs(list) 同步宿主最新标签与锁定状态，并广播 turn_finished 通知视图解除轮次锁。
 			if tabsResp, err := host.WebBrowser().WithSession(sid).Tabs(ctx, pluginapi.WebBrowserTabsRequest{
 				SessionID: sid,
@@ -397,13 +396,14 @@ func (p *browserPlugin) handleModelContextIntercept(
 	if err := p.waitReady(ctx); err != nil {
 		return pluginapi.HookInterceptResponse{}, err
 	}
-	// 每步模型请求前按会话清理上一轮批处理短路标记，避免跨回复误阻断。
+	// 每步模型请求前按会话清理上一轮批处理短路标记与同轮阻断防重记录，并剔除已失效受阻横幅。
 	if sid := strings.TrimSpace(req.SessionID); sid != "" {
-		p.mu.Lock()
-		if st, ok := p.sessions[normalizeSessionKey(sid)]; ok {
-			st.shortCircuitReason = ""
+		removed := p.resetStepGuardsAndPruneApprovals(sid)
+		if len(removed) > 0 {
+			if host := p.resolveHost(nil); host != nil {
+				p.notifyClearedApprovals(ctx, host, sid, removed, true)
+			}
 		}
-		p.mu.Unlock()
 	}
 
 	skill := BuiltinSkillMarkdown()
@@ -425,4 +425,163 @@ func (p *browserPlugin) handleModelContextIntercept(
 		return pluginapi.HookInterceptResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "marshal browser model.context patch failed")
 	}
 	return pluginapi.HookInterceptResponse{Patch: raw}, nil
+}
+
+func removeMatchingApprovalsLocked(
+	st *sessionState,
+	match func(pluginapi.WebSurfaceApprovalView) bool,
+) []pluginapi.WebSurfaceApprovalView {
+	if st == nil || len(st.pendingApprovals) == 0 {
+		return nil
+	}
+	var removed []pluginapi.WebSurfaceApprovalView
+	kept := st.pendingApprovals[:0]
+	for _, item := range st.pendingApprovals {
+		if match(item) {
+			removed = append(removed, item)
+			delete(st.pendingSubjects, item.ApprovalID)
+			delete(st.approvalBlockedThisStep, approvalDedupKey(item.Kind, item.Origin))
+			continue
+		}
+		kept = append(kept, item)
+	}
+	st.pendingApprovals = kept
+	return removed
+}
+
+func isApprovalSatisfiedLocked(st *sessionState, item pluginapi.WebSurfaceApprovalView) bool {
+	if st == nil {
+		return false
+	}
+	normKind := strings.ToLower(strings.TrimSpace(item.Kind))
+	normOrigin, ok := normalizeApprovableOrigin(normKind, item.Origin)
+	if !ok {
+		return true
+	}
+	switch normKind {
+	case "eval":
+		return st.approvedEvalOrigins[normOrigin]
+	case "local_file":
+		return st.approvedFiles[normOrigin]
+	default:
+		return st.approvedOrigins[normOrigin]
+	}
+}
+
+func (p *browserPlugin) clearPendingApprovalsForTargets(
+	sessionID, kind string,
+	rawURLs ...string,
+) []pluginapi.WebSurfaceApprovalView {
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	targets := make(map[string]bool, len(rawURLs))
+	for _, raw := range rawURLs {
+		if normOrigin, ok := normalizeApprovableOrigin(normKind, raw); ok {
+			targets[strings.ToLower(normOrigin)] = true
+		} else if _, httpOrigin, _, ok := normalizeOrigin(raw); ok {
+			targets[strings.ToLower(httpOrigin)] = true
+		}
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st, ok := p.sessions[normalizeSessionKey(sessionID)]
+	if !ok {
+		return nil
+	}
+	return removeMatchingApprovalsLocked(st, func(item pluginapi.WebSurfaceApprovalView) bool {
+		if isApprovalSatisfiedLocked(st, item) {
+			return true
+		}
+		if len(targets) == 0 {
+			return false
+		}
+		if normKind != "" && !strings.EqualFold(item.Kind, normKind) {
+			return false
+		}
+		return targets[strings.ToLower(strings.TrimSpace(item.Origin))]
+	})
+}
+
+func (p *browserPlugin) clearPendingApprovalByIDOrOrigin(
+	sessionID, approvalID, kind, rawOrigin string,
+) []pluginapi.WebSurfaceApprovalView {
+	trimmedID := strings.TrimSpace(approvalID)
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	normOrigin, hasOrigin := normalizeApprovableOrigin(normKind, rawOrigin)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st, ok := p.sessions[normalizeSessionKey(sessionID)]
+	if !ok {
+		return nil
+	}
+	if hasOrigin {
+		delete(st.approvalBlockedThisStep, approvalDedupKey(normKind, normOrigin))
+	}
+	return removeMatchingApprovalsLocked(st, func(item pluginapi.WebSurfaceApprovalView) bool {
+		if trimmedID != "" && item.ApprovalID == trimmedID {
+			return true
+		}
+		if !hasOrigin {
+			return false
+		}
+		if normKind != "" && !strings.EqualFold(item.Kind, normKind) {
+			return false
+		}
+		return strings.EqualFold(strings.TrimSpace(item.Origin), normOrigin)
+	})
+}
+
+func (p *browserPlugin) clearTurnBlockedApprovals(sessionID string) []pluginapi.WebSurfaceApprovalView {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st, ok := p.sessions[normalizeSessionKey(sessionID)]
+	if !ok {
+		return nil
+	}
+	st.shortCircuitReason = ""
+	clear(st.approvalBlockedThisStep)
+	return removeMatchingApprovalsLocked(st, func(pluginapi.WebSurfaceApprovalView) bool {
+		return true
+	})
+}
+
+func (p *browserPlugin) resetStepGuardsAndPruneApprovals(sessionID string) []pluginapi.WebSurfaceApprovalView {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st, ok := p.sessions[normalizeSessionKey(sessionID)]
+	if !ok {
+		return nil
+	}
+	st.shortCircuitReason = ""
+	clear(st.approvalBlockedThisStep)
+	return removeMatchingApprovalsLocked(st, func(item pluginapi.WebSurfaceApprovalView) bool {
+		return isApprovalSatisfiedLocked(st, item)
+	})
+}
+
+func (p *browserPlugin) notifyClearedApprovals(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	sessionID string,
+	removed []pluginapi.WebSurfaceApprovalView,
+	refresh bool,
+) {
+	targetHost := p.resolveHost(host)
+	if targetHost == nil || len(removed) == 0 {
+		return
+	}
+	for i, item := range removed {
+		// 显式置 fromTool=true 与 approved=false，仅同步移除前端过期横幅，不触发宿主授权写入或误拒对话审批。
+		_ = p.publishPanelEvent(ctx, targetHost, eventSurfaceApprovalResolved, map[string]any{
+			"sessionId":  sessionID,
+			"approvalId": item.ApprovalID,
+			"origin":     item.Origin,
+			"kind":       item.Kind,
+			"approved":   false,
+			"fromTool":   true,
+			"expired":    true,
+			"refresh":    refresh && i == len(removed)-1,
+		})
+	}
 }

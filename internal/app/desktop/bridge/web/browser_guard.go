@@ -275,6 +275,18 @@ func configurePopupPageWithTracker(pg popupPageAdapter, onAllowedURL func(string
 	})
 }
 
+func hasCommittedTarget(st browserPageState) bool {
+	return !isBlankOrUncommittedURL(st.lastURL) || st.localToken != ""
+}
+
+func resetLoadState(s *browserPageState) {
+	s.loadError = ""
+	s.loadErrorURL = ""
+	s.redirectLoopBlocked = false
+	s.redirectLoopURL = ""
+	s.autoNavTimes = nil
+}
+
 func (p *browserPage) ReloadForPopupWriteback() { p.ReloadNonBlocking() }
 
 func (p *browserPage) ApplyPopupWriteback(res PopupLoginResult) {
@@ -284,9 +296,7 @@ func (p *browserPage) ApplyPopupWriteback(res PopupLoginResult) {
 	cp := res
 	p.updateState(func(s *browserPageState) {
 		s.lastPopupLogin = &cp
-		if u := strings.TrimSpace(res.OpenerURL); u != "" && !strings.HasPrefix(u, LocalScheme+"://") {
-			s.lastURL = u
-		}
+		applyPageURL(s, res.OpenerURL)
 		if title := strings.TrimSpace(res.OpenerTitle); title != "" {
 			s.lastTitle = title
 		}
@@ -479,7 +489,8 @@ func (m *BrowserManager) IsEvalApproved(sessionID, siteLabel string) bool {
 	return false
 }
 
-// CheckPageApproved 统一复核当前页面是否处于会话获批集合并返回规范页面标识。
+// CheckPageApproved 统一复核当前页面是否处于会话获批集合并返回规范页面标识；
+// 对 about:blank / about:srcdoc / 空地址等未提交空白页（且无本地 HTML 路径）返回 ("", false)，绝不将其视为可审批站点。
 func (m *BrowserManager) CheckPageApproved(sessionID, curURL, infoLocalPath string) (string, bool) {
 	trimmed := strings.TrimSpace(curURL)
 	if _, origin, _, isHTTP := NormalizeOrigin(trimmed); isHTTP {
@@ -493,16 +504,19 @@ func (m *BrowserManager) CheckPageApproved(sessionID, curURL, infoLocalPath stri
 		}
 		return trimmed, false
 	}
-	if strings.TrimSpace(infoLocalPath) != "" && (trimmed == "" || strings.HasPrefix(lower, LocalScheme+"://")) {
+	if strings.TrimSpace(infoLocalPath) != "" && (isBlankOrUncommittedURL(trimmed) || strings.HasPrefix(lower, LocalScheme+"://")) {
 		canon := workspace.CanonicalizePath(infoLocalPath)
 		return canon, canon != "" && m.IsFileApproved(sessionID, canon)
+	}
+	if isBlankOrUncommittedURL(trimmed) {
+		return "", false
 	}
 	return trimmed, false
 }
 
 func normalizeEvalSiteKey(siteLabel string) string {
 	trimmed := strings.TrimSpace(siteLabel)
-	if trimmed == "" {
+	if isBlankOrUncommittedURL(trimmed) {
 		return ""
 	}
 	if _, origin, _, isHTTP := NormalizeOrigin(trimmed); isHTTP {

@@ -28,84 +28,65 @@ const (
 )
 
 type browserPageState struct {
-	sessionID           string
-	policyOpts          PolicyOptions
-	lastURL             string
-	lastTitle           string
-	localToken          string
-	agentMode           bool
-	agentModeSynced     bool
-	lockState           AgentLockState
-	lastBlockedNav      string
-	crashed             bool
-	lastCrashAt         time.Time
-	inspectOn           bool
-	loading             bool
-	canGoBack           bool
-	canGoForward        bool
-	lastPopupLogin      *PopupLoginResult
-	mountSeq            uint64
-	viewport            ViewportSpec
-	containerW          float32
-	lastAppliedZoom     float64
-	scrollChromeJSON    string
-	scrollChromePushed  string
-	favicon             *ui.Bitmap
-	faviconOrigin       string
-	loadError           string
-	loadErrorURL        string
-	redirectLoopBlocked bool
-	redirectLoopURL     string
-	autoNavTimes        []time.Time
+	sessionID                                               string
+	policyOpts                                              PolicyOptions
+	lastURL, lastTitle, localToken                          string
+	agentMode, agentModeSynced                              bool
+	lockState                                               AgentLockState
+	lastBlockedNav                                          string
+	crashed, inspectOn                                      bool
+	lastCrashAt                                             time.Time
+	loading, canGoBack, canGoForward                        bool
+	lastPopupLogin                                          *PopupLoginResult
+	mountSeq                                                uint64
+	viewport                                                ViewportSpec
+	containerW                                              float32
+	lastAppliedZoom                                         float64
+	scaleApplied                                            bool
+	scrollChromeJSON, scrollChromePushed                    string
+	favicon                                                 *ui.Bitmap
+	faviconOrigin, loadError, loadErrorURL, redirectLoopURL string
+	redirectLoopBlocked                                     bool
+	autoNavTimes                                            []time.Time
 }
 
 type browserPage struct {
-	driver          *MyGoDriver
-	svc             *Service
-	binding         PageBinding
-	wv              *mygo.WebView
-	st              atomic.Pointer[browserPageState]
-	mounted         atomic.Bool
-	offscreenMount  atomic.Bool
-	closed          atomic.Bool
-	audible         atomic.Bool
-	userMuted       atomic.Bool
-	hiddenMuted     atomic.Bool
-	lockPushPending atomic.Pointer[string]
-	lockPushBusy    atomic.Bool
-	metaSyncGen     atomic.Uint64
-	closeOnce       sync.Once
-	captureGate     CaptureGate
-	captureFn       func() ([]byte, error)
-	zoomApplyFn     func(float64)
-	offs            []func()
+	driver                          *MyGoDriver
+	svc                             *Service
+	binding                         PageBinding
+	wv                              *mygo.WebView
+	st                              atomic.Pointer[browserPageState]
+	mounted, offscreenMount, closed atomic.Bool
+	audible, userMuted, hiddenMuted atomic.Bool
+	lockPushPending                 atomic.Pointer[string]
+	lockPushBusy                    atomic.Bool
+	metaSyncGen                     atomic.Uint64
+	closeOnce                       sync.Once
+	stopCh                          chan struct{}
+	captureGate                     CaptureGate
+	captureFn                       func() ([]byte, error)
+	zoomApplyFn                     func(float64)
+	liveURLFn                       func() string
+	evalFn                          func(context.Context, string) (any, error)
+	offs                            []func()
 }
 
 func newBrowserPage(
-	driver *MyGoDriver,
-	svc *Service,
-	binding PageBinding,
-	wv *mygo.WebView,
-	lastURL, lastTitle string,
-	polOpts PolicyOptions,
-	fromAgent bool,
+	driver *MyGoDriver, svc *Service, binding PageBinding, wv *mygo.WebView,
+	lastURL, lastTitle string, polOpts PolicyOptions, fromAgent bool,
 ) *browserPage {
 	normBind := binding.Normalize()
+	initURL := strings.TrimSpace(lastURL)
+	if isBlankOrUncommittedURL(initURL) {
+		initURL = ""
+	}
 	bp := &browserPage{
-		driver:  driver,
-		svc:     svc,
-		binding: normBind,
-		wv:      wv,
+		driver: driver, svc: svc, binding: normBind, wv: wv, stopCh: make(chan struct{}),
 	}
 	bp.st.Store(&browserPageState{
-		sessionID:       normBind.SessionID,
-		policyOpts:      polOpts,
-		lastURL:         lastURL,
-		lastTitle:       lastTitle,
-		agentMode:       fromAgent,
-		mountSeq:        normBind.MountSeq,
-		viewport:        NormalizeViewport(ViewportSpec{}),
-		lastAppliedZoom: 1.0,
+		sessionID: normBind.SessionID, policyOpts: polOpts, lastURL: initURL, lastTitle: lastTitle,
+		agentMode: fromAgent, mountSeq: normBind.MountSeq,
+		viewport: NormalizeViewport(ViewportSpec{}), lastAppliedZoom: 1.0,
 	})
 	return bp
 }
@@ -149,44 +130,18 @@ func (p *browserPage) wireEvents() {
 				e.PreventDefault()
 				if loopTripped {
 					pg.Stop()
-					p.notifyUI()
-				} else if reason != "" {
+				}
+				if loopTripped || reason != "" {
 					p.notifyUI()
 				}
-				return
 			}
 		}),
 		pg.OnDidNavigate(func(u string) {
-			back, fwd := pg.CanGoBack(), pg.CanGoForward()
-			urlChanged, favCleared := false, false
-			nextOrigin := pageOriginKey(u)
-			p.metaSyncGen.Add(1)
-			p.updateState(func(s *browserPageState) {
-				if !strings.HasPrefix(u, LocalScheme+"://") && u != "" && s.lastURL != u {
-					s.lastURL = u
-					urlChanged = true
-				}
-				if nextOrigin != "" && s.faviconOrigin != "" && s.faviconOrigin != nextOrigin {
-					s.favicon = nil
-					s.faviconOrigin = ""
-					favCleared = true
-				}
-				s.agentModeSynced = false
-				s.crashed = false
-				s.loadError = ""
-				s.loadErrorURL = ""
-				s.canGoBack = back
-				s.canGoForward = fwd
-			})
-			if urlChanged || favCleared {
-				p.notifyMetaUI()
-				return
-			}
-			p.notifyUI()
+			p.handleDidNavigate(u, pg.CanGoBack(), pg.CanGoForward())
 		}),
 		pg.OnPageTitleUpdated(func(e *mygo.TitleEvent) {
 			if e != nil {
-				p.applyTitleUpdate(e.Title)
+				p.syncPageRoute(pg, e.Title)
 			}
 		}),
 		pg.OnAudibleChanged(func(a bool) {
@@ -195,8 +150,10 @@ func (p *browserPage) wireEvents() {
 			}
 		}),
 		pg.OnDidFinishLoad(func() {
-			done := false
-			p.syncNavFlagsFromPage(pg, &done)
+			applied, metaChanged := p.handleDidFinishLoadWithURL(pg.URL(), pg.CanGoBack(), pg.CanGoForward())
+			if !applied {
+				return
+			}
 			st := p.loadState()
 			if st.agentMode {
 				p.evalAsyncWithTimeout("window.__plumeBrowserSetMode && window.__plumeBrowserSetMode(true)", 1500*time.Millisecond)
@@ -208,13 +165,21 @@ func (p *browserPage) wireEvents() {
 			p.applyEffectiveZoom(true, true)
 			p.pushScrollChromeAsync(true)
 			p.schedulePageMetaAndFaviconSync()
+			if metaChanged {
+				p.notifyMetaUI()
+				return
+			}
 			p.notifyUI()
 		}),
 		pg.OnDidFailLoad(func(loadErr *mygo.LoadError) {
-			done := false
-			p.syncNavFlagsFromPage(pg, &done)
-			p.recordLoadFailure(loadErr)
-			p.notifyUI()
+			if p.recordLoadFailure(loadErr) {
+				back, fwd := pg.CanGoBack(), pg.CanGoForward()
+				p.updateState(func(s *browserPageState) {
+					s.canGoBack = back
+					s.canGoForward = fwd
+				})
+				p.notifyUI()
+			}
 		}),
 		pg.OnRenderProcessGone(func(_ string) {
 			now := time.Now()
@@ -226,9 +191,7 @@ func (p *browserPage) wireEvents() {
 				canAutoReload = s.lastCrashAt.IsZero() || now.Sub(s.lastCrashAt) > crashAutoReloadWindow
 				s.lastCrashAt = now
 				s.loading = canAutoReload
-				if !canAutoReload {
-					s.crashed = true
-				}
+				s.crashed = !canAutoReload
 			})
 			if canAutoReload {
 				pg.Reload()
@@ -236,32 +199,117 @@ func (p *browserPage) wireEvents() {
 			p.notifyUI()
 		}),
 	)
-	initLoading := pg.IsLoading()
-	p.syncNavFlagsFromPage(pg, &initLoading)
+	if !hasCommittedTarget(p.loadState()) || !isBlankOrUncommittedURL(pg.URL()) {
+		back, fwd, initLoading := pg.CanGoBack(), pg.CanGoForward(), pg.IsLoading()
+		p.updateState(func(s *browserPageState) {
+			s.canGoBack = back
+			s.canGoForward = fwd
+			s.loading = initLoading
+		})
+	}
+	p.startRouteSyncLoop(pg)
+}
+
+// applyPageURL 将合法非空白、非本地协议 URL 写入状态，并在跨源时清理旧站点 Favicon；返回是否发生可见变更。
+func applyPageURL(s *browserPageState, rawURL string) bool {
+	u := strings.TrimSpace(rawURL)
+	if isBlankOrUncommittedURL(u) || strings.HasPrefix(u, LocalScheme+"://") {
+		return false
+	}
+	changed := false
+	if s.lastURL != u {
+		s.lastURL = u
+		changed = true
+	}
+	if nextOrigin := pageOriginKey(u); nextOrigin != "" && s.faviconOrigin != "" && s.faviconOrigin != nextOrigin {
+		s.favicon = nil
+		s.faviconOrigin = ""
+		changed = true
+	}
+	return changed
+}
+
+func (p *browserPage) activePage() *mygo.Page {
+	if p == nil || p.closed.Load() || p.wv == nil || p.wv.IsDestroyed() {
+		return nil
+	}
+	return p.wv.Page()
+}
+
+func (p *browserPage) handleDidNavigate(rawURL string, back, fwd bool) {
+	if p == nil || p.closed.Load() {
+		return
+	}
+	u := strings.TrimSpace(rawURL)
+	if isBlankOrUncommittedURL(u) {
+		// 因为建页先以 about:blank 占位再 LoadURL，所以已有真实目标时必须忽略迟到的空白导航回调。
+		if !hasCommittedTarget(p.loadState()) {
+			p.updateState(func(s *browserPageState) {
+				s.canGoBack = back
+				s.canGoForward = fwd
+			})
+		}
+		return
+	}
+	metaChanged := false
+	p.metaSyncGen.Add(1)
+	p.updateState(func(s *browserPageState) {
+		metaChanged = applyPageURL(s, u)
+		s.agentModeSynced = false
+		s.crashed = false
+		s.loadError = ""
+		s.loadErrorURL = ""
+		s.canGoBack = back
+		s.canGoForward = fwd
+	})
+	if metaChanged {
+		p.notifyMetaUI()
+		return
+	}
+	p.notifyUI()
+}
+
+func (p *browserPage) handleDidFinishLoadWithURL(curURL string, back, fwd bool) (applied bool, metaChanged bool) {
+	if p == nil || p.closed.Load() {
+		return false, false
+	}
+	u := strings.TrimSpace(curURL)
+	// 初始 about:blank / about:srcdoc 占位页完成加载时，若已有真实目标则绝不提前清 loading 或推空态。
+	if isBlankOrUncommittedURL(u) && hasCommittedTarget(p.loadState()) {
+		return false, false
+	}
+	p.updateState(func(s *browserPageState) {
+		s.loading = false
+		s.canGoBack = back
+		s.canGoForward = fwd
+		metaChanged = applyPageURL(s, u)
+	})
+	return true, metaChanged
 }
 
 func (p *browserPage) WebView() *mygo.WebView { return p.wv }
 func (p *browserPage) IsCrashed() bool        { return p.loadState().crashed }
+func (p *browserPage) TabID() string          { return p.binding.ResourceID }
+func (p *browserPage) Title() string          { return p.loadState().lastTitle }
+func (p *browserPage) IsLoading() bool        { return p.loadState().loading }
+func (p *browserPage) CanGoBack() bool        { return p.loadState().canGoBack }
+func (p *browserPage) CanGoForward() bool     { return p.loadState().canGoForward }
+func (p *browserPage) StopLoading()           { p.StopLoadingNonBlocking() }
+func (p *browserPage) IsClosed() bool {
+	return p == nil || p.closed.Load() || (p.wv != nil && p.wv.IsDestroyed())
+}
+
 func (p *browserPage) SessionID() string {
 	if sid := strings.TrimSpace(p.loadState().sessionID); sid != "" {
 		return sid
 	}
 	return p.binding.SessionID
 }
-func (p *browserPage) TabID() string      { return p.binding.ResourceID }
-func (p *browserPage) Title() string      { return p.loadState().lastTitle }
-func (p *browserPage) IsLoading() bool    { return p.loadState().loading }
-func (p *browserPage) CanGoBack() bool    { return p.loadState().canGoBack }
-func (p *browserPage) CanGoForward() bool { return p.loadState().canGoForward }
 
 func (p *browserPage) SetMounted(v bool) {
 	if p != nil {
 		p.mounted.Store(v)
 	}
-}
-
-func (p *browserPage) IsClosed() bool {
-	return p == nil || p.closed.Load() || (p.wv != nil && p.wv.IsDestroyed())
 }
 
 func (p *browserPage) promoteMountSeq(seq uint64) {
@@ -272,27 +320,19 @@ func (p *browserPage) promoteMountSeq(seq uint64) {
 	})
 }
 
-func (p *browserPage) StopLoading() {
-	p.updateState(func(s *browserPageState) { s.loading = false })
-	if pg := p.wv.Page(); pg != nil {
-		pg.Stop()
-	}
-	p.notifyUI()
-}
-
 func (p *browserPage) RecoverCrash() {
 	p.updateState(func(s *browserPageState) {
 		s.crashed = false
 		s.loading = true
 	})
-	if pg := p.wv.Page(); pg != nil {
+	if pg := p.activePage(); pg != nil {
 		pg.Reload()
 	}
 	p.notifyUI()
 }
 
 func (p *browserPage) ToggleDevTools() {
-	pg := p.wv.Page()
+	pg := p.activePage()
 	if pg == nil {
 		return
 	}
@@ -309,38 +349,29 @@ func (p *browserPage) SetInspectMode(on bool) {
 }
 
 func (p *browserPage) PopInspectCapture(ctx context.Context) (*InspectCapture, bool) {
-	pg := p.wv.Page()
-	if pg == nil {
-		return nil, false
-	}
-	val, err := pg.EvalContext(ctx, "window.__plumePopInspect ? window.__plumePopInspect() : ''")
-	if err != nil {
-		return nil, false
-	}
-	raw, _ := val.(string)
-	if strings.TrimSpace(raw) == "" {
-		return nil, false
-	}
 	var capData InspectCapture
-	if json.Unmarshal([]byte(raw), &capData) != nil {
+	ok, err := p.evalJSON(ctx, "window.__plumePopInspect ? window.__plumePopInspect() : ''", &capData)
+	if err != nil || !ok {
 		return nil, false
 	}
 	p.updateState(func(s *browserPageState) { s.inspectOn = false })
 	return &capData, true
 }
 
-func (p *browserPage) GoBackNonBlocking() {
-	if pg := p.wv.Page(); pg != nil {
-		p.updateState(func(s *browserPageState) { s.loading = true })
-		pg.GoBack()
-	}
-}
+func (p *browserPage) GoBackNonBlocking()    { p.stepHistory(false) }
+func (p *browserPage) GoForwardNonBlocking() { p.stepHistory(true) }
 
-func (p *browserPage) GoForwardNonBlocking() {
-	if pg := p.wv.Page(); pg != nil {
-		p.updateState(func(s *browserPageState) { s.loading = true })
-		pg.GoForward()
+func (p *browserPage) stepHistory(forward bool) {
+	pg := p.activePage()
+	if pg == nil {
+		return
 	}
+	p.updateState(func(s *browserPageState) { s.loading = true })
+	if forward {
+		pg.GoForward()
+		return
+	}
+	pg.GoBack()
 }
 
 func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
@@ -348,10 +379,8 @@ func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 	if pg == nil {
 		return ErrDriverUnavailable
 	}
-	var (
-		oldTok  string
-		polOpts PolicyOptions
-	)
+	oldTok := ""
+	var polOpts PolicyOptions
 	curSID := p.SessionID()
 	if p.svc != nil {
 		polOpts = p.svc.policyOptionsFor(curSID, target.AllowedRoots)
@@ -362,11 +391,7 @@ func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 		s.lastURL = target.URL
 		s.lastBlockedNav = ""
 		s.crashed = false
-		s.loadError = ""
-		s.loadErrorURL = ""
-		s.redirectLoopBlocked = false
-		s.redirectLoopURL = ""
-		s.autoNavTimes = nil
+		resetLoadState(s)
 		if p.svc == nil {
 			polOpts = s.policyOpts
 			polOpts.ExtraRoots = append([]string(nil), target.AllowedRoots...)
@@ -377,6 +402,7 @@ func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 		p.svc.RevokeLocalHTMLToken(oldTok)
 	}
 	navURL := target.URL
+	newTok := ""
 	if target.Kind == TargetLocalHTML && target.LocalPath != "" {
 		if p.svc == nil {
 			return ErrInvalidLocalHTML
@@ -390,10 +416,14 @@ func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 		if tok == "" || localURL == "" {
 			return ErrInvalidLocalHTML
 		}
-		p.updateState(func(s *browserPageState) { s.localToken = tok })
-		navURL = localURL
+		newTok, navURL = tok, localURL
 	}
-	p.updateState(func(s *browserPageState) { s.loading = true })
+	p.updateState(func(s *browserPageState) {
+		if newTok != "" {
+			s.localToken = newTok
+		}
+		s.loading = true
+	})
 	if err := pg.LoadURL(navURL); err != nil {
 		p.updateState(func(s *browserPageState) { s.loading = false })
 		return err
@@ -402,16 +432,25 @@ func (p *browserPage) Load(_ context.Context, target ResolvedTarget) error {
 }
 
 func (p *browserPage) URL() string {
-	// 优先读取由 OnDidNavigate 实时维护的无锁原子缓存，避免 UI 帧与多 Agent 采样高频跨桥调 pg.URL()。
-	if u := strings.TrimSpace(p.loadState().lastURL); u != "" {
-		return u
+	if p == nil {
+		return ""
 	}
-	if p.wv != nil && !p.wv.IsDestroyed() {
-		if pg := p.wv.Page(); pg != nil {
-			if cur := pg.URL(); cur != "" && !strings.HasPrefix(cur, LocalScheme+"://") {
-				return cur
-			}
+	live := ""
+	if p.liveURLFn != nil {
+		live = strings.TrimSpace(p.liveURLFn())
+	} else if pg := p.activePage(); pg != nil {
+		live = strings.TrimSpace(pg.URL())
+	}
+	// 优先读取实时 WebView URL（SPA history.pushState/replaceState 后原生 URL 已更新），
+	// 若为真实非空白、非 plume-local 地址则同步回写原子缓存；仅在实时值为空或空白占位页时回退缓存。
+	if !isBlankOrUncommittedURL(live) && !strings.HasPrefix(live, LocalScheme+"://") {
+		if p.loadState().lastURL != live {
+			p.updateState(func(s *browserPageState) { applyPageURL(s, live) })
 		}
+		return live
+	}
+	if u := strings.TrimSpace(p.loadState().lastURL); !isBlankOrUncommittedURL(u) {
+		return u
 	}
 	return ""
 }
@@ -422,19 +461,19 @@ func (p *browserPage) SetAgentMode(agentActive bool) {
 		return
 	}
 	p.updateState(func(s *browserPageState) { s.agentMode = agentActive })
-	if p.wv != nil {
-		if pg := p.wv.Page(); pg != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-			defer cancel()
-			code := fmt.Sprintf("window.__plumeBrowserSetMode && window.__plumeBrowserSetMode(%t)", agentActive)
-			if _, err := pg.EvalContext(ctx, code); err == nil {
-				p.updateState(func(s *browserPageState) {
-					if s.agentMode == agentActive {
-						s.agentModeSynced = true
-					}
-				})
+	pg := p.activePage()
+	if pg == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	code := fmt.Sprintf("window.__plumeBrowserSetMode && window.__plumeBrowserSetMode(%t)", agentActive)
+	if _, err := pg.EvalContext(ctx, code); err == nil {
+		p.updateState(func(s *browserPageState) {
+			if s.agentMode == agentActive {
+				s.agentModeSynced = true
 			}
-		}
+		})
 	}
 }
 
@@ -447,25 +486,10 @@ func (p *browserPage) SyncAgentLock(st AgentLockState) {
 }
 
 func (p *browserPage) pushLockOverlayAsync(st AgentLockState) {
-	if p == nil || p.wv == nil || p.wv.IsDestroyed() {
+	if p.activePage() == nil {
 		return
 	}
-	raw, err := json.Marshal(struct {
-		Locked      bool   `json:"locked"`
-		Phase       string `json:"phase,omitempty"`
-		AgentID     string `json:"agentId,omitempty"`
-		AgentLabel  string `json:"agentLabel,omitempty"`
-		ColorIndex  int    `json:"colorIndex,omitempty"`
-		ActionLabel string `json:"actionLabel,omitempty"`
-		StepIndex   int    `json:"stepIndex,omitempty"`
-		StepTotal   int    `json:"stepTotal,omitempty"`
-		ActiveCount int    `json:"activeCount,omitempty"`
-		QueuedCount int    `json:"queuedCount,omitempty"`
-	}{
-		Locked: st.Locked, Phase: st.Phase, AgentID: st.AgentID, AgentLabel: st.AgentLabel,
-		ColorIndex: st.ColorIndex, ActionLabel: st.ActionLabel, StepIndex: st.StepIndex,
-		StepTotal: st.StepTotal, ActiveCount: st.ActiveCount, QueuedCount: st.QueuedCount,
-	})
+	raw, err := json.Marshal(st)
 	if err != nil {
 		return
 	}
@@ -475,32 +499,26 @@ func (p *browserPage) pushLockOverlayAsync(st AgentLockState) {
 }
 
 func (p *browserPage) ReadSnapshot(ctx context.Context, req PageReadRequest) (PageSnapshot, error) {
-	pg := p.wv.Page()
-	if pg == nil {
-		return PageSnapshot{}, ErrDriverUnavailable
-	}
 	selJSON, _ := json.Marshal(req.Selector)
 	code := fmt.Sprintf("window.__plumeReadSnapshot ? window.__plumeReadSnapshot(%s, %d, %d) : ''", string(selJSON), req.Offset, req.MaxChars)
-	val, err := pg.EvalContext(ctx, code)
-	if err != nil {
-		return PageSnapshot{}, err
-	}
-	raw, _ := val.(string)
-	if strings.TrimSpace(raw) == "" {
-		return PageSnapshot{URL: p.URL()}, nil
-	}
 	var parsed struct {
 		PageSnapshot
 		WallSignals WallSignals `json:"wallSignals"`
 	}
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+	ok, err := p.evalJSON(ctx, code, &parsed)
+	if err != nil {
 		return PageSnapshot{}, err
+	}
+	if !ok {
+		return PageSnapshot{URL: p.URL()}, nil
 	}
 	snap := parsed.PageSnapshot
 	snap.WallSignals = parsed.WallSignals
-	if strings.HasPrefix(snap.URL, LocalScheme+"://") {
+	if strings.HasPrefix(snap.URL, LocalScheme+"://") || isBlankOrUncommittedURL(snap.URL) {
 		snap.URL = p.URL()
+		return snap, nil
 	}
+	p.handleRouteUpdate(snap.URL, snap.Title, nil, nil)
 	return snap, nil
 }
 
@@ -510,18 +528,17 @@ func (p *browserPage) Act(ctx context.Context, req ActRequest) (ActOutcome, erro
 		return ActOutcome{}, ErrDriverUnavailable
 	}
 	switch req.Action {
-	case "back":
-		if pg.CanGoBack() {
+	case "back", "forward":
+		forward := req.Action == "forward"
+		if (forward && pg.CanGoForward()) || (!forward && pg.CanGoBack()) {
 			p.updateState(func(s *browserPageState) { s.loading = true })
 		}
-		pg.GoBack()
-		return ActOutcome{OK: true, Message: "navigated back", Dialogs: p.drainDialogs(ctx)}, nil
-	case "forward":
-		if pg.CanGoForward() {
-			p.updateState(func(s *browserPageState) { s.loading = true })
+		if forward {
+			pg.GoForward()
+		} else {
+			pg.GoBack()
 		}
-		pg.GoForward()
-		return ActOutcome{OK: true, Message: "navigated forward", Dialogs: p.drainDialogs(ctx)}, nil
+		return ActOutcome{OK: true, Message: "navigated " + req.Action, Dialogs: p.drainDialogs(ctx)}, nil
 	case "reload":
 		if p.IsCrashed() {
 			p.RecoverCrash()
@@ -545,21 +562,18 @@ func (p *browserPage) Act(ctx context.Context, req ActRequest) (ActOutcome, erro
 		}
 	}
 	argJSON, _ := json.Marshal(req)
-	val, err := pg.EvalContext(ctx, "window.__plumeAct ? window.__plumeAct("+string(argJSON)+") : ''")
+	var out ActOutcome
+	ok, err := p.evalJSON(ctx, "window.__plumeAct ? window.__plumeAct("+string(argJSON)+") : ''", &out)
 	if err != nil {
 		return ActOutcome{}, err
 	}
-	raw, _ := val.(string)
-	if strings.TrimSpace(raw) == "" {
+	if !ok {
 		return ActOutcome{OK: false, Message: "preload bridge unavailable"}, nil
-	}
-	var out ActOutcome
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return ActOutcome{}, err
 	}
 	if blocked := p.popBlockedNavigation(); blocked != "" {
 		return ActOutcome{OK: false, Message: blocked}, nil
 	}
+	p.syncPageRoute(pg, "")
 	return out, nil
 }
 
@@ -609,6 +623,9 @@ func (p *browserPage) Close() {
 	p.closed.Store(true)
 	p.metaSyncGen.Add(1)
 	p.closeOnce.Do(func() {
+		if p.stopCh != nil {
+			close(p.stopCh)
+		}
 		var tok string
 		p.updateState(func(s *browserPageState) {
 			tok = s.localToken

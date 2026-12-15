@@ -194,8 +194,15 @@ func (p *browserPlugin) handleOpenTool(ctx context.Context, run pluginsdk.ToolRu
 			}
 		}
 		if resp.Denied {
-			reason := firstNonEmpty(resp.DenyReason, fmt.Sprintf("目标站点 %s 未获审批，已被内置浏览器拦截。", retryTarget.label))
-			p.recordBlockedApproval(ctx, sid, "navigation", "需要审批："+retryTarget.label, reason, retryTarget.origin, retryTarget.subject, !retryTarget.isMetadata)
+			kind := "navigation"
+			if retryTarget.kind == targetLocalHTML {
+				kind = "local_file"
+			}
+			reason := sanitizeBlockedSummary(
+				resp.DenyReason, resp.Tab.URL, retryTarget.origin,
+				fmt.Sprintf("目标站点 %s 未获审批，已被内置浏览器拦截。", retryTarget.label),
+			)
+			p.recordBlockedApproval(ctx, sid, kind, "需要审批："+retryTarget.label, reason, retryTarget.origin, retryTarget.subject, !retryTarget.isMetadata)
 			p.recordShortCircuit(sid, reason)
 			return pluginapi.ToolResult{Content: reason, IsError: true, Summary: "browser_open 已拒绝"}, nil
 		}
@@ -207,6 +214,12 @@ func (p *browserPlugin) handleOpenTool(ctx context.Context, run pluginsdk.ToolRu
 	st.lastWall = cloneWallInfo(resp.Wall)
 	p.mu.Unlock()
 
+	openKind := "navigation"
+	if target.kind == targetLocalHTML {
+		openKind = "local_file"
+	}
+	removed := p.clearPendingApprovalsForTargets(sid, openKind, target.origin, resp.Tab.URL)
+	p.notifyClearedApprovals(ctx, run.Host, sid, removed, false)
 	p.syncOpenPageState(ctx, run.Host, sid, resp.Tab)
 	return formatOpenSnapshotResult(resp, "已打开 "+firstNonEmpty(resp.Tab.Title, target.label)), nil
 }
@@ -239,9 +252,18 @@ func (p *browserPlugin) handleReadTool(ctx context.Context, run pluginsdk.ToolRu
 	}
 	sid := strings.TrimSpace(run.Call.SessionID)
 	if resp.Denied {
-		msg := firstNonEmpty(resp.Message, "当前页面未获审批，请先通过 browser_open 审批后再读取。")
-		p.recordBlockedApproval(ctx, sid, "navigation", "页面读取受阻", msg, resp.URL, "", true)
-		return pluginapi.ToolResult{Content: msg, IsError: true, Summary: "未获批页面读取已拦截"}, nil
+		return p.handleDeniedBrowserAction(
+			ctx, sid, "页面读取受阻",
+			"当前页面未获审批，请先通过 browser_open 审批后再读取。",
+			"未获批页面读取已拦截", false, resp,
+		), nil
+	}
+	pageURL := resp.URL
+	if resp.Page != nil {
+		pageURL = firstNonEmpty(resp.Page.Tab.URL, pageURL)
+	}
+	if removed := p.clearPendingApprovalsForTargets(sid, "navigation", resp.URL, pageURL); len(removed) > 0 {
+		p.notifyClearedApprovals(ctx, run.Host, sid, removed, true)
 	}
 	if resp.Page != nil {
 		p.updateSessionWall(sid, resp.Page.Wall)
@@ -294,12 +316,11 @@ func (p *browserPlugin) handleActTool(ctx context.Context, run pluginsdk.ToolRun
 		return pluginapi.ToolResult{Content: err.Error(), IsError: true, Summary: fmt.Sprintf("browser_act(%s) 失败", firstAction)}, nil
 	}
 	if resp.Denied {
-		msg := firstNonEmpty(resp.Message, fmt.Sprintf("当前页面未获审批，请先通过 browser_open 审批后再执行 %s。", firstAction))
-		if !isSingleRead {
-			p.recordShortCircuit(sid, msg)
-		}
-		p.recordBlockedApproval(ctx, sid, "navigation", "页面操作受阻", msg, resp.URL, "", true)
-		return pluginapi.ToolResult{Content: msg, IsError: true, Summary: "未获批页面操作已拦截"}, nil
+		return p.handleDeniedBrowserAction(
+			ctx, sid, "页面操作受阻",
+			fmt.Sprintf("当前页面未获审批，请先通过 browser_open 审批后再执行 %s。", firstAction),
+			"未获批页面操作已拦截", !isSingleRead, resp,
+		), nil
 	}
 	if !resp.OK {
 		msg := resp.Message
@@ -323,6 +344,14 @@ func (p *browserPlugin) handleActTool(ctx context.Context, run pluginsdk.ToolRun
 		return pluginapi.ToolResult{Content: string(rawErr), Details: rawErr, IsError: true, Summary: msg}, nil
 	}
 
+	pageURL := resp.URL
+	if resp.Page != nil {
+		pageURL = firstNonEmpty(resp.Page.Tab.URL, pageURL)
+	}
+	willRefreshTabs := resp.Page != nil && !isSingleRead
+	if removed := p.clearPendingApprovalsForTargets(sid, "navigation", resp.URL, pageURL); len(removed) > 0 {
+		p.notifyClearedApprovals(ctx, run.Host, sid, removed, !willRefreshTabs)
+	}
 	if resp.Page != nil {
 		p.updateSessionWall(sid, resp.Page.Wall)
 		if !isSingleRead {
@@ -395,6 +424,10 @@ func (p *browserPlugin) handleTabsTool(ctx context.Context, run pluginsdk.ToolRu
 		activeID := ""
 		if resp.ActiveTab != nil {
 			activeID = resp.ActiveTab.ID
+		}
+		if action == "close" && len(resp.Tabs) == 0 {
+			removed := p.clearTurnBlockedApprovals(sid)
+			p.notifyClearedApprovals(ctx, run.Host, sid, removed, false)
 		}
 		p.recordSessionTabsAndPublish(ctx, run.Host, sid, resp.Tabs, activeID, false)
 		raw, _ := json.Marshal(resp)
@@ -507,4 +540,38 @@ func (p *browserPlugin) handleScreenshotTool(ctx context.Context, run pluginsdk.
 		},
 		Summary: fmt.Sprintf("页面截图 %dx%d", resp.Width, resp.Height),
 	}, nil
+}
+
+func (p *browserPlugin) handleDeniedBrowserAction(
+	ctx context.Context,
+	sid, title, fallbackMsg, blockedSummary string,
+	recordShortCircuit bool,
+	resp pluginapi.WebBrowserActResponse,
+) pluginapi.ToolResult {
+	normOrigin, isHTTP := normalizeApprovableOrigin("navigation", resp.URL)
+	if !isHTTP {
+		// 非有效 http(s) 站点（含空地址、about:blank、about:srcdoc 等）绝不创建受阻审批横幅，
+		// 避免顶栏出现点击允许无效且无法消除的僵尸横幅。
+		fallback := fallbackMsg
+		summary := blockedSummary
+		if isBlankOrUncommittedURL(resp.URL) {
+			fallback = "当前页面尚未完成导航或仍是空白页，请先通过 browser_open 打开目标网址并等待加载完成后再重试。"
+			summary = "当前页面为空白页或尚未加载完成"
+		}
+		msg := sanitizeBlockedSummary(resp.Message, resp.URL, "", fallback)
+		if recordShortCircuit {
+			p.recordShortCircuit(sid, msg)
+		}
+		return pluginapi.ToolResult{Content: msg, IsError: true, Summary: summary}
+	}
+
+	msg := sanitizeBlockedSummary(resp.Message, resp.URL, normOrigin, fallbackMsg)
+	if recordShortCircuit {
+		p.recordShortCircuit(sid, msg)
+	}
+	p.recordBlockedApproval(
+		ctx, sid, "navigation", title, msg,
+		normOrigin, "browser:site:"+normOrigin, !isCloudMetadataURL(normOrigin),
+	)
+	return pluginapi.ToolResult{Content: msg, IsError: true, Summary: blockedSummary}
 }

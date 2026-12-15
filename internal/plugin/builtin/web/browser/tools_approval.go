@@ -44,14 +44,16 @@ func (p *browserPlugin) requestTargetApproval(
 		AllowAlways: allowAlways,
 		Subject:     target.subject,
 	})
-	p.removePendingApproval(sessionID, approvalID)
-	_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceApprovalResolved, map[string]any{
-		"sessionId":  sessionID,
-		"approvalId": approvalID,
-		"approved":   err == nil && res.Approved,
-		"fromTool":   true,
-		"refresh":    true,
-	})
+	if approvalID != "" {
+		p.removePendingApproval(sessionID, approvalID)
+		_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceApprovalResolved, map[string]any{
+			"sessionId":  sessionID,
+			"approvalId": approvalID,
+			"approved":   err == nil && res.Approved,
+			"fromTool":   true,
+			"refresh":    true,
+		})
+	}
 	if err != nil {
 		p.recordShortCircuit(sessionID, err.Error())
 		return false, pluginapi.ToolResult{Content: "approval error: " + err.Error(), IsError: true}
@@ -100,14 +102,16 @@ func (p *browserPlugin) approveEvalIfNeeded(
 		AllowAlways: allowAlways,
 		Subject:     subject,
 	})
-	p.removePendingApproval(sessionID, approvalID)
-	_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceApprovalResolved, map[string]any{
-		"sessionId":  sessionID,
-		"approvalId": approvalID,
-		"approved":   err == nil && res.Approved,
-		"fromTool":   true,
-		"refresh":    true,
-	})
+	if approvalID != "" {
+		p.removePendingApproval(sessionID, approvalID)
+		_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceApprovalResolved, map[string]any{
+			"sessionId":  sessionID,
+			"approvalId": approvalID,
+			"approved":   err == nil && res.Approved,
+			"fromTool":   true,
+			"refresh":    true,
+		})
+	}
 	if err != nil {
 		p.recordShortCircuit(sessionID, err.Error())
 		return false, pluginapi.ToolResult{Content: "approval error: " + err.Error(), IsError: true}
@@ -431,44 +435,158 @@ func (p *browserPlugin) markEvalOriginApproved(sessionID, siteLabel string) {
 	p.mu.Unlock()
 }
 
+func isBlankOrUncommittedURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return lower == "about:blank" ||
+		lower == "about:srcdoc" ||
+		strings.HasPrefix(lower, "about:blank#") ||
+		strings.HasPrefix(lower, "about:blank?")
+}
+
+// normalizeApprovableOrigin 严格校验待审批目标，仅放行有效 http(s) 站点 origin
+// （或显式 local_file 审批的合法本地 .html 路径），拒绝空白页与非法协议创建僵尸横幅。
+func normalizeApprovableOrigin(kind, rawOrigin string) (string, bool) {
+	trimmed := strings.TrimSpace(rawOrigin)
+	if isBlankOrUncommittedURL(trimmed) {
+		return "", false
+	}
+	if _, origin, _, ok := normalizeOrigin(trimmed); ok {
+		return origin, true
+	}
+	if strings.EqualFold(strings.TrimSpace(kind), "local_file") {
+		if parsed, err := classifyTarget(trimmed); err == nil && parsed.kind == targetLocalHTML {
+			return parsed.normalizedURL, true
+		}
+	}
+	return "", false
+}
+
+func approvalDedupKey(kind, normOrigin string) string {
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normKind == "" {
+		normKind = "navigation"
+	}
+	return normKind + "|" + strings.ToLower(strings.TrimSpace(normOrigin))
+}
+
+func sanitizeBlockedSummary(rawMsg, rawURL, normOrigin, fallback string) string {
+	trimmed := strings.TrimSpace(rawMsg)
+	if trimmed == "" || isBlankOrUncommittedURL(trimmed) {
+		return fallback
+	}
+	if rawURL != "" && strings.EqualFold(trimmed, strings.TrimSpace(rawURL)) {
+		return fallback
+	}
+	if normOrigin != "" && strings.EqualFold(trimmed, strings.TrimSpace(normOrigin)) {
+		return fallback
+	}
+	if _, onlyOrigin, _, ok := normalizeOrigin(trimmed); ok && strings.EqualFold(trimmed, onlyOrigin) {
+		return fallback
+	}
+	return trimmed
+}
+
 func (p *browserPlugin) recordBlockedApproval(
 	ctx context.Context,
 	sessionID, kind, title, summary, origin, subject string,
 	allowAlways bool,
 ) string {
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normKind == "" {
+		normKind = "navigation"
+	}
+	normOrigin, ok := normalizeApprovableOrigin(normKind, origin)
+	if !ok {
+		return ""
+	}
+	if isCloudMetadataURL(normOrigin) {
+		allowAlways = false
+	}
+
+	cleanTitle := sanitizeSingleLine(title, 256)
+	cleanSummary := sanitizeSingleLine(summary, 512)
+	cleanOrigin := sanitizeSingleLine(normOrigin, pluginapi.MaxViewURLLen)
+	cleanSubject := strings.TrimSpace(subject)
+	dedupKey := approvalDedupKey(normKind, cleanOrigin)
+	now := time.Now().Unix()
+
+	var (
+		entry         pluginapi.WebSurfaceApprovalView
+		shouldPublish bool
+		host          *pluginsdk.Host
+	)
+
 	p.mu.Lock()
-	p.approvalSeq++
-	id := fmt.Sprintf("appr-%d", p.approvalSeq)
 	st := p.getOrCreateSessionLocked(sessionID)
-	entry := pluginapi.WebSurfaceApprovalView{
-		ApprovalID:  id,
-		Kind:        kind,
-		Title:       sanitizeSingleLine(title, 256),
-		Summary:     sanitizeSingleLine(summary, 512),
-		Origin:      sanitizeSingleLine(origin, pluginapi.MaxViewURLLen),
-		AllowAlways: allowAlways,
-		CreatedAt:   time.Now().Unix(),
-	}
-	st.pendingApprovals = append(st.pendingApprovals, entry)
-	if subj := strings.TrimSpace(subject); subj != "" {
-		st.pendingSubjects[id] = subj
-	}
-	if len(st.pendingApprovals) > 32 {
-		dropped := st.pendingApprovals[:len(st.pendingApprovals)-32]
-		for _, item := range dropped {
-			delete(st.pendingSubjects, item.ApprovalID)
+	existingIdx := -1
+	for i, item := range st.pendingApprovals {
+		if strings.EqualFold(item.Kind, normKind) && strings.EqualFold(item.Origin, cleanOrigin) {
+			existingIdx = i
+			break
 		}
-		st.pendingApprovals = st.pendingApprovals[len(st.pendingApprovals)-32:]
 	}
-	host := p.host
+	if existingIdx >= 0 {
+		prev := st.pendingApprovals[existingIdx]
+		effectiveAllowAlways := prev.AllowAlways && allowAlways
+		entry = pluginapi.WebSurfaceApprovalView{
+			ApprovalID:  prev.ApprovalID,
+			Kind:        normKind,
+			Title:       cleanTitle,
+			Summary:     cleanSummary,
+			Origin:      cleanOrigin,
+			AllowAlways: effectiveAllowAlways,
+			CreatedAt:   now,
+		}
+		st.pendingApprovals[existingIdx] = entry
+		if cleanSubject != "" {
+			st.pendingSubjects[prev.ApprovalID] = cleanSubject
+		}
+		changed := prev.Title != entry.Title || prev.Summary != entry.Summary || prev.AllowAlways != entry.AllowAlways
+		// 同一模型步内同 (kind, origin) 阻断内容无变化时仅原地刷新时间戳，避免重复广播刷屏。
+		shouldPublish = changed || !st.approvalBlockedThisStep[dedupKey]
+		st.approvalBlockedThisStep[dedupKey] = true
+	} else {
+		p.approvalSeq++
+		id := fmt.Sprintf("appr-%d", p.approvalSeq)
+		entry = pluginapi.WebSurfaceApprovalView{
+			ApprovalID:  id,
+			Kind:        normKind,
+			Title:       cleanTitle,
+			Summary:     cleanSummary,
+			Origin:      cleanOrigin,
+			AllowAlways: allowAlways,
+			CreatedAt:   now,
+		}
+		st.pendingApprovals = append(st.pendingApprovals, entry)
+		if cleanSubject != "" {
+			st.pendingSubjects[id] = cleanSubject
+		}
+		if len(st.pendingApprovals) > 32 {
+			dropped := st.pendingApprovals[:len(st.pendingApprovals)-32]
+			for _, item := range dropped {
+				delete(st.pendingSubjects, item.ApprovalID)
+				delete(st.approvalBlockedThisStep, approvalDedupKey(item.Kind, item.Origin))
+			}
+			st.pendingApprovals = st.pendingApprovals[len(st.pendingApprovals)-32:]
+		}
+		st.approvalBlockedThisStep[dedupKey] = true
+		shouldPublish = true
+	}
+	host = p.host
 	p.mu.Unlock()
 
-	_ = p.publishPanelEvent(ctx, host, eventSurfaceApprovalPending, map[string]any{
-		"sessionId": sessionID,
-		"approval":  entry,
-		"refresh":   true,
-	})
-	return id
+	if shouldPublish {
+		_ = p.publishPanelEvent(ctx, host, eventSurfaceApprovalPending, map[string]any{
+			"sessionId": sessionID,
+			"approval":  entry,
+			"refresh":   true,
+		})
+	}
+	return entry.ApprovalID
 }
 
 func (p *browserPlugin) removePendingApproval(sessionID, approvalID string) {
@@ -477,14 +595,9 @@ func (p *browserPlugin) removePendingApproval(sessionID, approvalID string) {
 	}
 	p.mu.Lock()
 	if st, ok := p.sessions[normalizeSessionKey(sessionID)]; ok {
-		delete(st.pendingSubjects, approvalID)
-		kept := st.pendingApprovals[:0]
-		for _, item := range st.pendingApprovals {
-			if item.ApprovalID != approvalID {
-				kept = append(kept, item)
-			}
-		}
-		st.pendingApprovals = kept
+		removeMatchingApprovalsLocked(st, func(item pluginapi.WebSurfaceApprovalView) bool {
+			return item.ApprovalID == approvalID
+		})
 	}
 	p.mu.Unlock()
 }
