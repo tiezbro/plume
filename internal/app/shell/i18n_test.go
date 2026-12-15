@@ -135,10 +135,21 @@ func TestSettingsLanguageSwitchAndDynamicRender(t *testing.T) {
 	h.settle()
 
 	// 默认中文渲染，并显示语言母语选项。
-	for _, want := range []string{"界面语言", "跟随系统", i18n.Autonym("zh-Hans"), i18n.Autonym("en"), "对话与模型行为"} {
+	for _, want := range []string{"界面语言", "仅用于菜单、设置和操作提示", "跟随系统", i18n.Autonym("zh-Hans"), i18n.Autonym("en"), "对话与模型行为"} {
 		if !h.tester.HasText(want) {
 			t.Fatalf("默认常规设置页缺少 %q，当前文本：%q", want, h.tester.Texts())
 		}
+	}
+	if allTexts := strings.Join(h.tester.Texts(), "\n"); strings.Contains(allTexts, "当前系统语言") || strings.Contains(allTexts, "System detected") {
+		t.Fatalf("界面语言描述不应拼接当前系统语言，当前文本：%q", h.tester.Texts())
+	}
+	detailRectSys, ok := h.tester.Find("仅用于菜单、设置和操作提示")
+	if !ok {
+		t.Fatal("未找到界面语言中文描述节点")
+	}
+	enBtnRectSys, ok := h.tester.Find("English")
+	if !ok {
+		t.Fatal("未找到界面语言 English 分段按钮")
 	}
 
 	// 切换到 English，整个设置面板即时切为英文。
@@ -149,10 +160,27 @@ func TestSettingsLanguageSwitchAndDynamicRender(t *testing.T) {
 	if len(switched) != 1 || switched[0] != "en" {
 		t.Fatalf("点击 English 应调用 setLocale(\"en\")，实际：%v", switched)
 	}
-	for _, want := range []string{"Settings", "Appearance", "General", "Interface language", "System", "Conversation & model", "Default permission mode", "Home", "Marketplace"} {
+	for _, want := range []string{"Settings", "Appearance", "General", "Interface language", "Used for menus, settings, and hints only", "System", "Conversation & model", "Default permission mode", "Home", "Marketplace"} {
 		if !h.tester.HasText(want) {
 			t.Fatalf("切到英文后常规设置页/侧栏缺少 %q，当前文本：%q", want, h.tester.Texts())
 		}
+	}
+	if allTexts := strings.Join(h.tester.Texts(), "\n"); strings.Contains(allTexts, "System detected") {
+		t.Fatalf("英文界面语言描述不应拼接系统检测文案，当前文本：%q", h.tester.Texts())
+	}
+	detailRectEn, ok := h.tester.Find("Used for menus, settings, and hints only")
+	if !ok {
+		t.Fatal("未找到界面语言英文描述节点")
+	}
+	enBtnRectEn, ok := h.tester.Find("English")
+	if !ok {
+		t.Fatal("切到英文后未找到 English 分段按钮")
+	}
+	if detailRectEn.H != detailRectSys.H {
+		t.Fatalf("中英文界面语言描述高度应保持同为单行，中文=%.2f 英文=%.2f", detailRectSys.H, detailRectEn.H)
+	}
+	if enBtnRectEn.Y != enBtnRectSys.Y {
+		t.Fatalf("切到英文后界面语言分段控件纵坐标发生抖动，切换前=%.2f 切换后=%.2f", enBtnRectSys.Y, enBtnRectEn.Y)
 	}
 	if h.tester.HasText("主页") || h.tester.HasText("插件市场") {
 		t.Fatalf("切到英文后侧栏不应残留中文导航文案，当前文本：%q", h.tester.Texts())
@@ -183,6 +211,27 @@ func TestSettingsLanguageSwitchAndDynamicRender(t *testing.T) {
 		if !h.tester.HasText(want) {
 			t.Fatalf("切回跟随系统后应恢复默认中文 %q，当前文本：%q", want, h.tester.Texts())
 		}
+	}
+
+	// 从跟随系统切到简体中文时，描述高度与分段控件纵坐标也应保持不变（零抖动）。
+	if err := h.tester.Click(i18n.Autonym("zh-Hans")); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
+	if len(switched) != 3 || switched[2] != "zh-Hans" {
+		t.Fatalf("点击简体中文应调用 setLocale(\"zh-Hans\")，实际：%v", switched)
+	}
+	detailRectZh, ok := h.tester.Find("仅用于菜单、设置和操作提示")
+	if !ok {
+		t.Fatal("切到简体中文后未找到界面语言描述节点")
+	}
+	enBtnRectZh, ok := h.tester.Find("English")
+	if !ok {
+		t.Fatal("切到简体中文后未找到 English 分段按钮")
+	}
+	if detailRectZh.H != detailRectSys.H || enBtnRectZh.Y != enBtnRectSys.Y {
+		t.Fatalf("跟随系统切到简体中文发生布局抖动：detailH %.2f->%.2f, btnY %.2f->%.2f",
+			detailRectSys.H, detailRectZh.H, enBtnRectSys.Y, enBtnRectZh.Y)
 	}
 }
 

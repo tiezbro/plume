@@ -35,7 +35,9 @@ type acceptedOffer struct {
 	SessionID      string
 	Title          string
 	Model          string
+	HasModelSet    bool
 	ThinkingEffort string
+	HasEffortSet   bool
 	UseWorktree    bool
 	HasWorktreeSet bool
 	AcceptedAt     time.Time

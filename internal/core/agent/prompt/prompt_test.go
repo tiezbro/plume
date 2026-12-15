@@ -385,6 +385,27 @@ func TestBuildSectionsResourceSchemesDeterministicAndBackwardCompat(t *testing.T
 	}
 }
 
+func TestMarkdownFormattingIsIndependentOfPersona(t *testing.T) {
+	formatting := strings.TrimSpace(rawMarkdown)
+	personas := []Persona{
+		{Identity: "Writer"},
+		{Identity: "Writer", Guidelines: "Use plain language."},
+	}
+	for _, id := range BuiltinIDs {
+		persona, _ := BuiltinPersona(id)
+		personas = append(personas, persona)
+	}
+	for _, persona := range personas {
+		if strings.Contains(persona.Guidelines, formatting) {
+			t.Fatalf("可编辑准则中包含了固定排版规则，身份为 %q", persona.Identity)
+		}
+		text := JoinSections(BuildSections(SystemPromptInput{Persona: persona}))
+		if strings.Count(text, formatting) != 1 || !strings.Contains(text, persona.Guidelines) {
+			t.Fatalf("系统提示词应保留预设准则并只追加一次排版规则，身份为 %q", persona.Identity)
+		}
+	}
+}
+
 func TestBuildSectionsDataDirDynamicAndDefault(t *testing.T) {
 	guidelinesOf := func(in SystemPromptInput) string {
 		for _, s := range BuildSections(in) {

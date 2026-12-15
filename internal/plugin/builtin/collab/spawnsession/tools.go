@@ -13,15 +13,17 @@ import (
 )
 
 type spawnSessionInput struct {
-	Initiation  InitiationKind `json:"initiation"`
-	Title       string         `json:"title,omitempty"`
-	Prompt      string         `json:"prompt,omitempty"`
-	Background  string         `json:"background,omitempty"`
-	Summary     string         `json:"summary,omitempty"`
-	Context     ContextMode    `json:"context,omitempty"`
-	Name        string         `json:"name,omitempty"`
-	UseWorktree bool           `json:"use_worktree,omitempty"`
-	ProposalID  string         `json:"proposal_id,omitempty"`
+	Initiation     InitiationKind `json:"initiation"`
+	Title          string         `json:"title,omitempty"`
+	Prompt         string         `json:"prompt,omitempty"`
+	Background     string         `json:"background,omitempty"`
+	Summary        string         `json:"summary,omitempty"`
+	Context        ContextMode    `json:"context,omitempty"`
+	Name           string         `json:"name,omitempty"`
+	UseWorktree    bool           `json:"use_worktree,omitempty"`
+	Model          string         `json:"model,omitempty"`
+	ThinkingEffort string         `json:"thinking_effort,omitempty"`
+	ProposalID     string         `json:"proposal_id,omitempty"`
 }
 
 func (s *spawnService) handleSpawnSession(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
@@ -46,7 +48,13 @@ func (s *spawnService) handleSpawnSession(ctx context.Context, run pluginsdk.Too
 	in.Background = strings.TrimSpace(in.Background)
 	in.Summary = strings.TrimSpace(in.Summary)
 	in.Name = strings.TrimSpace(in.Name)
+	in.Model = strings.TrimSpace(in.Model)
 	in.ProposalID = strings.TrimSpace(in.ProposalID)
+	parsedEffort, effortErr := parseToolThinkingEffort(in.ThinkingEffort)
+	if effortErr != nil {
+		return *effortErr, nil
+	}
+	in.ThinkingEffort = parsedEffort
 	if in.Context == "" {
 		in.Context = ContextFresh
 	}
@@ -107,9 +115,18 @@ func (s *spawnService) execProposalContinue(ctx context.Context, run pluginsdk.T
 		if acc.HasWorktreeSet {
 			useWT = acc.UseWorktree
 		}
+		// 因为用户已在询问卡上做出明确选择（含显式清空回默认），HasModelSet/HasEffortSet 为真时严禁被二步补简报覆盖。
+		model := acc.Model
+		if !acc.HasModelSet && model == "" {
+			model = in.Model
+		}
+		effort := acc.ThinkingEffort
+		if !acc.HasEffortSet && effort == "" {
+			effort = in.ThinkingEffort
+		}
 		return s.launchFromTool(ctx, run, meta, in, launchOverrides{
-			Model:          acc.Model,
-			ThinkingEffort: acc.ThinkingEffort,
+			Model:          model,
+			ThinkingEffort: effort,
 			UseWorktree:    useWT,
 		})
 	}
@@ -124,7 +141,11 @@ func (s *spawnService) execProposalContinue(ctx context.Context, run pluginsdk.T
 			if bad := validateBriefing(in, false); bad != nil {
 				return *bad
 			}
-			return s.launchFromTool(ctx, run, meta, in, launchOverrides{UseWorktree: in.UseWorktree})
+			return s.launchFromTool(ctx, run, meta, in, launchOverrides{
+				Model:          in.Model,
+				ThinkingEffort: in.ThinkingEffort,
+				UseWorktree:    in.UseWorktree,
+			})
 		}
 		return toolErrResult("That proposal is no longer available.")
 	}
@@ -144,9 +165,20 @@ func (s *spawnService) execProposalContinue(ctx context.Context, run pluginsdk.T
 		if prop.Context != "" {
 			in.Context = prop.Context
 		}
+		s.mu.Lock()
+		draft := s.proposalDrafts[prop.ID]
+		s.mu.Unlock()
+		model := prop.Model
+		if !draft.HasModelSet && model == "" {
+			model = in.Model
+		}
+		effort := prop.ThinkingEffort
+		if !draft.HasEffortSet && effort == "" {
+			effort = in.ThinkingEffort
+		}
 		return s.launchFromTool(ctx, run, meta, in, launchOverrides{
-			Model:          prop.Model,
-			ThinkingEffort: prop.ThinkingEffort,
+			Model:          model,
+			ThinkingEffort: effort,
 			UseWorktree:    in.UseWorktree || prop.UseWorktree,
 			ToolCallID:     firstNonEmpty(prop.ToolCallID, prop.ID),
 		})
@@ -159,8 +191,8 @@ func (s *spawnService) execProposalContinue(ctx context.Context, run pluginsdk.T
 		}
 		in.Title = firstNonEmpty(in.Title, prop.Title)
 		return s.launchFromTool(ctx, run, meta, in, launchOverrides{
-			Model:          prop.Model,
-			ThinkingEffort: prop.ThinkingEffort,
+			Model:          firstNonEmpty(prop.Model, in.Model),
+			ThinkingEffort: firstNonEmpty(prop.ThinkingEffort, in.ThinkingEffort),
 			UseWorktree:    in.UseWorktree || prop.UseWorktree,
 			ToolCallID:     firstNonEmpty(prop.ToolCallID, prop.ID),
 		})
@@ -206,6 +238,8 @@ func (s *spawnService) execOwnInitiative(ctx context.Context, run pluginsdk.Tool
 		Context:         in.Context,
 		Name:            name,
 		UseWorktree:     in.UseWorktree,
+		Model:           in.Model,
+		ThinkingEffort:  in.ThinkingEffort,
 		CreatedAt:       nowMs,
 		Status:          ProposalPending,
 	}
@@ -236,7 +270,11 @@ func (s *spawnService) execUserAsked(ctx context.Context, run pluginsdk.ToolRun,
 	if bad := validateBriefing(in, false); bad != nil {
 		return *bad
 	}
-	return s.launchFromTool(ctx, run, meta, in, launchOverrides{UseWorktree: in.UseWorktree})
+	return s.launchFromTool(ctx, run, meta, in, launchOverrides{
+		Model:          in.Model,
+		ThinkingEffort: in.ThinkingEffort,
+		UseWorktree:    in.UseWorktree,
+	})
 }
 
 func (s *spawnService) execOffer(ctx context.Context, run pluginsdk.ToolRun, meta sessionMeta, in spawnSessionInput) pluginapi.ToolResult {
@@ -255,17 +293,19 @@ func (s *spawnService) execOffer(ctx context.Context, run pluginsdk.ToolRun, met
 	}
 
 	dec, err := s.awaitOffer(ctx, run.Host, PendingOffer{
-		ID:          offerID,
-		ToolCallID:  run.Call.CallID,
-		SessionID:   sid,
-		Title:       in.Title,
-		Prompt:      in.Prompt,
-		Background:  in.Background,
-		Summary:     in.Summary,
-		Context:     in.Context,
-		Name:        in.Name,
-		UseWorktree: in.UseWorktree,
-		CreatedAt:   nowMs,
+		ID:             offerID,
+		ToolCallID:     run.Call.CallID,
+		SessionID:      sid,
+		Title:          in.Title,
+		Prompt:         in.Prompt,
+		Background:     in.Background,
+		Summary:        in.Summary,
+		Context:        in.Context,
+		Name:           in.Name,
+		UseWorktree:    in.UseWorktree,
+		Model:          in.Model,
+		ThinkingEffort: in.ThinkingEffort,
+		CreatedAt:      nowMs,
 	})
 	if err != nil {
 		summary := "已取消询问"
@@ -292,10 +332,19 @@ func (s *spawnService) execOffer(ctx context.Context, run pluginsdk.ToolRun, met
 		if hasWT {
 			useWT = *dec.UseWorktree
 		}
+		// 询问卡若显式回传了模型或思考档位（含清空为默认），始终以用户在卡片上的确认为准，否则沿用建议预填值。
+		model := in.Model
+		if dec.HasModelSet {
+			model = strings.TrimSpace(dec.Model)
+		}
+		effort := in.ThinkingEffort
+		if dec.HasEffortSet {
+			effort = strings.TrimSpace(dec.ThinkingEffort)
+		}
 		if in.Prompt != "" {
 			return s.launchFromTool(ctx, run, meta, in, launchOverrides{
-				Model:          dec.Model,
-				ThinkingEffort: dec.ThinkingEffort,
+				Model:          model,
+				ThinkingEffort: effort,
 				UseWorktree:    useWT,
 			})
 		}
@@ -303,8 +352,10 @@ func (s *spawnService) execOffer(ctx context.Context, run pluginsdk.ToolRun, met
 		s.saveAcceptedOffer(offerID, acceptedOffer{
 			SessionID:      sid,
 			Title:          in.Title,
-			Model:          strings.TrimSpace(dec.Model),
-			ThinkingEffort: strings.TrimSpace(dec.ThinkingEffort),
+			Model:          model,
+			HasModelSet:    dec.HasModelSet,
+			ThinkingEffort: effort,
+			HasEffortSet:   dec.HasEffortSet,
 			UseWorktree:    useWT,
 			HasWorktreeSet: hasWT,
 			AcceptedAt:     s.now(),
@@ -320,8 +371,8 @@ func (s *spawnService) execOffer(ctx context.Context, run pluginsdk.ToolRun, met
 			Context:         in.Context,
 			Name:            DeriveSpawnName(in.Name, in.Title),
 			UseWorktree:     useWT,
-			Model:           strings.TrimSpace(dec.Model),
-			ThinkingEffort:  strings.TrimSpace(dec.ThinkingEffort),
+			Model:           model,
+			ThinkingEffort:  effort,
 			CreatedAt:       nowMs,
 			Status:          ProposalOfferAccepted,
 		}

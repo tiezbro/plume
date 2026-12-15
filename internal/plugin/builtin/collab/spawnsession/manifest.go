@@ -66,6 +66,8 @@ const (
 	BackgroundMin = 80
 	// ReasonMax 是 archive_session 可选理由的最大字符数。
 	ReasonMax = 200
+	// ModelMax 是 spawn_session / hand_off_to_session 可选模型标识的最大字符数。
+	ModelMax = 160
 	// DefaultOfferTimeout 是 initiation="offer" 询问卡的默认等待超时。
 	DefaultOfferTimeout = 30 * time.Minute
 )
@@ -202,6 +204,15 @@ var (
 				"type": "boolean",
 				"description": "Run the new session in an isolated Git worktree when editing files concurrently."
 			},
+			"model": {
+				"type": "string",
+				"description": "Optional model or external CLI engine ID for the new session (read agent://models first to look up exact IDs). Used directly on user_asked; pre-fills the card for user confirmation on offer or own_initiative."
+			},
+			"thinking_effort": {
+				"type": "string",
+				"enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+				"description": "Optional thinking effort override for the new session."
+			},
 			"proposal_id": {
 				"type": "string",
 				"description": "Start an accepted offer (with prompt/background or fork) or an existing suggestion card."
@@ -233,6 +244,15 @@ var (
 			"use_worktree": {
 				"type": "boolean",
 				"description": "True when the handed-off task will edit files concurrently with this conversation."
+			},
+			"model": {
+				"type": "string",
+				"description": "Optional model or external CLI engine ID for the forked session (read agent://models first to look up exact IDs)."
+			},
+			"thinking_effort": {
+				"type": "string",
+				"enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+				"description": "Optional thinking effort override for the forked session."
 			}
 		},
 		"required": ["title"],
@@ -317,7 +337,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		Tools: []pluginapi.ToolDef{
 			{
 				Name:         ToolSpawnSession,
-				Description:  "Propose, offer, or launch a linked top-level session for a self-contained task (initiation: offer, user_asked, or own_initiative; optional worktree and fork).",
+				Description:  "Propose, offer, or launch a linked top-level session for a self-contained task (initiation: offer, user_asked, or own_initiative; optional worktree, fork, and model/external CLI engine via agent://models).",
 				Kind:         "spawn",
 				ReadOnly:     false,
 				TopLevelOnly: true,
@@ -325,7 +345,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 			},
 			{
 				Name:         ToolHandOffToSession,
-				Description:  "Hand off the in-progress task to a forked top-level session with the remaining plan so this conversation can address a new unrelated topic.",
+				Description:  "Hand off the in-progress task to a forked top-level session with the remaining plan (optional worktree and model/external CLI engine via agent://models) so this conversation can address a new unrelated topic.",
 				Kind:         "spawn",
 				ReadOnly:     false,
 				TopLevelOnly: true,

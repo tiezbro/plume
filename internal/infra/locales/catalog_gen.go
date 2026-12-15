@@ -959,13 +959,13 @@ func (msgs Messages) SettingsLanguageTitle() string {
 	return Catalog.Format(msgs.locale, "settingsLanguageTitle", nil)
 }
 
-// SettingsLanguageDetail says "切换 Plume 的菜单、设置和操作提示。会话内容、代码与终端输出保持原文。"
+// SettingsLanguageDetail says "仅用于菜单、设置和操作提示"
 // in the language the app shows.
 func SettingsLanguageDetail() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsLanguageDetail() })
 }
 
-// SettingsLanguageDetail says "切换 Plume 的菜单、设置和操作提示。会话内容、代码与终端输出保持原文。"
+// SettingsLanguageDetail says "仅用于菜单、设置和操作提示"
 // in the language of msgs.
 func (msgs Messages) SettingsLanguageDetail() string {
 	return Catalog.Format(msgs.locale, "settingsLanguageDetail", nil)
@@ -17615,18 +17615,6 @@ func SettingsPlatformDetail() string {
 // in the language of msgs.
 func (msgs Messages) SettingsPlatformDetail() string {
 	return Catalog.Format(msgs.locale, "settingsPlatformDetail", nil)
-}
-
-// SettingsLanguageSystemDetected says "当前系统语言：{lang}"
-// in the language the app shows.
-func SettingsLanguageSystemDetected(lang string) string {
-	return i18n.Say(func(l string) string { return In(l).SettingsLanguageSystemDetected(lang) })
-}
-
-// SettingsLanguageSystemDetected says "当前系统语言：{lang}"
-// in the language of msgs.
-func (msgs Messages) SettingsLanguageSystemDetected(lang string) string {
-	return Catalog.Format(msgs.locale, "settingsLanguageSystemDetected", map[string]any{"lang": lang})
 }
 
 // SettingsPreferredEditorReveal says "在文件管理器中显示"

@@ -23,13 +23,16 @@ var rawCodingGuidelinesExtra string
 //go:embed templates/fixed_guidelines.md
 var rawFixedGuidelines string
 
+//go:embed templates/markdown.md
+var rawMarkdown string
+
 //go:embed templates/boundaries.md
 var rawBoundaries string
 
 //go:embed templates/plan_mode.md
 var rawPlanMode string
 
-// Persona 表示一套助手身份与做事准则（不含固定追加的边界与权限条目）。
+// Persona 表示可编辑的身份与做事准则，排版、边界与权限由系统统一追加。
 type Persona struct {
 	Identity   string `json:"identity"`
 	Guidelines string `json:"guidelines"`

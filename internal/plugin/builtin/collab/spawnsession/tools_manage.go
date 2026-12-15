@@ -31,11 +31,13 @@ func (s *spawnService) handleHandOffToSession(ctx context.Context, run pluginsdk
 	}
 
 	var in struct {
-		Title       string `json:"title"`
-		Plan        string `json:"plan,omitempty"`
-		Prompt      string `json:"prompt,omitempty"`
-		Name        string `json:"name,omitempty"`
-		UseWorktree bool   `json:"use_worktree,omitempty"`
+		Title          string `json:"title"`
+		Plan           string `json:"plan,omitempty"`
+		Prompt         string `json:"prompt,omitempty"`
+		Name           string `json:"name,omitempty"`
+		UseWorktree    bool   `json:"use_worktree,omitempty"`
+		Model          string `json:"model,omitempty"`
+		ThinkingEffort string `json:"thinking_effort,omitempty"`
 	}
 	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
 		return toolErrResult("invalid hand_off_to_session arguments: " + err.Error()), nil
@@ -43,6 +45,11 @@ func (s *spawnService) handleHandOffToSession(ctx context.Context, run pluginsdk
 	in.Title = strings.TrimSpace(in.Title)
 	plan := firstNonEmpty(in.Plan, in.Prompt)
 	in.Name = strings.TrimSpace(in.Name)
+	in.Model = strings.TrimSpace(in.Model)
+	parsedEffort, effortErr := parseToolThinkingEffort(in.ThinkingEffort)
+	if effortErr != nil {
+		return *effortErr, nil
+	}
 	if in.Title == "" || plan == "" {
 		return toolErrResult("title and plan are required and must be non-empty text."), nil
 	}
@@ -51,6 +58,9 @@ func (s *spawnService) handleHandOffToSession(ctx context.Context, run pluginsdk
 	}
 	if n := utf8.RuneCountInString(plan); n > PromptMax {
 		return toolErrResult(fmt.Sprintf("plan is %d characters; keep it to %d.", n, PromptMax)), nil
+	}
+	if n := utf8.RuneCountInString(in.Model); n > ModelMax {
+		return toolErrResult(fmt.Sprintf("model is %d characters; keep it to %d.", n, ModelMax)), nil
 	}
 	if in.Name != "" && !IsValidSpawnName(in.Name) {
 		return toolErrResult("name must be lowercase letters, digits and hyphens, at most 24 characters."), nil
@@ -67,6 +77,8 @@ func (s *spawnService) handleHandOffToSession(ctx context.Context, run pluginsdk
 		Context:         ContextFork,
 		Name:            name,
 		UseWorktree:     in.UseWorktree,
+		Model:           in.Model,
+		ThinkingEffort:  parsedEffort,
 		ReportBack:      true,
 	})
 	if err != nil {
@@ -260,7 +272,22 @@ func validateSpawnLengths(in spawnSessionInput) *pluginapi.ToolResult {
 		res := toolErrResult(fmt.Sprintf("background is %d characters; keep it to %d.", n, PromptMax))
 		return &res
 	}
+	if n := utf8.RuneCountInString(in.Model); n > ModelMax {
+		res := toolErrResult(fmt.Sprintf("model is %d characters; keep it to %d.", n, ModelMax))
+		return &res
+	}
 	return nil
+}
+
+func parseToolThinkingEffort(raw string) (string, *pluginapi.ToolResult) {
+	v := normalizeEffortValue(raw)
+	switch v {
+	case "", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return v, nil
+	default:
+		res := toolErrResult(`thinking_effort must be one of "off", "minimal", "low", "medium", "high", "xhigh", "max", or "ultra".`)
+		return "", &res
+	}
 }
 
 func validateBriefing(in spawnSessionInput, requireSummary bool) *pluginapi.ToolResult {

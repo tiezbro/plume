@@ -312,17 +312,21 @@ func (s *spawnService) handleOfferDecisionRPC(
 	}
 
 	modelVal := ""
-	if args.Model != nil {
+	hasModelSet := args.Model != nil
+	if hasModelSet {
 		modelVal = strings.TrimSpace(*args.Model)
 	}
 	effortVal := ""
-	if args.ThinkingEffort != nil {
+	hasEffortSet := args.ThinkingEffort != nil
+	if hasEffortSet {
 		effortVal = normalizeEffortValue(*args.ThinkingEffort)
 	}
 	dec := OfferDecision{
 		Action:         action,
 		Model:          modelVal,
+		HasModelSet:    hasModelSet,
 		ThinkingEffort: effortVal,
+		HasEffortSet:   hasEffortSet,
 		UseWorktree:    args.UseWorktree,
 	}
 	offer, resolved := s.resolveOffer(offerID, dec)

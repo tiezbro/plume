@@ -263,20 +263,7 @@ func (a *view) buildLanguageSection(m locales.Messages) {
 				selSig.Set(idx)
 			}
 		})
-		kit.SettingsReactiveRowIcon(icons.Globe, func() string { return m.SettingsLanguageTitle() }, func() string {
-			_ = c.Locale()
-			detail := m.SettingsLanguageDetail()
-			if chosenSig.Get() == "" {
-				if matched := i18n.Match(i18n.Languages(), locales.Catalog.Languages()); matched != "" {
-					detected := i18n.Autonym(matched)
-					if detected == "" {
-						detected = matched
-					}
-					detail = detail + " · " + m.SettingsLanguageSystemDetected(detected)
-				}
-			}
-			return detail
-		}, func() {
+		kit.SettingsRowIcon(icons.Globe, m.SettingsLanguageTitle(), m.SettingsLanguageDetail(), func() {
 			anim.PlumeSegmented("set-language", selSig, labels, false, func(idx int) {
 				if a.host.ChangeLocale != nil {
 					a.host.ChangeLocale(tags[idx])

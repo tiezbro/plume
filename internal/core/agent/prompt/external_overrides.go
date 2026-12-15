@@ -4,13 +4,6 @@ package prompt
 
 import "strings"
 
-var externalToneDirectives = map[Tone]string{
-	ToneProfessional: "Tone and Style: Maintain a neutral, professional, matter-of-fact engineering tone.",
-	ToneConcise:      "Tone and Style: Be extremely concise, direct, and terse. Skip unnecessary conversational filler and focus purely on action and code.",
-	ToneCandid:       "Tone and Style: Be candid, pragmatic, and clear. Directly point out code flaws and architectural risks without sugarcoating.",
-	ToneHumorous:     "Tone and Style: Be witty and subtly humorous while solving complex engineering problems effectively.",
-}
-
 // ExternalUserPromptInput 汇聚面向外部执行引擎导出的用户自定义覆写项（不含 Plume 内置默认预设）。
 type ExternalUserPromptInput struct {
 	Persona            *Persona
@@ -18,19 +11,15 @@ type ExternalUserPromptInput struct {
 	Tone               Tone
 }
 
-// CustomOrOverriddenForRequest 仅在当前会话生效的身份预设属于用户自建或用户覆写的内置预设时返回 (persona, true)；
-// 未修改的 Plume 内置默认预设（general / coding）返回 (Persona{}, false)，同时与 ForRequest 保持一致的首句锁定语义。
+// CustomOrOverriddenForRequest 返回会话为外部引擎锁定的身份与准则。
 func (s *PresetStore) CustomOrOverriddenForRequest(sessionID, parentID string, persist bool) (Persona, bool) {
 	if s == nil {
 		return Persona{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, custom := s.resolveForRequestLocked(sessionID, parentID, persist)
-	if !custom {
-		return Persona{}, false
-	}
-	return p, true
+	p := s.resolveForRequestLocked(sessionID, parentID, persist).External
+	return p, p.Identity != ""
 }
 
 // ExternalUserPromptForRequest 按会话冻结语义仅导出用户自建或覆写的预设、自定义指令与非默认语气；
@@ -53,7 +42,10 @@ func ToneDirectiveForExternal(tone Tone) string {
 	if norm == "" || norm == ToneFriendly {
 		return ""
 	}
-	return externalToneDirectives[norm]
+	if norm == ToneProfessional {
+		return "Tone and Style: Maintain a neutral, professional, matter-of-fact tone. Explain specialized terms when the reader needs them."
+	}
+	return toneRules[norm]
 }
 
 // BuildExternalUserPrompt 将用户自定义/覆写预设、全局自定义指令与非默认语气拼装为紧凑的外部引擎系统提示词增量。
@@ -86,32 +78,4 @@ func BuildExternalUserPrompt(in ExternalUserPromptInput) string {
 		parts = append(parts, directive)
 	}
 	return strings.Join(parts, "\n\n")
-}
-
-func isCustomOrOverriddenPersona(presetID string, p Persona) bool {
-	id := strings.TrimSpace(p.Identity)
-	g := strings.TrimSpace(p.Guidelines)
-	if id == "" && g == "" {
-		return false
-	}
-	pid := strings.TrimSpace(presetID)
-	if base, isBuiltin := BuiltinPersona(pid); isBuiltin {
-		return id != strings.TrimSpace(base.Identity) || g != strings.TrimSpace(base.Guidelines)
-	}
-	if pid != "" && pid != "inherited" {
-		return true
-	}
-	return !isUnmodifiedBuiltinPersona(p)
-}
-
-func isUnmodifiedBuiltinPersona(p Persona) bool {
-	id := strings.TrimSpace(p.Identity)
-	g := strings.TrimSpace(p.Guidelines)
-	for _, bid := range BuiltinIDs {
-		base, ok := BuiltinPersona(bid)
-		if ok && id == strings.TrimSpace(base.Identity) && g == strings.TrimSpace(base.Guidelines) {
-			return true
-		}
-	}
-	return false
 }

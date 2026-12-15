@@ -3,12 +3,14 @@
 package subagents
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk/plugintest"
 )
 
 func TestManifestAndExternalPortability(t *testing.T) {
@@ -208,5 +210,54 @@ func TestAgentResourceListAndTaskDotPathRead(t *testing.T) {
 	bracketResp, err := h.ReadResource(pluginapi.ResourceReadRequest{URI: "agent://task-rep-1/findings[0].problem"})
 	if err != nil || strings.TrimSpace(bracketResp.Text) != `"missing signature check"` {
 		t.Fatalf("bracket dot-path read failed: text=%q err=%v", bracketResp.Text, err)
+	}
+}
+
+func TestAgentModelsResourceListsAndReadsBuiltinAndExternalEngines(t *testing.T) {
+	fake := newFakeSubsessionHost()
+	h, _ := newTestHarness(t, fake, plugintest.WithCapabilityHandler(pluginapi.CapSessionsRead, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+		if req.Action != "models" {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeNotFound, "unexpected action "+req.Action)
+		}
+		return pluginapi.CapabilityResult{
+			Data: json.RawMessage(`{
+				"models": [
+					{"id":"openai/gpt-5","modelId":"gpt-5","name":"GPT-5","provider":"OpenAI","providerId":"openai","supportsThinking":true,"isExternalEngine":false},
+					{"id":"codex/gpt-5.4","modelId":"gpt-5.4","name":"GPT-5.4","provider":"Codex","providerId":"codex","agentId":"codex","isExternalEngine":true,"supportsThinking":true}
+				]
+			}`),
+		}, nil
+	}))
+
+	listResp, err := h.ListResources(pluginapi.ResourceListRequest{Scheme: ResourceSchemeAgent})
+	if err != nil {
+		t.Fatalf("list agent resources failed: %v", err)
+	}
+	var hasModels bool
+	for _, entry := range listResp.Resources {
+		if entry.URI == "agent://models" {
+			hasModels = true
+			break
+		}
+	}
+	if !hasModels {
+		t.Fatalf("expected agent://models in resource.list, got %+v", listResp.Resources)
+	}
+
+	readResp, err := h.ReadResource(pluginapi.ResourceReadRequest{URI: "agent://models"})
+	if err != nil {
+		t.Fatalf("read agent://models failed: %v", err)
+	}
+	var payload struct {
+		Models []settingsRPCModel `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(readResp.Text), &payload); err != nil {
+		t.Fatalf("unmarshal agent://models text failed: %v (text=%q)", err, readResp.Text)
+	}
+	if len(payload.Models) != 2 {
+		t.Fatalf("expected 2 models from agent://models, got %+v", payload.Models)
+	}
+	if !payload.Models[1].IsExternalEngine || payload.Models[1].AgentID != "codex" || payload.Models[1].ID != "codex/gpt-5.4" {
+		t.Fatalf("external engine metadata lost in agent://models: %+v", payload.Models[1])
 	}
 }

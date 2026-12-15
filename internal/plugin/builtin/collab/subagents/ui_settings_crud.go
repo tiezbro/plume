@@ -118,6 +118,8 @@ type settingsRPCModel struct {
 	Name             string                `json:"name,omitempty"`
 	Provider         string                `json:"provider,omitempty"`
 	ProviderID       string                `json:"providerId,omitempty"`
+	AgentID          string                `json:"agentId,omitempty"`
+	IsExternalEngine bool                  `json:"isExternalEngine,omitempty"`
 	Window           string                `json:"window,omitempty"`
 	SupportsThinking bool                  `json:"supportsThinking,omitempty"`
 	ThinkingOptions  []settingsRPCThinking `json:"thinkingOptions,omitempty"`
@@ -165,23 +167,8 @@ func (s *subagentsService) fetchSettingsCatalogForRPC(
 		}
 	}
 
-	var models []settingsRPCModel
-	if res, err := host.Capability(ctx, pluginapi.CapSessionsRead, "models", "", "", nil); err == nil && len(bytes.TrimSpace(res.Data)) > 0 {
-		var env struct {
-			Models []settingsRPCModel `json:"models,omitempty"`
-		}
-		if json.Unmarshal(res.Data, &env) == nil {
-			for _, m := range env.Models {
-				if strings.TrimSpace(m.ID) == "" && strings.TrimSpace(m.ModelID) == "" {
-					continue
-				}
-				if strings.TrimSpace(m.ID) == "" {
-					m.ID = strings.TrimSpace(m.ModelID)
-				}
-				models = append(models, m)
-			}
-		}
-	}
+	// 设置页目录拉取采用尽力而为策略，模型目录暂时不可用时仍返回项目与工具列表。
+	models, _ := s.fetchAvailableModels(ctx, host)
 
 	var tools []settingsRPCTool
 	if resp, err := host.Subsessions().ListTools(ctx, pluginapi.SubsessionListToolsRequest{
@@ -204,6 +191,40 @@ func (s *subagentsService) fetchSettingsCatalogForRPC(
 		}
 	}
 	return projects, models, tools
+}
+
+func (s *subagentsService) fetchAvailableModels(ctx context.Context, host *pluginsdk.Host) ([]settingsRPCModel, error) {
+	if host == nil {
+		return nil, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
+	}
+	res, err := host.Capability(ctx, pluginapi.CapSessionsRead, "models", "", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(res.Data)) == 0 {
+		return []settingsRPCModel{}, nil
+	}
+	var env struct {
+		Models []settingsRPCModel `json:"models,omitempty"`
+	}
+	if err := json.Unmarshal(res.Data, &env); err != nil {
+		return nil, pluginapi.NewError(pluginapi.CodeHandlerError, "decode available models failed: "+err.Error())
+	}
+	models := make([]settingsRPCModel, 0, len(env.Models))
+	for _, m := range env.Models {
+		id := strings.TrimSpace(m.ID)
+		modelID := strings.TrimSpace(m.ModelID)
+		if id == "" && modelID == "" {
+			continue
+		}
+		if id == "" {
+			id = modelID
+		}
+		m.ID = id
+		m.ModelID = modelID
+		models = append(models, m)
+	}
+	return models, nil
 }
 
 func (s *subagentsService) handleSaveRoleRPC(ctx context.Context, host *pluginsdk.Host, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {

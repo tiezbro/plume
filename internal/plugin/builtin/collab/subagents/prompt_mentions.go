@@ -84,7 +84,7 @@ func buildParentModelContextPatch(roles []RoleSpec, inflightCount int, inflightS
 	var patch modelContextPatch
 	if len(roles) > 0 {
 		var b strings.Builder
-		b.WriteString("Available Subagent Roles (dispatch via `task`, cancel via `stop_subagent`, inspect outputs via `agent://<id>[/<field.path>]`; dispatched tasks run asynchronously and deliver `<subagent_result>` automatically — do not sleep or poll waiting for them):\n")
+		b.WriteString("Available Subagent Roles (dispatch via `task`, cancel via `stop_subagent`, inspect outputs via `agent://<id>[/<field.path>]`, and inspect available models/external CLI engines via `agent://models`; dispatched tasks run asynchronously and deliver `<subagent_result>` automatically — do not sleep or poll waiting for them):\n")
 		for _, role := range roles {
 			fmt.Fprintf(&b, "- `@%s`", role.Name)
 			if isReadOnlyRole(role) {
@@ -270,6 +270,14 @@ func (s *subagentsService) handleResourceList(
 	prefix := strings.TrimSpace(req.Prefix)
 
 	var entries []pluginapi.ResourceEntry
+	if prefix == "" || strings.HasPrefix("agent://models", prefix) {
+		entries = append(entries, pluginapi.ResourceEntry{
+			URI:         "agent://models",
+			Name:        "models",
+			Description: "Available chat models and external CLI engines (ACP, Codex, Pi) usable for task or spawn_session model overrides.",
+			MimeType:    "application/json",
+		})
+	}
 	for _, r := range s.enabledRoles(ctx, targetHost, "", req.SessionID, cwd) {
 		uri := "agent://roles/" + r.Name
 		if prefix != "" && !strings.HasPrefix(uri, prefix) && !strings.HasPrefix("agent://"+r.Name, prefix) {
@@ -315,6 +323,24 @@ func (s *subagentsService) handleResourceRead(
 	rest := strings.Trim(strings.TrimPrefix(uri, "agent://"), "/")
 	cwd := s.lookupSessionCWD(req.SessionID)
 
+	if rest == "models" {
+		models, err := s.fetchAvailableModels(ctx, targetHost)
+		if err != nil {
+			return pluginapi.ResourceReadResponse{}, err
+		}
+		if models == nil {
+			models = []settingsRPCModel{}
+		}
+		raw, err := json.MarshalIndent(map[string]any{"models": models}, "", "  ")
+		if err != nil {
+			return pluginapi.ResourceReadResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "marshal models catalog failed")
+		}
+		return pluginapi.ResourceReadResponse{
+			URI:      uri,
+			MimeType: "application/json",
+			Text:     string(raw),
+		}, nil
+	}
 	if rest == "" || rest == "roles" {
 		roles := s.allRoles(ctx, targetHost, "", req.SessionID, cwd)
 		raw, _ := json.MarshalIndent(roles, "", "  ")

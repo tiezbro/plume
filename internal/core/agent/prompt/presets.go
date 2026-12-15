@@ -75,16 +75,10 @@ type customPresetFile struct {
 	Guidelines string `json:"guidelines"`
 }
 
-type sessionPersonaFile struct {
-	PresetID   string `json:"presetId"`
-	Identity   string `json:"identity"`
-	Guidelines string `json:"guidelines"`
-}
-
+// heldPersona 锁定首条消息使用的身份与准则，External 只保存外部引擎需要追加的内容。
 type heldPersona struct {
-	persona  Persona
-	presetID string
-	custom   bool
+	Persona
+	External Persona `json:"external,omitzero"`
 }
 
 // PresetStore 线程安全地管理本机 <dataDir>/prompt/ 预设存储与会话首句冻结缓存。

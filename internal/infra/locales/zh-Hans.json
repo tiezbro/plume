@@ -77,7 +77,7 @@
   "settingsResetAppearanceToast": "已恢复默认外观",
   "settingsLanguageGroup": "语言",
   "settingsLanguageTitle": "界面语言",
-  "settingsLanguageDetail": "切换 Plume 的菜单、设置和操作提示。会话内容、代码与终端输出保持原文。",
+  "settingsLanguageDetail": "仅用于菜单、设置和操作提示",
   "settingsLanguageSystem": "跟随系统",
   "settingsGeneralBehaviorGroup": "对话与模型行为",
   "settingsAutoTitleTitle": "智能标题总结",
@@ -4224,14 +4224,6 @@
   "settingsDefaultPermissionAlwaysOn": "始终开启",
   "settingsPlatformTitle": "平台",
   "settingsPlatformDetail": "当前运行环境",
-  "settingsLanguageSystemDetected": "当前系统语言：{lang}",
-  "@settingsLanguageSystemDetected": {
-    "placeholders": {
-      "lang": {
-        "type": "String"
-      }
-    }
-  },
   "settingsPreferredEditorReveal": "在文件管理器中显示",
   "settingsPreferredEditorRevealMac": "在访达中显示",
   "settingsPreferredEditorNotInstalled": "{name}（未安装）",

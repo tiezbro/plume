@@ -6,6 +6,39 @@ import (
 	"testing"
 )
 
+func TestFrozenPersonaSurvivesBuiltinUpdate(t *testing.T) {
+	dir := t.TempDir()
+	store := NewPresetStore(dir, nil)
+	original := store.ForRequest("original", "", true)
+	edited := original
+	edited.Guidelines += "\n- Summarize decisions first."
+	if _, err := store.Save(SavePresetInput{ID: "general", Identity: edited.Identity, Guidelines: edited.Guidelines}); err != nil {
+		t.Fatal(err)
+	}
+	external := store.ExternalUserPromptForRequest("edited", "", true, "", ToneFriendly)
+	if !strings.Contains(external, edited.Guidelines) {
+		t.Fatal("首次发送应带上用户编辑的准则")
+	}
+
+	// 即使内置准则改成了与用户编辑后相同的内容，续聊也应复用各自首次发送的文本。
+	previous := rawGeneralGuidelines
+	t.Cleanup(func() { rawGeneralGuidelines = previous })
+	rawGeneralGuidelines = edited.Guidelines
+	reloaded := NewPresetStore(dir, nil)
+	if got := reloaded.ForRequest("original", "", false); got != original {
+		t.Fatal("升级后应继续使用首句锁定的内置准则")
+	}
+	if got := reloaded.ExternalUserPromptForRequest("original", "", false, "", ToneFriendly); got != "" {
+		t.Error("续聊时不应额外追加身份与准则")
+	}
+	if got := reloaded.ExternalUserPromptForRequest("fork", "edited", true, "", ToneFriendly); got != external {
+		t.Error("分叉会话应沿用父会话首次发给外部引擎的准则")
+	}
+	if got := reloaded.ForRequest("edited", "", false); got != edited {
+		t.Error("续聊时应保留用户首次发送的准则")
+	}
+}
+
 func TestPresetStoreCustomOrOverriddenForRequestFiltersUnmodifiedBuiltins(t *testing.T) {
 	dir := t.TempDir()
 	store := NewPresetStore(dir, nil)

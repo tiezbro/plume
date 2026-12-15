@@ -496,3 +496,42 @@ func TestNewExternalEngineProbeActionSuccessAndFailure(t *testing.T) {
 		t.Fatalf("探测成功后应立即经 RebuildModels 合入新模型，实际：%v", a.Models)
 	}
 }
+
+func TestFormatCapextModelsMarksExternalEngines(t *testing.T) {
+	items := setproviders.FormatCapextModels([]state.ComposerModel{
+		{
+			Id:               "openai/gpt-5",
+			ProviderID:       "openai",
+			ModelID:          "gpt-5",
+			Name:             "GPT-5",
+			Provider:         "OpenAI",
+			SupportsThinking: true,
+		},
+		{
+			Id:               "gemini/default",
+			ProviderID:       "gemini",
+			ModelID:          "default",
+			Name:             "Default",
+			Provider:         "Gemini CLI (ACP)",
+			AgentID:          "gemini",
+			PluginID:         "com.plumeai.acp",
+			EngineModelMode:  pluginapi.EngineModelModeOwnModels,
+			SupportsThinking: true,
+		},
+	})
+	if len(items) != 2 {
+		t.Fatalf("expected 2 formatted models, got %d", len(items))
+	}
+	if ext, _ := items[0]["isExternalEngine"].(bool); ext {
+		t.Fatalf("direct provider model must have isExternalEngine=false, got %+v", items[0])
+	}
+	if _, hasAgentID := items[0]["agentId"]; hasAgentID {
+		t.Fatalf("direct provider model must omit agentId, got %+v", items[0])
+	}
+	if ext, _ := items[1]["isExternalEngine"].(bool); !ext {
+		t.Fatalf("external ACP model must have isExternalEngine=true, got %+v", items[1])
+	}
+	if aid, _ := items[1]["agentId"].(string); aid != "gemini" {
+		t.Fatalf("external ACP model must expose agentId=gemini, got %+v", items[1])
+	}
+}

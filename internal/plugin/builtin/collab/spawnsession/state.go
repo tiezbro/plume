@@ -114,7 +114,9 @@ type PendingOffer struct {
 type OfferDecision struct {
 	Action         OfferAction `json:"action"`
 	Model          string      `json:"model,omitempty"`
+	HasModelSet    bool        `json:"-"`
 	ThinkingEffort string      `json:"thinkingEffort,omitempty"`
+	HasEffortSet   bool        `json:"-"`
 	UseWorktree    *bool       `json:"useWorktree,omitempty"`
 }
 

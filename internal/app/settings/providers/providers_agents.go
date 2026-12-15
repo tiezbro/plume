@@ -327,12 +327,17 @@ func NewExternalEngineProbeAction(
 func FormatCapextModels(models []state.ComposerModel) []map[string]any {
 	out := make([]map[string]any, 0, len(models))
 	for _, m := range models {
-		out = append(out, map[string]any{
+		item := map[string]any{
 			"id": m.Id, "providerId": m.ProviderID, "modelId": m.ModelID,
 			"name": m.Name, "provider": m.Provider, "window": m.Window,
 			"contextTokens": m.ContextTokens, "supportsThinking": m.SupportsThinking,
 			"supportsImages": m.SupportsImages, "supportsTools": m.SupportsTools,
-		})
+			"isExternalEngine": m.EngineMeta().IsExternalEngine(),
+		}
+		if aid := strings.TrimSpace(m.AgentID); aid != "" {
+			item["agentId"] = aid
+		}
+		out = append(out, item)
 	}
 	return out
 }

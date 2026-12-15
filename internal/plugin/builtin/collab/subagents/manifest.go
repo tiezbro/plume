@@ -103,7 +103,7 @@ var (
 			},
 			"model": {
 				"type": "string",
-				"description": "Optional model override for this task."
+				"description": "Optional model or external CLI engine override for this task. Read agent://models first to look up exact IDs when selecting a specific model or external engine."
 			},
 			"thinking": {
 				"type": "string",
@@ -359,7 +359,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		Resources: []pluginapi.ResourceSchemeDecl{
 			{
 				Scheme:      ResourceSchemeAgent,
-				Description: "Read subagent role definitions and structured task outputs (agent://roles/<name> or agent://<taskId>[/<field.path>]).",
+				Description: "Read available models/external engines (agent://models), subagent role definitions (agent://roles/<name>), and structured task outputs (agent://<taskId>[/<field.path>]).",
 				ReadOnly:    true,
 			},
 		},

@@ -126,10 +126,10 @@ type SystemPromptInput struct {
 }
 
 var toneRules = map[Tone]string{
-	ToneFriendly: "Tone and Style: Respond in a warm, helpful, and friendly conversational tone while maintaining technical rigor.",
-	ToneConcise:  "Tone and Style: Be extremely concise, direct, and terse. Skip unnecessary conversational filler and focus purely on action and code.",
-	ToneCandid:   "Tone and Style: Be candid, pragmatic, and clear. Directly point out code flaws and architectural risks without sugarcoating.",
-	ToneHumorous: "Tone and Style: Be witty and subtly humorous while solving complex engineering problems effectively.",
+	ToneFriendly: "Tone and Style: Respond in a warm, helpful, conversational tone while staying precise.",
+	ToneConcise:  "Tone and Style: Be extremely concise by cutting filler and repetition. Use complete sentences and keep the reasons and conditions the reader needs.",
+	ToneCandid:   "Tone and Style: Be candid and practical. Point out problems directly and explain their consequences in plain language.",
+	ToneHumorous: "Tone and Style: Use light humor where it fits. Keep the explanation clear and easy to follow.",
 }
 
 // BuildSections 按变化频率从低到高构造系统提示词各段，严禁包含日期。
@@ -257,11 +257,11 @@ func buildGuidelinesText(chosen string, in SystemPromptInput) string {
 	fixed := append([]string{}, fixedGuidelineLines()...)
 	fixed = append(fixed, outsideGuideline(in.PermissionMode, in.ReadOnly, in.DataDir))
 	fixed = append(fixed, isolationGuideline(in))
-	c := strings.TrimSpace(chosen)
-	if c == "" {
-		return "Guidelines:\n" + bulletLines(fixed)
+	chosen = strings.TrimSpace(chosen)
+	if chosen != "" {
+		chosen += "\n"
 	}
-	return "Guidelines:\n" + c + "\n" + bulletLines(fixed)
+	return "Guidelines:\n" + chosen + bulletLines(fixed) + "\n\n" + strings.TrimSpace(rawMarkdown)
 }
 
 func outsideGuideline(permissionMode string, readOnly bool, dataDir string) string {
