@@ -250,8 +250,6 @@ func (m *Manager) EnsureNativeViewMounted(nvCtx NativeViewContext) (uint64, bool
 	var (
 		mountSeq uint64
 		staleOld *nativeViewInstance
-		mountCtx context.Context
-		inst     *nativeViewInstance
 	)
 	m.mu.Lock()
 	if m.st.closed {
@@ -296,15 +294,14 @@ func (m *Manager) EnsureNativeViewMounted(nvCtx NativeViewContext) (uint64, bool
 		existing.readyEvents = nil
 		delete(m.st.nativeInstances, surfaceID)
 	}
-	var mountCancel context.CancelFunc
-	mountCtx, mountCancel = context.WithCancel(baseCtx)
+	mountCtx, mountCancel := context.WithCancel(baseCtx)
 	m.st.mountSeq++
 	mountSeq = m.st.mountSeq
 	var mountDone chan struct{}
 	if m.cfg.Runtime != nil {
 		mountDone = make(chan struct{})
 	}
-	inst = &nativeViewInstance{
+	inst := &nativeViewInstance{
 		pluginID:       pluginID,
 		generation:     gen,
 		slotID:         slotID,
@@ -327,37 +324,44 @@ func (m *Manager) EnsureNativeViewMounted(nvCtx NativeViewContext) (uint64, bool
 		shownSig:       ui.NewSignal(nvCtx.Shown),
 	}
 	m.st.nativeInstances[surfaceID] = inst
+	req := inst.mountRequestLocked()
 	m.mu.Unlock()
 
 	if staleOld != nil {
 		m.teardownNativeViewInstance(staleOld, "replaced")
 	}
 	if m.cfg.Runtime != nil {
-		m.launchNativeMountAsync(inst, mountCtx)
+		m.launchNativeMountAsync(inst, req)
 	}
 	return mountSeq, true
 }
 
-func (m *Manager) launchNativeMountAsync(inst *nativeViewInstance, mountCtx context.Context) {
+// 复用视图时会替换会话和上下文，因此在分配挂载序号时持锁保存同一份快照。
+func (inst *nativeViewInstance) mountRequestLocked() pluginapi.UIMountRequest {
+	return pluginapi.UIMountRequest{
+		SurfaceID: inst.surfaceID,
+		SlotID:    inst.slotID,
+		Kind:      inst.slot,
+		SessionID: firstNonEmptyStr(inst.sessionID, inst.ownerSessionID),
+		Context:   inst.initialContext,
+		MountSeq:  inst.mountSeq,
+	}
+}
+
+func (m *Manager) launchNativeMountAsync(inst *nativeViewInstance, req pluginapi.UIMountRequest) {
 	if m == nil || m.cfg.Runtime == nil || inst == nil {
 		return
 	}
 	go func() {
 		defer close(inst.mountDone)
+		mountCtx := inst.mountCtx
 		if mountCtx.Err() != nil {
 			m.failPendingNativeMount(inst.surfaceID, inst, mountCtx.Err(), false)
 			return
 		}
 		rpcCtx, cancel := context.WithTimeout(mountCtx, mountRPCTimeout)
 		defer cancel()
-		_, instGen, err := m.cfg.Runtime.MountUI(rpcCtx, inst.pluginID, pluginapi.UIMountRequest{
-			SurfaceID: inst.surfaceID,
-			SlotID:    inst.slotID,
-			Kind:      inst.slot,
-			SessionID: firstNonEmptyStr(inst.sessionID, inst.ownerSessionID),
-			Context:   inst.initialContext,
-			MountSeq:  inst.mountSeq,
-		})
+		_, instGen, err := m.cfg.Runtime.MountUI(rpcCtx, inst.pluginID, req)
 		if err != nil {
 			m.failPendingNativeMount(inst.surfaceID, inst, err, true)
 			return
@@ -473,7 +477,7 @@ func (m *Manager) SyncNativeViewMountSeq(surfaceID, windowID string, seq uint64)
 	var (
 		staleOld *nativeViewInstance
 		remount  *nativeViewInstance
-		mountCtx context.Context
+		req      pluginapi.UIMountRequest
 	)
 	m.mu.Lock()
 	if inst := m.st.nativeInstances[surfaceID]; inst != nil {
@@ -486,8 +490,6 @@ func (m *Manager) SyncNativeViewMountSeq(surfaceID, windowID string, seq uint64)
 				if baseCtx == nil {
 					baseCtx = context.Background()
 				}
-				var mountCancel context.CancelFunc
-				mountCtx, mountCancel = context.WithCancel(baseCtx)
 				staleOld = inst
 				next := *inst
 				if windowID != "" {
@@ -497,8 +499,7 @@ func (m *Manager) SyncNativeViewMountSeq(surfaceID, windowID string, seq uint64)
 				next.mountSeq = seq
 				// 旧窗口作用域的 OnCleanup 携带已淘汰的旧 mountSeq，不会递减新实例的 uiRefs；归零后由新作用域挂载重新计数。
 				next.uiRefs = 0
-				next.mountCtx = mountCtx
-				next.mountCancel = mountCancel
+				next.mountCtx, next.mountCancel = context.WithCancel(baseCtx)
 				next.mountDone = make(chan struct{})
 				next.mountErr = nil
 				next.mountCommitted = false
@@ -509,6 +510,7 @@ func (m *Manager) SyncNativeViewMountSeq(surfaceID, windowID string, seq uint64)
 				next.hostTopicRev = nil
 				m.st.nativeInstances[surfaceID] = &next
 				remount = &next
+				req = next.mountRequestLocked()
 			} else {
 				if windowID != "" {
 					inst.windowID = windowID
@@ -533,7 +535,7 @@ func (m *Manager) SyncNativeViewMountSeq(surfaceID, windowID string, seq uint64)
 		m.teardownNativeViewInstance(staleOld, "mount_seq_superseded")
 	}
 	if remount != nil {
-		m.launchNativeMountAsync(remount, mountCtx)
+		m.launchNativeMountAsync(remount, req)
 	}
 	return seq
 }
