@@ -292,7 +292,6 @@ func BuildSidebar(v pluginsurface.View) {
 						_ = st.ws.hostsRev.Get()
 						return st.view.Call != nil && !st.ws.initialLoaded && len(st.ws.hosts) == 0
 					},
-					OverlayBg: func(cur theme.Palette) s.Color { return cur.Sidebar },
 					Skeleton: func() {
 						ui.Column().Key(kp+"ssh-hosts-sk").Style(s.Width(s.Fill), s.Padding(theme.Space6, 0), s.Gap(theme.Space8)).Children(func() {
 							feedback.Skeleton(feedback.SkeletonSpec{Key: kp + "ssh-sk-hd", Shape: feedback.SkeletonText, Width: s.Px(68), Height: 10})

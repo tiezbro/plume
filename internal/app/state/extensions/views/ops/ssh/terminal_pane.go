@@ -117,7 +117,7 @@ func buildCenterTerminalPane(ctrl *pageCtrl) {
 		Skeleton: func() {
 			ui.Column().Key("ssh-term-sk").Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(theme.Space20), s.Gap(theme.Space12)).Children(func() {
 				feedback.Skeleton(feedback.SkeletonSpec{Key: "ssh-term-sk-bar", Shape: feedback.SkeletonRect, Width: s.Fill, Height: 28, Radius: 6})
-				feedback.Skeleton(feedback.SkeletonSpec{Key: "ssh-term-sk-body", Shape: feedback.SkeletonRect, Width: s.Fill, Height: 220, Radius: 10})
+				feedback.Skeleton(feedback.SkeletonSpec{Key: "ssh-term-sk-body", Shape: feedback.SkeletonRect, Width: s.Fill, Height: 180, FillHeight: true, Radius: 10})
 			})
 		},
 		Content: func() {

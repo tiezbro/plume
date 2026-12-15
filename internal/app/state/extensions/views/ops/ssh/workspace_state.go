@@ -66,6 +66,20 @@ type sshWorkspace struct {
 	exportTplReqRev *ui.Signal[uint64]
 	connectReqRev   *ui.Signal[uint64]
 	errorSig        *ui.Signal[string]
+	cache           *pluginsurface.ViewCache
+	cacheHydrated   bool
+}
+
+const sshWorkspaceCacheKey = "ssh-ws"
+
+type sshWorkspaceSnapshot struct {
+	initialLoaded  bool
+	hosts          []pluginapi.SSHHostView
+	groups         []string
+	totalHosts     int
+	sessions       []pluginapi.SSHConnectionRef
+	activeConnID   string
+	selectedHostID string
 }
 
 func newSSHWorkspace(key string) *sshWorkspace {
@@ -90,6 +104,47 @@ func newSSHWorkspace(key string) *sshWorkspace {
 	}
 }
 
+func (ws *sshWorkspace) hydrateCache(cache *pluginsurface.ViewCache) {
+	if ws == nil || cache == nil {
+		return
+	}
+	ws.cache = cache
+	if ws.cacheHydrated || ws.initialLoaded || cache.Load == nil {
+		return
+	}
+	ws.cacheHydrated = true
+	raw, ok := cache.Load(sshWorkspaceCacheKey)
+	if !ok {
+		return
+	}
+	snap, ok := raw.(sshWorkspaceSnapshot)
+	if !ok || !snap.initialLoaded {
+		return
+	}
+	ws.initialLoaded = true
+	ws.hosts = slices.Clone(snap.hosts)
+	ws.groups = slices.Clone(snap.groups)
+	ws.totalHosts = snap.totalHosts
+	ws.sessions = slices.Clone(snap.sessions)
+	ws.activeConnID = snap.activeConnID
+	ws.selectedHostID = snap.selectedHostID
+}
+
+func (ws *sshWorkspace) saveCacheSnapshot() {
+	if ws == nil || ws.cache == nil || ws.cache.Save == nil || !ws.initialLoaded {
+		return
+	}
+	ws.cache.Save(sshWorkspaceCacheKey, sshWorkspaceSnapshot{
+		initialLoaded:  true,
+		hosts:          slices.Clone(ws.hosts),
+		groups:         slices.Clone(ws.groups),
+		totalHosts:     ws.totalHosts,
+		sessions:       slices.Clone(ws.sessions),
+		activeConnID:   ws.activeConnID,
+		selectedHostID: ws.selectedHostID,
+	})
+}
+
 // acquireWorkspace 获取当前窗口/工作区对应的共享状态实例并返回幂等释放函数（须在 ui.OnCleanup 中调用）。
 func acquireWorkspace(v pluginsurface.View) (*sshWorkspace, func()) {
 	key := workspaceKey(v)
@@ -98,6 +153,7 @@ func acquireWorkspace(v pluginsurface.View) (*sshWorkspace, func()) {
 		ws = newSSHWorkspace(key)
 		sshWorkspaces[key] = ws
 	}
+	ws.hydrateCache(v.Cache)
 	ws.refs++
 	released := false
 	return ws, func() {
@@ -107,6 +163,7 @@ func acquireWorkspace(v pluginsurface.View) (*sshWorkspace, func()) {
 		released = true
 		ws.refs--
 		if ws.refs <= 0 {
+			ws.saveCacheSnapshot()
 			ws.stateGen++
 			ws.loadingState = false
 			ws.stateReloadPending = false
@@ -291,6 +348,7 @@ func (ws *sshWorkspace) loadAllState(v pluginsurface.View, onDone ...func(error)
 		} else if ok {
 			ws.ApplyState(acc)
 		} else {
+			ws.saveCacheSnapshot()
 			bumpRev(ws.hostsRev)
 			bumpRev(ws.sessionsRev)
 		}
@@ -336,6 +394,7 @@ func (ws *sshWorkspace) ApplyState(resp pluginapi.TerminalSessionStateResponse) 
 
 	ws.approvals = slices.Clone(resp.Approvals)
 	ws.transfers = mergeTransferList(ws.transfers, resp.Transfers, ws.terminalXferSt)
+	ws.saveCacheSnapshot()
 
 	bumpRev(ws.hostsRev)
 	bumpRev(ws.sessionsRev)

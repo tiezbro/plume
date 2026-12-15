@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +33,7 @@ type prWorkspaceState struct {
 	items             []pluginapi.DiffWorkspaceItem
 	accounts          []prWSAccountView
 	accountsKnown     bool
+	accountsLoading   bool
 	accountErrors     map[string]string
 	listLoading       bool
 	listLoaded        bool
@@ -77,6 +80,21 @@ type prWorkspaceState struct {
 	editorTheme    func(theme.Palette) *editor.Theme
 	pageCall       func(method string, args json.RawMessage, done func(json.RawMessage, error))
 	sidebarCall    func(method string, args json.RawMessage, done func(json.RawMessage, error))
+	cache          *pluginsurface.ViewCache
+	cacheHydrated  bool
+}
+
+const prWorkspaceCacheKey = "pr-ws"
+
+type prWorkspaceSnapshot struct {
+	accountsKnown bool
+	accounts      []prWSAccountView
+	accountErrors map[string]string
+	listLoaded    bool
+	items         []pluginapi.DiffWorkspaceItem
+	emptyHint     string
+	lastFetchedAt time.Time
+	selectedID    string
 }
 
 // prWorkspaces 按窗口键字符串索引活动工作区实例（仅在 UI 主线程读写，refs 归零时由 ui.OnCleanup 立即回收）。
@@ -132,6 +150,53 @@ func acquirePRWorkspace(key, initQuery string) *prWorkspaceState {
 	return ws
 }
 
+func (ws *prWorkspaceState) hydrateCache(cache *pluginsurface.ViewCache) {
+	if ws == nil || cache == nil {
+		return
+	}
+	ws.cache = cache
+	if ws.cacheHydrated || ws.accountsKnown || ws.listLoaded || cache.Load == nil {
+		return
+	}
+	ws.cacheHydrated = true
+	raw, ok := cache.Load(prWorkspaceCacheKey)
+	if !ok {
+		return
+	}
+	snap, ok := raw.(prWorkspaceSnapshot)
+	if !ok {
+		return
+	}
+	ws.accountsKnown = snap.accountsKnown
+	ws.accounts = slices.Clone(snap.accounts)
+	if len(snap.accountErrors) > 0 {
+		ws.accountErrors = maps.Clone(snap.accountErrors)
+	}
+	ws.listLoaded = snap.listLoaded
+	ws.items = slices.Clone(snap.items)
+	ws.emptyHint = snap.emptyHint
+	ws.lastFetchedAt = snap.lastFetchedAt
+	if ws.selectedID == "" {
+		ws.selectedID = snap.selectedID
+	}
+}
+
+func (ws *prWorkspaceState) saveCacheSnapshot() {
+	if ws == nil || ws.cache == nil || ws.cache.Save == nil || (!ws.accountsKnown && !ws.listLoaded) {
+		return
+	}
+	ws.cache.Save(prWorkspaceCacheKey, prWorkspaceSnapshot{
+		accountsKnown: ws.accountsKnown,
+		accounts:      slices.Clone(ws.accounts),
+		accountErrors: maps.Clone(ws.accountErrors),
+		listLoaded:    ws.listLoaded,
+		items:         slices.Clone(ws.items),
+		emptyHint:     ws.emptyHint,
+		lastFetchedAt: ws.lastFetchedAt,
+		selectedID:    ws.selectedID,
+	})
+}
+
 func releasePRWorkspace(ws *prWorkspaceState) {
 	if ws == nil {
 		return
@@ -140,6 +205,7 @@ func releasePRWorkspace(ws *prWorkspaceState) {
 	if ws.refs > 0 {
 		return
 	}
+	ws.saveCacheSnapshot()
 	ws.stopPeriodicTimer()
 	clear(ws.periodicSources)
 	if ws.diffCache != nil {
@@ -306,10 +372,12 @@ func (ws *prWorkspaceState) loadAccounts(
 	}
 	ws.accountsGen++
 	gen := ws.accountsGen
+	ws.accountsLoading = true
 	callFn(prRPCAccountsList, json.RawMessage(`{}`), func(raw json.RawMessage, err error) {
 		if (disposed != nil && disposed()) || gen != ws.accountsGen {
 			return
 		}
+		ws.accountsLoading = false
 		if err != nil {
 			// 兼容未实现 pr.accounts.list 的纯 diff_workspace 替身，不展示误报错误。
 			return
@@ -333,6 +401,7 @@ func (ws *prWorkspaceState) loadAccounts(
 			}
 		}
 		ws.lastNetworkErr = ws.listErr != "" || len(ws.accountErrors) > 0
+		ws.saveCacheSnapshot()
 		ws.bump()
 	})
 }

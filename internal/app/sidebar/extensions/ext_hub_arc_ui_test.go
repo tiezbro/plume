@@ -332,10 +332,10 @@ func TestArcGalleryCardThreeBandGeometryHoverRevealAndMarketSkeletonCrossFade(t 
 	defer tester.Close()
 	tester.SetLocale("zh-Hans")
 
-	// 1. 首帧未就绪：必须直接展示 1:1 骨架网格（RoleStatus），严禁误闪空分类或预留页。
+	// 1. 首屏宽限期内不误闪空分类或预留页，也不快闪骨架；超过 120ms 慢拉取后展示 1:1 骨架网格（RoleStatus）。
 	tester.Frame()
-	if !hasRoleStatusNode(tester) {
-		t.Fatal("市场首帧加载前应立即展示骨架屏占位")
+	if hasRoleStatusNode(tester) {
+		t.Fatal("市场首屏 120ms 宽限期内不应快闪骨架屏")
 	}
 	if tester.HasText("v2 插件运行时（Node / Native 双轨）") || tester.HasText("该分类暂无条目") {
 		t.Fatalf("市场首帧加载期不得误闪预留页或空分类，texts=%v", tester.Texts())
@@ -343,20 +343,26 @@ func TestArcGalleryCardThreeBandGeometryHoverRevealAndMarketSkeletonCrossFade(t 
 	if !catalogRequested {
 		t.Fatal("首帧后应经 c.Post 触发 OnEnsureMarketCatalog")
 	}
+	tester.Advance(140 * time.Millisecond)
+	if !hasRoleStatusNode(tester) {
+		t.Fatal("市场慢加载超过 120ms 后应展示骨架屏占位")
+	}
 
-	// 2. 数据到达后触发 180ms 交叉淡出，推进 320ms 后骨架彻底卸载并 0fps 停钟。
+	// 2. 数据到达后骨架先原位退净再显影卡片（零双曝光重影），完成后彻底卸载并 0fps 停钟。
 	hub.Market.CatalogLoading = false
 	hub.Market.Catalog = coremarket.CatalogSnapshot{Entries: catalogEntries, Loaded: true}
 	SyncHubState(&hub)
-	tester.Advance(16 * time.Millisecond)
-	if !tester.HasText("Quantum Inspector") || !hasRoleStatusNode(tester) {
-		t.Fatal("数据到达首帧应进入 180ms 骨架交叉淡出")
-	}
 	for range 26 {
 		tester.Advance(16 * time.Millisecond)
+		if hasRoleStatusNode(tester) && tester.HasText("Quantum Inspector") {
+			t.Fatal("市场骨架退场与画廊卡片严禁同帧重叠产生双曝光重影")
+		}
 	}
 	if hasRoleStatusNode(tester) {
-		t.Fatal("超过 180ms 后市场骨架屏应彻底卸载")
+		t.Fatal("交接完成后市场骨架屏应彻底卸载")
+	}
+	if !tester.HasText("Quantum Inspector") {
+		t.Fatalf("市场目录加载完成后应展示 Quantum Inspector，texts=%v", tester.Texts())
 	}
 	if tester.Animating() {
 		t.Fatal("市场卡片揭幕收敛后应严格 0fps 停钟")
@@ -424,12 +430,13 @@ func TestArcGalleryCardThreeBandGeometryHoverRevealAndMarketSkeletonCrossFade(t 
 		t.Fatalf("期望打开 arc-native 详情页，got=%q", openedID)
 	}
 
-	// 5. 模拟详情页 README 加载中 -> 加载完成交叉淡出，同时切深色主题验证零异常。
+	// 5. 模拟详情页 README 慢加载（越过 120ms 宽限期）-> 加载完成原位交接，同时切深色主题验证零异常。
 	hub.Market.ReadmeLoading = "arc-native"
 	SyncHubState(&hub)
 	tester.Frame()
+	tester.Advance(140 * time.Millisecond)
 	if !hasRoleStatusNode(tester) {
-		t.Fatal("详情页 README 加载期应渲染结构化文档骨架屏")
+		t.Fatal("详情页 README 超过 120ms 慢加载期应渲染结构化文档骨架屏")
 	}
 	hub.Market.ReadmeLoading = ""
 	hub.Market.Readmes["arc-native@1.2.0"] = "# Quantum Inspector\n\n已加载完整说明文档。"

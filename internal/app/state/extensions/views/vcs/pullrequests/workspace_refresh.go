@@ -288,6 +288,7 @@ func (ws *prWorkspaceState) commitLoadedList(
 		delete(ws.details, ws.selectedID)
 		ws.reloadDetailSig.Set(ws.reloadDetailSig.Peek() + 1)
 	}
+	ws.saveCacheSnapshot()
 	ws.bump()
 	// 列表拉取完毕后顺带刷新账号态与 AccountErrors / FetchedAtUnix，确保红点与单账号错误横幅同步生效。
 	ws.loadAccounts(callFn, disposed)

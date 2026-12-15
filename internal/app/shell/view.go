@@ -556,18 +556,15 @@ func (a *app) buildMainFrame(palRes ui.Reader[theme.Palette], vs *shellViewState
 				case "ext":
 					turnhost.BuildExtensionsHubPage(&a.App, &a.turnHost)
 				case "rail":
-					ui.DynamicOn(func() [2]float32 {
-						g := vs.geomMemo.Get()
-						return [2]float32{g.frameInnerW, g.stageH}
-					}, func(sz [2]float32) {
-						m := locales.In(ui.Untrack(ui.Current().Locale))
-						if a.extUI != nil && a.extUI.HasRailPage(pk.railID) {
-							ui.Box().Key("plugin-rail-page-"+pk.railID).Style(
-								s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
-								s.Background(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.Shell })),
-							).Children(func() { a.extUI.BuildRailPage(m, pk.railID, sz[0], sz[1]) })
-						}
-					})
+					m := locales.In(ui.Untrack(ui.Current().Locale))
+					if a.extUI != nil && a.extUI.HasRailPage(pk.railID) {
+						// 因为内置原生页经 mountNativeView.box.Size() 响应式更新宽高、外置 HTML 页经 Fill/Grow 弹性铺满，
+						// 所以不再按 frameInnerW/stageH 重建子树，防止拖窗或开关侧栏时反复重建页面。
+						ui.Box().Key("plugin-rail-page-"+pk.railID).Style(
+							s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
+							s.Background(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.Shell })),
+						).Children(func() { a.extUI.BuildRailPage(m, pk.railID, 0, 0) })
+					}
 				default:
 					a.buildStageBodySlot(palRes, vs.stageW, vs.stageFrozen, vs.stageVeilProgress, func() {
 						panelframe.BuildMainStageLayout(&a.App, &a.panels.frame, panelframe.MainStageLayout{

@@ -52,6 +52,7 @@ type managerState struct {
 	termRelays                                                                      map[termRelayKey]*ptyRelay
 	surfaceOverlays                                                                 map[string]surfaceOverlayState
 	surfaceOverlayGuards                                                            map[string][]surfaceOverlayGuard
+	viewCache                                                                       map[viewCacheKey]any
 	overlayGuardSeq                                                                 uint64
 }
 
@@ -65,7 +66,8 @@ func newManagerState() *managerState {
 		instances:       map[string]*surfaceInstance{}, boundPages: map[*mygo.Page]pageBinding{}, heights: map[string]float32{},
 		gestures: map[string]gestureRecord{}, gestureRates: map[string][]time.Time{}, slotMeta: map[string]SlotMeta{},
 		nativeMounts: map[string]string{}, nativeViews: map[NativeViewKey]NativeViewRenderer{}, nativeInstances: map[string]*nativeViewInstance{},
-		termRelays: map[termRelayKey]*ptyRelay{}, surfaceOverlays: map[string]surfaceOverlayState{}, surfaceOverlayGuards: map[string][]surfaceOverlayGuard{},
+		termRelays: map[termRelayKey]*ptyRelay{}, surfaceOverlays: map[string]surfaceOverlayState{},
+		surfaceOverlayGuards: map[string][]surfaceOverlayGuard{}, viewCache: map[viewCacheKey]any{},
 	}
 }
 
@@ -128,6 +130,7 @@ func (m *Manager) ClearNativeMounts(pluginID string) {
 	if clearPluginOverlaysLocked(m.st, pluginID) {
 		changed = true
 	}
+	clearPluginViewCacheLocked(m.st, pluginID)
 	stoppedRelays = detachPluginTermRelaysLocked(m.st, pluginID)
 	m.mu.Unlock()
 	for _, rl := range stoppedRelays {

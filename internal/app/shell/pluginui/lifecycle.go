@@ -271,6 +271,7 @@ func (m *Manager) UnmountPlugin(pluginID string) {
 	}
 	clearPluginGesturesLocked(m.st, pluginID)
 	clearPluginOverlaysLocked(m.st, pluginID)
+	clearPluginViewCacheLocked(m.st, pluginID)
 	if clearPluginSlotMetaLocked(m.st, pluginID) {
 		m.slotMetaVer.Add(1)
 	}
@@ -335,6 +336,7 @@ func (m *Manager) Close() {
 			m.st.gestures, m.st.gestureRates = map[string]gestureRecord{}, map[string][]time.Time{}
 			m.st.nativeInstances = map[string]*nativeViewInstance{}
 			m.st.surfaceOverlays, m.st.surfaceOverlayGuards = map[string]surfaceOverlayState{}, map[string][]surfaceOverlayGuard{}
+			clear(m.st.viewCache)
 		}
 		m.mu.Unlock()
 	}

@@ -5,6 +5,8 @@ package scheduled
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,8 +150,33 @@ type pageState struct {
 	disposed      bool
 }
 
+const scheduledCacheKey = "scheduled-page"
+
+type scheduledSnapshot struct {
+	loaded        bool
+	locale        string
+	tasks         []pluginapi.ScheduledTask
+	sessionStatus map[string]sessionStatusItem
+}
+
 func newPageState(v pluginsurface.View, c *ui.Context) *pageState {
-	backendLocale := ui.NewSignal("")
+	initLocale := ""
+	initLoaded := v.Call == nil
+	initTasks := []pluginapi.ScheduledTask{}
+	initStatus := map[string]sessionStatusItem{}
+	if v.Cache != nil && v.Cache.Load != nil {
+		if raw, ok := v.Cache.Load(scheduledCacheKey); ok {
+			if snap, ok := raw.(scheduledSnapshot); ok && snap.loaded {
+				initLoaded = true
+				initLocale = snap.locale
+				initTasks = slices.Clone(snap.tasks)
+				if len(snap.sessionStatus) > 0 {
+					initStatus = maps.Clone(snap.sessionStatus)
+				}
+			}
+		}
+	}
+	backendLocale := ui.NewSignal(initLocale)
 	initialFocus := parseInitialFocusTaskID(v.InitialContext)
 	return &pageState{
 		view:             v,
@@ -158,7 +185,7 @@ func newPageState(v pluginsurface.View, c *ui.Context) *pageState {
 		scroll:           ui.NewScrollState(),
 		backendLocaleSig: backendLocale,
 		serverNowSig:     ui.NewSignal(int64(0)),
-		initialLoadedSig: ui.NewSignal(v.Call == nil),
+		initialLoadedSig: ui.NewSignal(initLoaded),
 		loadingSig:       ui.NewSignal(false),
 		creatingSig:      ui.NewSignal(false),
 		deletingSig:      ui.NewSignal(false),
@@ -167,13 +194,25 @@ func newPageState(v pluginsurface.View, c *ui.Context) *pageState {
 		dataRevSig:       ui.NewSignal(uint64(0)),
 		openTimeMenuSig:  ui.NewSignal[*openTimeMenu](nil),
 		confirmDeleteSig: ui.NewSignal[*pendingDelete](nil),
-		tasks:            []pluginapi.ScheduledTask{},
-		sessionStatus:    map[string]sessionStatusItem{},
+		tasks:            initTasks,
+		sessionStatus:    initStatus,
 		busyTaskIDs:      make(map[string]int),
 		drafts:           make(map[string]*taskCardDraft),
 		focusTaskID:      initialFocus,
 		pendingAutoRd:    v.Shown == nil || v.Shown.Peek(),
 	}
+}
+
+func (st *pageState) saveCacheSnapshot() {
+	if st == nil || st.view.Cache == nil || st.view.Cache.Save == nil || !st.initialLoadedSig.Peek() {
+		return
+	}
+	st.view.Cache.Save(scheduledCacheKey, scheduledSnapshot{
+		loaded:        true,
+		locale:        st.backendLocaleSig.Peek(),
+		tasks:         slices.Clone(st.tasks),
+		sessionStatus: maps.Clone(st.sessionStatus),
+	})
 }
 
 func (st *pageState) isPageShown() bool {
@@ -216,6 +255,7 @@ func (st *pageState) currentCopy() pageCopy {
 }
 
 func (st *pageState) dispose() {
+	st.saveCacheSnapshot()
 	st.disposed = true
 	for _, d := range st.drafts {
 		d.stopTimers()
@@ -400,6 +440,7 @@ func (st *pageState) applySnapshot(raw json.RawMessage, isList bool, optimisticR
 	}
 
 	st.tasks = tasks
+	st.saveCacheSnapshot()
 	st.dataRevSig.Set(st.dataRevSig.Peek() + 1)
 
 	if st.focusTaskID != "" {

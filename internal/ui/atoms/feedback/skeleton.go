@@ -33,13 +33,14 @@ const (
 
 // SkeletonSpec 描述单个原生骨架屏占位块的尺寸、形态与减弱动效覆盖策略。
 type SkeletonSpec struct {
-	Key       string
-	Shape     SkeletonShape
-	Width     s.Length    // 0 时默认铺满父宽（Circle/Ring 缺省时自动与 Height 等宽）
-	Height    float32     // <=0 时按 Shape 自动选取默认高度
-	Radius    float32     // <=0 时按 Shape 与 theme.Palette 推导圆角
-	RingWidth float32     // 仅 SkeletonRing 生效，<=0 时默认取外径的 16%
-	Reduced   func() bool // 可选外部减弱动效覆盖；自动与当前主题 ReducedOf 叠加
+	Key        string
+	Shape      SkeletonShape
+	Width      s.Length    // 0 时默认铺满父宽（Circle/Ring 缺省时自动与 Height 等宽）
+	Height     float32     // <=0 时按 Shape 自动选取默认高度；FillHeight 为真且 >0 时作为最小高度
+	FillHeight bool        // true 时纵向铺满父容器（Grow(1) + Height(Fill)）
+	Radius     float32     // <=0 时按 Shape 与 theme.Palette 推导圆角
+	RingWidth  float32     // 仅 SkeletonRing 生效，<=0 时默认取外径的 16%
+	Reduced    func() bool // 可选外部减弱动效覆盖；自动与当前主题 ReducedOf 叠加
 }
 
 func resolveSkeletonDims(spec SkeletonSpec) (w s.Length, h float32) {
@@ -98,7 +99,17 @@ func Skeleton(spec SkeletonSpec) ui.Element {
 	}
 
 	w, h := resolveSkeletonDims(spec)
-	attrs := []s.Attr{s.Width(w), s.Height(h)}
+	attrs := []s.Attr{s.Width(w)}
+	if spec.FillHeight {
+		attrs = append(attrs, s.Grow(1), s.Height(s.Fill))
+		if spec.Height > 0 {
+			attrs = append(attrs, s.MinHeight(spec.Height))
+		} else {
+			attrs = append(attrs, s.MinHeight(0))
+		}
+	} else {
+		attrs = append(attrs, s.Height(h))
+	}
 	if spec.Shape == SkeletonCircle || spec.Shape == SkeletonRing {
 		attrs = append(attrs, s.NoShrink(true))
 	}

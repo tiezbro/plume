@@ -25,11 +25,26 @@ type railPageHostTestFixture struct {
 	pageKey      string
 	title        string
 	enabled      bool
+	builds       int
 	shortcutHits int
 	lastPageID   string
-	lastW        float32
-	lastH        float32
+	widthReader  ui.Reader[float32]
+	heightReader ui.Reader[float32]
 	adapter      *pluginui.ExternalUIAdapter
+}
+
+func (f *railPageHostTestFixture) curWidth() float32 {
+	if f == nil || f.widthReader == nil {
+		return 0
+	}
+	return f.widthReader.Peek()
+}
+
+func (f *railPageHostTestFixture) curHeight() float32 {
+	if f == nil || f.heightReader == nil {
+		return 0
+	}
+	return f.heightReader.Peek()
 }
 
 func mountRailPageHostFixture(t *testing.T, h *harness, pluginID, slotID, title string) *railPageHostTestFixture {
@@ -48,13 +63,10 @@ func mountRailPageHostFixture(t *testing.T, h *harness, pluginID, slotID, title 
 		Slot:     pluginapi.UISlotPage,
 		SlotID:   f.slotID,
 	}, func(v pluginsurface.View) {
+		f.builds++
 		f.lastPageID = v.SurfaceID
-		if v.Width != nil {
-			f.lastW = v.Width.Peek()
-		}
-		if v.Height != nil {
-			f.lastH = v.Height.Peek()
-		}
+		f.widthReader = v.Width
+		f.heightReader = v.Height
 		ui.Column().Key("test-rail-page-"+v.SurfaceID).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(8)).Children(func() {
 			ui.Text("RAIL-PAGE-BODY:"+v.SurfaceID).Style(s.FontSize(16), s.TextColor(theme.Peek().Ink))
 			ui.Text("插件独立页正文内容").Style(s.FontSize(13), s.TextColor(theme.Peek().InkMuted))
@@ -144,19 +156,25 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 	if _, found := h.tester.Find("会话操作"); found {
 		t.Fatal("插件独立页开启时应隐藏聊天顶栏会话操作菜单按钮")
 	}
-	if plug.lastPageID != plug.pageKey || plug.lastW < 950 || plug.lastH < 500 {
-		t.Fatalf("BuildRailPage 在侧栏展开时应收到完整右侧主工作区尺寸（不扣除已开面板宽度）：id=%q w=%v h=%v", plug.lastPageID, plug.lastW, plug.lastH)
+	if plug.lastPageID != plug.pageKey || plug.curWidth() < 950 || plug.curHeight() < 500 {
+		t.Fatalf("BuildRailPage 在侧栏展开时应收到完整右侧主工作区尺寸（不扣除已开面板宽度）：id=%q w=%v h=%v", plug.lastPageID, plug.curWidth(), plug.curHeight())
 	}
-	// 1b. 独立页支持按 Cmd+B 随时收起侧栏获得全宽视野，再按 Cmd+B 恢复常驻侧栏。
+	// 1b. 独立页支持按 Cmd+B 随时收起侧栏获得全宽视野，再按 Cmd+B 恢复常驻侧栏，且全程不得销毁重建页面。
 	h.tester.Key(ui.Cmd, ui.KeyB)
 	h.settle()
-	if h.app.SidebarOpen || plug.lastW < 1150 {
-		t.Fatalf("插件独立页按 Cmd+B 应可收起侧栏获得全宽工作区：open=%v w=%v", h.app.SidebarOpen, plug.lastW)
+	if h.app.SidebarOpen || plug.curWidth() < 1150 {
+		t.Fatalf("插件独立页按 Cmd+B 应可收起侧栏获得全宽工作区：open=%v w=%v", h.app.SidebarOpen, plug.curWidth())
+	}
+	if plug.builds != 1 {
+		t.Fatalf("侧栏收起动画期间插件独立页严禁销毁重建，got builds=%d", plug.builds)
 	}
 	h.tester.Key(ui.Cmd, ui.KeyB)
 	h.settle()
 	if !h.app.SidebarOpen {
 		t.Fatal("插件独立页再次按 Cmd+B 应重新展开常驻侧栏")
+	}
+	if plug.builds != 1 {
+		t.Fatalf("侧栏展开后插件独立页严禁销毁重建，got builds=%d", plug.builds)
 	}
 
 	// 2. 窄窗下展开侧栏不应弹出侧栏抽屉遮挡插件独立页。

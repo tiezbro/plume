@@ -42,6 +42,7 @@ func BuildSidebarWithDeps(v pluginsurface.View, deps SidebarDeps) {
 	r := theme.Reader()
 	ic := prWSParseInitContext(v.InitialContext)
 	ws := acquirePRWorkspace(prWSWindowKey(v, ic), ic.Query)
+	ws.hydrateCache(v.Cache)
 	ws.applyInitFilters(ic)
 
 	kp := ic.KeyPrefix
@@ -106,8 +107,10 @@ func BuildSidebarWithDeps(v pluginsurface.View, deps SidebarDeps) {
 			}
 			if !ws.listLoaded && !ws.listLoading {
 				ws.loadList(false, prWSWallNow(c), v.Call, isDisposed)
+			} else if ws.listLoaded {
+				ws.maybeStaleOrOfflineRefresh(c, v.Call, isDisposed)
 			}
-			if !ws.accountsKnown {
+			if !ws.accountsLoading {
 				ws.loadAccounts(v.Call, isDisposed)
 			}
 		})
@@ -175,7 +178,6 @@ func BuildSidebarWithDeps(v pluginsurface.View, deps SidebarDeps) {
 						st := listSnapMemo.Get()
 						return st.hasAccts && st.loading && !ws.listLoaded && st.totalVisible == 0
 					},
-					OverlayBg: func(cur theme.Palette) s.Color { return cur.Sidebar },
 					Skeleton: func() {
 						buildPRSidebarSkeleton(kp + "pr-sidebar-sk")
 					},

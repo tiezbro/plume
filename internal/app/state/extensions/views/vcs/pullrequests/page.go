@@ -34,6 +34,7 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 	r := theme.Reader()
 	ic := prWSParseInitContext(v.InitialContext)
 	ws := acquirePRWorkspace(prWSWindowKey(v, ic), ic.Query)
+	ws.hydrateCache(v.Cache)
 	ws.ensureDiffCache(deps)
 	ws.applyInitFilters(ic)
 
@@ -139,8 +140,11 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 			}
 			if !ws.listLoaded && !ws.listLoading {
 				ws.loadList(false, prWSWallNow(c), v.Call, isDisposed)
+			} else if ws.listLoaded {
+				ws.maybeStaleOrOfflineRefresh(c, v.Call, isDisposed)
 			}
-			if !ws.accountsKnown {
+			// 无论是否命中缓存快照，均在后台静默校验账号列表（去重同帧侧栏并发拉取）以保证与设置页一致。
+			if !ws.accountsLoading {
 				ws.loadAccounts(v.Call, isDisposed)
 			}
 			if ws.selectedID != "" {

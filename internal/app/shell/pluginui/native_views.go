@@ -519,6 +519,7 @@ func (m *Manager) buildNativeView(nvCtx NativeViewContext, mountSeq uint64, uiCt
 		return m.IssueGesture(pluginID, curGen, surfaceID, mountSeq, actionID, targetID)
 	}
 
+	cacheGen := firstNonEmptyStr(nvCtx.Generation, "gen0")
 	return pluginsurface.View{
 		PluginID:           pluginID,
 		SlotID:             slotID,
@@ -541,6 +542,7 @@ func (m *Manager) buildNativeView(nvCtx NativeViewContext, mountSeq uint64, uiCt
 		Call:               callFn,
 		Subscribe:          subscribeFn,
 		Gesture:            gestureFn,
+		Cache:              m.bindViewCache(pluginID, cacheGen, windowID),
 	}
 }
 
