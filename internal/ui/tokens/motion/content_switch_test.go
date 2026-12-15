@@ -32,24 +32,47 @@ func TestEaseEnterMonotonicAndCrispStart(t *testing.T) {
 }
 
 func TestContentRevealDirectionInterruptReducedAndZeroFPS(t *testing.T) {
+	// 1. 验证默认「清透」方案：零位移、高起手透明度 0.84、140ms 收敛至稳态 0fps。
+	var clearRev *ContentReveal
+	ttClear := ui.NewTester(func() {
+		clearRev = NewContentReveal(RevealContent)
+		ui.Box().Style(s.Width(200), s.Height(100), clearRev.Attr())
+	}, 240, 140)
+	ttClear.Frame()
+	if clearRev.Alpha() != 1 || clearRev.OffsetY() != 0 || clearRev.Scale() != 1 || ttClear.Animating() {
+		t.Fatalf("initial clear state must be settled 0fps: alpha=%v y=%v scale=%v anim=%v",
+			clearRev.Alpha(), clearRev.OffsetY(), clearRev.Scale(), ttClear.Animating())
+	}
+	clearRev.Trigger(+1, false)
+	if a0 := clearRev.Alpha(); a0 < 0.82 || a0 > 0.86 {
+		t.Fatalf("default clear start alpha = %.3f, expected ~0.84", a0)
+	}
+	if y0 := clearRev.OffsetY(); y0 != 0 {
+		t.Fatalf("default clear must keep zero Y offset, got %.2f", y0)
+	}
+	for range 12 {
+		ttClear.Advance(16 * time.Millisecond)
+	}
+	if !clearRev.Settled() || ttClear.Animating() {
+		t.Fatalf("default clear must settle to 0fps within 192ms: settled=%v anim=%v", clearRev.Settled(), ttClear.Animating())
+	}
+
+	// 2. 使用「轻息」方案显式夹具验证方向感知（±2 DIP）、单调无过冲、打断不跌暗与 ReduceMotion 瞬切。
 	var rev *ContentReveal
+	breatheSig := ui.NewSignal(Resolve(Preset(PresetBreathe), false))
 	tt := ui.NewTester(func() {
+		Bind(breatheSig)
 		rev = NewContentReveal(RevealContent)
 		ui.Box().Style(s.Width(200), s.Height(100), rev.Attr())
 	}, 240, 140)
+	tt.Frame()
 
-	// 首次挂载稳态静止、0fps。
-	if rev.Alpha() != 1 || rev.OffsetY() != 0 || tt.Animating() {
-		t.Fatalf("initial state must be settled 0fps: alpha=%v y=%v animating=%v", rev.Alpha(), rev.OffsetY(), tt.Animating())
-	}
-
-	// 向下切入：dir=+1 从 +6px 微升至 0，透明度从 0.28 单调升至 1.0 且在 224ms 内收敛 >= 0.99。
 	rev.Trigger(+1, false)
-	if a0 := rev.Alpha(); a0 < 0.25 || a0 > 0.35 {
-		t.Fatalf("Trigger(+1) start alpha = %.3f, expected ~0.28", a0)
+	if a0 := rev.Alpha(); a0 < 0.74 || a0 > 0.78 {
+		t.Fatalf("breathe Trigger(+1) start alpha = %.3f, expected ~0.76", a0)
 	}
-	if y0 := rev.OffsetY(); y0 < 5.5 || y0 > 6.5 {
-		t.Fatalf("Trigger(+1) start Y = %.2f, expected +6.0", y0)
+	if y0 := rev.OffsetY(); y0 < 1.8 || y0 > 2.2 {
+		t.Fatalf("breathe Trigger(+1) start Y = %.2f, expected +2.0", y0)
 	}
 	prevA := rev.Alpha()
 	for frame := 1; frame <= 14; frame++ {
@@ -59,35 +82,43 @@ func TestContentRevealDirectionInterruptReducedAndZeroFPS(t *testing.T) {
 			t.Fatalf("alpha regressed at frame %d: prev=%.3f cur=%.3f", frame, prevA, a)
 		}
 		prevA = a
-	}
-	if rev.Alpha() < 0.99 {
-		t.Fatalf("224ms 后 Opacity 应收敛 >= 0.99，got=%.3f", rev.Alpha())
-	}
-	// 再推进至弹簧完全静默，确认 0fps 停钟且无过冲（OffsetY 不应穿过 0 变负）。
-	for range 20 {
-		tt.Advance(16 * time.Millisecond)
-		if y := rev.OffsetY(); y < -0.1 {
-			t.Fatalf("zero-bounce spring must not overshoot below 0, got y=%.3f", y)
+		if y := rev.OffsetY(); y < -0.05 {
+			t.Fatalf("breathe must not overshoot below 0, got y=%.3f", y)
 		}
 	}
 	if !rev.Settled() || tt.Animating() {
 		t.Fatalf("converged ContentReveal must stop animating (0fps): settled=%v anim=%v y=%.3f", rev.Settled(), tt.Animating(), rev.OffsetY())
 	}
 
-	// 向上切回 + 中途高速打断：dir=-1 从 -6px 落定至 0。
+	// 推进超过快速切页窗口后测试向上切回（dir=-1 → -2 DIP）与中途打断（不跌暗）。
+	tt.Advance(120 * time.Millisecond)
 	rev.Trigger(-1, false)
-	if rev.OffsetY() > -5.5 {
-		t.Fatalf("Trigger(-1) start Y = %.2f, expected -6.0", rev.OffsetY())
+	if rev.OffsetY() > -1.8 {
+		t.Fatalf("Trigger(-1) start Y = %.2f, expected -2.0", rev.OffsetY())
 	}
-	tt.Advance(32 * time.Millisecond)
+	tt.Advance(96 * time.Millisecond)
+	midAlpha := rev.Alpha()
 	rev.Trigger(+1, false)
-	if rev.OffsetY() < 5.5 {
-		t.Fatalf("interrupted Trigger(+1) should immediately restart from +6.0, got %.2f", rev.OffsetY())
+	if rev.Alpha() < midAlpha-0.01 {
+		t.Fatalf("interrupted Trigger should not drop alpha below current %.3f, got %.3f", midAlpha, rev.Alpha())
 	}
 
-	// ReduceMotion 瞬切零帧落定。
+	// 3. 热切至「聚焦」方案并按容器尺寸触发中心安全缩放。
+	breatheSig.Set(Resolve(Preset(PresetFocus), false))
+	tt.Frame()
+	tt.Advance(120 * time.Millisecond)
+	rev.TriggerWithSize(+1, false, 800, 600)
+	if rev.OffsetY() != 0 {
+		t.Fatalf("focus must keep zero Y offset, got %.2f", rev.OffsetY())
+	}
+	if sc := rev.Scale(); sc < 0.99 || sc >= 1.0 {
+		t.Fatalf("focus start scale expected ~0.995, got %.4f", sc)
+	}
+
+	// 4. ReduceMotion 瞬切零帧落定。
 	rev.Trigger(+1, true)
-	if rev.Alpha() != 1 || rev.OffsetY() != 0 || !rev.Settled() {
-		t.Fatalf("reduced trigger must snap immediately: alpha=%v y=%v settled=%v", rev.Alpha(), rev.OffsetY(), rev.Settled())
+	if rev.Alpha() != 1 || rev.OffsetY() != 0 || rev.Scale() != 1 || !rev.Settled() {
+		t.Fatalf("reduced trigger must snap immediately: alpha=%v y=%v scale=%v settled=%v",
+			rev.Alpha(), rev.OffsetY(), rev.Scale(), rev.Settled())
 	}
 }

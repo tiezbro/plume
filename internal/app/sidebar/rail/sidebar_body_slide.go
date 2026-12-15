@@ -12,6 +12,7 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -108,6 +109,9 @@ func resolveSidebarNavOrder(activeID string, topNav, list, catalog []sidebarShor
 
 // syncTarget 更新过渡目标并在主体真正切换时启动或平滑打断动画；同主体切换仅同步顺序索引不触发位移。
 func (st *sidebarBodySlideState) syncTarget(next sidebarBodyTarget, nextOrder int, sidebarW float32, reduced bool) {
+	if prof := motion.Peek(); prof.Reduced || prof.Instant {
+		reduced = true
+	}
 	if !st.initialized {
 		st.initialized = true
 		st.current = next

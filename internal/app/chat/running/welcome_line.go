@@ -14,6 +14,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -102,10 +103,13 @@ func (a *view) buildWelcomeLine(
 				}
 				if !ui.Untrack(readRed) && !pal.Peek().Animating && draft.WelcomeLineAnimatedKey != key {
 					draft.WelcomeLineAnimatedKey = key
-					anim.AnimateFrom(line, s.Transform{}, s.Transform{}, 0, 1, ui.Animation{
-						Duration: anim.PlumeDurationSlow,
-						Ease:     anim.EasePlumeOut,
-					})
+					prof := motion.Peek()
+					if !prof.Reduced && !prof.Instant && prof.Content.Duration > 0 {
+						anim.AnimateFrom(line, s.Transform{}, s.Transform{}, prof.Content.StartAlpha, 1, ui.Animation{
+							Duration: prof.Content.Duration,
+							Ease:     motion.Curve(prof.Content.Curve),
+						})
+					}
 				}
 			})
 		})

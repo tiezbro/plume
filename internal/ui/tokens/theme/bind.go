@@ -398,37 +398,94 @@ func ReducedOf(r ui.Reader[Palette]) func() bool {
 	}
 }
 
-// HoverOf 基于指定读取器返回自动跟随主题动画期的标准 120ms 悬停过渡属性。
+// ControlMotionEnabled 返回当前作用域与窗口是否允许播放控件/图标微动效（供 atoms/action 零白名单扩张复用）。
+func ControlMotionEnabled(r ui.Reader[Palette], reducedFn func() bool) func() bool {
+	mr := motion.Reader()
+	if r != nil {
+		if sr, ok := r.(staticPaletteReader); ok {
+			if sr.p.Reduced {
+				return func() bool { return false }
+			}
+			return func() bool {
+				mp := mr.Get()
+				return !mp.Reduced && !mp.Instant && mp.Feedback.IconMotion
+			}
+		}
+		return func() bool {
+			if r.Get().Reduced {
+				return false
+			}
+			mp := mr.Get()
+			return !mp.Reduced && !mp.Instant && mp.Feedback.IconMotion
+		}
+	}
+	return func() bool {
+		if reducedFn != nil && reducedFn() {
+			return false
+		}
+		mp := mr.Get()
+		return !mp.Reduced && !mp.Instant && mp.Feedback.IconMotion
+	}
+}
+
+// HoverOf 基于指定读取器返回自动跟随主题动画期与全局控件反馈规则的悬停过渡属性。
 func HoverOf(r ui.Reader[Palette]) s.Attr {
 	if r == nil {
 		r = Reader()
 	}
-	if sr, ok := r.(staticPaletteReader); ok {
-		return HoverAttr(sr.p.Animating || sr.p.Reduced)
-	}
-	return s.Dynamic(func() s.Attr {
-		cur := r.Get()
-		return HoverAttr(cur.Animating || cur.Reduced)
-	})
-}
-
-// HoverWithOf 基于指定读取器返回自动跟随主题动画期的自定义交互过渡属性。
-func HoverWithOf(r ui.Reader[Palette], sp motion.Spec) s.Attr {
-	if r == nil {
-		r = Reader()
-	}
+	mr := motion.Reader()
 	if sr, ok := r.(staticPaletteReader); ok {
 		if sr.p.Reduced {
 			return ui.Animate(nil)
 		}
-		return HoverWithAttr(sp, sr.p.Animating)
+		return s.Dynamic(func() s.Attr {
+			mp := mr.Get()
+			return motion.InteractiveTransitionWithProfile(mp, sr.p.Animating, false)
+		})
 	}
 	return s.Dynamic(func() s.Attr {
 		cur := r.Get()
 		if cur.Reduced {
 			return ui.Animate(nil)
 		}
-		return HoverWithAttr(sp, cur.Animating)
+		mp := mr.Get()
+		return motion.InteractiveTransitionWithProfile(mp, cur.Animating, false)
+	})
+}
+
+// HoverWithOf 基于指定读取器返回自动跟随主题动画期与全局控件反馈规则的自定义交互过渡属性。
+func HoverWithOf(r ui.Reader[Palette], sp motion.Spec) s.Attr {
+	if r == nil {
+		r = Reader()
+	}
+	mr := motion.Reader()
+	applyProfile := func(base motion.Spec, mp motion.Profile, animating bool) s.Attr {
+		if mp.Reduced || mp.Instant || mp.Feedback.Hover <= 0 {
+			return ui.Animate(nil)
+		}
+		scaled := base
+		if scaled.Transition.Animation.Duration > 0 {
+			scaled.Transition.Animation.Duration = mp.Feedback.Hover
+		}
+		if mp.Feedback.PressScale >= 0.999 {
+			scaled.Transition.Pose = false
+		}
+		return HoverWithAttr(scaled, animating)
+	}
+	if sr, ok := r.(staticPaletteReader); ok {
+		if sr.p.Reduced {
+			return ui.Animate(nil)
+		}
+		return s.Dynamic(func() s.Attr {
+			return applyProfile(sp, mr.Get(), sr.p.Animating)
+		})
+	}
+	return s.Dynamic(func() s.Attr {
+		cur := r.Get()
+		if cur.Reduced {
+			return ui.Animate(nil)
+		}
+		return applyProfile(sp, mr.Get(), cur.Animating)
 	})
 }
 

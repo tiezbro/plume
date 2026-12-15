@@ -124,7 +124,7 @@ func buildEffectControlsArea(c *ui.Context, m locales.Messages, st *State) {
 	ui.Row().Key("stream-controls-body").Style(
 		s.Width(s.Fill), s.Wrap(true), s.Align(s.Start), s.GapX(24), s.GapY(16),
 	).Children(func() {
-		// 左栏：当前效果大标题、两行说明、▷ 重播按钮与 ↻ 重置当前效果按钮。
+		// 左栏：当前效果大标题、两行说明与 ▷ 重播按钮（恢复默认统一由页头承担，避免同上下文冗余按钮）。
 		ui.Column().Key("stream-controls-left").Style(
 			s.Grow(1), s.Basis(196), s.MinWidth(180), s.MaxWidth(232), s.Gap(10),
 		).Children(func() {
@@ -145,9 +145,6 @@ func buildEffectControlsArea(c *ui.Context, m locales.Messages, st *State) {
 			ui.Row().Key("stream-actions-row").Style(s.Align(s.Center), s.Gap(8), s.Margin(4, 0, 0, 0)).Children(func() {
 				buildTuningActionButton("stream-btn-replay", m.SettingsStreamingReplay(), icons.PlayOutline, m.SettingsStreamingReplay(), func() {
 					st.StartReplay(c, m, true)
-				})
-				buildTuningIconButton("stream-btn-reset-effect", m.SettingsStreamingResetEffect(), icons.RotateCcw, func() {
-					st.ResetCurrentEffect(c, m)
 				})
 			})
 		})
@@ -199,40 +196,6 @@ func buildTuningActionButton(key, text string, icon *ui.SVG, ariaLabel string, o
 	})
 }
 
-func buildTuningIconButton(key, ariaLabel string, icon *ui.SVG, onClick func()) {
-	r := theme.Reader()
-	iconCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	primitive.ClickableBox(primitive.ClickableBoxSpec{
-		Key:                  key,
-		Label:                func() string { return ariaLabel },
-		TooltipFallbackLabel: true,
-		Tone:                 primitive.ToneBare,
-		CustomRadius:         8,
-		Width:                28,
-		Height:               28,
-		Align:                s.Center,
-		Justify:              s.Center,
-		ShrinkZero:           true,
-		PressScale:           0.96,
-		ExtraStyle: []s.Attr{
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg := s.RGB(246, 247, 250).Mix(s.RGBA(255, 255, 255, 0.08), cur.DarkMix)
-				hoverBg := s.RGB(238, 240, 245).Mix(s.RGBA(255, 255, 255, 0.14), cur.DarkMix)
-				bd := s.RGBA(15, 23, 42, 0.08).Mix(s.RGBA(255, 255, 255, 0.12), cur.DarkMix)
-				return s.Of(
-					s.Background(bg),
-					s.BorderWidth(1), s.BorderColor(bd),
-					s.Hover(s.Background(hoverBg)),
-				)
-			}),
-		},
-		OnClick: onClick,
-		Children: func(_ primitive.InteractiveState) {
-			ui.Icon(icon).Style(s.Width(13), s.Height(13), s.TextColor(iconCol))
-		},
-	})
-}
-
 func buildEffectSpecificSliders(c *ui.Context, m locales.Messages, st *State, eff markdown.StreamEffectKind) {
 	charsUnit := m.SettingsStreamingUnitChars()
 	eachUnit := m.SettingsStreamingUnitEach()
@@ -250,176 +213,82 @@ func buildEffectSpecificSliders(c *ui.Context, m locales.Messages, st *State, ef
 	}
 	fmtEach := func(v float64) string { return fmt.Sprintf("%d %s", int(math.Round(v)), eachUnit) }
 
+	bindSlider := func(key, label string, minV, maxV, step, defVal float64, read func() float64, format func(float64) string, mutate func(*markdown.StreamTextConfig, float64)) {
+		buildTuningSliderRow(tuningSliderSpec{
+			Key: key, Label: label,
+			Min: minV, Max: maxV, Step: step, DefaultVal: defVal,
+			ReadVal: read, ResetGen: st.resetGenSig, FormatVal: format,
+			OnPreview: func(v float64) {
+				cfg := st.cfgSig.Peek()
+				mutate(&cfg, v)
+				st.PreviewConfig(c, m, cfg)
+			},
+			OnCommit: func(v float64) {
+				cfg := st.cfgSig.Peek()
+				mutate(&cfg, v)
+				st.CommitConfig(c, m, cfg)
+			},
+		})
+	}
+
 	ui.Column().Key("stream-params-"+string(eff)).Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		switch eff {
 		case markdown.StreamEffectSoftEdge:
 			def := markdown.DefaultSoftEdgeParams()
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "se-edge", Label: m.SettingsStreamingParamEdge(),
-				Min: 2, Max: 40, Step: 1, DefaultVal: float64(def.Edge),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().SoftEdge.Edge) },
-				FormatVal: fmtChars,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.SoftEdge.Edge = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "se-tint", Label: m.SettingsStreamingParamTint(),
-				Min: 0, Max: 100, Step: 1, DefaultVal: float64(def.Tint),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().SoftEdge.Tint) },
-				FormatVal: fmtPct,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.SoftEdge.Tint = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "se-colours", Label: m.SettingsStreamingParamColours(),
-				Min: 0, Max: 240, Step: 1, DefaultVal: float64(def.Colours),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().SoftEdge.Colours) },
-				FormatVal: fmtDeg,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.SoftEdge.Colours = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
+			bindSlider("se-edge", m.SettingsStreamingParamEdge(), 2, 40, 1, float64(def.Edge),
+				func() float64 { return float64(st.cfgSig.Get().SoftEdge.Edge) }, fmtChars,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.SoftEdge.Edge = int(math.Round(v)) })
+			bindSlider("se-tint", m.SettingsStreamingParamTint(), 0, 100, 1, float64(def.Tint),
+				func() float64 { return float64(st.cfgSig.Get().SoftEdge.Tint) }, fmtPct,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.SoftEdge.Tint = int(math.Round(v)) })
+			bindSlider("se-colours", m.SettingsStreamingParamColours(), 0, 240, 1, float64(def.Colours),
+				func() float64 { return float64(st.cfgSig.Get().SoftEdge.Colours) }, fmtDeg,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.SoftEdge.Colours = int(math.Round(v)) })
 
 		case markdown.StreamEffectDecode:
 			def := markdown.DefaultDecodeParams()
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "dec-tail", Label: m.SettingsStreamingParamTail(),
-				Min: 2, Max: 30, Step: 1, DefaultVal: float64(def.Tail),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().Decode.Tail) },
-				FormatVal: fmtChars,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.Decode.Tail = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "dec-flicker", Label: m.SettingsStreamingParamFlicker(),
-				Min: 20, Max: 200, Step: 5, DefaultVal: float64(def.Flicker),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().Decode.Flicker) },
-				FormatVal: fmtMs,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.Decode.Flicker = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "dec-strength", Label: m.SettingsStreamingParamStrength(),
-				Min: 10, Max: 100, Step: 1, DefaultVal: float64(def.Strength),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().Decode.Strength) },
-				FormatVal: fmtPct,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.Decode.Strength = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
+			bindSlider("dec-tail", m.SettingsStreamingParamTail(), 2, 30, 1, float64(def.Tail),
+				func() float64 { return float64(st.cfgSig.Get().Decode.Tail) }, fmtChars,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.Decode.Tail = int(math.Round(v)) })
+			bindSlider("dec-flicker", m.SettingsStreamingParamFlicker(), 20, 200, 5, float64(def.Flicker),
+				func() float64 { return float64(st.cfgSig.Get().Decode.Flicker) }, fmtMs,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.Decode.Flicker = int(math.Round(v)) })
+			bindSlider("dec-strength", m.SettingsStreamingParamStrength(), 10, 100, 1, float64(def.Strength),
+				func() float64 { return float64(st.cfgSig.Get().Decode.Strength) }, fmtPct,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.Decode.Strength = int(math.Round(v)) })
 
 		case markdown.StreamEffectPixelTrail:
 			def := markdown.DefaultPixelTrailParams()
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "px-width", Label: m.SettingsStreamingParamWidth(),
-				Min: 1, Max: 12, Step: 1, DefaultVal: float64(def.Width),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().PixelTrail.Width) },
-				FormatVal: fmtChars,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.PixelTrail.Width = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "px-pixel", Label: m.SettingsStreamingParamPixel(),
-				Min: 1, Max: 5, Step: 1, DefaultVal: float64(def.Pixel),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().PixelTrail.Pixel) },
-				FormatVal: fmtPxInt,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.PixelTrail.Pixel = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "px-tone", Label: m.SettingsStreamingParamTone(),
-				Min: 10, Max: 100, Step: 1, DefaultVal: float64(def.Tone),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().PixelTrail.Tone) },
-				FormatVal: fmtPct,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.PixelTrail.Tone = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "px-particles", Label: m.SettingsStreamingParamParticles(),
-				Min: 0, Max: 8, Step: 1, DefaultVal: float64(def.Particles),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().PixelTrail.Particles) },
-				FormatVal: fmtEach,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.PixelTrail.Particles = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
+			bindSlider("px-width", m.SettingsStreamingParamWidth(), 1, 12, 1, float64(def.Width),
+				func() float64 { return float64(st.cfgSig.Get().PixelTrail.Width) }, fmtChars,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.PixelTrail.Width = int(math.Round(v)) })
+			bindSlider("px-pixel", m.SettingsStreamingParamPixel(), 1, 5, 1, float64(def.Pixel),
+				func() float64 { return float64(st.cfgSig.Get().PixelTrail.Pixel) }, fmtPxInt,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.PixelTrail.Pixel = int(math.Round(v)) })
+			bindSlider("px-tone", m.SettingsStreamingParamTone(), 10, 100, 1, float64(def.Tone),
+				func() float64 { return float64(st.cfgSig.Get().PixelTrail.Tone) }, fmtPct,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.PixelTrail.Tone = int(math.Round(v)) })
+			bindSlider("px-particles", m.SettingsStreamingParamParticles(), 0, 8, 1, float64(def.Particles),
+				func() float64 { return float64(st.cfgSig.Get().PixelTrail.Particles) }, fmtEach,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.PixelTrail.Particles = int(math.Round(v)) })
 
 		case markdown.StreamEffectBlurIn:
 			def := markdown.DefaultBlurInParams()
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "blur-duration", Label: m.SettingsStreamingParamDuration(),
-				Min: 100, Max: 1200, Step: 25, DefaultVal: float64(def.Duration),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().BlurIn.Duration) },
-				FormatVal: fmtMs,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.BlurIn.Duration = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "blur-radius", Label: m.SettingsStreamingParamBlur(),
-				Min: 0, Max: 8, Step: 0.5, DefaultVal: def.Blur,
-				ReadVal:   func() float64 { return st.cfgSig.Get().BlurIn.Blur },
-				FormatVal: fmtPxHalf,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.BlurIn.Blur = v
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
+			bindSlider("blur-duration", m.SettingsStreamingParamDuration(), 100, 1200, 25, float64(def.Duration),
+				func() float64 { return float64(st.cfgSig.Get().BlurIn.Duration) }, fmtMs,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.BlurIn.Duration = int(math.Round(v)) })
+			bindSlider("blur-radius", m.SettingsStreamingParamBlur(), 0, 8, 0.5, def.Blur,
+				func() float64 { return st.cfgSig.Get().BlurIn.Blur }, fmtPxHalf,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.BlurIn.Blur = v })
 
 		case markdown.StreamEffectRise:
 			def := markdown.DefaultRiseParams()
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "rise-duration", Label: m.SettingsStreamingParamDuration(),
-				Min: 100, Max: 1200, Step: 25, DefaultVal: float64(def.Duration),
-				ReadVal:   func() float64 { return float64(st.cfgSig.Get().Rise.Duration) },
-				FormatVal: fmtMs,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.Rise.Duration = int(math.Round(v))
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
-			buildTuningSliderRow(tuningSliderSpec{
-				Key: "rise-distance", Label: m.SettingsStreamingParamDistance(),
-				Min: 0, Max: 10, Step: 0.5, DefaultVal: def.Distance,
-				ReadVal:   func() float64 { return st.cfgSig.Get().Rise.Distance },
-				FormatVal: fmtPxHalf,
-				OnChange: func(v float64) {
-					cfg := st.cfgSig.Peek()
-					cfg.Rise.Distance = v
-					st.ApplyConfig(c, m, cfg, false, true)
-				},
-			})
+			bindSlider("rise-duration", m.SettingsStreamingParamDuration(), 100, 1200, 25, float64(def.Duration),
+				func() float64 { return float64(st.cfgSig.Get().Rise.Duration) }, fmtMs,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.Rise.Duration = int(math.Round(v)) })
+			bindSlider("rise-distance", m.SettingsStreamingParamDistance(), 0, 10, 0.5, def.Distance,
+				func() float64 { return st.cfgSig.Get().Rise.Distance }, fmtPxHalf,
+				func(cfg *markdown.StreamTextConfig, v float64) { cfg.Rise.Distance = v })
 		}
 	})
 }
@@ -451,11 +320,17 @@ func buildCommonControls(c *ui.Context, m locales.Messages, st *State) {
 		Key: "speed", Label: m.SettingsStreamingParamSpeed(),
 		Min: 20, Max: 300, Step: 5, DefaultVal: 110,
 		ReadVal:   func() float64 { return float64(st.cfgSig.Get().ActiveSpeed()) },
+		ResetGen:  st.resetGenSig,
 		FormatVal: func(v float64) string { return fmt.Sprintf("%d %s", int(math.Round(v)), speedUnit) },
-		OnChange: func(v float64) {
+		OnPreview: func(v float64) {
 			cfg := st.cfgSig.Peek()
 			setActiveSpeed(&cfg, int(math.Round(v)))
-			st.ApplyConfig(c, m, cfg, false, true)
+			st.PreviewConfig(c, m, cfg)
+		},
+		OnCommit: func(v float64) {
+			cfg := st.cfgSig.Peek()
+			setActiveSpeed(&cfg, int(math.Round(v)))
+			st.CommitConfig(c, m, cfg)
 		},
 	})
 }

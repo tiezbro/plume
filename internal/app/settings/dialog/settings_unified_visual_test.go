@@ -96,11 +96,15 @@ func TestSettingsUnifiedSystemSnapshots(t *testing.T) {
 	switchTo(state.SecGeneral, false, "zh-Hans", 2)
 	save("03_dialog_general_light_zh.png")
 
-	// 4. 外观设置页（浅色中文 & 深色中文）：验证圆润高定三张界面主题缩略图卡、配色预设与图标左轨。
+	// 4. 外观设置页与交互动效页（浅色中文 & 深色中文）：验证圆润主题卡、交互动效微型工作台与丝滑调参台。
 	switchTo(state.SecAppearance, false, "zh-Hans", 2)
 	save("04_dialog_appearance_light_zh.png")
 	switchTo(state.SecAppearance, true, "zh-Hans", 2)
 	save("09_dialog_appearance_dark_zh.png")
+	switchTo(state.SecMotion, false, "zh-Hans", 4)
+	save("10_dialog_motion_light_zh.png")
+	switchTo(state.SecMotion, true, "zh-Hans", 4)
+	save("11_dialog_motion_dark_zh.png")
 
 	// 5. 默认模型页（深色中文）：统一页头 + 图标引导 + 下拉框对比度。
 	switchTo(state.SecDefaultModels, true, "zh-Hans", 2)

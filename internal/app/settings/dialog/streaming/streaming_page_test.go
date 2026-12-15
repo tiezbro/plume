@@ -189,16 +189,16 @@ func TestStreamingSettingsPageFullInteractiveFlow(t *testing.T) {
 	}
 	riseDistanceBeforeReset := stored.Rise.Distance
 
-	// 6. 点击 ↻ 单效果重置按钮：仅重置 Blur in，不影响 Rise 已调过的参数。
-	if err := tt.Click(m.SettingsStreamingResetEffect()); err != nil {
-		t.Fatalf("点击单效果重置失败: %v", err)
+	// 6. 确认多余的无文字单效果重置按钮已被移除；点击「重播」仅重播预览且不改动已保存参数。
+	if _, exists := tt.Find("恢复当前效果默认值"); exists {
+		t.Fatalf("左栏不应再存在多余的单效果重置按钮")
+	}
+	if err := tt.Click(m.SettingsStreamingReplay()); err != nil {
+		t.Fatalf("点击重播按钮失败: %v", err)
 	}
 	tt.Frame()
-	if stored.BlurIn != markdown.DefaultBlurInParams() {
-		t.Fatalf("单效果重置后 BlurIn 应恢复默认，got=%+v", stored.BlurIn)
-	}
-	if stored.Rise.Distance != riseDistanceBeforeReset {
-		t.Fatalf("单效果重置不应影响 Rise 参数：want=%v got=%v", riseDistanceBeforeReset, stored.Rise.Distance)
+	if stored.BlurIn.Blur != blurAfterKey || stored.Rise.Distance != riseDistanceBeforeReset {
+		t.Fatalf("点击重播不应改动参数：blur=%v rise=%v", stored.BlurIn.Blur, stored.Rise.Distance)
 	}
 
 	// 7. 依次点击全部 5 款流式等待指示器预览卡并验证持久化，再点击页头「恢复默认」回到 BlurIn + Brand。
@@ -229,8 +229,8 @@ func TestStreamingSettingsPageFullInteractiveFlow(t *testing.T) {
 	if stored != markdown.DefaultStreamTextConfig() {
 		t.Fatalf("全量重置后配置应完全恢复默认（BlurIn+Brand），got=%+v", stored)
 	}
-	if len(toasts) < 2 {
-		t.Fatalf("单效果重置与全量重置应各触发一次 Toast，got=%v", toasts)
+	if len(toasts) < 1 {
+		t.Fatalf("页头全量重置应触发 Toast，got=%v", toasts)
 	}
 
 	// 8. 切换深色主题 + 开启减弱动效模式，推进帧并校验零响应式诊断异常。
@@ -270,6 +270,73 @@ func TestStreamingSettingsPageDeactivateStopsTimers(t *testing.T) {
 	if st.phaseSig.Peek() != snapPhase || st.previewTextSig.Peek() != snapText {
 		t.Fatalf("Deactivate 后预览定时器应全部取消，phase=%v->%v text=%q->%q",
 			snapPhase, st.phaseSig.Peek(), snapText, st.previewTextSig.Peek())
+	}
+	assertCleanReactive(t, tt)
+}
+
+func TestStreamingSliderDragSmoothAndSingleSave(t *testing.T) {
+	st := NewState()
+	stored := markdown.DefaultStreamTextConfig()
+	saveCount := 0
+	m := locales.In("zh-Hans")
+	p := theme.Compute(false, s.RGB(59, 130, 246), 0)
+
+	tt := ui.NewTester(func() {
+		theme.With(p, func() {
+			BuildPage(m, st, Host{
+				ReadConfig: func() markdown.StreamTextConfig { return stored },
+				SaveConfig: func(cfg markdown.StreamTextConfig) {
+					stored = cfg
+					saveCount++
+				},
+			})
+		})
+	}, 780, 900)
+
+	tt.Frame()
+	tt.Frame()
+
+	// 通过点击一次「模糊半径」控件定位滑块坐标（取滑块实际位置，跳过左侧标签）。
+	labelRect, ok := tt.Find(m.SettingsStreamingParamBlur())
+	if !ok {
+		t.Fatalf("未找到模糊半径标签")
+	}
+	sliderStartX := labelRect.X + labelRect.W + 24
+	cy := labelRect.Y + labelRect.H/2
+	tt.Press(ui.Point{X: sliderStartX, Y: cy}, 0)
+	tt.Frame()
+	for i := 1; i <= 80; i++ {
+		tt.MoveTo(ui.Point{X: sliderStartX + float32(i)*2.5, Y: cy})
+		tt.Frame()
+	}
+	if saveCount != 0 {
+		t.Fatalf("拖动滑块 80 步期间严禁执行 SaveConfig，got saveCount=%d", saveCount)
+	}
+	if st.cfgSig.Peek().BlurIn.Blur == stored.BlurIn.Blur {
+		t.Fatalf("拖动期间本地预览 cfgSig 应已实时更新，preview=%v stored=%v", st.cfgSig.Peek().BlurIn.Blur, stored.BlurIn.Blur)
+	}
+	tt.Release(ui.Point{X: sliderStartX + 200, Y: cy})
+	tt.Frame()
+	if saveCount != 1 {
+		t.Fatalf("松手后应恰好保存 1 次，got saveCount=%d", saveCount)
+	}
+	if stored.BlurIn.Blur != st.cfgSig.Peek().BlurIn.Blur {
+		t.Fatalf("松手提交后的持久化值应与预览一致，stored=%v preview=%v", stored.BlurIn.Blur, st.cfgSig.Peek().BlurIn.Blur)
+	}
+
+	// 验证拖到新值未松手时直接触发 Deactivate（模拟立即关窗），草稿应自动 Flush 不丢配置。
+	beforeDeactivate := stored.BlurIn.Blur
+	tt.Press(ui.Point{X: sliderStartX + 200, Y: cy}, 0)
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: sliderStartX + 40, Y: cy})
+	tt.Frame()
+	if saveCount != 1 {
+		t.Fatalf("第二轮拖动中不应落盘，got saveCount=%d", saveCount)
+	}
+	st.Deactivate()
+	if saveCount != 2 || stored.BlurIn.Blur == beforeDeactivate {
+		t.Fatalf("Deactivate 应自动收束未提交草稿防止丢修改，saveCount=%d before=%v after=%v",
+			saveCount, beforeDeactivate, stored.BlurIn.Blur)
 	}
 	assertCleanReactive(t, tt)
 }

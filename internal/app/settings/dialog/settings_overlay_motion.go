@@ -59,6 +59,34 @@ func settingsSectionSwitchDir(prev, next state.SettingsSectionID) int {
 	return 1
 }
 
+// settingsSectionSwitchDirFor 结合当前已加载的外部插件设置页顺序推导上下切换方向，消除多插件页同序号错判。
+func (a *view) settingsSectionSwitchDirFor(prev, next state.SettingsSectionID, m locales.Messages) int {
+	if prev == next {
+		return 0
+	}
+	orderOf := func(sec state.SettingsSectionID) int {
+		if strings.HasPrefix(string(sec), externalSettingsSectionPrefix) {
+			pid := strings.TrimPrefix(string(sec), externalSettingsSectionPrefix)
+			for i, entry := range a.externalSettingsNavEntries(m) {
+				if entry.PluginID == pid {
+					return 1000 + i
+				}
+			}
+			return 1000
+		}
+		return settingsSectionOrder(sec)
+	}
+	prevIdx := orderOf(prev)
+	nextIdx := orderOf(next)
+	if prevIdx >= 0 && nextIdx >= 0 && prevIdx != nextIdx {
+		if nextIdx < prevIdx {
+			return -1
+		}
+		return 1
+	}
+	return 1
+}
+
 // isHTMLWebViewSettingsSection 判定目标设置页是否由原生 WKWebView（OpHole）承载。
 // 因为该类页面自带 180ms 原生骨架屏交叉淡出，所以外层不对容器施加 LiveOpacity/LivePose 以免干扰 OpHole。
 func isHTMLWebViewSettingsSection(sec state.SettingsSectionID) bool {
@@ -130,6 +158,7 @@ func (a *view) deactivateAllSettingsSections() {
 	a.deactivateDefaultModelsSettings()
 	a.deactivateCommandsSettings()
 	a.deactivatePersonalizationSettings()
+	a.deactivateMotionSettings()
 	a.deactivateStreamingSettings()
 	a.deactivateScriptsSettings()
 	a.deactivateExtSettings()
@@ -157,6 +186,9 @@ func (a *view) syncSectionLifecycle(open bool, sec state.SettingsSectionID) {
 	}
 	if !open || sec != state.SecPersonalization {
 		a.deactivatePersonalizationSettings()
+	}
+	if !open || sec != state.SecMotion {
+		a.deactivateMotionSettings()
 	}
 	if !open || sec != state.SecStreaming {
 		a.deactivateStreamingSettings()
@@ -272,9 +304,9 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 							s.Hover(s.Background(hoverBg)),
 						)
 					}),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating)
-					}),
+					// 因为左侧设置导航的选中态需要与右侧页面内容同帧切齐，避免 MyGo Colors 样式过渡在切页后滞后或双亮残影，
+					// 这里仅保留按压微缩放（无颜色/阴影滞后）与 Lucide Animated 悬停部件微动效。
+					theme.MotionAttr(motion.ButtonTransitionSpec()),
 					theme.LivePressMotionState(),
 				},
 				OnHover: func(in bool) { hovered.Set(in) },
@@ -289,17 +321,14 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 					}
 				},
 				Children: func(_ primitive.InteractiveState) {
-					colorTransition := theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return theme.HoverAttr(cur.Animating)
-					})
 					if nk.metrics.compact {
-						ui.Box().Style(s.TextColor(iconColor), colorTransition, s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
 							kit.AnimatedIcon("snav-ic-"+string(id), icon, 16, s.Color{}, hovered)
 						})
 						return
 					}
 					ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						ui.Box().Style(s.TextColor(iconColor), colorTransition, s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
 							kit.AnimatedIcon("snav-ic-"+string(id), icon, 16, s.Color{}, hovered)
 						})
 						ui.Text(label).Style(
@@ -311,7 +340,6 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 								}
 								return cur.InkMuted
 							}),
-							colorTransition,
 							s.FontWeight(theme.WeightRegular), s.When(isSel, s.FontWeight(theme.WeightMedium)),
 							s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
 						)
@@ -374,6 +402,7 @@ func (a *view) hasSettingsChildOverlay() bool {
 		(a.settings.SettingsSection == state.SecModels && a.hasSettingsModelsOverlay()) ||
 		(a.settings.SettingsSection == state.SecCommands && a.commandsState().HasChildOverlay()) ||
 		(a.settings.SettingsSection == state.SecPersonalization && a.personalizationState().HasChildOverlay()) ||
+		(a.settings.SettingsSection == state.SecMotion && a.motionState().HasInternalOverlay()) ||
 		(a.settings.SettingsSection == state.SecScripts && a.agentRuntime.ScriptsSettings.HasChildOverlay()) ||
 		a.hasExtSettingsChildOverlay() || a.agentRuntime.HookRunsModal.Open ||
 		win.HasSessionDialog() || a.hasProjectDialog() || (a.host.HasSkinStudioDialog != nil && a.host.HasSkinStudioDialog()) ||

@@ -20,6 +20,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -246,10 +247,19 @@ func (a *view) buildWelcomeFor(cp *state.ChatPane, buildComposer func()) {
 			)
 			if !ui.Untrack(readRed) && !pal.Peek().Animating && draft.WelcomeAnimatedShown != welcomeShown+1 {
 				draft.WelcomeAnimatedShown = welcomeShown + 1
-				anim.AnimateFrom(hero, s.Transform{Y: 10, Scale: 0.96}, s.Transform{}, 0, 1, ui.Animation{
-					Duration: anim.PlumeDurationReveal,
-					Ease:     anim.EasePlumeOut,
-				})
+				prof := motion.Peek()
+				if !prof.Reduced && !prof.Instant && prof.Content.Duration > 0 {
+					var fromTr s.Transform
+					if prof.Content.OffsetDIP > 0 {
+						fromTr.Y = prof.Content.OffsetDIP
+					} else if prof.Content.StartScale > 0 && prof.Content.StartScale < 1 {
+						fromTr.Scale = prof.Content.StartScale
+					}
+					anim.AnimateFrom(hero, fromTr, s.Transform{}, prof.Content.StartAlpha, 1, ui.Animation{
+						Duration: prof.Content.Duration,
+						Ease:     motion.Curve(prof.Content.Curve),
+					})
+				}
 			}
 			hero.Children(func() {
 				buildWelcomeBrandMark(pal, cp, func() s.Length { return s.Px(layoutMemo.Get().logoSize) })

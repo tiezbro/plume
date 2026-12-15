@@ -2,8 +2,11 @@
 package uischema
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
+
+	"github.com/wJiaaa/plume/pkg/internal/strictjson"
 )
 
 // MaxMatchItems 等常量限定 HTML 视图卡片匹配规则条数与期望高度像素范围。
@@ -242,7 +245,71 @@ func (b SkinBackdropSpec) Validate() error {
 	}
 }
 
-// SkinManifest 描述插件通过清单零 IPC 声明的主题皮肤色板与底纹。
+// SkinMotionSpec 描述外部主题皮肤插件在清单中零 IPC 声明的受限交互动效建议。
+// 仅开放经过宿主白名单约束的预设、整体速度倍率与浮层节奏三项标量，不含脚本、任意曲线或辅助功能覆盖。
+type SkinMotionSpec struct {
+	Preset        string `json:"preset"`
+	SpeedPercent  *int   `json:"speedPercent,omitempty"`
+	SurfaceRhythm string `json:"surfaceRhythm,omitempty"`
+}
+
+// MinSkinMotionSpeedPercent 与 MaxSkinMotionSpeedPercent 限定皮肤插件允许声明的整体速度百分比范围。
+const (
+	MinSkinMotionSpeedPercent = 85
+	MaxSkinMotionSpeedPercent = 120
+)
+
+// Clone 返回 SkinMotionSpec 的深拷贝，隔离内部指针字段。
+func (m *SkinMotionSpec) Clone() *SkinMotionSpec {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if m.SpeedPercent != nil {
+		v := *m.SpeedPercent
+		cp.SpeedPercent = &v
+	}
+	return &cp
+}
+
+// EffectiveSpeedPercent 返回皮肤动效建议的有效整体速度百分比（缺省为 100）。
+func (m SkinMotionSpec) EffectiveSpeedPercent() int {
+	if m.SpeedPercent == nil {
+		return 100
+	}
+	return *m.SpeedPercent
+}
+
+// Validate 校验皮肤动效建议的预设枚举、速度区间、浮层节奏与交叉约束。
+func (m SkinMotionSpec) Validate() error {
+	switch m.Preset {
+	case "clear", "breathe", "focus", "instant":
+	default:
+		return fmt.Errorf("unsupported skin motion preset %q", m.Preset)
+	}
+	if m.Preset == "instant" {
+		if m.SpeedPercent != nil {
+			return fmt.Errorf("skin motion preset %q must not declare speedPercent", m.Preset)
+		}
+		if m.SurfaceRhythm != "" {
+			return fmt.Errorf("skin motion preset %q must not declare surfaceRhythm", m.Preset)
+		}
+		return nil
+	}
+	if m.SpeedPercent != nil {
+		if *m.SpeedPercent < MinSkinMotionSpeedPercent || *m.SpeedPercent > MaxSkinMotionSpeedPercent {
+			return fmt.Errorf("skin motion speedPercent %d out of range [%d, %d]", *m.SpeedPercent, MinSkinMotionSpeedPercent, MaxSkinMotionSpeedPercent)
+		}
+	}
+	switch m.SurfaceRhythm {
+	case "", "quick", "standard", "soft":
+		return nil
+	default:
+		return fmt.Errorf("unsupported skin motion surfaceRhythm %q", m.SurfaceRhythm)
+	}
+}
+
+// SkinManifest 描述插件通过清单零 IPC 声明的主题皮肤色板、底纹与可选交互动效建议。
 type SkinManifest struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
@@ -250,9 +317,90 @@ type SkinManifest struct {
 	Light       map[string]string `json:"light,omitempty"`
 	Dark        map[string]string `json:"dark,omitempty"`
 	Backdrop    *SkinBackdropSpec `json:"backdrop,omitempty"`
+	Motion      *SkinMotionSpec   `json:"motion,omitempty"`
 }
 
-// Validate 校验主题皮肤的标识、文案、色板 Token 键名/hex 色值与底纹配置。
+// DecodeSkinManifest 严格解码并校验主题皮肤清单：
+// 使用 strictjson 递归拒绝重复键，对新增 motion 子对象强制大小写精确匹配、白名单字段与精确十进制整数校验，
+// 同时保持对未声明 motion 的既有旧皮肤清单完全向后兼容。
+func DecodeSkinManifest(raw []byte) (SkinManifest, error) {
+	root, err := strictjson.Parse(raw, MaxJSONDepth)
+	if err != nil {
+		return SkinManifest{}, fmt.Errorf("skin json: %w", err)
+	}
+	if root.Kind != strictjson.KindObject {
+		return SkinManifest{}, fmt.Errorf("skin json must be an object")
+	}
+	var motionSpec *SkinMotionSpec
+	if mn := root.Get("motion"); mn != nil {
+		if mn.Kind == strictjson.KindNull {
+			return SkinManifest{}, fmt.Errorf("skin motion must not be null")
+		}
+		if err := mn.CheckObjectFields([]string{"preset"}, []string{"speedPercent", "surfaceRhythm"}); err != nil {
+			return SkinManifest{}, fmt.Errorf("skin motion: %w", err)
+		}
+		preset, err := mn.ReqString("preset")
+		if err != nil {
+			return SkinManifest{}, fmt.Errorf("skin motion: %w", err)
+		}
+		rhythm, err := mn.OptString("surfaceRhythm")
+		if err != nil {
+			return SkinManifest{}, fmt.Errorf("skin motion: %w", err)
+		}
+		spec := &SkinMotionSpec{
+			Preset:        preset,
+			SurfaceRhythm: rhythm,
+		}
+		if spNode := mn.Get("speedPercent"); spNode != nil {
+			v, err := spNode.AsInt64()
+			if err != nil {
+				return SkinManifest{}, fmt.Errorf("skin motion speedPercent: %w", err)
+			}
+			iv := int(v)
+			spec.SpeedPercent = &iv
+		}
+		if err := spec.Validate(); err != nil {
+			return SkinManifest{}, err
+		}
+		motionSpec = spec
+	}
+	// 拒绝大小写变体伪装的 motion 键（避免宽松 json.Unmarshal 静默吞并如 "Motion"）。
+	for _, f := range root.Fields {
+		if f.Key != "motion" && equalFoldASCII(f.Key, "motion") {
+			return SkinManifest{}, fmt.Errorf("skin motion key must be exact lowercase %q, got %q", "motion", f.Key)
+		}
+	}
+	var sm SkinManifest
+	if err := json.Unmarshal(raw, &sm); err != nil {
+		return SkinManifest{}, err
+	}
+	sm.Motion = motionSpec
+	if err := sm.Validate(); err != nil {
+		return SkinManifest{}, err
+	}
+	return sm, nil
+}
+
+func equalFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+// Validate 校验主题皮肤的标识、文案、色板 Token 键名/hex 色值、底纹与可选交互动效建议。
 func (s SkinManifest) Validate() error {
 	if !isValidID(s.ID) {
 		return fmt.Errorf("invalid skin id %q", s.ID)
@@ -276,6 +424,11 @@ func (s SkinManifest) Validate() error {
 	}
 	if s.Backdrop != nil {
 		if err := s.Backdrop.Validate(); err != nil {
+			return fmt.Errorf("skin %q: %w", s.ID, err)
+		}
+	}
+	if s.Motion != nil {
+		if err := s.Motion.Validate(); err != nil {
 			return fmt.Errorf("skin %q: %w", s.ID, err)
 		}
 	}

@@ -469,6 +469,7 @@ func (sc *surfaceController) buildTweakControlRow(
 				Value: sig,
 				Min:   ctrl.Min,
 				Max:   ctrl.Max,
+				Step:  ctrl.Step,
 				Width: 148,
 				OnChange: func(v float64) {
 					sc.onTweakChanged(snapID, ctrl.Key, v)

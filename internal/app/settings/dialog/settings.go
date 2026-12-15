@@ -151,7 +151,15 @@ func (a *view) buildSettingsOverlayBody(dialog *overlay.DialogHost, prewarmOnly 
 		if !prewarmOnly {
 			ui.Show(openReader, func() {
 				card.OverlayShortcut(0, ui.KeyEscape, func() {
-					if !a.settings.SettingsOpen || a.hasSettingsChildOverlay() {
+					if !a.settings.SettingsOpen {
+						return
+					}
+					// 因为微型工作台内部的局部菜单与确认卡渲染在设置弹窗卡片内而非独立 Modal，
+					// 外层 OverlayShortcut 会优先拦截 Escape，所以先由交互动效页逐层收起，不误关设置。
+					if a.settings.SettingsSection == state.SecMotion && a.motionState().CloseInternalOverlay() {
+						return
+					}
+					if a.hasSettingsChildOverlay() {
 						return
 					}
 					if a.settings.SettingsSection == state.SecPlugins && a.pluginsState().InDetail() {
@@ -242,7 +250,7 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 			if next == lastSec {
 				return
 			}
-			dir := settingsSectionSwitchDir(lastSec, next)
+			dir := a.settingsSectionSwitchDirFor(lastSec, next, locales.In(c.Locale()))
 			lastSec = next
 			if !ss.Open.Peek() {
 				contentReveal.Reset()
@@ -260,10 +268,12 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 			loc string
 		}
 		ui.Box().Key("settings-content-clip").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
-			ui.Column().Key("settings-content-reveal").Style(
+			revealEl := ui.Column().Key("settings-content-reveal").Style(
 				s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
 				contentReveal.Attr(),
-			).Children(func() {
+			)
+			contentReveal.BindBounds(revealEl)
+			revealEl.Children(func() {
 				ui.DynamicOn(func() pageKey {
 					return pageKey{sec: ss.Section.Get(), loc: c.Locale()}
 				}, func(pk pageKey) {
@@ -347,7 +357,7 @@ func (a *view) buildSettingsBreadcrumb() {
 		}
 		dir := 1
 		if next.sec != lastCrumb.sec {
-			dir = settingsSectionSwitchDir(lastCrumb.sec, next.sec)
+			dir = a.settingsSectionSwitchDirFor(lastCrumb.sec, next.sec, locales.In(c.Locale()))
 		} else if a.activePluginDetailName(locales.In(c.Locale())) == "" {
 			dir = -1
 		}
@@ -418,6 +428,8 @@ func (a *view) buildScrollableSettingsSection(sec state.SettingsSectionID, m loc
 	switch sec {
 	case state.SecAppearance:
 		a.buildAppearancePage(m)
+	case state.SecMotion:
+		a.buildMotionSettingsPage(m)
 	case state.SecStreaming:
 		a.buildStreamingSettingsPage(m)
 	case state.SecGeneral:

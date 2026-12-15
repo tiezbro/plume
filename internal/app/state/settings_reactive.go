@@ -9,7 +9,9 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
 	"plume/internal/core/llm"
+	"plume/internal/core/skinstudio"
 	"plume/internal/ui/engines/markdown"
+	"plume/internal/ui/tokens/theme"
 )
 
 // SettingsReactiveSignals 持有设置弹窗壳层、外观、通用偏好与默认模型热路径的细粒度主线程响应式信号。
@@ -21,21 +23,23 @@ type SettingsReactiveSignals struct {
 	RetryOpenKind   *ui.Signal[llm.FailureKind]
 	PluginDetailRev *ui.Signal[uint64]
 
-	AppearanceRev    *ui.Signal[uint64]
-	Theme            *ui.Signal[string]
-	ModeColors       *ui.Signal[prefs.AppearanceColorsSnap]
-	ModePrefs        *ui.Signal[prefs.AppearanceModeSnap]
-	FontSize         *ui.Signal[float32]
-	FontSmoothing    *ui.Signal[bool]
-	Vibrancy         *ui.Signal[bool]
-	DiffMarkers      *ui.Signal[string]
-	WideChat         *ui.Signal[bool]
-	TodoPosition     *ui.Signal[string]
-	RunningIndicator *ui.Signal[string]
-	ReduceMotion     *ui.Signal[string]
-	UsePointerCursor *ui.Signal[bool]
-	CodeStyle        *ui.Signal[prefs.CodeAppearanceSnap]
-	StreamText       *ui.Signal[markdown.StreamTextConfig]
+	AppearanceRev     *ui.Signal[uint64]
+	Theme             *ui.Signal[string]
+	ModeColors        *ui.Signal[prefs.AppearanceColorsSnap]
+	ModePrefs         *ui.Signal[prefs.AppearanceModeSnap]
+	FontSize          *ui.Signal[float32]
+	FontSmoothing     *ui.Signal[bool]
+	Vibrancy          *ui.Signal[bool]
+	DiffMarkers       *ui.Signal[string]
+	WideChat          *ui.Signal[bool]
+	TodoPosition      *ui.Signal[string]
+	RunningIndicator  *ui.Signal[string]
+	ReduceMotion      *ui.Signal[string]
+	InteractionMotion *ui.Signal[prefs.MotionSnapshot]
+	MotionDraft       *ui.Signal[prefs.MotionDraftSnap]
+	UsePointerCursor  *ui.Signal[bool]
+	CodeStyle         *ui.Signal[prefs.CodeAppearanceSnap]
+	StreamText        *ui.Signal[markdown.StreamTextConfig]
 
 	GeneralRev               *ui.Signal[uint64]
 	AutoTitle                *ui.Signal[bool]
@@ -106,6 +110,8 @@ func (a *App) SettingsSignals() *SettingsReactiveSignals {
 		TodoPosition:             ui.NewSignal(p.TodoPosition),
 		RunningIndicator:         ui.NewSignal(p.RunningIndicatorStyle()),
 		ReduceMotion:             ui.NewSignal(p.ReduceMotionMode()),
+		InteractionMotion:        ui.NewSignal(p.MotionSnapshot()),
+		MotionDraft:              ui.NewSignal(prefs.MotionDraftSnap{}),
 		UsePointerCursor:         ui.NewSignal(p.UsePointerCursorEnabled()),
 		CodeStyle:                ui.NewSignal(p.CodeAppearanceSnap(fonts.CodeCustomOpen)),
 		StreamText:               ui.NewSignal(p.ResolvedStreamText()),
@@ -172,6 +178,7 @@ func (a *App) syncAppearanceSignals(s *SettingsReactiveSignals) {
 	changed = syncSettingsSignal(s.TodoPosition, p.TodoPosition) || changed
 	changed = syncSettingsSignal(s.RunningIndicator, p.RunningIndicatorStyle()) || changed
 	changed = syncSettingsSignal(s.ReduceMotion, p.ReduceMotionMode()) || changed
+	changed = syncSettingsSignal(s.InteractionMotion, p.MotionSnapshot()) || changed
 	changed = syncSettingsSignal(s.UsePointerCursor, p.UsePointerCursorEnabled()) || changed
 	changed = syncSettingsSignal(s.CodeStyle, p.CodeAppearanceSnap(fonts.CodeCustomOpen)) || changed
 	changed = syncSettingsSignal(s.StreamText, p.ResolvedStreamText()) || changed
@@ -260,5 +267,61 @@ func (a *App) SyncSideChatSettingsSignal(modelID string, enabled bool) {
 func (a *App) SyncMemorySettingsSignal(modelID string, autoEnabled bool) {
 	if s := a.Settings.Reactive; s != nil {
 		syncDefaultModelPair(s.DefaultModelsRev, s.MemoryModel, s.MemoryAutoEnabled, modelID, autoEnabled)
+	}
+}
+
+// BindWindowAppearance 为主窗口绑定主题色板与零重建交互动效 Profile 读取器（响应拖动草稿实时预览）。
+func (a *App) BindWindowAppearance(palette ui.Reader[theme.Palette]) {
+	a.bindWindowAppearanceInternal(palette, true)
+}
+
+// BindPopoutWindowAppearance 为独立会话/面板副窗绑定主题色板与交互动效 Profile 读取器（仅响应已提交配置，拖动期零跨窗扰动）。
+func (a *App) BindPopoutWindowAppearance(palette ui.Reader[theme.Palette]) {
+	a.bindWindowAppearanceInternal(palette, false)
+}
+
+func (a *App) bindWindowAppearanceInternal(palette ui.Reader[theme.Palette], acceptDraft bool) {
+	theme.Bind(palette)
+	if a == nil {
+		return
+	}
+	ss := a.SettingsSignals()
+	// 为减少动态效果建立独立布尔 Memo，彻底隔离主题 DarkMix 逐帧渐变信号。
+	reducedMemo := ui.NewMemo(func() bool {
+		_ = ss.ReduceMotion.Get()
+		return a.WatchReduceMotion()
+	})
+	var readDraft func() prefs.MotionDraftSnap
+	if acceptDraft {
+		readDraft = ss.MotionDraft.Get
+	}
+	prefs.BindWindowMotion(
+		ss.InteractionMotion.Get,
+		readDraft,
+		func() skinstudio.View {
+			_ = a.Signals.Watch(kit.DomainTheme)
+			_ = a.Signals.Watch(kit.DomainPlugins)
+			return a.SkinStudio.View
+		},
+		reducedMemo.Get,
+	)
+}
+
+// ReconcileSkinMotionOwner 在外部插件完成皮肤热同步或卸载后对账，若当前绑定的插件动效已失效则平滑回退本地方案并持久化。
+func (a *App) ReconcileSkinMotionOwner(owner string) {
+	if a == nil {
+		return
+	}
+	view := a.SkinStudio.View
+	if a.SkinStudio.Store != nil {
+		if latest, err := a.SkinStudio.Store.View(); err == nil {
+			view = latest
+			a.SkinStudio.View = latest
+		}
+	}
+	if a.Prefs.ReconcileMotionPluginOwner(owner, view) {
+		a.SavePreferences()
+		a.SyncSettingsSignals()
+		a.Signals.Notify(kit.DomainSettings, kit.DomainTheme)
 	}
 }

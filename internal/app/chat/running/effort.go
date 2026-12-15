@@ -14,6 +14,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -240,10 +241,14 @@ func (a *view) buildThinkingMenuFor(win *state.WindowScope, ps *state.PaneScope)
 			detailMinH = max(detailMinH, float32(lines)*detailLineH)
 		}
 
+		previewIdxSig := ui.NewSignal(-1)
 		curIdxMemo := ui.NewMemo(func() int {
 			_ = a.signals.Watch(kit.DomainOverlays)
 			_ = a.signals.Watch(kit.DomainSettings)
 			_ = a.signals.Watch(kit.DomainChat)
+			if pIdx := previewIdxSig.Get(); pIdx >= 0 {
+				return min(max(0, pIdx), maxIdx)
+			}
 			_, idx := a.thinkingModelAndOptions(targetPane)
 			return min(max(0, idx), maxIdx)
 		})
@@ -318,8 +323,8 @@ func (a *view) buildThinkingMenuFor(win *state.WindowScope, ps *state.PaneScope)
 						ui.Text(locales.EffortSmarter).Style(s.FontSize(13), s.TextColor(inkFaintCol), s.SingleLine(true))
 					})
 
-					// 点阵分档滑杆（19 列 × 3 行，支持点击、拖拽与方向键切档）。
-					a.buildEffortDotSlider(ps, readMsgs, targetPane, curIdxMemo, maxIdx, options, readRed, pal)
+					// 点阵分档滑杆（19 列 × 3 行，支持点击、连续拖拽与方向键切档）。
+					a.buildEffortDotSlider(ps, readMsgs, targetPane, curIdxMemo, previewIdxSig, maxIdx, options, readRed, pal)
 
 					// 当前档位说明，固定为最大说明高度避免换档抖动。
 					ui.Box().Style(s.Width(s.Fill), s.Margin(8, 0, 0, 0), s.MinHeight(detailMinH)).Children(func() {
@@ -371,6 +376,7 @@ func (a *view) buildEffortDotSlider(
 	readMsgs func() locales.Messages,
 	targetPane *state.ChatPane,
 	curIdxMemo *ui.Memo[int],
+	previewIdxSig *ui.Signal[int],
 	maxIdx int,
 	options []kit.ThinkingOption,
 	readRed func() bool,
@@ -380,6 +386,62 @@ func (a *view) buildEffortDotSlider(
 	slider := ui.SliderBase(sliderSig, 0.0, float64(maxIdx), ui.SliderOptions{Step: 1}).Key("effort-slider").Style(
 		s.Width(s.Fill), s.Height(24), s.Padding(0, 8), s.Cursor(theme.ControlCursor()),
 	).Label(func() string { return readMsgs().EffortSliderLabel() })
+
+	paneSessionID := func() string {
+		if targetPane != nil {
+			return targetPane.SessionID
+		}
+		if ap := a.activePane(); ap != nil {
+			return ap.SessionID
+		}
+		return ""
+	}
+	startSessID := paneSessionID()
+
+	ctrl := form.AttachSliderInteraction(slider, form.SliderInteractionConfig{
+		Value:        sliderSig,
+		Min:          0,
+		Max:          float64(maxIdx),
+		Step:         1,
+		InsetLeft:    8,
+		InsetRight:   8,
+		CancelPolicy: form.SliderCancelRevert,
+		OnDragState: func(dragging bool) {
+			if dragging {
+				startSessID = paneSessionID()
+				return
+			}
+			previewIdxSig.Set(-1)
+		},
+		OnPreview: func(v float64) {
+			nextIdx := min(max(0, int(math.Round(v))), maxIdx)
+			ps.ThinkingSliderVal = float64(nextIdx)
+			previewIdxSig.Set(nextIdx)
+		},
+		OnCommit: func(v float64) {
+			previewIdxSig.Set(-1)
+			nextIdx := min(max(0, int(math.Round(v))), maxIdx)
+			ps.ThinkingSliderVal = float64(nextIdx)
+			// 防止拖拽中途跨会话切换后把旧会话的思考档位写入新会话。
+			if paneSessionID() != startSessID {
+				return
+			}
+			nextEffort := options[nextIdx].Value
+			if a.thinkingEffortForPane(targetPane) != nextEffort {
+				a.chooseThinkingEffortForPane(targetPane, nextEffort)
+			}
+			a.signals.Notify(kit.DomainOverlays, kit.DomainSettings, kit.DomainChat)
+		},
+	})
+
+	ui.Watch(curIdxMemo.Get, func(idx, _ int) {
+		if ctrl.Dragging() {
+			return
+		}
+		if float64(idx) != sliderSig.Peek() {
+			sliderSig.Set(float64(idx))
+		}
+	})
 
 	animRatio := anim.AnimateToOrJump(func() float32 {
 		if maxIdx <= 0 {
@@ -395,7 +457,11 @@ func (a *view) buildEffortDotSlider(
 
 	slider.Draw(func(painter *ui.Painter, r ui.Rect) {
 		cur := pal.Peek()
-		ratio, atMax := animRatio.Peek(), atMaxMemo.Peek()
+		ratio := animRatio.Peek()
+		if ctrl.Dragging() {
+			ratio = ctrl.VisualRatio()
+		}
+		atMax := atMaxMemo.Peek()
 		litCols := int(math.Round(float64(ratio) * effortSliderCols))
 		painter.Fill(r, cur.Card, cur.RSM)
 
@@ -444,18 +510,5 @@ func (a *view) buildEffortDotSlider(
 
 		knobCX, knobCY := r.X+8+ratio*max(float32(0), r.W-16), r.Y+r.H/2
 		kit.DrawWhiteKnob(painter, ui.Rect{X: knobCX - 7.5, Y: knobCY - 7.5, W: 15, H: 15}, cur.RXS, cur.DarkMix)
-	})
-
-	slider.OnChange(func() {
-		nextIdx := min(max(0, int(math.Round(sliderSig.Peek()))), maxIdx)
-		ps.ThinkingSliderVal = float64(nextIdx)
-		if float64(nextIdx) != sliderSig.Peek() {
-			sliderSig.Set(float64(nextIdx))
-		}
-		nextEffort := options[nextIdx].Value
-		if a.thinkingEffortForPane(targetPane) != nextEffort {
-			a.chooseThinkingEffortForPane(targetPane, nextEffort)
-		}
-		a.signals.Notify(kit.DomainOverlays, kit.DomainSettings, kit.DomainChat)
 	})
 }

@@ -817,6 +817,13 @@ func drainHarnessUpdates(h *harness) {
 // TestBuiltinViewsPerfT10 执行 T10 全部 9 个原生视图与桌面主链路的帧工作耗时与零同步 IPC 基准测试。
 // 未设 PLUME_PERF_BENCH=1 时自动执行轻量 1 轮快速 sanity 校验（不调用 t.Skip）；设 PLUME_PERF_BENCH=1 时按 §7.3 足时跑满并写盘。
 func TestBuiltinViewsPerfT10(t *testing.T) {
+	// 因为各性能子场景会调用 Tester.SetLocale("zh-Hans") 覆盖进程级 i18n.Locale()，
+	// 退出时统一重置为空串，防止污染同分片后续依赖 MYGO_LOCALE 环境变量的本地化测试。
+	t.Cleanup(func() {
+		resetTT := ui.NewTester(func() {}, 1, 1)
+		resetTT.SetLocale("")
+		resetTT.Close()
+	})
 	cfg := loadPerfBenchConfig()
 	out := perfT10Output{
 		Version:      "HEAD",
@@ -1083,6 +1090,9 @@ func benchTerminalHighFreqResize(t *testing.T, cfg perfBenchConfig) perfScenario
 			}
 		},
 		assertEffectiveW: func(t *testing.T) {
+			// 高并发全仓单测下后台终端解析 goroutine 可能在 10ms 极短压测尾帧尚未落完，短暂等待最多 150ms 落盘后再强断言。
+			for deadline := time.Now().Add(150 * time.Millisecond); len(term.Text()) == 0 && time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+			}
 			if chunksSent <= 0 || resizeEvents <= 0 || ptyConn.bytesRead.Load() <= 0 || ptyConn.resizeCount.Load() <= 0 || len(term.Text()) == 0 {
 				t.Errorf("terminal_high_freq_resize 实效负载异常：chunks=%d resize=%d bytesRead=%d connResize=%d textLen=%d",
 					chunksSent, resizeEvents, ptyConn.bytesRead.Load(), ptyConn.resizeCount.Load(), len(term.Text()))

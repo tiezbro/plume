@@ -7,6 +7,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/core/skinstudio"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
@@ -41,9 +42,11 @@ type view struct {
 	settingsSignals     func() *state.SettingsReactiveSignals
 	syncSettingsSignals func()
 	savePreferences     func()
+	openSettings        func(state.SettingsSectionID)
 	closeSettings       func()
 	pushToast           func(ui.Toast)
 	resolvedCodeFont    func() string
+	skinStudioView      func() skinstudio.View
 	host                *Host
 }
 
@@ -61,9 +64,11 @@ func newView(a *state.App, h *Host) *view {
 	v.settingsSignals = a.SettingsSignals
 	v.syncSettingsSignals = a.SyncSettingsSignals
 	v.savePreferences = a.SavePreferences
+	v.openSettings = a.OpenSettings
 	v.closeSettings = a.CloseSettings
 	v.pushToast = a.PushToast
 	v.resolvedCodeFont = a.ResolvedCodeFont
+	v.skinStudioView = func() skinstudio.View { return a.SkinStudio.View }
 	return v
 }
 

@@ -12,11 +12,14 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/prefs"
+	"plume/internal/core/skinstudio"
 	"plume/internal/core/skinstudio/background"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -29,7 +32,6 @@ func (a *view) buildAppearancePage(m locales.Messages) {
 	widthLabels := []string{m.SettingsChatWidthStandard(), m.SettingsChatWidthWide()}
 	todoPosLabels := []string{m.SettingsTodoPositionCorner(), m.SettingsTodoPositionTranscript()}
 	runStyleLabels := []string{m.SettingsRunningIndicatorBreathe(), m.SettingsRunningIndicatorSpinner()}
-	reduceMotionLabels := []string{m.SettingsReduceMotionSystem(), m.SettingsReduceMotionOn(), m.SettingsReduceMotionOff()}
 	diffLabels := []string{m.SettingsDiffMarkersColor(), m.SettingsDiffMarkersSymbols()}
 
 	ss := a.settingsSignals()
@@ -57,7 +59,7 @@ func (a *view) buildAppearancePage(m locales.Messages) {
 
 	a.buildTypographySection(m, diffLabels, widthLabels, todoPosLabels)
 
-	a.buildMotionSection(m, runStyleLabels, reduceMotionLabels)
+	a.buildMotionSection(m, runStyleLabels)
 }
 
 func (a *view) buildSkinBanner(m locales.Messages, k skinBannerKey) {
@@ -187,8 +189,9 @@ func (a *view) buildTypographySection(m locales.Messages, diffLabels, widthLabel
 	})
 }
 
-func (a *view) buildMotionSection(m locales.Messages, runStyleLabels, reduceMotionLabels []string) {
+func (a *view) buildMotionSection(m locales.Messages, runStyleLabels []string) {
 	ss := a.settingsSignals()
+	r := theme.Reader()
 	kit.SettingsSectionBlock(m.SettingsAppearanceMotionGroup(), func() {
 		kit.SettingsRowIcon(icons.Activity, m.SettingsRunningIndicatorTitle(), m.SettingsRunningIndicatorDetail(), func() {
 			runSig := watchFineSignal(ss.RunningIndicator, func() int {
@@ -202,28 +205,49 @@ func (a *view) buildMotionSection(m locales.Messages, runStyleLabels, reduceMoti
 				a.saveAndNotify(kit.DomainSettings)
 			})
 		})
-		kit.SettingsRowIcon(icons.Sparkles, m.SettingsReduceMotionTitle(), m.SettingsReduceMotionDetail(), func() {
-			rmSig := watchFineSignal(ss.ReduceMotion, func() int {
-				cur := a.prefs.ReduceMotionMode()
-				for i, v := range kit.ReduceMotionValues {
-					if v == cur {
-						return i
+		kit.SettingsRowIcon(icons.Zap, m.SettingsAppearanceMotionEntryTitle(), m.SettingsAppearanceMotionEntryDetail(), func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(func() string {
+					snap := ss.InteractionMotion.Get()
+					var sv skinstudio.View
+					if a.skinStudioView != nil {
+						sv = a.skinStudioView()
 					}
-				}
-				return 0
-			})
-			anim.PlumeSegmented("set-reducemotion", rmSig, reduceMotionLabels, false, func(idx int) {
-				a.prefs.ReduceMotion = kit.ReduceMotionValues[idx]
-				a.saveAndNotify()
+					_, meta := prefs.ResolveMotionSnapshot(snap, sv, false)
+					if meta.EffectiveSource == prefs.MotionCustom {
+						return m.SettingsMotionPresetCustom()
+					}
+					if meta.SkinName != "" && (meta.EffectiveSource == prefs.MotionPlugin || meta.EffectiveSource == prefs.MotionSkin) {
+						return meta.SkinName
+					}
+					switch meta.Preset {
+					case motion.PresetBreathe:
+						return m.SettingsMotionPresetBreathe()
+					case motion.PresetFocus:
+						return m.SettingsMotionPresetFocus()
+					case motion.PresetInstant:
+						return m.SettingsMotionPresetInstant()
+					default:
+						return m.SettingsMotionPresetClear()
+					}
+				}).Style(
+					s.FontSize(12), s.SingleLine(true),
+					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+				)
+				kit.SettingsButton("appearance-open-motion", m.SettingsAppearanceMotionEntryAction(), func() {
+					if a.openSettings != nil {
+						a.openSettings(state.SecMotion)
+					}
+				})
 			})
 		})
-		kit.SettingsRow(m.SettingsPointerCursorTitle(), m.SettingsPointerCursorDetail(), func() {
+		kit.SettingsRowIcon(icons.Hand, m.SettingsPointerCursorTitle(), m.SettingsPointerCursorDetail(), func() {
 			kit.SettingsSwitch("set-pointer-cursor", m.SettingsPointerCursorTitle(), ss.UsePointerCursor, func(on bool) {
 				a.prefs.UsePointerCursor = state.BoolPtr(on)
 				a.saveAndNotify(kit.DomainSettings)
 			})
 		})
-		kit.SettingsRow(m.SettingsResetAppearanceTitle(), m.SettingsResetAppearanceDetail(), func() {
+		kit.SettingsRowIcon(icons.RotateCcw, m.SettingsResetAppearanceTitle(), m.SettingsResetAppearanceDetail(), func() {
 			kit.SettingsButton("reset-appearance", m.SettingsResetAppearanceButton(), func() {
 				a.resetAllAppearanceDefaults(m)
 			})
@@ -253,7 +277,6 @@ func (a *view) resetAllAppearanceDefaults(m locales.Messages) {
 	a.prefs.DiffMarkers = ""
 	a.resetCodeAppearanceDefaults()
 	a.prefs.RunningIndicator = ""
-	a.prefs.ReduceMotion = ""
 	a.prefs.ChatBackground = nil
 	a.prefs.Grain = ""
 	// 清空背景图偏好后再经 Host 撤下皮肤并触发 ClearBackdropCache 释放离屏烘焙纹理，防止弹出窗重绘旧图。

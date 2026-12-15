@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	stateext "plume/internal/app/state/extensions"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -66,6 +67,9 @@ func hubTabOrder(tab stateext.HubTab) int {
 
 // syncTarget 同步当前一级分类页签并在页签真正切换时启动或平滑打断过渡动画。
 func (st *marketTabSlideState) syncTarget(next stateext.HubTab, slideW float32, reduced bool, now time.Time) {
+	if prof := motion.Peek(); prof.Reduced || prof.Instant {
+		reduced = true
+	}
 	norm := stateext.NormalizeHubTab(next)
 	if !st.initialized {
 		st.initialized = true

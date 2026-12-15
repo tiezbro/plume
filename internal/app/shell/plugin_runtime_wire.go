@@ -383,7 +383,10 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		}
 		a.SkinStudio.Store.SetExternalSkins(owner, converted)
 		if rt != nil {
-			rt.PostUI(func() { a.Signals.Notify(kit.DomainTheme, kit.DomainPlugins) })
+			rt.PostUI(func() {
+				a.ReconcileSkinMotionOwner(owner)
+				a.Signals.Notify(kit.DomainTheme, kit.DomainPlugins)
+			})
 		}
 	})
 	pluginRT.AttachReplyTransformRules(func(owner string, rules []uischema.ReplyTransformRule) {

@@ -21,6 +21,8 @@ func TestSettingsDialogSectionSwitchMotionAndZeroFPSIdle(t *testing.T) {
 	// 连续向下与向上快速切换多个设置页，验证可打断性、零信号异常与稳态 0fps 收敛。
 	seq := []state.SettingsSectionID{
 		state.SecAppearance,
+		state.SecMotion,
+		state.SecStreaming,
 		state.SecModels,
 		state.SecStorage,
 		state.SecGeneral,

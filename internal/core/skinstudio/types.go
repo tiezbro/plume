@@ -57,17 +57,63 @@ type Skin struct {
 	Background *background.SkinBackground `json:"background,omitempty"`
 }
 
+// MotionSuggestion 是皮肤库向应用层暴露的已验证只读交互动效建议（在 skinstudio 边界完成与 pkg/uischema 的防腐隔离）。
+type MotionSuggestion struct {
+	Preset        string
+	SpeedPercent  int
+	SurfaceRhythm string
+}
+
+// Clone 返回 MotionSuggestion 的深拷贝。
+func (m *MotionSuggestion) Clone() *MotionSuggestion {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	return &cp
+}
+
+// Valid 报告交互动效建议是否落于宿主允许的白名单预设、速度区间与浮层节奏内。
+func (m MotionSuggestion) Valid() bool {
+	switch m.Preset {
+	case "clear", "breathe", "focus":
+	case "instant":
+		return (m.SpeedPercent == 0 || m.SpeedPercent == 100) && m.SurfaceRhythm == ""
+	default:
+		return false
+	}
+	if m.SpeedPercent < 85 || m.SpeedPercent > 120 {
+		return false
+	}
+	switch m.SurfaceRhythm {
+	case "", "quick", "standard", "soft":
+		return true
+	default:
+		return false
+	}
+}
+
 // StudioSkin 是皮肤库内保存的完整作品条目（内置预设、外置插件只读皮肤或用户自定义作品）。
 type StudioSkin struct {
-	ID         string                     `json:"id"`
-	Builtin    bool                       `json:"builtin"`
-	PluginID   string                     `json:"pluginId,omitempty"`
-	Name       string                     `json:"name"`
-	Base       string                     `json:"base"`
-	Colors     SkinColors                 `json:"colors"`
-	Backdrop   *Backdrop                  `json:"backdrop,omitempty"`
-	Tokens     map[string]string          `json:"tokens,omitempty"`
-	Background *background.SkinBackground `json:"background,omitempty"`
+	ID             string                     `json:"id"`
+	Builtin        bool                       `json:"builtin"`
+	PluginID       string                     `json:"pluginId,omitempty"`
+	ManifestSkinID string                     `json:"-"`
+	Name           string                     `json:"name"`
+	Base           string                     `json:"base"`
+	Colors         SkinColors                 `json:"colors"`
+	Backdrop       *Backdrop                  `json:"backdrop,omitempty"`
+	Tokens         map[string]string          `json:"tokens,omitempty"`
+	Background     *background.SkinBackground `json:"background,omitempty"`
+	Motion         *MotionSuggestion          `json:"-"`
+}
+
+// ExternalMotionPreset 表示外部主题皮肤插件声明的一条只读交互动效建议（按 PluginID + SkinID 合并明暗变体）。
+type ExternalMotionPreset struct {
+	PluginID string
+	SkinID   string
+	SkinName string
+	Motion   MotionSuggestion
 }
 
 // IsReadOnly 报告该皮肤是否为不可直接删除的内置预设或外部插件只读皮肤。
@@ -113,6 +159,7 @@ func (s StudioSkin) ToSkin() Skin {
 func (s StudioSkin) Clone() StudioSkin {
 	out := s
 	out.Background = s.Background.Clone()
+	out.Motion = s.Motion.Clone()
 	if s.Backdrop != nil {
 		cp := *s.Backdrop
 		out.Backdrop = &cp
@@ -143,6 +190,47 @@ func (v View) ActiveSkin() (StudioSkin, bool) {
 		}
 	}
 	return StudioSkin{}, false
+}
+
+// ExternalMotionPresets 按 PluginID + ManifestSkinID 去重返回所有外部皮肤插件声明的合法交互动效建议。
+// 同一皮肤的 Light/Dark 变体共享一条动效入口，名称自动剥离末尾 "(Light)"/"(Dark)" 后缀。
+func (v View) ExternalMotionPresets() []ExternalMotionPreset {
+	type key struct {
+		pluginID string
+		skinID   string
+	}
+	seen := make(map[key]struct{})
+	var out []ExternalMotionPreset
+	for _, s := range v.Skins {
+		if s.PluginID == "" || s.ManifestSkinID == "" || s.Motion == nil {
+			continue
+		}
+		if !s.Motion.Valid() {
+			continue
+		}
+		k := key{pluginID: s.PluginID, skinID: s.ManifestSkinID}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, ExternalMotionPreset{
+			PluginID: s.PluginID,
+			SkinID:   s.ManifestSkinID,
+			SkinName: baseSkinDisplayName(s.Name),
+			Motion:   *s.Motion.Clone(),
+		})
+	}
+	return out
+}
+
+// FindExternalMotionPreset 按插件 ID 与皮肤清单 ID 查找一条已加载的只读动效建议。
+func (v View) FindExternalMotionPreset(pluginID, skinID string) (ExternalMotionPreset, bool) {
+	for _, p := range v.ExternalMotionPresets() {
+		if p.PluginID == pluginID && p.SkinID == skinID {
+			return p, true
+		}
+	}
+	return ExternalMotionPreset{}, false
 }
 
 // ErrorCode 是与旧版 skin-studio 对齐的稳定错误码，供 UI 与工具分别本地化解释。

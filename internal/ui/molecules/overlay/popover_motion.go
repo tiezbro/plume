@@ -49,6 +49,7 @@ const (
 type DropdownMotionConfig struct {
 	EnterDuration, EnterAlphaDuration, ExitDuration time.Duration
 	EnterOffset, ExitOffset                         float32
+	StartScale, EndScale                            float32
 	EnterEase, ExitEase                             ui.Easing
 	Instant                                         bool
 }
@@ -102,14 +103,34 @@ func CrispMotionConfig() DropdownMotionConfig {
 // InstantMotionConfig 返回零延迟瞬切动效配置。
 func InstantMotionConfig() DropdownMotionConfig { return DropdownMotionConfig{Instant: true} }
 
-// ResolveMotionConfig 按预设、场景自定义、NoExit 与 ReduceMotion 归并最终浮层动效参数（强制零像素位移）。
+// ResolveMotionConfig 按预设、场景自定义、当前窗口 Profile、NoExit 与 ReduceMotion 归并最终浮层动效参数（强制零像素位移）。
 func ResolveMotionConfig(preset MotionPreset, custom *DropdownMotionConfig, noExit, reduced bool) DropdownMotionConfig {
-	if reduced || preset == MotionInstant {
+	return ResolveMotionConfigWithProfile(preset, custom, noExit, reduced, motion.Peek())
+}
+
+// ResolveMotionConfigWithProfile 按显式传入的窗口 Profile 归并最终浮层动效参数，严格保留 MotionCrisp、NoExit 与瞬切语义。
+func ResolveMotionConfigWithProfile(preset MotionPreset, custom *DropdownMotionConfig, noExit, reduced bool, prof motion.Profile) DropdownMotionConfig {
+	if reduced || prof.Reduced || prof.Instant || preset == MotionInstant {
 		return InstantMotionConfig()
 	}
 	cfg := StandardMotionConfig()
+	surf := prof.Menu
 	if preset == MotionCrisp {
 		cfg = CrispMotionConfig()
+		surf = prof.Crisp
+	}
+	if surf.Enter > 0 {
+		cfg.EnterDuration = surf.Enter
+		cfg.EnterAlphaDuration = surf.Enter
+	}
+	if surf.Exit > 0 {
+		cfg.ExitDuration = surf.Exit
+	}
+	if surf.StartScale > 0 && surf.StartScale <= 1 {
+		cfg.StartScale = surf.StartScale
+	}
+	if surf.EndScale > 0 && surf.EndScale <= 1 {
+		cfg.EndScale = surf.EndScale
 	}
 	if custom != nil {
 		if custom.Instant {
@@ -123,6 +144,12 @@ func ResolveMotionConfig(preset MotionPreset, custom *DropdownMotionConfig, noEx
 		applyDuration(&cfg.EnterDuration, custom.EnterDuration)
 		applyDuration(&cfg.EnterAlphaDuration, custom.EnterAlphaDuration)
 		applyDuration(&cfg.ExitDuration, custom.ExitDuration)
+		if custom.StartScale > 0 && custom.StartScale <= 1 {
+			cfg.StartScale = custom.StartScale
+		}
+		if custom.EndScale > 0 && custom.EndScale <= 1 {
+			cfg.EndScale = custom.EndScale
+		}
 		if custom.EnterEase != nil {
 			cfg.EnterEase = custom.EnterEase
 		}
@@ -132,6 +159,12 @@ func ResolveMotionConfig(preset MotionPreset, custom *DropdownMotionConfig, noEx
 	}
 	cfg.EnterOffset = 0
 	cfg.ExitOffset = 0
+	if cfg.StartScale <= 0 || cfg.StartScale > 1 {
+		cfg.StartScale = motion.OverlayMenuScaleIn
+	}
+	if cfg.EndScale <= 0 || cfg.EndScale > 1 {
+		cfg.EndScale = motion.OverlayMenuScaleOut
+	}
 	if cfg.EnterAlphaDuration <= 0 || cfg.EnterAlphaDuration > cfg.EnterDuration {
 		cfg.EnterAlphaDuration = cfg.EnterDuration
 	}
@@ -198,6 +231,10 @@ func popoverPanelEnterSpec(cfg DropdownMotionConfig) motion.Spec {
 	if cfg.Instant || cfg.EnterDuration <= 0 {
 		return motion.Spec{}
 	}
+	startScale := cfg.StartScale
+	if startScale <= 0 || startScale > 1 {
+		startScale = motion.OverlayMenuScaleIn
+	}
 	return motion.Spec{
 		Transition: ui.Transition{
 			Animation:    ui.Animation{Duration: cfg.EnterDuration, Ease: cfg.EnterEase},
@@ -205,7 +242,7 @@ func popoverPanelEnterSpec(cfg DropdownMotionConfig) motion.Spec {
 			Pose:         true,
 			ExitDuration: -1,
 		},
-		Enter:    style.Of(style.Scale(motion.OverlayMenuScaleIn), style.Opacity(0)),
+		Enter:    style.Of(style.Scale(startScale), style.Opacity(0)),
 		HasEnter: true,
 	}
 }
@@ -217,6 +254,10 @@ func popoverWrapExitSpec(cfg DropdownMotionConfig, side ui.Side, align PopoverAl
 	if cfg.Instant || cfg.ExitDuration <= 0 {
 		return motion.Spec{}
 	}
+	endScale := cfg.EndScale
+	if endScale <= 0 || endScale > 1 {
+		endScale = motion.OverlayMenuScaleOut
+	}
 	ox, oy := motion.AnchorOriginAligned(sideToOverlayAnchor(side), alignFraction(align))
 	return motion.Spec{
 		Base: style.Origin(ox, oy),
@@ -227,7 +268,7 @@ func popoverWrapExitSpec(cfg DropdownMotionConfig, side ui.Side, align PopoverAl
 			ExitDuration: cfg.ExitDuration,
 			ExitEase:     cfg.ExitEase,
 		},
-		Exit:    style.Of(style.Origin(ox, oy), style.Scale(motion.OverlayMenuScaleOut), style.Opacity(0)),
+		Exit:    style.Of(style.Origin(ox, oy), style.Scale(endScale), style.Opacity(0)),
 		HasBase: true,
 		HasExit: true,
 	}
@@ -240,6 +281,10 @@ type popoverHostCtx struct {
 }
 
 func (h *popoverHostCtx) resolve(spec PopoverSpec, reduced bool) DropdownMotionConfig {
+	return h.resolveWithProfile(spec, reduced, motion.Peek())
+}
+
+func (h *popoverHostCtx) resolveWithProfile(spec PopoverSpec, reduced bool, prof motion.Profile) DropdownMotionConfig {
 	preset := spec.MotionPreset
 	custom := spec.CustomMotion
 	noExit := spec.NoExit
@@ -252,7 +297,7 @@ func (h *popoverHostCtx) resolve(spec PopoverSpec, reduced bool) DropdownMotionC
 		}
 		noExit = noExit || h.noExit
 	}
-	return ResolveMotionConfig(preset, custom, noExit, reduced)
+	return ResolveMotionConfigWithProfile(preset, custom, noExit, reduced, prof)
 }
 
 var activePopoverHost *popoverHostCtx

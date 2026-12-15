@@ -113,6 +113,7 @@ func paintScaleFadeAt(p *ui.Painter, box ui.Rect, content *ui.Bitmap, inset ui.P
 type DialogMotionTrack struct {
 	initialized, open, startPending bool
 	from, to                        float32
+	startScale                      float32
 	openAt, startAt                 time.Time
 	duration                        time.Duration
 	ease                            ui.Easing
@@ -120,17 +121,31 @@ type DialogMotionTrack struct {
 
 // Sync 同步弹窗开关目标（默认 200ms 入场 / 150ms 退场），返回当前进度、过渡态与剩余时长。
 func (t *DialogMotionTrack) Sync(now time.Time, open, reduced bool) (progress float32, moving bool, remaining time.Duration) {
-	return t.SyncWithDuration(now, open, reduced, DialogEnterDuration, DialogExitDuration)
+	return t.SyncWithSurface(now, open, reduced, DialogEnterDuration, DialogExitDuration, DialogStartScale)
 }
 
 // SyncWithDuration 按自定义入场与退场时长同步浮层/卡片开关目标，
 // 支持半途平滑折返与减弱动效瞬切；若入参时长非正值则回退标准弹窗时长。
 func (t *DialogMotionTrack) SyncWithDuration(now time.Time, open, reduced bool, enterDur, exitDur time.Duration) (progress float32, moving bool, remaining time.Duration) {
+	return t.SyncWithSurface(now, open, reduced, enterDur, exitDur, DialogStartScale)
+}
+
+// SyncWithSurface 按自定义入退场时长与起始缩放比例同步浮层/卡片开关目标；
+// 开合边沿快照缩放比例，半途折返沿用当前比例避免视觉跳变。
+func (t *DialogMotionTrack) SyncWithSurface(
+	now time.Time,
+	open, reduced bool,
+	enterDur, exitDur time.Duration,
+	startScale float32,
+) (progress float32, moving bool, remaining time.Duration) {
 	if enterDur <= 0 {
 		enterDur = DialogEnterDuration
 	}
 	if exitDur <= 0 {
 		exitDur = DialogExitDuration
+	}
+	if startScale <= 0 || startScale > 1 {
+		startScale = DialogStartScale
 	}
 	target := float32(0)
 	if open {
@@ -139,6 +154,7 @@ func (t *DialogMotionTrack) SyncWithDuration(now time.Time, open, reduced bool, 
 	if !t.initialized {
 		t.initialized = true
 		t.open = open
+		t.startScale = startScale
 		if !open || reduced {
 			t.from, t.to, t.duration, t.ease = target, target, 0, nil
 			t.startPending = false
@@ -155,6 +171,7 @@ func (t *DialogMotionTrack) SyncWithDuration(now time.Time, open, reduced bool, 
 	}
 	if reduced {
 		t.open = open
+		t.startScale = startScale
 		t.from, t.to, t.duration, t.ease = target, target, 0, nil
 		t.startPending = false
 		return target, false, 0
@@ -167,6 +184,9 @@ func (t *DialogMotionTrack) SyncWithDuration(now time.Time, open, reduced bool, 
 		t.openAt = now
 		t.startAt = now
 		t.startPending = (open && cur <= dialogEffectEpsilon) || (!open && cur >= 1-dialogEffectEpsilon)
+		if t.startPending {
+			t.startScale = startScale
+		}
 		if cur == target {
 			t.duration, t.ease = 0, nil
 			t.startPending = false
@@ -183,6 +203,13 @@ func (t *DialogMotionTrack) SyncWithDuration(now time.Time, open, reduced bool, 
 	}
 	p, moving, rem, _ := t.Status(now)
 	return p, moving, rem
+}
+
+func (t *DialogMotionTrack) effectiveStartScale() float32 {
+	if t == nil || t.startScale <= 0 || t.startScale > 1 {
+		return DialogStartScale
+	}
+	return t.startScale
 }
 
 // Status 非破坏性查询给定时刻的动画进度、过渡态、剩余时长与是否仍在等待首帧绘制；
@@ -291,6 +318,7 @@ func (e dialogTrackScaleFadeEffect) PaintEffect(p *ui.Painter, box ui.Rect, cont
 	if cur <= dialogEffectEpsilon {
 		return
 	}
-	scale := DialogStartScale + (1-DialogStartScale)*cur
+	startScale := e.track.effectiveStartScale()
+	scale := startScale + (1-startScale)*cur
 	paintScaleFadeAt(p, box, content, inset, scale, cur, e.originX, e.originY)
 }

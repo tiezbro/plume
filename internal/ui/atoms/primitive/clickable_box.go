@@ -284,6 +284,7 @@ type ClickableBoxSpec struct {
 // ClickableBox 渲染统一的可点击交互底座，内置五态色机、零重建主题/语言响应、统一悬停过渡与安全聚焦环。
 func ClickableBox(spec ClickableBoxSpec) ui.Element {
 	r := theme.Reader()
+	mr := motion.Reader()
 	hovered := ui.NewSignal(false)
 	readActive := func() bool { return spec.Active != nil && spec.Active() }
 	readSelected := func() bool { return spec.Selected != nil && spec.Selected() }
@@ -305,15 +306,16 @@ func ClickableBox(spec ClickableBoxSpec) ui.Element {
 	}
 	attrs = append(attrs, s.Dynamic(func() s.Attr {
 		cur := r.Get()
+		mp := mr.Get()
 		disabled := readDisabled()
 		active := readActive()
 		selected := readSelected()
-		reduced := readReduced()
+		noPressMotion := readReduced() || mp.Reduced || mp.Instant || mp.Feedback.PressScale >= 0.999
 		return clickableLookAttr(cur, spec, clickableLookState{
 			active:   active,
 			selected: selected,
 			disabled: disabled,
-			reduced:  reduced,
+			reduced:  noPressMotion,
 		})
 	}))
 	if len(spec.ExtraStyle) > 0 {

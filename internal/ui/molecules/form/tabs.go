@@ -82,6 +82,8 @@ type tabSliderTrack struct {
 	from    [2]float32
 	target  [2]float32
 	startAt time.Time
+	spring  ui.SpringOptions
+	settle  time.Duration
 }
 
 func (t *tabSliderTrack) snap(key string, left, right float32) {
@@ -93,10 +95,14 @@ func (t *tabSliderTrack) snap(key string, left, right float32) {
 }
 
 func (t *tabSliderTrack) sync(now time.Time, key string, left, right float32, reduced bool) {
+	t.syncWithDuration(now, key, left, right, reduced, tabSliderSpring.Duration)
+}
+
+func (t *tabSliderTrack) syncWithDuration(now time.Time, key string, left, right float32, reduced bool, dur time.Duration) {
 	if right <= left {
 		return
 	}
-	if !t.inited || reduced {
+	if !t.inited || reduced || dur <= 0 {
 		t.snap(key, left, right)
 		return
 	}
@@ -114,6 +120,8 @@ func (t *tabSliderTrack) sync(now time.Time, key string, left, right float32, re
 	t.from = [2]float32{curL, curR}
 	t.target = [2]float32{left, right}
 	t.startAt = now
+	t.spring = ui.SpringOptions{Duration: dur, Bounce: 0}
+	t.settle = t.spring.SettleTime()
 	t.active = true
 }
 
@@ -128,8 +136,14 @@ func (t *tabSliderTrack) sample(now time.Time) (left, right float32, moving bool
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	rawP := tabSliderSpring.Progress(elapsed)
-	if elapsed >= tabSliderSettle || rawP >= tabSliderSettleThreshold {
+	sp := t.spring
+	settle := t.settle
+	if sp.Duration <= 0 {
+		sp = tabSliderSpring
+		settle = tabSliderSettle
+	}
+	rawP := sp.Progress(elapsed)
+	if elapsed >= settle || rawP >= tabSliderSettleThreshold {
 		t.active = false
 		t.from = t.target
 		return t.target[0], t.target[1], false
@@ -195,6 +209,7 @@ func TabStrip(spec TabStripSpec) ui.Element {
 		track.Repaint()
 	})
 
+	mr := motion.Reader()
 	slider := &tabSliderTrack{}
 	track.Draw(func(painter *ui.Painter, tr ui.Rect) {
 		activeID := ui.Untrack(readActive)
@@ -211,7 +226,13 @@ func TabStrip(spec TabStripSpec) ui.Element {
 		left := target.X - origin.X
 		right := left + target.W
 		now := painter.Now()
-		slider.sync(now, slideKey, left, right, ui.Untrack(isReducedFn))
+		prof := mr.Peek()
+		reduced := ui.Untrack(isReducedFn) || prof.Reduced || prof.Instant
+		tabDur := prof.Tab
+		if tabDur <= 0 && !reduced {
+			tabDur = tabSliderSpring.Duration
+		}
+		slider.syncWithDuration(now, slideKey, left, right, reduced, tabDur)
 		l, r, moving := slider.sample(now)
 		if moving {
 			painter.RepaintNext()

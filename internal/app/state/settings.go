@@ -65,6 +65,7 @@ type SettingsSectionID string
 // 设置弹窗各分组 ID 常量。
 const (
 	SecAppearance      SettingsSectionID = "appearance"      // 外观与主题
+	SecMotion          SettingsSectionID = "motion"          // 交互动效与减少动态效果
 	SecStreaming       SettingsSectionID = "streaming"       // 流式对话文字入场与等待效果
 	SecGeneral         SettingsSectionID = "general"         // 常规与项目配置层
 	SecPersonalization SettingsSectionID = "personalization" // 个性化（全局指令、语气、身份预设）
@@ -368,6 +369,7 @@ var SettingsNavGroups = []SettingsNavGroup{
 	{ID: "basic", Title: func(m locales.Messages) string { return m.SettingsNavGroupBasic() }, Items: []SettingsNavItem{
 		{ID: SecGeneral, Label: func(m locales.Messages) string { return m.SettingsNavGeneral() }, Icon: icons.Settings2},
 		{ID: SecAppearance, Label: func(m locales.Messages) string { return m.SettingsNavAppearance() }, Icon: icons.Palette},
+		{ID: SecMotion, Label: func(m locales.Messages) string { return m.SettingsNavMotion() }, Icon: icons.Zap},
 		{ID: SecStreaming, Label: func(m locales.Messages) string { return m.SettingsNavStreaming() }, Icon: icons.Activity},
 		{ID: SecModels, Label: func(m locales.Messages) string { return m.SettingsNavModels() }, Icon: icons.Layers},
 		{ID: SecDefaultModels, Label: func(m locales.Messages) string { return m.SettingsNavDefaultModels() }, Icon: icons.Sliders},

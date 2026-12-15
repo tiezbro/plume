@@ -182,6 +182,15 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 			contrastSig := watchFineSignal(contrastSyncMemo, func() float64 {
 				return a.prefs.ContrastValueFor(darkMemo.Peek())
 			})
+			dragDark := darkMemo.Peek()
+			applyContrast := func(dark bool, v float64) {
+				rounded := math.Round(v*100) / 100
+				if dark {
+					a.prefs.DarkContrast = &rounded
+				} else {
+					a.prefs.LightContrast = &rounded
+				}
+			}
 			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 				ui.Show(func() bool { return !skinMemo.Get().hasSkin }, func() {
 					form.Slider(form.SliderSpec{
@@ -190,13 +199,19 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 						Value: contrastSig,
 						Min:   0,
 						Max:   1,
-						OnChange: func(next float64) {
-							rounded := math.Round(next*100) / 100
-							if darkMemo.Peek() {
-								a.prefs.DarkContrast = &rounded
-							} else {
-								a.prefs.LightContrast = &rounded
+						Step:  0.01,
+						OnDragState: func(dragging bool) {
+							if dragging {
+								// 锁定按下瞬间的明暗槽位，避免拖动中途切换系统外观误写另一槽位。
+								dragDark = darkMemo.Peek()
 							}
+						},
+						OnPreview: func(next float64) {
+							applyContrast(dragDark, next)
+							a.signals.Notify(kit.DomainTheme)
+						},
+						OnCommit: func(next float64) {
+							applyContrast(dragDark, next)
 							a.saveAndNotify()
 						},
 					})

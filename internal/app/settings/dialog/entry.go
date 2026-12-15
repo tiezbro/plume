@@ -12,6 +12,7 @@ import (
 	"plume/internal/app/settings/dialog/defaultmodels"
 	hooksset "plume/internal/app/settings/dialog/hooks"
 	memset "plume/internal/app/settings/dialog/memory"
+	motionview "plume/internal/app/settings/dialog/motion"
 	persview "plume/internal/app/settings/dialog/personalization"
 	pluginsview "plume/internal/app/settings/dialog/plugins"
 	searchset "plume/internal/app/settings/dialog/searchindex"
@@ -25,6 +26,7 @@ import (
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
+	"plume/internal/core/skinstudio"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -86,6 +88,7 @@ type Host struct {
 	memory          *memset.State
 	pluginsView     *pluginsview.State
 	streaming       *streamview.State
+	motion          *motionview.State
 }
 
 func (h *Host) orEmpty() *Host {
@@ -185,6 +188,16 @@ func (h *Host) streamingState() *streamview.State {
 	return h.streaming
 }
 
+func (h *Host) motionState() *motionview.State {
+	if h == nil {
+		return motionview.NewState()
+	}
+	if h.motion == nil {
+		h.motion = motionview.NewState()
+	}
+	return h.motion
+}
+
 type view struct {
 	rt           *state.Runtime
 	signals      *kit.UISignals
@@ -230,6 +243,7 @@ type view struct {
 	globalProjectSnapshot           func() project.GlobalSnapshot
 	chatWorkspaceRoot               func() string
 	validateChatWorkspaceRoot       func(string) (string, error)
+	skinStudioView                  func() skinstudio.View
 
 	buildAppearancePage func(locales.Messages)
 	buildModelsPage     func(locales.Messages)
@@ -289,6 +303,7 @@ func newView(a *state.App, h *Host) *view {
 		globalProjectSnapshot:           a.GlobalProjectSnapshot,
 		chatWorkspaceRoot:               a.ChatWorkspaceRoot,
 		validateChatWorkspaceRoot:       a.ValidateChatWorkspaceRoot,
+		skinStudioView:                  func() skinstudio.View { return a.SkinStudio.View },
 
 		buildAppearancePage: func(m locales.Messages) { appearance.BuildAppearancePage(a, host.Appearance, m) },
 		buildModelsPage:     func(m locales.Messages) { models.BuildModelsPage(a, host.Models, m) },

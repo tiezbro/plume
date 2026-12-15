@@ -112,16 +112,9 @@ func animatedIconMotionAttr(r ui.Reader[theme.Palette], reducedFn func() bool, m
 		makeHover(pose),
 		ui.Animate(&ui.Transition{Animation: anim, Pose: true}),
 	)
-	if r != nil {
-		return theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			if cur.Reduced {
-				return s.Attr{}
-			}
-			return hoverAttr
-		})
-	}
+	enabledFn := theme.ControlMotionEnabled(r, reducedFn)
 	return s.Dynamic(func() s.Attr {
-		if reducedFn() {
+		if !enabledFn() {
 			return s.Attr{}
 		}
 		return hoverAttr

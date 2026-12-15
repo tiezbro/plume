@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -416,9 +417,15 @@ func bindDialogMotion(track *theme.DialogMotionTrack, open, reduced func() bool)
 		track = &theme.DialogMotionTrack{}
 	}
 	c := ui.Current()
+	mr := motion.Reader()
 	readReduced := func() bool { return reduced != nil && reduced() }
+	syncTrack := func(now time.Time, nextOpen, isRed bool, prof motion.Profile) (float32, bool, time.Duration) {
+		instant := isRed || prof.Reduced || prof.Instant
+		return track.SyncWithSurface(now, nextOpen, instant, prof.Dialog.Enter, prof.Dialog.Exit, prof.Dialog.StartScale)
+	}
 	initOpen := ui.Untrack(open)
-	prog, moving, rem := track.Sync(c.Now(), initOpen, ui.Untrack(readReduced))
+	initProf := mr.Peek()
+	prog, moving, rem := syncTrack(c.Now(), initOpen, ui.Untrack(readReduced), initProf)
 	initMounted := initOpen || moving || prog > dialogHostEpsilon
 	mountedSig := ui.NewSignal(initMounted)
 	animatingSig := ui.NewSignal(initMounted && (moving || prog < 1-dialogHostEpsilon))
@@ -461,11 +468,28 @@ func bindDialogMotion(track *theme.DialogMotionTrack, open, reduced func() bool)
 	if moving {
 		scheduleTimer(rem)
 	}
-	ui.Watch(open, func(nextOpen, _ bool) {
-		curOpen = nextOpen
+	type dialogWatchState struct {
+		open    bool
+		instant bool
+	}
+	firstWatch := true
+	ui.Watch(func() dialogWatchState {
+		prof := mr.Get()
+		isOpen := open()
+		return dialogWatchState{
+			open:    isOpen,
+			instant: ui.Untrack(readReduced) || prof.IsInstant(),
+		}
+	}, func(next, prev dialogWatchState) {
+		if firstWatch {
+			firstWatch = false
+			return
+		}
+		curOpen = next.open
 		stopTimer()
-		pNow, isMoving, nextRem := track.Sync(c.Now(), nextOpen, ui.Untrack(readReduced))
-		if !nextOpen && !isMoving && pNow <= dialogHostEpsilon {
+		prof := mr.Peek()
+		pNow, isMoving, nextRem := syncTrack(c.Now(), next.open, next.instant, prof)
+		if !next.open && !isMoving && pNow <= dialogHostEpsilon {
 			mountedSig.Set(false)
 			animatingSig.Set(false)
 			return

@@ -4,7 +4,6 @@ package streaming
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/shader"
 
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
@@ -14,51 +13,6 @@ import (
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
-
-// stageBackdropShader 绘制流式对话一体化清透氛围舞台：
-// 浅色模式采用晨雾珍珠乳白底座配上方极淡冰川晴空蓝与暖晨曦柔光，自然融于纯白调参台；
-// 深色模式通过 DarkMix 丝滑过渡为静谧深炭玻璃底配冷蓝暖琥珀氛围光。
-var stageBackdropShader = shader.MustCompile(`package main
-
-var DarkMix float
-
-func smooth01(t float) float {
-	c := clamp(t, 0.0, 1.0)
-	return c * c * (3.0 - 2.0*c)
-}
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	sz := rectSize()
-	u := pos.x / max(sz.x, 1.0)
-	v := pos.y / max(sz.y, 1.0)
-
-	dLeft := length(vec2((u-0.08)/0.52, (v-0.18)/0.38))
-	dRight := length(vec2((u-0.92)/0.52, (v-0.18)/0.38))
-	dWarm := length(vec2((u-0.48)/0.48, (v-0.02)/0.28))
-
-	wLeft := smooth01(1.0 - dLeft)
-	wRight := smooth01(1.0 - dRight)
-	wWarm := smooth01(1.0 - dWarm)
-	topFade := smooth01((0.64 - v) / 0.28)
-
-	// 浅色模式：纯净雪白底座 + 极清雅的晨雾天蓝与暖杏珠光，零沉重黑块。
-	lightCol := vec3(1.0, 1.0, 1.0)
-	lightCol = mix(lightCol, vec3(0.915, 0.955, 0.996), wLeft*0.72*topFade)
-	lightCol = mix(lightCol, vec3(0.918, 0.948, 0.996), wRight*0.66*topFade)
-	lightCol = mix(lightCol, vec3(0.996, 0.946, 0.918), wWarm*0.58*topFade)
-
-	// 深色模式：静谧深炭底座 + 柔和冷蓝与暖琥珀氛围光。
-	darkCol := vec3(0.112, 0.116, 0.128)
-	darkCol += vec3(0.19, 0.34, 0.50) * wLeft * topFade * 0.72
-	darkCol += vec3(0.18, 0.31, 0.48) * wRight * topFade * 0.68
-	darkCol = mix(darkCol, vec3(0.32, 0.16, 0.095), wWarm*0.65*topFade)
-
-	col := clamp(mix(lightCol, darkCol, clamp(DarkMix, 0.0, 1.0)), vec3(0.0), vec3(1.0))
-	return vec4(col, 1.0)
-}
-`)
-
-var stageDarkMixUniform = stageBackdropShader.Uniform("DarkMix")
 
 func buildPreviewStage(m locales.Messages, st *State, host Host) {
 	c := ui.Current()

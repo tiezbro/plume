@@ -154,12 +154,15 @@ func TestSettingsFineGrainedAppearanceZeroRebuildAndSignalIsolation(t *testing.T
 		t.Fatalf("切换宽屏后状态或信号未命中：WideChat=%v wideChatHits=%d", app.Prefs.WideChat, *wideChatHits)
 	}
 
-	if err := tester.Click(m.SettingsReduceMotionOff()); err != nil {
-		t.Fatalf("切换减弱动效失败：%v", err)
+	if err := tester.Click(m.SettingsRunningIndicatorSpinner()); err != nil {
+		t.Fatalf("切换运行指示样式失败：%v", err)
 	}
 	tester.Frame()
-	if app.Prefs.ReduceMotion != "off" || *reduceMotionHits != 1 {
-		t.Fatalf("切换减弱动效后状态或信号未命中：ReduceMotion=%q hits=%d", app.Prefs.ReduceMotion, *reduceMotionHits)
+	if app.Prefs.RunningIndicator != "spinner" {
+		t.Fatalf("切换运行指示后状态未更新：RunningIndicator=%q", app.Prefs.RunningIndicator)
+	}
+	if !tester.HasText(m.SettingsAppearanceMotionEntryTitle()) || *reduceMotionHits != 0 {
+		t.Fatalf("外观页应展示交互动效跳转入口且不误触发 ReduceMotion 信号，reduceHits=%d", *reduceMotionHits)
 	}
 
 	clickRoleByName(t, tester, ui.RoleSwitch, "使用指针光标")

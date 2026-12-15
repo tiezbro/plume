@@ -124,36 +124,37 @@ type view struct {
 	sessionList  *state.SessionListState
 	draft        **state.SessionView
 
-	currentID                 func() string
-	viewByID                  func(string) *state.SessionView
-	hasFocusedPopoutAtomic    func() bool
-	mainWindow                func() *state.WindowScope
-	windowByID                func(string) *state.WindowScope
-	disposeWindow             func(string)
-	disposeWindowIf           func(string, *state.WindowScope)
-	setPopoutWindowFocused    func(any, bool)
-	closeSettings             func()
-	findSession               func(string) (session.Summary, bool)
-	activeSessionID           func() string
-	mountPendingToastConsumer func(*ui.Context, any, *[]ui.Toast, func() bool)
-	reduceMotion              func() bool
-	watchReduceMotion         func() bool
-	mainDraftPane             func(string) *state.ChatPane
-	savePaneDraft             func(*state.ChatPane)
-	restorePaneDraft          func(*state.ChatPane)
-	bindWindowPopout          func(*state.SessionPopoutWindow)
-	viewForPane               func(*state.ChatPane) *state.SessionView
-	resetDraftModelSelection  func()
-	syncKeepAwake             func()
-	enqueueToast              func(ui.Toast)
-	drainPopoutToastsFn       func(any, *[]ui.Toast)
-	toastCountsRef            func() *map[string]int
-	toastCountGenRef          func() *map[string]int
-	savedSessionDraft         func(string) state.SessionDraft
-	saveSessionDraft          func(string, state.SessionDraft)
-	enqueueSessionWindowToast func(*state.SessionPopoutWindow, ui.Toast)
-	sessionWindowsRef         func() *map[string]*state.SessionPopoutWindow
-	extraVisibilitySlot       func() *func(sessionID string) bool
+	currentID                  func() string
+	viewByID                   func(string) *state.SessionView
+	hasFocusedPopoutAtomic     func() bool
+	mainWindow                 func() *state.WindowScope
+	windowByID                 func(string) *state.WindowScope
+	disposeWindow              func(string)
+	disposeWindowIf            func(string, *state.WindowScope)
+	setPopoutWindowFocused     func(any, bool)
+	closeSettings              func()
+	findSession                func(string) (session.Summary, bool)
+	activeSessionID            func() string
+	mountPendingToastConsumer  func(*ui.Context, any, *[]ui.Toast, func() bool)
+	reduceMotion               func() bool
+	watchReduceMotion          func() bool
+	mainDraftPane              func(string) *state.ChatPane
+	savePaneDraft              func(*state.ChatPane)
+	restorePaneDraft           func(*state.ChatPane)
+	bindWindowPopout           func(*state.SessionPopoutWindow)
+	bindPopoutWindowAppearance func(ui.Reader[theme.Palette])
+	viewForPane                func(*state.ChatPane) *state.SessionView
+	resetDraftModelSelection   func()
+	syncKeepAwake              func()
+	enqueueToast               func(ui.Toast)
+	drainPopoutToastsFn        func(any, *[]ui.Toast)
+	toastCountsRef             func() *map[string]int
+	toastCountGenRef           func() *map[string]int
+	savedSessionDraft          func(string) state.SessionDraft
+	saveSessionDraft           func(string, state.SessionDraft)
+	enqueueSessionWindowToast  func(*state.SessionPopoutWindow, ui.Toast)
+	sessionWindowsRef          func() *map[string]*state.SessionPopoutWindow
+	extraVisibilitySlot        func() *func(sessionID string) bool
 
 	ensurePanelScope              func(*PanelPopoutWindow) *state.WindowScope
 	ensureSessionScope            func(*state.SessionPopoutWindow) *state.WindowScope
@@ -201,6 +202,7 @@ func newView(a *state.App, h *Host) *view {
 	v.savePaneDraft = a.SavePaneDraft
 	v.restorePaneDraft = a.RestorePaneDraft
 	v.bindWindowPopout = a.BindWindowPopout
+	v.bindPopoutWindowAppearance = a.BindPopoutWindowAppearance
 	v.viewForPane = a.ViewForPane
 	v.resetDraftModelSelection = a.ResetDraftModelSelection
 	v.syncKeepAwake = a.SyncKeepAwake

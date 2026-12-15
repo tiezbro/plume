@@ -222,6 +222,8 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 		return d
 	})
 	seekSig := ui.NewSignal(0.0)
+	draggingSig := ui.NewSignal(false)
+	var dragGen uint64
 	alive := true
 	ui.OnCleanup(func() { alive = false })
 	ui.Effect(func() {
@@ -233,8 +235,13 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 		if posSec < 0 {
 			posSec = 0
 		}
+		if draggingSig.Peek() {
+			return
+		}
+		gen := dragGen
 		cur.Post(func() {
-			if alive && seekSig.Peek() != posSec {
+			// 拖动期间及已过期的异步进度回填一律丢弃，防止播放时钟把把手拉回旧位置。
+			if alive && !draggingSig.Peek() && dragGen == gen && seekSig.Peek() != posSec {
 				seekSig.Set(posSec)
 			}
 		})
@@ -277,19 +284,29 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 			return icons.Play
 		}, ms.onToggle)
 
-		ui.Text(func() string { return formatMediaDuration(ms.pos()) }).Style(
+		ui.Text(func() string {
+			if draggingSig.Get() {
+				return formatMediaDuration(time.Duration(seekSig.Get() * float64(time.Second)))
+			}
+			return formatMediaDuration(ms.pos())
+		}).Style(
 			s.FontSize(11), s.FontFeatures("tnum"), s.NoShrink(true),
 			s.TextColor(theme.ColorOf(pal, func(cp theme.Palette) s.Color { return cp.InkMuted })),
 		)
 		ui.Box().Style(s.Grow(1), s.MinWidth(40)).Children(func() {
 			ui.DynamicOn(durSecMemo.Get, func(maxSec float64) {
 				form.Slider(form.SliderSpec{
-					Key:   key + "-seek",
-					Label: locales.MediaSeekSliderLabel(),
-					Value: seekSig,
-					Min:   0,
-					Max:   maxSec,
-					OnChange: func(v float64) {
+					Key:          key + "-seek",
+					Label:        locales.MediaSeekSliderLabel(),
+					Value:        seekSig,
+					Min:          0,
+					Max:          maxSec,
+					CancelPolicy: form.SliderCancelRevert,
+					OnDragState: func(dragging bool) {
+						dragGen++
+						draggingSig.Set(dragging)
+					},
+					OnCommit: func(v float64) {
 						if ms.dur() > 0 {
 							ms.onSeek(time.Duration(v * float64(time.Second)))
 						}

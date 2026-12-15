@@ -83,7 +83,7 @@ func (a *app) view() {
 	anim.BindWindowScrollClaim(c)
 	anim.BindWindowLightboxOwnership(c)
 	palRes := panelskinstudio.NewThemeResolver(&a.App, &a.panels.skinstudio)
-	theme.Bind(palRes)
+	a.BindWindowAppearance(palRes)
 	theme.BindPointerCursor(ui.NewMemo(func() bool {
 		a.Signals.Watch(kit.DomainSettings)
 		return a.Prefs.UsePointerCursorEnabled()

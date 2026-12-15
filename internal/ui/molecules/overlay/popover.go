@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -207,15 +208,26 @@ func renderPopover(spec PopoverSpec) {
 		}
 		_, isStaticScope := theme.Scoped()
 		allowMotion := spec.MotionPreset != MotionInstant && (spec.CustomMotion == nil || !spec.CustomMotion.Instant)
-		var reducedMemo *ui.Memo[bool]
+		type popoverMotionSnap struct {
+			reduced bool
+			prof    motion.Profile
+		}
+		mr := motion.Reader()
+		var motionMemo *ui.Memo[popoverMotionSnap]
 		if allowMotion && !isStaticScope && theme.IsBound() {
-			// 用布尔 Memo 隔离主题明暗逐帧插值，确保仅在 ReduceMotion 真正变更时重算动效样式。
-			reducedMemo = ui.NewMemo(reducedFn)
+			// 用可比较快照 Memo 隔离主题明暗逐帧插值，仅在 ReduceMotion 或窗口动效规则真正变更时重算样式。
+			motionMemo = ui.NewMemo(func() popoverMotionSnap {
+				return popoverMotionSnap{
+					reduced: reducedFn(),
+					prof:    mr.Get(),
+				}
+			})
 		}
 		if allowMotion {
-			if reducedMemo != nil {
+			if motionMemo != nil {
 				panelAttrs = append(panelAttrs, style.Dynamic(func() style.Attr {
-					cfg := host.resolve(spec, reducedMemo.Get())
+					snap := motionMemo.Get()
+					cfg := host.resolveWithProfile(spec, snap.reduced, snap.prof)
 					if cfg.Instant || cfg.EnterDuration <= 0 {
 						return ui.Animate(nil)
 					}
@@ -273,9 +285,10 @@ func renderPopover(spec PopoverSpec) {
 		motionWrap := ui.Column().Key(spec.Key + "-motion").Style(wrapAttrs...)
 		if allowMotion {
 			// 退场缩放原点按 (enterSide, spec.Align) 在挂载期锁定，绝不监听次帧 AttachedPlacement 翻转重算导致二次跳动。
-			if reducedMemo != nil {
+			if motionMemo != nil {
 				motionWrap.Style(style.Dynamic(func() style.Attr {
-					cfg := host.resolve(spec, reducedMemo.Get())
+					snap := motionMemo.Get()
+					cfg := host.resolveWithProfile(spec, snap.reduced, snap.prof)
 					if cfg.Instant || cfg.ExitDuration <= 0 {
 						return ui.Animate(nil)
 					}

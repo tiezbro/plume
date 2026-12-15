@@ -767,13 +767,13 @@ func (msgs Messages) SettingsCodeFontSizeDetail() string {
 	return Catalog.Format(msgs.locale, "settingsCodeFontSizeDetail", nil)
 }
 
-// SettingsAppearanceMotionGroup says "动效与指示"
+// SettingsAppearanceMotionGroup says "状态与交互"
 // in the language the app shows.
 func SettingsAppearanceMotionGroup() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsAppearanceMotionGroup() })
 }
 
-// SettingsAppearanceMotionGroup says "动效与指示"
+// SettingsAppearanceMotionGroup says "状态与交互"
 // in the language of msgs.
 func (msgs Messages) SettingsAppearanceMotionGroup() string {
 	return Catalog.Format(msgs.locale, "settingsAppearanceMotionGroup", nil)
@@ -899,13 +899,13 @@ func (msgs Messages) SettingsResetAppearanceTitle() string {
 	return Catalog.Format(msgs.locale, "settingsResetAppearanceTitle", nil)
 }
 
-// SettingsResetAppearanceDetail says "重置配色、对比度、字号、代码主题与动效偏好"
+// SettingsResetAppearanceDetail says "重置配色、对比度、字号与代码主题"
 // in the language the app shows.
 func SettingsResetAppearanceDetail() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsResetAppearanceDetail() })
 }
 
-// SettingsResetAppearanceDetail says "重置配色、对比度、字号、代码主题与动效偏好"
+// SettingsResetAppearanceDetail says "重置配色、对比度、字号与代码主题"
 // in the language of msgs.
 func (msgs Messages) SettingsResetAppearanceDetail() string {
 	return Catalog.Format(msgs.locale, "settingsResetAppearanceDetail", nil)
@@ -45541,30 +45541,6 @@ func (msgs Messages) SettingsStreamingReplay() string {
 	return Catalog.Format(msgs.locale, "settingsStreamingReplay", nil)
 }
 
-// SettingsStreamingResetEffect says "恢复当前效果默认值"
-// in the language the app shows.
-func SettingsStreamingResetEffect() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsStreamingResetEffect() })
-}
-
-// SettingsStreamingResetEffect says "恢复当前效果默认值"
-// in the language of msgs.
-func (msgs Messages) SettingsStreamingResetEffect() string {
-	return Catalog.Format(msgs.locale, "settingsStreamingResetEffect", nil)
-}
-
-// SettingsStreamingResetEffectToast says "已恢复当前效果默认参数"
-// in the language the app shows.
-func SettingsStreamingResetEffectToast() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsStreamingResetEffectToast() })
-}
-
-// SettingsStreamingResetEffectToast says "已恢复当前效果默认参数"
-// in the language of msgs.
-func (msgs Messages) SettingsStreamingResetEffectToast() string {
-	return Catalog.Format(msgs.locale, "settingsStreamingResetEffectToast", nil)
-}
-
 // SettingsStreamingPreviewPromptZh says "写一段关于灯塔的短篇故事开头。"
 // in the language the app shows.
 func SettingsStreamingPreviewPromptZh() string {
@@ -45853,13 +45829,13 @@ func (msgs Messages) SettingsStreamingResetAllTitle() string {
 	return Catalog.Format(msgs.locale, "settingsStreamingResetAllTitle", nil)
 }
 
-// SettingsStreamingResetAllDetail says "将全部 5 种入场效果的参数、粒度与速率恢复为初始推荐值。"
+// SettingsStreamingResetAllDetail says "将全部 5 种入场效果的参数、粒度、速率与流式等待动画恢复为初始推荐值。"
 // in the language the app shows.
 func SettingsStreamingResetAllDetail() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsStreamingResetAllDetail() })
 }
 
-// SettingsStreamingResetAllDetail says "将全部 5 种入场效果的参数、粒度与速率恢复为初始推荐值。"
+// SettingsStreamingResetAllDetail says "将全部 5 种入场效果的参数、粒度、速率与流式等待动画恢复为初始推荐值。"
 // in the language of msgs.
 func (msgs Messages) SettingsStreamingResetAllDetail() string {
 	return Catalog.Format(msgs.locale, "settingsStreamingResetAllDetail", nil)
@@ -45913,6 +45889,906 @@ func (msgs Messages) SettingsStreamingUnitChPerSec() string {
 	return Catalog.Format(msgs.locale, "settingsStreamingUnitChPerSec", nil)
 }
 
+// SettingsNavMotion says "交互动效"
+// in the language the app shows.
+func SettingsNavMotion() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavMotion() })
+}
+
+// SettingsNavMotion says "交互动效"
+// in the language of msgs.
+func (msgs Messages) SettingsNavMotion() string {
+	return Catalog.Format(msgs.locale, "settingsNavMotion", nil)
+}
+
+// SettingsMotionTitle says "交互动效"
+// in the language the app shows.
+func SettingsMotionTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionTitle() })
+}
+
+// SettingsMotionTitle says "交互动效"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionTitle() string {
+	return Catalog.Format(msgs.locale, "settingsMotionTitle", nil)
+}
+
+// SettingsMotionSubtitle says "统一配置页面切换、导航反馈、浮层开合与控件交互，改动即可在上方工作台实时体验。"
+// in the language the app shows.
+func SettingsMotionSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionSubtitle() })
+}
+
+// SettingsMotionSubtitle says "统一配置页面切换、导航反馈、浮层开合与控件交互，改动即可在上方工作台实时体验。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsMotionSubtitle", nil)
+}
+
+// SettingsMotionResetShort says "恢复默认"
+// in the language the app shows.
+func SettingsMotionResetShort() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionResetShort() })
+}
+
+// SettingsMotionResetShort says "恢复默认"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionResetShort() string {
+	return Catalog.Format(msgs.locale, "settingsMotionResetShort", nil)
+}
+
+// SettingsMotionResetDetail says "…"
+// in the language the app shows.
+func SettingsMotionResetDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionResetDetail() })
+}
+
+// SettingsMotionResetDetail says "…"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionResetDetail() string {
+	return Catalog.Format(msgs.locale, "settingsMotionResetDetail", nil)
+}
+
+// SettingsMotionResetToast says "交互动效已恢复默认"
+// in the language the app shows.
+func SettingsMotionResetToast() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionResetToast() })
+}
+
+// SettingsMotionResetToast says "交互动效已恢复默认"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionResetToast() string {
+	return Catalog.Format(msgs.locale, "settingsMotionResetToast", nil)
+}
+
+// SettingsAppearanceMotionEntryTitle says "交互动效"
+// in the language the app shows.
+func SettingsAppearanceMotionEntryTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAppearanceMotionEntryTitle() })
+}
+
+// SettingsAppearanceMotionEntryTitle says "交互动效"
+// in the language of msgs.
+func (msgs Messages) SettingsAppearanceMotionEntryTitle() string {
+	return Catalog.Format(msgs.locale, "settingsAppearanceMotionEntryTitle", nil)
+}
+
+// SettingsAppearanceMotionEntryDetail says "配置页面与会话切换方式、浮层节奏、皮肤插件动效与减少动态效果"
+// in the language the app shows.
+func SettingsAppearanceMotionEntryDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAppearanceMotionEntryDetail() })
+}
+
+// SettingsAppearanceMotionEntryDetail says "配置页面与会话切换方式、浮层节奏、皮肤插件动效与减少动态效果"
+// in the language of msgs.
+func (msgs Messages) SettingsAppearanceMotionEntryDetail() string {
+	return Catalog.Format(msgs.locale, "settingsAppearanceMotionEntryDetail", nil)
+}
+
+// SettingsAppearanceMotionEntryAction says "前往设置"
+// in the language the app shows.
+func SettingsAppearanceMotionEntryAction() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAppearanceMotionEntryAction() })
+}
+
+// SettingsAppearanceMotionEntryAction says "前往设置"
+// in the language of msgs.
+func (msgs Messages) SettingsAppearanceMotionEntryAction() string {
+	return Catalog.Format(msgs.locale, "settingsAppearanceMotionEntryAction", nil)
+}
+
+// SettingsMotionPresetClear says "清透"
+// in the language the app shows.
+func SettingsMotionPresetClear() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetClear() })
+}
+
+// SettingsMotionPresetClear says "清透"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetClear() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetClear", nil)
+}
+
+// SettingsMotionPresetClearDesc says "内容原位轻柔淡入，零位移零缩放，长文阅读与高频切页视线始终稳定。"
+// in the language the app shows.
+func SettingsMotionPresetClearDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetClearDesc() })
+}
+
+// SettingsMotionPresetClearDesc says "内容原位轻柔淡入，零位移零缩放，长文阅读与高频切页视线始终稳定。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetClearDesc() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetClearDesc", nil)
+}
+
+// SettingsMotionPresetBreathe says "轻息"
+// in the language the app shows.
+func SettingsMotionPresetBreathe() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetBreathe() })
+}
+
+// SettingsMotionPresetBreathe says "轻息"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetBreathe() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetBreathe", nil)
+}
+
+// SettingsMotionPresetBreatheDesc says "保留克制的方向感微移（±2px）与舒缓层级节奏，过渡自然轻盈。"
+// in the language the app shows.
+func SettingsMotionPresetBreatheDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetBreatheDesc() })
+}
+
+// SettingsMotionPresetBreatheDesc says "保留克制的方向感微移（±2px）与舒缓层级节奏，过渡自然轻盈。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetBreatheDesc() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetBreatheDesc", nil)
+}
+
+// SettingsMotionPresetFocus says "聚焦"
+// in the language the app shows.
+func SettingsMotionPresetFocus() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetFocus() })
+}
+
+// SettingsMotionPresetFocus says "聚焦"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetFocus() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetFocus", nil)
+}
+
+// SettingsMotionPresetFocusDesc says "以极轻微的中心缩放表达景深，切换利落且单边位移严格受限。"
+// in the language the app shows.
+func SettingsMotionPresetFocusDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetFocusDesc() })
+}
+
+// SettingsMotionPresetFocusDesc says "以极轻微的中心缩放表达景深，切换利落且单边位移严格受限。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetFocusDesc() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetFocusDesc", nil)
+}
+
+// SettingsMotionPresetInstant says "瞬切"
+// in the language the app shows.
+func SettingsMotionPresetInstant() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetInstant() })
+}
+
+// SettingsMotionPresetInstant says "瞬切"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetInstant() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetInstant", nil)
+}
+
+// SettingsMotionPresetInstantDesc says "跳过过渡动画直接呈现终态，适合追求极致响应或低动效场景。"
+// in the language the app shows.
+func SettingsMotionPresetInstantDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetInstantDesc() })
+}
+
+// SettingsMotionPresetInstantDesc says "跳过过渡动画直接呈现终态，适合追求极致响应或低动效场景。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetInstantDesc() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetInstantDesc", nil)
+}
+
+// SettingsMotionPresetCustom says "自定义"
+// in the language the app shows.
+func SettingsMotionPresetCustom() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetCustom() })
+}
+
+// SettingsMotionPresetCustom says "自定义"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetCustom() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetCustom", nil)
+}
+
+// SettingsMotionPresetCustomDesc says "自由组合过渡样式、时长、速度与浮层节奏，保存为你独立拥有的本地方案。"
+// in the language the app shows.
+func SettingsMotionPresetCustomDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPresetCustomDesc() })
+}
+
+// SettingsMotionPresetCustomDesc says "自由组合过渡样式、时长、速度与浮层节奏，保存为你独立拥有的本地方案。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPresetCustomDesc() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPresetCustomDesc", nil)
+}
+
+// SettingsMotionSourceRowTitle says "来自皮肤插件"
+// in the language the app shows.
+func SettingsMotionSourceRowTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionSourceRowTitle() })
+}
+
+// SettingsMotionSourceRowTitle says "来自皮肤插件"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionSourceRowTitle() string {
+	return Catalog.Format(msgs.locale, "settingsMotionSourceRowTitle", nil)
+}
+
+// SettingsMotionFollowSkin says "跟随当前皮肤"
+// in the language the app shows.
+func SettingsMotionFollowSkin() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionFollowSkin() })
+}
+
+// SettingsMotionFollowSkin says "跟随当前皮肤"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionFollowSkin() string {
+	return Catalog.Format(msgs.locale, "settingsMotionFollowSkin", nil)
+}
+
+// SettingsMotionFollowSkinActive says "已跟随皮肤「{name}」的动效建议"
+// in the language the app shows.
+func SettingsMotionFollowSkinActive(name string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionFollowSkinActive(name) })
+}
+
+// SettingsMotionFollowSkinActive says "已跟随皮肤「{name}」的动效建议"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionFollowSkinActive(name string) string {
+	return Catalog.Format(msgs.locale, "settingsMotionFollowSkinActive", map[string]any{"name": name})
+}
+
+// SettingsMotionFollowSkinFallback says "当前皮肤未声明动效建议，暂使用本地「{preset}」方案"
+// in the language the app shows.
+func SettingsMotionFollowSkinFallback(preset string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionFollowSkinFallback(preset) })
+}
+
+// SettingsMotionFollowSkinFallback says "当前皮肤未声明动效建议，暂使用本地「{preset}」方案"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionFollowSkinFallback(preset string) string {
+	return Catalog.Format(msgs.locale, "settingsMotionFollowSkinFallback", map[string]any{"preset": preset})
+}
+
+// SettingsMotionPluginSourceActive says "已采用皮肤插件「{name}」的动效建议；拖动任意参数将转为你的独立自定义方案。"
+// in the language the app shows.
+func SettingsMotionPluginSourceActive(name string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPluginSourceActive(name) })
+}
+
+// SettingsMotionPluginSourceActive says "已采用皮肤插件「{name}」的动效建议；拖动任意参数将转为你的独立自定义方案。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPluginSourceActive(name string) string {
+	return Catalog.Format(msgs.locale, "settingsMotionPluginSourceActive", map[string]any{"name": name})
+}
+
+// SettingsMotionPluginBadge says "插件建议"
+// in the language the app shows.
+func SettingsMotionPluginBadge() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPluginBadge() })
+}
+
+// SettingsMotionPluginBadge says "插件建议"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPluginBadge() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPluginBadge", nil)
+}
+
+// SettingsMotionLocalNone says "使用本地方案"
+// in the language the app shows.
+func SettingsMotionLocalNone() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionLocalNone() })
+}
+
+// SettingsMotionLocalNone says "使用本地方案"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionLocalNone() string {
+	return Catalog.Format(msgs.locale, "settingsMotionLocalNone", nil)
+}
+
+// SettingsMotionParamStyle says "过渡样式"
+// in the language the app shows.
+func SettingsMotionParamStyle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamStyle() })
+}
+
+// SettingsMotionParamStyle says "过渡样式"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamStyle() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamStyle", nil)
+}
+
+// SettingsMotionStyleFade says "淡入"
+// in the language the app shows.
+func SettingsMotionStyleFade() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionStyleFade() })
+}
+
+// SettingsMotionStyleFade says "淡入"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionStyleFade() string {
+	return Catalog.Format(msgs.locale, "settingsMotionStyleFade", nil)
+}
+
+// SettingsMotionStyleShift says "微移"
+// in the language the app shows.
+func SettingsMotionStyleShift() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionStyleShift() })
+}
+
+// SettingsMotionStyleShift says "微移"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionStyleShift() string {
+	return Catalog.Format(msgs.locale, "settingsMotionStyleShift", nil)
+}
+
+// SettingsMotionStyleFocus says "聚焦"
+// in the language the app shows.
+func SettingsMotionStyleFocus() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionStyleFocus() })
+}
+
+// SettingsMotionStyleFocus says "聚焦"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionStyleFocus() string {
+	return Catalog.Format(msgs.locale, "settingsMotionStyleFocus", nil)
+}
+
+// SettingsMotionStyleInstant says "瞬切"
+// in the language the app shows.
+func SettingsMotionStyleInstant() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionStyleInstant() })
+}
+
+// SettingsMotionStyleInstant says "瞬切"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionStyleInstant() string {
+	return Catalog.Format(msgs.locale, "settingsMotionStyleInstant", nil)
+}
+
+// SettingsMotionParamDuration says "过渡时长"
+// in the language the app shows.
+func SettingsMotionParamDuration() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamDuration() })
+}
+
+// SettingsMotionParamDuration says "过渡时长"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamDuration() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamDuration", nil)
+}
+
+// SettingsMotionParamAlpha says "起始透明"
+// in the language the app shows.
+func SettingsMotionParamAlpha() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamAlpha() })
+}
+
+// SettingsMotionParamAlpha says "起始透明"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamAlpha() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamAlpha", nil)
+}
+
+// SettingsMotionParamOffset says "位移距离"
+// in the language the app shows.
+func SettingsMotionParamOffset() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamOffset() })
+}
+
+// SettingsMotionParamOffset says "位移距离"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamOffset() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamOffset", nil)
+}
+
+// SettingsMotionParamScale says "聚焦缩放"
+// in the language the app shows.
+func SettingsMotionParamScale() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamScale() })
+}
+
+// SettingsMotionParamScale says "聚焦缩放"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamScale() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamScale", nil)
+}
+
+// SettingsMotionParamSpeed says "整体速度"
+// in the language the app shows.
+func SettingsMotionParamSpeed() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamSpeed() })
+}
+
+// SettingsMotionParamSpeed says "整体速度"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamSpeed() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamSpeed", nil)
+}
+
+// SettingsMotionMoreParams says "更多参数"
+// in the language the app shows.
+func SettingsMotionMoreParams() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionMoreParams() })
+}
+
+// SettingsMotionMoreParams says "更多参数"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionMoreParams() string {
+	return Catalog.Format(msgs.locale, "settingsMotionMoreParams", nil)
+}
+
+// SettingsMotionParamNavMs says "导航反馈"
+// in the language the app shows.
+func SettingsMotionParamNavMs() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamNavMs() })
+}
+
+// SettingsMotionParamNavMs says "导航反馈"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamNavMs() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamNavMs", nil)
+}
+
+// SettingsMotionParamRhythm says "浮层节奏"
+// in the language the app shows.
+func SettingsMotionParamRhythm() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamRhythm() })
+}
+
+// SettingsMotionParamRhythm says "浮层节奏"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamRhythm() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamRhythm", nil)
+}
+
+// SettingsMotionRhythmQuick says "轻快"
+// in the language the app shows.
+func SettingsMotionRhythmQuick() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionRhythmQuick() })
+}
+
+// SettingsMotionRhythmQuick says "轻快"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionRhythmQuick() string {
+	return Catalog.Format(msgs.locale, "settingsMotionRhythmQuick", nil)
+}
+
+// SettingsMotionRhythmStandard says "标准"
+// in the language the app shows.
+func SettingsMotionRhythmStandard() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionRhythmStandard() })
+}
+
+// SettingsMotionRhythmStandard says "标准"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionRhythmStandard() string {
+	return Catalog.Format(msgs.locale, "settingsMotionRhythmStandard", nil)
+}
+
+// SettingsMotionRhythmSoft says "柔和"
+// in the language the app shows.
+func SettingsMotionRhythmSoft() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionRhythmSoft() })
+}
+
+// SettingsMotionRhythmSoft says "柔和"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionRhythmSoft() string {
+	return Catalog.Format(msgs.locale, "settingsMotionRhythmSoft", nil)
+}
+
+// SettingsMotionParamFeedback says "控件反馈"
+// in the language the app shows.
+func SettingsMotionParamFeedback() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamFeedback() })
+}
+
+// SettingsMotionParamFeedback says "控件反馈"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamFeedback() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamFeedback", nil)
+}
+
+// SettingsMotionFeedbackOff says "关闭"
+// in the language the app shows.
+func SettingsMotionFeedbackOff() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionFeedbackOff() })
+}
+
+// SettingsMotionFeedbackOff says "关闭"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionFeedbackOff() string {
+	return Catalog.Format(msgs.locale, "settingsMotionFeedbackOff", nil)
+}
+
+// SettingsMotionFeedbackSubtle says "克制"
+// in the language the app shows.
+func SettingsMotionFeedbackSubtle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionFeedbackSubtle() })
+}
+
+// SettingsMotionFeedbackSubtle says "克制"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionFeedbackSubtle() string {
+	return Catalog.Format(msgs.locale, "settingsMotionFeedbackSubtle", nil)
+}
+
+// SettingsMotionFeedbackStandard says "标准"
+// in the language the app shows.
+func SettingsMotionFeedbackStandard() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionFeedbackStandard() })
+}
+
+// SettingsMotionFeedbackStandard says "标准"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionFeedbackStandard() string {
+	return Catalog.Format(msgs.locale, "settingsMotionFeedbackStandard", nil)
+}
+
+// SettingsMotionParamCurve says "缓动曲线"
+// in the language the app shows.
+func SettingsMotionParamCurve() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionParamCurve() })
+}
+
+// SettingsMotionParamCurve says "缓动曲线"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionParamCurve() string {
+	return Catalog.Format(msgs.locale, "settingsMotionParamCurve", nil)
+}
+
+// SettingsMotionCurveSoft says "柔和"
+// in the language the app shows.
+func SettingsMotionCurveSoft() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionCurveSoft() })
+}
+
+// SettingsMotionCurveSoft says "柔和"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionCurveSoft() string {
+	return Catalog.Format(msgs.locale, "settingsMotionCurveSoft", nil)
+}
+
+// SettingsMotionCurveCrisp says "利落"
+// in the language the app shows.
+func SettingsMotionCurveCrisp() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionCurveCrisp() })
+}
+
+// SettingsMotionCurveCrisp says "利落"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionCurveCrisp() string {
+	return Catalog.Format(msgs.locale, "settingsMotionCurveCrisp", nil)
+}
+
+// SettingsMotionPreviewSettingsGroup says "偏好设置"
+// in the language the app shows.
+func SettingsMotionPreviewSettingsGroup() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewSettingsGroup() })
+}
+
+// SettingsMotionPreviewSettingsGroup says "偏好设置"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewSettingsGroup() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewSettingsGroup", nil)
+}
+
+// SettingsMotionPreviewSessionsGroup says "最近会话"
+// in the language the app shows.
+func SettingsMotionPreviewSessionsGroup() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewSessionsGroup() })
+}
+
+// SettingsMotionPreviewSessionsGroup says "最近会话"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewSessionsGroup() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewSessionsGroup", nil)
+}
+
+// SettingsMotionPreviewNavAppearance says "外观"
+// in the language the app shows.
+func SettingsMotionPreviewNavAppearance() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewNavAppearance() })
+}
+
+// SettingsMotionPreviewNavAppearance says "外观"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewNavAppearance() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewNavAppearance", nil)
+}
+
+// SettingsMotionPreviewNavModels says "模型"
+// in the language the app shows.
+func SettingsMotionPreviewNavModels() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewNavModels() })
+}
+
+// SettingsMotionPreviewNavModels says "模型"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewNavModels() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewNavModels", nil)
+}
+
+// SettingsMotionPreviewSessNotes says "笔记"
+// in the language the app shows.
+func SettingsMotionPreviewSessNotes() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewSessNotes() })
+}
+
+// SettingsMotionPreviewSessNotes says "笔记"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewSessNotes() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewSessNotes", nil)
+}
+
+// SettingsMotionPreviewSessPlan says "计划"
+// in the language the app shows.
+func SettingsMotionPreviewSessPlan() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewSessPlan() })
+}
+
+// SettingsMotionPreviewSessPlan says "计划"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewSessPlan() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewSessPlan", nil)
+}
+
+// SettingsMotionPreviewWorkspace says "工作区"
+// in the language the app shows.
+func SettingsMotionPreviewWorkspace() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewWorkspace() })
+}
+
+// SettingsMotionPreviewWorkspace says "工作区"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewWorkspace() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewWorkspace", nil)
+}
+
+// SettingsMotionPreviewTabOverview says "概览"
+// in the language the app shows.
+func SettingsMotionPreviewTabOverview() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewTabOverview() })
+}
+
+// SettingsMotionPreviewTabOverview says "概览"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewTabOverview() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewTabOverview", nil)
+}
+
+// SettingsMotionPreviewTabOptions says "选项"
+// in the language the app shows.
+func SettingsMotionPreviewTabOptions() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewTabOptions() })
+}
+
+// SettingsMotionPreviewTabOptions says "选项"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewTabOptions() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewTabOptions", nil)
+}
+
+// SettingsMotionPreviewMore says "更多选项"
+// in the language the app shows.
+func SettingsMotionPreviewMore() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewMore() })
+}
+
+// SettingsMotionPreviewMore says "更多选项"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewMore() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewMore", nil)
+}
+
+// SettingsMotionPreviewMenuPin says "固定到顶部"
+// in the language the app shows.
+func SettingsMotionPreviewMenuPin() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewMenuPin() })
+}
+
+// SettingsMotionPreviewMenuPin says "固定到顶部"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewMenuPin() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewMenuPin", nil)
+}
+
+// SettingsMotionPreviewMenuConfirm says "体验确认弹层"
+// in the language the app shows.
+func SettingsMotionPreviewMenuConfirm() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewMenuConfirm() })
+}
+
+// SettingsMotionPreviewMenuConfirm says "体验确认弹层"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewMenuConfirm() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewMenuConfirm", nil)
+}
+
+// SettingsMotionPreviewConfirmTitle says "局部确认浮层"
+// in the language the app shows.
+func SettingsMotionPreviewConfirmTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewConfirmTitle() })
+}
+
+// SettingsMotionPreviewConfirmTitle says "局部确认浮层"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewConfirmTitle() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewConfirmTitle", nil)
+}
+
+// SettingsMotionPreviewConfirmDesc says "用于体验居中弹窗的开合缩放与遮罩淡变节奏。"
+// in the language the app shows.
+func SettingsMotionPreviewConfirmDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewConfirmDesc() })
+}
+
+// SettingsMotionPreviewConfirmDesc says "用于体验居中弹窗的开合缩放与遮罩淡变节奏。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewConfirmDesc() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewConfirmDesc", nil)
+}
+
+// SettingsMotionPreviewConfirmDone says "知道了"
+// in the language the app shows.
+func SettingsMotionPreviewConfirmDone() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewConfirmDone() })
+}
+
+// SettingsMotionPreviewConfirmDone says "知道了"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewConfirmDone() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewConfirmDone", nil)
+}
+
+// SettingsMotionPreviewToggle says "自动同步"
+// in the language the app shows.
+func SettingsMotionPreviewToggle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewToggle() })
+}
+
+// SettingsMotionPreviewToggle says "自动同步"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewToggle() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewToggle", nil)
+}
+
+// SettingsMotionPreviewCardTitleAppearance says "外观与阅读密度"
+// in the language the app shows.
+func SettingsMotionPreviewCardTitleAppearance() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewCardTitleAppearance() })
+}
+
+// SettingsMotionPreviewCardTitleAppearance says "外观与阅读密度"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewCardTitleAppearance() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewCardTitleAppearance", nil)
+}
+
+// SettingsMotionPreviewCardBodyAppearance says "点击左侧菜单、标签或右上角更多按钮，实时感受当前方案。"
+// in the language the app shows.
+func SettingsMotionPreviewCardBodyAppearance() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewCardBodyAppearance() })
+}
+
+// SettingsMotionPreviewCardBodyAppearance says "点击左侧菜单、标签或右上角更多按钮，实时感受当前方案。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewCardBodyAppearance() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewCardBodyAppearance", nil)
+}
+
+// SettingsMotionPreviewCardTitleModels says "默认对话模型"
+// in the language the app shows.
+func SettingsMotionPreviewCardTitleModels() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewCardTitleModels() })
+}
+
+// SettingsMotionPreviewCardTitleModels says "默认对话模型"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewCardTitleModels() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewCardTitleModels", nil)
+}
+
+// SettingsMotionPreviewCardBodyModels says "切页时保持正文水平与垂直定位稳定，减少阅读跳动。"
+// in the language the app shows.
+func SettingsMotionPreviewCardBodyModels() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewCardBodyModels() })
+}
+
+// SettingsMotionPreviewCardBodyModels says "切页时保持正文水平与垂直定位稳定，减少阅读跳动。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewCardBodyModels() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewCardBodyModels", nil)
+}
+
+// SettingsMotionPreviewCardTitleNotes says "项目笔记 · 架构记录"
+// in the language the app shows.
+func SettingsMotionPreviewCardTitleNotes() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewCardTitleNotes() })
+}
+
+// SettingsMotionPreviewCardTitleNotes says "项目笔记 · 架构记录"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewCardTitleNotes() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewCardTitleNotes", nil)
+}
+
+// SettingsMotionPreviewCardBodyNotes says "会话切换遵循同一套显影规则，连续点击不闪烁不叠字。"
+// in the language the app shows.
+func SettingsMotionPreviewCardBodyNotes() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewCardBodyNotes() })
+}
+
+// SettingsMotionPreviewCardBodyNotes says "会话切换遵循同一套显影规则，连续点击不闪烁不叠字。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewCardBodyNotes() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewCardBodyNotes", nil)
+}
+
+// SettingsMotionPreviewCardTitlePlan says "发布计划 · 检查清单"
+// in the language the app shows.
+func SettingsMotionPreviewCardTitlePlan() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewCardTitlePlan() })
+}
+
+// SettingsMotionPreviewCardTitlePlan says "发布计划 · 检查清单"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewCardTitlePlan() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewCardTitlePlan", nil)
+}
+
+// SettingsMotionPreviewCardBodyPlan says "开启减少动态效果后，全站过渡自动以单帧瞬切呈现。"
+// in the language the app shows.
+func SettingsMotionPreviewCardBodyPlan() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewCardBodyPlan() })
+}
+
+// SettingsMotionPreviewCardBodyPlan says "开启减少动态效果后，全站过渡自动以单帧瞬切呈现。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewCardBodyPlan() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewCardBodyPlan", nil)
+}
+
+// SettingsMotionPreviewReducedBanner says "「减少动态效果」当前生效中，所有过渡均以单帧瞬切呈现。"
+// in the language the app shows.
+func SettingsMotionPreviewReducedBanner() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionPreviewReducedBanner() })
+}
+
+// SettingsMotionPreviewReducedBanner says "「减少动态效果」当前生效中，所有过渡均以单帧瞬切呈现。"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionPreviewReducedBanner() string {
+	return Catalog.Format(msgs.locale, "settingsMotionPreviewReducedBanner", nil)
+}
+
+// SettingsMotionAccessibilityGroup says "辅助功能"
+// in the language the app shows.
+func SettingsMotionAccessibilityGroup() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsMotionAccessibilityGroup() })
+}
+
+// SettingsMotionAccessibilityGroup says "辅助功能"
+// in the language of msgs.
+func (msgs Messages) SettingsMotionAccessibilityGroup() string {
+	return Catalog.Format(msgs.locale, "settingsMotionAccessibilityGroup", nil)
+}
+
 // SettingsGeneralSubtitle says "配置界面语言、对话默认行为、权限边界、错误重试与系统桌面集成。"
 // in the language the app shows.
 func SettingsGeneralSubtitle() string {
@@ -45925,13 +46801,13 @@ func (msgs Messages) SettingsGeneralSubtitle() string {
 	return Catalog.Format(msgs.locale, "settingsGeneralSubtitle", nil)
 }
 
-// SettingsAppearanceSubtitle says "自定义明暗主题、强调色、界面对比度、排版字体与动效偏好。"
+// SettingsAppearanceSubtitle says "自定义明暗主题、强调色、界面对比度与排版字体。"
 // in the language the app shows.
 func SettingsAppearanceSubtitle() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsAppearanceSubtitle() })
 }
 
-// SettingsAppearanceSubtitle says "自定义明暗主题、强调色、界面对比度、排版字体与动效偏好。"
+// SettingsAppearanceSubtitle says "自定义明暗主题、强调色、界面对比度与排版字体。"
 // in the language of msgs.
 func (msgs Messages) SettingsAppearanceSubtitle() string {
 	return Catalog.Format(msgs.locale, "settingsAppearanceSubtitle", nil)

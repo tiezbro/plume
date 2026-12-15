@@ -439,7 +439,11 @@ func (a *view) buildPanelWindowView(pw *PanelPopoutWindow) {
 	overlays.BindPanelPopoutPaneID(paneID)
 
 	palReader := a.windowPaletteReader()
-	theme.Bind(palReader)
+	if a.bindPopoutWindowAppearance != nil {
+		a.bindPopoutWindowAppearance(palReader)
+	} else {
+		theme.Bind(palReader)
+	}
 	c.Root().Style(s.Background(func() s.Color { return palReader.Get().Shell })).ObserveInput(func(ev ui.InputEvent) {
 		winScope.ShiftHeld = ev.Mods&ui.Shift != 0
 	})

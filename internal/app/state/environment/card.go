@@ -16,6 +16,7 @@ import (
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -57,7 +58,20 @@ func BuildCard(m locales.Messages, st *State, host Host, stageWidth float32, sec
 	c := ui.Current()
 	r := theme.Reader()
 	readReduced := func() bool { return host.Reduced || r.Get().Reduced }
-	peekReduced := func() bool { return host.Reduced || r.Peek().Reduced }
+	syncCardMotion := func(now time.Time, open bool) (float32, bool, time.Duration) {
+		prof := motion.Peek()
+		reduced := host.Reduced || r.Peek().Reduced || prof.Reduced || prof.Instant
+		enterDur := prof.Menu.Enter
+		exitDur := prof.Menu.Exit
+		startScale := prof.Menu.StartScale
+		if enterDur <= 0 {
+			enterDur = theme.CardEnterDuration
+		}
+		if exitDur <= 0 {
+			exitDur = theme.CardExitDuration
+		}
+		return st.Motion.SyncWithSurface(now, open, reduced, enterDur, exitDur, startScale)
+	}
 	dockedFlow := st.DockedActive
 
 	wantOpenFn := func() bool {
@@ -79,7 +93,7 @@ func BuildCard(m locales.Messages, st *State, host Host, stageWidth float32, sec
 	if dockedFlow {
 		initMounted, st.OverlayVisible = true, false
 	} else {
-		progress, moving, remaining := st.Motion.SyncWithDuration(c.Now(), initWantOpen, peekReduced(), theme.CardEnterDuration, theme.CardExitDuration)
+		progress, moving, remaining := syncCardMotion(c.Now(), initWantOpen)
 		initMounted = initWantOpen || moving || progress > cardUnmountEpsilon
 		initAnimating = initMounted && (moving || progress < cardSettledEpsilon)
 		initMoving, initRemaining, st.OverlayVisible = moving, remaining, initWantOpen
@@ -120,7 +134,7 @@ func BuildCard(m locales.Messages, st *State, host Host, stageWidth float32, sec
 			st.OverlayVisible = false
 			return
 		}
-		progress, moving, remaining := st.Motion.SyncWithDuration(c.Now(), open, peekReduced(), theme.CardEnterDuration, theme.CardExitDuration)
+		progress, moving, remaining := syncCardMotion(c.Now(), open)
 		st.OverlayVisible = open
 		if !open && !moving && progress <= cardUnmountEpsilon {
 			st.LastCardHeight = 0

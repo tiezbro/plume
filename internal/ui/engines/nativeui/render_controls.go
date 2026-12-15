@@ -66,25 +66,38 @@ func (r *renderCtx) renderSlider(n *ResolvedNode) {
 
 		track := ui.SliderBase(valSig, minV, maxV, ui.SliderOptions{Step: step}).
 			Key(key + "-track").Style(trackAttrs...).Label(lbl).Disabled(disabled)
-		theme.RepaintOn(track, pal)
-		ui.Effect(func() {
-			_ = valSig.Get()
-			track.Repaint()
+		ctrl := form.AttachSliderInteraction(track, form.SliderInteractionConfig{
+			Value:      valSig,
+			Min:        minV,
+			Max:        maxV,
+			Step:       step,
+			InsetLeft:  theme.Space8,
+			InsetRight: theme.Space8,
+			Disabled:   disabled,
+			OnPreview: func(v float64) {
+				next := clampStep(v, minV, maxV, step)
+				r.state.SetValue(name, next)
+			},
+			OnCommit: func(v float64) {
+				next := clampStep(v, minV, maxV, step)
+				r.state.SetValue(name, next)
+				r.persist()
+			},
 		})
-		if !disabled {
-			track.OnChange(func() {
-				next := clampStep(valSig.Peek(), minV, maxV, step)
-				if r.state.SetValue(name, next) {
-					r.persist()
-				}
-			})
-		}
+		theme.RepaintOn(track, pal)
 		track.Draw(func(painter *ui.Painter, rect ui.Rect) {
 			curPal := pal.Peek()
-			curVal := clampStep(valSig.Peek(), minV, maxV, step)
-			ratio := float32((curVal - minV) / (maxV - minV))
+			ratio := ctrl.VisualRatio()
+			rtl := ctrl.IsRTL()
 			tx, tw, cy := rect.X+theme.Space8, max(float32(1), rect.W-theme.Space16), rect.Y+rect.H/2
 			painter.Fill(ui.Rect{X: tx, Y: cy - 2, W: tw, H: 4}, curPal.Line, 2)
+			if rtl {
+				fillW := tw * ratio
+				painter.Fill(ui.Rect{X: tx + tw - fillW, Y: cy - 2, W: fillW, H: 4}, curPal.Accent, 2)
+				cx := tx + tw*(1-ratio)
+				form.DrawWhiteKnob(painter, ui.Rect{X: cx - 7, Y: cy - 7, W: 14, H: 14}, 7, curPal.DarkMix)
+				return
+			}
 			painter.Fill(ui.Rect{X: tx, Y: cy - 2, W: tw * ratio, H: 4}, curPal.Accent, 2)
 			cx := tx + tw*ratio
 			form.DrawWhiteKnob(painter, ui.Rect{X: cx - 7, Y: cy - 7, W: 14, H: 14}, 7, curPal.DarkMix)

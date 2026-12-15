@@ -30,12 +30,20 @@ func ConvertPluginSkinManifest(pluginID string, sm uischema.SkinManifest) ([]Stu
 	}
 	hasLight, hasDark := len(sm.Light) > 0, len(sm.Dark) > 0
 	var out []StudioSkin
+	var motionSug *MotionSuggestion
+	if sm.Motion != nil {
+		motionSug = &MotionSuggestion{
+			Preset:        sm.Motion.Preset,
+			SpeedPercent:  sm.Motion.EffectiveSpeedPercent(),
+			SurfaceRhythm: sm.Motion.SurfaceRhythm,
+		}
+	}
 	if hasLight {
 		name := strings.TrimSpace(sm.Name)
 		if hasDark {
 			name = truncateSkinName(name + " (Light)")
 		}
-		sk, err := buildExternalVariant(pid, sm.ID, name, "light", builtinPresets[0].Colors, lightInteractionTokens, sm.Light, sm.Backdrop)
+		sk, err := buildExternalVariant(pid, sm.ID, name, "light", builtinPresets[0].Colors, lightInteractionTokens, sm.Light, sm.Backdrop, motionSug)
 		if err != nil {
 			return nil, err
 		}
@@ -46,7 +54,7 @@ func ConvertPluginSkinManifest(pluginID string, sm uischema.SkinManifest) ([]Stu
 		if hasLight {
 			name = truncateSkinName(name + " (Dark)")
 		}
-		sk, err := buildExternalVariant(pid, sm.ID, name, "dark", builtinPresets[1].Colors, darkInteractionTokens, sm.Dark, sm.Backdrop)
+		sk, err := buildExternalVariant(pid, sm.ID, name, "dark", builtinPresets[1].Colors, darkInteractionTokens, sm.Dark, sm.Backdrop, motionSug)
 		if err != nil {
 			return nil, err
 		}
@@ -64,6 +72,7 @@ func buildExternalVariant(
 	defaultTokens map[string]string,
 	rawTokens map[string]string,
 	bdSpec *uischema.SkinBackdropSpec,
+	motionSug *MotionSuggestion,
 ) (StudioSkin, error) {
 	colors := defaultColors
 	tokens := copyTokens(defaultTokens)
@@ -116,15 +125,17 @@ func buildExternalVariant(
 		return StudioSkin{}, err
 	}
 	return StudioSkin{
-		ID:         fmt.Sprintf("%s%s:%s:%s", ExternalSkinIDPrefix, pluginID, strings.TrimSpace(skinID), base),
-		Builtin:    false,
-		PluginID:   pluginID,
-		Name:       validated.Name,
-		Base:       validated.Base,
-		Colors:     validated.Colors,
-		Backdrop:   validated.Backdrop,
-		Tokens:     validated.Tokens,
-		Background: validated.Background.Clone(),
+		ID:             fmt.Sprintf("%s%s:%s:%s", ExternalSkinIDPrefix, pluginID, strings.TrimSpace(skinID), base),
+		Builtin:        false,
+		PluginID:       pluginID,
+		ManifestSkinID: strings.TrimSpace(skinID),
+		Name:           validated.Name,
+		Base:           validated.Base,
+		Colors:         validated.Colors,
+		Backdrop:       validated.Backdrop,
+		Tokens:         validated.Tokens,
+		Background:     validated.Background.Clone(),
+		Motion:         motionSug.Clone(),
 	}, nil
 }
 
@@ -183,6 +194,16 @@ func truncateSkinName(s string) string {
 	return string(runes[:80])
 }
 
+func baseSkinDisplayName(name string) string {
+	n := strings.TrimSpace(name)
+	for _, suffix := range []string{" (Light)", " (Dark)"} {
+		if strings.HasSuffix(n, suffix) {
+			return strings.TrimSpace(strings.TrimSuffix(n, suffix))
+		}
+	}
+	return n
+}
+
 // SetExternalSkins 在内存中原子替换指定外部插件贡献的只读皮肤集合，绝不写入 skins.json。
 // 传空切片会注销该插件全部外置皮肤；若当前正应用其中某套皮肤，自动回退 activeID 为 nil 恢复默认外观。
 func (s *Store) SetExternalSkins(owner string, skins []StudioSkin) {
@@ -202,6 +223,10 @@ func (s *Store) SetExternalSkins(owner string, skins []StudioSkin) {
 			continue
 		}
 		cp := sk.Clone()
+		if cp.Motion != nil && !cp.Motion.Valid() {
+			// 隔离非法动效建议，保持皮肤色板本身兼容可用。
+			cp.Motion = nil
+		}
 		cp.Builtin = false
 		cp.PluginID = pid
 		valid = append(valid, cp)

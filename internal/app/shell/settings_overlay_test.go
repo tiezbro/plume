@@ -167,7 +167,7 @@ func TestSettingsNavDefaultAndRowSpacing(t *testing.T) {
 		t.Fatalf("首次打开设置应选中并聚焦常规，实际章节 %q", h.app.Settings.SettingsSection)
 	}
 	var prev ui.Rect
-	for _, label := range []string{"常规", "外观", "流式对话", "模型设置", "默认模型"} {
+	for _, label := range []string{"常规", "外观", "交互动效", "流式对话", "模型设置", "默认模型"} {
 		r, ok := h.tester.Find(label)
 		if !ok || math.Abs(float64(r.H-32)) > 0.01 || (prev.H != 0 && math.Abs(float64(r.Y-prev.Y-prev.H-1)) > 0.01) {
 			t.Fatalf("基础设置应按顺序排列，高 32、间隔 1：%s=%v，上一项=%v", label, r, prev)
@@ -508,7 +508,7 @@ func TestSettingsOverlayDarkBorderUsesLineSoft(t *testing.T) {
 	}
 }
 
-// TestSettingsNavLucideAnimatedHoverAndUnifiedLinearIcons 验证设置弹窗左侧导航全部 21 项均具备专属 Lucide Animated 分段微动效、
+// TestSettingsNavLucideAnimatedHoverAndUnifiedLinearIcons 验证设置弹窗左侧导航全部静态章节均具备专属 Lucide Animated 分段微动效、
 // 悬停时真实驱动左侧图标区部件动画，并可按需输出真机等效设置弹窗截图核验。
 func TestSettingsNavLucideAnimatedHoverAndUnifiedLinearIcons(t *testing.T) {
 	// 1. 全量校验 SettingsNavGroups 每一项图标都已注册 Lucide Animated 专属分段图层。
@@ -558,10 +558,23 @@ func TestSettingsNavLucideAnimatedHoverAndUnifiedLinearIcons(t *testing.T) {
 	}
 
 	// 2. 真实悬停到多组代表性设置导航项，验证左侧图标槽位在动画推进期间真实产生帧间部件运动。
-	for _, label := range []string{"外观", "默认模型", "智能体", "网页搜索", "索引库", "项目脚本", "工作树"} {
+	// 因为新增章节后靠下导航项可能位于左侧滚动视口之外，所以悬停前先按真实滚轮将其滚动至可视区内。
+	winH := float32(h.tester.Image().Bounds().Dy())
+	for _, label := range []string{"外观", "交互动效", "默认模型", "智能体", "网页搜索", "索引库", "项目脚本", "工作树"} {
 		r, ok := h.tester.Find(label)
 		if !ok {
 			t.Fatalf("设置导航中找不到 %q", label)
+		}
+		for range 8 {
+			if r.Y+r.H <= winH-24 {
+				break
+			}
+			h.tester.Wheel(ui.Point{X: r.X + r.W/2, Y: winH / 2}, 0, 160, false, 0)
+			h.settle()
+			r, ok = h.tester.Find(label)
+			if !ok {
+				t.Fatalf("滚动设置导航后找不到 %q", label)
+			}
 		}
 		h.tester.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		h.tester.Frame()
@@ -615,5 +628,95 @@ func TestModelMenuProviderEntryClearsPreviousSettings(t *testing.T) {
 	h.settle()
 	if st.SettingsOpen {
 		t.Fatal("第二次 Escape 未关闭设置")
+	}
+}
+
+func TestSettingsMotionPreviewEscapeLayeredDismiss(t *testing.T) {
+	h := newHarness(t)
+	h.tester.SetDark(false)
+	h.app.Settings.SettingsSection = state.SecMotion
+	h.app.Settings.SettingsOpen = true
+	h.settle()
+
+	if err := h.tester.Click("更多选项"); err != nil {
+		t.Fatalf("打开微型工作台更多菜单失败：%v", err)
+	}
+	h.settle()
+	if err := h.tester.Click("体验确认弹层"); err != nil {
+		t.Fatalf("打开微型工作台确认卡失败：%v", err)
+	}
+	h.settle()
+	if _, ok := h.tester.Find("局部确认浮层"); !ok {
+		t.Fatal("微型工作台局部确认卡未显示")
+	}
+	// 验证局部确认浮层完整居中于微型工作台内部，绝不沉底或被工作台圆角裁切。
+	wsRect, okWS := h.tester.Find("偏好设置")
+	cardTitleRect, okTitle := h.tester.Find("局部确认浮层")
+	doneRect, okDone := h.tester.Find("知道了")
+	if !okWS || !okTitle || !okDone {
+		t.Fatalf("确认浮层几何核验缺少节点：ws=%v title=%v done=%v", okWS, okTitle, okDone)
+	}
+	if cardTitleRect.Y < wsRect.Y || doneRect.Y+doneRect.H > wsRect.Y+228 {
+		t.Fatalf("确认浮层垂直位置越出工作台：wsY=%.1f titleY=%.1f doneBottom=%.1f", wsRect.Y, cardTitleRect.Y, doneRect.Y+doneRect.H)
+	}
+	if doneRect.Y <= cardTitleRect.Y {
+		t.Fatalf("确认浮层按钮未排在标题下方：titleY=%.1f doneY=%.1f", cardTitleRect.Y, doneRect.Y)
+	}
+
+	h.tester.Key(0, ui.KeyEscape)
+	h.settle()
+	if !h.app.Settings.SettingsOpen {
+		t.Fatal("首次 Escape 误关闭了外层设置弹窗")
+	}
+	if _, ok := h.tester.Find("局部确认浮层"); ok {
+		t.Fatal("首次 Escape 未关闭微型工作台局部确认卡")
+	}
+
+	h.tester.Key(0, ui.KeyEscape)
+	h.settle()
+	if h.app.Settings.SettingsOpen {
+		t.Fatal("第二次 Escape 未关闭外层设置弹窗")
+	}
+}
+
+func TestSettingsNavActiveHighlightTracksSectionSwitch(t *testing.T) {
+	h := newHarness(t)
+	h.tester.SetDark(true)
+	h.app.Settings.SettingsSection = state.SecStreaming
+	h.app.Settings.SettingsOpen = true
+	h.settle()
+
+	blueScore := func(label string) int {
+		r, ok := h.tester.Find(label)
+		if !ok {
+			t.Fatalf("找不到设置导航项 %q", label)
+		}
+		box := image.Rect(int(r.X)+6, int(r.Y)+4, int(r.X)+30, int(r.Y+r.H)-4)
+		img := h.tester.Image()
+		b := box.Intersect(img.Bounds())
+		score := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				px := img.RGBAAt(x, y)
+				if int(px.B)-int(px.R) > 35 {
+					score++
+				}
+			}
+		}
+		return score
+	}
+
+	if s := blueScore("流式对话"); s == 0 {
+		t.Fatalf("初始流式对话图标应为强调蓝色，score=%d", s)
+	}
+	if err := h.tester.Click("交互动效"); err != nil {
+		t.Fatalf("点击交互动效失败：%v", err)
+	}
+	h.settle()
+	motionBlue := blueScore("交互动效")
+	streamBlue := blueScore("流式对话")
+	t.Logf("切至交互动效后: sec=%s sig=%s motionBlue=%d streamBlue=%d", h.app.Settings.SettingsSection, h.app.SettingsSignals().Section.Peek(), motionBlue, streamBlue)
+	if motionBlue == 0 || streamBlue > 0 {
+		t.Fatalf("切至交互动效后左侧导航选中态未同步: motionBlue=%d streamBlue=%d", motionBlue, streamBlue)
 	}
 }

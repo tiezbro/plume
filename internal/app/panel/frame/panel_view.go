@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -199,9 +200,48 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 						})
 					})
 				}
-				ui.Column().Key("panel-content").Style(
+				panelReveal := motion.NewContentReveal(motion.RevealContent)
+				type panelTabSwitchKey struct {
+					open  bool
+					tabID int
+					kind  state.PanelTabKind
+				}
+				readSwitchKey := func() panelTabSwitchKey {
+					_ = c.signals.Watch(kit.DomainPanel)
+					open := c.IsPanelOpen()
+					tab, ok := c.ActiveTab()
+					if !ok {
+						return panelTabSwitchKey{open: open}
+					}
+					return panelTabSwitchKey{open: open, tabID: tab.ID, kind: state.PanelTabKind(tab.Kind)}
+				}
+				firstTabWatch := true
+				ui.Watch(readSwitchKey, func(next, prev panelTabSwitchKey) {
+					if firstTabWatch {
+						firstTabWatch = false
+						return
+					}
+					if !next.open || !prev.open || next.tabID == 0 || prev.tabID == 0 || next == prev {
+						panelReveal.Reset()
+						return
+					}
+					// 终端、预览及外部插件原生宿主视图直接切换，避免对其叠加 Pose 变换影响原生嵌入层。
+					if next.kind == state.PanelTerminal || next.kind == state.PanelPreview || !isBuiltinPanelKind(next.kind) {
+						panelReveal.Reset()
+						return
+					}
+					dir := 1
+					if next.tabID < prev.tabID {
+						dir = -1
+					}
+					panelReveal.Trigger(dir, pal.Peek().Reduced)
+				})
+				contentEl := ui.Column().Key("panel-content").Style(
 					s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
-				).Children(func() { c.buildPanelPane(bodyWFn, frozenTermWFn) })
+					panelReveal.Attr(),
+				)
+				panelReveal.BindBounds(contentEl)
+				contentEl.Children(func() { c.buildPanelPane(bodyWFn, frozenTermWFn) })
 			})
 		})
 	})

@@ -136,13 +136,9 @@ func (rt *Runtime) extractSkinManifests(slots []pluginapi.UISlotDecl) []uischema
 		if len(raw) == 0 || string(raw) == "null" {
 			continue
 		}
-		var sm uischema.SkinManifest
-		if err := json.Unmarshal(raw, &sm); err != nil {
-			rt.reportError("skin decode", err)
-			continue
-		}
-		if err := sm.Validate(); err != nil {
-			rt.reportError("skin validate", err)
+		sm, err := uischema.DecodeSkinManifest(raw)
+		if err != nil {
+			rt.reportError("skin decode/validate", err)
 			continue
 		}
 		skins = append(skins, sm)

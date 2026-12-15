@@ -364,6 +364,7 @@ func TestT4Matrix2SidebarProjectMenuDeleteConfirmAndSettingsModals(t *testing.T)
 		}{
 			{state.SecGeneral, zh.SettingsGeneralBehaviorGroup(), en.SettingsGeneralBehaviorGroup()},
 			{state.SecAppearance, zh.SettingsNavAppearance(), en.SettingsNavAppearance()},
+			{state.SecMotion, zh.SettingsNavMotion(), en.SettingsNavMotion()},
 			{state.SecStreaming, zh.SettingsNavStreaming(), en.SettingsNavStreaming()},
 			{state.SecCommands, zh.SettingsNavCommands(), en.SettingsNavCommands()},
 			{state.SecDefaultModels, zh.SettingsNavDefaultModels(), en.SettingsNavDefaultModels()},

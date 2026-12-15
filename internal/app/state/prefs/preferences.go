@@ -69,6 +69,8 @@ type Preferences struct {
 	RunningIndicator string `json:"runningIndicator,omitempty"`
 	// ReduceMotion 三态偏好："system"（默认）、"on"、"off"。
 	ReduceMotion string `json:"reduceMotion,omitempty"`
+	// InteractionMotion 保存全站交互动效来源、内置预设、自定义参数与皮肤插件关联；nil 表示默认「清透」。
+	InteractionMotion *InteractionMotionPref `json:"interactionMotion,omitempty"`
 	// StreamText 保存流式对话 5 种文字入场效果的独立参数、当前激活效果与等待态样式；nil 表示默认配置。
 	StreamText *syntax.StreamTextConfig `json:"streamText,omitempty"`
 
@@ -429,6 +431,7 @@ func LoadPreferences(dataDir string) (Preferences, error) {
 	}
 	prefs.SidebarWidth = NormalizeSidebarWidth(prefs.SidebarWidth)
 	prefs.PanelWidth = NormalizePanelWidth(prefs.PanelWidth)
+	normalizeRawInteractionMotion(raw, &prefs)
 	if upgraded && strings.TrimSpace(dataDir) != "" {
 		if body, merr := json.MarshalIndent(prefs, "", "  "); merr == nil {
 			if werr := WritePreferences(dataDir, body); werr != nil {

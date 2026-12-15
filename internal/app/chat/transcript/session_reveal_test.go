@@ -49,10 +49,12 @@ func TestSetupTranscriptRevealDirectionDraftAndReduceMotion(t *testing.T) {
 
 	curSig := ui.NewSignal(sessState{sid: "s1", sv: sv1})
 	redSig := ui.NewSignal(false)
+	profSig := ui.NewSignal(motion.Resolve(motion.Preset(motion.PresetClear), false))
 	cp := pane.NewChatPane(pane.PrimaryID, pane.ModeFull)
 	var reveal *motion.ContentReveal
 
 	tt := ui.NewTester(func() {
+		motion.Bind(profSig)
 		reveal = setupTranscriptReveal(cp, false, func() (string, *state.SessionView) {
 			cur := curSig.Get()
 			return cur.sid, cur.sv
@@ -66,42 +68,55 @@ func TestSetupTranscriptRevealDirectionDraftAndReduceMotion(t *testing.T) {
 		t.Fatalf("首帧应静止：alpha=%.3f y=%.2f", reveal.Alpha(), reveal.OffsetY())
 	}
 
-	// 2. 向下切 s1 -> s2：从下方 +6px 轻升、透明度从 0.28 起步并在首帧落入 [0.25, 0.65] 区间后单调收敛至 1.0。
+	// 2. 默认「清透」方案向下切 s1 -> s2：零位移、高起手透明度（0.84）并在 192ms 内单调收敛至 1.0 停钟。
 	curSig.Set(sessState{sid: "s2", sv: sv2})
 	tt.Frame()
-	if gotA := cp.TranscriptRevealAlpha(); gotA < 0.25 || gotA > 0.65 {
-		t.Fatalf("下切首帧透明度应落入 [0.25, 0.65]，实际=%.3f", gotA)
+	if gotA := cp.TranscriptRevealAlpha(); gotA < 0.80 || gotA > 0.95 {
+		t.Fatalf("清透默认下切首帧透明度应落入 [0.80, 0.95]，实际=%.3f", gotA)
 	}
-	if gotY := reveal.OffsetY(); gotY <= 0 {
-		t.Fatalf("下切首帧 OffsetY 应为正（从下方升起），实际=%.2f", gotY)
+	if gotY := reveal.OffsetY(); gotY != 0 {
+		t.Fatalf("清透默认下切 OffsetY 必须恒为 0，实际=%.2f", gotY)
 	}
-	for range 22 {
+	for range 12 {
 		tt.Advance(16 * time.Millisecond)
 		tt.Frame()
-		if reveal.OffsetY() < -0.05 {
-			t.Fatalf("零过冲弹簧下切不应穿负：y=%.3f", reveal.OffsetY())
-		}
 	}
 	if !reveal.Settled() || tt.Animating() {
-		t.Fatalf("下切收敛后应停钟：alpha=%.3f y=%.3f animating=%v", reveal.Alpha(), reveal.OffsetY(), tt.Animating())
+		t.Fatalf("清透下切收敛后应停钟：alpha=%.3f y=%.3f animating=%v", reveal.Alpha(), reveal.OffsetY(), tt.Animating())
 	}
 
-	// 3. 向上切 s2 -> s1：从上方 -6px 轻落到位。
+	// 3. 切至「轻息」方案验证方向感知（±2 DIP）与单调无过冲。
+	profSig.Set(motion.Resolve(motion.Preset(motion.PresetBreathe), false))
+	tt.Frame()
+	tt.Advance(120 * time.Millisecond)
 	curSig.Set(sessState{sid: "s1", sv: sv1})
 	tt.Frame()
 	if gotY := reveal.OffsetY(); gotY >= 0 {
-		t.Fatalf("上切首帧 OffsetY 应为负（从上方落位），实际=%.2f", gotY)
+		t.Fatalf("轻息上切首帧 OffsetY 应为负（从上方轻落），实际=%.2f", gotY)
 	}
-	for range 22 {
+	for range 16 {
 		tt.Advance(16 * time.Millisecond)
 		tt.Frame()
 		if reveal.OffsetY() > 0.05 {
-			t.Fatalf("零过冲弹簧上切不应穿正：y=%.3f", reveal.OffsetY())
+			t.Fatalf("轻息上切不应穿正：y=%.3f", reveal.OffsetY())
+		}
+	}
+	tt.Advance(120 * time.Millisecond)
+	curSig.Set(sessState{sid: "s2", sv: sv2})
+	tt.Frame()
+	if gotY := reveal.OffsetY(); gotY <= 0 {
+		t.Fatalf("轻息下切首帧 OffsetY 应为正（从下方轻升），实际=%.2f", gotY)
+	}
+	for range 16 {
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		if reveal.OffsetY() < -0.05 {
+			t.Fatalf("轻息下切不应穿负：y=%.3f", reveal.OffsetY())
 		}
 	}
 
 	// 4. Draft -> Persisted 原地晋升（同 sv 指针仅 sid 改变）：严禁误触闪烁。
-	curSig.Set(sessState{sid: "s1-persisted", sv: sv1})
+	curSig.Set(sessState{sid: "s2-persisted", sv: sv2})
 	tt.Frame()
 	if reveal.Alpha() < 0.999 || math.Abs(float64(reveal.OffsetY())) > 0.01 {
 		t.Fatalf("Draft 原地晋升不得触发显影闪烁：alpha=%.3f y=%.2f", reveal.Alpha(), reveal.OffsetY())
@@ -109,7 +124,7 @@ func TestSetupTranscriptRevealDirectionDraftAndReduceMotion(t *testing.T) {
 
 	// 5. ReduceMotion 开启后切会话单帧瞬达稳态。
 	redSig.Set(true)
-	curSig.Set(sessState{sid: "s2", sv: sv2})
+	curSig.Set(sessState{sid: "s1", sv: sv1})
 	tt.Frame()
 	if reveal.Alpha() < 0.999 || math.Abs(float64(reveal.OffsetY())) > 0.01 {
 		t.Fatalf("ReduceMotion 开启时应瞬达稳态：alpha=%.3f y=%.2f", reveal.Alpha(), reveal.OffsetY())
@@ -128,14 +143,14 @@ func TestSetupTranscriptRevealEnterOnMount(t *testing.T) {
 		ui.Box().Style(s.Width(200), s.Height(200), reveal.Attr())
 	}, 240, 240)
 	tt.Frame()
-	if reveal.Alpha() >= 0.9 || reveal.OffsetY() <= 0 {
-		t.Fatalf("欢迎页切入历史会话挂载首帧应进入微升显影：alpha=%.3f y=%.2f", reveal.Alpha(), reveal.OffsetY())
+	if reveal.Alpha() >= 0.96 || reveal.OffsetY() != 0 {
+		t.Fatalf("默认清透方案挂载首帧应呈高起手零位移淡入：alpha=%.3f y=%.2f", reveal.Alpha(), reveal.OffsetY())
 	}
-	for range 24 {
+	for range 14 {
 		tt.Advance(16 * time.Millisecond)
 		tt.Frame()
 	}
 	if !reveal.Settled() || tt.Animating() {
-		t.Fatalf("入场显影 384ms 后应彻底停钟：alpha=%.3f y=%.3f animating=%v", reveal.Alpha(), reveal.OffsetY(), tt.Animating())
+		t.Fatalf("入场显影后应彻底停钟：alpha=%.3f y=%.3f animating=%v", reveal.Alpha(), reveal.OffsetY(), tt.Animating())
 	}
 }

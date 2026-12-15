@@ -199,7 +199,11 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 	anim.BindWindowLightboxOwnership(c)
 
 	palReader := a.windowPaletteReader()
-	theme.Bind(palReader)
+	if a.bindPopoutWindowAppearance != nil {
+		a.bindPopoutWindowAppearance(palReader)
+	} else {
+		theme.Bind(palReader)
+	}
 	c.Root().Style(s.Background(func() s.Color { return palReader.Get().Shell })).ObserveInput(func(ev ui.InputEvent) {
 		swScope.ShiftHeld = ev.Mods&ui.Shift != 0
 		if a.host.ObserveSelectionQuotePopoutInput != nil {

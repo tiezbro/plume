@@ -254,7 +254,7 @@ func TestSessionSwitch018RightPlanTranscriptTitleAndMicroTransitions(t *testing.
 
 	// 1. P1 -> P2（同有计划，但概览卡由高变矮）：
 	//    - 计划卡外框不重建且逐帧紧贴概览卡底边沿 + 12px Gap 协同上移；
-	//    - 中栏正文 t=0ms 零旧正文残影、透明度从 ~0.30 起步平滑收敛至 1.0；
+	//    - 中栏正文 t=0ms 零旧正文残影、默认清透方案透明度从 ~0.84 起步平滑收敛至 1.0；
 	//    - 顶栏与幽灵词零旧文案残影。
 	h.app.sessions.OpenSession(sidP2)
 	h.tester.Frame() // t=0ms
@@ -284,8 +284,8 @@ func TestSessionSwitch018RightPlanTranscriptTitleAndMicroTransitions(t *testing.
 		t.Fatalf("未绑定中栏轻呼吸显影探针 TranscriptRevealAlpha")
 	}
 	alpha0 := cp.TranscriptRevealAlpha()
-	if alpha0 < 0.25 || alpha0 > 0.65 {
-		t.Fatalf("P1->P2 第 1 帧中栏透明度应从 ~0.30 起步（杜绝纯白闪屏），实际=%.3f", alpha0)
+	if alpha0 < 0.78 || alpha0 >= 0.96 {
+		t.Fatalf("P1->P2 第 1 帧默认清透中栏透明度应从 ~0.84 起步（杜绝纯白闪屏），实际=%.3f", alpha0)
 	}
 
 	prevAlpha := alpha0

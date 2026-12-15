@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/ui"
 
 	chattools "plume/internal/app/chat/tools"
 	chattranscript "plume/internal/app/chat/transcript"
@@ -340,6 +341,11 @@ func TestMainUIEnglishRender(t *testing.T) {
 }
 
 func TestInternalPackagesLocalized(t *testing.T) {
+	// 因为同包前序 UI 测试可能通过 ui.Tester.SetLocale("zh-Hans") 覆盖了进程级 i18n.Locale()，
+	// 这里先显式清除 Tester 语言覆写，确保本测试准确受 MYGO_LOCALE=en 驱动。
+	resetTT := ui.NewTester(func() {}, 1, 1)
+	resetTT.SetLocale("")
+	resetTT.Close()
 	t.Setenv("MYGO_LOCALE", "en")
 
 	// 1. 命令风险与工作区边界理由。
