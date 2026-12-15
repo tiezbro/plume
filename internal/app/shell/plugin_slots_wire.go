@@ -139,7 +139,7 @@ func (a *app) pluginEnginesFor(reg *extproviders.AgentRegistry, pluginID string)
 			ModelMode:    string(ag.ModelMode),
 			Status:       string(ag.Status),
 			ModelCount:   ag.ModelCount,
-			CommandCount: len(reg.SlashCommands(agentID, cwd)),
+			CommandCount: len(reg.SlashCommands(agentID, ag.CommandLookupCWD(cwd))),
 			FromCache:    ag.FromCache,
 			LastError:    ag.LastError,
 			Refresh: setproviders.NewExternalEngineProbeAction(&a.App, &a.settings.providers, displayName, func(ctx context.Context, pCWD string) (int, error) {

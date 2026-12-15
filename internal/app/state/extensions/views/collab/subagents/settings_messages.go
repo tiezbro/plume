@@ -461,13 +461,13 @@ func settingsEngineIcon(name string) *ui.SVG {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "terminal", "square-terminal", "codex":
 		return icons.Terminal
-	case "sparkles", "gemini":
+	case "sparkles", "gemini", "qwen":
 		return icons.Sparkles
-	case "code", "code2":
+	case "code", "code2", "opencode":
 		return icons.Code
 	case "brain":
 		return icons.Brain
-	case "zap":
+	case "zap", "kiro":
 		return icons.Zap
 	case "globe":
 		return icons.Globe

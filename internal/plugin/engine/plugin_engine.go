@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -159,7 +160,8 @@ func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req age
 		promptAppendCtx = extraCtx
 	}
 
-	// ③ 按最终确定的 finalCWD 计算收紧权限、turn_only 提权门控、获取文件变更锁并绑定 mcpbridge。
+	// ③ 按最终确定的 finalCWD 计算收紧权限、turn_only 提权门控，随后执行外部引擎回合；
+	// 若在 Plan 只读回合中同会话批准了计划，回合收束后自动衔接至多 1 次可写续跑回合以恢复 FileObserver 并解锁外部引擎。
 	finalCWD := strings.TrimSpace(req.Scope.CWD)
 	effPerm := initPerm
 	if e.cfg.RecomputePerm != nil && finalCWD != "" && finalCWD != origCWD {
@@ -175,19 +177,87 @@ func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req age
 	req.Permission = effPerm
 	req.Approver = WrapTurnOnlyApprover(e.cfg.Capabilities, req.PermissionTightened, req.Approver)
 
-	isTopLevel := !req.Prompt.IsSubsession && !req.Prompt.IsSidechat
-	planMode := isTopLevel && ResolveSessionPlanMode(ctx, store, req.SessionID, req.Prompt.ReadOnly)
-	effReadOnly := ResolveEffectiveTurnReadOnly(ctx, store, k, req.SessionID, req.Prompt.ReadOnly)
 	if req.Scope.ChatWorkspace {
 		if mkErr := workspace.EnsureScopeWorkspace(req.Scope); mkErr != nil {
 			return fail(mkErr)
 		}
 	}
+
+	const maxPlanContinuations = 1
+	curReq := req
+	curResult := result
+	for attempt := 0; attempt <= maxPlanContinuations; attempt++ {
+		roundRes, planApproved, enableAuto, err := e.runSingleTurnRound(
+			ctx, k, store, pluginID, engineID, finalCWD, promptAppendCtx, curReq, cb, curResult,
+		)
+		if attempt == 0 {
+			result = roundRes
+		} else {
+			result.Steps += roundRes.Steps
+			result.Stop = roundRes.Stop
+			if roundRes.ReplySeq >= 0 || result.ReplySeq < 0 {
+				result.Reply = roundRes.Reply
+				result.ReplySeq = roundRes.ReplySeq
+			}
+		}
+		runErr = err
+		if runErr != nil || ctx.Err() != nil || !planApproved || attempt >= maxPlanContinuations || roundRes.Stop.Reason != session.StopReasonDone {
+			return result, runErr
+		}
+
+		// 原规划回合已正常收束且同会话 Plan 获批：开启新气泡并自动衔接唯一一次可写续跑回合。
+		if roundRes.ReplySeq >= 0 && cb.OnStepStart != nil {
+			cb.OnStepStart(result.Steps, -1)
+		}
+		curReq = buildPlanContinuationRequest(req, e.cfg.Capabilities, enableAuto)
+		req.TurnID = curReq.TurnID
+		curResult = agent.TurnResult{UserSeq: result.UserSeq, ReplySeq: -1}
+	}
+	return result, runErr
+}
+
+const planApprovedContinuationPrompt = "The plan has been approved for this session. Proceed to implement the approved plan now."
+
+func buildPlanContinuationRequest(orig agent.TurnRequest, caps pluginapi.EngineCapabilities, enableAuto bool) agent.TurnRequest {
+	cont := orig
+	cont.TurnID = NextTurnID("eng", orig.SessionID)
+	cont.Continue = true
+	cont.Text = planApprovedContinuationPrompt
+	cont.DisplayText = ""
+	cont.Attachments = nil
+	cont.FileRefs = nil
+	cont.InterruptedPrev = false
+	cont.Prompt.ReadOnly = false
+	if enableAuto && !cont.PermissionTightened && agent.NormalizePermissionMode(cont.Permission) == agent.PermissionAsk {
+		cont.Permission = EnforceTurnOnlyPermission(caps, agent.PermissionAuto, cont.PermissionTightened)
+	}
+	return cont
+}
+
+func (e *PluginTurnEngine) runSingleTurnRound(
+	ctx context.Context,
+	k *agent.Kernel,
+	store *session.Store,
+	pluginID, engineID, finalCWD, promptAppendCtx string,
+	req agent.TurnRequest,
+	cb agent.TurnCallbacks,
+	result agent.TurnResult,
+) (roundRes agent.TurnResult, planApproved bool, planEnableAuto bool, runErr error) {
+	fail := func(err error) (agent.TurnResult, bool, bool, error) {
+		result.Stop = PersistTurnStop(ctx, store, req.SessionID, session.StopReasonError, err.Error())
+		return result, false, false, err
+	}
+
+	turnID := req.TurnID
+	effPerm := agent.NormalizePermissionMode(req.Permission)
+	isTopLevel := !req.Prompt.IsSubsession && !req.Prompt.IsSidechat
+	planMode := isTopLevel && ResolveSessionPlanMode(ctx, store, req.SessionID, req.Prompt.ReadOnly)
+	effReadOnly := ResolveEffectiveTurnReadOnly(ctx, store, k, req.SessionID, req.Prompt.ReadOnly)
 	fcMgr := e.resolveFileChanges(k)
 	dataDir := cmp.Or(strings.TrimSpace(req.Scope.DataDir), strings.TrimSpace(e.cfg.Deps.DataDir))
 	fileObs, obsErr := BeginFileObservation(ctx, fcMgr, req, effReadOnly, dataDir)
 	if obsErr != nil {
-		return result, obsErr
+		return result, false, false, obsErr
 	}
 	defer fileObs.Close()
 
@@ -210,6 +280,26 @@ func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req age
 	runner := e.cfg.Runner
 	tc := BuildToolContext(ctx, turnID, store, k, e.cfg.Deps.ScratchMgr, req, effReadOnly)
 	tc.DisableAlwaysAllow = ShouldDisableAlwaysAllow(e.cfg.Capabilities, req.PermissionTightened)
+	var approvedFlag, enableAutoFlag atomic.Bool
+	if effReadOnly && planMode {
+		prevApproved := tc.OnPlanApproved
+		tc.OnPlanApproved = func(enableAuto bool) {
+			approvedFlag.Store(true)
+			if enableAuto {
+				enableAutoFlag.Store(true)
+			}
+			// 因为 tc 被 mcpbridge 与 capimpl 并发读取，所以绝不在运行期原地修改 tc 字段；
+			// 仅同步持久化退出 PlanMode（兼容无 Kernel 单测场景）并转发上层回调。
+			if k == nil && store != nil && req.SessionID != "" {
+				_ = store.UpdateContext(context.WithoutCancel(ctx), req.SessionID, func(cur *session.ContextRecord) {
+					cur.PlanMode = false
+				})
+			}
+			if prevApproved != nil {
+				prevApproved(enableAuto)
+			}
+		}
+	}
 	var instGen uint64
 	if gp, ok := runner.(InstanceGenProvider); ok && gp != nil {
 		instGen = gp.InstanceGen(pluginID)
@@ -294,7 +384,8 @@ func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req age
 	if accepted && dirtySnap.Version > 0 && e.cfg.Barrier != nil {
 		e.cfg.Barrier.ConsumeDirtyIfAcceptedForSession(finalCWD, req.SessionID, dirtySnap)
 	}
-	return acc.Finalize(ctx, result, engRes, runErr)
+	finalRes, finalErr := acc.Finalize(ctx, result, engRes, runErr)
+	return finalRes, approvedFlag.Load(), enableAutoFlag.Load(), finalErr
 }
 
 func (e *PluginTurnEngine) resolveTarget() (string, string, bool) {
@@ -394,7 +485,8 @@ func BuildToolContext(
 	}
 	tc := &agent.ToolContext{
 		SessionID: req.SessionID, TurnID: turnID, CallID: turnID, IsTopLevel: isTopLevel,
-		Scope: req.Scope, Permission: agent.NormalizePermissionMode(req.Permission), EffectiveReadOnly: effReadOnly,
+		Scope: req.Scope, Permission: agent.NormalizePermissionMode(req.Permission),
+		PermissionTightened: req.PermissionTightened, EffectiveReadOnly: effReadOnly,
 		Store: store, Scratch: scratchMgr, HumanRequester: req.HumanRequester,
 		LaunchPlanSession: req.LaunchPlanSession, OnPlanApproved: req.OnPlanApproved,
 	}

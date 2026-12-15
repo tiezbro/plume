@@ -65,28 +65,7 @@ func (k *Kernel) RejectTopLevelOnlyCall(tc *ToolContext, name string) (ToolOutpu
 
 // NewTurnToolContext 为默认推理循环构造带权限升级联动的工具执行上下文。
 func (k *Kernel) NewTurnToolContext(ctx context.Context, req *TurnRequest, perm *PermissionMode, effReadOnly, isTopLevel bool) *ToolContext {
-	k.alwaysMu.Lock()
-	alwaysStore := k.alwaysStore
-	k.alwaysMu.Unlock()
-	tc := &ToolContext{
-		SessionID:         req.SessionID,
-		Scope:             req.Scope,
-		Permission:        *perm,
-		EffectiveReadOnly: effReadOnly,
-		Store:             k.store,
-		Artifacts:         k.ArtifactStore(),
-		Resources:         k.ResourceRouter(),
-		FileChanges:       k.FileChangesManager(),
-		HumanRequester:    req.HumanRequester,
-		LaunchPlanSession: req.LaunchPlanSession,
-		approver:          req.Approver,
-		alwaysStore:       alwaysStore,
-		alwaysMu:          &k.alwaysMu,
-		alwaysAllow:       k.sessionAlwaysMap(req.SessionID),
-		toolFilter:        k.EffectiveToolFilter(req.ToolFilter),
-		registry:          k.registry,
-	}
-	k.populateRuntimeToolContext(tc, req, isTopLevel)
+	tc := k.buildBaseToolContext(req, *perm, effReadOnly, isTopLevel)
 	tc.OnPlanApproved = func(enableAuto bool) {
 		tc.EffectiveReadOnly = false
 		req.Prompt.ReadOnly = false
@@ -106,13 +85,54 @@ func (k *Kernel) NewTurnToolContext(ctx context.Context, req *TurnRequest, perm 
 	return tc
 }
 
-// NewExternalToolContext 为外部执行引擎构造与默认循环等价的工具执行上下文（含注册表、永久授权、产物库与计划审批联动）。
+// NewExternalToolContext 为外部执行引擎构造并发只读不可变的工具执行上下文（含注册表、永久授权、产物库与计划审批联动）。
+// 因为该 *ToolContext 会被 mcpbridge HTTP 协程与 capimpl 能力协程并发拷贝读取，
+// 所以 OnPlanApproved 绝不原地改写 tc 字段，动态解锁由 mcpbridge 原子状态与引擎续跑回合承载。
 func (k *Kernel) NewExternalToolContext(ctx context.Context, req TurnRequest, effReadOnly, isTopLevel bool) *ToolContext {
 	if k == nil {
 		return nil
 	}
-	perm := NormalizePermissionMode(req.Permission)
-	return k.NewTurnToolContext(ctx, &req, &perm, effReadOnly, isTopLevel)
+	tc := k.buildBaseToolContext(&req, NormalizePermissionMode(req.Permission), effReadOnly, isTopLevel)
+	onPlanApproved := req.OnPlanApproved
+	sessionID := req.SessionID
+	tc.OnPlanApproved = func(enableAuto bool) {
+		if k.store != nil && sessionID != "" {
+			_ = k.store.UpdateContext(context.WithoutCancel(ctx), sessionID, func(cur *session.ContextRecord) {
+				cur.PlanMode = false
+			})
+		}
+		if onPlanApproved != nil {
+			onPlanApproved(enableAuto)
+		}
+	}
+	return tc
+}
+
+func (k *Kernel) buildBaseToolContext(req *TurnRequest, perm PermissionMode, effReadOnly, isTopLevel bool) *ToolContext {
+	k.alwaysMu.Lock()
+	alwaysStore := k.alwaysStore
+	k.alwaysMu.Unlock()
+	tc := &ToolContext{
+		SessionID:           req.SessionID,
+		Scope:               req.Scope,
+		Permission:          perm,
+		PermissionTightened: req.PermissionTightened,
+		EffectiveReadOnly:   effReadOnly,
+		Store:               k.store,
+		Artifacts:           k.ArtifactStore(),
+		Resources:           k.ResourceRouter(),
+		FileChanges:         k.FileChangesManager(),
+		HumanRequester:      req.HumanRequester,
+		LaunchPlanSession:   req.LaunchPlanSession,
+		approver:            req.Approver,
+		alwaysStore:         alwaysStore,
+		alwaysMu:            &k.alwaysMu,
+		alwaysAllow:         k.sessionAlwaysMap(req.SessionID),
+		toolFilter:          k.EffectiveToolFilter(req.ToolFilter),
+		registry:            k.registry,
+	}
+	k.populateRuntimeToolContext(tc, req, isTopLevel)
+	return tc
 }
 
 func (k *Kernel) populateRuntimeToolContext(tc *ToolContext, req *TurnRequest, isTopLevel bool) {

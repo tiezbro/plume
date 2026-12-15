@@ -22,6 +22,18 @@ func TestBrandRecognitionAndThinkingOptions(t *testing.T) {
 	if got := BrandOfModel("gpt-5.4", ""); got != BrandOpenAI {
 		t.Fatalf("BrandOfModel(gpt) = %q, want %q", got, BrandOpenAI)
 	}
+	if got := BrandOfModel("opencode/default", "OpenCode"); got != BrandOpenCode {
+		t.Fatalf("BrandOfModel(opencode) = %q, want %q", got, BrandOpenCode)
+	}
+	if got := BrandOfModel("kiro-auto", "Kiro"); got != BrandKiro {
+		t.Fatalf("BrandOfModel(kiro) = %q, want %q", got, BrandKiro)
+	}
+	if spec, ok := BrandMarks[BrandOpenCode]; !ok || spec.SVG == nil {
+		t.Fatalf("BrandMarks 缺少有效 OpenCode SVG：%+v", spec)
+	}
+	if spec, ok := BrandMarks[BrandKiro]; !ok || spec.SVG == nil {
+		t.Fatalf("BrandMarks 缺少有效 Kiro SVG：%+v", spec)
+	}
 	opts := ThinkingOptionsForModel(false, nil)
 	if len(opts) != 1 || opts[0].Value != llm.ThinkingOff {
 		t.Fatalf("不支持思考的模型应仅返回 Off 档：%+v", opts)
@@ -137,6 +149,8 @@ func TestKitRetainedWidgetsAndOverlaysCleanSignals(t *testing.T) {
 			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				BuildModelBrandIcon(BrandClaude, 16)
+				BuildModelBrandIcon(BrandOpenCode, 16)
+				BuildModelBrandIcon(BrandKiro, 16)
 				DrawPlumeBrandMark("plume-mark", 20, activeSig, hoverSig, false)
 				DrawModelBrandMark("openai-mark", "gpt-5.4", "GPT-5.4", 20, activeSig, hoverSig, false)
 				_, copiedSig = CopyIconButton(CopyButtonSpec{Key: "kit-copy", Text: func() string { return "hello" }})

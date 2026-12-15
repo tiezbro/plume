@@ -51,6 +51,14 @@ func promoteObservedFileChanges(fcMgr *filechanges.Manager, sessionID, cwd strin
 			warnings = append(warnings, "读取文件快照失败，部分变更未记录")
 			continue
 		}
+		if rec.IsImage {
+			if len(rec.AfterBytes) > 0 {
+				appendRef(fcMgr.RecordAfterImageWrite(sessionID, cwd, rec.Path, rec.BeforeBytes, rec.BeforeStat, rec.AfterBytes))
+				continue
+			}
+			appendRef(recordDeletedEngineImage(fcMgr, sessionID, cwd, rec.Path, rec.BeforeBytes, rec.BeforeStat))
+			continue
+		}
 		if rec.After != nil {
 			appendRef(fcMgr.RecordAfterToolWrite(sessionID, cwd, rec.Path, rec.Before, rec.BeforeStat, *rec.After, ""))
 			continue
@@ -85,8 +93,22 @@ func recordDeletedEngineFile(fcMgr *filechanges.Manager, sessionID, cwd, canon s
 	return &llm.FileChangeRef{IDs: []string{id}, Paths: []string{filepath.ToSlash(workspace.DisplayPath(cwd, canon))}}
 }
 
+func recordDeletedEngineImage(fcMgr *filechanges.Manager, sessionID, cwd, canon string, before []byte, beforeStat *filechanges.FileIdentity) *llm.FileChangeRef {
+	if _, statErr := os.Lstat(canon); !os.IsNotExist(statErr) {
+		return &llm.FileChangeRef{Warning: "写后状态核验失败，未保存快照"}
+	}
+	id, err := fcMgr.Store.RecordImage(sessionID, canon, before, nil, filechanges.SourceTool, beforeStat, nil)
+	if err != nil {
+		return &llm.FileChangeRef{Warning: "保存文件快照失败：" + err.Error()}
+	}
+	if id == "" {
+		return nil
+	}
+	return &llm.FileChangeRef{IDs: []string{id}, Paths: []string{filepath.ToSlash(workspace.DisplayPath(cwd, canon))}}
+}
+
 func validateEngineSnapshotPath(cwd, dataDir, rawPath, canon string) string {
-	rawAbs := rawPath
+	rawAbs := strings.TrimSpace(workspace.DecodeFileURI(rawPath))
 	if !filepath.IsAbs(rawAbs) && strings.TrimSpace(cwd) != "" {
 		rawAbs = filepath.Join(cwd, filepath.FromSlash(rawAbs))
 	}

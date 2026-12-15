@@ -154,8 +154,18 @@ func normalizeCWDKey(raw string) (clean, bucketKey string) {
 	return clean, bucketKey
 }
 
+// CommandLookupCWD 按引擎就绪态与 CWDCommands 能力返回查询斜杠命令应透传的工作目录；
+// 未就绪或不支持按目录探测命令时返回空串，避免设置页与面板并发触发无意义 CWD RPC。
+func (a AgentInfo) CommandLookupCWD(cwd string) string {
+	if a.Status != AgentStatusReady || !a.Capabilities.CWDCommands {
+		return ""
+	}
+	return cwd
+}
+
 // SlashCommands 返回指定 Agent 在目标工作目录下的斜杠命令快照；内置默认代理返回 nil。
-// 命中有效缓存立即返回；未命中或过期时后台单飞调用 engine.models(cwd) 刷新，当前帧非阻塞返回已有快照或全局命令。
+// 命中有效缓存立即返回；未命中或过期且引擎已声明 CWDCommands 并处于就绪态时后台单飞调用 engine.models(cwd) 刷新，
+// 当前帧非阻塞返回已有快照或全局命令。
 func (r *AgentRegistry) SlashCommands(agentID, cwd string) []pluginapi.EngineSlashCommand {
 	if r == nil {
 		return nil
@@ -164,7 +174,20 @@ func (r *AgentRegistry) SlashCommands(agentID, cwd string) []pluginapi.EngineSla
 	if !ok {
 		return nil
 	}
+	if !decl.Capabilities.CWDCommands || strings.TrimSpace(cwd) == "" || !r.isExternalEngineReadyForCWD(pid, decl) {
+		return r.globalCommandsForTarget(pid, decl.ID)
+	}
 	return r.commandsForTarget(pid, decl.ID, cwd)
+}
+
+func (r *AgentRegistry) isExternalEngineReadyForCWD(pid string, decl pluginapi.EngineDecl) bool {
+	aid := AgentID(pid, decl.ID)
+	if !r.isAgentLoaded(aid) {
+		r.tryHydratePluginFromDisk(pid, aid)
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.buildExternalAgentInfoLocked(pid, "", decl).Status == AgentStatusReady
 }
 
 func (r *AgentRegistry) globalCommandsForTarget(pid, eid string) []pluginapi.EngineSlashCommand {

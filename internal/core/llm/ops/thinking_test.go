@@ -15,8 +15,8 @@ func TestThinkingOptionsCompatibilityAndNearestFallback(t *testing.T) {
 	if got := llm.EffectiveThinking(llm.ThinkingHigh, true, options); got != llm.ThinkingMedium {
 		t.Fatalf("missing high should fall back to medium, got %q", got)
 	}
-	if got := llm.EffectiveThinking(llm.ThinkingMedium, false, options); got != llm.ThinkingOff {
-		t.Fatalf("unsupported model should disable thinking, got %q", got)
+	if got := llm.EffectiveThinking(llm.ThinkingMedium, false, options); got != "" {
+		t.Fatalf("unsupported model should omit thinking effort, got %q", got)
 	}
 	levels := llm.ThinkingOptionsWithLevels(nil, []llm.ThinkingEffort{llm.ThinkingLow, llm.ThinkingHigh})
 	if len(levels) != 2 || !levels[1].IsDefault {

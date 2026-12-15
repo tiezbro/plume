@@ -34,7 +34,11 @@ type directLaunchSpec struct {
 // DirectLauncher 为经宿主信任核验放行的可信外部插件提供直跑启动器（实现 pluginhost.SandboxLauncher）。
 // 启动前复核私有 staging 常规非软链路径，剥离加载器/Shell 注入变量并注入回环直通与插件上下文环境变量，
 // 进程树回收由平台实现（Unix 单进程组 / Windows Job Object）原子兜底。
-type DirectLauncher struct{}
+type DirectLauncher struct {
+	// BaseEnv 可选提供基础环境变量采集函数（如桌面 GUI 启动时注入预热的登录 Shell 环境）；
+	// 为空或返回空切片时回退 os.Environ，所有输出仍强制经过 buildDirectEnv 净化。
+	BaseEnv func(context.Context) []string
+}
 
 // NewDirectLauncher 构造面向当前操作系统的可信插件直跑启动器。
 func NewDirectLauncher() pluginhost.SandboxLauncher {
@@ -68,11 +72,23 @@ func (l *DirectLauncher) Launch(ctx context.Context, img pluginhost.VerifiedImag
 		return nil, err
 	}
 
+	var baseEnv []string
+	if l.BaseEnv != nil {
+		envCtx := ctx
+		if envCtx == nil {
+			envCtx = context.Background()
+		}
+		baseEnv = l.BaseEnv(envCtx)
+	}
+	if len(baseEnv) == 0 {
+		baseEnv = os.Environ()
+	}
+
 	spec := directLaunchSpec{
 		exePath: exePath,
 		args:    args,
 		workDir: tempReal,
-		env:     buildDirectEnv(os.Environ(), img, policy, tempReal, dataReal, runtime.GOOS == "windows"),
+		env:     buildDirectEnv(baseEnv, img, policy, tempReal, dataReal, runtime.GOOS == "windows"),
 	}
 	child, err := launchDirectProcess(ctx, spec)
 	if err != nil {

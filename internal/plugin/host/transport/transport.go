@@ -58,25 +58,27 @@ type activeEngineTurn struct {
 
 // Callbacks 配置宿主传输层在收到致命故障、能力请求、动态同步与双层 UI 通知时的回调。
 type Callbacks struct {
-	PluginID          string
-	DisplayName       string
-	Generation        string
-	InstanceGen       uint64
-	AllowUIPublish    bool
-	UIBatch           *uibatch.UIBatch
-	Clock             uibatch.Clock
-	CancelGrace       time.Duration
-	OnFatal           func(err error, protocolFault bool)
-	OnCapabilityDeny  func()
-	OnUIDrop          func()
-	Caller            func() capgate.CallerIdentity
-	CapabilityRouter  capgate.Router
-	OnToolsSync       func(tools []pluginapi.ToolDef)
-	OnUIHTMLPublish   func(body pluginapi.UIPublishBody)
-	OnHostAction      func(ctx context.Context, req pluginapi.UIHostActionRequest) (json.RawMessage, error)
-	OnServiceCall     func(ctx context.Context, caller capgate.CallerIdentity, req pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)
-	OnProviderChanged func(body pluginapi.ProviderChangedBody)
-	OnStateSync       func(body pluginapi.StateSyncBody)
+	PluginID              string
+	DisplayName           string
+	Generation            string
+	InstanceGen           uint64
+	AllowUIPublish        bool
+	UIBatch               *uibatch.UIBatch
+	Clock                 uibatch.Clock
+	CancelGrace           time.Duration
+	EngineTurnIdleTimeout time.Duration
+	EngineTurnHardTimeout time.Duration
+	OnFatal               func(err error, protocolFault bool)
+	OnCapabilityDeny      func()
+	OnUIDrop              func()
+	Caller                func() capgate.CallerIdentity
+	CapabilityRouter      capgate.Router
+	OnToolsSync           func(tools []pluginapi.ToolDef)
+	OnUIHTMLPublish       func(body pluginapi.UIPublishBody)
+	OnHostAction          func(ctx context.Context, req pluginapi.UIHostActionRequest) (json.RawMessage, error)
+	OnServiceCall         func(ctx context.Context, caller capgate.CallerIdentity, req pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)
+	OnProviderChanged     func(body pluginapi.ProviderChangedBody)
+	OnStateSync           func(body pluginapi.StateSyncBody)
 }
 
 // HostTransport 实现宿主侧 v2 四通道并发 stdio 线协议的多路复用、能力网关派发、进度流与精准取消。
@@ -87,6 +89,7 @@ type HostTransport struct {
 	stderr                io.ReadCloser
 	toolIdleTimeout       time.Duration // 缺省为 DefaultToolTimeoutMs，单测可覆写以确定性验证 tool.progress 续期
 	engineTurnIdleTimeout time.Duration // 缺省为 10 分钟（对齐内置流式空闲超时），单测可覆写以确定性验证回合续期与超时
+	engineTurnHardTimeout time.Duration // 缺省为 pluginapi.MaxTimeoutMs（30 分钟），单测可覆写以确定性验证人工等待期暂停硬超时
 
 	// sendReqMu 串行化请求 ID 分配、pending 登记与单 FIFO 入队，确保线上 h:<seq> 严格单调递增。
 	sendReqMu sync.Mutex
@@ -118,12 +121,17 @@ func NewHostTransport(child Child, cb Callbacks) *HostTransport {
 	if cb.CancelGrace <= 0 {
 		cb.CancelGrace = 250 * time.Millisecond
 	}
+	idleTimeout := cb.EngineTurnIdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = defaultEngineTurnIdleTimeout
+	}
 	t := &HostTransport{
 		cb:                    cb,
 		stdout:                child.Stdout(),
 		stderr:                child.Stderr(),
 		toolIdleTimeout:       time.Duration(pluginapi.DefaultToolTimeoutMs) * time.Millisecond,
-		engineTurnIdleTimeout: defaultEngineTurnIdleTimeout,
+		engineTurnIdleTimeout: idleTimeout,
+		engineTurnHardTimeout: cb.EngineTurnHardTimeout,
 		closedCh:              make(chan struct{}),
 		pending:               make(map[string]chan hostCallResult),
 		toolCalls:             make(map[string]*activeToolCall),

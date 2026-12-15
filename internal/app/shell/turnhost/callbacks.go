@@ -5,7 +5,7 @@ package turnhost
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -67,7 +67,8 @@ func BuildApprover(d CallbackDeps) agent.Approver {
 				}
 				chattools.CancelApproval(d.App, req.ID)
 			})
-			return agent.DecisionDeny, errors.New(locales.ApprovalTimedOut())
+			// 包装 context.DeadlineExceeded 以便插件网关识别为 CodeDeadlineExceeded，而非误判为用户主动拒绝。
+			return agent.DecisionDeny, fmt.Errorf("%s: %w", locales.ApprovalTimedOut(), context.DeadlineExceeded)
 		case <-actx.Done():
 			d.UpdateAndNotify(func() {
 				if d.Host != nil && d.Host.CancelApproval != nil {

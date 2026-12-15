@@ -278,6 +278,7 @@ type AskHumanResult struct {
 	Answers  []string `json:"answers,omitempty"`
 	Declined bool     `json:"declined,omitempty"`
 	Skipped  bool     `json:"skipped,omitempty"`
+	Expired  bool     `json:"expired,omitempty"`
 }
 
 // FetchRequest 描述经宿主网络代理发起的 HTTP(S) 请求（net.fetch）。

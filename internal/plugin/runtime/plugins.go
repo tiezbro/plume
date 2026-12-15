@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,8 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/core/agent"
+	workspacesandbox "plume/internal/core/workspace/sandbox"
+	"plume/internal/infra/platform"
 	"plume/internal/infra/storage/vault"
 	pluginhost "plume/internal/plugin/host"
 	"plume/internal/plugin/host/capgate"
@@ -141,14 +144,112 @@ type LocalTrustApproveOptions = pluginhost.LocalTrustApproveOptions
 // NewWithOptions 构造生产桌面插件运行时，并注入冷启动期持久化插件启停态判定函数 initialEnabled。
 func NewWithOptions(dataDir string, update func(fn func()), initialEnabled func(pluginID string) bool) *Runtime {
 	return NewWithConfig(pluginhost.Config{
-		DataDir:          dataDir,
-		PluginRoots:      DefaultPluginRoots(dataDir),
-		Launcher:         pluginsandbox.DefaultLauncher(),
-		DirectLauncher:   pluginsandbox.NewDirectLauncher(),
+		DataDir:     dataDir,
+		PluginRoots: DefaultPluginRoots(dataDir),
+		Launcher:    pluginsandbox.DefaultLauncher(),
+		// 通过注入而非让 internal/plugin/sandbox 直接导入 workspace/sandbox，
+		// 既守住 Tier A 依赖边界，又让桌面 GUI 启动的可信直跑插件在 Unix 继承登录 Shell 环境、
+		// 在 Windows 合并注册表最新 PATH 与 API Key。
+		DirectLauncher: &pluginsandbox.DirectLauncher{
+			BaseEnv: directLauncherBaseEnv,
+		},
 		TrustPolicy:      pluginhost.ReleaseTrustPolicy(),
 		HostAPI:          pluginapi.HostAPIRange,
 		InitialEnabledFn: initialEnabled,
 	}, update)
+}
+
+func directLauncherBaseEnv(ctx context.Context) []string {
+	cmdEnv := workspacesandbox.CommandEnvContext(ctx, nil)
+	if runtime.GOOS != "windows" {
+		return cmdEnv
+	}
+	return mergeWindowsDirectBaseEnv(cmdEnv, platform.FreshTerminalEnv())
+}
+
+// mergeWindowsDirectBaseEnv 在 Windows 上合并 CommandEnvContext（含 PLUME_RIPGREP 与安静变量）
+// 和 platform.FreshTerminalEnv（重读 HKLM/HKCU 注册表最新 PATH 与 API Key），按大小写不敏感去重。
+func mergeWindowsDirectBaseEnv(cmdEnv, freshEnv []string) []string {
+	if len(freshEnv) == 0 {
+		return cmdEnv
+	}
+	type envKV struct {
+		key string
+		val string
+	}
+	merged := make(map[string]envKV, len(cmdEnv)+len(freshEnv))
+	order := make([]string, 0, len(cmdEnv)+len(freshEnv))
+	set := func(k, v string) {
+		upper := strings.ToUpper(k)
+		if _, exists := merged[upper]; !exists {
+			order = append(order, upper)
+		}
+		merged[upper] = envKV{key: k, val: v}
+	}
+
+	var cmdPathVal string
+	for _, entry := range cmdEnv {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if strings.EqualFold(k, "PATH") {
+			cmdPathVal = v
+		}
+		set(k, v)
+	}
+
+	var freshPathKey, freshPathVal string
+	for _, entry := range freshEnv {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if strings.EqualFold(k, "PATH") {
+			freshPathKey, freshPathVal = k, v
+			continue
+		}
+		set(k, v)
+	}
+
+	if combinedPath := mergeWindowsPathLists(freshPathVal, cmdPathVal); combinedPath != "" {
+		pathKey := freshPathKey
+		if pathKey == "" {
+			if prev, ok := merged["PATH"]; ok && prev.key != "" {
+				pathKey = prev.key
+			} else {
+				pathKey = "Path"
+			}
+		}
+		set(pathKey, combinedPath)
+	}
+
+	out := make([]string, 0, len(order))
+	for _, upper := range order {
+		kv := merged[upper]
+		out = append(out, kv.key+"="+kv.val)
+	}
+	return out
+}
+
+func mergeWindowsPathLists(parts ...string) string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, raw := range parts {
+		for _, seg := range strings.Split(raw, ";") {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			norm := strings.ToLower(strings.TrimRight(seg, `\/`))
+			if _, dup := seen[norm]; dup {
+				continue
+			}
+			seen[norm] = struct{}{}
+			out = append(out, seg)
+		}
+	}
+	return strings.Join(out, ";")
 }
 
 // NewWithConfig 使用显式配置构造插件运行时（供测试或受控隔离后端使用）。

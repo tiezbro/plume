@@ -2,7 +2,9 @@
 package turnhost
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -312,5 +314,35 @@ func TestBackgroundSubagentStreamDeltasDoNotSpamDomainChat(t *testing.T) {
 		if len(s.reply.ToolCalls) != 1 || s.reply.ToolCalls[0].LiveOutput == "" {
 			t.Fatalf("子代理 %d 工具输出应完整保留在内存", idx)
 		}
+	}
+}
+
+func TestBuildApproverTimeoutWrapsDeadlineExceeded(t *testing.T) {
+	var canceledID string
+	app := &state.App{}
+	approver := BuildApprover(CallbackDeps{
+		App:             app,
+		SessionID:       "s-timeout",
+		ApprovalTimeout: 20 * time.Millisecond,
+		Host: &Host{
+			CancelApproval: func(id string) {
+				canceledID = id
+			},
+		},
+		UpdateAndNotify: func(fn func()) { fn() },
+	})
+
+	dec, err := approver(context.Background(), agent.ApprovalRequest{
+		ID:       "apr-timeout-1",
+		ToolName: "bash",
+	})
+	if dec != agent.DecisionDeny {
+		t.Fatalf("expected DecisionDeny on approval timeout, got %v", dec)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("approval timeout must wrap context.DeadlineExceeded, got %v", err)
+	}
+	if canceledID != "apr-timeout-1" {
+		t.Fatalf("expected CancelApproval called for apr-timeout-1, got %q", canceledID)
 	}
 }

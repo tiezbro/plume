@@ -243,8 +243,9 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requ
 	codec := llm.NewToolNameCodec(defs, nil)
 	canonicalName := codec.Decode(name)
 
-	// 编码与 tools/list 共用实际可见范围，查找时保留上下文收紧只读后按入参返回拒绝结果的语义。
-	callOpts.ReadOnly = rc.active.readOnly
+	// 编码与 tools/list 共用实际可见范围：仅在启动只读且当前仍未解锁时过滤写工具；
+	// 初始可写但运行期收紧只读时保留按入参返回拒绝结果的语义，同会话 Plan 获批解锁后放行写工具。
+	callOpts.ReadOnly = rc.active.readOnly && effectiveReadOnly
 	tool, found := rc.reg.LookupFor(rc.sessionID, canonicalName, BuildToolFilterWithOptions(callOpts))
 	if !found || tool == nil {
 		writeRPCError(w, rc.routeID, req.ID, rpcCodeInvalidParams, fmt.Sprintf("tool not available: %s", canonicalName))
@@ -285,8 +286,9 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requ
 	tcCopy.CallID = s.nextCallID()
 	tcCopy.CurrentToolInput = argsRaw
 	tcCopy.UpdatedToolInput = nil
-	if effectiveReadOnly {
-		tcCopy.EffectiveReadOnly = true
+	tcCopy.EffectiveReadOnly = effectiveReadOnly
+	if rc.active.planAutoPerm.Load() && !tcCopy.PermissionTightened && !tcCopy.DisableAlwaysAllow && tcCopy.Permission == agent.PermissionAsk {
+		tcCopy.Permission = agent.PermissionAuto
 	}
 
 	execCtx, execCancel := deriveTurnExecContext(r.Context(), rc.active.turnCtx)
@@ -298,11 +300,15 @@ func (s *Server) handleToolsCall(w http.ResponseWriter, r *http.Request, rc requ
 		}
 	}
 
+	wasPlanReadOnly := planSubmitAllowed && effectiveReadOnly
 	var out agent.ToolOutput
 	if rc.execFn != nil {
 		out = rc.execFn(execCtx, &tcCopy, canonicalName, argsRaw)
 	} else {
 		out = executeDirectWithHooks(execCtx, rc.reg, tool, &tcCopy, canonicalName, argsRaw, planSubmitAllowed)
+	}
+	if wasPlanReadOnly && !out.IsError && out.Terminate == "" && !rc.active.effectiveReadOnly() {
+		out.Content = appendExternalPlanApprovedNote(out.Content)
 	}
 	writeRPCResult(w, rc.routeID, req.ID, toolOutputToMCPResult(out))
 }

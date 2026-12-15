@@ -38,6 +38,8 @@ const (
 	BrandMiniMax  ModelBrand = "minimax"
 	BrandStepFun  ModelBrand = "stepfun"
 	BrandGLM      ModelBrand = "glm"
+	BrandOpenCode ModelBrand = "opencode"
+	BrandKiro     ModelBrand = "kiro"
 )
 
 // BrandSpec 描述单个模型厂商的展示名、单色标记与 SVG 资源。
@@ -68,6 +70,8 @@ var BrandMarks = map[ModelBrand]BrandSpec{
 	BrandMiniMax:  {Name: "MiniMax", SVG: mustBrandSVG("minimax")},
 	BrandStepFun:  {Name: "StepFun", SVG: mustBrandSVG("stepfun")},
 	BrandGLM:      {Name: "GLM", Mono: true, SVG: mustBrandSVG("glm")},
+	BrandOpenCode: {Name: "OpenCode", Mono: true, SVG: mustBrandSVG("opencode")},
+	BrandKiro:     {Name: "Kiro", SVG: mustBrandSVG("kiro")},
 }
 
 var brandRules = []struct {
@@ -85,6 +89,8 @@ var brandRules = []struct {
 	{BrandHunyuan, regexp.MustCompile(`hunyuan|混元`)},
 	{BrandGLM, regexp.MustCompile(`\bglm|chatglm|zhipu|智谱`)},
 	{BrandOpenAI, regexp.MustCompile(`openai|chatgpt|\bgpt|codex|davinci|\bo[1345](?:-[a-z]+)*\b`)},
+	{BrandOpenCode, regexp.MustCompile(`opencode`)},
+	{BrandKiro, regexp.MustCompile(`\bkiro\b|kiro[-_/]`)},
 }
 
 // BrandOfModel 根据模型 ID 与展示名识别所属厂商键。
