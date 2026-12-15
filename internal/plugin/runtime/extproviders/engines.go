@@ -189,6 +189,31 @@ func (r *AgentRegistry) ListAgents() []AgentInfo {
 	return out
 }
 
+// AgentsByPlugin 在单次读锁内按 PluginID 分组返回全部已注册外部智能体引擎快照（跳过内置默认代理）。
+func (r *AgentRegistry) AgentsByPlugin() map[string][]AgentInfo {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.order) == 0 {
+		return nil
+	}
+	out := make(map[string][]AgentInfo, len(r.order))
+	for _, pid := range r.order {
+		plug := r.plugins[pid]
+		if plug == nil || len(plug.decls) == 0 {
+			continue
+		}
+		list := make([]AgentInfo, 0, len(plug.decls))
+		for _, d := range plug.decls {
+			list = append(list, r.buildExternalAgentInfoLocked(pid, plug.meta.Version, d))
+		}
+		out[pid] = list
+	}
+	return out
+}
+
 // FindAgent 按规范 AgentID 查询内置或外部智能体引擎快照。
 func (r *AgentRegistry) FindAgent(agentID string) (AgentInfo, bool) {
 	id := strings.TrimSpace(agentID)

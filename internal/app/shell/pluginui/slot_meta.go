@@ -4,7 +4,6 @@ package pluginui
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -351,51 +350,6 @@ func clearPluginSlotMetaLocked(next *managerState, pluginID string) bool {
 		}
 	}
 	return deleted
-}
-
-func clearPluginNativeMountsLocked(next *managerState, pluginID string) bool {
-	deleted := false
-	for k := range next.nativeMounts {
-		if strings.HasPrefix(k, externalSlotPrefix+pluginID+":") {
-			delete(next.nativeMounts, k)
-			deleted = true
-		}
-	}
-	return deleted
-}
-
-// EnsureNativeSlotMounted 按 (surfaceID, generation) 去重异步触发一次 MountUI，唤醒 onDemand 原生轻槽位插件。
-func (m *Manager) EnsureNativeSlotMounted(pluginID, generation, slotID, surfaceID string, kind pluginapi.UISlotKind) {
-	if m == nil || m.st == nil || m.cfg.Runtime == nil || pluginID == "" || surfaceID == "" {
-		return
-	}
-	genKey, shouldMount := firstNonEmptyStr(generation, "gen0"), false
-	m.mu.Lock()
-	if !m.st.closed && m.st.nativeMounts[surfaceID] != genKey {
-		if m.st.nativeMounts == nil {
-			m.st.nativeMounts = map[string]string{}
-		}
-		m.st.nativeMounts[surfaceID], shouldMount = genKey, true
-	}
-	m.mu.Unlock()
-	if !shouldMount {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(m.lifeCtx, mountRPCTimeout)
-		defer cancel()
-		if _, _, err := m.cfg.Runtime.MountUI(ctx, pluginID, pluginapi.UIMountRequest{SurfaceID: surfaceID, SlotID: slotID, Kind: kind}); err != nil {
-			m.mu.Lock()
-			if m.st.nativeMounts[surfaceID] == genKey {
-				delete(m.st.nativeMounts, surfaceID)
-				m.nativeMountVer.Add(1)
-			}
-			m.mu.Unlock()
-			m.reportError(pluginID, err)
-			return
-		}
-		m.invalidate()
-	}()
 }
 
 // normalizeMetaKey 归一化槽位元数据键；对带 "ext:" 前缀的目标强制校验归属调用插件，阻断跨插件覆写。

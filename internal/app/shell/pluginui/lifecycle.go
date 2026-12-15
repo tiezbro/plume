@@ -334,6 +334,7 @@ func (m *Manager) Close() {
 			m.st.instances, m.st.boundPages = map[string]*surfaceInstance{}, map[*mygo.Page]pageBinding{}
 			m.st.heights, m.st.slotMeta, m.st.nativeMounts = map[string]float32{}, map[string]SlotMeta{}, map[string]string{}
 			m.st.gestures, m.st.gestureRates = map[string]gestureRecord{}, map[string][]time.Time{}
+			clear(m.st.mountBackoffs)
 			m.st.nativeInstances = map[string]*nativeViewInstance{}
 			m.st.surfaceOverlays, m.st.surfaceOverlayGuards = map[string]surfaceOverlayState{}, map[string][]surfaceOverlayGuard{}
 			clear(m.st.viewCache)

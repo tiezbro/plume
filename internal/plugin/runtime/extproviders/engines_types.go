@@ -125,10 +125,12 @@ type engineTarget struct {
 }
 
 type registeredEnginePlugin struct {
-	decls      []pluginapi.EngineDecl
-	meta       EnginePluginMeta
-	gen        uint64
-	catalogGen uint64 // 最近一次完整完成目录探测或磁盘水合时的 gen；与 gen 相等时表示本代际全部槽位（含 0 模型空槽）均已探测
+	decls       []pluginapi.EngineDecl
+	meta        EnginePluginMeta
+	gen         uint64
+	catalogGen  uint64 // 最近一次完整完成目录探测或磁盘水合时的 gen；与 gen 相等时表示本代际全部槽位（含 0 模型空槽）均已探测
+	diskMissGen uint64 // 最近一次确认磁盘缓存未命中的插件代际，避免主线程高频查询反复 stat/读盘
+	diskMissRev uint64 // 与 diskMissGen 配套的 diskStore 写版本号，一旦落盘/清盘即自动失效
 }
 
 type agentRuntimeStatus struct {

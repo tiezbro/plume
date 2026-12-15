@@ -424,16 +424,15 @@ func (a *app) bindAgentRegistryModels(reg *extproviders.AgentRegistry, catalogVe
 				if ag.Builtin || ag.ModelMode == pluginapi.EngineModelModeHostModels {
 					continue
 				}
-				cached := reg.CachedModelsForAgent(ag.ID)
-				unloaded = unloaded || (len(cached) == 0 && ag.Status == extproviders.AgentStatusIdle)
-				for _, em := range cached {
+				for _, em := range reg.CachedModelsForAgent(ag.ID) {
 					out = append(out, setproviders.ExternalEngineModel{
 						AgentID: em.AgentID, PluginID: em.PluginID, EngineID: em.EngineID, AgentName: em.AgentName, Icon: em.Icon,
 						ModelMode: em.ModelMode, Capabilities: em.Capabilities, NativeTools: em.NativeTools, Model: em.Model,
 					})
 				}
 			}
-			return out, unloaded
+			// 以插件级 catalogGen 与错误态综合判定待预热状态，避免多引擎插件的 0 模型空槽位常驻 unloaded。
+			return out, reg.HasPendingModelLoad()
 		},
 	}
 	reg.OnChanged(func(_ string) {

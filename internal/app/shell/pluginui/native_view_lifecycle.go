@@ -294,6 +294,13 @@ func (m *Manager) EnsureNativeViewMounted(nvCtx NativeViewContext) (uint64, bool
 		existing.readyEvents = nil
 		delete(m.st.nativeInstances, surfaceID)
 	}
+	if !m.canAttemptMountLocked(surfaceID, gen, m.now()) {
+		m.mu.Unlock()
+		if staleOld != nil {
+			m.teardownNativeViewInstance(staleOld, "replaced")
+		}
+		return 0, false
+	}
 	mountCtx, mountCancel := context.WithCancel(baseCtx)
 	m.st.mountSeq++
 	mountSeq = m.st.mountSeq
@@ -375,30 +382,6 @@ func (m *Manager) launchNativeMountAsync(inst *nativeViewInstance, req pluginapi
 	}()
 }
 
-func (m *Manager) failPendingNativeMount(surfaceID string, inst *nativeViewInstance, err error, report bool) {
-	if m == nil || m.st == nil || inst == nil {
-		return
-	}
-	cleaned := false
-	m.mu.Lock()
-	inst.mountErr = err
-	inst.pendingEvents = nil
-	inst.readyEvents = nil
-	closeNativeSubscribersLocked(inst)
-	if m.st.nativeInstances[surfaceID] == inst {
-		delete(m.st.nativeInstances, surfaceID)
-		clearSurfaceGesturesLocked(m.st, surfaceID)
-		cleaned = true
-	}
-	m.mu.Unlock()
-	if report {
-		m.reportError(inst.pluginID, err)
-	}
-	if cleaned {
-		m.invalidate()
-	}
-}
-
 func (m *Manager) commitPendingNativeMount(surfaceID string, inst *nativeViewInstance, instGen string) {
 	if m == nil || m.st == nil || inst == nil {
 		return
@@ -409,6 +392,7 @@ func (m *Manager) commitPendingNativeMount(surfaceID string, inst *nativeViewIns
 	if !m.st.closed && m.st.nativeInstances[surfaceID] == inst {
 		inst.instanceGeneration = instGen
 		inst.mountCommitted = true
+		m.clearMountBackoffLocked(surfaceID)
 		committed = true
 		staged := inst.pendingEvents
 		inst.pendingEvents = nil

@@ -27,6 +27,32 @@ func (r *AgentRegistry) ModelsForAgent(agentID string) []AgentModel {
 	return r.snapshotAgentModels(pid, decl)
 }
 
+// HasPendingModelLoad 报告当前是否仍有尚未完成本代际目录探测且未处于错误终态的外部 own_models 插件。
+// 多引擎插件只要已完成本代际全量探测（catalogGen == gen），其未安装 CLI 的 0 模型空槽位不再视作未加载。
+func (r *AgentRegistry) HasPendingModelLoad() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, pid := range r.order {
+		plug := r.plugins[pid]
+		if plug == nil || !r.pluginNeedsModelLoadLocked(pid, plug.decls) {
+			continue
+		}
+		for _, d := range plug.decls {
+			if d.EffectiveModelMode() != pluginapi.EngineModelModeOwnModels {
+				continue
+			}
+			aid := AgentID(pid, d.ID)
+			if !r.loadedAgents[aid] && r.statusByAgent[aid].status != AgentStatusError {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // CachedModelsForAgent 仅从内存或本地磁盘指纹缓存返回指定 Agent 的模型快照，绝不触发插件子进程 RPC。
 func (r *AgentRegistry) CachedModelsForAgent(agentID string) []AgentModel {
 	if r == nil {
@@ -227,6 +253,7 @@ func (r *AgentRegistry) tryHydratePluginFromDisk(pluginID, wantAgentID string) b
 	if r == nil || r.diskStore == nil {
 		return false
 	}
+	storeRev := r.diskStore.revision()
 	r.mu.RLock()
 	plug := r.plugins[pluginID]
 	if plug == nil || len(plug.decls) == 0 {
@@ -241,19 +268,35 @@ func (r *AgentRegistry) tryHydratePluginFromDisk(pluginID, wantAgentID string) b
 		r.mu.RUnlock()
 		return true
 	}
+	// 同代际且磁盘缓存未发生写操作时直接跳过重复未命中探盘，防止主线程渲染高频触发 stat/读盘。
+	if plug.gen > 0 && plug.diskMissGen == plug.gen && plug.diskMissRev == storeRev {
+		r.mu.RUnlock()
+		return false
+	}
 	decls := slices.Clone(plug.decls)
 	meta := plug.meta
 	startGen := plug.gen
 	r.mu.RUnlock()
 
+	markDiskMiss := func() {
+		r.mu.Lock()
+		if cur := r.plugins[pluginID]; cur != nil && cur.gen == startGen && !r.pluginCatalogLoadedLocked(pluginID) {
+			cur.diskMissGen = startGen
+			cur.diskMissRev = storeRev
+		}
+		r.mu.Unlock()
+	}
+
 	fp := r.pluginFingerprint(pluginID, meta)
 	entry, hit := r.diskStore.Load(fp)
 	if !hit {
+		markDiskMiss()
 		return false
 	}
 	resp := flattenCacheEntryToResponse(entry)
 	rawByEngine, provByEngine, cmdsByEngine := normalizePluginCatalogResponse(decls, resp)
 	if len(provByEngine) == 0 {
+		markDiskMiss()
 		return false
 	}
 

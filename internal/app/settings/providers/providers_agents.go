@@ -43,18 +43,14 @@ type ExternalEngineSource struct {
 }
 
 func (s *ExternalEngineSource) warmupKey() uint64 {
-	var cat, gen uint64
-	if s.CatalogVersion != nil {
-		cat = s.CatalogVersion()
-	}
+	// 注入 RegistryGen 时仅跟踪外部引擎注册表的代际变化，避免无关插件的 CatalogVersion 波动反复触发全量预热。
 	if s.RegistryGen != nil {
-		gen = s.RegistryGen()
+		return s.RegistryGen() + 1
 	}
-	key := (cat+1)*0x9e3779b97f4a7c15 ^ (gen+1)*0xbf58476d1ce4e5b9
-	if key == 0 {
-		return 1
+	if s.CatalogVersion != nil {
+		return s.CatalogVersion() + 1
 	}
-	return key
+	return 1
 }
 
 func buildDirectProviderComposerModels(list []llm.ProviderConfig, hostCaps pluginapi.EngineCapabilities, hostTools []string) []state.ComposerModel {

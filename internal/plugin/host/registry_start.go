@@ -72,13 +72,12 @@ func (p *externalPlugin) ensureReadyInstance(callerCtx, callCtx context.Context,
 			cachedImg = &cp
 		}
 		startDone := make(chan struct{})
+		prevStartErr := p.lastStartErr
 		p.state = StateStarting
 		p.startDone = startDone
-		p.lastStartErr = nil
 		p.mu.Unlock()
-		p.host.refreshCatalogAfterStateChange()
 
-		return p.runSingleflightStart(callerCtx, callCtx, isProbe, snap, cachedImg, startDone)
+		return p.runSingleflightStart(callerCtx, callCtx, isProbe, snap, cachedImg, startDone, prevStartErr)
 	}
 }
 
@@ -88,12 +87,15 @@ func (p *externalPlugin) runSingleflightStart(
 	snap trust.DiscoveredPlugin,
 	cachedImg *VerifiedImage,
 	startDone chan struct{},
+	prevStartErr *pluginapi.Error,
 ) (readyInst *runningInstance, startErr *pluginapi.Error) {
 	externallyCancelled := false
 	claimedStart := false
+	publishedStarting := false
 	defer func() {
 		h := p.host
 		rebuilt := false
+		errChanged := false
 
 		p.mu.Lock()
 		owned := p.startDone == startDone
@@ -107,17 +109,20 @@ func (p *externalPlugin) runSingleflightStart(
 			// 因为外部重启/换代/停用/关闭会先清空 startCancel 或取消 startCtx，
 			// 所以仅当同一健康候选发生真实启动失败时才持久化 lastStartErr，避免给新代际误标 PhaseFaulted。
 			aborted := externallyCancelled || (claimedStart && p.startCancel == nil) || isNeutralStartAbortErr(startErr)
+			var nextErr *pluginapi.Error
 			if startErr != nil && stillSameCallable && !aborted {
-				p.lastStartErr = startErr
-			} else {
-				p.lastStartErr = nil
+				nextErr = startErr
 			}
+			p.lastStartErr = nextErr
+			errChanged = !samePluginError(prevStartErr, nextErr)
 			p.clearStartingLocked()
 			p.startDone = nil
 		}
 		p.mu.Unlock()
 
-		if owned && startErr != nil && !h.closed.Load() {
+		// 因为重复命中同一种前置拒载错误（如 MaxRunning 配额已满的 CodeBusy）不会改变目录快照，
+		// 所以仅当已对外广播过 PhaseStarting 或最终错误态发生变化时才重建目录并通知订阅方，避免错误自激风暴。
+		if owned && startErr != nil && !h.closed.Load() && (publishedStarting || errChanged) {
 			h.mu.Lock()
 			if !h.closed.Load() {
 				h.rebuildCatalogLocked()
@@ -159,6 +164,9 @@ func (p *externalPlugin) runSingleflightStart(
 		return nil, cerr
 	}
 	claimedStart = true
+	// 因为配额预留与候选登记均已通过，此时真正进入拉起阶段，才对外广播 PhaseStarting。
+	publishedStarting = true
+	p.host.refreshCatalogAfterStateChange()
 	var (
 		img      VerifiedImage
 		child    Child
@@ -228,6 +236,13 @@ func isNeutralStartAbortErr(err *pluginapi.Error) bool {
 		strings.Contains(err.Message, "superseded")
 }
 
+func samePluginError(a, b *pluginapi.Error) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Code == b.Code && a.Message == b.Message
+}
+
 func (p *externalPlugin) finishOwnedStart(startDone chan struct{}, isProbe bool, infraToken string) {
 	var now time.Time
 	if infraToken != "" {
@@ -272,6 +287,7 @@ func (p *externalPlugin) claimStartingCandidate(
 	if p.state == StateDiscovered {
 		p.state = StateStarting
 	}
+	p.lastStartErr = nil
 	p.startCancel = startCancel
 	p.startingOrigin = snap.Origin
 	p.startingKeyID = snap.KeyID

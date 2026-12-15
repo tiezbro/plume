@@ -535,3 +535,38 @@ func TestFormatCapextModelsMarksExternalEngines(t *testing.T) {
 		t.Fatalf("external ACP model must expose agentId=gemini, got %+v", items[1])
 	}
 }
+
+func TestRebuildModelsIgnoresUnrelatedCatalogVersionChurnWhenRegistryGenSet(t *testing.T) {
+	var catVer atomic.Uint64
+	catVer.Store(1)
+	var regGen atomic.Uint64
+	regGen.Store(1)
+	var warmups atomic.Int32
+
+	ext := &setproviders.ExternalEngineSource{
+		CatalogVersion: func() uint64 { return catVer.Load() },
+		RegistryGen:    func() uint64 { return regGen.Load() },
+		WarmupAll: func() {
+			warmups.Add(1)
+		},
+		// 模拟有未加载项时，无关插件高频推高 CatalogVersion，但外部引擎 RegistryGen 保持不变。
+		Snapshot: func() ([]setproviders.ExternalEngineModel, bool) {
+			return nil, true
+		},
+	}
+	a, host, _ := newSynthesisTestApp(t, ext)
+	for i := 0; i < 10; i++ {
+		catVer.Add(1)
+		setproviders.RebuildModels(a, host)
+	}
+	if got := warmups.Load(); got != 1 {
+		t.Fatalf("CatalogVersion churn with unchanged RegistryGen must not re-trigger WarmupAll, got %d", got)
+	}
+
+	// 一旦外部引擎 RegistryGen 真实推进，应立即触发下一次预热。
+	regGen.Add(1)
+	setproviders.RebuildModels(a, host)
+	if got := warmups.Load(); got != 2 {
+		t.Fatalf("expected WarmupAll=2 after RegistryGen incremented, got %d", got)
+	}
+}

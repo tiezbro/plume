@@ -47,7 +47,7 @@ func buildBuiltinPluginRow(m locales.Messages, st *State, host Host, item statep
 	buildPluginItemShell(m, st, host, item, topDivider, "plugin-", s.Center, func() {
 		ui.DynamicOn(func() string {
 			_ = st.pageRev.Get()
-			if cur, ok := findPluginByID(catalogOf(host, m), id); ok {
+			if cur, ok := findPluginByID(st, host, m, id); ok {
 				return strings.TrimSpace(cur.Reason)
 			}
 			return ""
@@ -65,7 +65,7 @@ func buildExternalPluginRow(m locales.Messages, st *State, host Host, item state
 		buildCapabilityBadges(item.ID, item.Capabilities, maxCapabilityBadges)
 		ui.DynamicOn(func() pluginDiagKey {
 			_ = st.pageRev.Get()
-			if cur, ok := findPluginByID(catalogOf(host, m), id); ok {
+			if cur, ok := findPluginByID(st, host, m, id); ok {
 				return makePluginDiagKey(cur)
 			}
 			return pluginDiagKey{}
@@ -73,7 +73,7 @@ func buildExternalPluginRow(m locales.Messages, st *State, host Host, item state
 			if !dk.present {
 				return
 			}
-			if cur, ok := findPluginByID(catalogOf(host, m), id); ok {
+			if cur, ok := findPluginByID(st, host, m, id); ok {
 				buildExternalDiagnosticLine(m, cur)
 			}
 		})
@@ -98,13 +98,13 @@ func buildPluginItemShell(
 					ui.DynamicOn(func() pluginTitleKey {
 						_ = st.pageRev.Get()
 						cur := item
-						if found, ok := findPluginByID(catalogOf(host, m), id); ok {
+						if found, ok := findPluginByID(st, host, m, id); ok {
 							cur = found
 						}
 						return makePluginTitleKey(cur)
 					}, func(pluginTitleKey) {
 						cur := item
-						if found, ok := findPluginByID(catalogOf(host, m), id); ok {
+						if found, ok := findPluginByID(st, host, m, id); ok {
 							cur = found
 						}
 						buildPluginTitleLine(m, cur)
@@ -163,7 +163,7 @@ func buildPluginToggleSwitch(m locales.Messages, st *State, host Host, item stat
 			firstSync = false
 			return
 		}
-		if cur, ok := findPluginByID(catalogOf(host, m), id); ok {
+		if cur, ok := findPluginByID(st, host, m, id); ok {
 			on := cur.DesiredEnabled
 			if checked.Peek() != on {
 				checked.Set(on)

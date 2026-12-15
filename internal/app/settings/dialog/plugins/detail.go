@@ -23,7 +23,7 @@ func buildPluginDetailPage(m locales.Messages, st *State, host Host, item statep
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
 	id := item.ID
 	liveItem := func() stateplugins.PluginOverview {
-		if found, ok := findPluginByID(catalogOf(host, m), id); ok {
+		if found, ok := findPluginByID(st, host, m, id); ok {
 			return found
 		}
 		return item

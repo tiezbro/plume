@@ -4,11 +4,13 @@ package extproviders
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -69,10 +71,23 @@ func (e engineCatalogCacheEntry) totalModelCount() int {
 }
 
 type catalogDiskStore struct {
-	mu       sync.Mutex
-	dataDir  string
-	nowFn    func() time.Time
-	noBinTTL time.Duration
+	mu            sync.Mutex
+	dataDir       string
+	nowFn         func() time.Time
+	noBinTTL      time.Duration
+	rev           atomic.Uint64
+	cachedPath    string
+	cachedModUnix int64
+	cachedSize    int64
+	cachedValid   bool
+	cachedDoc     engineCatalogDiskFile
+}
+
+func (s *catalogDiskStore) revision() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.rev.Load()
 }
 
 func newCatalogDiskStore(dataDir string) *catalogDiskStore {
@@ -114,6 +129,9 @@ func (s *catalogDiskStore) SetDataDir(dataDir string) {
 	}
 	s.mu.Lock()
 	s.dataDir = strings.TrimSpace(dataDir)
+	s.cachedValid = false
+	s.cachedDoc = engineCatalogDiskFile{}
+	s.rev.Add(1)
 	s.mu.Unlock()
 }
 
@@ -190,12 +208,21 @@ func (s *catalogDiskStore) Save(
 		return nil
 	}
 	doc, _ := s.readFileLocked(path)
-	if doc.Entries == nil {
-		doc.Entries = make(map[string]engineCatalogCacheEntry)
+	nextEntries := maps.Clone(doc.Entries)
+	if nextEntries == nil {
+		nextEntries = make(map[string]engineCatalogCacheEntry)
 	}
-	doc.SchemaVersion = engineCatalogCacheSchemaVersion
-	doc.Entries[fp.PluginID] = entry
-	return s.writeFileAtomicLocked(path, doc)
+	nextEntries[fp.PluginID] = entry
+	nextDoc := engineCatalogDiskFile{
+		SchemaVersion: engineCatalogCacheSchemaVersion,
+		Entries:       nextEntries,
+	}
+	s.cachedValid = false
+	err := s.writeFileAtomicLocked(path, nextDoc)
+	if err == nil {
+		s.rev.Add(1)
+	}
+	return err
 }
 
 // DeletePlugin 从磁盘缓存中移除指定插件条目（在插件注销、收到变更通知或强刷返回空目录时调用）。
@@ -217,8 +244,14 @@ func (s *catalogDiskStore) DeletePlugin(pluginID string) {
 	if _, exists := doc.Entries[pid]; !exists {
 		return
 	}
-	delete(doc.Entries, pid)
-	_ = s.writeFileAtomicLocked(path, doc) // 缓存删除失败不阻断内存态失效，后续写入会覆盖重建
+	nextEntries := maps.Clone(doc.Entries)
+	delete(nextEntries, pid)
+	s.cachedValid = false
+	_ = s.writeFileAtomicLocked(path, engineCatalogDiskFile{
+		SchemaVersion: doc.SchemaVersion,
+		Entries:       nextEntries,
+	}) // 缓存删除失败不阻断内存态失效，后续写入会覆盖重建
+	s.rev.Add(1)
 }
 
 // DeleteAll 清空磁盘缓存文件（在全量刷新时调用）。
@@ -232,27 +265,49 @@ func (s *catalogDiskStore) DeleteAll() {
 	if path == "" {
 		return
 	}
+	s.cachedValid = false
+	s.cachedDoc = engineCatalogDiskFile{}
 	_ = os.Remove(path) // 缺失或已清理均视为成功
+	s.rev.Add(1)
 }
 
 func (s *catalogDiskStore) readFileLocked(path string) (engineCatalogDiskFile, bool) {
 	info, err := os.Stat(path)
 	if err != nil {
+		s.cachedValid = false
+		s.cachedDoc = engineCatalogDiskFile{}
 		return engineCatalogDiskFile{}, false
 	}
 	if info.IsDir() || info.Size() <= 0 || info.Size() > engineCatalogCacheMaxBytes {
+		s.cachedValid = false
+		s.cachedDoc = engineCatalogDiskFile{}
 		_ = os.Remove(path) // 损坏或超限缓存安全丢弃以便重建
 		return engineCatalogDiskFile{}, false
 	}
+	modUnix := info.ModTime().UnixNano()
+	size := info.Size()
+	// 文件路径、mtime 与字节长度未变时直接复用内存解析结果，避免每次查询都重新 ReadFile + json.Unmarshal。
+	if s.cachedValid && s.cachedPath == path && s.cachedModUnix == modUnix && s.cachedSize == size {
+		return s.cachedDoc, true
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		s.cachedValid = false
+		s.cachedDoc = engineCatalogDiskFile{}
 		return engineCatalogDiskFile{}, false
 	}
 	var doc engineCatalogDiskFile
 	if err := json.Unmarshal(raw, &doc); err != nil || doc.SchemaVersion != engineCatalogCacheSchemaVersion || doc.Entries == nil {
+		s.cachedValid = false
+		s.cachedDoc = engineCatalogDiskFile{}
 		_ = os.Remove(path) // 读损坏安全丢弃重建
 		return engineCatalogDiskFile{}, false
 	}
+	s.cachedPath = path
+	s.cachedModUnix = modUnix
+	s.cachedSize = size
+	s.cachedDoc = doc
+	s.cachedValid = true
 	return doc, true
 }
 

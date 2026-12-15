@@ -19,11 +19,9 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func catalogOf(host Host, m locales.Messages) []stateplugins.PluginOverview {
-	if host.Catalog == nil {
-		return nil
-	}
-	return host.Catalog(m)
+func catalogOf(st *State, host Host, m locales.Messages) []stateplugins.PluginOverview {
+	items, _ := st.catalogSnapshot(host, m)
+	return items
 }
 
 func splitPluginsBySource(all []stateplugins.PluginOverview) (builtins, externals []stateplugins.PluginOverview) {
@@ -63,6 +61,7 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 		st = &State{}
 	}
 	st.ensureSignals()
+	st.invalidateCatalogCache()
 	c := ui.Current()
 	r := theme.Reader()
 	detailReveal := motion.NewContentReveal(motion.RevealContent)
@@ -95,7 +94,7 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 				return ""
 			}
 			_ = st.pageRev.Get()
-			if item, ok := findPluginByID(catalogOf(host, m), sel); ok && pluginCanOpenDetail(item, host) {
+			if item, ok := findPluginByID(st, host, m, sel); ok && pluginCanOpenDetail(item, host) {
 				return sel
 			}
 			// 目标插件已卸载或不再支持配置时立即清字段回退列表，并延后同步信号避免视图构建期内写信号。
@@ -108,7 +107,7 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 			return ""
 		}, func(detailID string) {
 			if detailID != "" {
-				if item, ok := findPluginByID(catalogOf(host, m), detailID); ok {
+				if item, ok := findPluginByID(st, host, m, detailID); ok {
 					buildPluginDetailPage(m, st, host, item)
 					return
 				}
@@ -136,15 +135,15 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 
 				buildPluginGroup("builtin", m.SettingsPluginsSectionBuiltin(), func() int {
 					_ = st.pageRev.Get()
-					b, _ := splitPluginsBySource(catalogOf(host, m))
+					b, _ := splitPluginsBySource(catalogOf(st, host, m))
 					return len(b)
 				}, func() {
 					ui.DynamicOn(func() string {
 						_ = st.pageRev.Get()
-						b, _ := splitPluginsBySource(catalogOf(host, m))
+						b, _ := splitPluginsBySource(catalogOf(st, host, m))
 						return pluginGroupStructKey(b, host)
 					}, func(string) {
-						builtins, _ := splitPluginsBySource(catalogOf(host, m))
+						builtins, _ := splitPluginsBySource(catalogOf(st, host, m))
 						if len(builtins) == 0 {
 							buildEmptyPluginRow("plugins-empty-builtin", icons.Box, m.SettingsPluginsEmptyBuiltin(), false)
 							return
@@ -157,7 +156,7 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 
 				buildPluginGroup("external", m.SettingsPluginsSectionExternal(), func() int {
 					_ = st.pageRev.Get()
-					_, ext := splitPluginsBySource(catalogOf(host, m))
+					_, ext := splitPluginsBySource(catalogOf(st, host, m))
 					return len(ext)
 				}, func() {
 					hasAutoUpdate := host.OnToggleMarketAutoUpdate != nil
@@ -166,10 +165,10 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 					}
 					ui.DynamicOn(func() string {
 						_ = st.pageRev.Get()
-						_, ext := splitPluginsBySource(catalogOf(host, m))
+						_, ext := splitPluginsBySource(catalogOf(st, host, m))
 						return pluginGroupStructKey(ext, host)
 					}, func(string) {
-						_, externals := splitPluginsBySource(catalogOf(host, m))
+						_, externals := splitPluginsBySource(catalogOf(st, host, m))
 						if len(externals) == 0 {
 							buildEmptyPluginRow("plugins-empty-external", icons.Shield, m.SettingsPluginsEmptyExternal(), hasAutoUpdate)
 							return
@@ -184,13 +183,10 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 	})
 }
 
-func findPluginByID(all []stateplugins.PluginOverview, id string) (stateplugins.PluginOverview, bool) {
-	for _, item := range all {
-		if item.ID == id {
-			return item, true
-		}
-	}
-	return stateplugins.PluginOverview{}, false
+func findPluginByID(st *State, host Host, m locales.Messages, id string) (stateplugins.PluginOverview, bool) {
+	_, byID := st.catalogSnapshot(host, m)
+	item, ok := byID[id]
+	return item, ok
 }
 
 func buildPluginGroup(key, title string, countFn func() int, body func()) {

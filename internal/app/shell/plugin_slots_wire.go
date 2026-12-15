@@ -113,37 +113,36 @@ func (a *app) pluginCatalog(_ locales.Messages) []stateplugins.PluginOverview {
 		return nil
 	}
 	reg := rt.AgentRegistry()
+	byPlugin, cwd := reg.AgentsByPlugin(), a.CurrentSessionCWD()
 	out := make([]stateplugins.PluginOverview, 0, len(entries))
 	for _, entry := range entries {
-		hasInline := a.extUI != nil && a.extUI.HasPluginSettings(entry.ID)
-		out = append(out, mapPluginOverview(entry, a.pluginEnginesFor(reg, entry.ID), hasInline))
+		out = append(out, mapPluginOverview(entry, a.pluginEnginesFrom(reg, byPlugin[entry.ID], cwd), a.hasPluginSettings(entry.ID)))
 	}
 	return out
 }
 
 func (a *app) pluginEnginesFor(reg *extproviders.AgentRegistry, pluginID string) []stateplugins.PluginEngineOverview {
-	if reg == nil || pluginID == "" {
+	return a.pluginEnginesFrom(reg, reg.AgentsByPlugin()[pluginID], a.CurrentSessionCWD())
+}
+
+func (a *app) pluginEnginesFrom(reg *extproviders.AgentRegistry, agents []extproviders.AgentInfo, cwd string) []stateplugins.PluginEngineOverview {
+	if reg == nil || len(agents) == 0 {
 		return nil
 	}
-	cwd := a.CurrentSessionCWD()
-	var out []stateplugins.PluginEngineOverview
-	for _, ag := range reg.ListAgents() {
-		if ag.Builtin || ag.PluginID != pluginID {
-			continue
-		}
-		agentID, displayName := ag.ID, ag.DisplayName
+	out := make([]stateplugins.PluginEngineOverview, 0, len(agents))
+	for _, ag := range agents {
 		out = append(out, stateplugins.PluginEngineOverview{
-			AgentID:      agentID,
+			AgentID:      ag.ID,
 			EngineID:     ag.EngineID,
-			DisplayName:  displayName,
+			DisplayName:  ag.DisplayName,
 			ModelMode:    string(ag.ModelMode),
 			Status:       string(ag.Status),
 			ModelCount:   ag.ModelCount,
-			CommandCount: len(reg.SlashCommands(agentID, ag.CommandLookupCWD(cwd))),
+			CommandCount: len(reg.SlashCommands(ag.ID, ag.CommandLookupCWD(cwd))),
 			FromCache:    ag.FromCache,
 			LastError:    ag.LastError,
-			Refresh: setproviders.NewExternalEngineProbeAction(&a.App, &a.settings.providers, displayName, func(ctx context.Context, pCWD string) (int, error) {
-				m, err := reg.RefreshAgent(ctx, agentID, pCWD)
+			Refresh: setproviders.NewExternalEngineProbeAction(&a.App, &a.settings.providers, ag.DisplayName, func(ctx context.Context, pCWD string) (int, error) {
+				m, err := reg.RefreshAgent(ctx, ag.ID, pCWD)
 				return len(m), err
 			}),
 		})

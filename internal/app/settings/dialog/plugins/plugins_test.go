@@ -1073,3 +1073,82 @@ func TestPluginsSettingsDetailLocalDirectTrustActions(t *testing.T) {
 	}
 	assertNoReactiveIssues(t, tester)
 }
+
+func TestBuildPageSharesCatalogSnapshotPerPageRev(t *testing.T) {
+	m := locales.In("zh-Hans")
+	st := NewState()
+	catalogCalls := 0
+	items := []stateplugins.PluginOverview{
+		{
+			ID:             "plume.review",
+			Name:           "Code Review",
+			Source:         stateplugins.SourceBuiltin,
+			Status:         stateplugins.StatusEnabled,
+			DesiredEnabled: true,
+			CanDisable:     true,
+		},
+		{
+			ID:             "com.plumeai.acp",
+			Name:           "ACP CLI Engines",
+			Source:         stateplugins.SourceExternal,
+			Origin:         "local",
+			Execution:      "direct",
+			TrustSource:    "local_fingerprint",
+			Status:         stateplugins.StatusEnabled,
+			DesiredEnabled: true,
+			CanDisable:     true,
+			HasSettings:    true,
+			Engines: []stateplugins.PluginEngineOverview{
+				{AgentID: "eng-acp-agy", EngineID: "antigravity", DisplayName: "Antigravity", Status: "ready", ModelCount: 8, CommandCount: 14},
+				{AgentID: "eng-acp-gemini", EngineID: "gemini", DisplayName: "Gemini", Status: "idle"},
+				{AgentID: "eng-acp-kiro", EngineID: "kiro", DisplayName: "Kiro", Status: "idle"},
+			},
+		},
+		{
+			ID:             "com.plumeai.pi",
+			Name:           "Pi Coding Agent",
+			Source:         stateplugins.SourceExternal,
+			Origin:         "local",
+			Execution:      "direct",
+			TrustSource:    "local_fingerprint",
+			Status:         stateplugins.StatusEnabled,
+			DesiredEnabled: true,
+			CanDisable:     true,
+			Engines: []stateplugins.PluginEngineOverview{
+				{AgentID: "eng-pi-pi", EngineID: "pi", DisplayName: "Pi", Status: "idle"},
+			},
+		},
+	}
+
+	host := Host{
+		Reduced: true,
+		Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+			catalogCalls++
+			return items
+		},
+	}
+
+	tester := ui.NewTester(func() {
+		p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+		theme.With(p, func() {
+			ui.ScrollView().Key("plugins-cache-scroll").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				BuildPage(m, st, host)
+			})
+		})
+	}, 820, 860)
+
+	tester.Frame()
+	if catalogCalls != 1 {
+		t.Fatalf("首帧渲染整页应共享同一份目录快照（1 次 Catalog 调用），实际 %d 次", catalogCalls)
+	}
+
+	// 连续触发 3 次 Notify 刷新，每次修订最多只允许重新采样 1 次 Catalog。
+	for i := 1; i <= 3; i++ {
+		st.Notify()
+		tester.Frame()
+		if catalogCalls != 1+i {
+			t.Fatalf("第 %d 次 Notify 后应共享同修订快照（累计 %d 次 Catalog），实际 %d 次", i, 1+i, catalogCalls)
+		}
+	}
+	assertNoReactiveIssues(t, tester)
+}

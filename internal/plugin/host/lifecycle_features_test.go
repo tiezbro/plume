@@ -505,3 +505,50 @@ func TestNodeBinaryResolverContextInterruptedByHostCloseAndLocalTrustDiagnostic(
 		t.Fatalf("aborted node resolution must have 0 launch attempts, got %d", host.Stats().LaunchAttempts)
 	}
 }
+
+func TestMaxRunningRepeatedCodeBusyDoesNotSpamCatalogChanged(t *testing.T) {
+	if defaultMaxRunningProcesses < 16 {
+		t.Fatalf("expected defaultMaxRunningProcesses >= 16, got %d", defaultMaxRunningProcesses)
+	}
+
+	pub, priv := generateTestKeypair(t)
+	dataDir := t.TempDir()
+	pluginsDir := filepath.Join(dataDir, "plugins")
+
+	installSignedManifestPlugin(t, filepath.Join(pluginsDir, "vendor.busy1"),
+		manifestWithLifecycle("vendor.busy1", "Busy 1", pluginapi.ActivationOnDemand, pluginapi.StewardObserveNone), "k1", priv)
+	installSignedManifestPlugin(t, filepath.Join(pluginsDir, "vendor.busy2"),
+		manifestWithLifecycle("vendor.busy2", "Busy 2", pluginapi.ActivationOnDemand, pluginapi.StewardObserveNone), "k1", priv)
+
+	var catalogChanges atomic.Int32
+	host := New(Config{
+		DataDir:          dataDir,
+		MaxRunning:       1,
+		Launcher:         &inProcMockLauncher{apiRange: pluginapi.V2_0Range},
+		OnCatalogChanged: func() { catalogChanges.Add(1) },
+		TrustPolicy: TrustPolicy{
+			Keys: []TrustedKey{{KeyID: "k1", PublicKey: pub, AllowedPrefixes: []string{"vendor."}}},
+		},
+	})
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+
+	if _, err := host.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh failed: %v", err)
+	}
+	if _, err := host.Call(context.Background(), "vendor.busy1/echo", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("vendor.busy1 Call failed: %v", err)
+	}
+
+	before := catalogChanges.Load()
+	for i := 0; i < 6; i++ {
+		_, err := host.Call(context.Background(), "vendor.busy2/echo", json.RawMessage(`{}`))
+		var perr *pluginapi.Error
+		if !errors.As(err, &perr) || perr.Code != pluginapi.CodeBusy {
+			t.Fatalf("attempt %d: expected CodeBusy, got %v", i, err)
+		}
+	}
+	// 首次命中 CodeBusy 最多更新 1 次目录以呈现故障诊断，后续重复命中必须零广播，严禁产生目录风暴。
+	if delta := catalogChanges.Load() - before; delta > 1 {
+		t.Fatalf("repeated CodeBusy retries must emit at most 1 catalog change, got %d", delta)
+	}
+}

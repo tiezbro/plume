@@ -16,12 +16,16 @@ type State struct {
 	SelectedPluginID string
 	Error            string
 
-	// 内部 MyGo 1.0 响应式信号与外部引擎探测瞬态（惰性初始化，仅在主 UI 线程读写）。
-	pageRev       *ui.Signal[uint64]
-	errSig        *ui.Signal[string]
-	selectedSig   *ui.Signal[string]
-	probingAgents map[string]bool
-	probeErrors   map[string]string
+	// 内部 MyGo 1.0 响应式信号、同修订目录快照缓存与外部引擎探测瞬态（惰性初始化，仅在主 UI 线程读写）。
+	pageRev           *ui.Signal[uint64]
+	errSig            *ui.Signal[string]
+	selectedSig       *ui.Signal[string]
+	probingAgents     map[string]bool
+	probeErrors       map[string]string
+	catalogCacheRev   uint64
+	catalogCacheValid bool
+	catalogCacheItems []stateplugins.PluginOverview
+	catalogCacheByID  map[string]stateplugins.PluginOverview
 }
 
 // Host 由 settings/dialog 注入的宿主能力契约，使本包保持零 *state.App 依赖并支持纯无头测试。
@@ -59,6 +63,7 @@ func (s *State) Notify() {
 	if s == nil || s.pageRev == nil {
 		return
 	}
+	s.catalogCacheValid = false
 	if s.errSig.Peek() != s.Error {
 		s.errSig.Set(s.Error)
 	}
@@ -72,7 +77,50 @@ func (s *State) notifyPage() {
 	if s == nil || s.pageRev == nil {
 		return
 	}
+	s.catalogCacheValid = false
 	s.pageRev.Set(s.pageRev.Peek() + 1)
+}
+
+func (s *State) invalidateCatalogCache() {
+	if s == nil {
+		return
+	}
+	s.catalogCacheValid = false
+	s.catalogCacheItems = nil
+	s.catalogCacheByID = nil
+}
+
+func (s *State) catalogSnapshot(host Host, m locales.Messages) ([]stateplugins.PluginOverview, map[string]stateplugins.PluginOverview) {
+	if host.Catalog == nil {
+		return nil, nil
+	}
+	if s == nil || s.pageRev == nil {
+		items := host.Catalog(m)
+		return items, indexPluginsByID(items)
+	}
+	// 用 Peek 读取当前 pageRev 以免在非响应式路径产生 untracked 依赖；各响应式闭包已显式订阅 st.pageRev.Get()。
+	rev := s.pageRev.Peek()
+	if s.catalogCacheValid && s.catalogCacheRev == rev {
+		return s.catalogCacheItems, s.catalogCacheByID
+	}
+	items := host.Catalog(m)
+	byID := indexPluginsByID(items)
+	s.catalogCacheRev = rev
+	s.catalogCacheValid = true
+	s.catalogCacheItems = items
+	s.catalogCacheByID = byID
+	return items, byID
+}
+
+func indexPluginsByID(items []stateplugins.PluginOverview) map[string]stateplugins.PluginOverview {
+	if len(items) == 0 {
+		return nil
+	}
+	byID := make(map[string]stateplugins.PluginOverview, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	return byID
 }
 
 func (s *State) setError(msg string) {
@@ -140,6 +188,7 @@ func (s *State) ResetTransient() {
 	s.setSelected("")
 	s.setError("")
 	s.probeErrors = nil
+	s.invalidateCatalogCache()
 }
 
 func (s *State) isProbing(agentID string) bool {

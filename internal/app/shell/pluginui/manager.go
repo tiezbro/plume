@@ -47,6 +47,7 @@ type managerState struct {
 	gestureRates                                                                    map[string][]time.Time
 	slotMeta                                                                        map[string]SlotMeta
 	nativeMounts                                                                    map[string]string
+	mountBackoffs                                                                   map[string]mountRetryState
 	nativeViews                                                                     map[NativeViewKey]NativeViewRenderer
 	nativeInstances                                                                 map[string]*nativeViewInstance
 	termRelays                                                                      map[termRelayKey]*ptyRelay

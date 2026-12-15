@@ -28,13 +28,14 @@ type engineEntrySnap struct {
 }
 
 func findPluginEngine(
+	st *State,
 	host Host,
 	m locales.Messages,
 	pluginID, agentID string,
 	fallbackItem stateplugins.PluginOverview,
 	fallbackEng stateplugins.PluginEngineOverview,
 ) (stateplugins.PluginOverview, stateplugins.PluginEngineOverview) {
-	if cur, ok := findPluginByID(catalogOf(host, m), pluginID); ok {
+	if cur, ok := findPluginByID(st, host, m, pluginID); ok {
 		for _, e := range cur.Engines {
 			if e.AgentID == agentID {
 				return cur, e
@@ -107,7 +108,7 @@ func buildPluginEngineEntry(
 	}
 
 	readSnap := func() (engineEntrySnap, stateplugins.PluginEngineOverview) {
-		curItem, curEng := findPluginEngine(host, m, pid, aid, item, eng)
+		curItem, curEng := findPluginEngine(st, host, m, pid, aid, item, eng)
 		errMsg := strings.TrimSpace(st.probeError(aid))
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(curEng.LastError)

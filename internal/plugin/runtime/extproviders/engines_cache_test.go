@@ -547,3 +547,74 @@ func TestMultiEnginePartialInstallHydratesFromDiskWithoutCacheBusting(t *testing
 		t.Fatalf("expected re-probe recovery after all slots became empty, got %+v", recovered)
 	}
 }
+
+func TestHasPendingModelLoadAgentsByPluginAndDiskMissShortCircuit(t *testing.T) {
+	dataDir := t.TempDir()
+	inv := newFakeEngineInvoker()
+	inv.models["com.plumeai.multi"] = []pluginapi.EngineModel{
+		{EngineID: "agy", ModelID: "gemini-2.5", Name: "Gemini 2.5"},
+	}
+	inv.listErr["com.plumeai.broken"] = errors.New("busy: maximum running plugin processes reached")
+
+	ar := NewAgentRegistry(AgentRegistryConfig{Invoker: inv, DataDir: dataDir})
+	meta := EnginePluginMeta{Version: "0.3.0", ManifestSHA256: "sha-multi"}
+	decls := []pluginapi.EngineDecl{
+		{ID: "agy", DisplayName: "AGY"},
+		{ID: "gemini", DisplayName: "Gemini"},
+		{ID: "kiro", DisplayName: "Kiro"},
+	}
+	if _, err := ar.SyncPlugin("com.plumeai.multi", meta, decls); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ar.SyncPlugin("com.plumeai.broken", EnginePluginMeta{Version: "0.2.0", ManifestSHA256: "sha-broken"}, []pluginapi.EngineDecl{
+		{ID: "pi", DisplayName: "Pi"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !ar.HasPendingModelLoad() {
+		t.Fatal("cold start before probing must report HasPendingModelLoad=true")
+	}
+
+	// AgentsByPlugin 必须按插件 ID 单次分组返回全部外部引擎，跳过内置默认代理。
+	byPlugin := ar.AgentsByPlugin()
+	if len(byPlugin["com.plumeai.multi"]) != 3 || len(byPlugin["com.plumeai.broken"]) != 1 {
+		t.Fatalf("AgentsByPlugin grouping mismatch: %+v", byPlugin)
+	}
+	if _, hasBuiltin := byPlugin[DefaultHarnessID]; hasBuiltin {
+		t.Fatalf("AgentsByPlugin must exclude builtin default harness")
+	}
+
+	// 探测完成后：multi 的 2 个未安装空槽位与 broken 的错误态都不得令 HasPendingModelLoad 常驻 true。
+	models := ar.AllEngineModels()
+	if len(models) != 1 {
+		t.Fatalf("expected 1 model from multi plugin, got %+v", models)
+	}
+	if ar.HasPendingModelLoad() {
+		t.Fatal("HasPendingModelLoad must be false after multi-engine probe and error terminal state")
+	}
+
+	// 未命中磁盘缓存的 broken 插件在同代际重复查 SlashCommands 时必须短接探盘，不再反复进入 diskStore.Load。
+	brokenAID := AgentID("com.plumeai.broken", "pi")
+	_ = ar.SlashCommands(brokenAID, "")
+	ar.mu.RLock()
+	missGen := ar.plugins["com.plumeai.broken"].diskMissGen
+	curGen := ar.plugins["com.plumeai.broken"].gen
+	ar.mu.RUnlock()
+	if missGen == 0 || missGen != curGen {
+		t.Fatalf("expected diskMissGen=%d recorded after disk cache miss, got %d", curGen, missGen)
+	}
+	// 清空 diskStore 内存缓存后若仍重复读盘会重新置 cachedValid=true；短接后应维持 cachedValid=false。
+	ar.diskStore.mu.Lock()
+	ar.diskStore.cachedValid = false
+	ar.diskStore.mu.Unlock()
+	for i := 0; i < 10; i++ {
+		_ = ar.SlashCommands(brokenAID, "")
+	}
+	ar.diskStore.mu.Lock()
+	reRead := ar.diskStore.cachedValid
+	ar.diskStore.mu.Unlock()
+	if reRead {
+		t.Fatal("repeated SlashCommands on same-gen disk miss must not re-read disk cache file")
+	}
+}
