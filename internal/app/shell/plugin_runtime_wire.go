@@ -285,6 +285,7 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	})
 	extUI := pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
 		Manager: a.pluginUIMgr, Surfaces: a.PluginSurfaces, WindowFn: a.mainWin.Load, CatalogVersionFn: pluginRT.CatalogVersion,
+		RunAsyncUI: a.runAsyncUI,
 		WindowIDFn: func() string {
 			if w := a.CurrentWindow(); w != nil {
 				return w.WindowID
@@ -342,8 +343,10 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		extUI.InvalidateCatalogCache()
 		a.syncScheduledSchedulerState(pluginRT)
 		a.syncBrowserSearchRunner()
-		// 因为目录变更回调运行在插件后台线程，所以在此直接执行无 *state.App 依赖的 MCP 同步，避免阻塞 UI 主线程。
-		turnhost.SyncMCPServersForRuntime(rt, dataDir, "", false)
+		// 因为目录变更回调可能由 UI 线程按需激活同步触发，所以把 MCP 同步放入受控后台协程避免阻塞主线程。
+		if rt != nil {
+			rt.Spawn(func() { turnhost.SyncMCPServersForRuntime(rt, dataDir, "", false) })
+		}
 		// 因为单次热启停会连续触发多次目录/阶段通知，所以合批折叠为单次待执行的 UI 刷新。
 		if rt != nil && catalogDispatchPending.CompareAndSwap(false, true) {
 			rt.Dispatch(func() {
@@ -448,7 +451,7 @@ func (a *app) wirePluginProviders(pluginRT *pluginruntime.Runtime) {
 	setproviders.SyncPluginProviders(&a.App, &a.settings.providers)
 }
 
-// handlePluginHostAction 统一处理隔离 HTML 视图与原生槽位的宿主动作，所有 UI 状态访问均经 RT.CallUI 切回主线程。
+// handlePluginHostAction 统一处理隔离 HTML 视图与原生槽位的宿主动作；并发安全的元数据动作直接执行，其余 UI 状态访问经 RT.CallUI 切回主线程。
 func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act uischema.HostAction) (json.RawMessage, error) {
 	if a == nil || a.RT == nil {
 		return nil, errors.New("host runtime unavailable")
@@ -492,9 +495,33 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 		}
 		return marshalHostActionJSON(map[string]any{"path": picked, "paths": paths, "cancelled": picked == ""})
 	}
+	target := strings.TrimSpace(act.Target)
+	// 元数据更新内部已由 pluginUIMgr 互斥锁加异步派发保护，直接执行避免同步 UI RPC（如 panel.beforeClose）期间互等死锁。
+	switch act.Kind {
+	case uischema.HostActionSetBadge:
+		cnt := parseHostBadgeCount(act.Payload)
+		if a.pluginUIMgr != nil {
+			a.pluginUIMgr.SetSlotBadge(pluginID, target, cnt)
+		}
+		return marshalHostActionJSON(map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "count": cnt})
+	case uischema.HostActionSetTitle:
+		title := pstr("title", "text", "label")
+		if a.pluginUIMgr != nil {
+			a.pluginUIMgr.SetSlotTitle(pluginID, target, title)
+		}
+		return marshalHostActionJSON(map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "title": title})
+	case uischema.HostActionSetUnread:
+		unread := parseHostBool(act.Payload, "unread", "value")
+		if a.pluginUIMgr != nil {
+			a.pluginUIMgr.SetSlotUnread(pluginID, target, unread)
+		}
+		return marshalHostActionJSON(map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "unread": unread})
+	case uischema.HostActionResize:
+		return marshalHostActionJSON(map[string]any{"ok": true, "kind": string(act.Kind)})
+	}
 	res, actErr := map[string]any{"ok": true}, error(nil)
 	if !a.RT.CallUI(ctx, func() {
-		target, sid := strings.TrimSpace(act.Target), cmp.Or(strings.TrimSpace(act.Target), pstr("sessionId"))
+		sid := cmp.Or(target, pstr("sessionId"))
 		switch act.Kind {
 		case uischema.HostActionNotify:
 			t := map[string]string{"success": "success", "warning": "warning", "warn": "warning", "error": "error"}[strings.ToLower(pstr("type", "level"))]
@@ -550,26 +577,6 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 				turnID, actErr = a.sendToSessionOnUI(sid, text, commands.DeliveryDefault)
 				res["sessionId"], res["turnId"] = sid, turnID
 			}
-		case uischema.HostActionSetBadge:
-			cnt := parseHostBadgeCount(act.Payload)
-			if a.pluginUIMgr != nil {
-				a.pluginUIMgr.SetSlotBadge(pluginID, target, cnt)
-			}
-			res["kind"], res["target"], res["count"] = string(act.Kind), target, cnt
-		case uischema.HostActionSetTitle:
-			title := pstr("title", "text", "label")
-			if a.pluginUIMgr != nil {
-				a.pluginUIMgr.SetSlotTitle(pluginID, target, title)
-			}
-			res["kind"], res["target"], res["title"] = string(act.Kind), target, title
-		case uischema.HostActionSetUnread:
-			unread := parseHostBool(act.Payload, "unread", "value")
-			if a.pluginUIMgr != nil {
-				a.pluginUIMgr.SetSlotUnread(pluginID, target, unread)
-			}
-			res["kind"], res["target"], res["unread"] = string(act.Kind), target, unread
-		case uischema.HostActionResize:
-			res["kind"] = string(act.Kind)
 		default:
 			actErr = fmt.Errorf("unsupported host action %q", act.Kind)
 		}

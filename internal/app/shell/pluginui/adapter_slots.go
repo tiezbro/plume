@@ -50,64 +50,44 @@ func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confi
 	}
 	sid := panelSurfaceID(kind, tabID, e.Slot.MultiInstance)
 	instPluginID, _, _, _, active := a.cfg.Manager.ActiveSurfaceIdentity(sid)
-	var instGen string
-	var mountSeq uint64
-	isNative := strings.TrimSpace(e.Origin) == "builtin"
-	ctx, cancel := context.WithTimeout(context.Background(), panelCloseGuardTimeout)
-	defer cancel()
-	if active && instPluginID == e.PluginID {
-		var waitErr error
-		instGen, mountSeq, isNative, waitErr = a.cfg.Manager.WaitSurfaceIdentity(ctx, e.PluginID, sid)
-		if waitErr != nil {
-			return false
+	useActiveSurface := active && instPluginID == e.PluginID
+	useStaticBuiltin := !active && strings.TrimSpace(e.Origin) == "builtin" && a.cfg.Manager.activePluginGeneration(e.PluginID) != ""
+	if !useActiveSurface && !useStaticBuiltin {
+		return false
+	}
+	// 运行态将 panel.beforeClose 卸载到后台协程，避免插件内部回查宿主能力（如 sessions.read/get -> LiveStatuses）与 UI 线程互等死锁。
+	if a.cfg.RunAsyncUI != nil {
+		key := closeCheckKey{tabID: tabID, kind: kind}
+		tok, acquired := a.beginCloseCheck(key)
+		if !acquired {
+			return true
 		}
-	} else if !active && strings.TrimSpace(e.Origin) == "builtin" && a.cfg.Manager.activePluginGeneration(e.PluginID) != "" {
-		// 后台标签因切页释放了 UI 挂载，但内置插件实例仍在运行；携带空代际/0 序号走已放行的静态 panel.beforeClose RPC。
-	} else {
+		if a.cfg.RunAsyncUI(func() func() {
+			prompt, prevent := a.runPanelBeforeCloseCheck(e, tabID, kind, sid, useActiveSurface)
+			return func() {
+				if !a.finishCloseCheck(key, tok) {
+					return
+				}
+				if prevent && prompt != nil {
+					prompt.confirmClose = confirmClose
+					a.activatePanelClosePrompt(prompt)
+					return
+				}
+				if confirmClose != nil {
+					confirmClose()
+				}
+			}
+		}) {
+			return true
+		}
+		a.finishCloseCheck(key, tok)
+	}
+	prompt, prevent := a.runPanelBeforeCloseCheck(e, tabID, kind, sid, useActiveSurface)
+	if !prevent || prompt == nil {
 		return false
 	}
-	args, err := marshalRaw(map[string]any{"tabId": tabID, "kind": kind, "surfaceId": sid, "phase": "check"})
-	if err != nil {
-		return false
-	}
-	resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
-		SurfaceID: sid, Method: "panel.beforeClose", Args: args,
-	})
-	if rpcErr != nil {
-		return false
-	}
-	var res struct {
-		PreventClose     bool   `json:"preventClose"`
-		Cancel           bool   `json:"cancel"`
-		Allow            *bool  `json:"allow"`
-		Title            string `json:"title"`
-		Message          string `json:"message"`
-		Reason           string `json:"reason"`
-		ConfirmLabel     string `json:"confirmLabel"`
-		DontAskLabel     string `json:"dontAskLabel"`
-		ShowDontAskAgain *bool  `json:"showDontAskAgain"`
-	}
-	if len(bytes.TrimSpace(resp.Result)) == 0 || json.Unmarshal(resp.Result, &res) != nil {
-		return false
-	}
-	if !res.PreventClose && !res.Cancel && (res.Allow == nil || *res.Allow) {
-		return false
-	}
-	showDontAsk := res.ShowDontAskAgain == nil || *res.ShowDontAskAgain
-	a.closePrompt.Store(&panelClosePrompt{
-		pluginID: e.PluginID, surfaceID: sid, tabID: tabID, kind: kind,
-		title:        firstNonEmptyStr(res.Title, e.Slot.Title, e.DisplayName, e.PluginID),
-		message:      firstNonEmptyStr(res.Message, res.Reason),
-		confirmLabel: strings.TrimSpace(res.ConfirmLabel),
-		dontAskLabel: strings.TrimSpace(res.DontAskLabel),
-		showDontAsk:  showDontAsk,
-		isNative:     isNative,
-		confirmClose: confirmClose,
-	})
-	a.promptNotif.Notify()
-	if !isNative {
-		a.cfg.Manager.DispatchHTMLEvent(e.PluginID, sid, "beforeClose", map[string]any{"tabId": tabID, "surfaceId": sid})
-	}
+	prompt.confirmClose = confirmClose
+	a.activatePanelClosePrompt(prompt)
 	return true
 }
 
@@ -160,21 +140,47 @@ func (a *ExternalUIAdapter) OpenLink(rawURL, sessionID string, forceExternal boo
 
 // SessionDeleteNote 汇总外部插件通过 delete_note 原生轻槽位或静态声明贡献的会话删除风险提示。
 func (a *ExternalUIAdapter) SessionDeleteNote(sessionID string) (stateplugins.SessionDeleteNote, bool) {
+	return a.SessionDeleteNoteExcluding(sessionID)
+}
+
+// SessionDeleteNoteExcluding 与 SessionDeleteNote 语义一致，但跳过指定插件 ID，避免与宿主直连探测重复触发。
+func (a *ExternalUIAdapter) SessionDeleteNoteExcluding(sessionID string, excludePluginIDs ...string) (stateplugins.SessionDeleteNote, bool) {
 	if a == nil {
 		return stateplugins.SessionDeleteNote{}, false
 	}
+	excluded := func(pluginID string) bool {
+		for _, ex := range excludePluginIDs {
+			if ex != "" && pluginID == ex {
+				return true
+			}
+		}
+		return false
+	}
 	for _, surf := range a.nativeSurfacesBySlot(uischema.SlotDeleteNote, "") {
+		if excluded(surf.Owner) {
+			continue
+		}
 		title, detail := firstNonEmptyStr(surf.Document.Title, surf.OwnerName, surf.Owner), firstNonEmptyStr(surf.Document.Subtitle, firstNodeSummaryText(surf.Document.Nodes))
 		if title != "" || detail != "" {
 			return stateplugins.SessionDeleteNote{PluginID: surf.Owner, Title: title, Detail: detail}, true
 		}
 	}
 	entries := a.slotsByKind(pluginapi.UISlotDeleteNote, "")
-	args, err := marshalRaw(map[string]any{"sessionId": sessionID})
-	if len(entries) == 0 || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() || err != nil {
+	if len(entries) == 0 || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() {
 		return stateplugins.SessionDeleteNote{}, false
 	}
+	var args json.RawMessage
 	for _, e := range entries {
+		if excluded(e.PluginID) {
+			continue
+		}
+		if args == nil {
+			var err error
+			args, err = marshalRaw(map[string]any{"sessionId": sessionID})
+			if err != nil {
+				return stateplugins.SessionDeleteNote{}, false
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), deleteNoteRPCTimeout)
 		resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, "", 0, pluginapi.UIRPCRequest{
 			SurfaceID: e.Slot.ID, Method: "session.deleteNote", SessionID: sessionID, Args: args,

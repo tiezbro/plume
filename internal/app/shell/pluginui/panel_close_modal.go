@@ -3,7 +3,9 @@
 package pluginui
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"slices"
@@ -27,6 +29,19 @@ const (
 	canonicalPanelKindBrowser = "ext:plume.browser:browser-panel"
 	canonicalPanelKindPreview = "ext:plume.preview:preview-panel"
 )
+
+type closeCheckKey struct {
+	tabID int
+	kind  string
+}
+
+type panelClosePrompt struct {
+	pluginID, surfaceID, kind, title, message string
+	confirmLabel, dontAskLabel                string
+	showDontAsk, isNative                     bool
+	tabID                                     int
+	confirmClose                              func()
+}
 
 func (m *Manager) notifyUnmountedPanelClosed(pluginID, surfaceID string) {
 	pluginID = strings.TrimSpace(pluginID)
@@ -58,6 +73,7 @@ func (a *ExternalUIAdapter) cleanupPanelTab(tabID int, kind string) {
 	if a == nil || !strings.HasPrefix(kind, externalSlotPrefix) {
 		return
 	}
+	a.clearCloseCheck(closeCheckKey{tabID: tabID, kind: kind})
 	if cur := a.closePrompt.Load(); cur != nil && cur.tabID == tabID && cur.kind == kind && a.closePrompt.CompareAndSwap(cur, nil) {
 		a.promptNotif.Notify()
 	}
@@ -161,6 +177,27 @@ func (a *ExternalUIAdapter) renderPanelCloseOverlayModal(m locales.Messages, pro
 		OnConfirm: func() {
 			dontAsk := dontAskSig.Peek()
 			dismiss()
+			if a.cfg.RunAsyncUI != nil {
+				key := closeCheckKey{tabID: prompt.tabID, kind: prompt.kind}
+				tok, acquired := a.beginCloseCheck(key)
+				if !acquired {
+					return
+				}
+				if a.cfg.RunAsyncUI(func() func() {
+					a.confirmPanelCloseRPC(prompt, dontAsk)
+					return func() {
+						if !a.finishCloseCheck(key, tok) {
+							return
+						}
+						if prompt.confirmClose != nil {
+							prompt.confirmClose()
+						}
+					}
+				}) {
+					return
+				}
+				a.finishCloseCheck(key, tok)
+			}
 			a.confirmPanelCloseRPC(prompt, dontAsk)
 			if prompt.confirmClose != nil {
 				prompt.confirmClose()
@@ -209,6 +246,91 @@ func (a *ExternalUIAdapter) confirmPanelCloseRPC(prompt *panelClosePrompt, dontA
 		Method:    "panel.beforeClose",
 		Args:      args,
 	})
+}
+
+func (a *ExternalUIAdapter) beginCloseCheck(key closeCheckKey) (uint64, bool) {
+	if a.pendingCloseCheck == nil {
+		a.pendingCloseCheck = make(map[closeCheckKey]uint64)
+	}
+	if _, exists := a.pendingCloseCheck[key]; exists {
+		return 0, false
+	}
+	a.closeCheckSeq++
+	tok := a.closeCheckSeq
+	a.pendingCloseCheck[key] = tok
+	return tok, true
+}
+
+func (a *ExternalUIAdapter) finishCloseCheck(key closeCheckKey, tok uint64) bool {
+	if cur, exists := a.pendingCloseCheck[key]; !exists || cur != tok {
+		return false
+	}
+	delete(a.pendingCloseCheck, key)
+	return true
+}
+
+func (a *ExternalUIAdapter) clearCloseCheck(key closeCheckKey) {
+	delete(a.pendingCloseCheck, key)
+}
+
+func (a *ExternalUIAdapter) runPanelBeforeCloseCheck(e ExternalSlotEntry, tabID int, kind, sid string, useActiveSurface bool) (*panelClosePrompt, bool) {
+	var instGen string
+	var mountSeq uint64
+	isNative := strings.TrimSpace(e.Origin) == "builtin"
+	ctx, cancel := context.WithTimeout(context.Background(), panelCloseGuardTimeout)
+	defer cancel()
+	if useActiveSurface {
+		var waitErr error
+		instGen, mountSeq, isNative, waitErr = a.cfg.Manager.WaitSurfaceIdentity(ctx, e.PluginID, sid)
+		if waitErr != nil {
+			return nil, false
+		}
+	}
+	args, err := marshalRaw(map[string]any{"tabId": tabID, "kind": kind, "surfaceId": sid, "phase": "check"})
+	if err != nil {
+		return nil, false
+	}
+	resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: sid, Method: "panel.beforeClose", Args: args,
+	})
+	if rpcErr != nil {
+		return nil, false
+	}
+	var res struct {
+		PreventClose     bool   `json:"preventClose"`
+		Cancel           bool   `json:"cancel"`
+		Allow            *bool  `json:"allow"`
+		Title            string `json:"title"`
+		Message          string `json:"message"`
+		Reason           string `json:"reason"`
+		ConfirmLabel     string `json:"confirmLabel"`
+		DontAskLabel     string `json:"dontAskLabel"`
+		ShowDontAskAgain *bool  `json:"showDontAskAgain"`
+	}
+	if len(bytes.TrimSpace(resp.Result)) == 0 || json.Unmarshal(resp.Result, &res) != nil {
+		return nil, false
+	}
+	if !res.PreventClose && !res.Cancel && (res.Allow == nil || *res.Allow) {
+		return nil, false
+	}
+	showDontAsk := res.ShowDontAskAgain == nil || *res.ShowDontAskAgain
+	return &panelClosePrompt{
+		pluginID: e.PluginID, surfaceID: sid, tabID: tabID, kind: kind,
+		title:        firstNonEmptyStr(res.Title, e.Slot.Title, e.DisplayName, e.PluginID),
+		message:      firstNonEmptyStr(res.Message, res.Reason),
+		confirmLabel: strings.TrimSpace(res.ConfirmLabel),
+		dontAskLabel: strings.TrimSpace(res.DontAskLabel),
+		showDontAsk:  showDontAsk,
+		isNative:     isNative,
+	}, true
+}
+
+func (a *ExternalUIAdapter) activatePanelClosePrompt(prompt *panelClosePrompt) {
+	a.closePrompt.Store(prompt)
+	a.promptNotif.Notify()
+	if !prompt.isNative {
+		a.cfg.Manager.DispatchHTMLEvent(prompt.pluginID, prompt.surfaceID, "beforeClose", map[string]any{"tabId": prompt.tabID, "surfaceId": prompt.surfaceID})
+	}
 }
 
 func applyBuiltinPanelSpecMetadata(_ ExternalSlotEntry, spec *stateplugins.PluginPanelSpec) {

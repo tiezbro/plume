@@ -263,6 +263,9 @@ func TestPlan09WorktreeLifecyclePermissionDiffCommentsAndPluginDisabled(t *testi
 		t.Fatalf("会话列表缺少 %q", sid)
 	}
 	sidebarsess.OpenSessionDeleteConfirm(&h.app.App, &h.app.sidebar.sessions, sum)
+	h.applyUntil("启用态删会话确认框后台探测完成", func() bool {
+		return h.app.SessionList.ConfirmDelete != nil && !h.app.SessionList.ConfirmDelete.Probing
+	})
 	if h.app.SessionList.ConfirmDelete == nil || !h.app.SessionList.ConfirmDelete.HasWorktree ||
 		!slices.Contains(h.app.SessionList.ConfirmDelete.WorktreeUncommitted, "dirty_plan09.txt") {
 		t.Fatalf("启用态删会话确认框应包含脏工作树文件告警，实际=%+v", h.app.SessionList.ConfirmDelete)
@@ -276,6 +279,9 @@ func TestPlan09WorktreeLifecyclePermissionDiffCommentsAndPluginDisabled(t *testi
 	h.settle()
 
 	sidebarsess.OpenSessionDeleteConfirm(&h.app.App, &h.app.sidebar.sessions, sum)
+	h.applyUntil("停用态删会话确认框后台探测完成", func() bool {
+		return h.app.SessionList.ConfirmDelete != nil && !h.app.SessionList.ConfirmDelete.Probing
+	})
 	if h.app.SessionList.ConfirmDelete == nil || !h.app.SessionList.ConfirmDelete.HasWorktree ||
 		!slices.Contains(h.app.SessionList.ConfirmDelete.WorktreeUncommitted, "dirty_plan09.txt") {
 		t.Fatalf("停用 plume.worktree 后删会话确认框仍应告警脏文件，实际=%+v", h.app.SessionList.ConfirmDelete)

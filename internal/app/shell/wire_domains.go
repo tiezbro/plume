@@ -48,6 +48,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
+	vcsworktree "plume/internal/plugin/builtin/vcs/worktree"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/extproviders"
 )
@@ -486,52 +487,39 @@ func (a *app) wirePlanPanelCallbacks(h *panelplan.Host, openPreview func(string)
 }
 
 func (a *app) worktreeDeleteWarning(sessionID string) (uncommitted []string, unmerged int, branch string, ok bool) {
-	if a == nil {
+	if a == nil || a.extUI == nil {
 		return nil, 0, "", false
 	}
-	seen := map[string]bool{}
-	merge := func(files []string, count int, br string) {
-		ok, branch, unmerged = true, cmp.Or(branch, strings.TrimSpace(br)), max(unmerged, count)
-		for _, f := range files {
+	var (
+		note    stateplugins.SessionDeleteNote
+		hasNote bool
+	)
+	if a.worktreeCoord != nil {
+		// 调用方已先直连 worktreeCoord 完成单源实时探测，此处跳过 plume.worktree 避免冗余 git 与 RPC。
+		note, hasNote = a.extUI.SessionDeleteNoteExcluding(sessionID, vcsworktree.PluginID)
+	} else {
+		note, hasNote = a.extUI.SessionDeleteNote(sessionID)
+	}
+	if !hasNote {
+		return nil, 0, "", false
+	}
+	if len(note.Uncommitted) > 0 || note.Unmerged > 0 || strings.TrimSpace(note.Branch) != "" {
+		seen := map[string]bool{}
+		for _, f := range note.Uncommitted {
 			if f != "" && !seen[f] {
 				seen[f] = true
 				uncommitted = append(uncommitted, f)
 			}
 		}
+		return uncommitted, note.Unmerged, strings.TrimSpace(note.Branch), true
 	}
-	if a.worktreeCoord != nil {
-		// 复用 1 秒内刚探测过的快照避免同一删除对话框打开流程重复触发 git status。
-		if snap, exists := a.worktreeCoord.SnapshotOf(sessionID); exists && !snap.ProbedAt.IsZero() && time.Since(snap.ProbedAt) < time.Second {
-			if snap.HasRisk {
-				merge(snap.Uncommitted, snap.UnmergedCount, snap.Branch)
-			}
-		} else {
-			baseCtx := context.Background()
-			if a.RT != nil && a.RT.LifeCtx != nil {
-				baseCtx = a.RT.LifeCtx
-			}
-			probeCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
-			snap, hasRisk := a.worktreeCoord.InspectDeleteRisk(probeCtx, sessionID)
-			cancel()
-			if hasRisk {
-				merge(snap.Uncommitted, snap.UnmergedCount, snap.Branch)
-			}
+	if label, detail := cmp.Or(strings.TrimSpace(note.Title), strings.TrimSpace(note.PluginID)), strings.TrimSpace(note.Detail); label != "" || detail != "" {
+		if detail != "" {
+			uncommitted = []string{detail}
 		}
+		return uncommitted, 0, label, true
 	}
-	if a.extUI != nil {
-		if note, hasNote := a.extUI.SessionDeleteNote(sessionID); hasNote {
-			if len(note.Uncommitted) > 0 || note.Unmerged > 0 || strings.TrimSpace(note.Branch) != "" {
-				merge(note.Uncommitted, note.Unmerged, note.Branch)
-			} else if label, detail := cmp.Or(strings.TrimSpace(note.Title), strings.TrimSpace(note.PluginID)), strings.TrimSpace(note.Detail); label != "" || detail != "" {
-				var items []string
-				if detail != "" {
-					items = []string{detail}
-				}
-				merge(items, 0, label)
-			}
-		}
-	}
-	return uncommitted, unmerged, branch, ok
+	return nil, 0, "", false
 }
 
 // sendDiffCommentsToSession 将 Git 面板聚合的行内 Diff 评论直连投递至目标会话，不依赖 plume.worktree 启用状态。

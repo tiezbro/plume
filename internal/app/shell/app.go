@@ -631,3 +631,16 @@ func (a *app) inspectScheduledTaskSessions(ctx context.Context, sessionIDs []str
 	})
 	return out
 }
+
+func (a *app) runAsyncUI(bg func() func()) bool {
+	if a == nil || a.RT == nil || a.RT.DispatchFn() == nil || bg == nil {
+		return false
+	}
+	rt := a.RT
+	rt.Spawn(func() {
+		if uiFn := bg(); uiFn != nil {
+			rt.PostUI(uiFn)
+		}
+	})
+	return true
+}

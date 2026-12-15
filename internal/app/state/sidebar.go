@@ -85,6 +85,10 @@ type SessionDeleteState struct {
 	ChatWorkspacePath      string
 	ChatWorkspaceFileCount int
 	DeleteChatWorkspace    bool
+	// Probing 标记后台工作树与临时工作区风险探测仍在进行；
+	// RiskRev 在后台回填结果变更后单调递增，供弹窗内层细粒度原位重绘而不重建外层 ModalDialog。
+	Probing bool
+	RiskRev uint64
 }
 
 type SidebarProjectDragState struct {

@@ -133,6 +133,9 @@ func TestChatWorkspaceUIPanelPromoteDeleteGuardAndSettings(t *testing.T) {
 		}
 	}
 	sidebarsess.OpenSessionDeleteConfirm(&h.app.App, &h.app.sidebar.sessions, sKeep)
+	h.applyUntil("删除非空散聊后台扫描临时工作区完成", func() bool {
+		return h.app.SessionList.ConfirmDelete != nil && !h.app.SessionList.ConfirmDelete.Probing
+	})
 	h.settle()
 	if !h.tester.HasText("临时工作区包含 1 个文件") {
 		t.Fatalf("删除非空散聊应弹出临时工作区文件提示，texts=%q", h.tester.Texts())
@@ -165,6 +168,9 @@ func TestChatWorkspaceUIPanelPromoteDeleteGuardAndSettings(t *testing.T) {
 		}
 	}
 	sidebarsess.OpenSessionDeleteConfirm(&h.app.App, &h.app.sidebar.sessions, sPurge)
+	h.applyUntil("一并清理散聊后台扫描临时工作区完成", func() bool {
+		return h.app.SessionList.ConfirmDelete != nil && !h.app.SessionList.ConfirmDelete.Probing
+	})
 	h.settle()
 	if err := h.tester.Click("同时删除临时工作区文件"); err != nil {
 		t.Fatalf("点击勾选同时删除工作区开关失败：%v", err)

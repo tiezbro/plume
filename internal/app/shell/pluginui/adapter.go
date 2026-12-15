@@ -51,14 +51,9 @@ type ExternalUIAdapterConfig struct {
 	WindowIDFn       func() string
 	CatalogFn        func() []ExternalSlotEntry
 	CatalogVersionFn func() uint64
-}
-
-type panelClosePrompt struct {
-	pluginID, surfaceID, kind, title, message string
-	confirmLabel, dontAskLabel                string
-	showDontAsk, isNative                     bool
-	tabID                                     int
-	confirmClose                              func()
+	// RunAsyncUI 在异步 UI 运行态将 bg 卸载至受控后台协程，完成后将返回的 UI 回调投递回主线程；
+	// 返回 false 表示无头同步模式，调用方回退至同步内联执行。
+	RunAsyncUI func(bg func() func()) bool
 }
 
 // ExternalUIAdapter 统一承接插件第一层隔离 HTML 视图与第二层原生轻槽位，经预编译槽位索引与窄 Host 契约接入桌面壳层。
@@ -70,6 +65,9 @@ type ExternalUIAdapter struct {
 	invalidationSeq   atomic.Uint64
 	closePrompt       atomic.Pointer[panelClosePrompt]
 	promptNotif       uiNotifier
+	// 仅在 UI 主线程（含 PostUI 回调）读写，用于去重同标签在途关页探测并丢弃已关页的过期结果。
+	closeCheckSeq     uint64
+	pendingCloseCheck map[closeCheckKey]uint64
 }
 
 // NewExternalUIAdapter 构造插件双层 UI 预编译槽位适配器。

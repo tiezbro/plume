@@ -10,7 +10,6 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
-	"plume/internal/core/workspace"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
@@ -157,7 +156,6 @@ type view struct {
 	handleSplitSessionRemoval func(string, bool) (bool, bool)
 	hasProjectDialog          func() bool
 	hasSessionDraft           func(string) bool
-	inspectChatWorkspace      func(string) workspace.ChatWorkspaceInfo
 	isChatWorkspacePath       func(string) bool
 	isRunning                 func(string) bool
 	pushToast                 func(ui.Toast)
@@ -214,7 +212,6 @@ func newView(a *state.App, h *Host) *view {
 		handleSplitSessionRemoval: a.HandleSplitSessionRemoval,
 		hasProjectDialog:          a.HasProjectDialog,
 		hasSessionDraft:           a.HasSessionDraft,
-		inspectChatWorkspace:      a.InspectChatWorkspace,
 		isChatWorkspacePath:       a.IsChatWorkspacePath,
 		isRunning:                 a.IsRunning,
 		pushToast:                 a.PushToast,

@@ -182,12 +182,19 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 			a.clearSessionConfirmTarget(win)
 			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		}
+		hasActiveWT := a.host.Worktree != nil && a.host.Worktree.HasActiveWorktree(sessionID)
+		hasChatWSPath := false
+		if a.isChatWorkspacePath != nil {
+			if sum, ok := a.findSession(sessionID); ok && sum.ProjectID == "" && a.isChatWorkspacePath(sum.CWD) {
+				hasChatWSPath = true
+			}
+		}
 		width := SessionDeleteDialogW
 		estH := float32(168)
-		if len(descendants) > 0 || st.HasWorktree || st.HasChatWorkspace {
+		if len(descendants) > 0 || st.HasWorktree || st.HasChatWorkspace || hasActiveWT || hasChatWSPath {
 			width = 440
 			estH = 214
-			if st.HasWorktree || st.HasChatWorkspace {
+			if st.HasWorktree || st.HasChatWorkspace || hasActiveWT || hasChatWSPath {
 				estH = 290
 			}
 		}
@@ -212,12 +219,18 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 						ui.Text(func() string { return locales.In(c.Locale()).SessionDeleteNested(len(descendants)) }).
 							Style(s.FontSize(13.5), s.LineHeight(1.55), s.TextColor(inkMuted))
 					}
-					if st.HasWorktree {
-						buildDeleteWorktreeWarningBox(st, r)
-					}
-					if st.HasChatWorkspace {
-						a.buildDeleteChatWorkspaceBox(st, r)
-					}
+					// 仅订阅 RiskRev 原位刷新风险区，避免后台回填或语言切换重建外层 ModalDialog 导致焦点与开关态丢失。
+					ui.DynamicOn(func() uint64 {
+						_ = a.signals.Watch(kit.DomainOverlays)
+						return st.RiskRev
+					}, func(_ uint64) {
+						if st.HasWorktree {
+							buildDeleteWorktreeWarningBox(st, r)
+						}
+						if st.HasChatWorkspace {
+							a.buildDeleteChatWorkspaceBox(st, r)
+						}
+					})
 				})
 				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Justify(s.End), s.Padding(12, 20, 20, 20), s.Gap(8), s.Align(s.Center)).Children(func() {
 					// 危险删除确认框默认聚焦安全取消钮，避免 Modal 首焦落到带 Tooltip 的辅助图标钮弹出气泡吞掉首次 Escape。

@@ -3,6 +3,7 @@ package sessions
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace"
+	"plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/infra/locales"
 )
 
@@ -69,6 +72,16 @@ func (a *view) openSessionRenameFor(sum session.Summary, popoutPaneID string) {
 
 func (a *view) openSessionDeleteConfirm(sum session.Summary) { a.openSessionDeleteConfirmFor(sum, "") }
 
+type sessionDeleteProbeResult struct {
+	hasWorktree            bool
+	worktreeBranch         string
+	worktreeUncommitted    []string
+	worktreeUnmerged       int
+	hasChatWorkspace       bool
+	chatWorkspacePath      string
+	chatWorkspaceFileCount int
+}
+
 func (a *view) openSessionDeleteConfirmFor(sum session.Summary, popoutPaneID string) {
 	a.closeSessionMenu()
 	win := a.setSessionConfirmTarget(popoutPaneID, sum.ID)
@@ -82,53 +95,115 @@ func (a *view) openSessionDeleteConfirmFor(sum session.Summary, popoutPaneID str
 	}
 	descendants := session.DescendantIDs(*a.sessions, sum.ID)
 	delState := &state.SessionDeleteState{SessionID: sum.ID, WindowID: win.WindowID, Title: title, Messages: count, Descendants: descendants}
-	a.applyWorktreeDeleteWarning(delState, sum.ID)
-	if sum.ProjectID == "" && a.isChatWorkspacePath(sum.CWD) {
-		if info := a.inspectChatWorkspace(sum.CWD); info.Exists && info.FileCount > 0 {
-			delState.HasChatWorkspace = true
-			delState.ChatWorkspacePath = sum.CWD
-			delState.ChatWorkspaceFileCount = info.FileCount
+	// 首帧先复用内存缓存的工作树风险快照，零 I/O 立即弹出确认框，避免 git 子进程或目录扫描阻塞交互帧。
+	if a.host.Worktree != nil {
+		if snap, exists := a.host.Worktree.SnapshotOf(sum.ID); exists && snap.HasRisk {
+			delState.HasWorktree = true
+			delState.WorktreeBranch = strings.TrimSpace(snap.Branch)
+			delState.WorktreeUncommitted = append([]string(nil), snap.Uncommitted...)
+			delState.WorktreeUnmerged = snap.UnmergedCount
 		}
 	}
+	baseCtx := context.Background()
+	if a.rt != nil && a.rt.LifeCtx != nil {
+		baseCtx = a.rt.LifeCtx
+	}
+	coord := a.host.Worktree
+	warnFn := a.host.WorktreeDeleteWarning
+	sid := sum.ID
+	cwd := sum.CWD
+	checkChatWS := sum.ProjectID == "" && a.isChatWorkspacePath != nil && a.isChatWorkspacePath(cwd)
+	// 无头同步测试未绑定异步派发器时沿用内联探测，运行态则交由受控后台协程探测后切回 UI 线程原位回填。
+	if a.rt == nil || a.rt.DispatchFn() == nil {
+		applySessionDeleteProbeResult(delState, probeSessionDeleteRisk(baseCtx, coord, warnFn, sid, checkChatWS, cwd))
+		a.sessionList.ConfirmDelete = delState
+		a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+		return
+	}
+	delState.Probing = true
 	a.sessionList.ConfirmDelete = delState
 	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+	rt := a.rt
+	rt.Spawn(func() {
+		res := probeSessionDeleteRisk(baseCtx, coord, warnFn, sid, checkChatWS, cwd)
+		rt.PostUI(func() {
+			if a.sessionList.ConfirmDelete != delState {
+				return
+			}
+			if applySessionDeleteProbeResult(delState, res) {
+				delState.RiskRev++
+			}
+			delState.Probing = false
+			a.signals.Notify(kit.DomainOverlays)
+		})
+	})
 }
 
-func (a *view) applyWorktreeDeleteWarning(delState *state.SessionDeleteState, sessionID string) {
+func probeSessionDeleteRisk(
+	baseCtx context.Context,
+	coord *worktree.Coordinator,
+	warnFn func(sessionID string) ([]string, int, string, bool),
+	sessionID string,
+	checkChatWS bool,
+	cwd string,
+) sessionDeleteProbeResult {
+	var res sessionDeleteProbeResult
 	seen := map[string]bool{}
 	merge := func(files []string, unmerged int, branch string) {
-		delState.HasWorktree = true
-		if delState.WorktreeBranch == "" && strings.TrimSpace(branch) != "" {
-			delState.WorktreeBranch = strings.TrimSpace(branch)
+		res.hasWorktree = true
+		if res.worktreeBranch == "" && strings.TrimSpace(branch) != "" {
+			res.worktreeBranch = strings.TrimSpace(branch)
 		}
-		if unmerged > delState.WorktreeUnmerged {
-			delState.WorktreeUnmerged = unmerged
+		if unmerged > res.worktreeUnmerged {
+			res.worktreeUnmerged = unmerged
 		}
 		for _, f := range files {
 			if f != "" && !seen[f] {
 				seen[f] = true
-				delState.WorktreeUncommitted = append(delState.WorktreeUncommitted, f)
+				res.worktreeUncommitted = append(res.worktreeUncommitted, f)
 			}
 		}
 	}
-	if a.host.Worktree != nil {
-		baseCtx := context.Background()
-		if a.rt != nil && a.rt.LifeCtx != nil {
-			baseCtx = a.rt.LifeCtx
-		}
+	if coord != nil {
 		probeCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
 		// 即使 plume.worktree 插件已停用，仍经宿主协调器实时探测脏工作树风险，确保删会话警告不漏报。
-		snap, hasRisk := a.host.Worktree.InspectDeleteRisk(probeCtx, sessionID)
+		snap, hasRisk := coord.InspectDeleteRisk(probeCtx, sessionID)
 		cancel()
 		if hasRisk {
 			merge(snap.Uncommitted, snap.UnmergedCount, snap.Branch)
 		}
 	}
-	if a.host.WorktreeDeleteWarning != nil {
-		if files, unmerged, branch, ok := a.host.WorktreeDeleteWarning(sessionID); ok {
+	if warnFn != nil {
+		if files, unmerged, branch, ok := warnFn(sessionID); ok {
 			merge(files, unmerged, branch)
 		}
 	}
+	if checkChatWS {
+		if info := workspace.InspectChatWorkspace(cwd); info.Exists && info.FileCount > 0 {
+			res.hasChatWorkspace = true
+			res.chatWorkspacePath = cwd
+			res.chatWorkspaceFileCount = info.FileCount
+		}
+	}
+	return res
+}
+
+func applySessionDeleteProbeResult(delState *state.SessionDeleteState, res sessionDeleteProbeResult) bool {
+	changed := delState.HasWorktree != res.hasWorktree ||
+		delState.WorktreeBranch != res.worktreeBranch ||
+		delState.WorktreeUnmerged != res.worktreeUnmerged ||
+		!slices.Equal(delState.WorktreeUncommitted, res.worktreeUncommitted) ||
+		delState.HasChatWorkspace != res.hasChatWorkspace ||
+		delState.ChatWorkspacePath != res.chatWorkspacePath ||
+		delState.ChatWorkspaceFileCount != res.chatWorkspaceFileCount
+	delState.HasWorktree = res.hasWorktree
+	delState.WorktreeBranch = res.worktreeBranch
+	delState.WorktreeUncommitted = res.worktreeUncommitted
+	delState.WorktreeUnmerged = res.worktreeUnmerged
+	delState.HasChatWorkspace = res.hasChatWorkspace
+	delState.ChatWorkspacePath = res.chatWorkspacePath
+	delState.ChatWorkspaceFileCount = res.chatWorkspaceFileCount
+	return changed
 }
 
 func (a *view) setSessionPinned(id string, pinned bool) {
