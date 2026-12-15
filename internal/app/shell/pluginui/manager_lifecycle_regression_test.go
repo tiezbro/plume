@@ -199,6 +199,44 @@ func (r *recordingMountSeqRuntime) InvokeCapability(context.Context, string, plu
 	return nil, nil
 }
 
+func TestNativeMountSnapshotsSessionAndContextBeforeReuse(t *testing.T) {
+	mgr, rt, _ := newTestHarness(t)
+	view := NativeViewContext{
+		PluginID:       "com.demo.native",
+		SurfaceID:      "composer",
+		SlotID:         "above",
+		Slot:           pluginapi.UISlotComposerAbove,
+		OwnerSessionID: "owner-a",
+		InitialContext: json.RawMessage(`{"draft":"a"}`),
+	}
+	seq, ok := mgr.EnsureNativeViewMounted(view)
+	if !ok || seq == 0 {
+		t.Fatal("首次挂载失败")
+	}
+	// 界面在异步挂载完成前复用同一视图，新的会话信息应留给下次重挂。
+	view.SessionID = "session-b"
+	view.OwnerSessionID = "owner-b"
+	view.InitialContext = json.RawMessage(`{"draft":"b"}`)
+	if reused, ok := mgr.EnsureNativeViewMounted(view); !ok || reused != seq {
+		t.Fatalf("复用视图时挂载序号应保持为 %d，实际 %d", seq, reused)
+	}
+	checkMount := func(wantSeq uint64, sessionID, initialContext string) {
+		t.Helper()
+		select {
+		case req := <-rt.mountCh:
+			if req.MountSeq != wantSeq || req.SessionID != sessionID || string(req.Context) != initialContext {
+				t.Fatalf("期望挂载 %d 使用会话 %q 和上下文 %s，实际为 %d %q %s",
+					wantSeq, sessionID, initialContext, req.MountSeq, req.SessionID, req.Context)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("等待挂载序号 %d 超时", wantSeq)
+		}
+	}
+	checkMount(seq, "owner-a", `{"draft":"a"}`)
+	mgr.SyncNativeViewMountSeq(view.SurfaceID, "popout", seq+1)
+	checkMount(seq+1, "session-b", `{"draft":"b"}`)
+}
+
 func TestEnsureMountedReplaceAndDelayedTeardownUseOriginalMountSeq(t *testing.T) {
 	rt := newRecordingMountSeqRuntime()
 	mgr := NewManager(ManagerConfig{
