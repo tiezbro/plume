@@ -414,32 +414,18 @@ func watchDockMeasurement(cp *pane.ChatPane, reset, complete func()) {
 	})
 }
 
-func combinedDockHeight(dock, card float32) float32 {
-	if card > 0.5 {
-		return max(0, dock) + card + approvalDockGap
-	}
-	return max(0, dock)
-}
-
-// 同帧合并输入区和审批卡的测量，避免把退场中的卡与恢复的待办重复计入高度。
+// smoothDockHeight 平滑追踪底部输入区占高，供对话流预留底部留白；
+// 浮动审批/提问卡作为纯浮层叠在输入区上方，不计入对话流底边距，避免弹窗/折叠/关闭带动消息流跳动。
 func smoothDockHeight(cp *pane.ChatPane, floating bool, reduced func() bool) ui.Reader[float32] {
 	if !floating {
 		return ui.NewSignal(float32(0))
 	}
-	dock, card := cp.EnsureComposerDockH(), cp.EnsureApprovalFloatH()
-	floor, exiting := cp.EnsureApprovalExpandFloor(), cp.EnsureApprovalExiting()
-	frozen := float32(0)
-	readHeight := func() float32 {
-		if exiting.Peek() {
-			return max(dock.Peek(), frozen)
-		}
-		return combinedDockHeight(dock.Peek(), max(card.Peek(), floor.Peek()))
-	}
+	dock := cp.EnsureComposerDockH()
+	readHeight := func() float32 { return max(0, dock.Peek()) }
 	shrink := ui.Animation{Duration: 180 * time.Millisecond, Ease: anim.EasePlumeOut, NonMotion: true}
 	smooth := ui.NewAnimated(readHeight(), shrink)
 	snapping, measured := true, false
 	watchDockMeasurement(cp, func() {
-		frozen = 0
 		snapping, measured = true, false
 	}, func() {
 		if snapping {
@@ -471,22 +457,8 @@ func smoothDockHeight(cp *pane.ChatPane, floating bool, reduced func() bool) ui.
 			anim.JumpOrAnimate(smooth, target, shrink, instant)
 		})
 	}
-	ui.Watch(exiting.Get, func(active, _ bool) {
-		if active {
-			frozen = max(smooth.Peek(), combinedDockHeight(dock.Peek(), card.Peek()))
-			return
-		}
-		frozen = 0
-		schedule()
-	})
-	ui.Watch(floor.Get, func(height, _ float32) {
-		if target := readHeight(); height > 0.5 && target > smooth.Peek()+0.5 {
-			measured = true
-			smooth.Jump(target)
-		}
-	})
 	first := true
-	ui.Watch(func() [2]float32 { return [2]float32{dock.Get(), card.Get()} }, func(_, _ [2]float32) {
+	ui.Watch(dock.Get, func(_, _ float32) {
 		if first {
 			first = false
 			return

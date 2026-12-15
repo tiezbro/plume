@@ -403,11 +403,11 @@ func TestPostStream013RacesOnDockGrowthAndPendingScrollToEnd(t *testing.T) {
 			t.Fatal("未找到回合 2 用户锚点")
 		}
 
-		// 用户收起段落进入 HoldTranscript 窗口（或同帧刚上滚尚未刷新 AtEnd），紧接着底部审批卡同步预推展开高度。
+		// 用户收起段落进入 HoldTranscript 窗口（或同帧刚上滚尚未刷新 AtEnd），紧接着底部输入区高度同步增长。
 		vp.HoldTranscript(readNow(), 0)
 		tt.Wheel(midPt, 0, -140, true, 0)
-		// 即使在 HoldUntil 锁定或刚上滚窗口内，SetApprovalExpandFloor 同步触发 effDockH 增长也绝不可把列表拉回底端。
-		cp.SetApprovalExpandFloor(120)
+		// 即使在 HoldUntil 锁定或刚上滚窗口内，SetComposerDockH 触发 effDockH 增长也绝不可把列表拉回底端。
+		cp.SetComposerDockH(cp.EnsureComposerDockH().Peek() + 120)
 		tt.Advance(16 * time.Millisecond)
 		tt.Advance(16 * time.Millisecond)
 

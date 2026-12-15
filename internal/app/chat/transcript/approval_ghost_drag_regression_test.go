@@ -1,6 +1,6 @@
 // approval_ghost_drag_regression_test.go 回归验证 #009：
-// 1. 展开审批卡 + 10 项内联待办点击「以后不再问」后，逐帧绝不下坠盖死底部输入框、绝不随待办恢复向上拖影飘移、对话流零跳滚；
-// 2. 折叠态审批卡点击展开首 3 帧对话流同步抬升，零短暂压盖最末消息/状态行；
+// 1. 展开审批卡 + 10 项内联待办点击「以后不再问」后，逐帧绝不下坠盖死底部输入框、绝不随待办恢复向上拖影飘移、对话流零过冲跳滚；
+// 2. 折叠态审批卡点击收起与重新展开全程作为纯浮层不推动背景对话流，EffDockH 始终保持输入区高度；
 // 3. ask_user 提问卡、插件请求卡与无待办审批卡关闭均零下坠覆盖输入框；
 // 4. ReduceMotion 瞬切、浅/深主题与零响应式违例（Untracked/OwnedWrites/StaticEffects）。
 package transcript
@@ -295,11 +295,17 @@ func TestApprovalExitZeroGhostDropDragAndScrollJumpWithInlineTodos(t *testing.T)
 	assertCleanReactive(t, tt)
 }
 
-// TestApprovalExpandFirstFramesNoTranscriptOverlap 回归验证 #009 现象 4：
-// 折叠态审批卡点击重新展开时，首 1..3 帧及稳态对话流底部留白同步抬升，绝不压盖上方「等待你的确认」消息。
+// TestApprovalExpandFirstFramesNoTranscriptOverlap 验证纯浮层审批卡折叠与重新展开全程不推动背景对话流：
+// EffDockH 保持为输入区实测高度，背景最末消息纵坐标在折叠与展开 1..16 帧均保持静止。
 func TestApprovalExpandFirstFramesNoTranscriptOverlap(t *testing.T) {
 	const title = "允许运行命令?"
-	a, sv, _, _, tt, _ := setupApproval009Harness(t, false, "off", 860, 720, false)
+	a, sv, cp, _, tt, _ := setupApproval009Harness(t, false, "off", 860, 720, false)
+	const lastSentinel = "等待你的确认：准备执行校验命令。"
+	baseDockH := cp.EnsureComposerDockH().Peek()
+	baseLast, ok := tt.Find(lastSentinel)
+	if !ok {
+		t.Fatalf("弹窗前最末状态消息应可见")
+	}
 
 	pa := makeBashApprovalFor009(sv.Id, "apr-009-expand", title)
 	a.AgentRuntime.Approvals = []*state.PendingApproval{pa}
@@ -311,28 +317,35 @@ func TestApprovalExpandFirstFramesNoTranscriptOverlap(t *testing.T) {
 		t.Fatalf("收起审批卡失败: %v", err)
 	}
 	advanceFrames(tt, 18, 16*time.Millisecond)
+	collapsedLast, ok := tt.Find(lastSentinel)
+	if !ok {
+		t.Fatalf("折叠后最末状态消息应可见")
+	}
+	if math.Abs(float64(collapsedLast.Y-baseLast.Y)) > 1.5 {
+		t.Fatalf("折叠纯浮层审批卡不得移动背景消息：baseY=%.1f collapsedY=%.1f", baseLast.Y, collapsedLast.Y)
+	}
 
-	// 再点击重新展开，逐帧检查首 1..16 帧最末消息与审批卡顶边不重叠！
+	// 再点击重新展开，逐帧检查 1..16 帧背景消息静止且 EffDockH 不受卡片高度影响。
 	if err := tt.Click("展开确认卡片"); err != nil {
 		t.Fatalf("重新展开审批卡失败: %v", err)
 	}
-	const lastSentinel = "等待你的确认：准备执行校验命令。"
 	for frame := 0; frame < 16; frame++ {
 		if frame > 0 {
 			tt.Frame()
 		}
-		cardInfo, ok := tt.AccessByRole(ui.RoleDialog, "操作审批："+title)
-		if !ok {
+		if _, ok := tt.AccessByRole(ui.RoleDialog, "操作审批："+title); !ok {
 			t.Fatalf("展开第 %d 帧未找到审批卡", frame)
+		}
+		if eff := cp.EnsureEffDockH().Peek(); math.Abs(float64(eff-baseDockH)) > 1 {
+			t.Fatalf("展开第 %d 帧 EffDockH 不应计入审批卡高度：eff=%.1f baseDockH=%.1f", frame, eff, baseDockH)
 		}
 		lastRect, ok := tt.Find(lastSentinel)
 		if !ok {
-			t.Fatalf("展开第 %d 帧最末状态消息应可见", frame)
+			t.Fatalf("展开第 %d 帧最末状态消息应存在", frame)
 		}
-		// 允许 2px 子像素舍入余量，但严禁审批卡顶边向上压盖截断最末消息文字行。
-		if overlap := (lastRect.Y + lastRect.H) - cardInfo.Bounds.Y; overlap > 4 {
-			t.Fatalf("展开第 %d 帧审批卡压盖上方最末消息：lastBottom=%.1f cardTop=%.1f overlap=%.1fpx",
-				frame, lastRect.Y+lastRect.H, cardInfo.Bounds.Y, overlap)
+		if math.Abs(float64(lastRect.Y-baseLast.Y)) > 1.5 {
+			t.Fatalf("展开第 %d 帧纯浮层审批卡不得推动背景消息：baseY=%.1f curY=%.1f",
+				frame, baseLast.Y, lastRect.Y)
 		}
 	}
 	assertCleanReactive(t, tt)
@@ -521,7 +534,8 @@ func TestApprovalExitNoDropAcrossAllFloatingCardKindsAndReducedMotion(t *testing
 	})
 }
 
-// TestEffectiveFloatingDockHeightSingleSourceNoDoubleCharge 单元测试联合高度平滑源与单向防压盖策略。
+// TestEffectiveFloatingDockHeightSingleSourceNoDoubleCharge 单元测试底部输入区占高平滑源：
+// 仅追踪 ComposerDockH（完全忽略纯浮层 ApprovalFloatH），增高即时跟进防输入区压盖、缩小平滑回落、跨会话直接归位。
 func TestEffectiveFloatingDockHeightSingleSourceNoDoubleCharge(t *testing.T) {
 	p := theme.Compute(false, s.RGB(59, 130, 246), 0.6)
 	target := pane.NewChatPane(pane.PrimaryID, pane.ModeFull)
@@ -540,40 +554,40 @@ func TestEffectiveFloatingDockHeightSingleSourceNoDoubleCharge(t *testing.T) {
 	target.CompleteDockSnap(110)
 	tt.Frame()
 
-	if got := eff.Peek(); math.Abs(float64(got-414)) > 1 {
-		t.Fatalf("初始联合高度应为 110+296+8=414，got=%.1f", got)
+	if got := eff.Peek(); math.Abs(float64(got-110)) > 1 {
+		t.Fatalf("初始底边距高度应仅等于输入区高度 110（忽略 296px 审批浮卡），got=%.1f", got)
 	}
 
-	// 同帧模拟待办恢复（dockH: 110→420）与审批卸载（floatH: 296→0）：
-	// 无论写入顺序如何，经同帧原子合并绝不出现 420+296+8=724 双重计费尖峰！
+	// 审批浮卡高度剧烈变化（296→0→180→0）不得带动 effDockH 波动。
+	for _, nextFloat := range []float32{0, 180, 320, 0} {
+		floatH.Set(nextFloat)
+		tt.Frame()
+		if got := eff.Peek(); math.Abs(float64(got-110)) > 1 {
+			t.Fatalf("ApprovalFloatH=%.0f 不应影响 effDockH：got=%.1f (want 110)", nextFloat, got)
+		}
+	}
+
+	// 同帧模拟待办恢复（dockH: 110→420）与审批浮卡并存：绝不出现双重计费尖峰，且即时跟进到 420。
+	floatH.Set(296)
 	dockH.Set(420)
-	floatH.Set(0)
-	for frame := 0; frame < 14; frame++ {
+	for frame := 0; frame < 6; frame++ {
 		tt.Frame()
 		got := eff.Peek()
 		if got > 425 {
 			t.Fatalf("第 %d 帧出现双重计费尖峰：got=%.1f (期望 <= 425)", frame, got)
 		}
-		if got < 410 {
-			t.Fatalf("第 %d 帧出现意外凹陷：got=%.1f (期望 >= 410)", frame, got)
-		}
 	}
 	if got := eff.Peek(); math.Abs(float64(got-420)) > 1 {
-		t.Fatalf("交接终态应精准落在 420，got=%.1f", got)
+		t.Fatalf("输入区增高后应精准落在 420，got=%.1f", got)
 	}
 
-	// 验证展开增高（420→540）实时瞬切跟进防压盖，无待办缩小时（540→110）平滑回落。
-	floatH.Set(112) // 420 + 112 + 8 = 540
-	tt.Frame()
-	if got := eff.Peek(); got < 538 {
-		t.Fatalf("联合高度增大应实时跟进防压盖，got=%.1f (want 540)", got)
-	}
+	// 输入区缩小时（420→110）平滑回落而非 1 帧硬跳。
 	dockH.Set(110)
 	floatH.Set(0)
 	tt.Frame()
 	mid := eff.Peek()
-	if mid <= 120 || mid >= 539 {
-		t.Fatalf("无待办缩小时应平滑回落而非 1 帧硬跳：mid=%.1f", mid)
+	if mid <= 120 || mid >= 419 {
+		t.Fatalf("输入区缩小时应平滑回落而非 1 帧硬跳：mid=%.1f", mid)
 	}
 	advanceFrames(tt, 16, 16*time.Millisecond)
 	if got := eff.Peek(); math.Abs(float64(got-110)) > 1 {

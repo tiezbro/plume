@@ -1,4 +1,4 @@
-// floating_approval_card_regression_test.go 回归验证 #003 浮动审批/提问/插件/计划卡入退场微动效、稳态零重建闪动与对话流底部留白防压盖。
+// floating_approval_card_regression_test.go 回归验证 #003 浮动审批/提问/插件/计划卡入退场微动效、稳态零重建闪动与纯浮层零顶滚。
 package transcript
 
 import (
@@ -91,9 +91,9 @@ func (p *stubCountingRequestCard) BuildRequestCard(req stateplugins.RequestCardR
 
 // TestFloatingApprovalCardEnterExitMotionAndNoOverlap 验证：
 // 1. 首次弹出播放多帧入场过渡（非 1 帧硬切）；
-// 2. 弹出时实时测量浮动卡高度并同步抬高对话流底部安全留白，不压盖最末消息且不阻断滚动浏览；
+// 2. 浮动卡作为纯浮层不计入对话流底边距：弹出时同步测量 ApprovalFloatH，但不顶滚背景消息且不阻断滚动浏览；
 // 3. 输入框高度变化时浮动卡 Bottom 平滑跟移；
-// 4. 关闭时播放多帧退场过渡并干净卸载归零；
+// 4. 关闭时播放多帧退场过渡并干净卸载归零，背景消息位置零跳动；
 // 5. 开启 ReduceMotion 时瞬切到位无动画滞留。
 func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 	sv := makeMultiRoundView("sess-float-003", 16, false)
@@ -134,6 +134,12 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 	if baseDockH <= 40 {
 		t.Fatalf("初始输入框高度应已实测，got=%.1f", baseDockH)
 	}
+	beforePopupLast, ok := tt.Find(lastSentinel)
+	if !ok {
+		t.Fatalf("初始最末对话消息应完整可见，texts=%q", tt.Texts())
+	}
+	vp := &sv.TranscriptViewport
+	beforePopupScrollY := vp.ScrollState.Y()
 
 	// 1. 推入工具审批卡，验证首次弹出触发多帧入场微动效（非 1 帧硬切）。
 	const approvalTitle = "允许执行浮动动效校验命令"
@@ -178,33 +184,43 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 		t.Fatalf("首次弹出应播放多帧平滑入场过渡，而非 1 帧硬切：early->mid=%d mid->end=%d", diffEarlyMid, diffMidEnd)
 	}
 
-	// 2. 验证高度信号已回写且对话流最末消息完整露出在浮动卡正上方，零压盖。
+	// 2. 验证高度信号已回写且浮动卡作为纯浮层不抬高对话流底边距、不把背景消息往上顶。
 	if got := cp.EnsureApprovalFloatH().Peek(); got < cardRect.H-2 {
 		t.Fatalf("ApprovalFloatH 应实时同步浮动卡渲染高度：sig=%.1f cardH=%.1f", got, cardRect.H)
 	}
+	if eff := cp.EnsureEffDockH().Peek(); eff > baseDockH+1 || eff < baseDockH-1 {
+		t.Fatalf("浮动审批卡不得计入对话流底部留白：effDockH=%.1f baseDockH=%.1f cardH=%.1f", eff, baseDockH, cardRect.H)
+	}
 	lastRect, ok := tt.Find(lastSentinel)
 	if !ok {
-		t.Fatalf("弹出浮动卡后最末对话消息应完整可见，texts=%q", tt.Texts())
+		t.Fatalf("弹出浮动卡后最末对话消息应保留在列表中，texts=%q", tt.Texts())
 	}
-	if lastRect.Y+lastRect.H > cardRect.Y-4 {
-		t.Fatalf("对话流最末消息不得被浮动审批卡压盖：lastBottom=%.1f cardTop=%.1f (last=%+v card=%+v)",
-			lastRect.Y+lastRect.H, cardRect.Y, lastRect, cardRect)
+	if deltaY := lastRect.Y - beforePopupLast.Y; deltaY < -1.5 || deltaY > 1.5 {
+		t.Fatalf("弹出纯浮层审批卡不得把对话流往上顶：beforeY=%.1f afterY=%.1f delta=%.1f",
+			beforePopupLast.Y, lastRect.Y, deltaY)
+	}
+	if deltaScroll := vp.ScrollState.Y() - beforePopupScrollY; deltaScroll < -1.5 || deltaScroll > 1.5 {
+		t.Fatalf("弹出纯浮层审批卡不得改变对话流滚动位置：before=%.1f after=%.1f",
+			beforePopupScrollY, vp.ScrollState.Y())
 	}
 
 	// 3. 验证对话流上方区域滚轮浏览不被常驻浮动宿主阻断。
-	vp := &sv.TranscriptViewport
 	beforeWheelY := vp.ScrollState.Y()
 	tt.Wheel(ui.Point{X: 430, Y: 180}, 0, -240, true, 0)
 	advanceFrames(tt, 4, 16*time.Millisecond)
 	if vp.ScrollState.Y() >= beforeWheelY-5 {
 		t.Fatalf("弹出浮动卡期间对话流上方仍应支持正常向上滚动：before=%.1f after=%.1f", beforeWheelY, vp.ScrollState.Y())
 	}
-	// 滚回最底后末行依然高于浮动卡顶缘。
+	// 滚回最底后末行回到输入框上方安全位置（与弹窗前一致）。
 	vp.ListEl.ScrollToEnd()
 	advanceFrames(tt, 6, 16*time.Millisecond)
+	compRect := cp.Composer.ComposerHandle.Bounds()
 	lastAfterScroll, ok := tt.Find(lastSentinel)
-	if !ok || lastAfterScroll.Y+lastAfterScroll.H > cardRect.Y-4 {
-		t.Fatalf("滚回底部后最末消息应仍高于浮动卡顶缘：ok=%v last=%+v card=%+v", ok, lastAfterScroll, cardRect)
+	if !ok || lastAfterScroll.Y+lastAfterScroll.H > compRect.Y-4 {
+		t.Fatalf("滚回底部后最末消息应高于输入框顶缘：ok=%v last=%+v composer=%+v", ok, lastAfterScroll, compRect)
+	}
+	if deltaY := lastAfterScroll.Y - beforePopupLast.Y; deltaY < -1.5 || deltaY > 1.5 {
+		t.Fatalf("滚回底部后最末消息应与弹窗前位置一致：beforeY=%.1f afterY=%.1f", beforePopupLast.Y, lastAfterScroll.Y)
 	}
 
 	// 4. 验证输入框增高时，浮动卡 Bottom 平滑跟随（中间帧位于起止之间，终态完整抬高）。
@@ -229,7 +245,12 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 		t.Fatalf("浮动卡终态应随输入框抬高约 48px，实际 deltaY=%.1f", deltaY)
 	}
 
-	// 5. 移除审批卡，验证播放多帧退场过渡（非 1 帧蒸发），结束后彻底清理且高度信号归零。
+	// 5. 移除审批卡，验证播放多帧退场过渡（非 1 帧蒸发），结束后彻底清理、高度信号归零且背景消息零跳动。
+	beforeCloseLast, ok := tt.Find(lastSentinel)
+	if !ok {
+		t.Fatalf("关闭审批卡前最末消息应存在")
+	}
+	beforeCloseScrollY := vp.ScrollState.Y()
 	a.AgentRuntime.Approvals = nil
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 	tt.Frame()
@@ -255,6 +276,18 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 	}
 	if got := cp.EnsureApprovalFloatH().Peek(); got != 0 {
 		t.Fatalf("退场完毕后 ApprovalFloatH 应归零，got=%.1f", got)
+	}
+	afterCloseLast, ok := tt.Find(lastSentinel)
+	if !ok {
+		t.Fatalf("关闭审批卡后最末消息应可见")
+	}
+	if deltaY := afterCloseLast.Y - beforeCloseLast.Y; deltaY < -1.5 || deltaY > 1.5 {
+		t.Fatalf("关闭纯浮层审批卡不得引发背景消息向下跳动：beforeY=%.1f afterY=%.1f delta=%.1f",
+			beforeCloseLast.Y, afterCloseLast.Y, deltaY)
+	}
+	if deltaScroll := vp.ScrollState.Y() - beforeCloseScrollY; deltaScroll < -1.5 || deltaScroll > 1.5 {
+		t.Fatalf("关闭纯浮层审批卡不得改变滚动位置：before=%.1f after=%.1f",
+			beforeCloseScrollY, vp.ScrollState.Y())
 	}
 
 	// 6. 验证 ReduceMotion 瞬切规范：关闭动效时弹出/关闭即时完成，不滞留动画。
@@ -581,5 +614,131 @@ func TestFallbackComposerStackPlanCardMotionAndDarkCollapseFade(t *testing.T) {
 		}
 	}
 	advanceFrames(tt, 14, 24*time.Millisecond)
+	assertCleanReactive(t, tt)
+}
+
+// TestScrollBackToRunningToolGroupNoReenterAnimation 回归验证：
+// 运行中会话底部存在活跃工具组（如等待 ask_user）时，向上滚离底端超过 overscan 再滚回底端，
+// 虚拟列表重建底部工具组不得重播 0→满高 RevealEntrance 展开动画，也不得带动背景消息在停稳后继续上漂。
+func TestScrollBackToRunningToolGroupNoReenterAnimation(t *testing.T) {
+	sv := makeMultiRoundView("sess-tool-remount", 16, false)
+	const sentinel = "SCROLL-REMOUNT-SENTINEL 滚回底端不应二次缓滑"
+	sv.Messages[len(sv.Messages)-1].Text = sentinel
+	sv.Messages = append(sv.Messages, &state.ChatMessage{
+		Id:   999,
+		Mine: false,
+		Done: false,
+		ToolCalls: []*state.ToolCallEntry{{
+			Id:   "call-ask-live",
+			Name: "ask_user",
+			Done: false,
+		}},
+	})
+	sv.Cancel = func() {}
+
+	a := newWiringTestApp()
+	a.Prefs.ReduceMotion = "off"
+	a.CurrentID = sv.Id
+	a.Sessions = []session.Summary{{ID: sv.Id, Title: "工具组滚回重挂回归", CWD: "/tmp/proj"}}
+	a.Views[sv.Id] = sv
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
+		Kind: statewf.RequestKindQuestion,
+		Req:  agent.ApprovalRequest{ID: "ask-remount-1", SessionID: sv.Id, ToolName: "ask_user", Title: "滚回重挂提问"},
+		AskPayload: &statewf.AskUserPayload{
+			Question: "请选择一项",
+			Options:  []statewf.AskUserOption{{Label: "选项一"}, {Label: "选项二"}},
+		},
+		ExpiresAt: time.Now().Add(5 * time.Minute),
+	}}
+
+	cp := pane.NewChatPane(pane.PrimaryID, pane.ModeFull)
+	cp.SessionID = sv.Id
+	cp.StageW = 860
+	a.Composer.Panes.Primary = cp
+	a.Composer.Panes.ActiveID = cp.ID
+
+	host := &Host{Composer: &composer.Host{Tools: &chattools.Host{}}}
+	p := theme.Compute(true, s.RGB(59, 130, 246), 0.6)
+
+	tt := ui.NewTester(func() {
+		theme.ApplyContextWithFont(p, "")
+		BuildChatPaneFor(a, host, cp)
+	}, 860, 720)
+	tt.SetLocale("zh-Hans")
+	advanceFrames(tt, 20, 20*time.Millisecond)
+
+	vp := &sv.TranscriptViewport
+	if vp.ListEl == nil || vp.ScrollState == nil || vp.ScrollState.MaxY() < 400 {
+		t.Fatalf("初始会话应足够长以触发虚拟列表卸载底部工具组：maxY=%.1f", vp.ScrollState.MaxY())
+	}
+	baseRect, ok := tt.Find(sentinel)
+	if !ok {
+		t.Fatalf("稳态底部应找到哨兵文本 %q", sentinel)
+	}
+
+	// 3. 停稳后推进 25 帧（400ms）：严禁底部工具组从 0 高重新展开导致 MaxY 增长或哨兵文本继续上漂。
+	assertScrollBackStable := func(tag string) {
+		t.Helper()
+		vp.ListEl.HoldPlace()
+		vp.ListEl.ScrollTo(0, s.Start)
+		advanceFrames(tt, 6, 16*time.Millisecond)
+		if vp.ScrollState.Y() > 5 {
+			t.Fatalf("[%s] 应已滚回列表顶部：y=%.1f", tag, vp.ScrollState.Y())
+		}
+		for range 25 {
+			tt.Wheel(ui.Point{X: 430, Y: 180}, 0, 240, true, 0)
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+			if vp.ListEl.AtEnd() {
+				break
+			}
+		}
+		if !vp.ListEl.AtEnd() {
+			t.Fatalf("[%s] 滚轮滑回底部后应抵达底端：y=%.1f maxY=%.1f", tag, vp.ScrollState.Y(), vp.ScrollState.MaxY())
+		}
+		landRect, ok := tt.Find(sentinel)
+		if !ok {
+			t.Fatalf("[%s] 滑回底部当帧应立即找到哨兵文本 %q", tag, sentinel)
+		}
+		landMaxY := vp.ScrollState.MaxY()
+		for frame := 1; frame <= 25; frame++ {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+			if curMaxY := vp.ScrollState.MaxY(); curMaxY-landMaxY > 2 {
+				t.Fatalf("[%s] 滑回底部停稳第 %d 帧后列表总高仍在增长：landMaxY=%.1f curMaxY=%.1f",
+					tag, frame, landMaxY, curMaxY)
+			}
+			curRect, ok := tt.Find(sentinel)
+			if !ok {
+				t.Fatalf("[%s] 停稳第 %d 帧哨兵文本丢失", tag, frame)
+			}
+			if delta := landRect.Y - curRect.Y; delta > 2 || delta < -2 {
+				t.Fatalf("[%s] 滑回底部停稳第 %d 帧后背景消息继续漂移：landY=%.1f curY=%.1f baseY=%.1f",
+					tag, frame, landRect.Y, curRect.Y, baseRect.Y)
+			}
+		}
+	}
+
+	assertScrollBackStable("preexisting_live_group")
+
+	// 4. 在底端实时追加一个全新活跃工具组并待其首次入场落地后，再次滚顶并滑回底端，同样不得重播展开动画。
+	sv.Messages = append(sv.Messages, &state.ChatMessage{
+		Id:   1000,
+		Mine: false,
+		Done: true,
+		Text: "继续下一轮工具调用",
+	}, &state.ChatMessage{
+		Id:   1001,
+		Mine: false,
+		Done: false,
+		ToolCalls: []*state.ToolCallEntry{{
+			Id:   "call-bash-live-2",
+			Name: "bash",
+			Done: false,
+		}},
+	})
+	a.Signals.Notify(kit.DomainChat)
+	advanceFrames(tt, 30, 20*time.Millisecond)
+	assertScrollBackStable("newly_streamed_live_group")
 	assertCleanReactive(t, tt)
 }

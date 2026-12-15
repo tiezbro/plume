@@ -80,7 +80,7 @@ func (p *ChatPane) SetComposerDockH(h float32) {
 	}
 }
 
-// EnsureApprovalFloatH 返回输入框上方浮动交互卡实时渲染高度的响应式信号（用于平滑抬高对话流底部留白）。
+// EnsureApprovalFloatH 返回输入框上方浮动交互卡实时渲染高度的响应式信号（用于退场冻结槽高与跟随判断）。
 func (p *ChatPane) EnsureApprovalFloatH() *ui.Signal[float32] {
 	if p == nil {
 		return nil
@@ -127,25 +127,6 @@ func (p *ChatPane) IsApprovalExiting() bool {
 		return false
 	}
 	return p.EnsureApprovalExiting().Get()
-}
-
-// EnsureApprovalExpandFloor 返回浮动审批/提问卡从折叠态重新展开时的同帧同步预测高度底线信号，
-// 消除卡片展开首帧先长高、colSize 滞后 1 帧回写导致的对话流短暂压盖。
-func (p *ChatPane) EnsureApprovalExpandFloor() *ui.Signal[float32] {
-	if p == nil {
-		return nil
-	}
-	if p.ApprovalExpandFloorSig == nil {
-		p.ApprovalExpandFloorSig = ui.NewSignal(float32(0))
-	}
-	return p.ApprovalExpandFloorSig
-}
-
-// SetApprovalExpandFloor 更新浮动审批/提问卡展开期同帧高度底线（0 表示未处于展开预推期）。
-func (p *ChatPane) SetApprovalExpandFloor(h float32) {
-	if p != nil {
-		setMeasuredDim(p.EnsureApprovalExpandFloor(), h, true)
-	}
 }
 
 // EnsureStageW 返回窗格实时总宽度（未扣除右侧停靠栏）的响应式信号，供首帧同步对齐舞台宽度。
@@ -219,7 +200,7 @@ func (p *ChatPane) SetStageW(w float32) {
 	setMeasuredDim(p.EnsureStageW(), w, false)
 }
 
-// EnsureEffDockH 返回当前窗格底部联合占高平滑结果（effDockH）的响应式观测信号。
+// EnsureEffDockH 返回当前窗格底部输入区占高平滑结果（effDockH）的响应式观测信号。
 func (p *ChatPane) EnsureEffDockH() *ui.Signal[float32] {
 	if p == nil {
 		return nil
@@ -230,7 +211,7 @@ func (p *ChatPane) EnsureEffDockH() *ui.Signal[float32] {
 	return p.EffDockHSig
 }
 
-// SetEffDockH 记录当前窗格底部联合占高平滑值（允许归零，阈值 0.5px 防抖）。
+// SetEffDockH 记录当前窗格底部输入区占高平滑值（允许归零，阈值 0.5px 防抖）。
 func (p *ChatPane) SetEffDockH(h float32) {
 	if p != nil {
 		setMeasuredDim(p.EnsureEffDockH(), h, true)
@@ -271,13 +252,12 @@ func (p *ChatPane) CompleteDockSnap(h float32) {
 	sig.Set(sig.Peek() + 1)
 }
 
-// BumpSessionEpoch 递增窗格跨会话测量世代，并立即清零旧会话的审批退场/展开预推态。
+// BumpSessionEpoch 递增窗格跨会话测量世代，并立即清零旧会话的审批退场态。
 func (p *ChatPane) BumpSessionEpoch() {
 	if p == nil {
 		return
 	}
 	p.SetApprovalExiting(false)
-	p.SetApprovalExpandFloor(0)
 	p.DockSnapPending = true
 	sig := p.EnsureSessionEpoch()
 	sig.Set(sig.Peek() + 1)

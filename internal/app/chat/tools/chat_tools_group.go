@@ -143,9 +143,6 @@ func (a *view) renderToolGroupWrap(
 	readRed := func() bool { return a.reduceMotion() || theme.ReducedOf(pal)() }
 	readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 	wrap := ui.Column().Key(paneScopedKey(cp, "toolgrp-"+groupKey)).Style(s.Width(s.Fill))
-	if initSn := ui.Untrack(snapMemo.Get); initSn.isLive && !ui.Untrack(readRed) {
-		anim.AnimateArrivalFade(wrap, anim.PlumeDurationSlow, anim.EasePlumeOut, a.reduceMotion())
-	}
 	heldKey := anim.PlumeHeldKey(func() string { return snapMemo.Get().want }, 650*time.Millisecond, a.reduceMotion())
 	openMemo := ui.NewMemo(func() bool { return snapMemo.Get().open })
 	expMemo := ui.NewMemo(func() bool { return snapMemo.Get().expandable })

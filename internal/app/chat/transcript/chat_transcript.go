@@ -300,6 +300,10 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 	})
 	wrap := ui.Box().Key(paneScopedKey(cp, "transcript-wrap")).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 	initialMsgIDs := make(map[int]bool, len(view.Messages))
+	seenToolGroups := make(map[string]bool)
+	for gk := range ui.Untrack(snapMemo.Get).groups {
+		seenToolGroups[gk] = true
+	}
 	mountedAtInit := true
 	c.Post(func() { mountedAtInit = false })
 	wrapSize := wrap.Size()
@@ -345,8 +349,14 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 						}
 						topGap = it.ReplyDoc.ChunkTopGap(it.ReplyChunkIdx, mdTheme)
 						rowTopGap = topGap
-					} else if it.Kind == state.ItemToolGroup && !mountedAtInit && !ui.Untrack(readRed) && view.Cancel != nil && ui.Untrack(snapMemo.Get).groups[it.GroupKey].tailLive {
-						enterToolGroup, rowTopGap = true, 0
+					} else if it.Kind == state.ItemToolGroup {
+						firstSeen := !seenToolGroups[it.GroupKey]
+						seenToolGroups[it.GroupKey] = true
+						// 因为 ui.List 虚拟化在滚动离开 overscan 后会卸载再重建行，
+						// 所以仅对首次在流式跟底期间出现的新活跃工具组播放一次入场缓释，避免滚回底端重播触发 FollowEnd 慢滑。
+						if firstSeen && !mountedAtInit && !ui.Untrack(readRed) && view.Cancel != nil && ui.Untrack(followMemo.Get) && ui.Untrack(snapMemo.Get).groups[it.GroupKey].tailLive {
+							enterToolGroup, rowTopGap = true, 0
+						}
 					}
 					rowEl := ui.Row().Style(
 						s.Width(s.Fill), s.Justify(s.Center),
@@ -498,12 +508,15 @@ func (a *view) renderTranscriptRow(rc *transcriptRowCtx, it state.TranscriptItem
 			)
 		}
 		if enterToolGroup {
+			reduced := ui.Untrack(a.reducedReader(theme.Reader()))
 			display.RevealEntrance(
 				paneScopedKey(cp, "tgrp-enter-"+gk),
 				true,
-				ui.Untrack(a.reducedReader(theme.Reader())),
+				reduced,
 				func() {
-					ui.Column().Style(s.Width(s.Fill), s.Padding(topGap, 0, 0, 0)).Children(drawGroup)
+					col := ui.Column().Style(s.Width(s.Fill), s.Padding(topGap, 0, 0, 0))
+					anim.AnimateArrivalFade(col, anim.PlumeDurationSlow, anim.EasePlumeOut, reduced)
+					col.Children(drawGroup)
 				},
 			)
 		} else {

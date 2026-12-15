@@ -245,7 +245,6 @@ func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingAppro
 	if a.tryBuildPluginRequestCard(cp, pa, srcLabel, readExtra, true) {
 		return
 	}
-	reduced := a.reduceMotion() || ui.Untrack(theme.ReducedOf(pal))
 	if pa.Kind == statewf.RequestKindQuestion && pa.AskPayload != nil {
 		if srcLabel == "" {
 			a.buildAskUserCardFor(cp, pa, readExtra)
@@ -270,7 +269,6 @@ func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingAppro
 	metaStyle := approvalCardMetaStyle(pal)
 	card := ui.Column().Key(paneScopedKey(cp, "approval-card-"+req.ID))
 	styleComposerFloatCard(card, func() string { return locales.ApprovalDialogLabel(req.Title) })
-	anim.TrackCardCollapseExpandFloor(collapsedSig, card, reduced, cp.SetApprovalExpandFloor)
 	card.Children(func() {
 		hdrHovered := ui.NewSignal(false)
 		caretCol := cardChevronColor(pal, hdrHovered.Get)

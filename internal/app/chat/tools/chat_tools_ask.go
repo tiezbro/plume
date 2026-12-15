@@ -73,7 +73,6 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 		return
 	}
 	c, pal := ui.Current(), theme.Reader()
-	reduced := a.reduceMotion() || ui.Untrack(theme.ReducedOf(pal))
 	reqID := pa.Req.ID
 	collapsedPtr := a.paneCollapsedApprovalPtr(cp)
 	collapsedSig := ui.NewSignal(collapsedPtr != nil && *collapsedPtr == reqID)
@@ -100,7 +99,6 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 	})
 	card := ui.Column().Key(paneScopedKey(cp, "ask-card-"+reqID))
 	styleComposerFloatCard(card, locales.AskUserCardTitle)
-	anim.TrackCardCollapseExpandFloor(collapsedSig, card, reduced, cp.SetApprovalExpandFloor)
 	openReader := func() bool { return !collapsedSig.Get() }
 	card.Children(func() {
 		a.buildAskHeader(cp, reqID, strings.TrimSpace(ap.Question), isMulti, readExtra, expiryReader, collapsedSig, collapsedPtr, pa.Answering, pal)

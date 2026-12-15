@@ -1,4 +1,4 @@
-// composer_flight.go 提供输入框停靠飞行曲线、浮动审批/问答卡受控入退场容器、展开高度预测与内联卡片接力淡入。
+// composer_flight.go 提供输入框停靠飞行曲线、浮动审批/问答卡受控入退场容器与内联卡片接力淡入。
 package anim
 
 import (
@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/ui/tokens/motion"
-	"plume/internal/ui/tokens/theme"
 )
 
 const (
@@ -196,62 +195,4 @@ func InlineRelayFade(key string, suppressed, hasContent, reducedFn func() bool, 
 		})
 	}
 	ui.Box().Key(key).Style(s.Width(s.Fill), s.Shrink(0), ui.LiveOpacity(alpha), ui.LivePose(ui.AnimatedPose{Y: offsetY})).PassThrough(true).Children(body)
-}
-
-// TrackCardCollapseExpandFloor 追踪可折叠浮动卡展开前的真实高度，在点击重新展开时以与
-// PlumeCollapsibleBlockOnSurface 同频的 240ms EasePlumeOut 曲线提前同帧同步预测高度，
-// 彻底消除展开首 1–3 帧卡片顶边短暂压盖上方对话流与「等待你的确认」状态行。
-func TrackCardCollapseExpandFloor(collapsedSig *ui.Signal[bool], card ui.Element, reduced bool, setFloor func(float32)) {
-	if collapsedSig == nil || setFloor == nil {
-		return
-	}
-	r := theme.Reader()
-	isReduced := func() bool { return reduced || r.Peek().Reduced }
-	expandAnim := ui.Animation{Duration: 240 * time.Millisecond, Ease: EasePlumeOut, NonMotion: true}
-	floorAnim := ui.NewAnimated(float32(0), expandAnim)
-	var expandedH float32
-	tracking := false
-	ui.Watch(collapsedSig.Get, func(collapsed, prev bool) {
-		curH := card.Bounds().H
-		if collapsed && !prev {
-			if curH > 0 {
-				expandedH = curH
-			}
-			tracking = false
-			floorAnim.Jump(0)
-			setFloor(0)
-			return
-		}
-		if !collapsed && prev && expandedH > curH+2 {
-			if isReduced() {
-				tracking = false
-				setFloor(expandedH)
-				return
-			}
-			tracking = true
-			floorAnim.Jump(curH)
-			floorAnim.Animate(expandedH, expandAnim)
-		}
-	})
-	theme.WatchOn(r, func(next, _ theme.Palette) {
-		if (reduced || next.Reduced) && tracking {
-			tracking = false
-			floorAnim.Jump(expandedH)
-			setFloor(expandedH)
-		}
-	})
-	ui.Watch(floorAnim.Get, func(v, _ float32) {
-		if !tracking {
-			return
-		}
-		setFloor(v)
-		if expandedH > 0 && v >= expandedH-0.5 {
-			tracking = false
-			setFloor(0)
-		}
-	})
-	ui.OnCleanup(func() {
-		tracking = false
-		setFloor(0)
-	})
 }
