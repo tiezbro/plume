@@ -23,7 +23,7 @@ const (
 	marketFontLabel         float32 = theme.FontTitle
 	marketFontDetail        float32 = theme.FontControl
 	marketFontCaption       float32 = theme.FontCaption
-	marketPrimaryActionMinW float32 = 128
+	marketPrimaryActionMinW float32 = 132
 )
 
 // KindHeaderSpec 配置「插件市场」页头的三类文案、展开式搜索索引、浅色胶囊连体按钮组动作与响应式读源。
