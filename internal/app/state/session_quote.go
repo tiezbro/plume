@@ -20,6 +20,8 @@ import (
 const (
 	// TranscriptHoldDuration 在读者点开/收起内容后暂缓贴底跟随的窗口时长。
 	TranscriptHoldDuration = 900 * time.Millisecond
+	// TranscriptHoldAnimDuration 覆盖折叠展开 240ms 微动效与首尾布局补帧的锚定护航时长。
+	TranscriptHoldAnimDuration = 320 * time.Millisecond
 	// SelectionDoubleClickWait 双击松开后等待第三击的时间窗，避免三击先闪再弹引用浮条。
 	SelectionDoubleClickWait = 320 * time.Millisecond
 )
@@ -46,7 +48,8 @@ func (vp *TranscriptViewport) ResetToLatest() {
 		vp.Window.Size = 0
 	}
 	vp.PendingJumpMsgID, vp.PendingAnchorKey, vp.PendingScrollToEnd = 0, "", true
-	vp.Returning, vp.UnreadWhileAway, vp.Slack, vp.HoldUntil = false, 0, 0, time.Time{}
+	vp.Returning, vp.UnreadWhileAway, vp.Slack = false, 0, 0
+	vp.HoldUntil, vp.SlackHoldUntil = time.Time{}, time.Time{}
 	if vp.ListEl != nil {
 		vp.ListEl.ScrollToEnd()
 	}
@@ -62,12 +65,19 @@ func (vp *TranscriptViewport) HoldTranscript(now time.Time, shrinking float32) {
 		vp.ListEl.HoldPlace()
 	}
 	vp.HoldUntil = now.Add(TranscriptHoldDuration)
-	if shrinking <= 0 || kit.ScrollY(vp.ScrollState) <= 0.5 {
-		return
+	if shrinking > 0 && kit.ScrollY(vp.ScrollState) > 0.5 {
+		curY, curMax := kit.ScrollY(vp.ScrollState), kit.ScrollMaxY(vp.ScrollState)
+		realDist := max(float32(0), curMax-curY-vp.Slack)
+		if need := shrinking - realDist; need > 0.5 {
+			vp.Slack += need
+			if viewH := vp.SelQuote.ListRect.H; viewH > 0 && vp.Slack > viewH {
+				vp.Slack = viewH
+			}
+			vp.SlackHoldUntil = now.Add(TranscriptHoldAnimDuration)
+		}
 	}
-	vp.Slack += shrinking
-	if viewH := vp.SelQuote.ListRect.H; viewH > 0 && vp.Slack > viewH {
-		vp.Slack = viewH
+	if vp.OnHold != nil {
+		vp.OnHold()
 	}
 }
 

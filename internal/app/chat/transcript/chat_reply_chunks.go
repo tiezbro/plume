@@ -495,7 +495,7 @@ func (a *view) computeTranscriptSnapWithCache(
 		items = cards.SpliceUnifiedPlanInContext(items, state.TranscriptItem{Kind: state.ItemTodoCard, Key: "unified-plan-" + sessionKey, RoundIdx: -1})
 	}
 	holding := now.Before(vp.HoldUntil)
-	if !holding && vp.Slack > 0 {
+	if !now.Before(vp.SlackHoldUntil) && vp.Slack > 0 {
 		needed := float32(0)
 		if slackMeasured > 0 && kit.ScrollY(scrollSt) > 0.5 && kit.ScrollMaxY(scrollSt) > 0.5 {
 			needed = max(0, kit.ScrollY(scrollSt)-kit.ScrollMaxY(scrollSt)+slackMeasured)

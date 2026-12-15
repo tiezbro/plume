@@ -592,3 +592,45 @@ func (a *view) buildFloatingApprovalOverlay(cp *pane.ChatPane, readDockW func() 
 		})
 	})
 }
+
+// bindTranscriptHoldGuard 在折叠块展开/收起微动效期间于每帧布局前调用 HoldPlace，
+// 防止首帧高度为 0 或跨一屏临界帧时 MyGo 将 v.following 复活为 true 导致被点标题向上飘走；
+// 动效收敛、主动回底或发新消息时立即停钟，严格维持稳态 0fps。
+func bindTranscriptHoldGuard(
+	c *ui.Context,
+	vp *state.TranscriptViewport,
+	listEl *ui.ListElement[state.TranscriptItem, string],
+	readRed func() bool,
+	bumpWindow func(),
+	stopHoldTimer func(),
+	setHoldTimer func(time.Duration),
+) {
+	var animUntil time.Time
+	holdLoop := ui.OnFrame(func(f ui.Frame) bool {
+		if !listEl.Valid() || vp.PendingScrollToEnd || vp.Returning || vp.HoldUntil.IsZero() || !f.Now.Before(vp.HoldUntil) || !f.Now.Before(animUntil) {
+			return false
+		}
+		listEl.HoldPlace()
+		return true
+	})
+	holdLoop.Stop()
+	vp.OnHold = func() {
+		now := c.Now()
+		dur := state.TranscriptHoldAnimDuration
+		if ui.Untrack(readRed) {
+			dur = 48 * time.Millisecond
+		}
+		animUntil = now.Add(dur)
+		if !vp.PendingScrollToEnd && !vp.Returning {
+			holdLoop.Start()
+		}
+		stopHoldTimer()
+		if rem := vp.HoldUntil.Sub(now); rem > 0 {
+			setHoldTimer(rem)
+		}
+		if vp.Slack > 0 && bumpWindow != nil {
+			bumpWindow()
+		}
+	}
+	ui.OnCleanup(holdLoop.Stop)
+}
