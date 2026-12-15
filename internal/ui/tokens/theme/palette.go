@@ -115,7 +115,8 @@ func Compute(dark bool, accent s.Color, contrast float64) Palette {
 	if dark {
 		bg := s.Hex("#191919")
 		fg := s.Hex("#eeeeee")
-		windowBg := s.Hex("#141414")
+		// 因为深色下各层级统一向前景提亮以保持对话主区（Shell）最深，所以外圈底色略浅于 Shell。
+		windowBg := bg.Mix(fg, 0.03*k)
 		sidebarBase := bg.Mix(fg, 0.042*k)
 		sidebarSurface := bg.MixOklab(sidebarBase, 0.40)
 		floatCol := bg.Mix(fg, 0.10*k)

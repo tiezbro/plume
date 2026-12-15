@@ -129,3 +129,41 @@ func TestSkinAccentForegroundPreservesReadableOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestDarkWindowBgLighterThanShell(t *testing.T) {
+	for _, contrast := range []float64{0, 0.6, 1.0} {
+		dark := Compute(true, AccentBlue, contrast)
+		if RelativeLuminance(dark.WindowBg) <= RelativeLuminance(dark.Shell) {
+			t.Fatalf("深色默认主题 contrast=%.1f 外圈 WindowBg(%+v) 应略浅于对话主区 Shell(%+v)", contrast, dark.WindowBg, dark.Shell)
+		}
+		if dark.WindowTint != dark.WindowBg.Alpha(0.76) {
+			t.Fatalf("深色默认主题 contrast=%.1f WindowTint=%+v, want %+v", contrast, dark.WindowTint, dark.WindowBg.Alpha(0.76))
+		}
+		light := Compute(false, AccentBlue, contrast)
+		if RelativeLuminance(light.WindowBg) >= RelativeLuminance(light.Shell) {
+			t.Fatalf("浅色默认主题 contrast=%.1f 外圈 WindowBg(%+v) 应略深于对话主区 Shell(%+v)", contrast, light.WindowBg, light.Shell)
+		}
+	}
+
+	defCustom := ComputeWithColors(true, AccentBlue, 0.6, BaseColors{
+		DarkBg: s.Hex(DefaultDarkBgHex),
+		DarkFg: s.Hex(DefaultDarkFgHex),
+	})
+	defBuiltIn := Compute(true, AccentBlue, 0.6)
+	if defCustom.WindowBg != defBuiltIn.WindowBg || defCustom.WindowTint != defBuiltIn.WindowTint {
+		t.Fatalf("默认深色经 ComputeWithColors 与 Compute 派生的外圈色应一致：custom=(%+v,%+v) builtin=(%+v,%+v)",
+			defCustom.WindowBg, defCustom.WindowTint, defBuiltIn.WindowBg, defBuiltIn.WindowTint)
+	}
+
+	for _, pr := range DarkAppearancePresets {
+		bg, ok1 := ParseHex(pr.Bg)
+		fg, ok2 := ParseHex(pr.Fg)
+		if !ok1 || !ok2 {
+			t.Fatalf("深色预设 %s 色值非法", pr.ID)
+		}
+		p := ComputeWithColors(true, AccentBlue, 0.6, BaseColors{DarkBg: bg, DarkFg: fg})
+		if RelativeLuminance(p.WindowBg) <= RelativeLuminance(p.Shell) {
+			t.Fatalf("深色预设 %s 外圈 WindowBg(%+v) 应略浅于对话主区 Shell(%+v)", pr.ID, p.WindowBg, p.Shell)
+		}
+	}
+}

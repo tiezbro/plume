@@ -52,7 +52,8 @@ func ComputeWithColors(dark bool, accent s.Color, contrast float64, base BaseCol
 	k := float32(0.5 + contrast)
 	bg, fg := base.ResolvePair(dark)
 	if dark {
-		windowBg := bg.Mix(s.RGB(0, 0, 0), 0.20)
+		// 因为深色下各层级统一向前景提亮以保持对话主区（Shell）最深，所以外圈底色略浅于 Shell。
+		windowBg := bg.Mix(fg, 0.03*k)
 		sidebarBase := bg.Mix(fg, 0.042*k)
 		sidebarSurface := bg.MixOklab(sidebarBase, 0.40)
 		floatCol := bg.Mix(fg, 0.10*k)

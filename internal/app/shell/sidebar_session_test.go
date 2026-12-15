@@ -520,7 +520,7 @@ func TestSidebarSurfaceColorsMatchReference(t *testing.T) {
 		{
 			name:        "dark",
 			dark:        true,
-			wantWindow:  s.RGB(20, 20, 20),
+			wantWindow:  s.RGB(32, 32, 32),
 			wantSidebar: s.RGB(35, 35, 35),
 			wantSurface: s.RGB(29, 29, 29),
 		},
@@ -558,6 +558,12 @@ func TestSidebarSurfaceColorsMatchReference(t *testing.T) {
 			}
 			if !match(gotChat.R, gotChat.G, gotChat.B, p.Shell) {
 				t.Fatalf("独立悬浮主卡片对话区背景像素 = %v, want %+v", gotChat, p.Shell)
+			}
+			if tc.dark && gotSidebar.R <= gotChat.R {
+				t.Fatalf("深色模式下外圈侧栏应略浅于对话主区：sidebar=%v chat=%v", gotSidebar, gotChat)
+			}
+			if !tc.dark && gotSidebar.R >= gotChat.R {
+				t.Fatalf("浅色模式下外圈侧栏应略深于对话主区：sidebar=%v chat=%v", gotSidebar, gotChat)
 			}
 		})
 	}
