@@ -17,6 +17,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -24,6 +25,45 @@ const (
 	settingsOverlayEpsilon        = kit.DialogOverlayEpsilon
 	externalSettingsSectionPrefix = "ext-settings:"
 )
+
+// settingsSectionOrder 返回设置页导航项的线性顺序索引，用于推导上下切换时的方向感知偏移。
+func settingsSectionOrder(sec state.SettingsSectionID) int {
+	idx := 0
+	for _, group := range SettingsNavGroups {
+		for _, item := range group.Items {
+			if item.ID == sec {
+				return idx
+			}
+			idx++
+		}
+	}
+	if strings.HasPrefix(string(sec), externalSettingsSectionPrefix) {
+		return 1000
+	}
+	return -1
+}
+
+// settingsSectionSwitchDir 比较前后两个设置页在左侧导航栏中的位置：下切返回 +1，上切返回 -1，同页返回 0。
+func settingsSectionSwitchDir(prev, next state.SettingsSectionID) int {
+	if prev == next {
+		return 0
+	}
+	prevIdx := settingsSectionOrder(prev)
+	nextIdx := settingsSectionOrder(next)
+	if prevIdx >= 0 && nextIdx >= 0 && prevIdx != nextIdx {
+		if nextIdx < prevIdx {
+			return -1
+		}
+		return 1
+	}
+	return 1
+}
+
+// isHTMLWebViewSettingsSection 判定目标设置页是否由原生 WKWebView（OpHole）承载。
+// 因为该类页面自带 180ms 原生骨架屏交叉淡出，所以外层不对容器施加 LiveOpacity/LivePose 以免干扰 OpHole。
+func isHTMLWebViewSettingsSection(sec state.SettingsSectionID) bool {
+	return sec == state.SecUsage || strings.HasPrefix(string(sec), externalSettingsSectionPrefix)
+}
 
 // settingsPrewarmDelay 让预热避开启动期的加载帧，又早于用户通常第一次打开设置的时机。
 const settingsPrewarmDelay = 3 * time.Second
@@ -232,7 +272,10 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 							s.Hover(s.Background(hoverBg)),
 						)
 					}),
-					theme.LivePressMotion(),
+					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+						return theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating)
+					}),
+					theme.LivePressMotionState(),
 				},
 				OnHover: func(in bool) { hovered.Set(in) },
 				OnClick: func() {
@@ -246,14 +289,17 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 					}
 				},
 				Children: func(_ primitive.InteractiveState) {
+					colorTransition := theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+						return theme.HoverAttr(cur.Animating)
+					})
 					if nk.metrics.compact {
-						ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.TextColor(iconColor), colorTransition, s.NoShrink(true)).Children(func() {
 							kit.AnimatedIcon("snav-ic-"+string(id), icon, 16, s.Color{}, hovered)
 						})
 						return
 					}
 					ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.TextColor(iconColor), colorTransition, s.NoShrink(true)).Children(func() {
 							kit.AnimatedIcon("snav-ic-"+string(id), icon, 16, s.Color{}, hovered)
 						})
 						ui.Text(label).Style(
@@ -265,6 +311,7 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 								}
 								return cur.InkMuted
 							}),
+							colorTransition,
 							s.FontWeight(theme.WeightRegular), s.When(isSel, s.FontWeight(theme.WeightMedium)),
 							s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
 						)

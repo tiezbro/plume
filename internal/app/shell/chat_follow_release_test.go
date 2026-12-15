@@ -392,14 +392,29 @@ func TestFollowReleaseOpensFinishedReplyAtFullHeight(t *testing.T) {
 	})
 	h.tester.Frame()
 	h.tester.Frame()
+	reopenedView := h.app.CurrentView()
+	reopenedMaxY := kit.ScrollMaxY(reopenedView.ScrollState)
 	reopened, ok := h.tester.Find("第011段已经写完的回复内容。")
 	if !ok {
 		t.Fatalf("切回后应看到最后一段，画面上是 %q", h.tester.Texts())
 	}
+	// 容器切会话显影允许 <=6.5px 纵向微升，但回复自身布局高度不得出现追赶长高。
+	if math.Abs(float64(reopened.Y-settledEnd.Y)) > 6.5 {
+		t.Errorf("打开写完的回复首帧偏移超出容器微升上限 6.5px：挂上时 y=%.1f（原先 %.1f）", reopened.Y, settledEnd.Y)
+	}
+	for range 24 {
+		h.tester.Advance(16 * time.Millisecond)
+		h.tester.Frame()
+	}
+	settledReopen, _ := h.tester.Find("第011段已经写完的回复内容。")
 	h.tester.Advance(500 * time.Millisecond)
 	later, _ := h.tester.Find("第011段已经写完的回复内容。")
-	if math.Abs(float64(later.Y-reopened.Y)) > 0.5 {
-		t.Errorf("打开写完的回复不应再追赶长高：挂上时 y=%.1f，500ms 后 y=%.1f（原先 %.1f）", reopened.Y, later.Y, settledEnd.Y)
+	laterMaxY := kit.ScrollMaxY(reopenedView.ScrollState)
+	if math.Abs(float64(laterMaxY-reopenedMaxY)) > 1.0 {
+		t.Errorf("打开写完的回复内容高度不应追赶增长：挂上时 MaxY=%.1f，之后 MaxY=%.1f", reopenedMaxY, laterMaxY)
+	}
+	if math.Abs(float64(settledReopen.Y-settledEnd.Y)) > 0.5 || math.Abs(float64(later.Y-settledReopen.Y)) > 0.5 {
+		t.Errorf("打开写完的回复收敛后应稳停原处：settledReopen=%.1f，500ms 后 y=%.1f（原先 %.1f）", settledReopen.Y, later.Y, settledEnd.Y)
 	}
 }
 

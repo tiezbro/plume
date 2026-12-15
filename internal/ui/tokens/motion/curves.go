@@ -16,6 +16,8 @@ const (
 	DurationOverlayOut       = 110 * time.Millisecond // 菜单/浮层原位微缩退场（零位移）
 	DurationSmall            = 180 * time.Millisecond // 小型进入：Toast、Tooltip、勾选（150–250ms）
 	DurationSmallOut         = 140 * time.Millisecond // 小型离开（120–200ms）
+	DurationLabelSwap        = 180 * time.Millisecond // 标题/面包屑轻换字时长
+	DurationContentSwitch    = 210 * time.Millisecond // 主内容区微升显影时长（起手利落、收尾丝滑无拖尾）
 	DurationLightboxReset    = 220 * time.Millisecond // 灯箱缩放/平移态关闭前回正至 1×
 	DurationLightboxBack     = 260 * time.Millisecond // 灯箱原位回飞关闭（起手轻柔、落地干脆）
 	DurationLightboxBackdrop = 260 * time.Millisecond // 灯箱暗幕同步淡入/淡出
@@ -102,6 +104,8 @@ var (
 	EaseOut = cubicBezier(0, 0, 0.58, 1)
 	// EaseOutStrong 用于小件落定与容器出现后的错峰子元素。
 	EaseOutStrong = cubicBezier(0.22, 1, 0.36, 1)
+	// EaseEnter 对齐 Arc UI cubic-bezier(0.16, 1, 0.3, 1)：内容切换与轻换字专属入场曲线，起手敏捷利落、收尾极柔无拖尾。
+	EaseEnter = cubicBezier(0.16, 1, 0.3, 1)
 	// EaseIn 仅用于退场离开。
 	EaseIn = cubicBezier(0.42, 0, 1, 1)
 	// EaseInOut 用于留在屏上的换位与尺寸变化。

@@ -27,7 +27,8 @@ type Controller struct {
 	selectionRevision       uint64
 	reloadGeneration        uint64
 
-	lastTitleSID map[string]string
+	lastTitleSID  map[string]string
+	lastTitleSeen map[string]bool
 }
 
 // New 构造会话控制器。

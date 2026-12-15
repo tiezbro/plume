@@ -17,6 +17,7 @@ import (
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -225,53 +226,89 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 		})
 
 		ss := a.settingsSignals()
+		reducedFn := func() bool {
+			_ = ss.ReduceMotion.Get()
+			return a.watchReduceMotion()
+		}
+		contentReveal := motion.NewContentReveal(motion.RevealContent)
+		lastSec := ui.Untrack(ss.Section.Get)
+		firstSecWatch := true
+		ui.Watch(ss.Section.Get, func(next, _ state.SettingsSectionID) {
+			if firstSecWatch {
+				firstSecWatch = false
+				lastSec = next
+				return
+			}
+			if next == lastSec {
+				return
+			}
+			dir := settingsSectionSwitchDir(lastSec, next)
+			lastSec = next
+			if !ss.Open.Peek() {
+				contentReveal.Reset()
+				return
+			}
+			// 内嵌原生 WKWebView 的设置页自带 180ms 原生骨架屏交叉淡出，不对其外层叠加强制位移/透明度以免干扰 OpHole。
+			if isHTMLWebViewSettingsSection(next) {
+				contentReveal.Reset()
+				return
+			}
+			contentReveal.Trigger(dir, ui.Untrack(reducedFn))
+		})
 		type pageKey struct {
 			sec state.SettingsSectionID
 			loc string
 		}
-		ui.DynamicOn(func() pageKey {
-			return pageKey{sec: ss.Section.Get(), loc: c.Locale()}
-		}, func(pk pageKey) {
-			m := locales.In(pk.loc)
-			padAttr := func(top, bottom, wideX float32) s.Attr {
-				return s.Dynamic(func() s.Attr {
-					px := wideX
-					if winSize.Get().Width > 0 && winSize.Get().Width < 960 {
-						px = 16
-					}
-					return s.Padding(top, px, bottom, px)
-				})
-			}
-			switch pk.sec {
-			case state.SecArchived:
-				ui.Row().Key("settings-archived-shell").Style(
-					s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), padAttr(22, 24, 32),
-				).Children(func() {
-					ui.Column().Key("settings-page-archived").Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(740), s.Height(s.Fill), s.Gap(20)).Children(func() {
-						a.buildArchivedPage(m)
-					})
-				})
-			case state.SecModels:
-				ui.Row().Key("settings-models-shell").Style(
-					s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), padAttr(22, 20, 32),
-				).Children(func() {
-					ui.Column().Key("settings-page-models").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(16)).Children(func() {
-						a.buildModelsPage(m)
-					})
-				})
-			default:
-				scrollSt := kit.EnsureScroll(&a.settings.SettingsScroll)
-				layout.NativeScroll("settings-scroll", scrollSt, layout.NativeScrollOptions{
-					TopInset:    6,
-					BottomInset: func() float32 { return 6 },
-				}, func() {
-					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), padAttr(22, 40, 32)).Children(func() {
-						ui.Column().Key("settings-page-"+string(pk.sec)).Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(740), s.Gap(22)).Children(func() {
-							a.buildScrollableSettingsSection(pk.sec, m)
+		ui.Box().Key("settings-content-clip").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip)).Children(func() {
+			ui.Column().Key("settings-content-reveal").Style(
+				s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+				contentReveal.Attr(),
+			).Children(func() {
+				ui.DynamicOn(func() pageKey {
+					return pageKey{sec: ss.Section.Get(), loc: c.Locale()}
+				}, func(pk pageKey) {
+					m := locales.In(pk.loc)
+					padAttr := func(top, bottom, wideX float32) s.Attr {
+						return s.Dynamic(func() s.Attr {
+							px := wideX
+							if winSize.Get().Width > 0 && winSize.Get().Width < 960 {
+								px = 16
+							}
+							return s.Padding(top, px, bottom, px)
 						})
-					})
+					}
+					switch pk.sec {
+					case state.SecArchived:
+						ui.Row().Key("settings-archived-shell").Style(
+							s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), padAttr(22, 24, 32),
+						).Children(func() {
+							ui.Column().Key("settings-page-archived").Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(740), s.Height(s.Fill), s.Gap(20)).Children(func() {
+								a.buildArchivedPage(m)
+							})
+						})
+					case state.SecModels:
+						ui.Row().Key("settings-models-shell").Style(
+							s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), padAttr(22, 20, 32),
+						).Children(func() {
+							ui.Column().Key("settings-page-models").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(16)).Children(func() {
+								a.buildModelsPage(m)
+							})
+						})
+					default:
+						scrollSt := kit.EnsureScroll(&a.settings.SettingsScroll)
+						layout.NativeScroll("settings-scroll", scrollSt, layout.NativeScrollOptions{
+							TopInset:    6,
+							BottomInset: func() float32 { return 6 },
+						}, func() {
+							ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), padAttr(22, 40, 32)).Children(func() {
+								ui.Column().Key("settings-page-"+string(pk.sec)).Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(740), s.Gap(22)).Children(func() {
+									a.buildScrollableSettingsSection(pk.sec, m)
+								})
+							})
+						})
+					}
 				})
-			}
+			})
 		})
 	})
 }
@@ -283,45 +320,96 @@ func (a *view) buildSettingsBreadcrumb() {
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	ss := a.settingsSignals()
+	reducedFn := func() bool {
+		_ = ss.ReduceMotion.Get()
+		return a.watchReduceMotion()
+	}
+	crumbReveal := motion.NewContentReveal(motion.RevealLabel)
+	type crumbWatchKey struct {
+		sec       state.SettingsSectionID
+		detailRev uint64
+	}
+	initCrumb := ui.Untrack(func() crumbWatchKey {
+		return crumbWatchKey{sec: ss.Section.Get(), detailRev: ss.PluginDetailRev.Get()}
+	})
+	lastCrumb := initCrumb
+	firstCrumb := true
+	ui.Watch(func() crumbWatchKey {
+		return crumbWatchKey{sec: ss.Section.Get(), detailRev: ss.PluginDetailRev.Get()}
+	}, func(next, _ crumbWatchKey) {
+		if firstCrumb {
+			firstCrumb = false
+			lastCrumb = next
+			return
+		}
+		if next == lastCrumb {
+			return
+		}
+		dir := 1
+		if next.sec != lastCrumb.sec {
+			dir = settingsSectionSwitchDir(lastCrumb.sec, next.sec)
+		} else if a.activePluginDetailName(locales.In(c.Locale())) == "" {
+			dir = -1
+		}
+		lastCrumb = next
+		if !ss.Open.Peek() {
+			crumbReveal.Reset()
+			return
+		}
+		crumbReveal.Trigger(dir, ui.Untrack(reducedFn))
+	})
+
 	type crumbKey struct {
 		sec             state.SettingsSectionID
 		detailName, loc string
 	}
 	ui.Row().Key("settings-breadcrumb").Style(s.Align(s.Center), s.Gap(10), s.Shrink(1), s.MinWidth(0)).Children(func() {
-		ui.DynamicOn(func() crumbKey {
-			_ = ss.PluginDetailRev.Get()
-			loc := c.Locale()
-			return crumbKey{ss.Section.Get(), a.activePluginDetailName(locales.In(loc)), loc}
-		}, func(ck crumbKey) {
-			m := locales.In(ck.loc)
-			ui.Text(m.SettingsTitle()).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted), s.NoShrink(true))
-			ui.Text("/").Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.NoShrink(true))
-			secName := a.settingsSectionTitle(m, ck.sec)
-			if ck.detailName == "" {
-				ui.Text(secName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-				return
-			}
-			primitive.ClickableBox(primitive.ClickableBoxSpec{
-				Key:        "settings-breadcrumb-plugins",
-				Label:      func() string { return secName },
-				Tone:       primitive.ToneSubtle,
-				Radius:     primitive.RadiusSM,
-				Height:     24,
-				Padding:    s.Padding(0, theme.Space6),
-				Align:      s.Center,
-				Justify:    s.Center,
-				ShrinkZero: true,
-				OnClick: func() {
-					if a.settings.SettingsOpen {
-						a.closePluginDetail()
-					}
-				},
-				Children: func(st primitive.InteractiveState) {
-					ui.Text(secName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.SingleLine(true), s.TextColor(st.Fg))
-				},
+		ui.Text(func() string {
+			return locales.In(c.Locale()).SettingsTitle()
+		}).Style(
+			s.FontSize(theme.FontControl),
+			s.FontWeight(theme.WeightMedium),
+			s.TextColor(inkMuted),
+			s.NoShrink(true),
+		)
+		ui.Text("/").Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.NoShrink(true))
+		ui.Row().Key("settings-breadcrumb-swap").Style(
+			s.Align(s.Center), s.Gap(10), s.Shrink(1), s.MinWidth(0),
+			crumbReveal.Attr(),
+		).Children(func() {
+			ui.DynamicOn(func() crumbKey {
+				_ = ss.PluginDetailRev.Get()
+				loc := c.Locale()
+				return crumbKey{ss.Section.Get(), a.activePluginDetailName(locales.In(loc)), loc}
+			}, func(ck crumbKey) {
+				m := locales.In(ck.loc)
+				secName := a.settingsSectionTitle(m, ck.sec)
+				if ck.detailName == "" {
+					ui.Text(secName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+					return
+				}
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        "settings-breadcrumb-plugins",
+					Label:      func() string { return secName },
+					Tone:       primitive.ToneSubtle,
+					Radius:     primitive.RadiusSM,
+					Height:     24,
+					Padding:    s.Padding(0, theme.Space6),
+					Align:      s.Center,
+					Justify:    s.Center,
+					ShrinkZero: true,
+					OnClick: func() {
+						if a.settings.SettingsOpen {
+							a.closePluginDetail()
+						}
+					},
+					Children: func(st primitive.InteractiveState) {
+						ui.Text(secName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.SingleLine(true), s.TextColor(st.Fg))
+					},
+				})
+				ui.Text("/").Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.NoShrink(true))
+				ui.Text(ck.detailName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 			})
-			ui.Text("/").Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.NoShrink(true))
-			ui.Text(ck.detailName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 		})
 	})
 }
