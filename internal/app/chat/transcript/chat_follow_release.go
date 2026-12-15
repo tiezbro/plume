@@ -33,6 +33,22 @@ func followStiffness(rate float64) float64 {
 	return min(1/followTauMinMs, max(1/followTauMaxMs, 3*rate/followChaseLag))
 }
 
+// shouldEscalateFollowAnim 判断活跃滑行期是否需要升级跟底弹簧：
+// 因为 MyGo ListElement.FollowAnimation 会清零 glideFor 触发单帧跳追，
+// 所以活跃滑行期仅在首次切入刚度追赶模式或刚度显著提档（>1.8x）时放行，避免段落间速率小幅回落反复重置滑行。
+func shouldEscalateFollowAnim(prev *ui.Animation, next ui.Animation) bool {
+	if prev == nil {
+		return true
+	}
+	if next.Spring.Stiffness <= 0 {
+		return false
+	}
+	if prev.Spring.Stiffness <= 0 {
+		return true
+	}
+	return next.Spring.Stiffness > prev.Spring.Stiffness*1.8
+}
+
 // FollowReleaseSpeed 返回释放层此刻的放出速率（像素/毫秒）。
 func FollowReleaseSpeed(rate, buffered, gap float64, live bool) float64 {
 	if rate >= followReleaseFastRate {

@@ -408,6 +408,9 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 			}
 			var lastFollow *ui.Animation
 			setFollowAnim := func(an ui.Animation) {
+				if ui.Untrack(scrollSt.MaxY)-ui.Untrack(scrollSt.Y) > 0.5 && !shouldEscalateFollowAnim(lastFollow, an) {
+					return
+				}
 				if lastFollow == nil || kit.ShouldUpdateFollowAnim(true, *lastFollow, an) {
 					listEl.FollowAnimation(an)
 					lastFollow = &an

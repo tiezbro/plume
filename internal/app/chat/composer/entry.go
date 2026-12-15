@@ -426,6 +426,16 @@ func (a *view) buildComposerAuxSlot(
 		a.watchDomains(kit.DomainChat, kit.DomainLayout)
 		return currentView()
 	})
+	suppressTodo := func() bool { return a.approvalBannerSuppressesInlineCard(pc.cp) }
+	type auxFlags struct{ handedOff, planOrTodo, queue bool }
+	auxFlagsMemo := ui.NewMemo(func() auxFlags {
+		ho, pt, q := a.composerAuxFlags(pc, centered, isChild, currentView, suppressTodo)
+		return auxFlags{ho, pt, q}
+	})
+	hasAuxMemo := ui.NewMemo(func() bool {
+		f := auxFlagsMemo.Get()
+		return f.handedOff || f.planOrTodo || f.queue
+	})
 
 	auxHeightAnim := ui.NewAnimated(float32(0), auxSpring)
 	auxFadeAnim := ui.NewAnimated(float32(1), fadeSpec)
@@ -511,6 +521,13 @@ func (a *view) buildComposerAuxSlot(
 		if auxSpringActive.Peek() {
 			startH = auxHeightAnim.Peek()
 		}
+		if startH <= 0.5 && !ui.Untrack(hasAuxMemo.Get) {
+			auxHeightAnim.Jump(0)
+			auxSpringActive.Set(false)
+			pc.cp.AuxSlotAnimating = false
+			auxFadeAnim.Jump(1)
+			return
+		}
 		auxHeightAnim.Jump(startH)
 		lastSpringTarget = startH
 		springWaitLayout = true
@@ -522,12 +539,13 @@ func (a *view) buildComposerAuxSlot(
 	})
 
 	colWFn := pc.cp.MainColWidthReader(resolveOuterW)
-	suppressTodo := func() bool { return a.approvalBannerSuppressesInlineCard(pc.cp) }
 
 	slot := ui.Box().Key(pc.scoped("composer-aux-slot"))
 	slot.Children(func() {
+		// 因为 InlineRelayFade 即使无内容也保留 0px 占位盒，所以 inner 不能设 Gap(8)（否则会引入 8px 虚空并触发切会话跳变），
+		// 改按 0 帧同步的 auxFlagsMemo 仅在多个可见辅助条并存时补 8px 间距。
 		inner := ui.Column().Key(pc.scoped("composer-aux-inner")).Style(
-			s.Width(s.Fill), s.Gap(8),
+			s.Width(s.Fill),
 			ui.LiveOpacity(auxFadeAnim),
 			s.Dynamic(func() s.Attr {
 				if !auxSpringActive.Get() || readRed() {
@@ -544,22 +562,20 @@ func (a *view) buildComposerAuxSlot(
 						return
 					}
 					if !isChild {
-						a.buildHandedOffStripForSession(locales.In(k.loc), pc.cp.ID, k.sid)
+						ui.Box().Key(pc.scoped("handed-off-wrap")).Style(s.Width(s.Fill), s.Shrink(0), s.Dynamic(func() s.Attr {
+							if f := auxFlagsMemo.Get(); f.handedOff && f.planOrTodo {
+								return s.Margin(0, 0, 8, 0)
+							}
+							return s.Attr{}
+						})).Children(func() {
+							a.buildHandedOffStripForSession(locales.In(k.loc), pc.cp.ID, k.sid)
+						})
 						anim.InlineRelayFade(
 							pc.scoped("plan-dock-relay"),
 							suppressTodo,
-							func() bool {
-								win := a.currentWindow()
-								prev := win.RenderPane
-								win.RenderPane = pc.cp
-								ok := a.hasDockedComposerPlan(k.sv, k.sv.UiKey())
-								win.RenderPane = prev
-								return ok
-							},
+							func() bool { return a.hasDockedPlanForPane(pc.cp, k.sv) },
 							readRed,
-							func() {
-								a.buildDockedComposerPlanLive(k.sv, suppressTodo)
-							},
+							func() { a.buildDockedComposerPlanLive(k.sv, suppressTodo) },
 						)
 					}
 					anim.InlineRelayFade(
@@ -573,16 +589,19 @@ func (a *view) buildComposerAuxSlot(
 					)
 				})
 			}
-			ui.DynamicOn(queueViewMemo.Get, func(sv *state.SessionView) {
-				if sv != nil {
-					a.buildSessionQueueSlotFor(sv, pc)
+			ui.Box().Key(pc.scoped("queue-slot-wrap")).Style(s.Width(s.Fill), s.Shrink(0), s.Dynamic(func() s.Attr {
+				if f := auxFlagsMemo.Get(); f.queue && (f.handedOff || f.planOrTodo) {
+					return s.Margin(8, 0, 0, 0)
 				}
+				return s.Attr{}
+			})).Children(func() {
+				ui.DynamicOn(queueViewMemo.Get, func(sv *state.SessionView) {
+					if sv != nil {
+						a.buildSessionQueueSlotFor(sv, pc)
+					}
+				})
 			})
 		})
-	})
-
-	hasAuxMemo := ui.NewMemo(func() bool {
-		return a.hasComposerAuxContent(pc, centered, isChild, currentView, suppressTodo)
 	})
 
 	slot.Style(

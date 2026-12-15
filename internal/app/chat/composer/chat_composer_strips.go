@@ -588,29 +588,32 @@ func (a *view) buildSessionQueueSlotFor(sv *state.SessionView, pc paneComposer) 
 	})
 }
 
-func (a *view) hasComposerAuxContent(
+func (a *view) hasDockedPlanForPane(cp *pane.ChatPane, sv *state.SessionView) bool {
+	win := a.currentWindow()
+	prev := win.RenderPane
+	win.RenderPane = cp
+	ok := a.hasDockedComposerPlan(sv, sv.UiKey())
+	win.RenderPane = prev
+	return ok
+}
+
+func (a *view) composerAuxFlags(
 	pc paneComposer,
 	centered, isChild bool,
 	currentView func() *state.SessionView,
 	suppressTodo func() bool,
-) bool {
+) (handedOff, planOrTodo, queue bool) {
 	a.watchDomains(kit.DomainChat, kit.DomainLayout, kit.DomainOverlays, kit.DomainSettings, kit.DomainSidebar)
 	sv := currentView()
 	if sv == nil {
-		return false
+		return false, false, false
 	}
-	for _, item := range sv.Queue {
-		if IsHumanQueueItem(item) {
-			return true
-		}
-	}
+	queue = hasHumanQueueItems(sv.Queue)
 	if centered {
-		return false
+		return false, false, queue
 	}
 	if !isChild {
-		if a.hasHandedOffStripForSession(pc.sid()) {
-			return true
-		}
+		handedOff = a.hasHandedOffStripForSession(pc.sid())
 		envSt := a.envCardStateFor(pc.cp)
 		rightDocked := false
 		if envSt != nil {
@@ -623,12 +626,12 @@ func (a *view) hasComposerAuxContent(
 			win := a.currentWindow()
 			prev := win.RenderPane
 			win.RenderPane = pc.cp
-			ok := a.hasDockedComposerPlan(sv, sv.UiKey())
+			planOrTodo = a.hasDockedComposerPlan(sv, sv.UiKey())
 			win.RenderPane = prev
-			if ok {
-				return true
-			}
 		}
 	}
-	return !suppressTodo() && a.hasOpenSessionTodos(sv)
+	if !planOrTodo && (suppressTodo == nil || !suppressTodo()) {
+		planOrTodo = a.hasOpenSessionTodos(sv)
+	}
+	return handedOff, planOrTodo, queue
 }
