@@ -357,10 +357,17 @@ func (h *Host) startAutoPlugin(ctx context.Context, ep *externalPlugin) error {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
 	ep.mu.Lock()
-	isBuiltin := ep.current != nil && ep.current.Origin == OriginBuiltin
+	var candSnap *trust.DiscoveredPlugin
+	if ep.current != nil {
+		cp := *ep.current
+		candSnap = &cp
+	}
 	ep.mu.Unlock()
-	if !isBuiltin && !h.launcher.Available() {
-		return pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "OS isolation backend is unavailable")
+	if candSnap == nil {
+		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin candidate is unavailable")
+	}
+	if _, lerr := h.selectLauncherFor(candSnap); lerr != nil {
+		return lerr
 	}
 	if ctx == nil {
 		ctx = context.Background()

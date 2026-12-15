@@ -370,9 +370,9 @@ func (a *view) renderToolMetaKVCard(itemKey string, rows []detailKVRow) {
 	})
 }
 
-// isProtectedRequestCard 复用核心权威判定 agent.IsProtectedApproval，拦截提权审批与写入 Plume DataDir 的高敏审批，严禁交由外部 request_card 插件呈现。
+// isProtectedRequestCard 复用核心权威判定 agent.IsProtectedApproval，拦截提权审批、显式 MustAskHuman 与写入 Plume DataDir 的高敏审批，严禁交由外部 request_card 插件呈现。
 func (a *view) isProtectedRequestCard(pa *state.PendingApproval) bool {
-	if pa == nil || pa.Req.IsEscalation {
+	if pa == nil || pa.Req.IsEscalation || pa.Req.MustAskHuman {
 		return true
 	}
 	if pa.Kind == statewf.RequestKindOffer {

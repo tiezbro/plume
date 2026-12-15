@@ -295,3 +295,120 @@ func TestRefreshAgentBypassesCacheWithForceTrueAndExposesRealErrors(t *testing.T
 		t.Fatal("RefreshAgent(missing) must return error")
 	}
 }
+
+func TestNoBinaryDigestDirectEngineCacheTTLExpirationAndProviderChanged(t *testing.T) {
+	dataDir := t.TempDir()
+	const pid = "com.plumeai.direct-acp"
+	agentID := AgentID(pid, "antigravity")
+	decl := []pluginapi.EngineDecl{{ID: "antigravity", DisplayName: "Antigravity"}}
+	// 无 process.stdio 声明的直跑引擎插件，其 cliBinaryStatDigest 为 "none"。
+	meta := EnginePluginMetaFromCapabilities("0.3.0", "sha-direct-v1", nil)
+
+	curTime := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return curTime }
+
+	// 1. 首次冷启拉取 v1 并写入磁盘缓存。
+	inv1 := newFakeEngineInvoker()
+	inv1.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v1", Name: "Direct v1"}}
+	ar1 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv1, DataDir: dataDir})
+	ar1.diskStore.nowFn = nowFn
+	if _, err := ar1.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar1.ModelsForAgent(agentID); inv1.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "direct-v1" {
+		t.Fatalf("cold start mismatch: calls=%d got=%+v", inv1.callCount(pid), got)
+	}
+
+	// 2. TTL 内（4m59s）新实例命中磁盘缓存，零插件 RPC。
+	curTime = curTime.Add(defaultNoBinaryCacheTTL - time.Second)
+	inv2 := newFakeEngineInvoker()
+	inv2.listErr[pid] = errors.New("must not invoke within TTL")
+	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
+	ar2.diskStore.nowFn = nowFn
+	if _, err := ar2.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar2.ModelsForAgent(agentID); inv2.callCount(pid) != 0 || len(got) != 1 || got[0].Model.ModelID != "direct-v1" {
+		t.Fatalf("within-TTL cache hit expected 0 RPCs: calls=%d got=%+v", inv2.callCount(pid), got)
+	}
+
+	// 3. 超过 TTL（5m）新实例缓存自动失效并重新探测，拿到新模型 direct-v2 并刷新时间戳。
+	curTime = curTime.Add(time.Second)
+	inv3 := newFakeEngineInvoker()
+	inv3.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v2", Name: "Direct v2"}}
+	ar3 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv3, DataDir: dataDir})
+	ar3.diskStore.nowFn = nowFn
+	if _, err := ar3.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar3.ModelsForAgent(agentID); inv3.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "direct-v2" {
+		t.Fatalf("expired no-binary cache must re-probe: calls=%d got=%+v", inv3.callCount(pid), got)
+	}
+
+	// 4. TTL 内收到 OnProviderChanged 立即清盘，下一次查询触发重探测。
+	inv3.mu.Lock()
+	inv3.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v3", Name: "Direct v3"}}
+	inv3.mu.Unlock()
+	ar3.OnProviderChanged(pid)
+	if got := ar3.ModelsForAgent(agentID); inv3.callCount(pid) != 2 || len(got) != 1 || got[0].Model.ModelID != "direct-v3" {
+		t.Fatalf("OnProviderChanged must invalidate immediately within TTL: calls=%d got=%+v", inv3.callCount(pid), got)
+	}
+
+	// 5. 时钟回拨（now < UpdatedAtUnix）保守判定为过期并触发重探测。
+	curTime = curTime.Add(-time.Minute)
+	inv4 := newFakeEngineInvoker()
+	inv4.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v4", Name: "Direct v4"}}
+	ar4 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv4, DataDir: dataDir})
+	ar4.diskStore.nowFn = nowFn
+	if _, err := ar4.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar4.ModelsForAgent(agentID); inv4.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "direct-v4" {
+		t.Fatalf("clock rollback must miss no-binary cache: calls=%d got=%+v", inv4.callCount(pid), got)
+	}
+}
+
+func TestBinaryDigestCacheNotExpiredByNoBinaryTTL(t *testing.T) {
+	dataDir := t.TempDir()
+	homeDir := t.TempDir()
+	binDir := filepath.Join(homeDir, "bin")
+	binName := "tracked-cli"
+	if runtime.GOOS == "windows" {
+		binName = "tracked-cli.exe"
+	}
+	writeFakeExecutable(t, binDir, binName, []byte("#!/bin/sh\necho v1\n"))
+
+	const pid = "com.example.tracked"
+	agentID := AgentID(pid, "runner")
+	decl := []pluginapi.EngineDecl{{ID: "runner", DisplayName: "Tracked"}}
+	meta := EnginePluginMeta{Version: "1.0.0", ManifestSHA256: "sha-t1", Binaries: []string{"tracked-cli"}}
+
+	curTime := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return curTime }
+
+	inv1 := newFakeEngineInvoker()
+	inv1.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "m1", Name: "M1"}}
+	ar1 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv1, DataDir: dataDir})
+	ar1.envOverride = map[string]string{"HOME": homeDir, "PATH": binDir}
+	ar1.diskStore.nowFn = nowFn
+	if _, err := ar1.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar1.ModelsForAgent(agentID); inv1.callCount(pid) != 1 || len(got) != 1 {
+		t.Fatalf("cold start mismatch: calls=%d got=%+v", inv1.callCount(pid), got)
+	}
+
+	// 携带真实 cliBinaryStatDigest 的缓存不受 5 分钟无指纹 TTL 影响，1 小时后仍命中 0 RPC。
+	curTime = curTime.Add(time.Hour)
+	inv2 := newFakeEngineInvoker()
+	inv2.listErr[pid] = errors.New("must not invoke when binary digest unchanged")
+	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
+	ar2.envOverride = map[string]string{"HOME": homeDir, "PATH": binDir}
+	ar2.diskStore.nowFn = nowFn
+	if _, err := ar2.SyncPlugin(pid, meta, decl); err != nil {
+		t.Fatal(err)
+	}
+	if got := ar2.ModelsForAgent(agentID); inv2.callCount(pid) != 0 || len(got) != 1 || got[0].Model.ModelID != "m1" {
+		t.Fatalf("binary-fingerprinted cache must remain valid beyond no-binary TTL: calls=%d got=%+v", inv2.callCount(pid), got)
+	}
+}

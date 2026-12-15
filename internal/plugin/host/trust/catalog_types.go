@@ -22,11 +22,22 @@ func CurrentPlatform() string {
 // PluginOrigin 标识插件目录的发现来源优先级层级（内置 > 环境变量 > 本地 > 市场）。
 type PluginOrigin string
 
+// OriginBuiltin 等常量定义插件目录的四个来源优先级层级。
 const (
 	OriginBuiltin PluginOrigin = "builtin"
 	OriginEnvPath PluginOrigin = "env"
 	OriginLocal   PluginOrigin = "local"
 	OriginMarket  PluginOrigin = "market"
+)
+
+// TrustSource 标识外部插件当前生效的运行信任来源，用于直跑准入审计与设置页徽标派生。
+type TrustSource string
+
+// TrustSourceOfficialKey 等常量定义外部插件的三类运行信任来源。
+const (
+	TrustSourceOfficialKey      TrustSource = "official_key"
+	TrustSourceLocalFingerprint TrustSource = "local_fingerprint"
+	TrustSourceSandboxDefault   TrustSource = "sandbox_default"
 )
 
 // PluginRoot 描述单个待扫描的外部插件目录及其来源层级。
@@ -98,6 +109,9 @@ type PluginEntry struct {
 	Phase                   RuntimePhase
 	LocalTrustPending       bool
 	ReservedPlumeAuthorized bool
+	Execution               pluginapi.ExecutionMode
+	TrustSource             TrustSource
+	DirectAuthorized        bool
 	StagedUIDir             string
 }
 
@@ -127,6 +141,9 @@ type DiscoveredPlugin struct {
 	LocalDevMode            bool
 	LocalTrustPending       bool
 	ReservedPlumeAuthorized bool
+	Execution               pluginapi.ExecutionMode
+	TrustSource             TrustSource
+	DirectAuthorized        bool
 	DisabledCode            pluginapi.Code
 	DisabledReason          string
 }

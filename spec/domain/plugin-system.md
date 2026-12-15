@@ -12,7 +12,9 @@ Plume 采用纯契约内置插件与外部插件同构 v2（Node/Go 双轨、双
 
 ### 2. 三道安全防线（生产硬红线）
 
-- **OS 硬沙箱不可降级**：`SandboxLauncher.Launch` 是启动外部插件的唯一入口。任一平台缺少满足策略的 OS 隔离后端（macOS Seatbelt / Linux `bwrap` + 零 cgo 内嵌 seccomp-bpf / Windows AppContainer + Restricted Token + Job Object）时，生产装配固定注入拒绝型 `DenySandboxLauncher`，在首条指令前返回 `isolation_unavailable`、零 PID，**绝不以普通 `exec.Command` 降级**。
+- **OS 硬沙箱默认不降级 + 受限可信直跑**：
+  - 默认（`execution: "sandbox"` 或省略）外部插件必须经 `SandboxLauncher.Launch` 在 OS 硬沙箱内启动（macOS Seatbelt / Linux `bwrap` + 零 cgo 内嵌 seccomp-bpf / Windows AppContainer + Restricted Token + Job Object）；缺少满足策略的隔离后端时生产装配固定注入拒绝型 `DenySandboxLauncher`，在首条指令前返回 `isolation_unavailable`、零 PID，**绝不以普通 `exec.Command` 降级**。普通外部插件经 `process.stdio` 代理拉起子进程时由宿主强制套用 OS 隔离（拒绝 `sandboxMode: "none"` 逃逸，无可用隔离后端则 fail-closed）。
+  - **受限可信直跑通道**：仅当插件声明 `execution: "direct"` 且满足双轨准入之一时，由宿主单点选择器放行至 `DirectLauncher`（绝不静默降级为沙箱运行）：① 经编译期内置官方 Ed25519 根密钥（`plume-official-v2`，`AllowDirectExecution: true`；外部追加 Keyring 强制清零）验签通过；② 无签名本地/开发路径插件经用户审阅显式批准 `AllowDirect` 并绑定完整四元组指纹（`OriginDir`、`ManifestSHA256`、`ArtifactSHA256`、`UIAssetsDigest`，**严禁叠加 `DevMode`**，任意文件变更即失效挂起）。`DirectLauncher` 仅执行宿主私有只读 staging 校验产物、剥离 `DYLD_*`/`LD_*`/`NODE_OPTIONS`/`BASH_ENV`/`ENV`/`IFS` 等注入类环境变量并补齐回环 `NO_PROXY`，通过 Unix 单进程组（Linux 附 `Pdeathsig`）/ Windows `KILL_ON_JOB_CLOSE` Job Object 原子回收整棵子进程树。
 - **来源与完整性校验**：
   - 四级发现优先级：内置 > `PLUME_PLUGIN_PATHS` > `<DataDir>/local-plugins` > `<DataDir>/plugins`，保留 `Origin` 与 `Shadows` 遮蔽回落。
   - 市场轨道强制校验正式发行 Ed25519 Keyring 与不可复活吊销表，严禁内嵌 RFC 8032 或测试公钥。

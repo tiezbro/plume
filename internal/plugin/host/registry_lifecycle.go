@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -260,13 +261,27 @@ func (h *Host) ServiceConflicts() map[string]string {
 	return out
 }
 
-// ApproveLocalTrust 在用户显式审阅权限后将本地/开发插件的目录与摘要指纹写入 trusted-local.json 并刷新目录使其就绪。
-func (h *Host) ApproveLocalTrust(ctx context.Context, pluginID string, devMode bool) error {
+// LocalTrustApproveOptions 描述用户批准本地或开发路径插件指纹信任时的模式选项与防 TOCTOU 快照。
+// AllowDirect 与 DevMode 互斥；Expected* 非空字段须与当前候选目录及三份摘要严格一致，防止审阅后被掉包。
+type LocalTrustApproveOptions struct {
+	DevMode          bool
+	AllowDirect      bool
+	ExpectedDir      string
+	ExpectedManifest string
+	ExpectedArtifact string
+	ExpectedUIAssets string
+}
+
+// ApproveLocalTrust 在用户显式审阅权限与指纹后将本地/开发插件写入 trusted-local.json 并刷新目录使其就绪。
+func (h *Host) ApproveLocalTrust(ctx context.Context, pluginID string, opts LocalTrustApproveOptions) error {
 	if h == nil || h.closed.Load() {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
 	if h.localTrust == nil {
 		return pluginapi.NewError(pluginapi.CodePermissionDenied, "local trust store is not configured")
+	}
+	if opts.AllowDirect && opts.DevMode {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "direct execution cannot be combined with devMode")
 	}
 	id := strings.TrimSpace(pluginID)
 	if id == "" {
@@ -299,6 +314,9 @@ func (h *Host) ApproveLocalTrust(ctx context.Context, pluginID string, devMode b
 		}
 		return pluginapi.NewError(code, "plugin manifest failed validation and cannot be approved")
 	}
+	if snap.Manifest.EffectiveExecution() == pluginapi.ExecutionDirect && !opts.AllowDirect {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "direct execution plugin requires explicit AllowDirect approval")
+	}
 
 	artifactSHA := snap.ArtifactSHA256
 	if artifactSHA == "" {
@@ -316,6 +334,9 @@ func (h *Host) ApproveLocalTrust(ctx context.Context, pluginID string, devMode b
 		}
 		uiDigest = d
 	}
+	if err := verifyLocalApproveSnapshot(snap.DirPath, snap.ManifestSHA256, artifactSHA, uiDigest, opts); err != nil {
+		return err
+	}
 
 	granted := make([]string, 0, len(snap.Manifest.Capabilities))
 	for _, cg := range snap.Manifest.Capabilities {
@@ -327,7 +348,8 @@ func (h *Host) ApproveLocalTrust(ctx context.Context, pluginID string, devMode b
 		ManifestSHA256: snap.ManifestSHA256,
 		ArtifactSHA256: artifactSHA,
 		UIAssetsDigest: uiDigest,
-		DevMode:        devMode,
+		DevMode:        opts.DevMode,
+		AllowDirect:    opts.AllowDirect,
 		GrantedCaps:    granted,
 		ApprovedAt:     h.clock.Now().UTC().Format(time.RFC3339),
 	}
@@ -336,6 +358,33 @@ func (h *Host) ApproveLocalTrust(ctx context.Context, pluginID string, devMode b
 	}
 	_, err := h.Refresh(ctx)
 	return err
+}
+
+func verifyLocalApproveSnapshot(dirPath, manifestSHA, artifactSHA, uiDigest string, opts LocalTrustApproveOptions) error {
+	if wantDir := strings.TrimSpace(opts.ExpectedDir); wantDir != "" && !sameLocalApproveDir(wantDir, dirPath) {
+		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
+	}
+	if wantMan := strings.TrimSpace(opts.ExpectedManifest); wantMan != "" && !strings.EqualFold(wantMan, manifestSHA) {
+		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
+	}
+	if wantArt := strings.TrimSpace(opts.ExpectedArtifact); wantArt != "" && !strings.EqualFold(wantArt, artifactSHA) {
+		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
+	}
+	if wantUI := strings.TrimSpace(opts.ExpectedUIAssets); wantUI != "" && !strings.EqualFold(wantUI, uiDigest) {
+		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
+	}
+	return nil
+}
+
+func sameLocalApproveDir(want, got string) bool {
+	cleanWant := filepath.Clean(strings.TrimSpace(want))
+	cleanGot := filepath.Clean(strings.TrimSpace(got))
+	if cleanWant == cleanGot {
+		return true
+	}
+	realWant, err1 := filepath.EvalSymlinks(cleanWant)
+	realGot, err2 := filepath.EvalSymlinks(cleanGot)
+	return err1 == nil && err2 == nil && filepath.Clean(realWant) == filepath.Clean(realGot)
 }
 
 // RevokeLocalTrust 撤销指定本地/开发插件的指纹信任并立即刷新宿主回收其运行实例。

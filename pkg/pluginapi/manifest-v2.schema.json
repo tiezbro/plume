@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:plume:pluginapi:v2:manifest",
-  "title": "Plume plugin manifest 2.2",
+  "title": "Plume plugin manifest 2.3",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -39,6 +39,7 @@
       }
     },
     "runtime": { "enum": ["node", "native-bin"] },
+    "execution": { "enum": ["sandbox", "direct"] },
     "artifacts": {
       "type": "object",
       "minProperties": 1,

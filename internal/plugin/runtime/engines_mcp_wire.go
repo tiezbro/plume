@@ -34,6 +34,9 @@ func (rt *Runtime) initMCPBridge() {
 			return rt.host.HoldEngineTurnActivity(pluginID, turnID)
 		},
 	})
+	if rt.capRouter != nil {
+		rt.capRouter.SetMCPTurnRouteChecker(rt.mcpBridge.HasActiveTurnRoute)
+	}
 }
 
 func (rt *Runtime) closeMCPBridge() {

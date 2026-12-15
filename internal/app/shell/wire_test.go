@@ -198,8 +198,9 @@ type fakePluginEngineBackend struct {
 func (f *fakePluginEngineBackend) ResolveEngineProvider(agentID string) (string, string, bool) {
 	return "plug." + agentID, "eng." + agentID, true
 }
-func (f *fakePluginEngineBackend) BindTurnToolContext(string, *agent.ToolContext) {}
-func (f *fakePluginEngineBackend) UnbindTurnToolContext(string)                   {}
+func (f *fakePluginEngineBackend) BindTurnToolContext(string, string, string, uint64, *agent.ToolContext) {
+}
+func (f *fakePluginEngineBackend) UnbindTurnToolContext(string) {}
 func (f *fakePluginEngineBackend) RunEngineTurn(_ context.Context, pid string, in pluginapi.EngineTurnRequest, onEv func(pluginapi.EngineTurnEvent)) (pluginapi.EngineTurnResult, error) {
 	f.lastPluginID = pid
 	f.lastInput = in

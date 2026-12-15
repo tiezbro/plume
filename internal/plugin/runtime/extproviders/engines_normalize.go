@@ -72,7 +72,7 @@ func (r *AgentRegistry) pluginFingerprint(pid string, meta EnginePluginMeta) eng
 	envOverride := r.envOverride
 	r.mu.RUnlock()
 
-	digest := "none"
+	digest := engineCatalogNoBinaryDigest
 	if len(meta.Binaries) > 0 {
 		digest = computeCLIBinaryStatDigest(meta.Binaries, meta.SearchHints, goos, envOverride)
 	}

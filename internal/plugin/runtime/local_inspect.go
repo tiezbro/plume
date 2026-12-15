@@ -26,6 +26,7 @@ type LocalInspectResult struct {
 	Version         string
 	Description     string
 	Runtime         string
+	Execution       string
 	ProtocolVersion int
 	Observe         string
 	Manage          string
@@ -78,8 +79,9 @@ func InspectLocalDir(dir string) (LocalInspectResult, error) {
 	}
 
 	// 复用宿主 OriginLocal 完整性核验（内部直接执行清单解析、防软链及 trust.VerifyArtifactFile / trust.VerifyUIAssets）。
+	// 对无签 execution="direct" 本地插件，若仅因待用户审批返回 LocalTrustPending 且产物摘要已完成校验，放行进入审阅弹窗。
 	verified, verifyErr := pluginhost.NewVerifier().VerifyForOrigin(pluginhost.OriginLocal, cleanDir, rawManifest, nil, pluginhost.TrustPolicy{})
-	if verifyErr != nil {
+	if verifyErr != nil && !(pluginhost.IsLocalTrustPendingErr(verifyErr) && verified.ArtifactSHA256 != "") {
 		return LocalInspectResult{}, verifyErr
 	}
 	if verified.ArtifactSHA256 == "" {
@@ -100,6 +102,7 @@ func InspectLocalDir(dir string) (LocalInspectResult, error) {
 		Version:         manifest.Version,
 		Description:     manifest.Description,
 		Runtime:         string(manifest.Runtime),
+		Execution:       string(manifest.EffectiveExecution()),
 		ProtocolVersion: manifest.ManifestVersion,
 		Observe:         string(manifest.Observe),
 		Manage:          string(manifest.Manage),

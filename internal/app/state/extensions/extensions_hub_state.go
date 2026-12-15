@@ -60,6 +60,7 @@ type LocalPluginPreview struct {
 	DisplayName     string
 	Description     string
 	Runtime         string
+	Execution       string
 	ProtocolVersion int
 	Capabilities    []LocalPluginCapPreview
 	NetworkDomains  []string

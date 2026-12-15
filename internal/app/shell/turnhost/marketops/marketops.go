@@ -27,7 +27,7 @@ type Deps struct {
 	DeleteMCPServer              func(*state.App, string) error
 	RefreshPlugins               func(context.Context) error
 	InspectLocalDir              func(dir string) (LocalInspectInfo, error)
-	ApproveLocalTrust            func(ctx context.Context, pluginID string, devMode bool) error
+	ApproveLocalTrust            func(ctx context.Context, pluginID string, opts LocalTrustApproveOptions) error
 	RevokeLocalTrust             func(ctx context.Context, pluginID string) error
 	OnPluginUninstalled          func(pluginID string)
 	SyncHubState                 func()

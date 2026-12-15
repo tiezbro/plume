@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -193,7 +191,7 @@ func (p *externalPlugin) runSingleflightStart(
 			return nil, derr
 		}
 		var lerr *pluginapi.Error
-		child, lerr = p.launchSandboxProcess(callerCtx, callCtx, startCtx, snap, img, childTmp, pluginDataDir, nodeBinPath, startDone, isProbe)
+		child, lerr = p.launchExternalProcess(callerCtx, callCtx, startCtx, snap, img, childTmp, pluginDataDir, nodeBinPath, startDone, isProbe)
 		if lerr != nil {
 			return nil, lerr
 		}
@@ -279,6 +277,7 @@ func (p *externalPlugin) claimStartingCandidate(
 	p.startingKeyID = snap.KeyID
 	p.startingUnsigned = snap.Unsigned
 	p.startingLocalTrust = snap.LocalTrusted
+	p.startingExecution = effectiveCandidateExecution(&snap)
 	p.startingDirPath = snap.DirPath
 	p.startingManifestSHA = snap.ManifestSHA256
 	p.startingArtifactSHA = snap.ArtifactSHA256
@@ -433,103 +432,6 @@ func (p *externalPlugin) resolveManagedNodeBinary(
 		return "", pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "managed node binary path is empty")
 	}
 	return resolved, nil
-}
-
-func (p *externalPlugin) prepareLaunchDirs(
-	callerCtx, callCtx, startCtx context.Context,
-	startDone chan struct{},
-	isProbe bool,
-) (childTmp, pluginDataDir string, perr *pluginapi.Error) {
-	h := p.host
-	tmpBase := filepath.Join(h.cfg.StagingDir, ".tmp")
-	if err := os.MkdirAll(tmpBase, 0o700); err != nil {
-		p.finishOwnedStart(startDone, isProbe, fmt.Sprintf("tmp:%s:%d", p.id, h.clock.Now().UnixNano()))
-		return "", "", pluginapi.NewError(pluginapi.CodeHandlerError, fmt.Sprintf("failed to create isolated temp base dir: %v", err))
-	}
-	childTmp, err := os.MkdirTemp(tmpBase, "run-*")
-	if err != nil {
-		p.finishOwnedStart(startDone, isProbe, fmt.Sprintf("tmp:%s:%d", p.id, h.clock.Now().UnixNano()))
-		return "", "", pluginapi.NewError(pluginapi.CodeHandlerError, "failed to create isolated temp dir")
-	}
-	if h.cfg.DataDir != "" {
-		pluginDataDir = filepath.Join(h.cfg.DataDir, "plugin-data", p.id)
-		if err := os.MkdirAll(pluginDataDir, 0o700); err != nil {
-			_ = os.RemoveAll(childTmp)
-			p.finishOwnedStart(startDone, isProbe, fmt.Sprintf("datadir:%s:%d", p.id, h.clock.Now().UnixNano()))
-			return "", "", pluginapi.NewError(pluginapi.CodeHandlerError, fmt.Sprintf("failed to create plugin data dir: %v", err))
-		}
-	}
-	if errors.Is(callerCtx.Err(), context.Canceled) {
-		_ = os.RemoveAll(childTmp)
-		p.finishOwnedStart(startDone, isProbe, "")
-		return "", "", pluginapi.NewError(pluginapi.CodeCancelled, "request cancelled before launch")
-	}
-	if h.closed.Load() || startCtx.Err() != nil {
-		_ = os.RemoveAll(childTmp)
-		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-			p.finishOwnedStart(startDone, isProbe, fmt.Sprintf("dl:%s:%d", p.id, h.clock.Now().UnixNano()))
-			return "", "", pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "startup deadline exceeded")
-		}
-		p.finishOwnedStart(startDone, isProbe, "")
-		return "", "", pluginapi.NewError(pluginapi.CodeProcessExited, "plugin startup aborted")
-	}
-	return childTmp, pluginDataDir, nil
-}
-
-func (p *externalPlugin) launchSandboxProcess(
-	callerCtx, callCtx, startCtx context.Context,
-	snap trust.DiscoveredPlugin,
-	img VerifiedImage,
-	childTmp, pluginDataDir, nodeBinPath string,
-	startDone chan struct{},
-	isProbe bool,
-) (Child, *pluginapi.Error) {
-	h := p.host
-	memMB := pluginapi.DefaultMemoryMB
-	if snap.Manifest.Limits != nil && snap.Manifest.Limits.MaxMemoryMB > 0 {
-		memMB = snap.Manifest.Limits.MaxMemoryMB
-		if memMB > pluginapi.MaxMemoryMB {
-			memMB = pluginapi.MaxMemoryMB
-		}
-	}
-
-	h.launchAttempts.Add(1)
-	child, err := h.launcher.Launch(startCtx, img, LaunchPolicy{
-		PluginID:       p.id,
-		Generation:     img.Generation,
-		Runtime:        img.Runtime,
-		TempDir:        childTmp,
-		PluginDataDir:  pluginDataDir,
-		NodeBinaryPath: nodeBinPath,
-		Locale:         h.CurrentLocale(),
-		MaxMemoryBytes: int64(memMB) * 1024 * 1024,
-		MaxOpenFiles:   128,
-		AllowNetwork:   false,
-		AllowSubprocs:  false,
-	})
-	if err == nil {
-		return child, nil
-	}
-	_ = os.RemoveAll(childTmp)
-	if errors.Is(callerCtx.Err(), context.Canceled) {
-		p.finishOwnedStart(startDone, isProbe, "")
-		return nil, pluginapi.NewError(pluginapi.CodeCancelled, "launch cancelled by caller")
-	}
-	if h.closed.Load() {
-		p.finishOwnedStart(startDone, isProbe, "")
-		return nil, pluginapi.NewError(pluginapi.CodeProcessExited, "host closed during launch")
-	}
-	if startCtx.Err() != nil && callCtx.Err() == nil {
-		p.finishOwnedStart(startDone, isProbe, "")
-		return nil, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin startup aborted")
-	}
-	perr := transport.ToHostPluginErr(err, pluginapi.CodeIsolationUnavailable)
-	if perr.Code == pluginapi.CodeIsolationUnavailable || perr.Code == pluginapi.CodeUntrusted || perr.Code == pluginapi.CodeInvalidManifest {
-		p.finishOwnedStart(startDone, isProbe, "")
-		return nil, perr
-	}
-	p.finishOwnedStart(startDone, isProbe, fmt.Sprintf("launch:%s:%d", p.id, h.clock.Now().UnixNano()))
-	return nil, perr
 }
 
 func resolveRequestedToolConcurrency(snap trust.DiscoveredPlugin) int {

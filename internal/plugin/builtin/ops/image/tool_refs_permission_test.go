@@ -39,7 +39,7 @@ func TestWorkspaceRefValidationBlocksNonImagesAndSpoofedMagic(t *testing.T) {
 		}),
 		plugintest.WithApproveHandler(func(_ context.Context, _ pluginsdk.ApproveRequest) (pluginsdk.ApproveResult, error) {
 			approveCalls.Add(1)
-			return pluginsdk.ApproveResult{Approved: false}, nil
+			return pluginsdk.ApproveResult{Decision: pluginsdk.ApproveDecisionDenied}, nil
 		}),
 		plugintest.WithCapabilityHandler(pluginapi.CapModelImage, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
 			modelHits.Add(1)
@@ -96,7 +96,11 @@ func TestOutsideWorkspaceAndSensitiveRefsRequireExplicitApproval(t *testing.T) {
 			seenApprovals = append(seenApprovals, req)
 			approved := allowApproval
 			mu.Unlock()
-			return pluginsdk.ApproveResult{Approved: approved}, nil
+			decision := pluginsdk.ApproveDecisionDenied
+			if approved {
+				decision = pluginsdk.ApproveDecisionAllowOnce
+			}
+			return pluginsdk.ApproveResult{Decision: decision}, nil
 		}),
 		plugintest.WithCapabilityHandler(pluginapi.CapWorkspaceRead, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
 			var in struct {
@@ -166,9 +170,14 @@ func TestOutsideWorkspaceAndSensitiveRefsRequireExplicitApproval(t *testing.T) {
 	if len(seenApprovals) != len(outsidePaths)+len(secretPaths) {
 		t.Fatalf("unexpected approval count: got %d, want %d", len(seenApprovals), len(outsidePaths)+len(secretPaths))
 	}
+	for i := 0; i < len(outsidePaths); i++ {
+		if seenApprovals[i].Op != pluginsdk.ApproveOpConfirm || seenApprovals[i].ForceHuman || !seenApprovals[i].AllowAlways {
+			t.Fatalf("outside path approval must set Op=confirm, ForceHuman=false, AllowAlways=true, got %+v", seenApprovals[i])
+		}
+	}
 	for i := len(outsidePaths); i < len(seenApprovals); i++ {
-		if seenApprovals[i].AllowAlways || seenApprovals[i].Risk != "high" {
-			t.Fatalf("secret path approval must set AllowAlways=false and Risk=high, got %+v", seenApprovals[i])
+		if seenApprovals[i].Op != pluginsdk.ApproveOpConfirm || !seenApprovals[i].ForceHuman || seenApprovals[i].AllowAlways {
+			t.Fatalf("secret path approval must set Op=confirm, ForceHuman=true, AllowAlways=false, got %+v", seenApprovals[i])
 		}
 	}
 	mu.Unlock()

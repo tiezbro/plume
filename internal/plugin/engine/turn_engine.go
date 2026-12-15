@@ -64,7 +64,7 @@ type TurnEngine interface {
 // Runner 解耦 plugin/engine 与插件运行时，直接共享 pkg/pluginapi 零依赖值类型，杜绝中间镜像胶水。
 type Runner interface {
 	ResolveEngine(agentID string) (pluginID, engineID string, ok bool)
-	BindTurnToolContext(turnID string, tc *agent.ToolContext)
+	BindTurnToolContext(turnID, pluginID, engineID string, instanceGen uint64, tc *agent.ToolContext)
 	UnbindTurnToolContext(turnID string)
 	RunEngineTurn(ctx context.Context, pluginID string, req pluginapi.EngineTurnRequest, onEvent func(pluginapi.EngineTurnEvent)) (pluginapi.EngineTurnResult, error)
 	SteerEngineTurn(ctx context.Context, pluginID string, req pluginapi.EngineTurnSteerRequest) (accepted bool, message string, err error)
@@ -293,7 +293,7 @@ func (e *DefaultHarnessEngine) OnSessionDeleted(_ context.Context, _ string) err
 // RuntimeBackend 抽象 *pluginruntime.Runtime 暴露的外部引擎底层能力，零中间结构体直接复用 pkg/pluginapi 值类型。
 type RuntimeBackend interface {
 	ResolveEngineProvider(agentID string) (string, string, bool)
-	BindTurnToolContext(turnID string, tc *agent.ToolContext)
+	BindTurnToolContext(turnID, pluginID, engineID string, instanceGen uint64, tc *agent.ToolContext)
 	UnbindTurnToolContext(turnID string)
 	RunEngineTurn(ctx context.Context, pluginID string, req pluginapi.EngineTurnRequest, onEvent func(pluginapi.EngineTurnEvent)) (pluginapi.EngineTurnResult, error)
 	SteerEngineTurn(ctx context.Context, pluginID string, req pluginapi.EngineTurnSteerRequest) (bool, string, error)
@@ -345,8 +345,8 @@ func NewRuntimeRunnerFromBackend(b RuntimeBackend) Runner {
 func (r *RuntimeRunner) ResolveEngine(agentID string) (string, string, bool) {
 	return r.rt.ResolveEngineProvider(agentID)
 }
-func (r *RuntimeRunner) BindTurnToolContext(id string, tc *agent.ToolContext) {
-	r.rt.BindTurnToolContext(id, tc)
+func (r *RuntimeRunner) BindTurnToolContext(id, pluginID, engineID string, instanceGen uint64, tc *agent.ToolContext) {
+	r.rt.BindTurnToolContext(id, pluginID, engineID, instanceGen, tc)
 }
 func (r *RuntimeRunner) UnbindTurnToolContext(id string) { r.rt.UnbindTurnToolContext(id) }
 func (r *RuntimeRunner) ClearPluginSessionStore(ctx context.Context, sid string) error {

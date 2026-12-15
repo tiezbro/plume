@@ -271,12 +271,19 @@ func (rt *Runtime) CancelEngineTurn(pluginID, turnID, sessionID, reason string) 
 	})
 }
 
-// BindTurnToolContext 将外部引擎回合的 *agent.ToolContext 登记到能力路由器，使审批与人工提问路由可按 turnID 定位会话。
-func (rt *Runtime) BindTurnToolContext(turnID string, tc *agent.ToolContext) {
+// BindTurnToolContext 将外部引擎回合的 *agent.ToolContext 及权威身份上下文登记到能力路由器，
+// 使审批与人工提问路由可按 turnID 严格核验插件归属、引擎级命名空间与实例代际。
+func (rt *Runtime) BindTurnToolContext(turnID, pluginID, engineID string, instanceGen uint64, tc *agent.ToolContext) {
 	if rt == nil || rt.capRouter == nil {
 		return
 	}
-	rt.capRouter.BindCall(turnID, tc)
+	pid := strings.TrimSpace(pluginID)
+	if instanceGen == 0 && pid != "" && rt.host != nil {
+		if gen, ok := rt.host.InstanceGen(pid); ok {
+			instanceGen = gen
+		}
+	}
+	rt.capRouter.BindCall(turnID, pid, engineID, instanceGen, tc)
 }
 
 // UnbindTurnToolContext 在外部引擎回合结束时解除对应的 *agent.ToolContext 绑定。

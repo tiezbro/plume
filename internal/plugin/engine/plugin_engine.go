@@ -210,7 +210,11 @@ func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req age
 	runner := e.cfg.Runner
 	tc := BuildToolContext(ctx, turnID, store, k, e.cfg.Deps.ScratchMgr, req, effReadOnly)
 	tc.DisableAlwaysAllow = ShouldDisableAlwaysAllow(e.cfg.Capabilities, req.PermissionTightened)
-	runner.BindTurnToolContext(turnID, tc)
+	var instGen uint64
+	if gp, ok := runner.(InstanceGenProvider); ok && gp != nil {
+		instGen = gp.InstanceGen(pluginID)
+	}
+	runner.BindTurnToolContext(turnID, pluginID, engineID, instGen, tc)
 	defer runner.UnbindTurnToolContext(turnID)
 	var mcpServers []pluginapi.EngineMCPServer
 	unbindMCP := func() {}

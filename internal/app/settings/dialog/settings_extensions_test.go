@@ -15,6 +15,7 @@ import (
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/app/state/kit"
 	toolsext "plume/internal/core/agent/tools/ext"
 	coremarket "plume/internal/core/commands/market"
 	corememory "plume/internal/core/commands/memory"
@@ -691,5 +692,65 @@ func TestPluginNativeSettingsChildOverlayGuardBlocksSettingsClose(t *testing.T) 
 		if HasSettingsChildOverlay(app, host) {
 			t.Fatalf("section %q 子弹层关闭后 HasSettingsChildOverlay 应返回 false", tc.sec)
 		}
+	}
+}
+
+func TestPluginsHostWiresLocalDirectTrustCallbacks(t *testing.T) {
+	app := newNarrowSettingsApp(t)
+
+	// 1. 未注入直跑审批/吊销契约时保持 nil，避免详情页渲染不可用按钮。
+	bare := newView(app, &Host{Plugins: &PluginSlotsHost{}})
+	if bareHost := bare.pluginsHost(); bareHost.ApproveLocalDirect != nil || bareHost.RevokeLocalTrust != nil {
+		t.Fatalf("未提供契约时 ApproveLocalDirect/RevokeLocalTrust 应保持 nil")
+	}
+
+	// 2. 注入契约后须正确委派并在成功后通知 DomainPlugins 与 DomainSettings；错误透传不吞。
+	var approvedID, revokedID string
+	wantErr := errors.New("digest changed")
+	failApprove := false
+	host := &Host{
+		Plugins: &PluginSlotsHost{
+			ApproveLocalDirect: func(id string) error {
+				approvedID = id
+				if failApprove {
+					return wantErr
+				}
+				return nil
+			},
+			RevokeLocalTrust: func(id string) error {
+				revokedID = id
+				return nil
+			},
+		},
+	}
+	v := newView(app, host)
+	ph := v.pluginsHost()
+	if ph.ApproveLocalDirect == nil || ph.RevokeLocalTrust == nil {
+		t.Fatal("已注入直跑审批/吊销契约时 pluginsHost 必须透传两个回调")
+	}
+
+	prevPlugins := app.Signals.Signal(kit.DomainPlugins).Peek()
+	prevSettings := app.Signals.Signal(kit.DomainSettings).Peek()
+	if err := ph.ApproveLocalDirect("vendor.direct"); err != nil {
+		t.Fatalf("ApproveLocalDirect unexpected err: %v", err)
+	}
+	if approvedID != "vendor.direct" || app.Signals.Signal(kit.DomainPlugins).Peek() <= prevPlugins || app.Signals.Signal(kit.DomainSettings).Peek() <= prevSettings {
+		t.Fatalf("ApproveLocalDirect 未透传或未刷新信号：id=%q plugins=%d->%d settings=%d->%d",
+			approvedID, prevPlugins, app.Signals.Signal(kit.DomainPlugins).Peek(), prevSettings, app.Signals.Signal(kit.DomainSettings).Peek())
+	}
+
+	prevPlugins = app.Signals.Signal(kit.DomainPlugins).Peek()
+	prevSettings = app.Signals.Signal(kit.DomainSettings).Peek()
+	if err := ph.RevokeLocalTrust("vendor.direct"); err != nil {
+		t.Fatalf("RevokeLocalTrust unexpected err: %v", err)
+	}
+	if revokedID != "vendor.direct" || app.Signals.Signal(kit.DomainPlugins).Peek() <= prevPlugins || app.Signals.Signal(kit.DomainSettings).Peek() <= prevSettings {
+		t.Fatalf("RevokeLocalTrust 未透传或未刷新信号：id=%q plugins=%d->%d settings=%d->%d",
+			revokedID, prevPlugins, app.Signals.Signal(kit.DomainPlugins).Peek(), prevSettings, app.Signals.Signal(kit.DomainSettings).Peek())
+	}
+
+	failApprove = true
+	if err := ph.ApproveLocalDirect("vendor.direct"); !errors.Is(err, wantErr) {
+		t.Fatalf("ApproveLocalDirect 失败时应原样透传错误，got=%v", err)
 	}
 }

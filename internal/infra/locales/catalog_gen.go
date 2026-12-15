@@ -44917,6 +44917,102 @@ func (msgs Messages) SettingsPluginsAutoUpdateDetail() string {
 	return Catalog.Format(msgs.locale, "settingsPluginsAutoUpdateDetail", nil)
 }
 
+// SettingsPluginsExecOfficialDirect says "官方可信 · 直跑"
+// in the language the app shows.
+func SettingsPluginsExecOfficialDirect() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsExecOfficialDirect() })
+}
+
+// SettingsPluginsExecOfficialDirect says "官方可信 · 直跑"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsExecOfficialDirect() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsExecOfficialDirect", nil)
+}
+
+// SettingsPluginsExecLocalDirect says "本地已信任 · 直跑"
+// in the language the app shows.
+func SettingsPluginsExecLocalDirect() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsExecLocalDirect() })
+}
+
+// SettingsPluginsExecLocalDirect says "本地已信任 · 直跑"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsExecLocalDirect() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsExecLocalDirect", nil)
+}
+
+// SettingsPluginsExecDirectPending says "直跑 · 待授权"
+// in the language the app shows.
+func SettingsPluginsExecDirectPending() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsExecDirectPending() })
+}
+
+// SettingsPluginsExecDirectPending says "直跑 · 待授权"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsExecDirectPending() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsExecDirectPending", nil)
+}
+
+// SettingsPluginsExecSandbox says "系统沙箱隔离"
+// in the language the app shows.
+func SettingsPluginsExecSandbox() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsExecSandbox() })
+}
+
+// SettingsPluginsExecSandbox says "系统沙箱隔离"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsExecSandbox() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsExecSandbox", nil)
+}
+
+// SettingsPluginsDirectTrustApprove says "信任并允许直跑"
+// in the language the app shows.
+func SettingsPluginsDirectTrustApprove() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsDirectTrustApprove() })
+}
+
+// SettingsPluginsDirectTrustApprove says "信任并允许直跑"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsDirectTrustApprove() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsDirectTrustApprove", nil)
+}
+
+// SettingsPluginsDirectTrustApproveHint says "绑定当前完整文件指纹，允许此本地插件在无 OS …"
+// in the language the app shows.
+func SettingsPluginsDirectTrustApproveHint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsDirectTrustApproveHint() })
+}
+
+// SettingsPluginsDirectTrustApproveHint says "绑定当前完整文件指纹，允许此本地插件在无 OS …"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsDirectTrustApproveHint() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsDirectTrustApproveHint", nil)
+}
+
+// SettingsPluginsDirectTrustRevoke says "撤销本地信任"
+// in the language the app shows.
+func SettingsPluginsDirectTrustRevoke() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsDirectTrustRevoke() })
+}
+
+// SettingsPluginsDirectTrustRevoke says "撤销本地信任"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsDirectTrustRevoke() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsDirectTrustRevoke", nil)
+}
+
+// SettingsPluginsDirectTrustWarn says "此本地插件声明以直跑模式运行（无 OS …"
+// in the language the app shows.
+func SettingsPluginsDirectTrustWarn() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsDirectTrustWarn() })
+}
+
+// SettingsPluginsDirectTrustWarn says "此本地插件声明以直跑模式运行（无 OS …"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsDirectTrustWarn() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsDirectTrustWarn", nil)
+}
+
 // ExtMarketDetailToggleLabel says "启用插件"
 // in the language the app shows.
 func ExtMarketDetailToggleLabel() string {

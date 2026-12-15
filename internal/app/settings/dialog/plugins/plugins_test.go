@@ -796,3 +796,280 @@ func TestPluginsSettingsDesiredEnabledFaultedSwitchStaysOn(t *testing.T) {
 	}
 	assertNoReactiveIssues(t, tester)
 }
+
+func TestPluginsSettingsExecutionBadgesAndDynamicRefresh(t *testing.T) {
+	// 1. 验证中英文双语下 4 种执行模式与可信来源组合的徽标文案与语义色映射。
+	for _, lang := range []string{"zh-Hans", "en"} {
+		m := locales.In(lang)
+		cases := []struct {
+			name     string
+			item     stateplugins.PluginOverview
+			wantText string
+			wantTone display.BadgeTone
+		}{
+			{
+				name:     "official-direct",
+				item:     stateplugins.PluginOverview{Execution: "direct", TrustSource: "official_key"},
+				wantText: m.SettingsPluginsExecOfficialDirect(),
+				wantTone: display.BadgeInfo,
+			},
+			{
+				name:     "local-direct",
+				item:     stateplugins.PluginOverview{Execution: "direct", TrustSource: "local_fingerprint"},
+				wantText: m.SettingsPluginsExecLocalDirect(),
+				wantTone: display.BadgeWarning,
+			},
+			{
+				name:     "pending-direct",
+				item:     stateplugins.PluginOverview{Execution: "direct", TrustSource: "sandbox_default", LocalTrustPending: true},
+				wantText: m.SettingsPluginsExecDirectPending(),
+				wantTone: display.BadgeWarning,
+			},
+			{
+				name:     "sandbox-explicit",
+				item:     stateplugins.PluginOverview{Execution: "sandbox", TrustSource: "sandbox_default"},
+				wantText: m.SettingsPluginsExecSandbox(),
+				wantTone: display.BadgeNeutral,
+			},
+			{
+				name:     "sandbox-default-empty",
+				item:     stateplugins.PluginOverview{},
+				wantText: m.SettingsPluginsExecSandbox(),
+				wantTone: display.BadgeNeutral,
+			},
+		}
+		for _, tc := range cases {
+			gotText, gotTone := externalExecutionBadge(tc.item, m)
+			if gotText != tc.wantText || gotTone != tc.wantTone {
+				t.Fatalf("[%s] externalExecutionBadge(%s) = (%q, %v), want (%q, %v)", lang, tc.name, gotText, gotTone, tc.wantText, tc.wantTone)
+			}
+		}
+	}
+
+	// 2. 验证列表页、二级详情页运行等级徽标渲染，以及 TrustSource 变更后通过 pluginTitleKey 实时刷新。
+	m := locales.In("zh-Hans")
+	st := NewState()
+	localTrustSource := ""
+	localPending := true
+	host := Host{
+		Reduced: true,
+		Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+			return []stateplugins.PluginOverview{
+				{
+					ID:             "com.plumeai.acp",
+					Name:           "ACP Official",
+					Version:        "0.3.0",
+					Source:         stateplugins.SourceExternal,
+					Origin:         "market",
+					Runtime:        "native-bin",
+					Execution:      "direct",
+					TrustSource:    "official_key",
+					Status:         stateplugins.StatusEnabled,
+					DesiredEnabled: true,
+					Phase:          "ready",
+					HasSettings:    true,
+				},
+				{
+					ID:                "vendor.local-direct",
+					Name:              "Local Direct Engine",
+					Version:           "0.1.0",
+					Source:            stateplugins.SourceExternal,
+					Origin:            "local",
+					Runtime:           "native-bin",
+					Execution:         "direct",
+					TrustSource:       localTrustSource,
+					LocalTrustPending: localPending,
+					Status:            stateplugins.StatusUnavailable,
+					Phase:             "faulted",
+				},
+				{
+					ID:             "vendor.market-sbx",
+					Name:           "Market Sandboxed Tool",
+					Version:        "1.0.0",
+					Source:         stateplugins.SourceExternal,
+					Origin:         "market",
+					Runtime:        "node",
+					Execution:      "sandbox",
+					TrustSource:    "sandbox_default",
+					Status:         stateplugins.StatusEnabled,
+					DesiredEnabled: true,
+					Phase:          "ready",
+				},
+			}
+		},
+		BuildSettingsBody: func(pluginID string, _ locales.Messages) bool {
+			ui.Text("配置页-"+pluginID).Key("exec-badge-cfg-"+pluginID).Style(s.FontSize(theme.FontCaption), s.TextColor(theme.Peek().Ink))
+			return true
+		},
+	}
+
+	tester := ui.NewTester(func() {
+		p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+		theme.With(p, func() {
+			ui.ScrollView().Key("exec-badges-scroll").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				BuildPage(m, st, host)
+			})
+		})
+	}, 800, 860)
+
+	tester.Frame()
+	for _, want := range []string{
+		m.SettingsPluginsExecOfficialDirect(),
+		m.SettingsPluginsExecDirectPending(),
+		m.SettingsPluginsExecSandbox(),
+	} {
+		if !tester.HasText(want) {
+			t.Fatalf("插件列表页缺少运行等级徽标 %q，texts=%v", want, tester.Texts())
+		}
+	}
+	if tester.HasText(m.SettingsPluginsExecLocalDirect()) {
+		t.Fatalf("未批准前不应展示已信任直跑徽标，texts=%v", tester.Texts())
+	}
+
+	// 模拟本地插件获得完整指纹批准：pluginTitleKey 捕获 TrustSource 变更并刷新徽标。
+	localTrustSource = "local_fingerprint"
+	localPending = false
+	st.Notify()
+	tester.Frame()
+	if !tester.HasText(m.SettingsPluginsExecLocalDirect()) || tester.HasText(m.SettingsPluginsExecDirectPending()) {
+		t.Fatalf("批准后应刷新为本地已信任直跑徽标，texts=%v", tester.Texts())
+	}
+
+	// 进入官方直跑插件二级详情页，确认详情标题区同步展示运行等级徽标。
+	st.OpenDetail("com.plumeai.acp")
+	tester.Frame()
+	if !tester.HasText(m.SettingsPluginsExecOfficialDirect()) || !tester.HasText("配置页-com.plumeai.acp") {
+		t.Fatalf("二级详情页缺少官方可信直跑徽标或配置主体，texts=%v", tester.Texts())
+	}
+	assertNoReactiveIssues(t, tester)
+
+	// 3. 仅有内置插件时不应展示外部插件运行等级徽标。
+	builtinTester := ui.NewTester(func() {
+		p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+		theme.With(p, func() {
+			BuildPage(locales.In("en"), NewState(), Host{
+				Reduced: true,
+				Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+					return []stateplugins.PluginOverview{{
+						ID:             "plume.core-only",
+						Name:           "Core Only",
+						Version:        "1.0.0",
+						Source:         stateplugins.SourceBuiltin,
+						Category:       stateplugins.CategoryWorkspace,
+						Status:         stateplugins.StatusEnabled,
+						DesiredEnabled: true,
+						Phase:          "ready",
+					}}
+				},
+			})
+		})
+	}, 720, 480)
+	builtinTester.Frame()
+	enM := locales.In("en")
+	for _, unexpected := range []string{
+		enM.SettingsPluginsExecSandbox(),
+		enM.SettingsPluginsExecOfficialDirect(),
+		enM.SettingsPluginsExecLocalDirect(),
+	} {
+		if builtinTester.HasText(unexpected) {
+			t.Fatalf("内置插件不应展示外部运行等级徽标 %q，texts=%v", unexpected, builtinTester.Texts())
+		}
+	}
+	assertNoReactiveIssues(t, builtinTester)
+}
+
+func TestPluginsSettingsDetailLocalDirectTrustActions(t *testing.T) {
+	m := locales.In("zh-Hans")
+	st := NewState()
+	st.SelectedPluginID = "vendor.local-direct-ui"
+
+	pending := true
+	trustSource := ""
+	var approveCalls, revokeCalls int
+	var nextApproveErr error
+
+	host := Host{
+		Reduced: true,
+		Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+			phase := "faulted"
+			if !pending {
+				phase = "ready"
+			}
+			return []stateplugins.PluginOverview{{
+				ID:                "vendor.local-direct-ui",
+				Name:              "Local Direct Engine",
+				Version:           "0.1.0",
+				Source:            stateplugins.SourceExternal,
+				Origin:            "local",
+				Runtime:           "native-bin",
+				Execution:         "direct",
+				TrustSource:       trustSource,
+				LocalTrustPending: pending,
+				Status:            stateplugins.StatusEnabled,
+				DesiredEnabled:    true,
+				Phase:             phase,
+				HasSettings:       true,
+			}}
+		},
+		BuildSettingsBody: func(pluginID string, _ locales.Messages) bool {
+			ui.Text("配置体-"+pluginID).Key("direct-trust-body-"+pluginID).Style(s.FontSize(theme.FontCaption), s.TextColor(theme.Peek().Ink))
+			return true
+		},
+		ApproveLocalDirect: func(pluginID string) error {
+			approveCalls++
+			if nextApproveErr != nil {
+				return nextApproveErr
+			}
+			pending = false
+			trustSource = "local_fingerprint"
+			return nil
+		},
+		RevokeLocalTrust: func(pluginID string) error {
+			revokeCalls++
+			pending = true
+			trustSource = ""
+			return nil
+		},
+	}
+
+	tester := ui.NewTester(func() {
+		p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+		theme.With(p, func() {
+			ui.ScrollView().Key("detail-direct-trust-scroll").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				BuildPage(m, st, host)
+			})
+		})
+	}, 820, 860)
+
+	// 1. 待审直跑插件在详情页展示风险提示与「信任并允许直跑」按钮；审批报错时回显错误且保持待审。
+	tester.Frame()
+	if !tester.HasText(m.SettingsPluginsDirectTrustApprove()) || !tester.HasText(m.SettingsPluginsDirectTrustWarn()) {
+		t.Fatalf("待审本地直跑详情页应展示审批按钮与警告，texts=%v", tester.Texts())
+	}
+	nextApproveErr = errors.New("local_digest_changed")
+	if err := tester.Click(m.SettingsPluginsDirectTrustApprove()); err != nil {
+		t.Fatalf("点击信任并允许直跑失败：%v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("local_digest_changed") || !pending {
+		t.Fatalf("审批失败应展示错误并维持待审态，pending=%v texts=%v", pending, tester.Texts())
+	}
+
+	// 2. 审批通过后立即切换为「本地已信任 · 直跑」与「撤销本地信任」按钮；点击撤销后恢复待审态。
+	nextApproveErr = nil
+	if err := tester.Click(m.SettingsPluginsDirectTrustApprove()); err != nil {
+		t.Fatalf("再次点击信任并允许直跑失败：%v", err)
+	}
+	tester.Frame()
+	if approveCalls != 2 || pending || !tester.HasText(m.SettingsPluginsExecLocalDirect()) || !tester.HasText(m.SettingsPluginsDirectTrustRevoke()) {
+		t.Fatalf("审批通过后应切至已信任态与撤销按钮，calls=%d pending=%v texts=%v", approveCalls, pending, tester.Texts())
+	}
+	if err := tester.Click(m.SettingsPluginsDirectTrustRevoke()); err != nil {
+		t.Fatalf("点击撤销本地信任失败：%v", err)
+	}
+	tester.Frame()
+	if revokeCalls != 1 || !pending || !tester.HasText(m.SettingsPluginsExecDirectPending()) || !tester.HasText(m.SettingsPluginsDirectTrustApprove()) {
+		t.Fatalf("撤销后应回到待审态与审批按钮，revokeCalls=%d pending=%v texts=%v", revokeCalls, pending, tester.Texts())
+	}
+	assertNoReactiveIssues(t, tester)
+}

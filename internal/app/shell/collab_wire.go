@@ -619,7 +619,7 @@ func (a *app) resolvePluginApprovalDecision(pa *state.PendingApproval, dec strin
 	}
 }
 func (a *app) isProtectedPluginApproval(pa *state.PendingApproval) bool {
-	if pa == nil || pa.Req.IsEscalation {
+	if pa == nil || pa.Req.IsEscalation || pa.Req.MustAskHuman {
 		return true
 	}
 	scope := sidebarproj.ScopeForSession(&a.App, pa.Req.SessionID)

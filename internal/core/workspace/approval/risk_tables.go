@@ -127,8 +127,20 @@ var (
 		"yarn": {"--cwd": true, "--registry": true},
 	}
 
-	// secretGlobPattern 检测可能借通配符批量匹配密钥/私钥/凭据的危险 glob 词元。
-	secretGlobPattern = regexp.MustCompile(`(?i)(?:^|[/\\])(?:\.en[^/\\]*|\.ss[^/\\]*|\.aw[^/\\]*|\.gnup[^/\\]*|\.plume[^/\\]*|id_(?:rsa|ed25519|ecdsa|dsa)[^/\\]*|[^/\\]*\.(?:pem|key|p12|pfx|jks)[^/\\]*|[^/\\]*(?:credential|secret|vault)[^/\\]*)$`)
+	// secretGlobPattern 检测可能借通配符批量匹配密钥/私钥/凭据（含外部编码代理 CLI 凭据）的危险 glob 词元。
+	// 对 .codex/.pi/.claude/.gemini 目录按目标凭据文件名/目录名的首尾词法特征精确收口，避免误杀同目录 *.toml/*.md/settings*.json。
+	secretGlobPattern = regexp.MustCompile(
+		`(?i)(?:^|[/\\])(?:` +
+			`\.en[^/\\]*|\.ss[^/\\]*|\.aw[^/\\]*|\.gnup[^/\\]*|\.plume[^/\\]*|` +
+			`id_(?:rsa|ed25519|ecdsa|dsa)[^/\\]*|[^/\\]*\.(?:pem|key|p12|pfx|jks)[^/\\]*|` +
+			`[^/\\]*(?:credential|secret|vault|oauth-token|antigravity-oauth|chatgpt_auth)[^/\\]*|` +
+			`\.codex[^/\\]*[/\\](?:auth\.json|(?:a(?:u(?:t(?:h(?:\.(?:j(?:s(?:o)?)?)?)?)?)?)?)?[*?\[]+(?:[^/\\]*(?:\.json|[*?\]]))?(?:json|son|on|n)?)|` +
+			`\.pi[^/\\]*[/\\](?:agent[^/\\]*|[^/\\]*[*?\[][^/\\]*)[/\\](?:auth\.json|(?:a(?:u(?:t(?:h(?:\.(?:j(?:s(?:o)?)?)?)?)?)?)?)?[*?\[]+(?:[^/\\]*(?:\.json|[*?\]]))?(?:json|son|on|n)?)|` +
+			`\.gemini[^/\\]*[/\\](?:antigravity-cli|(?:a(?:n(?:t(?:i(?:g(?:r(?:a(?:v(?:i(?:t(?:y(?:-(?:c(?:l)?)?)?)?)?)?)?)?)?)?)?)?)?)?[*?\[]+(?:[^/\\]*(?:cli|[*?\]]))?(?:cli|li|i)?)(?:[/\\].*)?|` +
+			`\.claude[^/\\]*[/\\](?:\.credentials\.json|(?:\.(?:c(?:r(?:e(?:d(?:e(?:n(?:t(?:i(?:a(?:l(?:s(?:\.(?:j(?:s(?:o)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?[*?\[]+(?:[^/\\]*(?:\.json|[*?\]]))?(?:json|son|on|n)?)|` +
+			`\.git-[^/\\]*` +
+			`)$`,
+	)
 
 	// psDownloadExecRe 检测 PowerShell 非管道下载执行模式（iex (irm ...) / DownloadString / Net.WebClient）。
 	psDownloadExecRe = regexp.MustCompile(`(?i)(?:\b(?:iex|invoke-expression)\b.*(?:\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b|downloadstring|net\.webclient)|net\.webclient.*downloadstring)`)
@@ -171,6 +183,12 @@ func isMustAskWriteTarget(scope workspace.Scope, rawTarget, homeDir string) bool
 			filepath.Join(homeCanon, ".config", "autostart"),
 			filepath.Join(homeCanon, ".config", "systemd", "user"),
 			filepath.Join(homeCanon, "Library", "LaunchAgents"),
+			filepath.Join(homeCanon, ".codex", "auth.json"),
+			filepath.Join(homeCanon, ".pi", "agent", "auth.json"),
+			filepath.Join(homeCanon, ".gemini", "antigravity-cli"),
+			filepath.Join(homeCanon, ".claude", ".credentials.json"),
+			filepath.Join(homeCanon, ".git-credentials"),
+			filepath.Join(homeCanon, "chatgpt_auth.json"),
 		}
 		for _, dir := range homeMustDirs {
 			if workspace.WithinOrIs(dir, absCanon) {

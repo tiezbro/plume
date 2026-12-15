@@ -57,8 +57,8 @@ func TestHarnessEngineModelsTurnEventsSteerAndCancel(t *testing.T) {
 				<-ctx.Done()
 				return pluginapi.EngineTurnResult{StopReason: "aborted", ErrorMessage: "cancelled by host"}, nil
 			}
-			app, err := run.Approve(ctx, pluginsdk.ApproveRequest{Title: "Edit", Action: "write"})
-			if err != nil || !app.Approved {
+			app, err := run.Approve(ctx, pluginsdk.ApproveRequest{Op: pluginsdk.ApproveOpWrite, Paths: []string{"app.go"}, Title: "Edit", Action: "write"})
+			if err != nil || !app.IsApproved() {
 				return pluginapi.EngineTurnResult{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "denied")
 			}
 			ans, err := run.AskHuman(ctx, pluginsdk.AskHumanRequest{Question: "target?"})
@@ -91,7 +91,7 @@ func TestHarnessEngineModelsTurnEventsSteerAndCancel(t *testing.T) {
 		plugintest.WithAllCapabilities(),
 		plugintest.WithConcurrency(1),
 		plugintest.WithApproveHandler(func(_ context.Context, _ pluginsdk.ApproveRequest) (pluginsdk.ApproveResult, error) {
-			return pluginsdk.ApproveResult{Approved: true}, nil
+			return pluginsdk.ApproveResult{Decision: pluginsdk.ApproveDecisionAllowOnce}, nil
 		}),
 		plugintest.WithAskHumanHandler(func(_ context.Context, _ pluginsdk.AskHumanRequest) (pluginsdk.AskHumanResult, error) {
 			return pluginsdk.AskHumanResult{Answered: true, Answer: "staging"}, nil

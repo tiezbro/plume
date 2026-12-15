@@ -31,6 +31,19 @@ type Config struct {
 	MaxFetchBytes int64
 	// OnStateChanged 在 settings / store / session_store 写入或删除成功落盘后触发，供外层同步 state.sync。
 	OnStateChanged func(pluginID, scope, sessionID, key string)
+	// HasActiveMCPTurnRoute 核验 (pluginID, instanceGen, sessionID, turnID) 当前是否持有活跃 MCP 回合路由。
+	// 由外层 runtime 注入 mcpbridge.Server.HasActiveTurnRoute，避免 capimpl 反向依赖 mcpbridge。
+	HasActiveMCPTurnRoute func(pluginID string, instanceGen uint64, sessionID, turnID string) bool
+}
+
+// CallBinding 描述单次活跃工具调用或外部引擎回合绑定的权威身份上下文，
+// 防止跨插件、跨会话或跨实例代际伪造 callID 发起审批、提问与工作区能力调用。
+type CallBinding struct {
+	PluginID    string
+	EngineID    string
+	SessionID   string
+	InstanceGen uint64
+	ToolCtx     *agent.ToolContext
 }
 
 // Router 实现 capgate.Router，把经宿主鉴权后的插件 capability.request 分发至本体安全原语。
@@ -41,8 +54,11 @@ type Router struct {
 	maxFetchBytes  int64
 	onStateChanged func(pluginID, scope, sessionID, key string)
 
+	mcpRouteMu        sync.RWMutex
+	hasActiveMCPRoute func(pluginID string, instanceGen uint64, sessionID, turnID string) bool
+
 	callsMu sync.RWMutex
-	calls   map[string]*agent.ToolContext
+	calls   map[string]*CallBinding
 
 	extraMu sync.RWMutex
 	extras  map[pluginapi.Capability]capgate.Handler
@@ -63,51 +79,142 @@ func New(cfg Config) *Router {
 		maxBytes = defaultMaxFetchBytes
 	}
 	return &Router{
-		dataDir:        strings.TrimSpace(cfg.DataDir),
-		vault:          cfg.Vault,
-		httpClient:     cfg.HTTPClient,
-		maxFetchBytes:  maxBytes,
-		onStateChanged: cfg.OnStateChanged,
-		calls:          make(map[string]*agent.ToolContext),
-		extras:         make(map[pluginapi.Capability]capgate.Handler),
-		storeLocks:     make(map[string]*sync.Mutex),
-		fileLocks:      make(map[string]*sync.Mutex),
+		dataDir:           strings.TrimSpace(cfg.DataDir),
+		vault:             cfg.Vault,
+		httpClient:        cfg.HTTPClient,
+		maxFetchBytes:     maxBytes,
+		onStateChanged:    cfg.OnStateChanged,
+		hasActiveMCPRoute: cfg.HasActiveMCPTurnRoute,
+		calls:             make(map[string]*CallBinding),
+		extras:            make(map[pluginapi.Capability]capgate.Handler),
+		storeLocks:        make(map[string]*sync.Mutex),
+		fileLocks:         make(map[string]*sync.Mutex),
 	}
 }
 
-// BindCall 将活跃工具调用的 *agent.ToolContext 绑定到指定 callID（并发安全，供 agentbridge 在工具执行期登记）。
-func (r *Router) BindCall(callID string, tc *agent.ToolContext) {
-	if r == nil || strings.TrimSpace(callID) == "" {
+// SetMCPTurnRouteChecker 并发安全地注入活跃 MCP 回合路由校验回调，供 runtime 在初始化 mcpbridge 后挂载。
+func (r *Router) SetMCPTurnRouteChecker(fn func(pluginID string, instanceGen uint64, sessionID, turnID string) bool) {
+	if r == nil {
+		return
+	}
+	r.mcpRouteMu.Lock()
+	r.hasActiveMCPRoute = fn
+	r.mcpRouteMu.Unlock()
+}
+
+func (r *Router) hasActiveMCPTurnRoute(pluginID string, instanceGen uint64, sessionID, turnID string) bool {
+	if r == nil {
+		return false
+	}
+	r.mcpRouteMu.RLock()
+	fn := r.hasActiveMCPRoute
+	r.mcpRouteMu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	return fn(pluginID, instanceGen, sessionID, turnID)
+}
+
+// BindCall 将活跃工具调用或外部引擎回合的 *agent.ToolContext 及权威身份上下文绑定到 callID（并发安全）。
+func (r *Router) BindCall(callID, pluginID, engineID string, instanceGen uint64, tc *agent.ToolContext) {
+	cid := strings.TrimSpace(callID)
+	if r == nil || cid == "" {
 		return
 	}
 	r.callsMu.Lock()
 	if tc == nil {
-		delete(r.calls, callID)
+		delete(r.calls, cid)
 	} else {
-		r.calls[callID] = tc
+		r.calls[cid] = &CallBinding{
+			PluginID:    strings.TrimSpace(pluginID),
+			EngineID:    strings.TrimSpace(engineID),
+			SessionID:   strings.TrimSpace(tc.SessionID),
+			InstanceGen: instanceGen,
+			ToolCtx:     tc,
+		}
 	}
 	r.callsMu.Unlock()
 }
 
 // UnbindCall 解除指定 callID 的工具调用上下文绑定（并发安全）。
 func (r *Router) UnbindCall(callID string) {
-	if r == nil || strings.TrimSpace(callID) == "" {
+	cid := strings.TrimSpace(callID)
+	if r == nil || cid == "" {
 		return
 	}
 	r.callsMu.Lock()
-	delete(r.calls, callID)
+	delete(r.calls, cid)
 	r.callsMu.Unlock()
 }
 
 // LookupCall 按 callID 查询当前活跃的 *agent.ToolContext（并发安全）。
 func (r *Router) LookupCall(callID string) (*agent.ToolContext, bool) {
-	if r == nil || strings.TrimSpace(callID) == "" {
+	cid := strings.TrimSpace(callID)
+	if r == nil || cid == "" {
 		return nil, false
 	}
 	r.callsMu.RLock()
-	tc, ok := r.calls[callID]
+	b, ok := r.calls[cid]
 	r.callsMu.RUnlock()
-	return tc, ok && tc != nil
+	if !ok || b == nil || b.ToolCtx == nil {
+		return nil, false
+	}
+	return b.ToolCtx, true
+}
+
+// resolveCallBinding 核验调用方 PluginID、SessionID 与实例代际归属；
+// 对冷启动场景（binding.InstanceGen == 0）在核对 PluginID 后原子锁入首次活跃代际，阻止后续旧/新代际串用。
+func (r *Router) resolveCallBinding(req capgate.Request) (CallBinding, error) {
+	cid := strings.TrimSpace(req.CallID)
+	if r == nil || cid == "" {
+		return CallBinding{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "missing active tool context for callId")
+	}
+	callerPID := strings.TrimSpace(req.Caller.PluginID)
+	reqSID := strings.TrimSpace(req.SessionID)
+	callerGen := req.Caller.InstanceGen
+
+	r.callsMu.Lock()
+	defer r.callsMu.Unlock()
+
+	b, ok := r.calls[cid]
+	if !ok || b == nil || b.ToolCtx == nil {
+		return CallBinding{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "missing active tool context for callId")
+	}
+	if b.PluginID != "" && callerPID != b.PluginID {
+		return CallBinding{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "callId does not belong to caller plugin")
+	}
+	if b.SessionID != "" && reqSID != "" && reqSID != b.SessionID {
+		return CallBinding{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "sessionId mismatch for active callId")
+	}
+	if b.InstanceGen == 0 {
+		if callerGen > 0 {
+			// 因为冷启动时 BindTurnToolContext 早于进程拉起执行，所以在核验归属后锁入首次活跃代际。
+			b.InstanceGen = callerGen
+		}
+	} else if callerGen != b.InstanceGen {
+		return CallBinding{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "stale or mismatched plugin instance generation")
+	}
+	return *b, nil
+}
+
+// cloneToolContextForRequest 为单次审批或人工提问克隆独立 *agent.ToolContext 副本，
+// 重置请求级 CallID 并隔离 AnsweredBy / CurrentToolInput，彻底消除同回合并发数据竞态。
+func cloneToolContextForRequest(tc *agent.ToolContext, baseCallID, requestID string) *agent.ToolContext {
+	if tc == nil {
+		return nil
+	}
+	cp := *tc
+	cp.AnsweredBy = ""
+	cp.CurrentToolInput = nil
+	cp.UpdatedToolInput = nil
+	if reqID := strings.TrimSpace(requestID); reqID != "" {
+		if base := firstNonEmpty(baseCallID, cp.CallID, cp.TurnID); base != "" {
+			cp.CallID = base + ":" + reqID
+		} else {
+			cp.CallID = reqID
+		}
+	}
+	return &cp
 }
 
 // RegisterExtra 注册扩展能力处理器（预留给后续阶段挂载 sessions.*、model.*、media.* 等能力，无需改动本包文件）。

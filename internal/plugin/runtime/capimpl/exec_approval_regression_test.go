@@ -29,99 +29,101 @@ func TestApprovalRequestAlwaysAndReasonPrecedence(t *testing.T) {
 	}
 
 	runWithAgentToolContext(t, scope, agent.PermissionAuto, false, approver, nil, func(ctx context.Context, tc *agent.ToolContext) {
-		r.BindCall(tc.CallID, tc)
+		r.BindCall(tc.CallID, caller.PluginID, "", 0, tc)
 		defer r.UnbindCall(tc.CallID)
 
-		// 1. Risk 与 Description 同时存在且 Reason 为空时，Reason 必须保留 Description 而非被 "high" 遮蔽。
+		// 1. Reason 为空时，Reason 必须保留 Description；ApproveOpConfirm 永久放行返回 always_allow。
 		raw, err := r.Invoke(ctx, capgate.Request{
 			Caller: caller, Capability: pluginapi.CapApprovalRequest, Action: "request", CallID: tc.CallID,
-			Payload: mustRaw(t, map[string]any{
-				"title":       "删除远端分支",
-				"risk":        "high",
-				"description": "将永久删除 origin/release 分支并影响发布流水线",
-				"subject":     "git:delete-branch",
-				"allowAlways": true,
+			Payload: mustRaw(t, pluginapi.ApproveRequest{
+				Op:          pluginapi.ApproveOpConfirm,
+				Title:       "删除远端分支",
+				Description: "将永久删除 origin/release 分支并影响发布流水线",
+				Subject:     "git:delete-branch",
+				AllowAlways: true,
 			}),
 		})
 		if err != nil {
 			t.Fatalf("approval.request failed: %v", err)
 		}
-		var res approveResult
+		var res pluginapi.ApproveResult
 		if err := json.Unmarshal(raw, &res); err != nil {
-			t.Fatalf("unmarshal approveResult: %v", err)
+			t.Fatalf("unmarshal ApproveResult: %v", err)
 		}
-		if !res.Approved || !res.Always {
-			t.Fatalf("expected approved=true always=true for DecisionAlwaysAllow, got %+v", res)
+		if !res.IsApproved() || !res.IsAlways() {
+			t.Fatalf("expected always_allow for DecisionAlwaysAllow, got %+v", res)
 		}
 		if len(seen) != 1 {
 			t.Fatalf("expected 1 approver call, got %d", len(seen))
 		}
 		if seen[0].Reason != "将永久删除 origin/release 分支并影响发布流水线" {
-			t.Fatalf("Reason = %q, want Description preserved instead of risk shadow", seen[0].Reason)
+			t.Fatalf("Reason = %q, want Description preserved", seen[0].Reason)
 		}
 
-		// 2. 第二次同 subject 请求应命中永久放行缓存，不重复弹窗且仍返回 Always=true。
+		// 2. 第二次同 subject 请求应命中永久放行缓存，不重复弹窗且仍返回 always_allow。
 		rawCached, err := r.Invoke(ctx, capgate.Request{
 			Caller: caller, Capability: pluginapi.CapApprovalRequest, Action: "request", CallID: tc.CallID,
-			Payload: mustRaw(t, map[string]any{
-				"title":       "删除远端分支",
-				"subject":     "git:delete-branch",
-				"allowAlways": true,
+			Payload: mustRaw(t, pluginapi.ApproveRequest{
+				Op:          pluginapi.ApproveOpConfirm,
+				Title:       "删除远端分支",
+				Subject:     "git:delete-branch",
+				AllowAlways: true,
 			}),
 		})
 		if err != nil {
 			t.Fatalf("cached approval.request failed: %v", err)
 		}
-		var resCached approveResult
-		if err := json.Unmarshal(rawCached, &resCached); err != nil || !resCached.Approved || !resCached.Always {
-			t.Fatalf("cached approval result = %+v (err=%v), want approved=true always=true", resCached, err)
+		var resCached pluginapi.ApproveResult
+		if err := json.Unmarshal(rawCached, &resCached); err != nil || !resCached.IsApproved() || !resCached.IsAlways() {
+			t.Fatalf("cached approval result = %+v (err=%v), want always_allow", resCached, err)
 		}
 		if len(seen) != 1 {
 			t.Fatalf("cached always-allow should not re-prompt approver, calls=%d", len(seen))
 		}
 
-		// 3. DecisionAllowOnce 时 Always 必须为 false；同时验证 Reason > Description > Risk 优先级。
+		// 3. DecisionAllowOnce 时 IsAlways 必须为 false；同时验证 Reason 优先于 Description。
 		nextDec = agent.DecisionAllowOnce
 		rawOnce, err := r.Invoke(ctx, capgate.Request{
 			Caller: caller, Capability: pluginapi.CapApprovalRequest, Action: "request", CallID: tc.CallID,
-			Payload: mustRaw(t, map[string]any{
-				"title":       "仅执行一次",
-				"risk":        "medium",
-				"subject":     "once:op",
-				"allowAlways": true,
+			Payload: mustRaw(t, pluginapi.ApproveRequest{
+				Op:          pluginapi.ApproveOpConfirm,
+				Title:       "仅执行一次",
+				Description: "仅执行一次操作",
+				Subject:     "once:op",
+				AllowAlways: true,
 			}),
 		})
 		if err != nil {
 			t.Fatalf("allow_once approval.request failed: %v", err)
 		}
-		var resOnce approveResult
-		if err := json.Unmarshal(rawOnce, &resOnce); err != nil || !resOnce.Approved || resOnce.Always {
-			t.Fatalf("allow_once result = %+v (err=%v), want approved=true always=false", resOnce, err)
+		var resOnce pluginapi.ApproveResult
+		if err := json.Unmarshal(rawOnce, &resOnce); err != nil || !resOnce.IsApproved() || resOnce.IsAlways() {
+			t.Fatalf("allow_once result = %+v (err=%v), want allow_once", resOnce, err)
 		}
-		if len(seen) != 2 || seen[1].Reason != "medium" {
-			t.Fatalf("when both Reason and Description empty, Reason should fall back to Risk, got %+v", seen)
+		if len(seen) != 2 || seen[1].Reason != "仅执行一次操作" {
+			t.Fatalf("when Reason empty, Reason should fall back to Description, got %+v", seen)
 		}
 
-		// 4. Steward 代管调用即使 approver 误返回 DecisionAlwaysAllow，也必须降级为 always=false。
+		// 4. Steward 代管调用即使 approver 误返回 DecisionAlwaysAllow，也必须降级为 allow_once 且 Reason 优先级最高。
 		nextDec = agent.DecisionAlwaysAllow
 		stewardCaller := capgate.CallerIdentity{PluginID: caller.PluginID, StewardActive: true}
 		rawSteward, err := r.Invoke(ctx, capgate.Request{
 			Caller: stewardCaller, Capability: pluginapi.CapApprovalRequest, Action: "request", CallID: tc.CallID,
-			Payload: mustRaw(t, map[string]any{
-				"title":       "Steward 审批",
-				"reason":      "显式原因",
-				"description": "补充描述",
-				"risk":        "high",
-				"subject":     "steward:op",
-				"allowAlways": true,
+			Payload: mustRaw(t, pluginapi.ApproveRequest{
+				Op:          pluginapi.ApproveOpConfirm,
+				Title:       "Steward 审批",
+				Reason:      "显式原因",
+				Description: "补充描述",
+				Subject:     "steward:op",
+				AllowAlways: true,
 			}),
 		})
 		if err != nil {
 			t.Fatalf("steward approval.request failed: %v", err)
 		}
-		var resSteward approveResult
-		if err := json.Unmarshal(rawSteward, &resSteward); err != nil || !resSteward.Approved || resSteward.Always {
-			t.Fatalf("steward result = %+v (err=%v), want approved=true always=false", resSteward, err)
+		var resSteward pluginapi.ApproveResult
+		if err := json.Unmarshal(rawSteward, &resSteward); err != nil || !resSteward.IsApproved() || resSteward.IsAlways() {
+			t.Fatalf("steward result = %+v (err=%v), want allow_once", resSteward, err)
 		}
 		if len(seen) != 3 || seen[2].Reason != "显式原因" {
 			t.Fatalf("explicit Reason should take top precedence, got %+v", seen[2])
@@ -144,7 +146,7 @@ func TestHumanRequestFreeTextMultiSelectCustomInputAndSkipped(t *testing.T) {
 			return nextResp, nil
 		},
 	}
-	r.BindCall(tc.CallID, tc)
+	r.BindCall(tc.CallID, caller.PluginID, "", 0, tc)
 	defer r.UnbindCall(tc.CallID)
 
 	// 1. 自由文本提问（无 options）必须自动开启 allowCustomInput=true，且返回单元素 answers。

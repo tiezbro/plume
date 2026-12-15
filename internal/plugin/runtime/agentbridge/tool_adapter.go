@@ -150,7 +150,7 @@ func (t *externalTool) Execute(ctx context.Context, tc *agent.ToolContext, input
 
 	callID := resolveCallID(tc)
 	if t.binder != nil {
-		t.binder.BindCall(callID, tc)
+		t.binder.BindCall(callID, t.pluginID, "", 0, tc)
 		defer t.binder.UnbindCall(callID)
 	}
 

@@ -36,8 +36,14 @@ func (r EngineTurnRun) Emit(ctx context.Context, ev pluginapi.EngineTurnEvent) e
 	return r.Host.EngineTurnEvent(ctx, ev)
 }
 
-// Approve 经宿主统一审批卡（approval.request）发起人工审批，自动绑定当前回合的 turnId 与 sessionId。
+// Approve 经宿主统一审批卡（approval.request）发起结构化权限裁决或显式人工确认，自动绑定当前回合的 turnId 与 sessionId。
 func (r EngineTurnRun) Approve(ctx context.Context, req ApproveRequest) (ApproveResult, error) {
+	if r.Host == nil {
+		return ApproveResult{}, pluginapi.NewError(pluginapi.CodeProcessExited, "engine turn run has nil host")
+	}
+	if err := pluginapi.ValidateApproveRequest(req); err != nil {
+		return ApproveResult{}, err
+	}
 	var out ApproveResult
 	err := r.Host.callCapabilityJSON(ctx, pluginapi.CapApprovalRequest, "request", r.Request.TurnID, r.Request.SessionID, req, &out)
 	return out, err

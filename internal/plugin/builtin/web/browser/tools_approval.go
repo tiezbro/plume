@@ -27,20 +27,19 @@ func (p *browserPlugin) requestTargetApproval(
 	}
 	reason := strings.TrimSpace(hostDenyReason)
 	allowAlways := true
-	risk := "medium"
 	if target.isMetadata {
 		reason = "目标地址命中云元数据/SSRF 黑名单，禁止自动放行或永久授权，必须人工显式确认。"
 		allowAlways = false
-		risk = "high"
 	}
 	title := fmt.Sprintf("在内置浏览器中打开 %s", target.label)
 	approvalID := p.recordBlockedApproval(ctx, sessionID, kind, title, firstNonEmpty(reason, target.normalizedURL), target.origin, target.subject, allowAlways)
 	res, err := run.Approve(ctx, pluginsdk.ApproveRequest{
+		Op:          pluginsdk.ApproveOpConfirm,
+		ForceHuman:  target.isMetadata,
 		Title:       title,
 		Description: target.normalizedURL,
 		Reason:      reason,
 		Action:      ToolOpen,
-		Risk:        risk,
 		AllowAlways: allowAlways,
 		Subject:     target.subject,
 	})
@@ -49,7 +48,7 @@ func (p *browserPlugin) requestTargetApproval(
 		_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceApprovalResolved, map[string]any{
 			"sessionId":  sessionID,
 			"approvalId": approvalID,
-			"approved":   err == nil && res.Approved,
+			"approved":   err == nil && res.IsApproved(),
 			"fromTool":   true,
 			"refresh":    true,
 		})
@@ -58,7 +57,7 @@ func (p *browserPlugin) requestTargetApproval(
 		p.recordShortCircuit(sessionID, err.Error())
 		return false, pluginapi.ToolResult{Content: "approval error: " + err.Error(), IsError: true}
 	}
-	if !res.Approved {
+	if !res.IsApproved() {
 		msg := fmt.Sprintf("用户拒绝在内置浏览器中打开 %s", target.label)
 		p.recordShortCircuit(sessionID, msg)
 		return false, pluginapi.ToolResult{Content: msg, IsError: true, Summary: msg}
@@ -94,11 +93,12 @@ func (p *browserPlugin) approveEvalIfNeeded(
 	subject := "browser:eval:" + siteLabel
 	approvalID := p.recordBlockedApproval(ctx, sessionID, "eval", title, preview, siteLabel, subject, allowAlways)
 	res, err := run.Approve(ctx, pluginsdk.ApproveRequest{
+		Op:          pluginsdk.ApproveOpConfirm,
+		ForceHuman:  isMetadata,
 		Title:       title,
 		Description: fmt.Sprintf("目标页面：%s\n\n脚本预览：%s", firstNonEmpty(curURL, siteLabel), preview),
 		Reason:      reason,
 		Action:      "browser_eval",
-		Risk:        "high",
 		AllowAlways: allowAlways,
 		Subject:     subject,
 	})
@@ -107,7 +107,7 @@ func (p *browserPlugin) approveEvalIfNeeded(
 		_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceApprovalResolved, map[string]any{
 			"sessionId":  sessionID,
 			"approvalId": approvalID,
-			"approved":   err == nil && res.Approved,
+			"approved":   err == nil && res.IsApproved(),
 			"fromTool":   true,
 			"refresh":    true,
 		})
@@ -116,12 +116,12 @@ func (p *browserPlugin) approveEvalIfNeeded(
 		p.recordShortCircuit(sessionID, err.Error())
 		return false, pluginapi.ToolResult{Content: "approval error: " + err.Error(), IsError: true}
 	}
-	if !res.Approved {
+	if !res.IsApproved() {
 		msg := fmt.Sprintf("用户拒绝在 %s 执行页面脚本 (eval)", siteLabel)
 		p.recordShortCircuit(sessionID, msg)
 		return false, pluginapi.ToolResult{Content: msg, IsError: true, Summary: msg}
 	}
-	if allowAlways && res.Always {
+	if allowAlways && res.IsAlways() {
 		p.markEvalOriginApproved(sessionID, siteLabel)
 	}
 	return true, pluginapi.ToolResult{}

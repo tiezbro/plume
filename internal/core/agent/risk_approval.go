@@ -294,7 +294,8 @@ func (tc *ToolContext) approveDecisionWithHooks(ctx context.Context, req Approva
 
 	origReason, origDetail := req.Reason, req.Detail
 	isEsc, isDataWrite := IsProtectedApprovalFor(tc.Scope, tc.Permission, tc.EffectiveReadOnly, req)
-	protected := isEsc || isDataWrite
+	// 因为 MustAskHuman 代表宿主裁决的强制人审红线（与提权语义解耦），所以并入 protected 阻断前置钩子自动放行与永久授权。
+	protected := isEsc || isDataWrite || req.MustAskHuman
 	noAlways := protected || tc.DisableAlwaysAllow
 	sessionScoped := isSessionScopedApprovalSubject(req.Subject)
 	req.IsEscalation = isEsc

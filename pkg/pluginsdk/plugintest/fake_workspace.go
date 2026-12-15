@@ -151,6 +151,9 @@ func (b *fakeBackend) handleApprove(ctx context.Context, payload json.RawMessage
 	if err := json.Unmarshal(payload, &in); err != nil {
 		return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid approval.request payload")
 	}
+	if err := pluginapi.ValidateApproveRequest(in); err != nil {
+		return pluginapi.CapabilityResult{}, err
+	}
 	b.mu.Lock()
 	fn := b.approveFn
 	b.mu.Unlock()
@@ -161,7 +164,7 @@ func (b *fakeBackend) handleApprove(ctx context.Context, payload json.RawMessage
 		}
 		return marshalCapData(res)
 	}
-	return marshalCapData(pluginsdk.ApproveResult{Approved: true})
+	return marshalCapData(pluginsdk.ApproveResult{Decision: pluginsdk.ApproveDecisionAllowOnce})
 }
 
 func (b *fakeBackend) handleAskHuman(ctx context.Context, payload json.RawMessage) (pluginapi.CapabilityResult, error) {

@@ -14,15 +14,16 @@ import (
 
 // KeyringEntry 是持久化或构建期注入 JSON keyring 中的单条 Ed25519 公钥记录。
 // 支持 publicKeyHex（64 字符十六进制）与 publicKey（标准 Base64）两种 32 字节 Ed25519 公钥编码；
-// AllowReservedPlume 仅在编译期内置或构建期注入条目中生效，外部 JSON 解析恒强制清除为 false。
+// AllowReservedPlume 与 AllowDirectExecution 仅在编译期内置或构建期注入条目中生效，外部 JSON 解析恒强制清除为 false。
 type KeyringEntry struct {
-	KeyID              string   `json:"keyId"`
-	PublicKeyBase64    string   `json:"publicKey,omitempty"`
-	PublicKeyHex       string   `json:"publicKeyHex,omitempty"`
-	AllowedIDs         []string `json:"allowedIds,omitempty"`
-	AllowedPrefixes    []string `json:"allowedPrefixes,omitempty"`
-	Revoked            bool     `json:"revoked,omitempty"`
-	AllowReservedPlume bool     `json:"allowReservedPlume,omitempty"`
+	KeyID                string   `json:"keyId"`
+	PublicKeyBase64      string   `json:"publicKey,omitempty"`
+	PublicKeyHex         string   `json:"publicKeyHex,omitempty"`
+	AllowedIDs           []string `json:"allowedIds,omitempty"`
+	AllowedPrefixes      []string `json:"allowedPrefixes,omitempty"`
+	Revoked              bool     `json:"revoked,omitempty"`
+	AllowReservedPlume   bool     `json:"allowReservedPlume,omitempty"`
+	AllowDirectExecution bool     `json:"allowDirectExecution,omitempty"`
 }
 
 // KeyringFile 表示只读 keyring JSON 清单文件结构。
@@ -40,10 +41,11 @@ var releaseKeysJSON string
 // 使本地开发构建与正式发行版开箱即可校验官方市场签名包（严禁写入任何测试向量公钥或私钥）。
 var releaseKeyringEntries = []KeyringEntry{
 	{
-		KeyID:              "plume-official-v2",
-		PublicKeyBase64:    "vfH9uw2as+YQH7GmZJGXyV7x8k3/iFO+0sJBfsdJS1w=",
-		AllowedPrefixes:    []string{"com.plumeai", "plume"},
-		AllowReservedPlume: true,
+		KeyID:                "plume-official-v2",
+		PublicKeyBase64:      "vfH9uw2as+YQH7GmZJGXyV7x8k3/iFO+0sJBfsdJS1w=",
+		AllowedPrefixes:      []string{"com.plumeai", "plume"},
+		AllowReservedPlume:   true,
+		AllowDirectExecution: true,
 	},
 }
 
@@ -130,10 +132,10 @@ func ParseKeyringJSON(raw []byte) ([]TrustedKey, error) {
 }
 
 // MergeKeyring 将额外受信公钥与内置基线安全合并：
-// 1. 内置已存在的 KeyID 绝不允许外部修改其 PublicKey、扩大授权范围或授予 AllowReservedPlume（仅允许追加吊销 Revoked=true）；
+// 1. 内置已存在的 KeyID 绝不允许外部修改其 PublicKey、扩大授权范围或授予 AllowReservedPlume/AllowDirectExecution（仅允许追加吊销 Revoked=true）；
 // 2. 内置与构建期注入的已吊销 KeyID 不可被外部复活；
 // 3. 任何已被吊销的 32 字节公钥内容均进入公钥级黑名单，禁止换用新 KeyID 复活；
-// 4. 拒绝已知公开测试向量公钥，并强制清除所有 extra 条目的 AllowReservedPlume=false。
+// 4. 拒绝已知公开测试向量公钥，并强制清除所有 extra 条目的 AllowReservedPlume=false 与 AllowDirectExecution=false。
 func MergeKeyring(base, extra []TrustedKey) []TrustedKey {
 	_, revokedIDs, revokedPubs := loadReleaseKeysAndRevocations()
 	byID := make(map[string]TrustedKey, len(base)+len(extra))
@@ -168,8 +170,10 @@ func MergeKeyring(base, extra []TrustedKey) []TrustedKey {
 			continue
 		}
 		cp := cloneTrustedKey(k)
-		// 因为只有编译期内置或构建期注入的官方根密钥才可签发保留命名空间 plume.*，所以所有外部 extra 密钥一律剥离该权限。
+		// 因为只有编译期内置或构建期注入的官方根密钥才可签发保留命名空间 plume.* 与授权直跑执行，
+		// 所以所有外部 extra 密钥一律剥离这两项权限。
 		cp.AllowReservedPlume = false
+		cp.AllowDirectExecution = false
 		if _, idRev := revokedIDs[cp.KeyID]; idRev {
 			// 已吊销 KeyID 禁止通过外部配置复活。
 			continue
@@ -238,12 +242,13 @@ func loadReleaseKeysAndRevocations() (active []TrustedKey, revokedIDs map[string
 			revokedPubs[string(pub)] = struct{}{}
 		}
 		decoded = append(decoded, TrustedKey{
-			KeyID:              id,
-			PublicKey:          pub,
-			AllowedIDs:         append([]string(nil), e.AllowedIDs...),
-			AllowedPrefixes:    append([]string(nil), e.AllowedPrefixes...),
-			Revoked:            e.Revoked,
-			AllowReservedPlume: e.AllowReservedPlume,
+			KeyID:                id,
+			PublicKey:            pub,
+			AllowedIDs:           append([]string(nil), e.AllowedIDs...),
+			AllowedPrefixes:      append([]string(nil), e.AllowedPrefixes...),
+			Revoked:              e.Revoked,
+			AllowReservedPlume:   e.AllowReservedPlume,
+			AllowDirectExecution: e.AllowDirectExecution,
 		})
 	}
 
@@ -367,8 +372,9 @@ func decodeKeyringEntries(entries []KeyringEntry) ([]TrustedKey, error) {
 			AllowedIDs:      append([]string(nil), e.AllowedIDs...),
 			AllowedPrefixes: append([]string(nil), e.AllowedPrefixes...),
 			Revoked:         e.Revoked,
-			// 外部只读 keyring 文件严禁授予官方保留命名空间 plume.* 签发权。
-			AllowReservedPlume: false,
+			// 外部只读 keyring 文件严禁授予官方保留命名空间 plume.* 签发权或直跑执行授权。
+			AllowReservedPlume:   false,
+			AllowDirectExecution: false,
 		})
 	}
 	return out, nil
@@ -376,11 +382,12 @@ func decodeKeyringEntries(entries []KeyringEntry) ([]TrustedKey, error) {
 
 func cloneTrustedKey(k TrustedKey) TrustedKey {
 	return TrustedKey{
-		KeyID:              k.KeyID,
-		PublicKey:          append(ed25519.PublicKey(nil), k.PublicKey...),
-		AllowedIDs:         append([]string(nil), k.AllowedIDs...),
-		AllowedPrefixes:    append([]string(nil), k.AllowedPrefixes...),
-		Revoked:            k.Revoked,
-		AllowReservedPlume: k.AllowReservedPlume,
+		KeyID:                k.KeyID,
+		PublicKey:            append(ed25519.PublicKey(nil), k.PublicKey...),
+		AllowedIDs:           append([]string(nil), k.AllowedIDs...),
+		AllowedPrefixes:      append([]string(nil), k.AllowedPrefixes...),
+		Revoked:              k.Revoked,
+		AllowReservedPlume:   k.AllowReservedPlume,
+		AllowDirectExecution: k.AllowDirectExecution,
 	}
 }

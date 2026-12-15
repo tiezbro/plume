@@ -9,6 +9,7 @@ import (
 
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/primitive"
@@ -127,26 +128,29 @@ func buildPluginDetailPage(m locales.Messages, st *State, host Host, item statep
 			})
 		})
 
+		buildPluginDetailDirectTrustSection(m, st, host, id, liveItem)
 		buildPluginEnginesSection(m, st, host, item, true)
 
-		// 3. 插件配置主体（仅按 disabledHint 变化切替，不随 pageRev 误拆重建）
-		ui.Column().Key("plugin-settings-"+id).Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Padding(0, theme.Space2)).Children(func() {
-				ui.Icon(icons.Sliders).Style(s.Width(13), s.Height(13), s.TextColor(inkMuted))
-				ui.Text(m.SettingsPluginsConfigTitle()).Style(s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted))
+		// 3. 插件配置主体（仅按 disabledHint 变化切替，不随 pageRev 误拆重建；无设置槽位的直跑插件跳过此区）
+		if item.HasSettings && host.BuildSettingsBody != nil {
+			ui.Column().Key("plugin-settings-"+id).Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Padding(0, theme.Space2)).Children(func() {
+					ui.Icon(icons.Sliders).Style(s.Width(13), s.Height(13), s.TextColor(inkMuted))
+					ui.Text(m.SettingsPluginsConfigTitle()).Style(s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted))
+				})
+				ui.DynamicOn(func() bool {
+					_ = st.pageRev.Get()
+					cur := liveItem()
+					return cur.Source == stateplugins.SourceBuiltin && !cur.DesiredEnabled
+				}, func(disabledHint bool) {
+					if disabledHint {
+						buildPluginDetailDisabledHint(m, item)
+						return
+					}
+					host.BuildSettingsBody(id, m)
+				})
 			})
-			ui.DynamicOn(func() bool {
-				_ = st.pageRev.Get()
-				cur := liveItem()
-				return cur.Source == stateplugins.SourceBuiltin && !cur.DesiredEnabled
-			}, func(disabledHint bool) {
-				if disabledHint {
-					buildPluginDetailDisabledHint(m, item)
-					return
-				}
-				host.BuildSettingsBody(id, m)
-			})
-		})
+		}
 	})
 }
 
@@ -183,6 +187,14 @@ func buildPluginDetailTitleLine(m locales.Messages, item stateplugins.PluginOver
 				display.Badge(display.BadgeSpec{Text: func() string { return cat }, Tone: display.BadgeNeutral})
 			}
 		} else {
+			if execLabel, execTone := externalExecutionBadge(item, m); execLabel != "" {
+				display.Badge(display.BadgeSpec{
+					Key:      "plugin-detail-exec-" + item.ID,
+					Text:     func() string { return execLabel },
+					Tone:     execTone,
+					Outlined: execTone == display.BadgeNeutral,
+				})
+			}
 			if rtLabel := externalRuntimeLabel(item.Runtime); rtLabel != "" {
 				display.Badge(display.BadgeSpec{
 					Key:  "plugin-detail-runtime-" + item.ID,
@@ -205,6 +217,109 @@ func buildPluginDetailTitleLine(m locales.Messages, item stateplugins.PluginOver
 				Tone: display.BadgeNeutral,
 			})
 		}
+	})
+}
+
+func pluginDirectTrustMode(cur stateplugins.PluginOverview, host Host) string {
+	if cur.Source != stateplugins.SourceExternal || !strings.EqualFold(strings.TrimSpace(cur.Execution), "direct") {
+		return ""
+	}
+	origin := strings.ToLower(strings.TrimSpace(cur.Origin))
+	if origin != "local" && origin != "env" {
+		return ""
+	}
+	if cur.LocalTrustPending && host.ApproveLocalDirect != nil {
+		return "approve"
+	}
+	if strings.EqualFold(strings.TrimSpace(cur.TrustSource), "local_fingerprint") && host.RevokeLocalTrust != nil {
+		return "revoke"
+	}
+	return ""
+}
+
+func pluginCanOpenDetail(item stateplugins.PluginOverview, host Host) bool {
+	if item.HasSettings && host.BuildSettingsBody != nil {
+		return true
+	}
+	return pluginDirectTrustMode(item, host) != ""
+}
+
+func buildPluginDetailDirectTrustSection(
+	m locales.Messages,
+	st *State,
+	host Host,
+	id string,
+	liveItem func() stateplugins.PluginOverview,
+) {
+	if host.ApproveLocalDirect == nil && host.RevokeLocalTrust == nil {
+		return
+	}
+	type trustSectionKey struct {
+		mode string // "" | "approve" | "revoke"
+	}
+	r := theme.Reader()
+	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
+	ui.DynamicOn(func() trustSectionKey {
+		_ = st.pageRev.Get()
+		return trustSectionKey{mode: pluginDirectTrustMode(liveItem(), host)}
+	}, func(k trustSectionKey) {
+		if k.mode == "" {
+			return
+		}
+		ui.Column().Key("plugin-detail-direct-trust-"+id+"-"+k.mode).Style(
+			s.Width(s.Fill), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space10), s.BorderWidth(1),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
+			}),
+		).Children(func() {
+			if k.mode == "approve" {
+				feedback.Banner(feedback.BannerSpec{
+					Key:    "plugin-detail-direct-warn-" + id,
+					Tone:   feedback.BannerWarning,
+					Icon:   icons.ShieldAlert,
+					Detail: func() string { return m.SettingsPluginsDirectTrustWarn() },
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
+					ui.Text(m.SettingsPluginsDirectTrustApproveHint()).Style(
+						s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted), s.Grow(1), s.Basis(240), s.MinWidth(0),
+					)
+					action.Button(action.ButtonSpec{
+						Key:   "plugin-detail-approve-direct-" + id,
+						Label: func() string { return m.SettingsPluginsDirectTrustApprove() },
+						Tone:  action.TonePrimary,
+						Size:  action.SizeSM,
+						OnClick: func() {
+							st.setError("")
+							if err := host.ApproveLocalDirect(id); err != nil {
+								st.setError(err.Error())
+								return
+							}
+							st.notifyPage()
+						},
+					})
+				})
+				return
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
+				ui.Text(m.SettingsPluginsDirectTrustApproveHint()).Style(
+					s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted), s.Grow(1), s.Basis(240), s.MinWidth(0),
+				)
+				action.Button(action.ButtonSpec{
+					Key:   "plugin-detail-revoke-direct-" + id,
+					Label: func() string { return m.SettingsPluginsDirectTrustRevoke() },
+					Tone:  action.ToneDanger,
+					Size:  action.SizeSM,
+					OnClick: func() {
+						st.setError("")
+						if err := host.RevokeLocalTrust(id); err != nil {
+							st.setError(err.Error())
+							return
+						}
+						st.notifyPage()
+					},
+				})
+			})
+		})
 	})
 }
 

@@ -40,6 +40,7 @@ type LocalUploadApproval struct {
 	ArtifactSHA256 string
 	UIAssetsDigest string
 	DevMode        bool
+	AllowDirect    bool
 }
 
 // StartLocalPluginReview 启动本地插件审阅流程：
@@ -99,6 +100,7 @@ func readLightweightLocalPreview(srcDir string) (stateext.LocalPluginPreview, er
 		DisplayName     string `json:"displayName"`
 		Description     string `json:"description"`
 		Runtime         string `json:"runtime"`
+		Execution       string `json:"execution"`
 		Observe         string `json:"observe"`
 		Manage          string `json:"manage"`
 		Engines         []struct {
@@ -184,6 +186,7 @@ func readLightweightLocalPreview(srcDir string) (stateext.LocalPluginPreview, er
 		DisplayName:     name,
 		Description:     strings.TrimSpace(doc.Description),
 		Runtime:         rt,
+		Execution:       strings.ToLower(strings.TrimSpace(doc.Execution)),
 		ProtocolVersion: doc.ManifestVersion,
 		Capabilities:    caps,
 		NetworkDomains:  sortedSetKeys(domainSet),
@@ -252,7 +255,7 @@ func BuildLocalUploadReviewDialog(
 		return st.LocalUpload.Submitting || st.LocalUpload.Preview.ID == ""
 	})
 	type previewKey struct {
-		id, dir, manSHA, artSHA, uiDig, errText string
+		id, dir, exec, manSHA, artSHA, uiDig, errText string
 	}
 	ui.Show(sig.LocalUploadOpen, func() {
 		overlay.ModalDialog(overlay.ModalDialogSpec{
@@ -273,7 +276,15 @@ func BuildLocalUploadReviewDialog(
 					ui.DynamicOn(func() previewKey {
 						_ = sig.Rev.Get()
 						pv := st.LocalUpload.Preview
-						return previewKey{id: pv.ID, dir: pv.SrcDir, manSHA: pv.ManifestSHA256, artSHA: pv.ArtifactSHA256, uiDig: pv.UIAssetsDigest, errText: st.LocalUpload.Error}
+						return previewKey{
+							id:      pv.ID,
+							dir:     pv.SrcDir,
+							exec:    pv.Execution,
+							manSHA:  pv.ManifestSHA256,
+							artSHA:  pv.ArtifactSHA256,
+							uiDig:   pv.UIAssetsDigest,
+							errText: st.LocalUpload.Error,
+						}
 					}, func(_ previewKey) {
 						up := &st.LocalUpload
 						pv := up.Preview
@@ -291,6 +302,14 @@ func BuildLocalUploadReviewDialog(
 							buildLocalUploadMetaSummary(lc, pv)
 							buildLocalUploadPermissions(lc, pv)
 							buildLocalUploadFingerprints(r, pv)
+							if strings.EqualFold(strings.TrimSpace(pv.Execution), "direct") {
+								feedback.Banner(feedback.BannerSpec{
+									Key:    "market-local-direct-warn",
+									Tone:   feedback.BannerDanger,
+									Icon:   icons.ShieldAlert,
+									Detail: locales.SettingsPluginsDirectTrustWarn,
+								})
+							}
 							feedback.Banner(feedback.BannerSpec{
 								Key:    "market-local-upload-warn",
 								Tone:   feedback.BannerWarning,
@@ -320,6 +339,9 @@ func BuildLocalUploadReviewDialog(
 								if st.LocalUpload.Submitting {
 									return locales.ExtMarketInstalling()
 								}
+								if strings.EqualFold(strings.TrimSpace(st.LocalUpload.Preview.Execution), "direct") {
+									return locales.SettingsPluginsDirectTrustApprove()
+								}
 								return locales.ExtLocalUploadConfirmInstall()
 							},
 							Disabled: confirmDisabledFn,
@@ -333,8 +355,12 @@ func BuildLocalUploadReviewDialog(
 								}
 								up.Error = ""
 								err := onConfirm(LocalUploadApproval{
-									Dir: pv.SrcDir, PluginID: pv.ID, ManifestSHA256: pv.ManifestSHA256,
-									ArtifactSHA256: pv.ArtifactSHA256, UIAssetsDigest: pv.UIAssetsDigest,
+									Dir:            pv.SrcDir,
+									PluginID:       pv.ID,
+									ManifestSHA256: pv.ManifestSHA256,
+									ArtifactSHA256: pv.ArtifactSHA256,
+									UIAssetsDigest: pv.UIAssetsDigest,
+									AllowDirect:    strings.EqualFold(strings.TrimSpace(pv.Execution), "direct"),
 								})
 								if err != nil {
 									up.Error = err.Error()
@@ -382,6 +408,14 @@ func buildLocalUploadMetaSummary(lc LiveColors, pv stateext.LocalPluginPreview) 
 				Tone:     display.BadgeNeutral,
 				Outlined: true,
 			})
+			if strings.EqualFold(strings.TrimSpace(pv.Execution), "direct") {
+				display.Badge(display.BadgeSpec{
+					Key:  "local-exec-direct",
+					Text: locales.SettingsPluginsExecDirectPending,
+					Tone: display.BadgeWarning,
+					Dot:  true,
+				})
+			}
 		})
 		if pv.SrcDir != "" {
 			ui.Text(pv.SrcDir).Style(

@@ -206,8 +206,8 @@ func TestHarnessStubsInterceptUIAndEvents(t *testing.T) {
 	srv := pluginsdk.NewV2(pluginapi.Identity{ID: "com.example.full", Version: "1.0.0"})
 
 	if err := srv.Tool("external_flow", emptyObjSchema, func(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
-		app, err := run.Approve(ctx, pluginsdk.ApproveRequest{Title: "Deploy", Action: "deploy"})
-		if err != nil || !app.Approved {
+		app, err := run.Approve(ctx, pluginsdk.ApproveRequest{Op: pluginsdk.ApproveOpConfirm, Title: "Deploy", Action: "deploy"})
+		if err != nil || !app.IsApproved() {
 			return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "not approved")
 		}
 		ans, err := run.AskHuman(ctx, pluginsdk.AskHumanRequest{Question: "env?"})
@@ -288,7 +288,7 @@ func TestHarnessStubsInterceptUIAndEvents(t *testing.T) {
 	h := plugintest.New(t, srv,
 		plugintest.WithAllCapabilities(),
 		plugintest.WithApproveHandler(func(_ context.Context, _ pluginsdk.ApproveRequest) (pluginsdk.ApproveResult, error) {
-			return pluginsdk.ApproveResult{Approved: true}, nil
+			return pluginsdk.ApproveResult{Decision: pluginsdk.ApproveDecisionAllowOnce}, nil
 		}),
 		plugintest.WithAskHumanHandler(func(_ context.Context, _ pluginsdk.AskHumanRequest) (pluginsdk.AskHumanResult, error) {
 			return pluginsdk.AskHumanResult{Answered: true, Answer: "prod"}, nil

@@ -10,6 +10,7 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/plugin/host/transport"
+	"plume/internal/plugin/host/trust"
 )
 
 type channelSlot int
@@ -63,7 +64,7 @@ func (h *Host) CallToolWithContext(
 		ep.mu.Unlock()
 		return pluginapi.ToolResult{}, cerr
 	}
-	origin := cand.Origin
+	candSnap := *cand
 	canonical := localName
 	if mapped, isAlias := ep.toolAliases[localName]; isAlias {
 		canonical = mapped
@@ -73,8 +74,8 @@ func (h *Host) CallToolWithContext(
 	if !toolExists {
 		return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("tool %q not found", localName))
 	}
-	if !h.canLaunchOrigin(origin) {
-		return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "OS isolation backend is unavailable")
+	if _, lerr := h.selectLauncherFor(&candSnap); lerr != nil {
+		return pluginapi.ToolResult{}, lerr
 	}
 	if err := pluginapi.ValidateJSONValue(td.InputSchema, call.Input); err != nil {
 		return pluginapi.ToolResult{}, err
@@ -352,16 +353,16 @@ func (h *Host) prepareReadyPluginCall(ctx context.Context, pluginID string, defa
 	}
 	ep.mu.Lock()
 	cand, cerr := ep.checkCallableLocked()
-	var origin PluginOrigin
+	var candSnap trust.DiscoveredPlugin
 	if cerr == nil {
-		origin = cand.Origin
+		candSnap = *cand
 	}
 	ep.mu.Unlock()
 	if cerr != nil {
 		return nil, nil, nil, nil, false, cerr
 	}
-	if !h.canLaunchOrigin(origin) {
-		return nil, nil, nil, nil, false, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "OS isolation backend is unavailable")
+	if _, lerr := h.selectLauncherFor(&candSnap); lerr != nil {
+		return nil, nil, nil, nil, false, lerr
 	}
 	if perr := checkPreAbortedContext(ctx); perr != nil {
 		return nil, nil, nil, nil, false, transport.ToHostPluginErr(perr, pluginapi.CodeCancelled)

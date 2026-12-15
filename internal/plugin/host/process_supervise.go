@@ -474,7 +474,6 @@ func (h *Host) StartAutoPlugins(ctx context.Context) {
 		ctx = context.Background()
 	}
 
-	launcherOK := h.launcher.Available()
 	type autoTarget struct {
 		ep        *externalPlugin
 		isBuiltin bool
@@ -490,7 +489,7 @@ func (h *Host) StartAutoPlugins(ctx context.Context) {
 	for id, ep := range h.externals {
 		ep.mu.Lock()
 		isBuiltin := ep.current != nil && ep.current.Origin == OriginBuiltin
-		eligible := ep.isAutoStartCandidateLocked() && (launcherOK || isBuiltin)
+		eligible := ep.isAutoStartCandidateLocked() && h.launcherAvailableFor(ep.current)
 		ep.mu.Unlock()
 		if eligible {
 			ids = append(ids, id)

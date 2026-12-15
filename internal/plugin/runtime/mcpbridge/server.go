@@ -203,6 +203,37 @@ func (s *Server) UnbindTurn(sessionID, turnID string) {
 	prev.cancel()
 }
 
+// HasActiveTurnRoute 并发安全地核验目标 (pluginID, instanceGen, sessionID, turnID)
+// 当前是否持有活跃 MCP 工具桥回合槽，供宿主零信任审批网关核实 MCP-over-ACP 归属。
+func (s *Server) HasActiveTurnRoute(pluginID string, instanceGen uint64, sessionID, turnID string) bool {
+	if s == nil {
+		return false
+	}
+	pid := strings.TrimSpace(pluginID)
+	sid := strings.TrimSpace(sessionID)
+	tid := strings.TrimSpace(turnID)
+	if pid == "" || sid == "" || tid == "" || instanceGen == 0 {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return false
+	}
+	route := s.bySession[sid]
+	if route == nil || route.active == nil {
+		return false
+	}
+	if route.pluginID != pid || route.active.pluginID != pid || route.active.turnID != tid {
+		return false
+	}
+	// 当路由已绑定具体运行实例代际时严格核对一致；冷启动（route.instanceGen == 0）按同插件同会话活跃 turnID 匹配。
+	if route.instanceGen != 0 && route.instanceGen != instanceGen {
+		return false
+	}
+	return true
+}
+
 // DeleteSession 立即移除指定会话的稳定路由与令牌，并取消该会话所有在途工具调用。
 func (s *Server) DeleteSession(sessionID string) {
 	if s == nil {

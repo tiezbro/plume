@@ -393,7 +393,7 @@ func (h *Host) RestartPlugin(ctx context.Context, pluginID string) error {
 	if ep.state == StateReady || ep.state == StateStarting || ep.state == StateStopping {
 		ep.state = ep.idleFallbackStateLocked()
 	}
-	shouldAutoStart = ep.isAutoStartCandidateLocked() && (h.launcher.Available() || ep.current.Origin == OriginBuiltin)
+	shouldAutoStart = ep.isAutoStartCandidateLocked() && h.launcherAvailableFor(ep.current)
 	ep.mu.Unlock()
 	h.rebuildCatalogLocked()
 	h.mu.Unlock()

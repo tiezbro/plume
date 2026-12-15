@@ -96,10 +96,6 @@ func (h *Host) tryBeginExternalStart(callCtx context.Context, pluginID string, c
 	return startID, startCtx, startCancel, bindInst, releaseGlobal, finishStart, nil
 }
 
-func (h *Host) canLaunchOrigin(origin trust.PluginOrigin) bool {
-	return origin == OriginBuiltin || h.launcher.Available()
-}
-
 func (h *Host) rebuildCatalogLocked() {
 	h.snapshotSeq++
 	var (
@@ -112,7 +108,6 @@ func (h *Host) rebuildCatalogLocked() {
 		extIDs = append(extIDs, id)
 	}
 	sort.Strings(extIDs)
-	launcherOK := h.launcher.Available()
 	now := h.clock.Now()
 
 	for _, id := range extIDs {
@@ -142,7 +137,8 @@ func (h *Host) rebuildCatalogLocked() {
 		entry.DesiredEnabled = !userDisabled
 		entry.LocalTrustPending = cand.LocalTrustPending
 		entry.StagedUIDir = stagedUIDir
-		launcherUnavailable := !launcherOK && cand.Origin != OriginBuiltin
+		_, launcherErr := h.selectLauncherFor(cand)
+		launcherUnavailable := !cand.Disabled() && cand.Origin != OriginBuiltin && launcherErr != nil
 
 		switch {
 		case cand.Disabled():
@@ -162,8 +158,8 @@ func (h *Host) rebuildCatalogLocked() {
 			}
 		case launcherUnavailable:
 			entry.Status = StatusDisabled
-			entry.DisabledCode = pluginapi.CodeIsolationUnavailable
-			entry.DisabledReason = "OS isolation backend is unavailable"
+			entry.DisabledCode = launcherErr.Code
+			entry.DisabledReason = launcherErr.Message
 		default:
 			activeDefs := cand.Manifest.Tools
 			if hasDynamic {
@@ -251,6 +247,9 @@ func buildBasePluginEntry(cand *trust.DiscoveredPlugin) PluginEntry {
 		Providers:               m.Providers,
 		HasSettings:             hasSettingsSlot(m.UISlots),
 		ReservedPlumeAuthorized: cand.ReservedPlumeAuthorized,
+		Execution:               cand.Execution,
+		TrustSource:             cand.TrustSource,
+		DirectAuthorized:        cand.DirectAuthorized,
 	}
 }
 
@@ -286,13 +285,29 @@ func (h *Host) isIdentityStillTrustedLocked(
 	origin trust.PluginOrigin,
 	pluginID, dirPath, manifestSHA, artifactSHA, uiDigest, keyID string,
 	unsigned, localTrusted bool,
+	execution pluginapi.ExecutionMode,
 ) bool {
 	if origin == OriginBuiltin {
 		rec, ok := h.builtinSpecs[pluginID]
 		return ok && rec != nil && rec.template.ManifestSHA256 == manifestSHA && rec.template.UIAssetsDigest == uiDigest
 	}
+	if execution == "" {
+		execution = pluginapi.ExecutionSandbox
+	}
+	if !pluginapi.ValidExecutionMode(execution) {
+		return false
+	}
 	policy := h.cfg.TrustPolicy
 	if localTrusted {
+		if execution == pluginapi.ExecutionDirect {
+			// 因为本地直跑插件（含 OriginLocal）严禁免审批或 DevMode 跳过摘要校验，
+			// 所以必须持续复核 LocalTrustStore 完整四元组指纹并确认 AllowDirect && !DevMode。
+			if policy.LocalTrust == nil {
+				return false
+			}
+			rec, err := policy.LocalTrust.Verify(pluginID, dirPath, manifestSHA, artifactSHA, uiDigest)
+			return err == nil && rec.AllowDirect && !rec.DevMode
+		}
 		if origin == OriginLocal {
 			return true
 		}
@@ -302,6 +317,9 @@ func (h *Host) isIdentityStillTrustedLocked(
 		_, err := policy.LocalTrust.Verify(pluginID, dirPath, manifestSHA, artifactSHA, uiDigest)
 		return err == nil
 	}
+	if execution == pluginapi.ExecutionDirect {
+		return trust.IsPolicyTrustingDirectManifest(policy, keyID, pluginID, unsigned)
+	}
 	return trust.IsPolicyTrustingManifest(policy, keyID, pluginID, unsigned)
 }
 
@@ -309,10 +327,15 @@ func (h *Host) isCandidateStillTrustedLocked(cand *trust.DiscoveredPlugin) bool 
 	if cand == nil {
 		return false
 	}
+	execMode := effectiveCandidateExecution(cand)
+	if cand.Origin != OriginBuiltin && execMode == pluginapi.ExecutionDirect && !cand.DirectAuthorized {
+		return false
+	}
 	return h.isIdentityStillTrustedLocked(
 		cand.Origin, cand.ID, cand.DirPath,
 		cand.ManifestSHA256, cand.ArtifactSHA256, cand.UIAssetsDigest,
 		cand.KeyID, cand.Unsigned, cand.LocalTrusted,
+		execMode,
 	)
 }
 
@@ -324,6 +347,7 @@ func (h *Host) isInstanceStillTrustedLocked(pluginID string, inst *runningInstan
 		inst.origin, pluginID, inst.originDir,
 		inst.manifestSHA256, inst.artifactSHA256, inst.uiAssetsDigest,
 		inst.signerKeyID, inst.devUnsigned, inst.localTrusted,
+		inst.execution,
 	)
 }
 
@@ -332,6 +356,7 @@ func (ep *externalPlugin) isStartingStillTrustedLocked(h *Host) bool {
 		ep.startingOrigin, ep.id, ep.startingDirPath,
 		ep.startingManifestSHA, ep.startingArtifactSHA, ep.startingUIDigest,
 		ep.startingKeyID, ep.startingUnsigned, ep.startingLocalTrust,
+		ep.startingExecution,
 	)
 }
 

@@ -34,6 +34,7 @@ type runningInstance struct {
 	signerKeyID    string
 	devUnsigned    bool
 	localTrusted   bool
+	execution      pluginapi.ExecutionMode
 	manifest       pluginapi.Manifest
 	child          Child
 	pid            int
@@ -109,6 +110,7 @@ func newRunningInstance(
 		signerKeyID:       snap.KeyID,
 		devUnsigned:       snap.Unsigned,
 		localTrusted:      snap.LocalTrusted,
+		execution:         effectiveCandidateExecution(&snap),
 		manifest:          snap.Manifest,
 		child:             child,
 		pid:               child.PID(),

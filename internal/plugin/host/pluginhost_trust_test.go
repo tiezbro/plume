@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"plume/internal/plugin/host/trust"
 )
 
 func TestTrustVersionIsolationAndPermissionNegatives(t *testing.T) {
@@ -267,7 +268,7 @@ func TestApproveLocalTrustUIAssetsStagingAndRevoke(t *testing.T) {
 	}
 
 	// 2. 审阅通过（非 DevMode）：持久化 trusted-local.json、就绪、不可变 UIAssets staging 核验通过且可调用。
-	if err := host.ApproveLocalTrust(context.Background(), "local.demo", false); err != nil {
+	if err := host.ApproveLocalTrust(context.Background(), "local.demo", LocalTrustApproveOptions{}); err != nil {
 		t.Fatalf("ApproveLocalTrust(false) failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "trusted-local.json")); err != nil {
@@ -306,7 +307,7 @@ func TestApproveLocalTrustUIAssetsStagingAndRevoke(t *testing.T) {
 	}
 
 	// 4. 以 DevMode 重新审批后允许热更新，随后 RevokeLocalTrust 立即停机并回到待审批状态。
-	if err := host.ApproveLocalTrust(context.Background(), "local.demo", true); err != nil {
+	if err := host.ApproveLocalTrust(context.Background(), "local.demo", LocalTrustApproveOptions{DevMode: true}); err != nil {
 		t.Fatalf("ApproveLocalTrust(devMode=true) failed: %v", err)
 	}
 	if _, err := host.Call(context.Background(), "local.demo/echo", json.RawMessage(`{"text":"dev_ok"}`)); err != nil {
@@ -427,5 +428,123 @@ func TestOriginLocalDirectTrustHotReloadAndTamperQuarantine(t *testing.T) {
 	}
 	if _, alive := host.RunningPID("local.direct"); alive {
 		t.Fatal("tampered local-plugins process must be force-killed on Refresh")
+	}
+}
+
+func TestApproveLocalTrustOptionsDirectAndTOCTOU(t *testing.T) {
+	binBytes, binSHA, tpl := buildExternalFixture(t)
+	dataDir := t.TempDir()
+	localDir := filepath.Join(dataDir, "local-plugins")
+	stagingDir := filepath.Join(dataDir, ".plugin-staging")
+
+	htmlBytes := []byte("<html><body>direct-v1</body></html>")
+	uiSum := sha256.Sum256(htmlBytes)
+	uiSHA := hex.EncodeToString(uiSum[:])
+	pluginDir := filepath.Join(localDir, "vendor.direct-local")
+	if err := os.MkdirAll(filepath.Join(pluginDir, "ui"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "ui", "index.html"), htmlBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	installTestPlugin(t, localDir, binBytes, binSHA, tpl, fixtureInstallOpts{
+		ID:      "vendor.direct-local",
+		SkipSig: true,
+		MutateJSON: func(s string) string {
+			s = strings.Replace(s, `"runtime": "native-bin",`, `"runtime": "native-bin", "execution": "direct",`, 1)
+			uiBlock := fmt.Sprintf(`"uiAssets": [{"path": "ui/index.html", "sha256": %q, "size": %d}],`, uiSHA, len(htmlBytes))
+			s = strings.Replace(s, `"tools": [`, uiBlock+"\n  \"tools\": [", 1)
+			settingsSlot := `{ "kind": "settings", "id": "direct_settings", "title": "Direct Settings", "entry": "ui/index.html" },`
+			return strings.Replace(s, `"uiSlots": [`, "\"uiSlots\": [\n    "+settingsSlot, 1)
+		},
+	})
+	rawMan, err := os.ReadFile(filepath.Join(pluginDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manSum := sha256.Sum256(rawMan)
+	wantManSHA := hex.EncodeToString(manSum[:])
+	wantUIDigest, err := trust.VerifyUIAssets(pluginDir, []pluginapi.AssetDigest{{
+		Path: "ui/index.html", SHA256: uiSHA, Size: int64(len(htmlBytes)),
+	}})
+	if err != nil {
+		t.Fatalf("VerifyUIAssets failed: %v", err)
+	}
+
+	directLauncher := newTestControlledLauncher(stagingDir, binSHA)
+	host := New(Config{
+		DataDir:        dataDir,
+		StagingDir:     stagingDir,
+		Launcher:       DenySandboxLauncher{},
+		DirectLauncher: directLauncher,
+	})
+	t.Cleanup(func() {
+		_ = host.Close(context.Background())
+		directLauncher.assertZeroResidualProcesses(t)
+	})
+
+	cat, err := host.Refresh(context.Background())
+	if err != nil || len(cat.Plugins) != 1 || cat.Plugins[0].Status != StatusDisabled || !cat.Plugins[0].LocalTrustPending {
+		t.Fatalf("unsigned direct local plugin must start pending trust, got cat=%+v err=%v", cat.Plugins, err)
+	}
+
+	assertErr := func(label string, got error, wantCode pluginapi.Code, wantSubstr string) {
+		t.Helper()
+		var pe *pluginapi.Error
+		if !errors.As(got, &pe) || pe.Code != wantCode || (wantSubstr != "" && !strings.Contains(pe.Message, wantSubstr)) {
+			t.Fatalf("%s: got %v, want %s (%q)", label, got, wantCode, wantSubstr)
+		}
+	}
+
+	// 1. 严禁 AllowDirect && DevMode 组合。
+	assertErr("AllowDirect+DevMode", host.ApproveLocalTrust(context.Background(), "vendor.direct-local", LocalTrustApproveOptions{
+		AllowDirect: true,
+		DevMode:     true,
+	}), pluginapi.CodeInvalidArgument, "")
+
+	// 2. 清单声明 execution="direct" 但调用方未显式授权 AllowDirect，必须拒绝。
+	assertErr("missing AllowDirect", host.ApproveLocalTrust(context.Background(), "vendor.direct-local", LocalTrustApproveOptions{
+		AllowDirect: false,
+	}), pluginapi.CodePermissionDenied, "")
+
+	// 3. 防 TOCTOU：ExpectedDir / ExpectedManifest / ExpectedArtifact / ExpectedUIAssets 任一不一致均返 local_digest_changed。
+	for _, tc := range []struct {
+		name string
+		opts LocalTrustApproveOptions
+	}{
+		{"wrong dir", LocalTrustApproveOptions{AllowDirect: true, ExpectedDir: filepath.Join(t.TempDir(), "other")}},
+		{"wrong manifest", LocalTrustApproveOptions{AllowDirect: true, ExpectedDir: pluginDir, ExpectedManifest: strings.Repeat("0", 64)}},
+		{"wrong artifact", LocalTrustApproveOptions{AllowDirect: true, ExpectedDir: pluginDir, ExpectedManifest: wantManSHA, ExpectedArtifact: strings.Repeat("f", 64)}},
+		{"wrong uiAssets", LocalTrustApproveOptions{AllowDirect: true, ExpectedDir: pluginDir, ExpectedManifest: wantManSHA, ExpectedArtifact: binSHA, ExpectedUIAssets: strings.Repeat("a", 64)}},
+	} {
+		assertErr(tc.name, host.ApproveLocalTrust(context.Background(), "vendor.direct-local", tc.opts), pluginapi.CodeUntrusted, LocalTrustReasonDigestChanged)
+	}
+
+	// 4. 完整匹配快照 + AllowDirect=true 批准通过，直跑插件就绪并经 DirectLauncher 可调用，随后撤销恢复待审。
+	if err := host.ApproveLocalTrust(context.Background(), "vendor.direct-local", LocalTrustApproveOptions{
+		AllowDirect:      true,
+		ExpectedDir:      pluginDir,
+		ExpectedManifest: wantManSHA,
+		ExpectedArtifact: binSHA,
+		ExpectedUIAssets: wantUIDigest,
+	}); err != nil {
+		t.Fatalf("ApproveLocalTrust with exact snapshot failed: %v", err)
+	}
+	cat = host.List()
+	if len(cat.Plugins) != 1 || cat.Plugins[0].Status != StatusEnabled ||
+		cat.Plugins[0].Execution != pluginapi.ExecutionDirect ||
+		cat.Plugins[0].TrustSource != TrustSourceLocalFingerprint ||
+		!cat.Plugins[0].DirectAuthorized {
+		t.Fatalf("approved local direct plugin entry unexpected: %+v", cat.Plugins)
+	}
+	if _, err := host.Call(context.Background(), "vendor.direct-local/echo", json.RawMessage(`{"text":"direct-ok"}`)); err != nil {
+		t.Fatalf("approved local direct plugin call failed: %v", err)
+	}
+	if err := host.RevokeLocalTrust(context.Background(), "vendor.direct-local"); err != nil {
+		t.Fatalf("RevokeLocalTrust failed: %v", err)
+	}
+	cat = host.List()
+	if len(cat.Plugins) != 1 || !cat.Plugins[0].LocalTrustPending || cat.Plugins[0].DirectAuthorized {
+		t.Fatalf("revoked local direct plugin should return to pending: %+v", cat.Plugins)
 	}
 }

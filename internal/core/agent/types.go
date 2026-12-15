@@ -194,6 +194,7 @@ type ApprovalRequest struct {
 	ToolInput      json.RawMessage `json:"toolInput,omitempty"` // 当前工具调用原始/改写后入参，供外层审批护栏与 PermissionRequest 钩子核验
 	AllowAlways    bool            `json:"allowAlways,omitempty"`
 	IsEscalation   bool            `json:"isEscalation,omitempty"` // 显式标记提权审批，任何外层 tool.approve 钩子均不可改为放行
+	MustAskHuman   bool            `json:"mustAskHuman,omitempty"` // 显式标记强制人工确认（如凭据红线、持久化写入、高危警示），独立于提权语义且不可被钩子或永久授权绕过
 }
 
 // Approver 由宿主界面实现：阻塞等待人在审批卡上作答或 ctx 取消。
@@ -279,7 +280,7 @@ func (tc *ToolContext) EmitOutput(chunk string) {
 }
 
 // Approve 请求人工审批；按 Order 执行 tool.approve 洋葱链（plume.approval 默认 order=1000），
-// 并强校验提权与写 Plume 数据目录硬不变量、原 Reason/Detail 不可隐藏不变量及永久授权名单。
+// 并强校验提权、显式 MustAskHuman 与写 Plume 数据目录硬不变量、原 Reason/Detail 不可隐藏不变量及永久授权名单。
 func (tc *ToolContext) Approve(ctx context.Context, req ApprovalRequest) (bool, error) {
 	dec, err := tc.ApproveDecision(ctx, req)
 	return dec == DecisionAllowOnce || dec == DecisionAlwaysAllow, err

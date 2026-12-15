@@ -534,7 +534,7 @@ func TestOmniboxDeniedAndApprovalKindIsolation(t *testing.T) {
 			approveMu.Lock()
 			approveReqs = append(approveReqs, req)
 			approveMu.Unlock()
-			return pluginsdk.ApproveResult{Approved: true}, nil
+			return pluginsdk.ApproveResult{Decision: pluginsdk.ApproveDecisionAllowOnce}, nil
 		}),
 	)
 
@@ -698,7 +698,7 @@ func TestOmniboxDeniedAndApprovalKindIsolation(t *testing.T) {
 	afterNavEval := len(approveReqs)
 	lastReq := approveReqs[len(approveReqs)-1]
 	approveMu.Unlock()
-	if afterNavEval != afterNavOpen+1 || lastReq.Action != "browser_eval" {
+	if afterNavEval != afterNavOpen+1 || lastReq.Action != "browser_eval" || lastReq.Op != pluginsdk.ApproveOpConfirm || lastReq.ForceHuman || !lastReq.AllowAlways || !strings.HasPrefix(lastReq.Subject, "browser:eval:") {
 		t.Fatalf("navigation approval must not bypass eval approval, got count %d -> %d last=%+v", afterNavOpen, afterNavEval, lastReq)
 	}
 

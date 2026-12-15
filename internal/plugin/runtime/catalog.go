@@ -29,6 +29,8 @@ type PluginEntry struct {
 	Generation        string
 	Origin            string
 	Runtime           string
+	Execution         string
+	TrustSource       string
 	Dir               string
 	Shadows           []string
 	DesiredEnabled    bool
@@ -171,6 +173,8 @@ func (rt *Runtime) CatalogSnapshot() []PluginEntry {
 			Generation:        p.Generation,
 			Origin:            string(p.Origin),
 			Runtime:           string(p.Runtime),
+			Execution:         string(p.Execution),
+			TrustSource:       string(p.TrustSource),
 			Dir:               p.Dir,
 			Shadows:           append([]string(nil), p.Shadows...),
 			DesiredEnabled:    p.DesiredEnabled,

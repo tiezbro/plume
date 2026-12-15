@@ -37,7 +37,7 @@ func splitPluginsBySource(all []stateplugins.PluginOverview) (builtins, external
 	return builtins, externals
 }
 
-func pluginGroupStructKey(items []stateplugins.PluginOverview) string {
+func pluginGroupStructKey(items []stateplugins.PluginOverview, host Host) string {
 	if len(items) == 0 {
 		return ""
 	}
@@ -50,7 +50,7 @@ func pluginGroupStructKey(items []stateplugins.PluginOverview) string {
 		if item.CanDisable {
 			b.WriteByte('d')
 		}
-		if item.HasSettings {
+		if pluginCanOpenDetail(item, host) {
 			b.WriteByte('s')
 		}
 	}
@@ -91,11 +91,11 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 	).Children(func() {
 		ui.DynamicOn(func() string {
 			sel := st.selectedSig.Get()
-			if sel == "" || host.BuildSettingsBody == nil {
+			if sel == "" {
 				return ""
 			}
 			_ = st.pageRev.Get()
-			if item, ok := findPluginByID(catalogOf(host, m), sel); ok && item.HasSettings {
+			if item, ok := findPluginByID(catalogOf(host, m), sel); ok && pluginCanOpenDetail(item, host) {
 				return sel
 			}
 			// 目标插件已卸载或不再支持配置时立即清字段回退列表，并延后同步信号避免视图构建期内写信号。
@@ -142,7 +142,7 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 					ui.DynamicOn(func() string {
 						_ = st.pageRev.Get()
 						b, _ := splitPluginsBySource(catalogOf(host, m))
-						return pluginGroupStructKey(b)
+						return pluginGroupStructKey(b, host)
 					}, func(string) {
 						builtins, _ := splitPluginsBySource(catalogOf(host, m))
 						if len(builtins) == 0 {
@@ -167,7 +167,7 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 					ui.DynamicOn(func() string {
 						_ = st.pageRev.Get()
 						_, ext := splitPluginsBySource(catalogOf(host, m))
-						return pluginGroupStructKey(ext)
+						return pluginGroupStructKey(ext, host)
 					}, func(string) {
 						_, externals := splitPluginsBySource(catalogOf(host, m))
 						if len(externals) == 0 {

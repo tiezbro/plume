@@ -687,12 +687,12 @@ func TestToolsApprovalGuardShortCircuitAndScreenshot(t *testing.T) {
 		approveMu    sync.Mutex
 		approveReqs  []pluginsdk.ApproveRequest
 		approveQueue = []pluginsdk.ApproveResult{
-			{Approved: false},
-			{Approved: true},
-			{Approved: true},
-			{Approved: true},
-			{Approved: false},
-			{Approved: true, Always: true},
+			{Decision: pluginsdk.ApproveDecisionDenied},
+			{Decision: pluginsdk.ApproveDecisionAllowOnce},
+			{Decision: pluginsdk.ApproveDecisionAllowOnce},
+			{Decision: pluginsdk.ApproveDecisionAllowOnce},
+			{Decision: pluginsdk.ApproveDecisionDenied},
+			{Decision: pluginsdk.ApproveDecisionAlwaysAllow},
 		}
 	)
 
@@ -705,7 +705,7 @@ func TestToolsApprovalGuardShortCircuitAndScreenshot(t *testing.T) {
 			defer approveMu.Unlock()
 			approveReqs = append(approveReqs, req)
 			if len(approveQueue) == 0 {
-				return pluginsdk.ApproveResult{Approved: true}, nil
+				return pluginsdk.ApproveResult{Decision: pluginsdk.ApproveDecisionAllowOnce}, nil
 			}
 			res := approveQueue[0]
 			approveQueue = approveQueue[1:]
@@ -795,8 +795,8 @@ func TestToolsApprovalGuardShortCircuitAndScreenshot(t *testing.T) {
 	approveMu.Lock()
 	metaReq := approveReqs[len(approveReqs)-1]
 	approveMu.Unlock()
-	if metaReq.AllowAlways || metaReq.Risk != "high" {
-		t.Fatalf("cloud metadata must force AllowAlways=false and Risk=high, got %+v", metaReq)
+	if metaReq.AllowAlways || metaReq.Op != pluginsdk.ApproveOpConfirm || !metaReq.ForceHuman {
+		t.Fatalf("cloud metadata must force Op=confirm, AllowAlways=false and ForceHuman=true, got %+v", metaReq)
 	}
 
 	// 6. 计划只读模式禁止 browser_open。

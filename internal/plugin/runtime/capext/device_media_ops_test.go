@@ -180,7 +180,7 @@ func TestMediaListMetaWithMetaOpsAndPagination(t *testing.T) {
 
 	r := capimpl.New(capimpl.Config{})
 	registerModelMediaExtHandlers(r, Deps{MediaOps: store})
-	r.BindCall("call-a", &agent.ToolContext{SessionID: "sess-a"})
+	r.BindCall("call-a", "com.example.gallery", "", 0, &agent.ToolContext{SessionID: "sess-a"})
 	caller := capgate.CallerIdentity{PluginID: "com.example.gallery"}
 
 	page1Raw, err := r.Invoke(ctx, capgate.Request{
@@ -279,7 +279,7 @@ func TestMediaListMetaFallbackDecodesPNGAndSkipsOversized(t *testing.T) {
 
 	r := capimpl.New(capimpl.Config{})
 	registerModelMediaExtHandlers(r, Deps{MediaOps: store})
-	r.BindCall("call-fb", &agent.ToolContext{SessionID: "sess-fb"})
+	r.BindCall("call-fb", "com.example.gallery", "", 0, &agent.ToolContext{SessionID: "sess-fb"})
 	caller := capgate.CallerIdentity{PluginID: "com.example.gallery"}
 
 	raw, err := r.Invoke(ctx, capgate.Request{
@@ -319,7 +319,7 @@ func TestMediaListMetaFallbackDecodesPNGAndSkipsOversized(t *testing.T) {
 	}
 	rPlain := capimpl.New(capimpl.Config{})
 	registerModelMediaExtHandlers(rPlain, Deps{MediaOps: plainStore})
-	rPlain.BindCall("call-plain", &agent.ToolContext{SessionID: "sess-plain"})
+	rPlain.BindCall("call-plain", "com.example.gallery", "", 0, &agent.ToolContext{SessionID: "sess-plain"})
 	plainRaw, err := rPlain.Invoke(ctx, capgate.Request{
 		Caller: caller, Capability: pluginapi.CapMediaRW, Action: "list_meta", CallID: "call-plain",
 	})
@@ -353,7 +353,7 @@ func TestMediaCrossSessionAuthAndSharedRead(t *testing.T) {
 
 	r := capimpl.New(capimpl.Config{})
 	registerModelMediaExtHandlers(r, Deps{MediaOps: store})
-	r.BindCall("call-a", &agent.ToolContext{SessionID: "sess-a"})
+	r.BindCall("call-a", "com.example.gallery", "", 0, &agent.ToolContext{SessionID: "sess-a"})
 	caller := capgate.CallerIdentity{PluginID: "com.example.media"}
 
 	// 受控共享命名空间 _imagegen 允许 list 与 read。
@@ -546,7 +546,7 @@ func TestValidateAttachAndClipboardMediaRefs(t *testing.T) {
 	ctx := context.Background()
 	r := capimpl.New(capimpl.Config{})
 	registerModelMediaExtHandlers(r, Deps{MediaOps: &fakeSessionMediaStore{}})
-	r.BindCall("call-v", &agent.ToolContext{SessionID: "sess-v"})
+	r.BindCall("call-v", "com.example.media", "", 0, &agent.ToolContext{SessionID: "sess-v"})
 	caller := capgate.CallerIdentity{PluginID: "com.example.media"}
 
 	attachRaw, err := r.Invoke(ctx, capgate.Request{

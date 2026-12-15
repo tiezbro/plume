@@ -361,7 +361,7 @@ func (a *view) deactivatePluginsSettings() {
 }
 
 func (a *view) pluginsHost() pluginsview.Host {
-	return pluginsview.Host{
+	h := pluginsview.Host{
 		Reduced: a.reduceMotion(),
 		Catalog: a.pluginCatalog,
 		SetEnabled: func(pluginID string, enabled bool) error {
@@ -398,6 +398,30 @@ func (a *view) pluginsHost() pluginsview.Host {
 			a.signals.Notify(kit.DomainSettings)
 		},
 	}
+	if p := a.pluginSlots(); p != nil {
+		// 仅在宿主显式提供直跑授信与吊销契约时注入，避免未接入宿主时详情页渲染无效按钮。
+		if p.ApproveLocalDirect != nil {
+			approve := p.ApproveLocalDirect
+			h.ApproveLocalDirect = func(pluginID string) error {
+				if err := approve(pluginID); err != nil {
+					return err
+				}
+				a.signals.Notify(kit.DomainPlugins, kit.DomainSettings)
+				return nil
+			}
+		}
+		if p.RevokeLocalTrust != nil {
+			revoke := p.RevokeLocalTrust
+			h.RevokeLocalTrust = func(pluginID string) error {
+				if err := revoke(pluginID); err != nil {
+					return err
+				}
+				a.signals.Notify(kit.DomainPlugins, kit.DomainSettings)
+				return nil
+			}
+		}
+	}
+	return h
 }
 
 func (a *view) buildPluginsSettingsPage(m locales.Messages) {

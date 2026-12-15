@@ -28,6 +28,7 @@ type (
 	UIBatchConfig     = uibatch.UIBatchConfig
 	UIBatch           = uibatch.UIBatch
 	PluginOrigin      = trust.PluginOrigin
+	TrustSource       = trust.TrustSource
 	PluginRoot        = trust.PluginRoot
 	PluginStatus      = trust.PluginStatus
 	RuntimePhase      = trust.RuntimePhase
@@ -53,6 +54,9 @@ const (
 	OriginEnvPath                 = trust.OriginEnvPath
 	OriginLocal                   = trust.OriginLocal
 	OriginMarket                  = trust.OriginMarket
+	TrustSourceOfficialKey        = trust.TrustSourceOfficialKey
+	TrustSourceLocalFingerprint   = trust.TrustSourceLocalFingerprint
+	TrustSourceSandboxDefault     = trust.TrustSourceSandboxDefault
 	StatusEnabled                 = trust.StatusEnabled
 	StatusDisabled                = trust.StatusDisabled
 	PhaseStopped                  = trust.PhaseStopped
@@ -68,12 +72,13 @@ const (
 )
 
 var (
-	NewUIBatch          = uibatch.NewUIBatch
-	CurrentPlatform     = trust.CurrentPlatform
-	NewVerifier         = trust.NewVerifier
-	SignManifest        = trust.SignManifest
-	ReleaseTrustPolicy  = trust.ReleasePolicy
-	OpenLocalTrustStore = trust.OpenLocalTrustStore
+	NewUIBatch             = uibatch.NewUIBatch
+	CurrentPlatform        = trust.CurrentPlatform
+	NewVerifier            = trust.NewVerifier
+	SignManifest           = trust.SignManifest
+	ReleaseTrustPolicy     = trust.ReleasePolicy
+	OpenLocalTrustStore    = trust.OpenLocalTrustStore
+	IsLocalTrustPendingErr = trust.IsLocalTrustPendingErr
 )
 
 // Config 配置插件宿主根路径、多目录优先级来源、双轨信任策略、能力网关、隔离启动器、时钟与生命周期预算。
@@ -87,6 +92,7 @@ type Config struct {
 	CapabilityRouter    capgate.Router
 	CapabilityQuota     capgate.QuotaConfig
 	Launcher            SandboxLauncher
+	DirectLauncher      SandboxLauncher
 	Clock               Clock
 	UIBatch             *UIBatch
 	HostAPI             pluginapi.VersionRange
@@ -156,6 +162,7 @@ type externalPlugin struct {
 	startingKeyID       string
 	startingUnsigned    bool
 	startingLocalTrust  bool
+	startingExecution   pluginapi.ExecutionMode
 	startingDirPath     string
 	startingManifestSHA string
 	startingArtifactSHA string
@@ -173,6 +180,7 @@ func (p *externalPlugin) clearStartingLocked() {
 	p.startingKeyID = ""
 	p.startingUnsigned = false
 	p.startingLocalTrust = false
+	p.startingExecution = ""
 	p.startingDirPath = ""
 	p.startingManifestSHA = ""
 	p.startingArtifactSHA = ""
@@ -210,16 +218,17 @@ func (r hostDynamicRouter) Invoke(ctx context.Context, req capgate.Request) (jso
 // Host 是 Plume v2 外部插件四通道并发调度与生命周期宿主。
 // 唯一合法锁序：Host.mu (L1) → externalPlugin.mu (L2) → runningInstance.mu (L3) → transport/uiBatch (L4)。
 type Host struct {
-	cfg        Config
-	verifier   Verifier
-	launcher   SandboxLauncher
-	clock      Clock
-	uiBatch    *UIBatch
-	steward    *steward.Controller
-	localTrust *trust.LocalTrustStore
-	capGate    *capgate.Gate
-	lifeCtx    context.Context
-	lifeCancel context.CancelFunc
+	cfg            Config
+	verifier       Verifier
+	launcher       SandboxLauncher
+	directLauncher SandboxLauncher
+	clock          Clock
+	uiBatch        *UIBatch
+	steward        *steward.Controller
+	localTrust     *trust.LocalTrustStore
+	capGate        *capgate.Gate
+	lifeCtx        context.Context
+	lifeCancel     context.CancelFunc
 
 	cbMu               sync.RWMutex
 	capRouter          capgate.Router
@@ -263,7 +272,7 @@ type Host struct {
 	totalRestarts   atomic.Uint64
 }
 
-// New 构造 v2 插件宿主。未指定 Launcher 时固定使用拒绝型 DenySandboxLauncher，绝不以普通进程降级运行外部插件。
+// New 构造 v2 插件宿主。未指定 Launcher 或 DirectLauncher 时固定使用拒绝型 DenySandboxLauncher，绝不以普通进程降级运行外部插件。
 func New(cfg Config) *Host {
 	if len(cfg.PluginRoots) == 0 {
 		switch {
@@ -306,6 +315,9 @@ func New(cfg Config) *Host {
 	}
 	if cfg.Launcher == nil {
 		cfg.Launcher = DenySandboxLauncher{}
+	}
+	if cfg.DirectLauncher == nil {
+		cfg.DirectLauncher = DenySandboxLauncher{}
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = uibatch.RealClock{}
@@ -355,6 +367,7 @@ func New(cfg Config) *Host {
 		cfg:                cfg,
 		verifier:           NewVerifier(),
 		launcher:           cfg.Launcher,
+		directLauncher:     cfg.DirectLauncher,
 		clock:              cfg.Clock,
 		uiBatch:            cfg.UIBatch,
 		steward:            steward.New(),

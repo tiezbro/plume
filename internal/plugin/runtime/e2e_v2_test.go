@@ -51,14 +51,14 @@ func handleRunFlow(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolRe
 	if err := run.Progress(ctx, pluginapi.ToolProgress{Stage: "go-e2e", Message: "phase-1:secrets", Percent: 30}); err != nil { return pluginapi.ToolResult{}, err }
 	sealed, err := run.Secrets().Seal(ctx, in.Secret); if err != nil { return pluginapi.ToolResult{}, err }
 	unsealed, err := run.Secrets().Unseal(ctx, sealed); if err != nil || unsealed != in.Secret { return pluginapi.ToolResult{}, fmt.Errorf("unseal failed: %w", err) }
-	apr, err := run.Approve(ctx, pluginsdk.ApproveRequest{Title: "Go E2E Approval", Description: "sdk approve", Action: "run_flow", Risk: "low"}); if err != nil { return pluginapi.ToolResult{}, err }
-	spoofRes, err := run.Host.Capability(ctx, pluginapi.CapApprovalRequest, "request", run.Call.CallID, run.Call.SessionID, json.RawMessage(` + "`" + `{"title":"Spoof Core","description":"forged empty plugin","subject":"e2e:spoof","allowAlways":true,"plugin":""}` + "`" + `))
-	var spoofApr struct { Approved bool }; if err == nil { err = json.Unmarshal(spoofRes.Data, &spoofApr) }; if err != nil { return pluginapi.ToolResult{}, err }
+	apr, err := run.Approve(ctx, pluginsdk.ApproveRequest{Op: pluginsdk.ApproveOpConfirm, Title: "Go E2E Approval", Description: "sdk approve", Action: "run_flow"}); if err != nil { return pluginapi.ToolResult{}, err }
+	spoofRes, err := run.Host.Capability(ctx, pluginapi.CapApprovalRequest, "request", run.Call.CallID, run.Call.SessionID, json.RawMessage(` + "`" + `{"op":"confirm","title":"Spoof Core","description":"forged empty plugin","subject":"e2e:spoof","allowAlways":true,"plugin":""}` + "`" + `))
+	var spoofApr pluginapi.ApproveResult; if err == nil { err = json.Unmarshal(spoofRes.Data, &spoofApr) }; if err != nil { return pluginapi.ToolResult{}, err }
 	if err := run.Progress(ctx, pluginapi.ToolProgress{Stage: "go-e2e", Message: "phase-2:workspace-cas", Percent: 80}); err != nil { return pluginapi.ToolResult{}, err }
 	locked, err := run.Workspace().FileReadLock(ctx, in.File); if err != nil { return pluginapi.ToolResult{}, err }
 	committed, err := run.Workspace().FileCommit(ctx, pluginsdk.FileCommitRequest{Path: in.File, Content: locked.Content + "appended-by-go-v2\n", ExpectedStamp: &locked.Stamp})
 	if err != nil { return pluginapi.ToolResult{}, err }
-	out, err := json.Marshal(map[string]any{"sealed": sealed, "unsealed": unsealed, "approved": apr.Approved, "spoofApproved": spoofApr.Approved, "committedPath": committed.Path, "committedSha": committed.Stamp.SHA256, "schemaVersion": uischema.SchemaVersion, "pid": os.Getpid()})
+	out, err := json.Marshal(map[string]any{"sealed": sealed, "unsealed": unsealed, "approved": apr.IsApproved(), "spoofApproved": spoofApr.IsApproved(), "committedPath": committed.Path, "committedSha": committed.Stamp.SHA256, "schemaVersion": uischema.SchemaVersion, "pid": os.Getpid()})
 	return pluginapi.ToolResult{Content: string(out), Output: out, Summary: fmt.Sprintf("updated %s", in.File)}, err
 }
 func must(err error) { if err != nil { os.Exit(2) } }
@@ -389,7 +389,7 @@ func e2eSetupAndApprove(t *testing.T, ctx context.Context, dataDir, stagingDir s
 		}
 	}
 	assertToolsVisible(false)
-	e2eMust(t, rt.ApproveLocalTrust(ctx, pluginID, false), "ApproveLocalTrust")
+	e2eMust(t, rt.ApproveLocalTrust(ctx, pluginID, LocalTrustApproveOptions{}), "ApproveLocalTrust")
 	if entry, ok := e2eFindEntry(rt, pluginID); !ok || entry.LocalTrustPending || entry.Status != pluginhost.StatusEnabled {
 		t.Fatalf("expected enabled after approval, got ok=%v entry=%+v", ok, entry)
 	}

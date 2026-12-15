@@ -11,7 +11,25 @@ import (
 	"plume/internal/infra/locales"
 )
 
-var secretDirOrCredPattern = regexp.MustCompile(`(?i)(?:^|[/\\])(?:\.plume(?:-mygo)?[/\\](?:settings\.json|credentials\.json|auth\.json|providers\.json|vault\.key|magpie[/\\]credentials\.json|plugin-data[/\\][^/\\]+[/\\]credentials\.json|mcp-servers\.json|search\.json|git-accounts\.json|ssh-hosts\.json)|\.ssh|\.aws[/\\](?:credentials|config|sso[/\\]cache)|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.docker[/\\]config\.json|\.config[/\\](?:gh[/\\]hosts\.yml|gcloud)|\.azure|\.kube[/\\]config|id_(?:rsa|ed25519|ecdsa|dsa)|[^/\\]+\.(?:pem|key|p12|pfx|jks))(?:$|[/\\])`)
+const agentCLICredPatternExpr = `\.codex[/\\]auth\.json|` +
+	`\.pi[/\\]agent[/\\]auth\.json|` +
+	`\.gemini[/\\]antigravity-cli|` +
+	`[^/\\]*antigravity-oauth-token[^/\\]*|` +
+	`\.claude[/\\]\.credentials\.json|` +
+	`\.git-credentials|` +
+	`chatgpt_auth\.json`
+
+var agentCLICredPattern = regexp.MustCompile(`(?i)(?:^|[/\\])(?:` + agentCLICredPatternExpr + `)(?:$|[/\\])`)
+
+var secretDirOrCredPattern = regexp.MustCompile(
+	`(?i)(?:^|[/\\])(?:` +
+		`\.plume(?:-mygo)?[/\\](?:settings\.json|credentials\.json|auth\.json|providers\.json|vault\.key|magpie[/\\]credentials\.json|plugin-data[/\\][^/\\]+[/\\]credentials\.json|mcp-servers\.json|search\.json|git-accounts\.json|ssh-hosts\.json)|` +
+		`\.ssh|\.aws[/\\](?:credentials|config|sso[/\\]cache)|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.docker[/\\]config\.json|` +
+		`\.config[/\\](?:gh[/\\]hosts\.yml|gcloud)|\.azure|\.kube[/\\]config|` +
+		`id_(?:rsa|ed25519|ecdsa|dsa)|[^/\\]+\.(?:pem|key|p12|pfx|jks)|` +
+		agentCLICredPatternExpr +
+		`)(?:$|[/\\])`,
+)
 
 var secretEnvPattern = regexp.MustCompile(`(?i)(?:^|[/\\])\.env(?:\.[^/\\]+)?$`)
 
@@ -92,12 +110,13 @@ func IsSensitiveWritePath(cwd, target string) bool {
 	return IsSensitiveWritePathForRoots([]string{cwd}, target)
 }
 
-// IsPersistenceOrCredWritePath 判断写入目标是否命中宿主持久化后门或高危凭证目录
-// （如 Shell RC、LaunchAgents/LaunchDaemons、.git/hooks、~/.ssh、~/.aws、系统自启/sudoers 等）。
+// IsPersistenceOrCredWritePath 判断写入目标是否命中宿主持久化后门、高危凭证目录或外部编码代理 CLI 凭据
+// （如 Shell RC、LaunchAgents/LaunchDaemons、.git/hooks、~/.ssh、~/.aws、~/.codex/auth.json、~/.pi/agent/auth.json、
+// ~/.gemini/antigravity-cli、antigravity-oauth-token、~/.claude/.credentials.json、.git-credentials、chatgpt_auth.json 等）。
 // 命中此集合的路径即使在「完全访问」模式下也必须强制人工确认（MustAskHuman）。
 func IsPersistenceOrCredWritePath(target string) bool {
 	t := Canonical(target)
-	if isGitHooksPath(t) {
+	if isGitHooksPath(t) || agentCLICredPattern.MatchString(filepath.ToSlash(t)) {
 		return true
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -110,6 +129,7 @@ func IsPersistenceOrCredWritePath(target string) bool {
 			filepath.Join(homeCanon, ".config", "autostart"),
 			filepath.Join(homeCanon, ".config", "systemd", "user"),
 			filepath.Join(homeCanon, "Library", "LaunchAgents"),
+			filepath.Join(homeCanon, ".gemini", "antigravity-cli"),
 		}
 		for _, dir := range homeProtectedDirs {
 			if WithinOrIs(dir, t) {

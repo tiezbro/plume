@@ -191,3 +191,66 @@ func TestCanonicalResolvesSymlinkBeforeDotDot(t *testing.T) {
 		t.Fatalf("~/sub/../sessions.db 经软链逃逸至 DataDir 必须强制拦截，got=%+v", dec3)
 	}
 }
+
+func TestAgentCLICredentialRedlinePaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+
+	credTargets := []string{
+		filepath.Join(home, ".codex", "auth.json"),
+		filepath.Join(home, ".pi", "agent", "auth.json"),
+		filepath.Join(home, ".gemini", "antigravity-cli"),
+		filepath.Join(home, ".gemini", "antigravity-cli", "oauth.json"),
+		filepath.Join(ws, "antigravity-oauth-token"),
+		filepath.Join(home, "tmp", "my-antigravity-oauth-token.json"),
+		filepath.Join(home, "antigravity-oauth-token", "session.json"),
+		filepath.Join(home, ".claude", ".credentials.json"),
+		filepath.Join(home, ".git-credentials"),
+		filepath.Join(ws, ".git-credentials"),
+		filepath.Join(home, "chatgpt_auth.json"),
+		filepath.Join(ws, "chatgpt_auth.json"),
+	}
+
+	// 即使 CWD=$HOME 或 AllowedPaths 附带 $HOME，所有外部 CLI 凭据都必须强制人审且不可永久授权。
+	scope := Scope{CWD: home, ExtraRoots: []string{ws}, AllowedPaths: []string{home, ws}}
+	for _, target := range credTargets {
+		if !IsHostSecretPath(target) {
+			t.Errorf("IsHostSecretPath(%q) = false, want true", target)
+		}
+		if !IsSecretPath(target) {
+			t.Errorf("IsSecretPath(%q) = false, want true", target)
+		}
+		if !IsPersistenceOrCredWritePath(target) {
+			t.Errorf("IsPersistenceOrCredWritePath(%q) = false, want true", target)
+		}
+		rDec := CheckRead(scope, target)
+		if rDec.Verdict != VerdictAsk || !rDec.MustAskHuman || rDec.AllowAlways || rDec.IsWorkspaceEnv {
+			t.Errorf("CheckRead(%q) = %+v, want VerdictAsk+MustAskHuman+!AllowAlways+!IsWorkspaceEnv", target, rDec)
+		}
+		wDec := CheckWrite(scope, target)
+		if wDec.Verdict != VerdictAsk || !wDec.MustAskHuman || wDec.AllowAlways || wDec.IsWorkspaceEnv {
+			t.Errorf("CheckWrite(%q) = %+v, want VerdictAsk+MustAskHuman+!AllowAlways+!IsWorkspaceEnv", target, wDec)
+		}
+	}
+
+	// 凭据目录内的 .env 不得被误判为可放行的工作区本地 .env。
+	if IsWorkspaceEnvPath(scope, filepath.Join(home, ".gemini", "antigravity-cli", ".env")) {
+		t.Fatal("~/.gemini/antigravity-cli/.env 不得命中 IsWorkspaceEnvPath")
+	}
+
+	// 同目录普通非凭据配置文件不得误杀。
+	safeSiblings := []string{
+		filepath.Join(home, ".codex", "config.toml"),
+		filepath.Join(home, ".pi", "agent", "settings.json"),
+		filepath.Join(home, ".gemini", "settings.json"),
+		filepath.Join(home, ".claude", "CLAUDE.md"),
+		filepath.Join(home, ".gitconfig"),
+		filepath.Join(ws, "auth.json"),
+	}
+	for _, target := range safeSiblings {
+		if IsHostSecretPath(target) || IsSecretPath(target) || IsPersistenceOrCredWritePath(target) {
+			t.Errorf("非凭据文件 %q 不应命中凭据红线", target)
+		}
+	}
+}
