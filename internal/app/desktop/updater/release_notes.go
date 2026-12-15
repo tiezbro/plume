@@ -14,6 +14,17 @@ const (
 
 // embeddedReleaseNotes 按版本号（不含前导 v）保存应用内置双语更新说明，供关于页与更新弹窗常驻展示。
 var embeddedReleaseNotes = map[string]string{
+	"0.2.0": `<!-- lang:zh-Hans -->
+- 全新插件市场 Arc UI 体验：垂直三段式画廊卡片、全链路原生骨架屏 180ms 交叉淡出、浅色全圆角胶囊连体按钮组与展开式搜索推荐面板，支持重进页面静默增量刷新。
+- 全内置能力升级为纯契约原生视图：拉取请求、定时任务、SSH 终端主机、内置浏览器、Web 预览、工作树、代码审查与父子会话协作全面接入统一微内核。
+- 修复内置浏览器 about:blank 占位覆写、SPA 登录后地址栏不更新、窄分栏视口缩放闪跳及受阻审批横幅文案错误/重复堆叠/不自动清理问题。
+- 全面加固弹窗与浮层暗幕防穿透护盾，根治 Windows 10 及全平台下弹窗、侧栏抽屉、看图器工具栏、Toast 与环境卡片点空白误关闭问题。
+
+<!-- lang:en -->
+- Redesigned Marketplace with Arc UI: three-band gallery cards, native 180ms cross-fade skeletons, pill button groups, expanding search with live suggestions, and silent incremental revalidation.
+- Pure-contract native views across built-in plugins: pull requests, scheduled tasks, SSH terminals, in-app browser, web preview, worktrees, code review, and multi-session collaboration.
+- Fixed in-app browser about:blank overwrites, stale SPA URL bars after login, narrow-pane viewport flicker, and approval banner messaging, deduplication, and auto-cleanup.
+- Hardened backdrop click-through shields across modals, settings, sidebar drawer, lightbox toolbars, toasts, and floating environment cards on Windows 10 and all desktop platforms.`,
 	"0.1.0": `<!-- lang:zh-Hans -->
 - 原生 Go/MyGo 桌面界面，支持浅色与深色主题独立配色、自定义强调色与代码外观调节。
 - 接入多模型供应商与 Magpie 双向网关管理，支持本地加密凭据存储与实时连接测速。
@@ -27,7 +38,7 @@ var embeddedReleaseNotes = map[string]string{
 - Built-in update checker with live download progress and a standalone update dialog.`,
 }
 
-const defaultEmbeddedVersion = "0.1.0"
+const defaultEmbeddedVersion = "0.2.0"
 
 var (
 	langCommentRe = regexp.MustCompile(`(?i)^\s*<!--\s*(?:lang\s*:\s*)?(zh(?:-hans|-cn|-sg)?|en(?:-[a-z]+)?)\s*-->\s*$`)

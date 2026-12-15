@@ -45,7 +45,12 @@ func TestSelectReleaseNotesForLocaleAndCurrentVersion(t *testing.T) {
 	zhCur := CurrentVersionReleaseNotes("0.1.0", "zh-Hans")
 	enCur := CurrentVersionReleaseNotes("0.1.0", "en")
 	if zhCur == "" || enCur == "" || zhCur == enCur {
-		t.Fatalf("当前版本中英文更新说明应分别返回对应语言内容：zh=%q en=%q", zhCur, enCur)
+		t.Fatalf("历史版本中英文更新说明应分别返回对应语言内容：zh=%q en=%q", zhCur, enCur)
+	}
+	zh020 := CurrentVersionReleaseNotes("0.2.0", "zh-Hans")
+	en020 := CurrentVersionReleaseNotes("0.2.0", "en")
+	if !strings.Contains(zh020, "Arc UI") || !strings.Contains(zh020, "about:blank") || !strings.Contains(en020, "Redesigned Marketplace") || zh020 == en020 {
+		t.Fatalf("v0.2.0 中英文更新说明应分别返回对应语言内容：zh=%q en=%q", zh020, en020)
 	}
 }
 

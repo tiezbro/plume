@@ -62,10 +62,15 @@ func TestAboutPageAlwaysDisplaysLocalizedCurrentVersionNotes(t *testing.T) {
 	}
 	assertCleanSignals(t, zhTester)
 
-	// 2. 验证英文切分纯函数返回英文段且不混入中文。
+	// 2. 验证英文切分纯函数返回英文段且不混入中文，同时核验 v0.2.0 双语更新日志。
 	enNotes := CurrentVersionAboutNotes("0.1.0", "en")
 	if !strings.Contains(enNotes, "Native Go/MyGo desktop UI") || strings.Contains(enNotes, "浅色与深色主题独立配色") {
 		t.Fatalf("英文当前版本更新日志切分异常：%q", enNotes)
+	}
+	zh020 := CurrentVersionAboutNotes("0.2.0", "zh-Hans")
+	en020 := CurrentVersionAboutNotes("0.2.0", "en")
+	if !strings.Contains(zh020, "Arc UI") || strings.Contains(zh020, "Redesigned Marketplace") || !strings.Contains(en020, "Redesigned Marketplace") || strings.Contains(en020, "全链路原生骨架屏") {
+		t.Fatalf("v0.2.0 关于页双语更新日志切分异常：zh=%q en=%q", zh020, en020)
 	}
 	bilingual := "## 中文\n- 仅中文可见\n## English\n- English only"
 	if got := SelectAboutReleaseNotes(bilingual, "en-US"); got != "- English only" {
