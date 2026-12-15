@@ -417,6 +417,7 @@ func (fc *FlightController) Sample(now time.Time) (
 type SlideTrack struct {
 	Active        bool
 	Delta         int
+	ViewportW     float32
 	Distance      float32
 	StartAt       time.Time
 	StartPending  bool
@@ -426,12 +427,58 @@ type SlideTrack struct {
 	PartingRadius float32
 }
 
-// Start 启动一次同屏横滑切图；reduced 为 true 时跳过动画。
+// slideExitDistance 计算将离场图按方向完全移出视口边缘所需的最小位移（含防贴边间距）。
+func slideExitDistance(viewportW float32, parting ui.Rect, dir int) float32 {
+	needExit := parting.X + parting.W
+	if dir < 0 {
+		needExit = viewportW - parting.X
+	}
+	return max(parting.W, needExit) + slideGap
+}
+
+// slideEnterDistance 计算让进场图在 k=0 时从视口边缘外起滑所需的最小位移（含防贴边间距）。
+func slideEnterDistance(viewportW float32, entering ui.Rect, dir int) float32 {
+	if entering.W <= 0 || viewportW <= 0 {
+		return 0
+	}
+	needEnter := viewportW - entering.X
+	if dir < 0 {
+		needEnter = entering.X + entering.W
+	}
+	return needEnter + slideGap
+}
+
+// EnsureEntering 在滑行首帧尚未起跑（StartPending）前按进场图居中矩形补齐步距，
+// 确保宽图接窄图时 k=0 从视口外平滑入场且与离场图全程零重叠。
+func (st *SlideTrack) EnsureEntering(entering ui.Rect) {
+	if st == nil || !st.Active || !st.StartPending {
+		return
+	}
+	if need := slideEnterDistance(st.ViewportW, entering, st.Delta); need > st.Distance {
+		st.Distance = need
+	}
+}
+
+// PartingRectAt 计算在时刻 now 发起新一轮切图时当前图片的真实起滑矩形（兼容滑行中途连点与放大平移态）。
+func (st *SlideTrack) PartingRectAt(now time.Time, rest ui.Rect, radius, scale, offX, offY float32) ui.Rect {
+	if st != nil && st.Active {
+		_, enterDX, _ := st.SampleOffsets(now)
+		rest.X += enterDX
+		return rest
+	}
+	if IsTransformed(scale, offX, offY) {
+		p := TransformedPose(rest, radius, scale, offX, offY)
+		return ui.Rect{X: p.Rect.X, Y: p.Rect.Y, W: p.Rect.W, H: p.Rect.H}
+	}
+	return rest
+}
+
+// Start 启动一次同屏横滑切图：按视口宽度与离场图几何计算可完全出屏的步距，reduced 为 true 时跳过动画。
 func (st *SlideTrack) Start(
-	now time.Time, delta int, distance float32,
+	now time.Time, delta int, viewportW float32,
 	partingSrc ui.ImageSource, partingStart ui.Rect, partingRadius float32, reduced bool,
 ) {
-	if reduced || delta == 0 || distance <= 0 || partingSrc == nil || partingStart.W <= 0 || partingStart.H <= 0 {
+	if reduced || delta == 0 || viewportW <= 0 || partingSrc == nil || partingStart.W <= 0 || partingStart.H <= 0 {
 		st.Reset()
 		return
 	}
@@ -442,7 +489,8 @@ func (st *SlideTrack) Start(
 	*st = SlideTrack{
 		Active:        true,
 		Delta:         dir,
-		Distance:      distance,
+		ViewportW:     viewportW,
+		Distance:      slideExitDistance(viewportW, partingStart, dir),
 		StartAt:       now,
 		StartPending:  true,
 		Duration:      slideDuration,

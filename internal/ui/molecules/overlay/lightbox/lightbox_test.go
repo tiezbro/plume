@@ -412,3 +412,86 @@ func TestLightboxTriggerToneBareHiddenZeroBgAndOriginCapture(t *testing.T) {
 		t.Fatalf("StaticEffects: %v", se)
 	}
 }
+
+func TestSlideTrackExitEnterInvariantsAndAsyncNilClearsLastSource(t *testing.T) {
+	t0 := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+	redBmp := makeSolidTestBitmap(t, 400, 300, color.RGBA{R: 220, G: 50, B: 50, A: 255})
+
+	// 1. 窄图→宽图：EnsureEntering 补齐步距后，k=0 进场图完全在视口外、k=1 离场图完全出屏且全程零重叠。
+	var st SlideTrack
+	const vpW float32 = 1200
+	narrow := ui.Rect{X: 300, Y: 100, W: 600, H: 600}
+	wide := ui.Rect{X: 60, Y: 220, W: 1080, H: 360}
+	st.Start(t0, 1, vpW, redBmp, narrow, 12, false)
+	st.EnsureEntering(wide)
+	part0, enter0, moving0 := st.SampleOffsets(t0)
+	if !moving0 || part0 != 0 || wide.X+enter0 < vpW {
+		t.Fatalf("k=0 进场宽图应位于视口右侧外：part0=%.1f enter0=%.1f left=%.1f", part0, enter0, wide.X+enter0)
+	}
+	tStart := t0.Add(16 * time.Millisecond)
+	_, _, _ = st.SampleOffsets(tStart)
+	partMid, enterMid, _ := st.SampleOffsets(tStart.Add(48 * time.Millisecond))
+	if narrow.X+narrow.W+partMid >= wide.X+enterMid {
+		t.Fatalf("滑行中段两图不得重叠：partRight=%.1f enterLeft=%.1f", narrow.X+narrow.W+partMid, wide.X+enterMid)
+	}
+	partEnd, enterEnd, movingEnd := st.SampleOffsets(tStart.Add(slideDuration))
+	if movingEnd || enterEnd != 0 || narrow.X+narrow.W+partEnd > 0 {
+		t.Fatalf("k=1 离场窄图应已彻底移出视口左侧：partRight=%.1f moving=%v", narrow.X+narrow.W+partEnd, movingEnd)
+	}
+
+	// 2. 放大态切图：PartingRectAt 还原 2× 放大矩形后，步距仍保证放大离场图完全出屏且不压进场图。
+	zoomedParting := st.PartingRectAt(tStart, narrow, 12, 2.0, 80, 0)
+	st.Start(tStart, 1, vpW, redBmp, zoomedParting, 12, false)
+	st.EnsureEntering(wide)
+	_, _, _ = st.SampleOffsets(tStart.Add(16 * time.Millisecond))
+	zPartEnd, _, _ := st.SampleOffsets(tStart.Add(16*time.Millisecond + slideDuration))
+	if zoomedParting.X+zoomedParting.W+zPartEnd > 0 {
+		t.Fatalf("放大平移态离场图在 k=1 时必须完全移出左边缘：right=%.1f", zoomedParting.X+zoomedParting.W+zPartEnd)
+	}
+
+	// 3. 切向尚未解码完成（ResolveSource 返回 nil）的图片时，LastSource 与 LastRest 必须清空，避免滑出两张旧图。
+	p := theme.Compute(false, theme.AccentBlue, 0.5)
+	var fc FlightController
+	var viewSlide SlideTrack
+	var lastSrc ui.ImageSource = redBmp
+	var lastRest ui.Rect
+	openSig := ui.NewSignal(true)
+	idxSig := ui.NewSignal(0)
+	slideSig := ui.NewSignal(false)
+	fc.Phase = PhaseSettled
+
+	tt := ui.NewTester(func() {
+		theme.With(p, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell)).Children(func() {
+				View(ViewSpec{
+					Key:        "async-nil-lb",
+					Flight:     &fc,
+					Slide:      &viewSlide,
+					Open:       openSig.Get,
+					Index:      idxSig.Get,
+					Count:      func() int { return 2 },
+					SlidingSig: slideSig,
+					LastSource: &lastSrc,
+					LastRest:   &lastRest,
+					ResolveSource: func(idx int) (ui.ImageSource, bool, string) {
+						if idx == 0 {
+							return redBmp, false, "first.png"
+						}
+						return nil, true, "loading.png"
+					},
+				})
+			})
+		})
+	}, 900, 640)
+	defer tt.Close()
+
+	tt.Frame()
+	if lastSrc == nil || lastRest.W <= 0 {
+		t.Fatalf("首图就绪后应缓存 LastSource 与 LastRest，got src=%v rest=%+v", lastSrc, lastRest)
+	}
+	idxSig.Set(1)
+	tt.Frame()
+	if lastSrc != nil || lastRest.W != 0 {
+		t.Fatalf("切向未解码图片时必须清空 LastSource 与 LastRest 避免复绘旧图，got src=%v rest=%+v", lastSrc, lastRest)
+	}
+}

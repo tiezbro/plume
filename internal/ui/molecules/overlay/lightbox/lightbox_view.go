@@ -375,10 +375,8 @@ func buildLightboxStage(
 	if key == "" {
 		key = "lightbox"
 	}
-	maxWVal := func() float32 { return max(float32(200), winSize.Get().Width-120) }
-	maxHVal := func() float32 { return max(float32(200), winSize.Get().Height-140) }
-	maxWFn := func() s.Length { return s.Px(maxWVal()) }
-	maxHFn := func() s.Length { return s.Px(maxHVal()) }
+	maxWFn := func() s.Length { return s.Px(max(float32(200), winSize.Get().Width-120)) }
+	maxHFn := func() s.Length { return s.Px(max(float32(200), winSize.Get().Height-140)) }
 
 	ui.Box().Key(key+"-stage-wrap").Style(
 		lbFullAbs, s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip),
@@ -407,7 +405,7 @@ func buildLightboxStage(
 		})
 		bindLightboxStagePointer(stage, readScale, readOffX, readOffY, spec, resetTx, applyAnchoredZoom, panInstant)
 		stage.Children(func() {
-			buildLightboxStageMedia(c, r, dprSig, animSig, slideSig, readIdx, maxWVal, maxHVal, maxWFn, maxHFn, spec)
+			buildLightboxStageMedia(c, r, winSize, dprSig, animSig, slideSig, readIdx, maxWFn, maxHFn, spec)
 		})
 	})
 }
@@ -477,29 +475,30 @@ func bindLightboxStagePointer(
 func buildLightboxStageMedia(
 	c *ui.Context,
 	r ui.Reader[theme.Palette],
+	winSize ui.Reader[ui.Size],
 	dprSig *ui.Signal[float32],
 	animSig, slideSig *ui.Signal[bool],
 	readIdx func() int,
-	maxWVal, maxHVal func() float32,
 	maxWFn, maxHFn func() s.Length,
 	spec ViewSpec,
 ) {
 	type stageKey struct {
 		rev             [2]uint64
 		idx             int
-		dpr, maxW, maxH float32
+		dpr, winW, winH float32
 	}
 	ui.DynamicOn(func() stageKey {
 		var rev [2]uint64
 		if spec.RenderRevision != nil {
 			rev = spec.RenderRevision()
 		}
+		ws := winSize.Get()
 		return stageKey{
 			rev:  rev,
 			idx:  readIdx(),
 			dpr:  dprSig.Get(),
-			maxW: maxWVal(),
-			maxH: maxHVal(),
+			winW: ws.Width,
+			winH: ws.Height,
 		}
 	}, func(k stageKey) {
 		if spec.ResolveSource == nil {
@@ -513,11 +512,11 @@ func buildLightboxStageMedia(
 			return struct{}{}
 		})
 		if source != nil {
-			if spec.LastSource != nil {
-				*spec.LastSource = source
-			}
+			maxW, maxH := max(float32(200), k.winW-120), max(float32(200), k.winH-140)
 			pxW, pxH, isVec := SourceIntrinsicSize(source)
-			dispW, dispH, fit := ComputeDisplaySize(pxW, pxH, isVec, k.dpr, k.maxW, k.maxH)
+			dispW, dispH, fit := ComputeDisplaySize(pxW, pxH, isVec, k.dpr, maxW, maxH)
+			// 因为画布 Overlay 先于舞台绘制，构建期先写入新图居中矩形，避免切图首帧沿用旧图 LastRest 裁切新图。
+			syncResolvedMediaCache(spec, source, centeredRestRect(k.winW, k.winH, dispW, dispH))
 			if spec.OnFitScaleChanged != nil {
 				f := fit
 				c.Post(func() { spec.OnFitScaleChanged(f) })
@@ -536,6 +535,7 @@ func buildLightboxStageMedia(
 			})
 			return
 		}
+		syncResolvedMediaCache(spec, nil, ui.Rect{})
 		if spec.FallbackView != nil {
 			spec.FallbackView(loading, title)
 		}

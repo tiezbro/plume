@@ -496,14 +496,13 @@ func (ctrl *cardController) stepLightbox(delta int) {
 		return
 	}
 	next := (ctrl.lbIdxSig.Peek() + delta + n) % n
-	if !ui.Untrack(ctrl.reducedOf) && ctrl.lbLastSrc != nil && ctrl.lbLastRest.W > 0 {
-		dir := 1
-		if delta < 0 {
-			dir = -1
-		}
-		ctrl.lbSlide.Start(ctrl.c.Now(), dir, ctrl.lbLastRest.W+48, ctrl.lbLastSrc, ctrl.lbLastRest, ctrl.r.Peek().RCard, false)
-		ctrl.lbSlideSig.Set(ctrl.lbSlide.Active)
-	}
+	now, rCard := ctrl.c.Now(), ctrl.r.Peek().RCard
+	partingRect := ctrl.lbSlide.PartingRectAt(now, ctrl.lbLastRest, rCard, ctrl.lbScaleSig.Peek(), ctrl.lbOffXSig.Peek(), ctrl.lbOffYSig.Peek())
+	ctrl.lbSlide.Start(now, delta, ctrl.c.Size().Peek().Width, ctrl.lbLastSrc, partingRect, rCard, ui.Untrack(ctrl.reducedOf))
+	ctrl.lbFlight.Settle()
+	ctrl.lbAnimSig.Set(false)
+	ctrl.lbLastRest = ui.Rect{}
+	ctrl.lbSlideSig.Set(ctrl.lbSlide.Active)
 	ctrl.lbIdxSig.Set(next)
 	ctrl.resetLightboxTransform()
 	ctrl.lbHiddenRef.Set(st.shots[next].MediaRef)

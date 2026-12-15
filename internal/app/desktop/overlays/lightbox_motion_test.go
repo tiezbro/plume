@@ -417,3 +417,115 @@ func TestDocumentMarkdownMultiImageLightboxInPopoutPanelWindow(t *testing.T) {
 		t.Fatalf("独立面板窗点击上一张后应切到 1 / 2，idx=%d texts=%q", panelWin.Lightbox.Active.Index, tester.Texts())
 	}
 }
+
+func TestLightboxSlideAsymmetricImagesNoOverlapOrGhosting(t *testing.T) {
+	dir := t.TempDir()
+	a := &state.App{DataDir: dir}
+	a.Prefs.ReduceMotion = "off"
+	// 窄高红图（600×600）与宽矮绿图（1080×360），复现录屏中不同宽高比图片左右切换场景。
+	narrowPath := saveColoredTestMedia(t, a, "narrow.png", color.RGBA{R: 225, G: 40, B: 40, A: 255}, 600, 600)
+	widePath := saveColoredTestMedia(t, a, "wide.png", color.RGBA{R: 35, G: 215, B: 60, A: 255}, 1080, 360)
+
+	tester := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255))).Children(func() {
+			BuildGlobalOverlays(a, nil, 0)
+		})
+	}, 1200, 800)
+	defer tester.Close()
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+
+	a.OpenImageLightbox([]state.LightboxImage{
+		{Title: "narrow.png", Path: narrowPath},
+		{Title: "wide.png", Path: widePath},
+	}, 0)
+	tester.Frame()
+	tester.Advance(360 * time.Millisecond)
+	tester.Frame()
+
+	redSettled, redSettledCnt := lightboxColorBounds(tester.Image(), isRedTint)
+	if redSettledCnt == 0 || redSettled.W < 590 || redSettled.H < 590 {
+		t.Fatalf("初始窄高红图应按 600×600 居中落定，got count=%d box=%+v", redSettledCnt, redSettled)
+	}
+
+	// 1. 右切：窄高红图（600×600）→ 宽矮绿图（1080×360）。
+	// Key 内部渲染首帧（k=0 定锚帧）：进场绿图应完全在视口外，不得提前露头或按旧图高度裁切。
+	tester.Key(0, ui.KeyRight)
+	if greenF0, cnt := lightboxColorBounds(tester.Image(), isGreenTint); cnt > 0 {
+		t.Fatalf("右切首帧进场绿图应在视口外不得提前露头或按旧图高度裁切：count=%d box=%+v", cnt, greenF0)
+	}
+
+	// 逐 16ms 采样整段 300ms 横滑（含首帧推进）。
+	sawBothRight := false
+	for step := 1; step <= 18; step++ {
+		tester.Advance(16 * time.Millisecond)
+		img := tester.Image()
+		redBox, redCnt := lightboxColorBounds(img, isRedTint)
+		greenBox, greenCnt := lightboxColorBounds(img, isGreenTint)
+		if greenCnt > 0 {
+			if greenBox.H < 350 || greenBox.H > 370 {
+				t.Fatalf("右切第 %dms 帧进场绿图高度畸变（应 ≈360px）：box=%+v", step*16, greenBox)
+			}
+		}
+		if redCnt > 0 && greenCnt > 0 {
+			sawBothRight = true
+			if redBox.X+redBox.W > greenBox.X+1 {
+				t.Fatalf("右切第 %dms 帧新旧图横向重叠：red=%+v green=%+v", step*16, redBox, greenBox)
+			}
+		}
+		// 272ms–288ms（滑行结束前末段）旧图应已彻底移出视口，绝不在左侧残留后突消。
+		if step*16 >= 272 && redCnt > 0 {
+			t.Fatalf("右切末段第 %dms 帧离场红图仍残留在视口内（拖影/残片）：count=%d box=%+v", step*16, redCnt, redBox)
+		}
+	}
+	if !sawBothRight {
+		t.Fatal("右切中段应观察到旧红图与新绿图同屏无重叠滑行")
+	}
+
+	tester.Advance(60 * time.Millisecond)
+	tester.Frame()
+	greenSettled, greenSettledCnt := lightboxColorBounds(tester.Image(), isGreenTint)
+	if greenSettledCnt == 0 || greenSettled.W < 1070 || greenSettled.H < 350 || greenSettled.H > 370 {
+		t.Fatalf("右切落定后宽矮绿图尺寸异常，got count=%d box=%+v", greenSettledCnt, greenSettled)
+	}
+
+	// 2. 左切：宽矮绿图（1080×360）→ 窄高红图（600×600）。
+	tester.Key(0, ui.KeyLeft)
+	if redF0, cnt := lightboxColorBounds(tester.Image(), isRedTint); cnt > 0 {
+		t.Fatalf("左切首帧进场红图应在视口外不得提前露头或按旧图高度裁切：count=%d box=%+v", cnt, redF0)
+	}
+
+	sawBothLeft := false
+	for step := 1; step <= 18; step++ {
+		tester.Advance(16 * time.Millisecond)
+		img := tester.Image()
+		redBox, redCnt := lightboxColorBounds(img, isRedTint)
+		greenBox, greenCnt := lightboxColorBounds(img, isGreenTint)
+		if redCnt > 0 {
+			if redBox.H < 590 || redBox.H > 610 {
+				t.Fatalf("左切第 %dms 帧进场红图高度畸变（应 ≈600px）：box=%+v", step*16, redBox)
+			}
+		}
+		if redCnt > 0 && greenCnt > 0 {
+			sawBothLeft = true
+			if redBox.X+redBox.W > greenBox.X+1 {
+				t.Fatalf("左切第 %dms 帧新旧图横向重叠：red=%+v green=%+v", step*16, redBox, greenBox)
+			}
+		}
+		if step*16 >= 272 && greenCnt > 0 {
+			t.Fatalf("左切末段第 %dms 帧离场绿图仍残留在视口内（拖影/残片）：count=%d box=%+v", step*16, greenCnt, greenBox)
+		}
+	}
+	if !sawBothLeft {
+		t.Fatal("左切中段应观察到新红图与旧绿图同屏无重叠滑行")
+	}
+
+	tester.Advance(60 * time.Millisecond)
+	tester.Frame()
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Fatalf("Untracked: %v", u)
+	}
+	if se := tester.StaticEffects(); len(se) > 0 {
+		t.Fatalf("StaticEffects: %v", se)
+	}
+}

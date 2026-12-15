@@ -67,6 +67,30 @@ func ComputeDisplaySize(pxW, pxH float32, isVector bool, dpr, maxW, maxH float32
 	return dispW, dispH, fitScale
 }
 
+func centeredRestRect(winW, winH, dispW, dispH float32) ui.Rect {
+	if winW <= 0 || winH <= 0 || dispW <= 0 || dispH <= 0 {
+		return ui.Rect{}
+	}
+	return ui.Rect{
+		X: (winW - dispW) * 0.5,
+		Y: (winH - dispH) * 0.5,
+		W: dispW,
+		H: dispH,
+	}
+}
+
+func syncResolvedMediaCache(spec ViewSpec, src ui.ImageSource, rest ui.Rect) {
+	if spec.LastSource != nil {
+		*spec.LastSource = src
+	}
+	if spec.LastRest != nil {
+		*spec.LastRest = rest
+	}
+	if spec.Slide != nil && rest.W > 0 && rest.H > 0 {
+		spec.Slide.EnsureEntering(rest)
+	}
+}
+
 // SourceIntrinsicSize 读取 ImageSource 的物理像素或矢量逻辑尺寸并判断是否矢量源。
 func SourceIntrinsicSize(src ui.ImageSource) (w, h float32, isVector bool) {
 	switch v := src.(type) {

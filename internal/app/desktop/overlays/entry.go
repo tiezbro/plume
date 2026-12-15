@@ -545,27 +545,22 @@ func (st *lightboxMotionState) startSlideStep(
 	resolve func(state.LightboxImage) (ui.ImageSource, bool),
 ) {
 	now := c.Now()
-	partingSrc, partingRect := st.lastSource, st.lastRest
-	if st.slide.Active {
-		_, enterDX, _ := st.slide.SampleOffsets(now)
-		partingRect.X += enterDX
-	} else if lightbox.IsTransformed(lb.Scale, lb.OffsetX, lb.OffsetY) {
-		p := lightbox.TransformedPose(st.lastRest, rCard, lb.Scale, lb.OffsetX, lb.OffsetY)
-		partingRect = ui.Rect{X: p.Rect.X, Y: p.Rect.Y, W: p.Rect.W, H: p.Rect.H}
-	}
+	partingSrc := st.lastSource
+	partingRect := st.slide.PartingRectAt(now, st.lastRest, rCard, lb.Scale, lb.OffsetX, lb.OffsetY)
 	if partingRect.W <= 0 || partingRect.H <= 0 {
 		mw, mh := max(float32(200), ws.Width-120), max(float32(200), ws.Height-140)
 		partingRect = ui.Rect{X: (ws.Width - mw) / 2, Y: (ws.Height - mh) / 2, W: mw, H: mh}
 	}
-	st.slide.Start(now, delta, max(partingRect.W, ws.Width*0.5)+anim.LightboxSlideGap, partingSrc, partingRect, rCard, reduced)
+	st.slide.Start(now, delta, ws.Width, partingSrc, partingRect, rCard, reduced)
 	lb.Index = (lb.Index + delta + len(lb.Images)) % len(lb.Images)
 	cur := lb.Images[lb.Index]
 	st.setOrigin(lb.Index, cur)
 	st.flight.Settle()
 	st.lastImage = cur
-	if src, _ := resolve(cur); src != nil {
-		st.lastSource = src
-	}
+	// 切图时无条件同步新源并清空旧图矩形，避免异步解码未完成时复绘旧图或首帧沿用旧尺寸。
+	src, _ := resolve(cur)
+	st.lastSource = src
+	st.lastRest = ui.Rect{}
 	st.syncOwnedSource(c, true)
 }
 
