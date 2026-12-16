@@ -4,6 +4,7 @@ package updater
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -67,7 +68,7 @@ func (a *view) appVersionString() string {
 	if v := mygo.App.Version(); v != "" {
 		return v
 	}
-	return "0.3.0"
+	return "0.3.1"
 }
 
 func (a *view) hasUpdateIndicator() bool {
@@ -75,6 +76,19 @@ func (a *view) hasUpdateIndicator() bool {
 		a.appHost.Upd.Status == state.UpdateDownloading ||
 		a.appHost.Upd.Status == state.UpdatePaused ||
 		a.appHost.Upd.Status == state.UpdateReady
+}
+
+func (a *view) hasHeaderUpdatePill() bool {
+	if a.appHost == nil {
+		return false
+	}
+	if a.hasUpdateIndicator() {
+		return true
+	}
+	// 已发现新版本并在下载或安装阶段出错时保留顶栏胶囊与轻浮层供一键重试；
+	// 后台静默检查更新本身失败（无已知新版本）时保持隐藏，避免静默打扰。
+	return a.appHost.Upd.Status == state.UpdateError &&
+		(a.appHost.Upd.Release != nil || strings.TrimSpace(a.appHost.Upd.Version) != "")
 }
 
 func (a *view) updateProgressRatio() float32 {

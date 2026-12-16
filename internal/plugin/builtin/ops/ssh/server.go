@@ -69,6 +69,7 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	// 在未启动的新 Server 上注册已静态预校验的回调与 Schema，不会返回注册错误。
 	_ = srv.OnStarted(p.handleStarted)
 	_ = srv.Tool(ToolNameSessions, sshSessionsInputSchema, p.handleSessionsTool)
+	_ = srv.Tool(ToolNameConnect, sshConnectInputSchema, p.handleConnectTool)
 	_ = srv.Tool(ToolNameRun, sshRunInputSchema, p.handleRunTool)
 	_ = srv.OnIntercept(pluginapi.InterceptModelContext, pluginapi.PhaseBefore, p.handleModelContextIntercept)
 	_ = srv.OnUIMount(p.handleUIMount)

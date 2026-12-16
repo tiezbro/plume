@@ -1,9 +1,10 @@
-// sidebar_shortcuts_picker.go 渲染统一的「自定义侧栏导航」分区管理浮层（顶部导航 / 快捷列表 / 可添加功能）、溢出更多菜单与右键上下文菜单。
+// sidebar_shortcuts_picker.go 渲染统一的「自定义侧栏导航」分区管理浮层（静息极净 + 原生指针拖拽排序与跨区拖入 + Hover/Focus 轻显操作）、溢出更多菜单与右键上下文菜单。
 package rail
 
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -16,6 +17,8 @@ import (
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
+
+const navCustomizerRevealDuration = 120 * time.Millisecond
 
 func (a *view) buildSidebarShortcutsPicker() {
 	a.buildTopNavMorePopover()
@@ -37,12 +40,12 @@ func (a *view) buildSidebarShortcutsPicker() {
 	})
 }
 
-// buildUnifiedNavCustomizerPopover 在单一浮层内清晰分区管理顶部导航栏、快捷列表与未固定功能。
+// buildUnifiedNavCustomizerPopover 在单一浮层内极净分区管理顶部导航栏、快捷列表与未固定功能，支持原生指针上下拖拽与跨区拖入。
 func (a *view) buildUnifiedNavCustomizerPopover(anchor ui.Element, fallback ui.Point) {
 	c := ui.Current()
 	r := theme.Reader()
+	drag := newPickerDragController(a)
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
 	spec := overlay.PopoverSpec{
 		Key:         "sidebar-nav-customizer",
@@ -55,7 +58,10 @@ func (a *view) buildUnifiedNavCustomizerPopover(anchor ui.Element, fallback ui.P
 		ClosePolicy: overlay.KeepOpen,
 		Role:        ui.RoleDialog,
 		Label:       func() string { return locales.SidebarNavCustomize() },
-		OnClose:     a.closeUnifiedNavCustomizer,
+		OnClose: func() {
+			drag.reset()
+			a.closeUnifiedNavCustomizer()
+		},
 	}
 	if !anchor.Valid() {
 		spec.Anchor = ui.Element{}
@@ -106,6 +112,7 @@ func (a *view) buildUnifiedNavCustomizerPopover(anchor ui.Element, fallback ui.P
 					available = append(available, it)
 				}
 			}
+			drag.syncCatalog(topIDs, listIDs, catalog)
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
 				ui.Row().Key("nav-cust-header").Style(
@@ -116,6 +123,7 @@ func (a *view) buildUnifiedNavCustomizerPopover(anchor ui.Element, fallback ui.P
 					ui.Spacer()
 					if a.prefs.HasCustomSidebarTopNav() || a.prefs.HasCustomSidebarShortcuts() {
 						a.buildNavPillAction(r, "nav-cust-reset", m.SidebarNavReset(), m.SidebarNavReset(), false, func() {
+							drag.reset()
 							a.prefs.ResetAllSidebarNav()
 							a.savePreferences()
 							a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
@@ -123,35 +131,76 @@ func (a *view) buildUnifiedNavCustomizerPopover(anchor ui.Element, fallback ui.P
 					}
 				})
 
-				a.buildNavCustomizerSectionHeader(r, m.SidebarNavTopTitle(), m.SidebarNavTopHint())
-				for i, it := range topNavPinned {
-					a.buildNavPinnedRow(r, "top", it, i, len(topNavPinned), topIDs, m)
-				}
+				a.buildNavCustomizerSectionHeader(r, m.SidebarNavTopTitle(), m.SidebarNavDragHint())
+				ui.Column().Key("nav-cust-zone-top").Ref(&drag.topZone).Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+					for i, it := range topNavPinned {
+						idx := i
+						ui.Show(func() bool { return drag.showDropLine(navZoneTop, idx) }, func() {
+							drawShortcutDropLine("nav-cust-drop-top-"+it.ID, r)
+						})
+						a.buildNavPinnedRow(r, drag, navZoneTop, it, idx, len(topNavPinned), topIDs, m)
+					}
+					endIdx := len(topNavPinned)
+					ui.Show(func() bool { return drag.showDropLine(navZoneTop, endIdx) }, func() {
+						drawShortcutDropLine("nav-cust-drop-top-end", r)
+					})
+				})
 
 				overlay.MenuSeparator()
 
 				a.buildNavCustomizerSectionHeader(r, m.SidebarNavListTitle(), m.SidebarNavListHint())
-				if len(listPinned) == 0 {
-					ui.Box().Style(s.Width(s.Fill), s.Padding(theme.Space4, theme.Space8)).Children(func() {
-						ui.Text(m.SidebarNavEmpty()).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
-					})
-				} else {
-					for i, it := range listPinned {
-						a.buildNavPinnedRow(r, "list", it, i, len(listPinned), listIDs, m)
+				ui.Column().Key("nav-cust-zone-list").Ref(&drag.listZone).Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+					if len(listPinned) == 0 {
+						ui.Show(func() bool { return !drag.active.Get().Started }, func() {
+							ui.Box().Style(s.Width(s.Fill), s.Padding(theme.Space4, theme.Space8)).Children(func() {
+								ui.Text(m.SidebarNavEmpty()).Style(s.FontSize(theme.FontCaption), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
+							})
+						})
+						ui.Show(func() bool { return drag.active.Get().Started }, func() {
+							drag.buildDropZoneHint("nav-cust-list-empty-drop", navZoneList, m.SidebarNavDropHere(), r)
+						})
+					} else {
+						for i, it := range listPinned {
+							idx := i
+							ui.Show(func() bool { return drag.showDropLine(navZoneList, idx) }, func() {
+								drawShortcutDropLine("nav-cust-drop-list-"+it.ID, r)
+							})
+							a.buildNavPinnedRow(r, drag, navZoneList, it, idx, len(listPinned), listIDs, m)
+						}
+						endIdx := len(listPinned)
+						ui.Show(func() bool { return drag.showDropLine(navZoneList, endIdx) }, func() {
+							drawShortcutDropLine("nav-cust-drop-list-end", r)
+						})
 					}
-				}
+				})
 
 				if len(available) > 0 {
 					overlay.MenuSeparator()
 					a.buildNavCustomizerSectionHeader(r, m.SidebarNavAvailable(), m.SidebarNavAvailableHint())
-					for _, it := range available {
-						a.buildNavAvailableRow(r, it, m)
-					}
+					ui.Column().Key("nav-cust-zone-avail").Ref(&drag.availZone).Style(
+						s.Width(s.Fill), s.Gap(1), s.Radius(theme.Space6), s.BorderWidth(1),
+						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+							if drag.isZoneDropHighlight(navZoneAvail) {
+								return s.Of(
+									s.Background(cur.Accent.Alpha(theme.Lerp(0.06, 0.12, cur.DarkMix))),
+									s.BorderColor(cur.Accent.Alpha(0.40)),
+								)
+							}
+							return s.Of(s.Background(s.Transparent), s.BorderColor(s.Transparent))
+						}),
+					).Children(func() {
+						for _, it := range available {
+							a.buildNavAvailableRow(r, drag, it, m)
+						}
+					})
+				} else {
+					a.buildNavUnpinDropTarget(drag, r, m)
 				}
 			})
 		})
 	}
 	overlay.Popover(spec)
+	drag.buildGhostOverlay(r)
 }
 
 func (a *view) buildNavCustomizerSectionHeader(r ui.Reader[theme.Palette], title, hint string) {
@@ -165,40 +214,72 @@ func (a *view) buildNavCustomizerSectionHeader(r ui.Reader[theme.Palette], title
 }
 
 func (a *view) buildNavPinnedRow(
-	r ui.Reader[theme.Palette], zone string, it sidebarShortcutItem, idx, total int, ids []string, m locales.Messages,
+	r ui.Reader[theme.Palette], drag *pickerDragController, zone string, it sidebarShortcutItem, idx, total int, ids []string, m locales.Messages,
 ) {
-	isTop := zone == "top"
+	isTop := zone == navZoneTop
 	rowKey := "nav-cust-" + zone + "-" + it.ID
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	ui.Row().Key(rowKey).Style(
-		s.Width(s.Fill), s.Height(theme.HeightForm), s.Padding(0, theme.Space6, 0, theme.Space8),
-		s.Align(s.Center), s.Gap(theme.Space6), s.Radius(overlay.PopoverRowRadius()),
+
+	hoveredSig := ui.NewSignal(false)
+	var rowEl ui.Element
+	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced || drag.active.Get().Started }
+	hotFn := func() bool {
+		if drag.active.Get().Started {
+			return false
+		}
+		return hoveredSig.Get() || (rowEl.Valid() && rowEl.FocusWithin())
+	}
+	revealAnim := theme.AnimateToOrJump(func() float32 {
+		if hotFn() {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: navCustomizerRevealDuration, Ease: ui.EaseOut, NonMotion: true}, reducedFn)
+
+	rowEl = ui.Row().Key(rowKey).Style(
+		s.Width(s.Fill), s.Height(theme.HeightForm), s.Padding(0, theme.Space6, 0, theme.Space6),
+		s.Align(s.Center), s.Gap(theme.Space4), s.Radius(overlay.PopoverRowRadius()),
+		s.Opacity(func() float32 {
+			if drag.isDraggingItem(it.ID) {
+				return 0.35
+			}
+			return 1
+		}),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Hover(s.Background(cur.CardHover.Alpha(0.65))),
 				theme.HoverAttr(cur.Animating),
 			)
 		}),
-	).Children(func() {
-		ui.Box().Style(s.Width(16), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center), s.TextColor(ink)).Children(func() {
-			ui.Icon(it.Icon).Style(s.Width(14.5), s.Height(14.5))
-		})
-		ui.Text(it.Title).Style(
-			s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink),
-			s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-		)
-		if it.Locked {
-			ui.Text(m.SidebarNavFixed()).Style(s.FontSize(10.5), s.FontWeight(theme.WeightMedium), s.TextColor(inkFaint), s.SingleLine(true))
+	)
+	c := ui.Current()
+	rowEl.OnHover(func(in bool) {
+		// 因为兄弟子树构建期 IgnoreInput 触发的 e.rehover 会同步回调 OnHover，通过 Post 投递可杜绝 OwnedWrites。
+		if hoveredSig.Peek() == in {
 			return
 		}
+		c.Post(func() { hoveredSig.Set(in) })
+	})
+	if isTop {
+		drag.topEls[it.ID] = rowEl
+	} else {
+		drag.listEls[it.ID] = rowEl
+	}
 
-		minIdx := 0
-		if isTop && len(ids) > 0 && ids[0] == state.SidebarTopNavHome {
-			minIdx = 1
-		}
-		if idx > minIdx {
-			a.buildNavRowMiniIcon(r, rowKey+"-up", icons.ChevronUp, m.SidebarNavMoveUp(it.Title), false, func() {
+	// 非锁定项支持键盘无障碍调序（Up / Down 及 Alt+Up / Alt+Down）与 Delete/Backspace 移出。
+	if !it.Locked {
+		rowEl.Focusable().Role(ui.RoleListItem).Label(it.Title)
+		rowEl.OnKey(func(ev ui.KeyEvent) bool {
+			minIdx := 0
+			if isTop && len(ids) > 0 && ids[0] == state.SidebarTopNavHome {
+				minIdx = 1
+			}
+			switch ev.Key {
+			case ui.KeyUp:
+				if idx <= minIdx {
+					return false
+				}
 				if isTop {
 					a.prefs.MoveSidebarTopNav(ids, idx, idx-1)
 				} else {
@@ -206,12 +287,11 @@ func (a *view) buildNavPinnedRow(
 				}
 				a.savePreferences()
 				a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
-			})
-		} else {
-			ui.Box().Style(s.Width(20), s.Height(20), s.NoShrink(true))
-		}
-		if idx < total-1 {
-			a.buildNavRowMiniIcon(r, rowKey+"-down", icons.ChevronDown, m.SidebarNavMoveDown(it.Title), false, func() {
+				return true
+			case ui.KeyDown:
+				if idx >= total-1 {
+					return false
+				}
 				if isTop {
 					a.prefs.MoveSidebarTopNav(ids, idx, idx+1)
 				} else {
@@ -219,20 +299,66 @@ func (a *view) buildNavPinnedRow(
 				}
 				a.savePreferences()
 				a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+				return true
+			case ui.KeyDelete, ui.KeyBackspace:
+				a.removeNavItemFromSlot(it.ID, isTop)
+				return true
+			default:
+				return false
+			}
+		})
+	}
+
+	rowEl.Children(func() {
+		// 左侧主体区承担拖拽手柄与功能说明 Tooltip，避免误吞右侧轻量动作按钮点击。
+		handle := ui.Row().Key(rowKey+"-handle").Style(
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Gap(theme.Space6),
+		)
+		if !it.Locked {
+			handle.Style(s.Cursor(s.CursorGrab))
+			drag.bindRowPointer(handle, zone, it)
+		}
+		if tip := strings.TrimSpace(it.Description); tip != "" {
+			handle.Tooltip(tip)
+		}
+		handle.Children(func() {
+			// 固定 12px 握点槽防止悬停显现握点时文字横向跳动。
+			ui.Box().Style(
+				s.Width(12), s.Height(14), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
+				s.Opacity(func() float32 {
+					if it.Locked {
+						return 0
+					}
+					return revealAnim.Get()
+				}),
+				s.TextColor(inkFaint),
+			).Children(func() {
+				if !it.Locked {
+					ui.Icon(icons.GripVertical).Style(s.Width(11), s.Height(11))
+				}
 			})
-		} else {
-			ui.Box().Style(s.Width(20), s.Height(20), s.NoShrink(true))
+			ui.Box().Style(s.Width(16), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center), s.TextColor(ink)).Children(func() {
+				kit.AnimatedIcon(rowKey+"-ic", it.Icon, 14.5, s.Color{}, func() bool {
+					return hoveredSig.Get() && !drag.active.Get().Started
+				})
+			})
+			ui.Text(it.Title).Style(
+				s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink),
+				s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+			)
+		})
+
+		if it.Locked {
+			ui.Text(m.SidebarNavFixed()).Style(s.FontSize(10.5), s.FontWeight(theme.WeightMedium), s.TextColor(inkFaint), s.SingleLine(true))
+			return
 		}
 
 		otherSlot, moveLabel := state.RailNavSlotShortcutList, m.SidebarNavMoveListItem(it.Title)
 		if !isTop {
 			otherSlot, moveLabel = state.RailNavSlotTopBar, m.SidebarNavMoveTopItem(it.Title)
 		}
-		if it.NavPlacement.AllowsSlot(otherSlot) {
-			a.buildNavRowMiniIcon(r, rowKey+"-move", icons.ArrowRightLeft, moveLabel, false, func() {
-				a.moveNavItemToOtherSlot(it.ID, isTop)
-			})
-		} else {
+		canCross := it.NavPlacement.AllowsSlot(otherSlot)
+		if !canCross {
 			lockTag := m.SidebarNavTopOnly()
 			if !isTop {
 				lockTag = m.SidebarNavListOnly()
@@ -240,49 +366,118 @@ func (a *view) buildNavPinnedRow(
 			ui.Text(lockTag).Style(s.FontSize(10), s.TextColor(inkFaint), s.SingleLine(true))
 		}
 
-		rmLabel := m.SidebarNavRemoveTopItem(it.Title)
-		if !isTop {
-			rmLabel = m.SidebarNavRemoveListItem(it.Title)
-		}
-		a.buildNavRowMiniIcon(r, rowKey+"-rm", icons.Close, rmLabel, true, func() {
-			a.removeNavItemFromSlot(it.ID, isTop)
+		// 右侧微操作区在静息态完全隐形（0 视觉噪声），悬停或键盘聚焦时 120ms 柔和淡入，最多 1-2 个轻量按钮。
+		ui.Row().Key(rowKey+"-acts").Style(
+			s.NoShrink(true), s.Align(s.Center), s.Gap(2),
+			s.Opacity(func() float32 { return revealAnim.Get() }),
+		).Children(func() {
+			if canCross {
+				a.buildNavRowMiniIcon(r, rowKey+"-move", icons.ArrowRightLeft, moveLabel, false, func() {
+					drag.reset()
+					a.moveNavItemToOtherSlot(it.ID, isTop)
+				})
+			}
+			rmLabel := m.SidebarNavRemoveTopItem(it.Title)
+			if !isTop {
+				rmLabel = m.SidebarNavRemoveListItem(it.Title)
+			}
+			a.buildNavRowMiniIcon(r, rowKey+"-rm", icons.Close, rmLabel, true, func() {
+				drag.reset()
+				a.removeNavItemFromSlot(it.ID, isTop)
+			})
 		})
 	})
 }
 
-func (a *view) buildNavAvailableRow(r ui.Reader[theme.Palette], it sidebarShortcutItem, m locales.Messages) {
+func (a *view) buildNavAvailableRow(r ui.Reader[theme.Palette], drag *pickerDragController, it sidebarShortcutItem, m locales.Messages) {
 	rowKey := "nav-cust-avail-" + it.ID
 	allowTop := it.NavPlacement.AllowsSlot(state.RailNavSlotTopBar)
 	allowList := it.NavPlacement.AllowsSlot(state.RailNavSlotShortcutList)
 	iconCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Icon })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	ui.Row().Key(rowKey).Style(
-		s.Width(s.Fill), s.Height(theme.HeightForm), s.Padding(0, theme.Space6, 0, theme.Space8),
-		s.Align(s.Center), s.Gap(theme.Space6), s.Radius(overlay.PopoverRowRadius()),
+	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
+
+	hoveredSig := ui.NewSignal(false)
+	var rowEl ui.Element
+	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced || drag.active.Get().Started }
+	revealAnim := theme.AnimateToOrJump(func() float32 {
+		if drag.active.Get().Started {
+			return 0
+		}
+		if hoveredSig.Get() || (rowEl.Valid() && rowEl.FocusWithin()) {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: navCustomizerRevealDuration, Ease: ui.EaseOut, NonMotion: true}, reducedFn)
+
+	rowEl = ui.Row().Key(rowKey).Style(
+		s.Width(s.Fill), s.Height(theme.HeightForm), s.Padding(0, theme.Space6, 0, theme.Space6),
+		s.Align(s.Center), s.Gap(theme.Space4), s.Radius(overlay.PopoverRowRadius()),
+		s.Opacity(func() float32 {
+			if drag.isDraggingItem(it.ID) {
+				return 0.35
+			}
+			return 1
+		}),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Hover(s.Background(cur.CardHover.Alpha(0.65))),
 				theme.HoverAttr(cur.Animating),
 			)
 		}),
-	).Children(func() {
-		ui.Box().Style(s.Width(16), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center), s.TextColor(iconCol)).Children(func() {
-			ui.Icon(it.Icon).Style(s.Width(14.5), s.Height(14.5))
-		})
-		ui.Text(it.Title).Style(
-			s.FontSize(theme.FontControl), s.FontWeight(theme.WeightRegular), s.TextColor(inkMuted),
-			s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+	)
+	c := ui.Current()
+	rowEl.OnHover(func(in bool) {
+		// 因为兄弟子树构建期 IgnoreInput 触发的 e.rehover 会同步回调 OnHover，通过 Post 投递可杜绝 OwnedWrites。
+		if hoveredSig.Peek() == in {
+			return
+		}
+		c.Post(func() { hoveredSig.Set(in) })
+	})
+	rowEl.Children(func() {
+		handle := ui.Row().Key(rowKey+"-handle").Style(
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Cursor(s.CursorGrab),
 		)
-		if allowTop {
-			a.buildNavPillAction(r, rowKey+"-add-top", m.SidebarNavTopShort(), m.SidebarNavAddTop(it.Title), false, func() {
-				a.moveNavItemToOtherSlot(it.ID, false)
-			})
+		drag.bindRowPointer(handle, navZoneAvail, it)
+		if tip := strings.TrimSpace(it.Description); tip != "" {
+			handle.Tooltip(tip)
 		}
-		if allowList {
-			a.buildNavPillAction(r, rowKey+"-add-list", m.SidebarNavListShort(), m.SidebarNavAddList(it.Title), false, func() {
-				a.moveNavItemToOtherSlot(it.ID, true)
+		handle.Children(func() {
+			ui.Box().Style(
+				s.Width(12), s.Height(14), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
+				s.Opacity(func() float32 { return revealAnim.Get() }),
+				s.TextColor(inkFaint),
+			).Children(func() {
+				ui.Icon(icons.GripVertical).Style(s.Width(11), s.Height(11))
 			})
-		}
+			ui.Box().Style(s.Width(16), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center), s.TextColor(iconCol)).Children(func() {
+				kit.AnimatedIcon(rowKey+"-ic", it.Icon, 14.5, s.Color{}, func() bool {
+					return hoveredSig.Get() && !drag.active.Get().Started
+				})
+			})
+			ui.Text(it.Title).Style(
+				s.FontSize(theme.FontControl), s.FontWeight(theme.WeightRegular), s.TextColor(inkMuted),
+				s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+			)
+		})
+
+		ui.Row().Key(rowKey+"-acts").Style(
+			s.NoShrink(true), s.Align(s.Center), s.Gap(theme.Space4),
+			s.Opacity(func() float32 { return revealAnim.Get() }),
+		).Children(func() {
+			if allowTop {
+				a.buildNavPillAction(r, rowKey+"-add-top", m.SidebarNavTopShort(), m.SidebarNavAddTop(it.Title), false, func() {
+					drag.reset()
+					a.moveNavItemToOtherSlot(it.ID, false)
+				})
+			}
+			if allowList {
+				a.buildNavPillAction(r, rowKey+"-add-list", m.SidebarNavListShort(), m.SidebarNavAddList(it.Title), false, func() {
+					drag.reset()
+					a.moveNavItemToOtherSlot(it.ID, true)
+				})
+			}
+		})
 	})
 }
 

@@ -14,6 +14,7 @@ import (
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskonboarding "plume/internal/app/desktop/onboarding"
 	deskoverlays "plume/internal/app/desktop/overlays"
+	deskupdater "plume/internal/app/desktop/updater"
 	panelframe "plume/internal/app/panel/frame"
 	panelskinstudio "plume/internal/app/panel/skinstudio"
 	"plume/internal/app/shell/turnctl"
@@ -32,10 +33,13 @@ import (
 )
 
 type shellLayoutSnap struct {
-	winW, winH, sidebarW, maxSidebarW, panelW, minPanelW, maxPanelW, panelToggleRight, panelTogglePad, topInsetH, headerStart, headerEnd, navStartX, collapsedPad float32
-	bar                                                                                                                                                           ui.TitleBar
-	narrowDrawer, inlineSidebarOpen, panelOpen, wantPanelMax, inExtensions, inStandalonePage                                                                      bool
-	railPageID, sessionID                                                                                                                                         string
+	winW, winH, sidebarW, maxSidebarW, panelW, minPanelW, maxPanelW float32
+	panelToggleRight, panelTogglePad, headerUpdatePad               float32
+	topInsetH, headerStart, headerEnd, navStartX, collapsedPad      float32
+	bar                                                             ui.TitleBar
+	narrowDrawer, inlineSidebarOpen, panelOpen, wantPanelMax        bool
+	inExtensions, inStandalonePage                                  bool
+	railPageID, sessionID                                           string
 }
 
 type shellFrameGeom struct {
@@ -139,7 +143,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 	}
 
 	layoutMemo := ui.NewMemo(func() shellLayoutSnap {
-		a.watchDomains(kit.DomainLayout, kit.DomainSidebar, kit.DomainPanel, kit.DomainPlugins)
+		a.watchDomains(kit.DomainLayout, kit.DomainSidebar, kit.DomainPanel, kit.DomainPlugins, kit.DomainOverlays)
 		_, _ = sidebarDragW.Get(), panelDragW.Get()
 		sz, bar := winSize.Get(), barSig.Get()
 		winW, winH := sz.Width, sz.Height
@@ -155,13 +159,17 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		if bar.Left > 0 {
 			navStartX = bar.Left + 10
 		}
+		var updPad float32
+		if !hasHeaderBar {
+			updPad = deskupdater.HeaderUpdatePillReservedWidth(&a.App)
+		}
 		return shellLayoutSnap{
 			winW: winW, winH: winH, bar: bar, narrowDrawer: narrowDrawer, inlineSidebarOpen: inlineOpen,
 			sidebarW: sidebarW, maxSidebarW: maxSidebarW, panelW: panelW, minPanelW: minPanelW, maxPanelW: maxPanelW,
 			panelOpen: a.panelCtrl.IsPanelOpen(), wantPanelMax: a.panelCtrl.IsPanelOpen() && a.panelCtrl.IsMaximized(),
 			inExtensions: inExtensions, railPageID: railPageID, sessionID: a.CurrentID, inStandalonePage: inExtensions || railPageID != "",
-			panelToggleRight: max(kit.CardInset+8, bar.Right+8), panelTogglePad: max(kit.PanelToggleRoom, bar.Right+8+28+6-kit.CardInset),
-			topInsetH: max(bar.Height, topBase), headerStart: max(bar.Left, float32(12)), headerEnd: bar.Right,
+			panelToggleRight: max(kit.CardInset+8, bar.Right+8), panelTogglePad: max(kit.PanelToggleRoom, bar.Right+8+28+6-kit.CardInset) + updPad,
+			headerUpdatePad: updPad, topInsetH: max(bar.Height, topBase), headerStart: max(bar.Left, float32(12)), headerEnd: bar.Right,
 			navStartX: navStartX, collapsedPad: max(float32(10), navStartX+sidebarrail.TopToolbarWidth+10),
 		}
 	})
@@ -279,11 +287,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 			}
 			targetGeom := targetSlide.HorizontalGeometry(targetFrameInnerW, 0, ls.panelW)
 			targetStageW = a.computeStageWidth(ls.winW, targetSideW, targetGeom.BasePanelW, targetLeftInset)
-			openRefSlide := panelframe.PanelSlideLayout{
-				Open:          true,
-				PanelProgress: 1,
-				SingleStacked: stacked,
-			}
+			openRefSlide := panelframe.PanelSlideLayout{Open: true, PanelProgress: 1, SingleStacked: stacked}
 			fullPanelW = openRefSlide.HorizontalGeometry(frameInnerW, 0, ls.panelW).BasePanelW
 		}
 		if ls.winH > 0 {
@@ -440,10 +444,18 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 					return [2]float32{ls.topInsetH + (kit.MainToolbarHeight-28)/2, kit.CardInset + 8}
 				}
 				return [2]float32{(ls.topInsetH - 28) / 2, ls.panelToggleRight}
-			}, func(pos [2]float32) {
-				panelframe.BuildPanelToggle(&a.App, &a.panels.frame, pos[0], pos[1])
-			})
+			}, func(pos [2]float32) { panelframe.BuildPanelToggle(&a.App, &a.panels.frame, pos[0], pos[1]) })
 		})
+		if !vs.hasHeaderBar {
+			ui.DynamicOn(func() [2]float32 {
+				ls := vs.layoutMemo.Get()
+				right := ls.panelToggleRight
+				if !ls.inStandalonePage {
+					right += 34
+				}
+				return [2]float32{(ls.topInsetH - 24) / 2, right}
+			}, func(pos [2]float32) { deskupdater.BuildHeaderUpdatePillAt(&a.App, &a.desktop.updater, pos[0], pos[1]) })
+		}
 	}
 	if vs.hasHeaderBar {
 		ui.Column().Key("app-root").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -461,8 +473,13 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 					s.Height(hk.topH), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Gap(2), s.Padding(0, hk.end, 0, hk.start),
 				).DragWindow().Children(func() {
 					sidebarrail.BuildTopToolbarControlsForPage(&a.App, &a.sidebar.rail, true, a.resolvePageToolbarFn(palRes))
+					ui.Spacer()
+					var pillRight float32
 					if runtime.GOOS == "windows" {
-						ui.Spacer()
+						pillRight = 8
+					}
+					deskupdater.BuildHeaderUpdatePill(&a.App, &a.desktop.updater, pillRight)
+					if runtime.GOOS == "windows" {
 						deskbridge.BuildWindowsCaptionButtons(&a.App, &a.desktop.bridge, hk.topH)
 					}
 				})
@@ -617,31 +634,11 @@ func (a *app) panelTabMeta(tabID int, kind string, m locales.Messages) (stateplu
 	return stateplugins.PanelTabMeta{}, false
 }
 
-func (a *app) cleanupPanelTab(tabID int, kind string) {
-	if a == nil {
-		return
-	}
-	if kind == prefs.CanonicalPanelKindSubagents {
-		turnhost.CleanupSubagentPanelTab(&a.App, a.panelCtrl, a.panels.subagentTabs, tabID)
-	}
-	if kind == a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID) {
-		turnhost.CleanupBrowserPanelTab(&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(), kind, tabID)
-	}
-	if a.extUI != nil {
-		a.extUI.CleanupPanelTab(tabID, kind)
-	}
-}
-
 func (a *app) snapshotWorkspacePanelState(sessionID string) turnctl.WorkspacePanelStateSnapshot {
 	if a == nil {
 		return turnctl.WorkspacePanelStateSnapshot{}
 	}
 	return turnhost.SnapshotWorkspacePanelState(sessionID, turnhost.PanelSnapshotHosts{
-		Frame:    a.panelCtrl,
-		Files:    &a.panels.files,
-		Git:      &a.panels.git,
-		Preview:  &a.panels.preview,
-		Terminal: &a.panels.terminal,
-		Windows:  &a.desktop.windows,
+		Frame: a.panelCtrl, Files: &a.panels.files, Git: &a.panels.git, Preview: &a.panels.preview, Terminal: &a.panels.terminal, Windows: &a.desktop.windows,
 	})
 }

@@ -75,11 +75,19 @@ func checkSSHSlice[T viewValidatable](v sshV, items []T, max int) sshV {
 	}
 	return v
 }
+func isSSHAuthType(s string) bool {
+	return s == "" || s == "auto" || s == "password" || s == "key" || s == "agent"
+}
 func sshHost(idReq bool, id, name, grp, addr, user, pwd, notes, fp string, port, minP int, lastConn int64, tags []string) error {
 	return noSSHV.ok((!idReq && isOptID(id)) || (idReq && isRef(id)), "invalid host id").
 		ok(isDisp(name, 256) && isSSHAddr(addr) && port >= minP && port <= 65535 && isDisp(user, 128), "invalid host").
 		ok(isOptDisp(grp, 256) && isOptDisp(fp, 256) && isSafeNonNeg(lastConn) && isOptText(notes, MaxViewTextBytes), "invalid host meta").
 		ok(pwd == "" || validViewChars(pwd, 4096, false), "invalid host password").strs(tags, 32, 64, "invalid host tags").err
+}
+func sshAuthMeta(authType, keyPath, passphrase, proxyJump string) error {
+	return noSSHV.ok(isSSHAuthType(authType), "invalid authType").
+		ok(isOptLoc(keyPath) && isOptDisp(proxyJump, 256), "invalid auth route").
+		ok(passphrase == "" || validViewChars(passphrase, 4096, false), "invalid passphrase").err
 }
 func sshXfer(connID, tok, remote, local string) error {
 	return sshOK(isRef(connID) && isOptID(tok) && IsSafeSSHRemotePath(remote) && isSafeSSHPath(local, 4096, true), "unsafe transfer")
@@ -91,14 +99,20 @@ func (m SSHMetricsSnapshot) Validate() error {
 	return sshOK(okR && isSafeUint(m.MemUsedBytes) && isSafeUint(m.MemTotalBytes) && isSafeUint(m.DiskUsedBytes) && isSafeUint(m.DiskTotalBytes), "bad metrics")
 }
 
-// Validate 校验脱敏主机视图的标识、端口、地址、标签与时间戳边界。
+// Validate 校验脱敏主机视图的标识、端口、地址、认证元数据、标签与时间戳边界。
 func (h SSHHostView) Validate() error {
-	return sshHost(true, h.ID, h.Name, h.Group, h.Address, h.User, "", h.Notes, h.Fingerprint, h.Port, 1, h.LastConnectedAt, h.Tags)
+	if err := sshHost(true, h.ID, h.Name, h.Group, h.Address, h.User, "", h.Notes, h.Fingerprint, h.Port, 1, h.LastConnectedAt, h.Tags); err != nil {
+		return err
+	}
+	return sshAuthMeta(h.AuthType, h.KeyPath, "", h.ProxyJump)
 }
 
-// Validate 校验主机写入请求的核心字段与可选密码字符边界。
+// Validate 校验主机写入请求的核心字段与可选认证凭据字符边界。
 func (r SSHHostSaveRequest) Validate() error {
-	return sshHost(false, r.ID, r.Name, r.Group, r.Address, r.User, r.Password, r.Notes, "", r.Port, 0, 0, r.Tags)
+	if err := sshHost(false, r.ID, r.Name, r.Group, r.Address, r.User, r.Password, r.Notes, "", r.Port, 0, 0, r.Tags); err != nil {
+		return err
+	}
+	return sshAuthMeta(r.AuthType, r.KeyPath, r.Passphrase, r.ProxyJump)
 }
 
 // Validate 校验主机列表分页与过滤请求参数。
@@ -119,9 +133,12 @@ func (r SSHHostRemoveRequest) Validate() error { return sshID(r.HostID) }
 // Validate 校验主机收藏切换请求的 hostId 合法性。
 func (r SSHHostFavoriteRequest) Validate() error { return sshID(r.HostID) }
 
-// Validate 校验单条主机导入写入行的主机字段与可选密码字符边界。
+// Validate 校验单条主机导入写入行的主机字段与可选认证元数据字符边界。
 func (r SSHHostImportRow) Validate() error {
-	return sshHost(false, "", r.Name, r.Group, r.Address, r.User, r.Password, r.Notes, "", r.Port, 0, 0, r.Tags)
+	if err := sshHost(false, "", r.Name, r.Group, r.Address, r.User, r.Password, r.Notes, "", r.Port, 0, 0, r.Tags); err != nil {
+		return err
+	}
+	return sshAuthMeta(r.AuthType, r.KeyPath, "", r.ProxyJump)
 }
 
 // Validate 校验单条主机导入脱敏回执行的行号、端口与文案边界。
@@ -159,12 +176,16 @@ func (r SSHConnectRequest) Validate() error {
 	return sshOK(isRef(r.HostID) && r.Cols >= 0 && r.Cols <= 1000 && r.Rows >= 0 && r.Rows <= 500, "invalid connect")
 }
 
-// Validate 校验建连响应（已知主机校验活跃会话，TOFU 未知公钥校验地址、算法与指纹）。
+// Validate 校验建连响应（已知主机校验活跃会话，TOFU 未知公钥或指纹变更校验地址、算法与指纹）。
 func (r SSHConnectResponse) Validate() error {
-	if r.HostKeyUnknown {
-		return noSSHV.ok(isSSHAddr(r.Addr) && isDisp(r.KeyType, 64) && isDisp(r.Fingerprint, 256), "invalid host key").sub(r.Session.ConnectionID != "", r.Session).err
+	if r.HostKeyUnknown || r.HostKeyMismatch {
+		return noSSHV.ok(isSSHAddr(r.Addr) && isDisp(r.KeyType, 64) && isDisp(r.Fingerprint, 256) && isOptDisp(r.ExpectedFingerprint, 256), "invalid host key").
+			sub(r.Session.ConnectionID != "", r.Session).err
 	}
-	return sshV{r.Session.Validate()}.ok(isOptAddr(r.Addr) && isOptDisp(r.KeyType, 64) && isOptDisp(r.Fingerprint, 256), "invalid connect").err
+	return sshV{r.Session.Validate()}.ok(
+		isOptAddr(r.Addr) && isOptDisp(r.KeyType, 64) && isOptDisp(r.Fingerprint, 256) && isOptDisp(r.ExpectedFingerprint, 256),
+		"invalid connect",
+	).err
 }
 
 // Validate 校验断开连接请求的 connectionId 合法性。
@@ -252,6 +273,46 @@ func (r SSHRenameRequest) Validate() error {
 // Validate 校验远端删除请求的连接 ID 与安全路径（拒绝删除根目录 "/"）。
 func (r SSHDeleteRequest) Validate() error {
 	return sshOK(isRef(r.ConnectionID) && IsSafeSSHRemotePath(r.RemotePath) && r.RemotePath != "/", "invalid delete")
+}
+
+// Validate 校验远端新建目录请求的连接 ID 与安全路径。
+func (r SSHMkdirRequest) Validate() error {
+	return sshOK(isRef(r.ConnectionID) && IsSafeSSHRemotePath(r.RemotePath) && r.RemotePath != "/", "invalid mkdir")
+}
+
+// Validate 校验本机 ~/.ssh/config 解析出的单条脱敏主机元数据。
+func (h SSHLocalConfigHost) Validate() error {
+	return noSSHV.ok(isDisp(h.Alias, 256) && isSSHAddr(h.HostName) && h.Port >= 1 && h.Port <= 65535 && isDisp(h.User, 128), "invalid local config host").
+		ok(isOptLoc(h.IdentityFile) && isOptDisp(h.ProxyJump, 256), "invalid local config auth").err
+}
+
+// Validate 校验本机 ~/.ssh/config 解析响应列表边界。
+func (r SSHLocalConfigListResponse) Validate() error {
+	return checkSSHSlice(noSSHV, r.Hosts, MaxViewListLimit).err
+}
+
+// Validate 校验主机测试连接请求的标识或临时连接参数边界。
+func (r SSHTestHostRequest) Validate() error {
+	if r.HostID != "" {
+		if err := sshID(r.HostID); err != nil {
+			return err
+		}
+	} else if !isSSHAddr(r.Address) || !isDisp(r.User, 128) {
+		return NewError(CodeInvalidArgument, "hostId or address+user required")
+	}
+	if r.Port < 0 || r.Port > 65535 {
+		return NewError(CodeInvalidArgument, "invalid port")
+	}
+	if r.Password != "" && !validViewChars(r.Password, 4096, false) {
+		return NewError(CodeInvalidArgument, "invalid password")
+	}
+	return sshAuthMeta(r.AuthType, r.KeyPath, r.Passphrase, r.ProxyJump)
+}
+
+// Validate 校验主机测试连接响应边界。
+func (r SSHTestHostResponse) Validate() error {
+	return noSSHV.ok(isSafeNonNeg(r.LatencyMs) && isOptDisp(r.Message, 512), "invalid test result").
+		ok(isOptAddr(r.Addr) && isOptDisp(r.KeyType, 64) && isOptDisp(r.Fingerprint, 256) && isOptDisp(r.ExpectedFingerprint, 256), "invalid test host key").err
 }
 
 // Validate 校验指标轮询启停请求的可选 connectionId。

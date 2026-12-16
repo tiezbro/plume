@@ -63,6 +63,9 @@ func Run() {
 		log.SetOutput(io.MultiWriter(os.Stderr, hostLog.StandardWriter()))
 		defer func() { _ = hostLog.Close() }()
 	}
+	if crashLog, crashErr := applog.EnableCrashOutput(dataDir); crashErr == nil {
+		defer func() { _ = crashLog.Close() }()
+	}
 	prefs, prefsErr := state.LoadPreferences(dataDir)
 	// 必须在 mygo 初始化 CoreText 引擎之前写入应用域 AppleFontSmoothing，重启后的新偏好才能在首帧生效。
 	platform.ApplyMacFontSmoothing(prefs.FontSmoothingEnabled())

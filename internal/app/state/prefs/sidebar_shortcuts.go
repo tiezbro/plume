@@ -327,6 +327,144 @@ func (p *Preferences) MoveSidebarShortcut(visibleIDs []string, from, to int) boo
 	return true
 }
 
+// PlaceSidebarTopNavAt 将指定功能条目（支持同区重排、从快捷列表跨区迁入或从未固定区加入）精确落位到顶部导航可见序列的 insertIdx 处；
+// 永远保护 home 位于首位、维护与快捷列表全局互斥，并保留暂不可见的已固定隐藏插件顺序。
+func (p *Preferences) PlaceSidebarTopNavAt(visibleTopIDs []string, id string, insertIdx int) bool {
+	if p == nil {
+		return false
+	}
+	target := canonicalizeSidebarNavID(id)
+	if target == "" || target == SidebarTopNavHome {
+		return false
+	}
+
+	// 从可见序列中构造去重基线并记录原索引，修正同区向下拖动时的下标偏移。
+	base := make([]string, 0, len(visibleTopIDs))
+	oldIdx := -1
+	for i, raw := range visibleTopIDs {
+		cid := canonicalizeSidebarNavID(raw)
+		if cid == "" {
+			continue
+		}
+		if cid == target {
+			oldIdx = i
+			continue
+		}
+		base = append(base, cid)
+	}
+	idx := insertIdx
+	if oldIdx >= 0 && oldIdx < idx {
+		idx--
+	}
+	minIdx := 0
+	if len(base) > 0 && base[0] == SidebarTopNavHome {
+		minIdx = 1
+	}
+	if idx < minIdx {
+		idx = minIdx
+	}
+	if idx > len(base) {
+		idx = len(base)
+	}
+	if oldIdx >= 0 && oldIdx == idx {
+		return false
+	}
+
+	reordered := make([]string, 0, len(base)+1)
+	reordered = append(reordered, base[:idx]...)
+	reordered = append(reordered, target)
+	reordered = append(reordered, base[idx:]...)
+
+	// 保留暂不可见（如插件被停用）的已固定顶部导航项。
+	curTop := p.ResolvedSidebarTopNav()
+	inVisible := make(map[string]struct{}, len(reordered))
+	for _, item := range reordered {
+		inVisible[item] = struct{}{}
+	}
+	for _, item := range curTop {
+		if _, ok := inVisible[item]; !ok {
+			reordered = append(reordered, item)
+		}
+	}
+
+	// 全局互斥：若目标原位于快捷列表（含出厂默认集合），先固化迁出再写入顶部导航。
+	if p.IsSidebarShortcutPinned(target) {
+		curList := p.ResolvedSidebarShortcuts()
+		if li := slices.Index(curList, target); li >= 0 {
+			nextList := append(curList[:li:li], curList[li+1:]...)
+			p.SidebarShortcuts = &nextList
+		}
+	}
+	p.SetSidebarTopNav(reordered)
+	return true
+}
+
+// PlaceSidebarShortcutAt 将指定功能条目（支持同区重排、从顶部导航跨区迁入或从未固定区加入）精确落位到快捷列表可见序列的 insertIdx 处；
+// 维护与顶部导航全局互斥，并保留暂不可见的已固定隐藏插件顺序。
+func (p *Preferences) PlaceSidebarShortcutAt(visibleListIDs []string, id string, insertIdx int) bool {
+	if p == nil {
+		return false
+	}
+	target := canonicalizeSidebarNavID(id)
+	if target == "" || target == SidebarTopNavHome {
+		return false
+	}
+
+	base := make([]string, 0, len(visibleListIDs))
+	oldIdx := -1
+	for i, raw := range visibleListIDs {
+		cid := canonicalizeSidebarNavID(raw)
+		if cid == "" || cid == SidebarTopNavHome {
+			continue
+		}
+		if cid == target {
+			oldIdx = i
+			continue
+		}
+		base = append(base, cid)
+	}
+	idx := insertIdx
+	if oldIdx >= 0 && oldIdx < idx {
+		idx--
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	if idx > len(base) {
+		idx = len(base)
+	}
+	if oldIdx >= 0 && oldIdx == idx {
+		return false
+	}
+
+	reordered := make([]string, 0, len(base)+1)
+	reordered = append(reordered, base[:idx]...)
+	reordered = append(reordered, target)
+	reordered = append(reordered, base[idx:]...)
+
+	curList := p.ResolvedSidebarShortcuts()
+	inVisible := make(map[string]struct{}, len(reordered))
+	for _, item := range reordered {
+		inVisible[item] = struct{}{}
+	}
+	for _, item := range curList {
+		if _, ok := inVisible[item]; !ok {
+			reordered = append(reordered, item)
+		}
+	}
+
+	// 全局互斥：若目标原位于顶部导航（含出厂默认集合），先固化迁出再写入快捷列表。
+	if p.IsSidebarTopNavPinned(target) {
+		curTop := p.ResolvedSidebarTopNav()
+		if ti := slices.Index(curTop, target); ti >= 0 {
+			nextTop := normalizeTopNavIDs(append(curTop[:ti:ti], curTop[ti+1:]...))
+			p.SidebarTopNav = &nextTop
+		}
+	}
+	p.SetSidebarShortcuts(reordered)
+	return true
+}
+
 // ResetSidebarTopNav 恢复顶部横向胶囊导航栏默认集合，并与自定义快捷列表保持互斥。
 func (p *Preferences) ResetSidebarTopNav() {
 	if p == nil {

@@ -19,8 +19,10 @@ const (
 	RailPageID = "ssh"
 	// SidebarSlotID 为 SSH 独立页专属侧栏槽位标识。
 	SidebarSlotID = "ssh-hosts"
-	// ToolNameSessions 为列举脱敏活跃会话与保存主机摘要的只读工具名。
+	// ToolNameSessions 为列举脱敏活跃会话、已保存主机与本机 ~/.ssh/config 摘要的只读工具名。
 	ToolNameSessions = "ssh_sessions"
+	// ToolNameConnect 为按已保存主机 ID 或本机 ~/.ssh/config 别名建立 SSH 会话的工具名（严守 TOFU）。
+	ToolNameConnect = "ssh_connect"
 	// ToolNameRun 为经强制人工审批在远端会话执行单条命令的工具名。
 	ToolNameRun = "ssh_run"
 	// AssistantOwnerID 为独立 SSH 运维助手会话归属标识。
@@ -98,6 +100,24 @@ var sshSessionsInputSchema = json.RawMessage(`{
 			"minimum": 1,
 			"maximum": 200,
 			"description": "Optional maximum saved hosts to return (default 50, max 200)."
+		}
+	}
+}`)
+
+var sshConnectInputSchema = json.RawMessage(`{
+	"type": "object",
+	"properties": {
+		"host_id": {
+			"type": "string",
+			"description": "Saved SSH host ID returned by ssh_sessions."
+		},
+		"name": {
+			"type": "string",
+			"description": "Saved host name or address keyword to match and connect."
+		},
+		"config_alias": {
+			"type": "string",
+			"description": "Alias from local ~/.ssh/config (returned in ssh_sessions localConfigHosts) to import and connect."
 		}
 	}
 }`)
@@ -193,9 +213,16 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 			{
 				Name:        ToolNameSessions,
 				Title:       "SSH Sessions",
-				Description: "List active SSH terminal sessions and a sanitized summary of saved hosts (never contains passwords) so you can identify session_id before calling ssh_run.",
+				Description: "List active SSH terminal sessions, saved hosts, and sanitized entries discovered from local ~/.ssh/config (never contains passwords or private keys) so you can identify host_id, config_alias, or session_id before calling ssh_connect or ssh_run.",
 				ReadOnly:    true,
 				InputSchema: append(json.RawMessage(nil), sshSessionsInputSchema...),
+			},
+			{
+				Name:        ToolNameConnect,
+				Title:       "SSH Connect",
+				Description: "Connect to a saved SSH host by host_id/name or import and connect a host alias from local ~/.ssh/config. Reuses an already connected session for that host. If the host key is unknown, triggers the mandatory TOFU confirmation dialog for the operator and never bypasses fingerprint verification.",
+				ReadOnly:    false,
+				InputSchema: append(json.RawMessage(nil), sshConnectInputSchema...),
 			},
 			{
 				Name:        ToolNameRun,

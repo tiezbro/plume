@@ -164,8 +164,9 @@ func runRelease(args []string, stdout io.Writer) error {
 	notesFile := fs.String("notes-file", "", "更新说明 Markdown 文件路径")
 	keyID := fs.String("key-id", "plume-ota-v1", "清单记录的签名公钥标识")
 	privFile := fs.String("priv-file", "", "Ed25519 私钥 Base64 文件路径（留空读取环境变量）")
-	ghRepo := fs.String("github-repo", "", "可选：GitHub 仓库（owner/name），自动拉取最近历史正式版作为差分基线")
-	prevCount := fs.Int("prev-count", 3, "从 GitHub Releases 自动拉取的历史正式版基线数量")
+	ghRepo := fs.String("github-repo", "", "可选：GitHub 仓库（owner/name），自动拉取最近历史版本作为差分基线")
+	prevCount := fs.Int("prev-count", 3, "从 GitHub Releases 自动拉取的历史版本基线数量")
+	includePrerelease := fs.Bool("include-prerelease", false, "拉取 GitHub 历史差分基线时同时纳入预发布版本（Preview / beta）")
 	ghAPI := fs.String("github-api", "", "可选：覆盖 GitHub API 基础 URL（单测或镜像用）")
 
 	var prevs prevFlags
@@ -203,18 +204,17 @@ func runRelease(args []string, stdout io.Writer) error {
 		if ghToken == "" {
 			ghToken = strings.TrimSpace(os.Getenv("GH_TOKEN"))
 		}
-		fetched, ferr := ota.FetchGitHubPreviousBaselines(
-			ctx,
-			*ghRepo,
-			*version,
-			*goos,
-			*goarch,
-			*prevCount,
-			cacheDir,
-			ghToken,
-			*ghAPI,
-			nil,
-		)
+		fetched, ferr := ota.FetchGitHubPreviousBaselinesWithOptions(ctx, ota.GitHubBaselineOptions{
+			Repo:              *ghRepo,
+			CurrentVersion:    *version,
+			GOOS:              *goos,
+			GOARCH:            *goarch,
+			Limit:             *prevCount,
+			CacheDir:          cacheDir,
+			Token:             ghToken,
+			APIBaseURL:        *ghAPI,
+			IncludePrerelease: *includePrerelease,
+		})
 		cancel()
 		if ferr != nil {
 			// 拉取历史基线失败时打印告警并继续产出全量包与签名清单，不阻断发版。

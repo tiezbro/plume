@@ -228,11 +228,11 @@ func TestHostFormEditZeroEchoSinglePasswordAndImmediateSecretWipe(t *testing.T) 
 		t.Fatalf("编辑留空密码保存应透传空 Password，got=%+v", savedReqs)
 	}
 
-	// 2. 确认 1:1 c9e681b7 仅存在单密码输入框（无脑补私钥切换），输入临时密码后点取消立即清零。
+	// 2. 确认编辑表单支持自动/密码/私钥/Agent 认证切换，输入临时密码后默认掩码且点取消立即清零。
 	ws.OpenEditHostForm(existing)
 	tt.Frame()
-	if tt.HasText("私钥") || tt.HasText("Private Key") {
-		t.Fatalf("编辑表单不得出现 c9e681b7 与后端不支持的私钥切换，texts=%v", tt.Texts())
+	if !tt.HasText(mZH.SshHostAuthAuto()) || !tt.HasText(mZH.SshHostAuthKey()) || !tt.HasText(mZH.SshHostAuthAgent()) {
+		t.Fatalf("编辑表单应提供完整认证方式切换，texts=%v", tt.Texts())
 	}
 	curSecret := observedSecrets[len(observedSecrets)-1]
 	if err := tt.Click(mZH.SshHostFieldPassword()); err != nil {

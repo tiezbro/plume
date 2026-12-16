@@ -68,6 +68,7 @@ type ChatPane struct {
 	StageWSig             *ui.Signal[float32]
 	PanelHandoverSig      *ui.Signal[PanelHandoverState]
 	ComposerDockHSig      *ui.Signal[float32]
+	ComposerCardHSig      *ui.Signal[float32]
 	EffDockHSig           *ui.Signal[float32]
 	ApprovalFloatHSig     *ui.Signal[float32]
 	ApprovalExitingSig    *ui.Signal[bool]

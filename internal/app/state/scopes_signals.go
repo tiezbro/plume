@@ -2,6 +2,8 @@
 package state
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state/kit"
@@ -63,7 +65,7 @@ func (w *WindowScope) CloseTransientPopovers() {
 		hadOther = hadOther ||
 			menuOwned || a.Workspace.ProjectMenu != nil ||
 			a.SessionList.ProjectSortMenuOpen || pickerOwned || branchOwned ||
-			a.SessionList.Shortcuts.HasOverlay() || a.SkinStudio.QuickPopoverOpen ||
+			a.SessionList.Shortcuts.HasOverlay() || a.SkinStudio.QuickPopoverOpen || a.Host.Upd.HeaderPopoverOpen ||
 			(a.Host.IsPanelAddMenuOpen != nil && a.Host.IsPanelAddMenuOpen()) || a.Composer.QuotePreviewID != "" || a.Composer.Ac.Open
 		a.DismissSidebarHoverCard()
 		if menuOwned {
@@ -81,6 +83,10 @@ func (w *WindowScope) CloseTransientPopovers() {
 		}
 		a.SessionList.Shortcuts.CloseTransient()
 		a.SkinStudio.DismissQuickPopover()
+		if a.Host.Upd.HeaderPopoverOpen {
+			a.Host.Upd.HeaderPopoverOpen = false
+			a.Host.Upd.HeaderPopoverClosedAt = time.Now()
+		}
 		if a.Host.ClosePanelAddMenu != nil {
 			a.Host.ClosePanelAddMenu()
 		}

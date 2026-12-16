@@ -196,6 +196,7 @@ func (st *viewState) table(r *blockRow) {
 							if header {
 								s = style.Of(s, style.FontWeight(style.Weight(th.StrongWeight)))
 							}
+							cell.cellStyle = tableCellOverlayStyle{isCell: true, header: header, align: align}
 							st.text(cell, s)
 						})
 					})
@@ -258,6 +259,7 @@ func RenderCell(cell int, header bool, align style.Alignment, wrap bool) ui.Elem
 			}
 		})
 	}
+	cr.cellStyle = tableCellOverlayStyle{isCell: true, header: header, noWrap: !wrap, align: align}
 	s := style.Of(style.TextAlign(align), style.FontFeatures("tnum"), optAttr(!wrap, style.NoWrap(true)))
 	return st.text(cr, s)
 }

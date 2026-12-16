@@ -505,6 +505,9 @@ func (p *sshPlugin) rpcAction(
 			Refresh: true,
 		}, nil
 
+	case viewActionListLocalConfig, viewActionImportLocalConfig, viewActionTestHost, viewActionSFTPMkdir:
+		return p.handleExtraViewAction(ctx, req, host)
+
 	default:
 		return pluginapi.TerminalSessionActionResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "unsupported terminal_session action")
 	}

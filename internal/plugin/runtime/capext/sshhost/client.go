@@ -4,7 +4,6 @@ package sshhost
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -29,7 +28,10 @@ type LiveSession struct {
 	mu           sync.RWMutex
 	store        *Store
 	client       *ssh.Client
+	releaseJumps func()
 	pty          *PTYConn
+	sftpMu       sync.Mutex
+	sftpCli      *SFTPClient
 	connected    bool
 	closed       bool
 	exitCode     int
@@ -178,8 +180,10 @@ func (ls *LiveSession) Close() error {
 	ls.closed = true
 	pty := ls.pty
 	client := ls.client
+	releaseJumps := ls.releaseJumps
 	ls.pty = nil
 	ls.client = nil
+	ls.releaseJumps = nil
 	var callbacks []func()
 	if len(ls.onClose) > 0 {
 		callbacks = make([]func(), 0, len(ls.onClose))
@@ -190,8 +194,16 @@ func (ls *LiveSession) Close() error {
 	}
 	ls.mu.Unlock()
 
-	// 因为外部监听 Done 或 OnClose 后可能立刻断言 PTY 已断开，所以先关闭 PTY 与 SSH 传输再通知等待方。
+	ls.sftpMu.Lock()
+	sharedSFTP := ls.sftpCli
+	ls.sftpCli = nil
+	ls.sftpMu.Unlock()
+
+	// 因为外部监听 Done 或 OnClose 后可能立刻断言 PTY 已断开，所以先关闭 SFTP、PTY、主连接与跳板连接再通知等待方。
 	var errs []error
+	if sharedSFTP != nil {
+		_ = sharedSFTP.Close()
+	}
 	if pty != nil {
 		if err := pty.Close(); err != nil {
 			errs = append(errs, err)
@@ -201,6 +213,9 @@ func (ls *LiveSession) Close() error {
 		if err := client.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			errs = append(errs, err)
 		}
+	}
+	if releaseJumps != nil {
+		releaseJumps()
 	}
 	ls.closedOnce.Do(func() {
 		close(ls.done)
@@ -268,83 +283,10 @@ func (p *Pool) Connect(ctx context.Context, lease Lease, hostID string, opts Con
 
 func (p *Pool) connectHost(ctx context.Context, lease Lease, h Host, opts ConnectOptions) (*LiveSession, error) {
 	endpoint := h.Endpoint()
-	var verifiedFP string
-	var cbErr error
-
-	hostKeyCB := func(_ string, _ net.Addr, key ssh.PublicKey) error {
-		fp := ssh.FingerprintSHA256(key)
-		keyType := key.Type()
-		if known, ok := p.store.KnownHost(endpoint); ok {
-			if known.Fingerprint != fp {
-				cbErr = &HostKeyMismatchError{
-					Addr:       endpoint,
-					KeyType:    keyType,
-					ExpectedFP: known.Fingerprint,
-					ActualFP:   fp,
-				}
-				return cbErr
-			}
-			verifiedFP = fp
-			return nil
-		}
-		if opts.AcceptUnknown != nil && opts.AcceptUnknown(endpoint, keyType, fp) {
-			if err := p.store.TrustHostKeyIfAbsent(endpoint, keyType, fp); err != nil {
-				cbErr = err
-				return err
-			}
-			verifiedFP = fp
-			return nil
-		}
-		cbErr = &HostKeyUnknownError{
-			Addr:        endpoint,
-			KeyType:     keyType,
-			Fingerprint: fp,
-		}
-		return cbErr
-	}
-
-	pwd := h.Password
-	p.mu.RLock()
-	timeout := p.timeout
-	p.mu.RUnlock()
-	if opts.DialTimeout > 0 {
-		timeout = opts.DialTimeout
-	}
-	kbdUsed := false
-	cfg := &ssh.ClientConfig{
-		User: h.User,
-		Auth: []ssh.AuthMethod{
-			ssh.Password(pwd),
-			ssh.KeyboardInteractive(func(_, _ string, questions []string, echos []bool) ([]string, error) {
-				if len(questions) == 0 {
-					return []string{}, nil
-				}
-				// 因为键盘交互可能被恶意服务端伪造多问或回显套取密码，所以仅允许单轮且唯一非回显提问时回复。
-				if kbdUsed || len(questions) != 1 || len(echos) != 1 || echos[0] {
-					return nil, errors.New("sshhost: keyboard-interactive challenge rejected")
-				}
-				kbdUsed = true
-				return []string{pwd}, nil
-			}),
-		},
-		HostKeyCallback: hostKeyCB,
-		Timeout:         timeout,
-	}
-
-	dialer := net.Dialer{Timeout: timeout}
-	rawConn, err := dialer.DialContext(ctx, "tcp", endpoint)
+	client, verifiedFP, releaseJumps, err := p.dialSSHClient(ctx, h, opts)
 	if err != nil {
-		return nil, fmt.Errorf("sshhost: dial %s: %w", endpoint, err)
+		return nil, err
 	}
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, endpoint, cfg)
-	if err != nil {
-		_ = rawConn.Close()
-		if cbErr != nil {
-			return nil, cbErr
-		}
-		return nil, fmt.Errorf("sshhost: handshake %s: %w", endpoint, err)
-	}
-	client := ssh.NewClient(c, chans, reqs)
 
 	var ptyConn *PTYConn
 	if !opts.SkipPTY {
@@ -358,25 +300,29 @@ func (p *Pool) connectHost(ctx context.Context, lease Lease, h Host, opts Connec
 		ptyConn, err = openPTYConn(client, cols, rows)
 		if err != nil {
 			_ = client.Close()
+			if releaseJumps != nil {
+				releaseJumps()
+			}
 			return nil, err
 		}
 	}
 
 	ls := &LiveSession{
-		ID:          "ssh-" + randomShortHex(),
-		Lease:       lease,
-		HostID:      h.ID,
-		HostName:    h.Name,
-		Group:       h.Group,
-		User:        h.User,
-		Addr:        endpoint,
-		Fingerprint: verifiedFP,
-		ConnectedAt: time.Now().UnixMilli(),
-		store:       p.store,
-		client:      client,
-		pty:         ptyConn,
-		connected:   true,
-		done:        make(chan struct{}),
+		ID:           "ssh-" + randomShortHex(),
+		Lease:        lease,
+		HostID:       h.ID,
+		HostName:     h.Name,
+		Group:        h.Group,
+		User:         h.User,
+		Addr:         endpoint,
+		Fingerprint:  verifiedFP,
+		ConnectedAt:  time.Now().UnixMilli(),
+		store:        p.store,
+		client:       client,
+		releaseJumps: releaseJumps,
+		pty:          ptyConn,
+		connected:    true,
+		done:         make(chan struct{}),
 	}
 
 	// 绑定远端 PTY 退出回调：远端 shell 主动 exit 时立即透传退出码并标为断连。
@@ -386,7 +332,8 @@ func (p *Pool) connectHost(ctx context.Context, lease Lease, h Host, opts Connec
 		})
 	}
 
-	// 因为远端 TCP 可能主动断连，所以监听 client.Wait 在断连时透传断连状态并自动关闭会话触发解绑回调。
+	// 定时发送 keepalive@openssh.com 心跳并在远端失联或 TCP 主动断开时同步收尾，杜绝终端静默假死。
+	startSessionKeepalive(ls, client)
 	go func() {
 		_ = client.Wait()
 		ls.notifyRemoteExit(-1)

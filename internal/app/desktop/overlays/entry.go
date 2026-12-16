@@ -51,6 +51,8 @@ type OverlayBuilders struct {
 	BuildExtensionsOverlays              func()
 	IsUpdateDialogOpen                   func() bool
 	BuildUpdateDialog                    func()
+	IsHeaderUpdatePopoverOpen            func() bool
+	BuildHeaderUpdatePopover             func()
 	BuildSessionRenameDialog             func(win *state.WindowScope)
 	BuildSessionDeleteDialog             func(win *state.WindowScope)
 	BuildProjectFoldersDialog            func()

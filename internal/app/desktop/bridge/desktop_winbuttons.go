@@ -32,7 +32,8 @@ func (a *view) hasModalBackdropOpen() bool {
 		mainWin.Confirms.FileDelete != nil || mainWin.Confirms.FileConflict != nil ||
 		mainWin.FileCandidates != nil || mainWin.Confirms.ModelSwitch != nil ||
 		callBool(a.host.HasExtensionsModalOpen) ||
-		callBool(a.host.HasDiagnosticsModalOpen)
+		callBool(a.host.HasDiagnosticsModalOpen) ||
+		(a.appHost != nil && a.appHost.Upd.DialogOpen)
 }
 
 // hasBlockingNavModal 判定是否存在不可被菜单/托盘导航动作直接顶掉的阻塞模态弹窗；
@@ -56,7 +57,8 @@ func (a *view) hasBlockingNavModal(allowSettings, allowCmdK bool) bool {
 		mainWin.Confirms.FileDelete != nil || mainWin.Confirms.FileConflict != nil ||
 		mainWin.FileCandidates != nil || mainWin.Confirms.ModelSwitch != nil ||
 		callBool(a.host.HasExtensionsModalOpen) ||
-		callBool(a.host.HasDiagnosticsModalOpen) {
+		callBool(a.host.HasDiagnosticsModalOpen) ||
+		(a.appHost != nil && a.appHost.Upd.DialogOpen) {
 		return true
 	}
 	if a.settings.SettingsOpen && !allowSettings {

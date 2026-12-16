@@ -263,3 +263,58 @@ func TestLinuxAppImageInstallerReplaceMode0755AndRollback(t *testing.T) {
 		t.Fatalf("Linux 替换结果异常: content=%q mode=%o launched=%q", string(gotNew), info.Mode().Perm(), launched)
 	}
 }
+
+func TestDarwinInstallerRejectsAppTranslocation(t *testing.T) {
+	err := installDarwinBundle(context.Background(), InstallRequest{
+		TargetPath:    "/private/var/folders/xx/T/AppTranslocation/ABC123/d/Plume.app",
+		PackagePath:   filepath.Join(t.TempDir(), "unused.tar.zst"),
+		PackageFormat: FormatTarZstd,
+	}, installerHooks{rename: atomicfile.RenameWithRetry})
+	if err == nil || !strings.Contains(err.Error(), "App Translocation") {
+		t.Fatalf("App Translocation 路径应在解包前被拦截，got=%v", err)
+	}
+}
+
+func TestWindowsDirectoryInstallerRemovesStaleManifestFiles(t *testing.T) {
+	sandbox := t.TempDir()
+	targetDir := filepath.Join(sandbox, "Plume")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "Plume.exe"), []byte("exe-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "legacy.dll"), []byte("old-dll"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, ".mygo-files"), []byte("Plume.exe\nlegacy.dll\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	newSrc := filepath.Join(t.TempDir(), "win-v2")
+	if err := os.MkdirAll(newSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newSrc, "Plume.exe"), []byte("exe-v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newSrc, ".mygo-files"), []byte("Plume.exe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkgPath := buildTestTarZstPackage(t, newSrc)
+
+	if err := installWindowsDirectory(context.Background(), InstallRequest{
+		TargetPath:    targetDir,
+		PackagePath:   pkgPath,
+		PackageFormat: FormatTarZstd,
+		WorkDir:       filepath.Join(sandbox, "stage"),
+	}, installerHooks{rename: atomicfile.RenameWithRetry}); err != nil {
+		t.Fatalf("installWindowsDirectory failed: %v", err)
+	}
+	if pathExists(filepath.Join(targetDir, "legacy.dll")) {
+		t.Fatal("新 .mygo-files 已移除的旧文件 legacy.dll 必须在提交后清理")
+	}
+	if got, _ := os.ReadFile(filepath.Join(targetDir, "Plume.exe")); string(got) != "exe-v2" {
+		t.Fatalf("Plume.exe 未更新为 v2，got=%q", string(got))
+	}
+}

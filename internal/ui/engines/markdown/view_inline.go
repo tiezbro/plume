@@ -411,7 +411,6 @@ func (st *viewState) follow(l *paraLink) {
 }
 
 func (st *viewState) text(r *blockRow, s style.Attr) ui.Element {
-	r.textStyle = s
 	el := ui.RichText(func() {
 		ui.For(r.pieces, func(row *pieceRow) *pieceRow { return row }, func(row *pieceRow) {
 			st.piece(r, row)

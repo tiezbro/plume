@@ -220,7 +220,24 @@ func (s *Store) getSecretHost(id string) (Host, bool) {
 	return Host{}, false
 }
 
-// Upsert 新建或更新主机；编辑已有主机时 Password 为空保留旧密码，新建主机必须提供非空密码。
+func (s *Store) findSecretHostByNameOrID(nameOrID string) (Host, bool) {
+	key := strings.TrimSpace(nameOrID)
+	if key == "" {
+		return Host{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, h := range s.hosts {
+		if h.ID == key || strings.EqualFold(strings.TrimSpace(h.Name), key) {
+			cp := h
+			cp.Tags = slices.Clone(h.Tags)
+			return cp, true
+		}
+	}
+	return Host{}, false
+}
+
+// Upsert 新建或更新主机；编辑已有主机时 Password/Passphrase 为空保留旧值，仅显式 AuthType="password" 强制要求密码非空。
 func (s *Store) Upsert(in HostInput) (PublicHost, error) {
 	name := strings.TrimSpace(in.Name)
 	addr := strings.TrimSpace(in.Address)
@@ -232,6 +249,9 @@ func (s *Store) Upsert(in HostInput) (PublicHost, error) {
 	if name == "" || addr == "" || user == "" || port < 1 || port > 65535 {
 		return PublicHost{}, ErrInvalidHost
 	}
+	authType := NormalizeAuthType(in.AuthType)
+	keyPath := strings.TrimSpace(in.KeyPath)
+	proxyJump := strings.TrimSpace(in.ProxyJump)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -246,7 +266,14 @@ func (s *Store) Upsert(in HostInput) (PublicHost, error) {
 				if in.Password != "" {
 					pwd = in.Password
 				}
-				if pwd == "" {
+				pass := prev.Passphrase
+				if in.Passphrase != "" {
+					pass = in.Passphrase
+				}
+				if strings.TrimSpace(in.AuthType) == "" && prev.AuthType != "" {
+					authType = NormalizeAuthType(prev.AuthType)
+				}
+				if authType == AuthTypePassword && pwd == "" {
 					return PublicHost{}, fmt.Errorf("%w: password required", ErrInvalidHost)
 				}
 				s.hosts[i] = Host{
@@ -256,9 +283,13 @@ func (s *Store) Upsert(in HostInput) (PublicHost, error) {
 					Address:         addr,
 					Port:            port,
 					User:            user,
+					AuthType:        authType,
 					Password:        pwd,
+					KeyPath:         keyPath,
+					Passphrase:      pass,
+					ProxyJump:       proxyJump,
 					Tags:            tags,
-					Favorite:        in.Favorite,
+					Favorite:        in.Favorite || prev.Favorite,
 					Notes:           strings.TrimSpace(in.Notes),
 					LastConnectedAt: prev.LastConnectedAt,
 					CreatedAt:       prev.CreatedAt,
@@ -273,22 +304,30 @@ func (s *Store) Upsert(in HostInput) (PublicHost, error) {
 		}
 	}
 
-	if in.Password == "" {
+	if authType == AuthTypePassword && in.Password == "" {
 		return PublicHost{}, fmt.Errorf("%w: password required", ErrInvalidHost)
 	}
+	if strings.TrimSpace(in.AuthType) == "" && in.Password == "" && keyPath == "" && proxyJump == "" {
+		// 保持旧契约兼容：纯新建且未指明认证方式、未填私钥也未填密码时仍允许以 auto（agent/默认私钥）入库。
+		authType = AuthTypeAuto
+	}
 	h := Host{
-		ID:        "host-" + randomShortHex(),
-		Name:      name,
-		Group:     strings.TrimSpace(in.Group),
-		Address:   addr,
-		Port:      port,
-		User:      user,
-		Password:  in.Password,
-		Tags:      tags,
-		Favorite:  in.Favorite,
-		Notes:     strings.TrimSpace(in.Notes),
-		CreatedAt: nowMs,
-		UpdatedAt: nowMs,
+		ID:         "host-" + randomShortHex(),
+		Name:       name,
+		Group:      strings.TrimSpace(in.Group),
+		Address:    addr,
+		Port:       port,
+		User:       user,
+		AuthType:   authType,
+		Password:   in.Password,
+		KeyPath:    keyPath,
+		Passphrase: in.Passphrase,
+		ProxyJump:  proxyJump,
+		Tags:       tags,
+		Favorite:   in.Favorite,
+		Notes:      strings.TrimSpace(in.Notes),
+		CreatedAt:  nowMs,
+		UpdatedAt:  nowMs,
 	}
 	s.hosts = append(s.hosts, h)
 	if err := s.persistLocked(); err != nil {
@@ -357,17 +396,23 @@ func (s *Store) TouchConnected(id string) error {
 	return ErrHostNotFound
 }
 
-// KnownHost 查询指定 host:port 的已信任指纹。
+// KnownHost 查询指定 host:port 的已信任指纹（域名大小写不敏感）。
 func (s *Store) KnownHost(addr string) (KnownHost, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	kh, ok := s.knownHosts[strings.TrimSpace(addr)]
-	return kh, ok
+	raw := strings.TrimSpace(addr)
+	if kh, ok := s.knownHosts[strings.ToLower(raw)]; ok {
+		return kh, true
+	}
+	if kh, ok := s.knownHosts[raw]; ok {
+		return kh, true
+	}
+	return KnownHost{}, false
 }
 
-// TrustHostKey 将经用户核对确认的主机密钥指纹写入加密 KnownHosts。
+// TrustHostKey 将经用户核对确认的主机密钥指纹写入加密 KnownHosts（显式覆盖旧记录，用于合法重装/换钥恢复）。
 func (s *Store) TrustHostKey(addr, keyType, fingerprint string) error {
-	key := strings.TrimSpace(addr)
+	key := strings.ToLower(strings.TrimSpace(addr))
 	fp := strings.TrimSpace(fingerprint)
 	if key == "" || fp == "" {
 		return errors.New("sshhost: addr and fingerprint required")
@@ -395,7 +440,7 @@ func (s *Store) TrustHostKey(addr, keyType, fingerprint string) error {
 // TrustHostKeyIfAbsent 仅在目标地址尚无 KnownHost 记录（或已有指纹完全一致）时写入信任指纹；
 // 若已存在且指纹不同则返回 *HostKeyMismatchError 拒绝覆写，防止 TOFU 确认链路竞态覆盖。
 func (s *Store) TrustHostKeyIfAbsent(addr, keyType, fingerprint string) error {
-	key := strings.TrimSpace(addr)
+	key := strings.ToLower(strings.TrimSpace(addr))
 	fp := strings.TrimSpace(fingerprint)
 	if key == "" || fp == "" {
 		return errors.New("sshhost: addr and fingerprint required")
@@ -449,15 +494,16 @@ func (s *Store) RedactHostSecrets(text string) string {
 	seen := make(map[string]struct{}, len(s.hosts))
 	var secrets []string
 	for _, h := range s.hosts {
-		pwd := h.Password
-		if len(pwd) < 3 {
-			continue
+		for _, sec := range []string{h.Password, h.Passphrase} {
+			if len(sec) < 3 {
+				continue
+			}
+			if _, dup := seen[sec]; dup {
+				continue
+			}
+			seen[sec] = struct{}{}
+			secrets = append(secrets, sec)
 		}
-		if _, dup := seen[pwd]; dup {
-			continue
-		}
-		seen[pwd] = struct{}{}
-		secrets = append(secrets, pwd)
 	}
 	s.mu.RUnlock()
 	if len(secrets) == 0 {
@@ -482,7 +528,8 @@ func (s *Store) RedactHostSecrets(text string) string {
 
 func (s *Store) toPublicLocked(h Host) PublicHost {
 	fp := ""
-	if kh, ok := s.knownHosts[h.Endpoint()]; ok {
+	ep := h.Endpoint()
+	if kh, ok := s.knownHosts[ep]; ok {
 		fp = kh.Fingerprint
 	}
 	return PublicHost{
@@ -492,6 +539,10 @@ func (s *Store) toPublicLocked(h Host) PublicHost {
 		Address:         h.Address,
 		Port:            h.Port,
 		User:            h.User,
+		AuthType:        NormalizeAuthType(h.AuthType),
+		KeyPath:         h.KeyPath,
+		HasPassphrase:   h.Passphrase != "",
+		ProxyJump:       h.ProxyJump,
 		HasPassword:     h.Password != "",
 		Tags:            slices.Clone(h.Tags),
 		Favorite:        h.Favorite,

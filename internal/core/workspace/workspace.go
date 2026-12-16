@@ -31,7 +31,9 @@ type Decision struct {
 	AllowAlways  bool
 	IsSecret     bool
 	// IsWorkspaceEnv 标记本次命中的密钥文件为当前工作区内的本地 .env 配置文件（排除宿主机私钥、DataDir 与软链逃逸）。
-	IsWorkspaceEnv   bool
+	IsWorkspaceEnv bool
+	// IsSSHMeta 标记本次命中的路径为 .ssh 下不含私钥材料的只读配置元数据或公钥（如 config、known_hosts、*.pub）。
+	IsSSHMeta        bool
 	IsDataDir        bool
 	IsSensitiveWrite bool
 	IsOutside        bool

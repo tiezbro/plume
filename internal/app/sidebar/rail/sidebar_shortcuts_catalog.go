@@ -284,16 +284,25 @@ func drawTopNavVerticalDropLine(key string, r ui.Reader[theme.Palette]) {
 func syncShortcutOrderTrack(prev []string, pinnedIDs []string, catalog []sidebarShortcutItem, leaving map[string]bool) []string {
 	catSet := make(map[string]struct{}, len(catalog))
 	for _, it := range catalog {
+		if it.ID == state.SidebarTopNavHome {
+			continue
+		}
 		catSet[it.ID] = struct{}{}
 	}
 	pinnedSet := make(map[string]struct{}, len(pinnedIDs))
 	for _, id := range pinnedIDs {
+		if id == state.SidebarTopNavHome {
+			continue
+		}
 		pinnedSet[id] = struct{}{}
 	}
 	if len(prev) == 0 {
 		out := make([]string, 0, len(catalog))
 		out = append(out, pinnedIDs...)
 		for _, it := range catalog {
+			if it.ID == state.SidebarTopNavHome {
+				continue
+			}
 			if _, ok := pinnedSet[it.ID]; !ok {
 				out = append(out, it.ID)
 			}
@@ -337,6 +346,9 @@ func syncShortcutOrderTrack(prev []string, pinnedIDs []string, catalog []sidebar
 		}
 	}
 	for _, it := range catalog {
+		if it.ID == state.SidebarTopNavHome {
+			continue
+		}
 		if _, dup := seen[it.ID]; !dup {
 			seen[it.ID] = struct{}{}
 			out = append(out, it.ID)

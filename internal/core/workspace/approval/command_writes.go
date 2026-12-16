@@ -36,7 +36,7 @@ var (
 	writeWrapperVal  = map[string]bool{"-n": true, "-u": true, "-c": true, "-s": true}
 )
 
-// ExpandShellHomePrefix 展开 $HOME/ 或 ${HOME}/ 且保留原始 ".." 段供 workspace.ExpandAndAbs 先解软链。
+// ExpandShellHomePrefix 展开 $HOME、${HOME}、$env:USERPROFILE 与 %USERPROFILE% 前缀，保留原始 ".." 段供 workspace.ExpandAndAbs 先解软链。
 func ExpandShellHomePrefix(tok, homeDir string) string {
 	if homeDir == "" {
 		return tok
@@ -47,22 +47,42 @@ func ExpandShellHomePrefix(tok, homeDir string) string {
 		if cleanRest == "" {
 			return base
 		}
+		if filepath.Separator == '/' {
+			cleanRest = strings.ReplaceAll(cleanRest, `\`, "/")
+		}
 		return trimmed + string(filepath.Separator) + cleanRest
 	}
 	switch {
-	case strings.HasPrefix(tok, "$HOME/"):
+	case strings.HasPrefix(tok, "$HOME/"), strings.HasPrefix(tok, `$HOME\`):
 		return joinRaw(homeDir, tok[len("$HOME/"):])
-	case strings.HasPrefix(tok, "${HOME}/"):
+	case strings.HasPrefix(tok, "${HOME}/"), strings.HasPrefix(tok, `${HOME}\`):
 		return joinRaw(homeDir, tok[len("${HOME}/"):])
 	case tok == "$HOME" || tok == "${HOME}":
 		return homeDir
-	default:
-		return tok
 	}
+	low := strings.ToLower(tok)
+	for _, pfx := range []string{"$env:userprofile", "%userprofile%"} {
+		if low == pfx {
+			return homeDir
+		}
+		if strings.HasPrefix(low, pfx+"/") || strings.HasPrefix(low, pfx+`\`) {
+			return joinRaw(homeDir, tok[len(pfx)+1:])
+		}
+	}
+	return tok
 }
 
 func expandShellHomePrefix(tok, homeDir string) string {
 	return ExpandShellHomePrefix(tok, homeDir)
+}
+
+var winUserProfileEnvRe = regexp.MustCompile(`(?i)(?:\$env:userprofile|%userprofile%)[/\\]`)
+
+func replaceHomeEnvInToken(tok, homeSlash string) string {
+	if !strings.Contains(strings.ToLower(tok), "userprofile") {
+		return tok
+	}
+	return winUserProfileEnvRe.ReplaceAllString(tok, homeSlash+"/")
 }
 
 func matchesDataDirAlias(tok, dataDir string) bool {
@@ -94,6 +114,7 @@ func tokenTouchesProtectedDataDir(tok, homeDir, dataDir string, scratchDirs []st
 		expanded = strings.ReplaceAll(expanded, "$HOME/", homeSlash+"/")
 		expanded = strings.ReplaceAll(expanded, "~/", homeSlash+"/")
 		expanded = strings.ReplaceAll(expanded, `~\`, homeSlash+"/")
+		expanded = replaceHomeEnvInToken(expanded, homeSlash)
 	}
 	slashTok := filepath.ToSlash(expanded)
 	lowTok := strings.ToLower(slashTok)

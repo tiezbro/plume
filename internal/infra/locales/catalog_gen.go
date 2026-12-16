@@ -24801,6 +24801,222 @@ func (msgs Messages) SshBatchHint() string {
 	return Catalog.Format(msgs.locale, "sshBatchHint", nil)
 }
 
+// SshHostAuthType says "认证方式"
+// in the language the app shows.
+func SshHostAuthType() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostAuthType() })
+}
+
+// SshHostAuthType says "认证方式"
+// in the language of msgs.
+func (msgs Messages) SshHostAuthType() string {
+	return Catalog.Format(msgs.locale, "sshHostAuthType", nil)
+}
+
+// SshHostAuthAuto says "自动协商"
+// in the language the app shows.
+func SshHostAuthAuto() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostAuthAuto() })
+}
+
+// SshHostAuthAuto says "自动协商"
+// in the language of msgs.
+func (msgs Messages) SshHostAuthAuto() string {
+	return Catalog.Format(msgs.locale, "sshHostAuthAuto", nil)
+}
+
+// SshHostAuthPassword says "密码"
+// in the language the app shows.
+func SshHostAuthPassword() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostAuthPassword() })
+}
+
+// SshHostAuthPassword says "密码"
+// in the language of msgs.
+func (msgs Messages) SshHostAuthPassword() string {
+	return Catalog.Format(msgs.locale, "sshHostAuthPassword", nil)
+}
+
+// SshHostAuthKey says "私钥"
+// in the language the app shows.
+func SshHostAuthKey() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostAuthKey() })
+}
+
+// SshHostAuthKey says "私钥"
+// in the language of msgs.
+func (msgs Messages) SshHostAuthKey() string {
+	return Catalog.Format(msgs.locale, "sshHostAuthKey", nil)
+}
+
+// SshHostAuthAgent says "SSH Agent"
+// in the language the app shows.
+func SshHostAuthAgent() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostAuthAgent() })
+}
+
+// SshHostAuthAgent says "SSH Agent"
+// in the language of msgs.
+func (msgs Messages) SshHostAuthAgent() string {
+	return Catalog.Format(msgs.locale, "sshHostAuthAgent", nil)
+}
+
+// SshHostFieldKeyPath says "私钥路径（可选，如 ~/.ssh/id_ed25519）"
+// in the language the app shows.
+func SshHostFieldKeyPath() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostFieldKeyPath() })
+}
+
+// SshHostFieldKeyPath says "私钥路径（可选，如 ~/.ssh/id_ed25519）"
+// in the language of msgs.
+func (msgs Messages) SshHostFieldKeyPath() string {
+	return Catalog.Format(msgs.locale, "sshHostFieldKeyPath", nil)
+}
+
+// SshHostFieldPassphrase says "密钥口令（可选，不回显）"
+// in the language the app shows.
+func SshHostFieldPassphrase() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostFieldPassphrase() })
+}
+
+// SshHostFieldPassphrase says "密钥口令（可选，不回显）"
+// in the language of msgs.
+func (msgs Messages) SshHostFieldPassphrase() string {
+	return Catalog.Format(msgs.locale, "sshHostFieldPassphrase", nil)
+}
+
+// SshHostFieldProxyJump says "跳板机（可选，如 user@bastion:22）"
+// in the language the app shows.
+func SshHostFieldProxyJump() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostFieldProxyJump() })
+}
+
+// SshHostFieldProxyJump says "跳板机（可选，如 user@bastion:22）"
+// in the language of msgs.
+func (msgs Messages) SshHostFieldProxyJump() string {
+	return Catalog.Format(msgs.locale, "sshHostFieldProxyJump", nil)
+}
+
+// SshHostTestConnection says "测试连接"
+// in the language the app shows.
+func SshHostTestConnection() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostTestConnection() })
+}
+
+// SshHostTestConnection says "测试连接"
+// in the language of msgs.
+func (msgs Messages) SshHostTestConnection() string {
+	return Catalog.Format(msgs.locale, "sshHostTestConnection", nil)
+}
+
+// SshHostTesting says "正在测试连接…"
+// in the language the app shows.
+func SshHostTesting() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostTesting() })
+}
+
+// SshHostTesting says "正在测试连接…"
+// in the language of msgs.
+func (msgs Messages) SshHostTesting() string {
+	return Catalog.Format(msgs.locale, "sshHostTesting", nil)
+}
+
+// SshHostTestSuccess says "连接测试成功（{ms}ms）"
+// in the language the app shows.
+func SshHostTestSuccess(ms string) string {
+	return i18n.Say(func(l string) string { return In(l).SshHostTestSuccess(ms) })
+}
+
+// SshHostTestSuccess says "连接测试成功（{ms}ms）"
+// in the language of msgs.
+func (msgs Messages) SshHostTestSuccess(ms string) string {
+	return Catalog.Format(msgs.locale, "sshHostTestSuccess", map[string]any{"ms": ms})
+}
+
+// SshHostImportLocalConfig says "导入本机 ~/.ssh/config"
+// in the language the app shows.
+func SshHostImportLocalConfig() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostImportLocalConfig() })
+}
+
+// SshHostImportLocalConfig says "导入本机 ~/.ssh/config"
+// in the language of msgs.
+func (msgs Messages) SshHostImportLocalConfig() string {
+	return Catalog.Format(msgs.locale, "sshHostImportLocalConfig", nil)
+}
+
+// SshHostReplaceKeyReconnect says "更新信任指纹并重连"
+// in the language the app shows.
+func SshHostReplaceKeyReconnect() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostReplaceKeyReconnect() })
+}
+
+// SshHostReplaceKeyReconnect says "更新信任指纹并重连"
+// in the language of msgs.
+func (msgs Messages) SshHostReplaceKeyReconnect() string {
+	return Catalog.Format(msgs.locale, "sshHostReplaceKeyReconnect", nil)
+}
+
+// SshSftpShowHidden says "隐藏文件"
+// in the language the app shows.
+func SshSftpShowHidden() string {
+	return i18n.Say(func(l string) string { return In(l).SshSftpShowHidden() })
+}
+
+// SshSftpShowHidden says "隐藏文件"
+// in the language of msgs.
+func (msgs Messages) SshSftpShowHidden() string {
+	return Catalog.Format(msgs.locale, "sshSftpShowHidden", nil)
+}
+
+// SshSftpNewFolder says "新建目录"
+// in the language the app shows.
+func SshSftpNewFolder() string {
+	return i18n.Say(func(l string) string { return In(l).SshSftpNewFolder() })
+}
+
+// SshSftpNewFolder says "新建目录"
+// in the language of msgs.
+func (msgs Messages) SshSftpNewFolder() string {
+	return Catalog.Format(msgs.locale, "sshSftpNewFolder", nil)
+}
+
+// SshSftpNewFolderPlaceholder says "输入新目录名称后回车"
+// in the language the app shows.
+func SshSftpNewFolderPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).SshSftpNewFolderPlaceholder() })
+}
+
+// SshSftpNewFolderPlaceholder says "输入新目录名称后回车"
+// in the language of msgs.
+func (msgs Messages) SshSftpNewFolderPlaceholder() string {
+	return Catalog.Format(msgs.locale, "sshSftpNewFolderPlaceholder", nil)
+}
+
+// SshHostShowPassword says "显示密码"
+// in the language the app shows.
+func SshHostShowPassword() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostShowPassword() })
+}
+
+// SshHostShowPassword says "显示密码"
+// in the language of msgs.
+func (msgs Messages) SshHostShowPassword() string {
+	return Catalog.Format(msgs.locale, "sshHostShowPassword", nil)
+}
+
+// SshHostHidePassword says "隐藏密码"
+// in the language the app shows.
+func SshHostHidePassword() string {
+	return i18n.Say(func(l string) string { return In(l).SshHostHidePassword() })
+}
+
+// SshHostHidePassword says "隐藏密码"
+// in the language of msgs.
+func (msgs Messages) SshHostHidePassword() string {
+	return Catalog.Format(msgs.locale, "sshHostHidePassword", nil)
+}
+
 // UsagePluginName says "使用统计"
 // in the language the app shows.
 func UsagePluginName() string {
@@ -47387,4 +47603,148 @@ func BrowserStartImagePickFailed(reason string) string {
 // in the language of msgs.
 func (msgs Messages) BrowserStartImagePickFailed(reason string) string {
 	return Catalog.Format(msgs.locale, "browserStartImagePickFailed", map[string]any{"reason": reason})
+}
+
+// UpdaterHeaderAvailable says "更新 v{version}"
+// in the language the app shows.
+func UpdaterHeaderAvailable(version string) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderAvailable(version) })
+}
+
+// UpdaterHeaderAvailable says "更新 v{version}"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderAvailable(version string) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderAvailable", map[string]any{"version": version})
+}
+
+// UpdaterHeaderDownloading says "更新中 {percent}%"
+// in the language the app shows.
+func UpdaterHeaderDownloading(percent int) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderDownloading(percent) })
+}
+
+// UpdaterHeaderDownloading says "更新中 {percent}%"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderDownloading(percent int) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderDownloading", map[string]any{"percent": percent})
+}
+
+// UpdaterHeaderPaused says "已暂停 {percent}%"
+// in the language the app shows.
+func UpdaterHeaderPaused(percent int) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderPaused(percent) })
+}
+
+// UpdaterHeaderPaused says "已暂停 {percent}%"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderPaused(percent int) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderPaused", map[string]any{"percent": percent})
+}
+
+// UpdaterHeaderReady says "重启以更新"
+// in the language the app shows.
+func UpdaterHeaderReady() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderReady() })
+}
+
+// UpdaterHeaderReady says "重启以更新"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderReady() string {
+	return Catalog.Format(msgs.locale, "updaterHeaderReady", nil)
+}
+
+// UpdaterHeaderError says "更新失败"
+// in the language the app shows.
+func UpdaterHeaderError() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderError() })
+}
+
+// UpdaterHeaderError says "更新失败"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderError() string {
+	return Catalog.Format(msgs.locale, "updaterHeaderError", nil)
+}
+
+// UpdaterHeaderTooltip says "软件更新：v{version}"
+// in the language the app shows.
+func UpdaterHeaderTooltip(version string) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderTooltip(version) })
+}
+
+// UpdaterHeaderTooltip says "软件更新：v{version}"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderTooltip(version string) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderTooltip", map[string]any{"version": version})
+}
+
+// UpdaterHeaderViewChangelog says "查看更新日志"
+// in the language the app shows.
+func UpdaterHeaderViewChangelog() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderViewChangelog() })
+}
+
+// UpdaterHeaderViewChangelog says "查看更新日志"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderViewChangelog() string {
+	return Catalog.Format(msgs.locale, "updaterHeaderViewChangelog", nil)
+}
+
+// UpdaterDialogNoNotes says "暂无该版本的详细更新说明。"
+// in the language the app shows.
+func UpdaterDialogNoNotes() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterDialogNoNotes() })
+}
+
+// UpdaterDialogNoNotes says "暂无该版本的详细更新说明。"
+// in the language of msgs.
+func (msgs Messages) UpdaterDialogNoNotes() string {
+	return Catalog.Format(msgs.locale, "updaterDialogNoNotes", nil)
+}
+
+// UpdaterHeaderDeltaCompact says "增量包 {delta} · 省 {percent}%"
+// in the language the app shows.
+func UpdaterHeaderDeltaCompact(delta string, percent int) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderDeltaCompact(delta, percent) })
+}
+
+// UpdaterHeaderDeltaCompact says "增量包 {delta} · 省 {percent}%"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderDeltaCompact(delta string, percent int) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderDeltaCompact", map[string]any{"delta": delta, "percent": percent})
+}
+
+// SidebarNavDragHint says "拖拽排序或跨区"
+// in the language the app shows.
+func SidebarNavDragHint() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarNavDragHint() })
+}
+
+// SidebarNavDragHint says "拖拽排序或跨区"
+// in the language of msgs.
+func (msgs Messages) SidebarNavDragHint() string {
+	return Catalog.Format(msgs.locale, "sidebarNavDragHint", nil)
+}
+
+// SidebarNavDropHere says "拖拽到此处固定"
+// in the language the app shows.
+func SidebarNavDropHere() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarNavDropHere() })
+}
+
+// SidebarNavDropHere says "拖拽到此处固定"
+// in the language of msgs.
+func (msgs Messages) SidebarNavDropHere() string {
+	return Catalog.Format(msgs.locale, "sidebarNavDropHere", nil)
+}
+
+// SidebarNavDropUnpin says "拖拽到此处取消固定"
+// in the language the app shows.
+func SidebarNavDropUnpin() string {
+	return i18n.Say(func(l string) string { return In(l).SidebarNavDropUnpin() })
+}
+
+// SidebarNavDropUnpin says "拖拽到此处取消固定"
+// in the language of msgs.
+func (msgs Messages) SidebarNavDropUnpin() string {
+	return Catalog.Format(msgs.locale, "sidebarNavDropUnpin", nil)
 }

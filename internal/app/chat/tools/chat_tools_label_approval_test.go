@@ -520,3 +520,68 @@ func TestIsProtectedRequestCardBlocksMustAskHuman(t *testing.T) {
 		t.Fatal("普通 offer 卡片不应被误判为受保护卡片")
 	}
 }
+
+func TestApprovalCardNarrowSidebarNoTitleWrapOrButtonClip(t *testing.T) {
+	cases := []struct {
+		name  string
+		width float32
+	}{
+		{name: "w290", width: 290},
+		{name: "w340", width: 340},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			width := tc.width
+			a := &state.App{
+				CurrentID: "s1",
+				AgentRuntime: state.AgentRuntimeState{
+					Approvals: []*state.PendingApproval{
+						{
+							Req: agent.ApprovalRequest{
+								ID:          "ap-narrow-1",
+								SessionID:   "s1",
+								ToolName:    "read",
+								Title:       "允许读取文件？",
+								Reason:      "模型请求读取当前工作区之外的文件",
+								Detail:      `C:\Users\Administrator\.ssh\super-long-workspace-config-path\hosts.conf`,
+								AllowAlways: true,
+								Subject:     "read:C:\\Users\\Administrator\\.ssh",
+							},
+							ExpiresAt: time.Now().Add(5 * time.Minute),
+						},
+					},
+				},
+			}
+			v := newView(a, &Host{})
+			p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
+			cp := a.EnsurePanes().Primary
+			cp.SessionID = "s1"
+
+			tt := ui.NewTester(func() {
+				theme.With(p, func() {
+					v.buildApprovalBannerFor(cp)
+				})
+			}, width, 420)
+			tt.Frame()
+			tt.Frame()
+
+			titleBox, ok := tt.Find("允许读取文件？")
+			if !ok {
+				t.Fatalf("窄侧栏(%.0fpx)未渲染审批标题，texts=%v", width, tt.Texts())
+			}
+			if titleBox.H > 26 {
+				t.Fatalf("窄侧栏(%.0fpx)标题发生折行：height=%.1f (期望单行<=26)", width, titleBox.H)
+			}
+			for _, label := range []string{locales.ApprovalDeny(), locales.ApprovalAllowAlways(), locales.ApprovalAllowOnce()} {
+				box, found := tt.Find(label)
+				if !found {
+					t.Fatalf("窄侧栏(%.0fpx)缺少操作按钮 %q，texts=%v", width, label, tt.Texts())
+				}
+				if box.X+box.W > width+1 {
+					t.Fatalf("窄侧栏(%.0fpx)按钮 %q 右边缘越界裁切：right=%.1f > %.1f", width, label, box.X+box.W, width)
+				}
+			}
+			assertCleanReactive(t, tt)
+		})
+	}
+}

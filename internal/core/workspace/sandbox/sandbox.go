@@ -295,7 +295,11 @@ func PrepareCommand(ctx context.Context, policy Policy, command, cwd string) (*P
 			if err := workspace.EnsureChatWorkspacePath(effectiveCWD, policy.ChatWorkspaceRoot, policy.DataDir); err != nil {
 				return nil, err
 			}
-		} else if _, statErr := os.Stat(effectiveCWD); statErr != nil {
+		} else if info, statErr := os.Stat(effectiveCWD); statErr != nil || !info.IsDir() {
+			effectiveCWD = os.TempDir()
+		}
+	} else if effectiveCWD != "" {
+		if info, statErr := os.Stat(effectiveCWD); statErr != nil || !info.IsDir() {
 			effectiveCWD = os.TempDir()
 		}
 	}

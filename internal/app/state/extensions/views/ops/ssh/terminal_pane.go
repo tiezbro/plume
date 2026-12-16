@@ -8,10 +8,12 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -36,12 +38,16 @@ func buildCenterTerminalPane(ctrl *pageCtrl) {
 		s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.NoShrink(true),
 		s.BorderColor(themeLineSoft(r)),
 	).Children(func() {
-		// 多连接会话标签（ui.For 按 ConnectionID 保活，切换或心跳刷新绝不重建标签条）
-		ui.Row().Key("ssh-tab-strip").Style(
-			s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4), s.Align(s.Center), s.Overflow(s.Clip),
-		).Children(func() {
-			ui.For(tabIDsMemo, func(id string) string { return id }, func(connID string) {
-				buildSessionTabPill(ctrl, c, r, controlCursor, connID)
+		// 多连接会话标签（ui.For 按 ConnectionID 保活，多标签横向平滑滚动防止右侧截断）
+		layout.NativeScrollHorizontal("ssh-tab-strip-scroll", nil, layout.NativeScrollHorizontalOptions{}, func(sc ui.Element) {
+			sc.Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill))
+		}, func() {
+			ui.Row().Key("ssh-tab-strip").Style(
+				s.Height(s.Fill), s.Gap(theme.Space4), s.Align(s.Center),
+			).Children(func() {
+				ui.For(tabIDsMemo, func(id string) string { return id }, func(connID string) {
+					buildSessionTabPill(ctrl, c, r, controlCursor, connID)
+				})
 			})
 		})
 
@@ -147,10 +153,19 @@ func buildCenterTerminalPane(ctrl *pageCtrl) {
 				// 5s 资源监控条（严格读取当前 connID 的独立指标，跨连接绝不串投）
 				buildMetricsBar(ctrl, connID)
 
-				// 交互式受管终端画布（由宿主经 Deps.BuildTerminal 渲染）
+				// 交互式受管终端画布（由宿主经 Deps.BuildTerminal 渲染；拖入本地文件直接触发 SFTP 上传并展开抽屉）
 				ui.Column().Key("ssh-term-body-"+connID).Style(
 					s.Grow(1), s.MinHeight(120), s.Width(s.Fill), s.Overflow(s.Clip),
-				).Children(func() {
+				).OnFileDrop(func(files []string) {
+					if len(files) == 0 {
+						return
+					}
+					if !ctrl.sftpOpenSig.Peek() {
+						ctrl.sftpOpenSig.Set(true)
+						ctrl.openSFTPForActive()
+					}
+					ctrl.uploadDroppedPaths(files)
+				}).Children(func() {
 					ui.Box().Key("ssh-term-view-"+connID).Style(
 						s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
 					).Children(func() {
@@ -302,34 +317,41 @@ func buildMetricsBar(ctrl *pageCtrl, connID string) {
 			)
 		})
 		ui.Show(func() bool { return !pausedFn() }, func() {
+			hasValidMetrics := func() (*pluginapi.SSHMetricsSnapshot, bool) {
+				_ = ctrl.ws.metricsRev.Get()
+				ss, ok := ctrl.ws.FindSession(connID)
+				if !ok || ss.Metrics == nil || ss.Metrics.Err != "" {
+					return nil, false
+				}
+				if ss.Metrics.MemTotalBytes == 0 && ss.Metrics.DiskTotalBytes == 0 && ss.Metrics.CPUPercent == 0 {
+					return nil, false
+				}
+				return ss.Metrics, true
+			}
 			ui.Row().Key("ssh-metrics-values").Style(s.Gap(theme.Space12), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string {
-					_ = ctrl.ws.metricsRev.Get()
-					if ss, ok := ctrl.ws.FindSession(connID); ok && ss.Metrics != nil {
-						return fmt.Sprintf("CPU %.1f%%", ss.Metrics.CPUPercent)
+					if m, ok := hasValidMetrics(); ok {
+						return fmt.Sprintf("CPU %.1f%%", m.CPUPercent)
 					}
 					return "CPU --"
 				}).Style(s.FontSize(theme.FontMicro), s.TextColor(mutedCol), s.SingleLine(true))
 				ui.Text(func() string {
-					_ = ctrl.ws.metricsRev.Get()
-					if ss, ok := ctrl.ws.FindSession(connID); ok && ss.Metrics != nil {
-						return fmt.Sprintf("MEM %s/%s", formatBytes(ss.Metrics.MemUsedBytes), formatBytes(ss.Metrics.MemTotalBytes))
+					if m, ok := hasValidMetrics(); ok && m.MemTotalBytes > 0 {
+						return fmt.Sprintf("MEM %s/%s", formatBytes(m.MemUsedBytes), formatBytes(m.MemTotalBytes))
 					}
 					return "MEM --"
 				}).Style(s.FontSize(theme.FontMicro), s.TextColor(mutedCol), s.SingleLine(true))
 				ui.Text(func() string {
-					_ = ctrl.ws.metricsRev.Get()
-					if ss, ok := ctrl.ws.FindSession(connID); ok && ss.Metrics != nil {
-						return fmt.Sprintf("DISK %s/%s", formatBytes(ss.Metrics.DiskUsedBytes), formatBytes(ss.Metrics.DiskTotalBytes))
+					if m, ok := hasValidMetrics(); ok && m.DiskTotalBytes > 0 {
+						return fmt.Sprintf("DISK %s/%s", formatBytes(m.DiskUsedBytes), formatBytes(m.DiskTotalBytes))
 					}
 					return "DISK --"
 				}).Style(s.FontSize(theme.FontMicro), s.TextColor(mutedCol), s.SingleLine(true))
 				ui.Text(func() string {
-					_ = ctrl.ws.metricsRev.Get()
-					if ss, ok := ctrl.ws.FindSession(connID); ok && ss.Metrics != nil {
+					if m, ok := hasValidMetrics(); ok {
 						return fmt.Sprintf("NET ↓%s/s ↑%s/s",
-							formatBytes(uint64(max(0.0, ss.Metrics.NetRxBps))),
-							formatBytes(uint64(max(0.0, ss.Metrics.NetTxBps))),
+							formatBytes(uint64(max(0.0, m.NetRxBps))),
+							formatBytes(uint64(max(0.0, m.NetTxBps))),
 						)
 					}
 					return "NET --"
@@ -378,6 +400,17 @@ func buildConnectErrorBanner(ctrl *pageCtrl, c *ui.Context) {
 							Size:     22,
 							IconSize: 12,
 							OnClick:  func() { ctrl.copyText(ctrl.connectErrSig.Peek()) },
+						})
+					}
+					if k.keyChanged && k.hostID != "" {
+						hid := k.hostID
+						action.Button(action.ButtonSpec{
+							Key:     "ssh-connect-err-replace-key",
+							Label:   locales.SshHostReplaceKeyReconnect,
+							Icon:    icons.ShieldCheck,
+							Tone:    action.ToneDangerOutline,
+							Size:    action.SizeXS,
+							OnClick: func() { ctrl.replaceChangedHostKeyAndReconnect(hid) },
 						})
 					}
 					if k.hostID != "" {

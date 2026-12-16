@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -80,13 +79,17 @@ func (h *sshCapHandler) handle(ctx context.Context, req capgate.Request) (json.R
 	case pluginapi.SSHActionSaveHost:
 		return runSSHResp(ctx, h, req.Payload, func(in pluginapi.SSHHostSaveRequest) (pluginapi.SSHHostView, error) {
 			pub, err := h.svc.Store().Upsert(sshhost.HostInput{
-				ID: in.ID, Name: in.Name, Group: in.Group, Address: in.Address, Port: in.Port,
-				User: in.User, Password: in.Password, Tags: in.Tags, Favorite: in.Favorite, Notes: in.Notes,
+				ID: in.ID, Name: in.Name, Group: in.Group, Address: in.Address, Port: in.Port, User: in.User,
+				AuthType: in.AuthType, Password: in.Password, KeyPath: in.KeyPath, Passphrase: in.Passphrase,
+				ProxyJump: in.ProxyJump, Tags: in.Tags, Favorite: in.Favorite, Notes: in.Notes,
 			})
 			return publicHostToView(pub), err
 		})
 	case pluginapi.SSHActionRemoveHost:
-		return runSSHOK(ctx, h, req.Payload, func(in pluginapi.SSHHostRemoveRequest) error { return h.svc.Store().Delete(in.HostID) })
+		return runSSHOK(ctx, h, req.Payload, func(in pluginapi.SSHHostRemoveRequest) error {
+			h.svc.DisconnectByHostID(lease, in.HostID)
+			return h.svc.Store().Delete(in.HostID)
+		})
 	case pluginapi.SSHActionToggleFavorite:
 		return runSSHResp(ctx, h, req.Payload, func(in pluginapi.SSHHostFavoriteRequest) (pluginapi.SSHHostView, error) {
 			pub, err := h.svc.Store().ToggleFavorite(in.HostID)
@@ -94,6 +97,10 @@ func (h *sshCapHandler) handle(ctx context.Context, req capgate.Request) (json.R
 		})
 	case pluginapi.SSHActionImportHosts:
 		return h.importHosts(ctx, lease, req.Payload)
+	case pluginapi.SSHActionListLocalConfig:
+		return h.listLocalConfig(ctx)
+	case pluginapi.SSHActionTestHost:
+		return h.testHost(ctx, lease, req.Payload)
 	case pluginapi.SSHActionTrustHostKey:
 		return h.trustHostKey(ctx, req.Payload)
 	case pluginapi.SSHActionConnect:
@@ -125,6 +132,10 @@ func (h *sshCapHandler) handle(ctx context.Context, req capgate.Request) (json.R
 	case pluginapi.SSHActionDelete:
 		return runSSHOK(ctx, h, req.Payload, func(in pluginapi.SSHDeleteRequest) error {
 			return h.svc.SFTPDelete(ctx, lease, in.ConnectionID, in.RemotePath, in.IsDir)
+		})
+	case pluginapi.SSHActionMkdir:
+		return runSSHOK(ctx, h, req.Payload, func(in pluginapi.SSHMkdirRequest) error {
+			return h.svc.SFTPMkdir(ctx, lease, in.ConnectionID, in.RemotePath)
 		})
 	case pluginapi.SSHActionSetMetricsActive:
 		return h.setMetricsActive(ctx, lease, req.Payload)
@@ -194,7 +205,13 @@ func (h *sshCapHandler) importHosts(ctx context.Context, lease sshhost.Lease, ra
 			}
 			return marshalValidatedSSH(resp)
 		}
-		resp, inputs := h.previewStructuredImport(in.Rows)
+		inputs := mapSSHSlice(in.Rows, func(r pluginapi.SSHHostImportRow) sshhost.HostInput {
+			return sshhost.HostInput{
+				Name: r.Name, Address: r.Address, Port: r.Port, User: r.User, AuthType: r.AuthType,
+				Password: r.Password, KeyPath: r.KeyPath, ProxyJump: r.ProxyJump, Group: r.Group, Tags: r.Tags, Notes: r.Notes,
+			}
+		})
+		resp := publicPreviewToResp(h.svc.PreviewStructuredInputs(inputs))
 		if in.Commit {
 			res, err := h.svc.ImportStructuredRowsSelected(lease, inputs, in.SelectedRowNums)
 			if err != nil {
@@ -213,12 +230,52 @@ func (h *sshCapHandler) trustHostKey(ctx context.Context, raw json.RawMessage) (
 			if !ok {
 				return sshhost.ErrHostNotFound
 			}
-			if pub.Endpoint() != strings.TrimSpace(in.Addr) {
+			if !strings.EqualFold(pub.Endpoint(), strings.TrimSpace(in.Addr)) {
 				return pluginapi.NewError(pluginapi.CodeInvalidArgument, "hostId endpoint does not match addr")
 			}
 		}
-		// 使用 TrustHostKeyIfAbsent 防止 TOFU 确认链路中的并发指纹覆写。
+		if in.Replace {
+			return h.svc.Store().TrustHostKey(in.Addr, in.KeyType, in.Fingerprint)
+		}
+		// 默认使用 TrustHostKeyIfAbsent 防止 TOFU 确认链路中的并发指纹覆写。
 		return h.svc.Store().TrustHostKeyIfAbsent(in.Addr, in.KeyType, in.Fingerprint)
+	})
+}
+
+func (h *sshCapHandler) listLocalConfig(ctx context.Context) (json.RawMessage, error) {
+	raw, err := h.svc.ListLocalConfig()
+	if err != nil {
+		return nil, h.mapErr(ctx, err)
+	}
+	items := make([]pluginapi.SSHLocalConfigHost, 0, len(raw))
+	for _, item := range capSlice(raw, pluginapi.MaxViewListLimit) {
+		v := pluginapi.SSHLocalConfigHost{
+			Alias: clampSSHDisp(item.Alias, 256), HostName: clampSSHDisp(item.HostName, 256), Port: item.Port,
+			User: clampSSHDisp(item.User, 128), IdentityFile: item.IdentityFile, ProxyJump: clampSSHDisp(item.ProxyJump, 256),
+			Duplicate: item.Duplicate,
+		}
+		if v.Validate() == nil {
+			items = append(items, v)
+		}
+	}
+	return marshalValidatedSSH(pluginapi.SSHLocalConfigListResponse{Hosts: items})
+}
+
+func (h *sshCapHandler) testHost(ctx context.Context, lease sshhost.Lease, raw json.RawMessage) (json.RawMessage, error) {
+	return runSSHResp(ctx, h, raw, func(in pluginapi.SSHTestHostRequest) (pluginapi.SSHTestHostResponse, error) {
+		res, err := h.svc.TestHost(ctx, lease, sshhost.TestHostInput{
+			HostID: in.HostID, Address: in.Address, Port: in.Port, User: in.User, AuthType: in.AuthType,
+			Password: in.Password, KeyPath: in.KeyPath, Passphrase: in.Passphrase, ProxyJump: in.ProxyJump,
+		})
+		if err != nil {
+			return pluginapi.SSHTestHostResponse{}, err
+		}
+		return pluginapi.SSHTestHostResponse{
+			OK: res.OK, LatencyMs: max(0, res.LatencyMs), Message: clampSSHDisp(res.Message, 512),
+			HostKeyUnknown: res.HostKeyUnknown, HostKeyMismatch: res.HostKeyMismatch,
+			ExpectedFingerprint: clampSSHDisp(res.ExpectedFingerprint, 256),
+			Addr:                res.Addr, KeyType: clampSSHDisp(res.KeyType, 64), Fingerprint: clampSSHDisp(res.Fingerprint, 256),
+		}, nil
 	})
 }
 
@@ -498,8 +555,9 @@ func mapSSHSlice[A, B any](src []A, fn func(A) B) []B {
 
 func publicHostToView(pub sshhost.PublicHost) pluginapi.SSHHostView {
 	return pluginapi.SSHHostView{
-		ID: pub.ID, Name: pub.Name, Group: pub.Group, Address: pub.Address, Port: pub.Port,
-		User: pub.User, HasPassword: pub.HasPassword, Tags: pub.Tags, Favorite: pub.Favorite,
+		ID: pub.ID, Name: pub.Name, Group: pub.Group, Address: pub.Address, Port: pub.Port, User: pub.User,
+		AuthType: pub.AuthType, KeyPath: pub.KeyPath, HasPassphrase: pub.HasPassphrase, ProxyJump: pub.ProxyJump,
+		HasPassword: pub.HasPassword, Tags: pub.Tags, Favorite: pub.Favorite,
 		Notes: pub.Notes, LastConnectedAt: max(0, pub.LastConnectedAt), Fingerprint: pub.Fingerprint,
 	}
 }
@@ -544,49 +602,6 @@ func publicPreviewToResp(p sshhost.PublicImportPreview) pluginapi.SSHHostImportR
 	}
 }
 
-func (h *sshCapHandler) previewStructuredImport(rows []pluginapi.SSHHostImportRow) (pluginapi.SSHHostImportResponse, []sshhost.HostInput) {
-	resp := pluginapi.SSHHostImportResponse{Rows: make([]pluginapi.SSHHostImportResultRow, 0, len(rows))}
-	inputs := make([]sshhost.HostInput, len(rows))
-	seen := make(map[string]bool, len(rows))
-	for i, r := range rows {
-		inputs[i] = sshhost.HostInput{
-			Name: r.Name, Address: r.Address, Port: r.Port, User: r.User,
-			Password: r.Password, Group: r.Group, Tags: r.Tags, Notes: r.Notes,
-		}
-		port := r.Port
-		if port == 0 {
-			port = sshhost.DefaultSSHPort
-		}
-		name, addr := strings.TrimSpace(r.Name), strings.TrimSpace(r.Address)
-		user, group := strings.TrimSpace(r.User), strings.TrimSpace(r.Group)
-		notes := strings.TrimSpace(r.Notes)
-		hasFormula := hasFormulaPrefix(append([]string{name, addr, user, r.Password, group, notes}, r.Tags...))
-		missing := name == "" || addr == "" || user == "" || strings.TrimSpace(r.Password) == "" || port < 1 || port > 65535
-		epKey := strings.ToLower(user) + "@" + strings.ToLower(sshhost.JoinEndpoint(addr, port))
-		dup := !missing && (seen[epKey] || h.svc.Store().HasDuplicateEndpoint(user, addr, port))
-		row := pluginapi.SSHHostImportResultRow{
-			RowNum: i + 1, Name: name, Address: addr, Port: port, User: user, Group: group,
-			Tags: r.Tags, Notes: notes, HasFormula: hasFormula, Duplicate: dup,
-		}
-		switch {
-		case hasFormula:
-			row.Reason = "formula risk detected"
-			resp.FormulaCount++
-		case missing:
-			row.Reason = "missing required host fields"
-			resp.ErrorCount++
-		case dup:
-			row.Reason = "duplicate endpoint"
-			resp.DuplicateCount++
-		default:
-			seen[epKey], row.Selectable, row.Selected = true, true, true
-			resp.ValidCount++
-		}
-		resp.Rows = append(resp.Rows, sanitizeImportRow(row))
-	}
-	return resp, inputs
-}
-
 func sanitizeImportRow(r pluginapi.SSHHostImportResultRow) pluginapi.SSHHostImportResultRow {
 	r.RowNum, r.Reason = max(0, r.RowNum), clampSSHDisp(r.Reason, 256)
 	r.Name, r.Address = clampSSHDisp(r.Name, 256), clampSSHDisp(r.Address, 256)
@@ -603,19 +618,6 @@ func sanitizeImportRow(r pluginapi.SSHHostImportResultRow) pluginapi.SSHHostImpo
 	}
 	r.Tags = cleanTags
 	return r
-}
-
-func hasFormulaPrefix(vals []string) bool {
-	for _, raw := range vals {
-		if raw != "" && (raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n') {
-			return true
-		}
-		trimmed := strings.TrimLeftFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == '\uFFFD' })
-		if trimmed != "" && strings.ContainsRune("=+-@", rune(trimmed[0])) {
-			return true
-		}
-	}
-	return false
 }
 
 func clampSSHDisp(raw string, maxRunes int) string {

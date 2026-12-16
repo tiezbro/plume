@@ -226,8 +226,8 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 	}
 
 	// 核验工具定义与 JSON Schema。
-	if len(m.Tools) != 2 {
-		t.Fatalf("expected 2 tools, got %d", len(m.Tools))
+	if len(m.Tools) != 3 {
+		t.Fatalf("expected 3 tools, got %d", len(m.Tools))
 	}
 	toolMap := make(map[string]pluginapi.ToolDef, len(m.Tools))
 	for _, td := range m.Tools {
@@ -236,8 +236,8 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 			t.Fatalf("tool %q invalid input schema: %v", td.Name, err)
 		}
 	}
-	if !toolMap[ToolNameSessions].ReadOnly || toolMap[ToolNameRun].ReadOnly {
-		t.Fatalf("unexpected ReadOnly flags: sessions=%v run=%v", toolMap[ToolNameSessions].ReadOnly, toolMap[ToolNameRun].ReadOnly)
+	if !toolMap[ToolNameSessions].ReadOnly || toolMap[ToolNameConnect].ReadOnly || toolMap[ToolNameRun].ReadOnly {
+		t.Fatalf("unexpected ReadOnly flags: sessions=%v connect=%v run=%v", toolMap[ToolNameSessions].ReadOnly, toolMap[ToolNameConnect].ReadOnly, toolMap[ToolNameRun].ReadOnly)
 	}
 
 	// 核验 InterceptModelContext PhaseBefore。

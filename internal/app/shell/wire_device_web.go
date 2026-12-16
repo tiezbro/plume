@@ -26,6 +26,7 @@ import (
 	viewsbrowser "plume/internal/app/state/extensions/views/web/browser"
 	viewspreview "plume/internal/app/state/extensions/views/web/preview"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/prefs"
 	"plume/internal/infra/locales"
 	opsusage "plume/internal/plugin/builtin/ops/usage"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
@@ -630,4 +631,19 @@ func (a *app) dispatchWebSurfaceActionAsync(pluginID, surfaceID, sessionID strin
 			rt.Dispatch(func() { a.PushToast(ui.Toast{Title: toastMsg, Type: "error"}) })
 		}
 	})
+}
+
+func (a *app) cleanupPanelTab(tabID int, kind string) {
+	if a == nil {
+		return
+	}
+	if kind == prefs.CanonicalPanelKindSubagents {
+		turnhost.CleanupSubagentPanelTab(&a.App, a.panelCtrl, a.panels.subagentTabs, tabID)
+	}
+	if kind == a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID) {
+		turnhost.CleanupBrowserPanelTab(&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(), kind, tabID)
+	}
+	if a.extUI != nil {
+		a.extUI.CleanupPanelTab(tabID, kind)
+	}
 }

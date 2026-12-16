@@ -182,6 +182,8 @@ func openPTYConn(client *ssh.Client, cols, rows int) (*PTYConn, error) {
 		_ = sess.Close()
 		return nil, fmt.Errorf("sshhost: request pty: %w", err)
 	}
+	// 尽力请求 UTF-8 语言环境，若远端 sshd 未开放 AcceptEnv 则静默忽略。
+	_ = sess.Setenv("LANG", "en_US.UTF-8")
 	stdin, err := sess.StdinPipe()
 	if err != nil {
 		_ = sess.Close()

@@ -294,6 +294,10 @@ func (a *view) buildComposerFor(centered bool, cp *pane.ChatPane) {
 			a.buildComposerAuxSlot(pc, pal, centered, isChild, currentView, resolveOuterW)
 			card = ui.Column().Key(pc.scoped("composer-card")).Ref(pc.compEl)
 			cardSize = card.Size()
+			if !centered {
+				pc.cp.EnsureComposerCardH()
+				ui.Watch(cardSize.Get, func(sz, _ ui.Size) { pc.cp.SetComposerCardH(sz.Height) })
+			}
 			card.Style(
 				s.Width(s.Fill), s.Overflow(s.Clip), s.BorderWidth(1), theme.HoverOf(pal),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {

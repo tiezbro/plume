@@ -31,6 +31,9 @@ type sftpState struct {
 	renamingPath  string
 	renameDraft   string
 	renameEl      ui.Element
+	creatingDir   bool
+	newDirDraft   string
+	showHidden    bool
 	pendingDelete *pendingSFTPDelete
 	busy          bool
 	errText       string
@@ -59,6 +62,8 @@ func (s *sftpState) reset() {
 	s.selectedPath = ""
 	s.renamingPath = ""
 	s.renameDraft = ""
+	s.creatingDir = false
+	s.newDirDraft = ""
 	s.pendingDelete = nil
 	s.busy = false
 	s.errText = ""
@@ -287,7 +292,6 @@ func (ctrl *pageCtrl) downloadSFTPEntry(ent pluginapi.SSHFileEntry) {
 	if cid == "" || ent.IsDir || ctrl.disposed || ctrl.deps.PickLocalPaths == nil {
 		return
 	}
-	token := ctrl.issueGesture(gestureActionDownload, ent.Path)
 	opts := LocalPathPickOptions{
 		Directory: true,
 		Title:     peekMessages(ctrl.ctx).SshSftpDownload(),
@@ -308,6 +312,8 @@ func (ctrl *pageCtrl) downloadSFTPEntry(ent pluginapi.SSHFileEntry) {
 		if trimmed == "" || ctrl.v.Call == nil {
 			return
 		}
+		// 目录选择完毕后再签发手势令牌，避免用户挑选目录耗时较长造成令牌过期。
+		token := ctrl.issueGesture(gestureActionDownload, ent.Path)
 		req := pluginapi.SSHDownloadRequest{
 			ConnectionID: cid,
 			RemotePath:   ent.Path,
@@ -350,6 +356,59 @@ func (ctrl *pageCtrl) cancelSFTPTransfer(transferID string) {
 		}
 		ctrl.sftp.errText = err.Error()
 		ctrl.sftp.bump()
+	})
+}
+
+func (ctrl *pageCtrl) toggleSFTPHidden() {
+	ctrl.sftp.showHidden = !ctrl.sftp.showHidden
+	ctrl.sftp.bump()
+}
+
+func (ctrl *pageCtrl) beginSFTPMkdir() {
+	if ctrl.sftp.connID == "" {
+		return
+	}
+	ctrl.sftp.creatingDir = true
+	ctrl.sftp.newDirDraft = ""
+	ctrl.sftp.errText = ""
+	ctrl.sftp.bump()
+}
+
+func (ctrl *pageCtrl) cancelSFTPMkdir() {
+	ctrl.sftp.creatingDir = false
+	ctrl.sftp.newDirDraft = ""
+	ctrl.sftp.bump()
+}
+
+func (ctrl *pageCtrl) commitSFTPMkdir() {
+	name := strings.TrimSpace(ctrl.sftp.newDirDraft)
+	cid := ctrl.sftp.connID
+	if cid == "" || ctrl.disposed || ctrl.v.Call == nil {
+		return
+	}
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		ctrl.cancelSFTPMkdir()
+		return
+	}
+	target := path.Join(firstNonEmpty(ctrl.sftp.cwd, "/"), name)
+	ctrl.sftp.creatingDir = false
+	ctrl.sftp.newDirDraft = ""
+	ctrl.sftp.errText = ""
+	ctrl.sftp.bump()
+	callRPC(ctrl.v, pluginapi.TerminalSessionRPCAction, pluginapi.TerminalSessionActionRequest{
+		ActionID:     actionSFTPMkdir,
+		ConnectionID: cid,
+		Text:         target,
+	}, func(_ json.RawMessage, err error) {
+		if ctrl.disposed {
+			return
+		}
+		if err != nil {
+			ctrl.sftp.errText = err.Error()
+			ctrl.sftp.bump()
+			return
+		}
+		ctrl.refreshSFTPDir(ctrl.sftp.cwd)
 	})
 }
 

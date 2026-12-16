@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/egoist/mygo/plugins/terminal"
 )
 
 // TerminalConn 抽象适配 mygo/plugins/terminal.Options.Conn 的直连交互终端读写与尺寸同步契约。
@@ -41,12 +43,18 @@ type relayConn struct {
 func (c relayConn) Read(p []byte) (int, error) { return c.PipeReader.Read(p) }
 func (c relayConn) Close() error               { return c.PipeReader.Close() }
 
+type hostedTerminal struct {
+	term    *terminal.Terminal
+	release func()
+}
+
 type ptyRelay struct {
 	attachCh chan *io.PipeWriter
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	stopped  atomic.Bool
 	activePW atomic.Pointer[io.PipeWriter]
+	hosted   atomic.Pointer[hostedTerminal]
 	exited   chan struct{}
 }
 
@@ -74,15 +82,32 @@ func (r *ptyRelay) drainQueuedPW() {
 	}
 }
 
+func (r *ptyRelay) closeHostedTerminal() {
+	if r == nil {
+		return
+	}
+	h := r.hosted.Swap(nil)
+	if h == nil {
+		return
+	}
+	if h.release != nil {
+		h.release()
+	}
+	if h.term != nil {
+		_ = h.term.Close()
+	}
+}
+
 func (r *ptyRelay) stop() {
 	if r == nil {
 		return
 	}
-	// 先置原子停止位并关闭 stopCh，再同步关闭活跃与挂起写端，与 runPTYRelay 形成全序屏障防止阻塞写挂死。
+	// 先置原子停止位并关闭 stopCh，再同步关闭活跃与挂起写端及常驻终端实例，与 runPTYRelay 形成全序屏障防止阻塞写挂死。
 	r.stopped.Store(true)
 	r.stopOnce.Do(func() { close(r.stopCh) })
 	r.closeActivePW()
 	r.drainQueuedPW()
+	r.closeHostedTerminal()
 }
 
 func (r *ptyRelay) isDead() bool {
@@ -155,7 +180,7 @@ func (m *Manager) BorrowTerminalRelay(pluginID, connID string, pty TerminalConn)
 	return relayConn{TerminalConn: pty, PipeReader: pr}
 }
 
-// ReleaseTerminalRelay 在连接断开、租约撤销或主动断连时注销指定连接的 PTY 读泵并唤醒退出。
+// ReleaseTerminalRelay 在连接断开、租约撤销或主动断连时注销指定连接的 PTY 读泵与常驻终端实例并唤醒退出。
 func (m *Manager) ReleaseTerminalRelay(pluginID, connID string) {
 	if m == nil || m.st == nil {
 		return
@@ -166,6 +191,64 @@ func (m *Manager) ReleaseTerminalRelay(pluginID, connID string) {
 	delete(m.st.termRelays, key)
 	m.mu.Unlock()
 	r.stop()
+}
+
+// GetHostedTerminal 返回指定 (pluginID, connID) 当前在管理器中常驻保活的原生终端实例（不存在或已停用返回 nil）。
+func (m *Manager) GetHostedTerminal(pluginID, connID string) *terminal.Terminal {
+	if m == nil || m.st == nil {
+		return nil
+	}
+	key := termRelayKey{pluginID: strings.TrimSpace(pluginID), connID: strings.TrimSpace(connID)}
+	m.mu.RLock()
+	r := m.st.termRelays[key]
+	m.mu.RUnlock()
+	if r == nil || r.isDead() {
+		return nil
+	}
+	h := r.hosted.Load()
+	if h == nil {
+		return nil
+	}
+	return h.term
+}
+
+// BindHostedTerminal 将常驻 *terminal.Terminal 绑定到活跃 (pluginID, connID) 读泵生命周期上；
+// 切标签或切页卸载视图时不销毁该终端以完整保留滚屏历史与持续消费远端 PTY，仅在断连或插件停用时统一释放。
+func (m *Manager) BindHostedTerminal(pluginID, connID string, term *terminal.Terminal, release func()) bool {
+	if m == nil || m.st == nil || term == nil {
+		return false
+	}
+	key := termRelayKey{pluginID: strings.TrimSpace(pluginID), connID: strings.TrimSpace(connID)}
+	m.mu.RLock()
+	closed := m.st.closed
+	r := m.st.termRelays[key]
+	m.mu.RUnlock()
+	if closed || r == nil || r.isDead() {
+		return false
+	}
+	next := &hostedTerminal{term: term, release: release}
+	prev := r.hosted.Swap(next)
+	// 先写入再复检停止位：若 stop() 并发抢先置位，则回滚换出并交由调用方自行清理，杜绝泄漏与锁竞争。
+	if r.stopped.Load() {
+		if r.hosted.CompareAndSwap(next, nil) && prev != nil {
+			if prev.release != nil {
+				prev.release()
+			}
+			if prev.term != nil && prev.term != term {
+				_ = prev.term.Close()
+			}
+		}
+		return false
+	}
+	if prev != nil {
+		if prev.release != nil {
+			prev.release()
+		}
+		if prev.term != nil && prev.term != term {
+			_ = prev.term.Close()
+		}
+	}
+	return true
 }
 
 // ReleasePluginTerminalRelays 注销并停止指定插件名下的全部 PTY 读泵，供停用或租约批量撤销调用。

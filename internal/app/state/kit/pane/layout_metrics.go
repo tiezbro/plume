@@ -80,6 +80,25 @@ func (p *ChatPane) SetComposerDockH(h float32) {
 	}
 }
 
+// EnsureComposerCardH 返回纯输入卡片本身（不含 aboveBox 内联审批/问答卡）的实时高度信号，
+// 供嵌入式子会话（!FloatingApprovalHost）计算审批/问答卡滚动上限时斩断「卡片高度 ↔ ComposerDockH」自反馈环。
+func (p *ChatPane) EnsureComposerCardH() *ui.Signal[float32] {
+	if p == nil {
+		return nil
+	}
+	if p.ComposerCardHSig == nil {
+		p.ComposerCardHSig = ui.NewSignal(float32(0))
+	}
+	return p.ComposerCardHSig
+}
+
+// SetComposerCardH 更新纯输入卡片实时高度（忽略未测量零值，阈值 0.5px 防抖）。
+func (p *ChatPane) SetComposerCardH(h float32) {
+	if p != nil {
+		setMeasuredDim(p.EnsureComposerCardH(), h, false)
+	}
+}
+
 // EnsureApprovalFloatH 返回输入框上方浮动交互卡实时渲染高度的响应式信号（用于退场冻结槽高与跟随判断）。
 func (p *ChatPane) EnsureApprovalFloatH() *ui.Signal[float32] {
 	if p == nil {

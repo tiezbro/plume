@@ -84,8 +84,14 @@ func installDarwinBundle(ctx context.Context, req InstallRequest, hooks installe
 		return fmt.Errorf("ota/darwin: target path must be an .app bundle, got %q", req.TargetPath)
 	}
 	parentDir := filepath.Dir(targetApp)
+	if err := checkDarwinTargetPath(targetApp); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return fmt.Errorf("ota/darwin: ensure parent dir: %w", err)
+	}
+	if err := checkDarwinInstallWritable(targetApp, parentDir); err != nil {
+		return err
 	}
 
 	extractDir, err := prepareExtractStaging(req.WorkDir, parentDir, ".plume-ota-darwin-*")
@@ -165,6 +171,7 @@ func installDirectoryFiles(ctx context.Context, req InstallRequest, hooks instal
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return fmt.Errorf("ota/windows: ensure target dir: %w", err)
 	}
+	prevManifestEntries := readMygoManifestEntries(targetDir)
 
 	extractDir, err := prepareExtractStaging(req.WorkDir, targetDir, ".plume-ota-win-*")
 	if err != nil {
@@ -260,6 +267,7 @@ func installDirectoryFiles(ctx context.Context, req InstallRequest, hooks instal
 			_ = os.Remove(entry.backupPath)
 		}
 	}
+	cleanupStaleManifestFiles(targetDir, prevManifestEntries, newFiles, stamp, hooks.rename)
 
 	if req.Relaunch && hooks.launchProcess != nil {
 		exePath := resolveWindowsLaunchExe(targetDir, req.ExecutableName)

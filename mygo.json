@@ -1,7 +1,7 @@
 {
   "name": "Plume",
   "identifier": "ai.plume.app",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "urlSchemes": ["plume"],
   "out": "build",
   "i18n": {
@@ -9,7 +9,7 @@
     "source": "zh-Hans"
   },
   "updates": {
-    "publicKey": "vfH9uw2as+YQH7GmZJGXyV7x8k3/iFO+0sJBfsdJS1w=",
+    "publicKey": "9Y55mFeTJiaAyQ1F11nr/McfyD9CsmwmF3RGS7zqG0M=",
     "github": "wJiaaa/plume",
     "tagPrefix": "v",
     "deltas": 3

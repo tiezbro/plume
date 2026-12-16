@@ -22,6 +22,13 @@ type blockKey struct {
 	lang                         string
 }
 
+type tableCellOverlayStyle struct {
+	isCell bool
+	header bool
+	noWrap bool
+	align  style.Alignment
+}
+
 type blockRow struct {
 	key                                         blockKey
 	i, pass, end, line, mergedEnd               int
@@ -35,7 +42,7 @@ type blockRow struct {
 	pieces                                      *ui.Signal[[]*pieceRow]
 	plain, label, text                          *ui.Signal[string]
 	textEl, el                                  ui.Element
-	textStyle                                   style.Attr
+	cellStyle                                   tableCellOverlayStyle
 	overlay                                     *streamOverlayState
 	ptrX, ptrY, linkLineH                       float32
 	kids                                        *ui.Signal[[]*blockRow]

@@ -18,7 +18,6 @@ import (
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
-	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -214,7 +213,8 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 	isEdit := strings.TrimSpace(req.EditingID) != ""
 	initPort := "22"
 	initGroup := req.GroupHint
-	var initName, initAddr, initUser, initTags, initNotes string
+	initAuth := sshAuthAuto
+	var initName, initAddr, initUser, initKeyPath, initProxyJump, initTags, initNotes string
 	initFav := false
 	if isEdit {
 		initName = req.Initial.Name
@@ -224,6 +224,9 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 			initPort = strconv.Itoa(req.Initial.Port)
 		}
 		initUser = req.Initial.User
+		initAuth = normalizeFormAuthType(req.Initial.AuthType)
+		initKeyPath = req.Initial.KeyPath
+		initProxyJump = req.Initial.ProxyJump
 		initTags = strings.Join(req.Initial.Tags, ", ")
 		initNotes = req.Initial.Notes
 		initFav = req.Initial.Favorite
@@ -233,13 +236,20 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 	addrSig := ui.NewSignal(initAddr)
 	portSig := ui.NewSignal(initPort)
 	userSig := ui.NewSignal(initUser)
-	// 密码仅短暂驻留于此局部安全信号，编辑已有主机永远初始化为空串（严禁回显旧密码）。
+	authSig := ui.NewSignal(initAuth)
+	// 密码与密钥口令仅短暂驻留于局部安全信号，编辑已有主机永远初始化为空串（严禁回显旧密文）。
 	secretSig := ui.NewSignal("")
+	keyPathSig := ui.NewSignal(initKeyPath)
+	passphraseSig := ui.NewSignal("")
+	proxyJumpSig := ui.NewSignal(initProxyJump)
 	groupSig := ui.NewSignal(initGroup)
 	tagsSig := ui.NewSignal(initTags)
 	notesSig := ui.NewSignal(initNotes)
 	errSig := ui.NewSignal("")
 	savingSig := ui.NewSignal(false)
+	testingSig := ui.NewSignal(false)
+	testMsgSig := ui.NewSignal("")
+	testOKSig := ui.NewSignal(false)
 	if st.onFormSecretSignal != nil {
 		st.onFormSecretSignal(secretSig)
 	}
@@ -248,12 +258,15 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 		if secretSig.Peek() != "" {
 			secretSig.Set("")
 		}
+		if passphraseSig.Peek() != "" {
+			passphraseSig.Set("")
+		}
 	}
 	// 卸载、切换目标或侧栏销毁时强制清零内存中的秘密信号，防止敏感文本残留。
 	ui.OnCleanup(wipeSecret)
 
 	closeFn := func() {
-		if savingSig.Peek() {
+		if savingSig.Peek() || testingSig.Peek() {
 			return
 		}
 		wipeSecret()
@@ -268,17 +281,19 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 		return m.SshHostNewTitle()
 	}
 
+	var onSave func()
 	addField := func(key string, sig *ui.Signal[string], labelFn, placeholderFn func() string) ui.Element {
 		box, _ := form.TextField(form.TextFieldSpec{
 			InputKey:    kp + key,
 			Value:       sig,
 			Label:       labelFn,
 			Placeholder: placeholderFn,
+			OnSubmit:    func() { onSave() },
 		})
 		return box
 	}
 
-	onSave := func() {
+	onSave = func() {
 		if savingSig.Peek() || st.disposed {
 			return
 		}
@@ -286,6 +301,7 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 		name := strings.TrimSpace(nameSig.Peek())
 		addr := strings.TrimSpace(addrSig.Peek())
 		user := strings.TrimSpace(userSig.Peek())
+		authType := normalizeFormAuthType(authSig.Peek())
 		port, err := strconv.Atoi(strings.TrimSpace(portSig.Peek()))
 		if err != nil || port < 1 || port > 65535 {
 			errSig.Set(fmt.Sprintf("%s: 1-65535", m.SshHostFieldPort()))
@@ -296,24 +312,29 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 			return
 		}
 		secret := secretSig.Peek()
-		if addr == "" || user == "" || (!isEdit && secret == "") {
-			errSig.Set(formatMissingHostFieldsError(m, addr == "", user == "", !isEdit && secret == ""))
+		needPwd := authType == sshAuthPassword && !isEdit && secret == ""
+		if addr == "" || user == "" || needPwd {
+			errSig.Set(formatMissingHostFieldsError(m, addr == "", user == "", needPwd))
 			return
 		}
 		errSig.Set("")
 		savingSig.Set(true)
 
 		saveReq := pluginapi.SSHHostSaveRequest{
-			ID:       req.EditingID,
-			Name:     name,
-			Group:    strings.TrimSpace(groupSig.Peek()),
-			Address:  addr,
-			Port:     port,
-			User:     user,
-			Password: secret,
-			Tags:     normalizeHostTags(tagsSig.Peek()),
-			Favorite: initFav,
-			Notes:    strings.TrimSpace(notesSig.Peek()),
+			ID:         req.EditingID,
+			Name:       name,
+			Group:      strings.TrimSpace(groupSig.Peek()),
+			Address:    addr,
+			Port:       port,
+			User:       user,
+			AuthType:   authType,
+			Password:   secret,
+			KeyPath:    strings.TrimSpace(keyPathSig.Peek()),
+			Passphrase: passphraseSig.Peek(),
+			ProxyJump:  strings.TrimSpace(proxyJumpSig.Peek()),
+			Tags:       normalizeHostTags(tagsSig.Peek()),
+			Favorite:   initFav,
+			Notes:      strings.TrimSpace(notesSig.Peek()),
 		}
 		callRPC(st.view, pluginapi.TerminalSessionRPCSaveHost, saveReq, func(raw json.RawMessage, callErr error) {
 			if st.disposed {
@@ -338,14 +359,14 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 	overlay.ModalDialog(overlay.ModalDialogSpec{
 		DialogKey: kp + "ssh-host-form-dialog",
 		Label:     titleFn,
-		Width:     460,
+		Width:     480,
 		BlockClose: func() bool {
-			return savingSig.Get() || st.deleteTargetIDSig.Get() != ""
+			return savingSig.Get() || testingSig.Get() || st.deleteTargetIDSig.Get() != ""
 		},
 		OnClose: closeFn,
 		Body: func() {
 			ui.Column().Key(kp+"ssh-host-form-body").Style(
-				s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space10),
+				s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space8),
 			).Children(func() {
 				ui.Text(titleFn).Style(
 					s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold),
@@ -371,15 +392,34 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 					func() string { return "root" },
 				)
 
-				// 密码输入：1:1 复刻 c9e681b7 单密码框，严格调用 .Password(true) 掩码，编辑已有主机时绝不回显旧密码。
-				pwdLabelFn := func() string { return sidebarMessages(c).SshHostFieldPassword() }
-				pwdPlaceholderFn := func() string {
-					if isEdit {
-						return sidebarMessages(c).SshHostPasswordKeepHint()
+				buildAuthTypeSelector(kp, c, authSig)
+
+				ui.Show(func() bool {
+					at := authSig.Get()
+					return at == sshAuthAuto || at == sshAuthPassword
+				}, func() {
+					pwdLabelFn := func() string { return sidebarMessages(c).SshHostFieldPassword() }
+					pwdPlaceholderFn := func() string {
+						if isEdit {
+							return sidebarMessages(c).SshHostPasswordKeepHint()
+						}
+						return sidebarMessages(c).SshHostFieldPassword()
 					}
-					return sidebarMessages(c).SshHostFieldPassword()
-				}
-				buildPasswordTextField(kp+"ssh-f-pwd", secretSig, pwdLabelFn, pwdPlaceholderFn)
+					buildSecretTextField(kp+"ssh-f-pwd", c, secretSig, pwdLabelFn, pwdPlaceholderFn, onSave)
+				})
+
+				ui.Show(func() bool {
+					at := authSig.Get()
+					return at == sshAuthAuto || at == sshAuthKey
+				}, func() {
+					keyLbl := func() string { return sidebarMessages(c).SshHostFieldKeyPath() }
+					addField("ssh-f-keypath", keyPathSig, keyLbl, keyLbl)
+					passLbl := func() string { return sidebarMessages(c).SshHostFieldPassphrase() }
+					buildSecretTextField(kp+"ssh-f-passphrase", c, passphraseSig, passLbl, passLbl, onSave)
+				})
+
+				jumpLbl := func() string { return sidebarMessages(c).SshHostFieldProxyJump() }
+				addField("ssh-f-proxyjump", proxyJumpSig, jumpLbl, jumpLbl)
 
 				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
 					grpLbl := func() string { return sidebarMessages(c).SshHostFieldGroup() }
@@ -393,6 +433,21 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 				notesLbl := func() string { return sidebarMessages(c).SshHostFieldNotes() }
 				addField("ssh-f-notes", notesSig, notesLbl, notesLbl)
 
+				ui.Show(func() bool { return testMsgSig.Get() != "" }, func() {
+					ui.Text(testMsgSig).Style(
+						s.FontSize(theme.FontCaption),
+						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+							if testOKSig.Get() {
+								return cur.Ok
+							}
+							if testingSig.Get() {
+								return cur.InkMuted
+							}
+							return cur.Danger
+						})),
+					)
+				})
+
 				ui.Show(func() bool { return errSig.Get() != "" }, func() {
 					ui.Text(errSig).Style(
 						s.FontSize(theme.FontCaption),
@@ -401,7 +456,7 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 				})
 
 				ui.Row().Style(
-					s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(theme.Space6, 0, 0, 0),
+					s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Padding(theme.Space6, 0, 0, 0),
 				).Children(func() {
 					if isEdit {
 						overlay.DialogActionButton(
@@ -412,6 +467,21 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 							func() { st.requestDeleteHost(req.Initial) },
 						)
 					}
+					action.Button(action.ButtonSpec{
+						Key:      kp + "ssh-host-test",
+						Label:    func() string { return sidebarMessages(c).SshHostTestConnection() },
+						Icon:     icons.Plug,
+						Tone:     action.ToneOutline,
+						Size:     action.SizeMD,
+						Disabled: func() bool { return savingSig.Get() || testingSig.Get() },
+						OnClick: func() {
+							st.runHostFormTest(
+								req.EditingID, addrSig.Peek(), portSig.Peek(), userSig.Peek(), authSig.Peek(),
+								secretSig.Peek(), keyPathSig.Peek(), passphraseSig.Peek(), proxyJumpSig.Peek(),
+								testingSig, testMsgSig, testOKSig, errSig,
+							)
+						},
+					})
 					ui.Box().Style(s.Grow(1))
 					overlay.DialogActionButton(
 						kp+"ssh-host-cancel",
@@ -431,34 +501,6 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 				})
 			})
 		},
-	})
-}
-
-// buildPasswordTextField 渲染与 form.TextField 同源外观的密码掩码输入框，严格调用 .Password(true) 阻止回显与明文暴露。
-func buildPasswordTextField(
-	inputKey string,
-	val *ui.Signal[string],
-	labelFn, placeholderFn func() string,
-) {
-	r := theme.Reader()
-	ui.Row().Key(inputKey+"-box").Style(
-		s.Width(s.Fill), s.Height(theme.HeightDefault), s.Padding(0, theme.Space8), s.Gap(theme.Space6),
-		s.BorderWidth(1), s.Align(s.Center),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(cur.Input), s.BorderColor(cur.Line),
-				s.Hover(s.BorderColor(cur.InkFaint.Alpha(0.55))),
-				s.FocusWithin(s.BorderColor(cur.InkFaint.Alpha(0.55))),
-			)
-		}),
-		theme.HoverWithOf(r, motion.FieldFocusSpec()),
-	).Children(func() {
-		ti := ui.TextInputBase(val).Placeholder(placeholderFn).Password(true)
-		ti.Key(inputKey).Label(labelFn).Style(
-			s.FontSize(theme.FontControl), s.Grow(1), s.MinWidth(0),
-			s.PlaceholderColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-		).ContextMenu(func(menu *ui.Menu) { menu.EditItems() })
 	})
 }
 

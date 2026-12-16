@@ -30,9 +30,15 @@ func (a *view) newChatRow() {
 	var row ui.Element
 	var consumeGesture func() bool
 	row = primitive.ClickableBox(primitive.ClickableBoxSpec{
-		Key:              "btn-new-chat",
-		Label:            locales.MenuNewChat,
-		Tooltip:          func() string { return locales.SidebarNewChatTooltip(kit.ShortcutLabel("N")) },
+		Key:   "btn-new-chat",
+		Label: locales.MenuNewChat,
+		Tooltip: func() string {
+			_ = a.signals.Watch(kit.DomainOverlays)
+			if a.sessionList.Shortcuts.HasOverlay() {
+				return ""
+			}
+			return locales.SidebarNewChatTooltip(kit.ShortcutLabel("N"))
+		},
 		TooltipPlacement: theme.TooltipBottom,
 		Tone:             primitive.ToneBare,
 		Radius:           primitive.RadiusBtn,

@@ -51,7 +51,12 @@ func TestSidebarEnglishCustomizerActionsAndLocaleSwitch(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "Customize sidebar navigation"); !ok {
 		t.Fatalf("英文浮层标题缺失 texts=%v access=%v", tt.Texts(), tt.AccessAll())
 	}
-	for _, name := range []string{"Move down Scheduled", "Move to shortcuts Scheduled", "Remove from top navigation Scheduled"} {
+	for _, removed := range []string{"Move down Scheduled", "Move up SSH"} {
+		if _, ok := tt.AccessNamed(removed); ok {
+			t.Errorf("重做后浮层不应保留杂乱上下箭头按钮 %q", removed)
+		}
+	}
+	for _, name := range []string{"Move to shortcuts Scheduled", "Remove from top navigation Scheduled"} {
 		if _, ok := tt.AccessNamed(name); !ok {
 			t.Errorf("英文动作读屏名称缺失 %q", name)
 		}
@@ -61,8 +66,8 @@ func TestSidebarEnglishCustomizerActionsAndLocaleSwitch(t *testing.T) {
 			t.Errorf("英文模式下侧栏浮层不应残留中文标题 %q: texts=%v", zhTitle, tt.Texts())
 		}
 	}
-	down, _ := tt.AccessNamed("Move down Scheduled")
-	tt.MoveTo(ui.Point{X: down.Bounds.X + down.Bounds.W/2, Y: down.Bounds.Y + down.Bounds.H/2})
+	moveAct, _ := tt.AccessNamed("Move to shortcuts Scheduled")
+	tt.MoveTo(ui.Point{X: moveAct.Bounds.X + moveAct.Bounds.W/2, Y: moveAct.Bounds.Y + moveAct.Bounds.H/2})
 	tt.Advance(time.Second)
 	tt.Frame()
 	tooltipVisible := false
@@ -71,10 +76,24 @@ func TestSidebarEnglishCustomizerActionsAndLocaleSwitch(t *testing.T) {
 			tooltipVisible = true
 		}
 	}
-	if !tooltipVisible || !tt.HasText("Move down Scheduled") {
+	if !tooltipVisible || !tt.HasText("Move to shortcuts Scheduled") {
 		t.Fatalf("英文动作提示缺失 %v", tt.Texts())
 	}
-	for _, name := range []string{"Move down Scheduled", "Move to shortcuts Scheduled", "Remove from sidebar Scheduled", "Add Scheduled to top navigation"} {
+	// 验证英文浮层内原生指针拖拽将 Scheduled 拖至 SSH Hosts 下方。
+	schedRow, ok1 := tt.AccessByRole(ui.RoleListItem, "Scheduled")
+	sshRow, ok2 := tt.AccessByRole(ui.RoleListItem, "SSH Hosts")
+	if !ok1 || !ok2 {
+		t.Fatalf("英文浮层拖拽行缺失：sched=%v ssh=%v", ok1, ok2)
+	}
+	p0 := ui.Point{X: schedRow.Bounds.X + 44, Y: schedRow.Bounds.Y + schedRow.Bounds.H/2}
+	p1 := ui.Point{X: sshRow.Bounds.X + 44, Y: sshRow.Bounds.Y + sshRow.Bounds.H - 3}
+	tt.MoveTo(p0)
+	tt.Press(p0, 0)
+	tt.MoveTo(p1)
+	tt.Frame()
+	tt.Release(p1)
+	tt.Frame()
+	for _, name := range []string{"Move to shortcuts Scheduled", "Remove from sidebar Scheduled", "Add Scheduled to top navigation"} {
 		if err := tt.Click(name); err != nil {
 			t.Fatal(err)
 		}

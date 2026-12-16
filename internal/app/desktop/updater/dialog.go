@@ -23,6 +23,7 @@ func (a *view) openUpdateDialog() {
 	if a.appHost == nil {
 		return
 	}
+	a.appHost.Upd.HeaderPopoverOpen = false
 	a.appHost.Upd.DialogOpen = true
 	kit.EnsureScroll(&a.appHost.Upd.NotesScroll).ScrollTo(0, 0)
 	if a.appHost.Upd.Status == state.UpdateIdle {
@@ -91,7 +92,11 @@ func (a *view) buildUpdateDialogContent() {
 		if strings.TrimSpace(a.appHost.Upd.Notes) != "" {
 			return SelectReleaseNotesForLocale(a.appHost.Upd.Notes, loc)
 		}
-		return CurrentVersionReleaseNotes(a.targetVersion(curVer), loc)
+		target := a.targetVersion(curVer)
+		if target != "" && target != curVer {
+			return locales.In(loc).UpdaterDialogNoNotes()
+		}
+		return CurrentVersionReleaseNotes(curVer, loc)
 	})
 
 	overlay.ModalDialog(overlay.ModalDialogSpec{
@@ -334,19 +339,21 @@ func (a *view) buildUpdateSizeSummaryBar(msgsFn func() locales.Messages) {
 				Padding:    s.Padding(8, 10),
 				ExtraStyle: []s.Attr{s.Align(s.Center), s.Wrap(true)},
 				Children: func() {
-					primitive.Surface(primitive.SurfaceSpec{
-						Tone:    primitive.SurfaceElevated,
-						Border:  primitive.BorderAccent,
-						Radius:  primitive.RadiusXS,
-						Padding: s.Padding(2, 6),
-						Children: func() {
-							primitive.Text(primitive.TextSpec{
-								Size:   primitive.SizeMicro,
-								Weight: theme.WeightSemibold,
-								Tone:   primitive.TextAccent,
-								Value:  func() string { return msgsFn().UpdaterDeltaBadge() },
-							})
-						},
+					r := theme.Reader()
+					ui.Box().Style(
+						s.Padding(2, 6), s.BorderWidth(1), s.NoShrink(true),
+						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+							return s.Of(
+								s.Radius(cur.RBtn),
+								s.Background(cur.Accent.Alpha(theme.Lerp(0.09, 0.16, cur.DarkMix))),
+								s.BorderColor(cur.Accent.Alpha(theme.Lerp(0.28, 0.38, cur.DarkMix))),
+								s.TextColor(cur.Accent.MixOklab(cur.Ink, theme.Lerp(0.42, 0.34, cur.DarkMix))),
+							)
+						}),
+					).Children(func() {
+						ui.Text(func() string { return msgsFn().UpdaterDeltaBadge() }).Style(
+							s.FontSize(theme.FontMicro), s.FontWeight(theme.WeightSemibold), s.SingleLine(true),
+						)
 					})
 					primitive.Text(primitive.TextSpec{
 						Key:         "upd-dialog-delta-savings",
@@ -612,7 +619,7 @@ func (a *view) buildUpdateDialogButtons(
 func buildUpdateDlgBtn(key string, labelFn func() string, primary bool, disabledFn func() bool, onClick func()) {
 	tone := action.ToneOutline
 	if primary {
-		tone = action.ToneAccent
+		tone = action.TonePrimary
 	}
 	action.Button(action.ButtonSpec{
 		Key:      key,

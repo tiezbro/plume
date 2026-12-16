@@ -160,7 +160,7 @@ func IsReadOnlyCommand(command string) bool {
 			}
 			// 含通配符且可能匹配密钥/凭据文件时拒绝静默只读放行。
 			for _, tok := range clean[1:] {
-				if strings.ContainsAny(tok, "*?[") && secretGlobPattern.MatchString(tok) {
+				if matchesSecretGlob(tok) {
 					return false
 				}
 			}

@@ -30,6 +30,12 @@ const (
 	winGrantWriteMask      = (winFileGenericWrite | windows.DELETE | winFileDeleteChild) &^ winStandardRightsWrite
 	winContainerObjectInh  = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
 	winSEGroupLogonID      = 0xC0000000
+	winSEGroupEnabled      = 0x00000004
+	winSEGroupUseDenyOnly  = 0x00000010
+
+	winTokenElevationTypeDefault = 1
+	winTokenElevationTypeFull    = 2
+	winTokenElevationTypeLimited = 3
 )
 
 var (
@@ -106,33 +112,57 @@ func createWindowsRestrictedToken(policy Policy) (windows.Token, string, error) 
 	keepAliveSIDs := []*windows.SID{logonSID, tempSID}
 
 	if policy.Mode == ModeWorkspaceWrite {
-		grantDirs := make([]string, 0, 1+len(policy.ScratchDirs))
 		var wsRootClean string
+		var wsSID *windows.SID
 		if strings.TrimSpace(policy.WorkspaceRoot) != "" {
 			wsRootClean = filepath.Clean(policy.WorkspaceRoot)
-			grantDirs = append(grantDirs, wsRootClean)
-		}
-		for _, sd := range policy.ScratchDirs {
-			if strings.TrimSpace(sd) != "" {
-				grantDirs = append(grantDirs, filepath.Clean(sd))
+			if info, statErr := os.Stat(wsRootClean); statErr == nil && info.IsDir() {
+				dirSID, err := windows.StringToSid(WindowsCapabilitySID(wsRootClean, ""))
+				if err != nil {
+					return 0, "", err
+				}
+				if err := ensureDirWriteGrant(wsRootClean, dirSID); err != nil {
+					return 0, "", fmt.Errorf("grant workspace dir acl (%s): %w", wsRootClean, err)
+				}
+				wsSID = dirSID
+				restricted = append(restricted, sidAndAttributes{Sid: dirSID})
+				defaultDaclSIDs = append(defaultDaclSIDs, dirSID)
+				keepAliveSIDs = append(keepAliveSIDs, dirSID)
 			}
 		}
-		var wsSID *windows.SID
-		for i, dir := range grantDirs {
-			dirSID, err := windows.StringToSid(WindowsCapabilitySID(dir, ""))
+
+		// 所有同脉 ScratchDirs 共用单一确定性 scratchSID，且仅对磁盘已存在目录写 ACL：
+		// 1) 避免惰性会话目录未创建时 GetNamedSecurityInfo 报 ERROR_FILE_NOT_FOUND 导致沙箱不可用；
+		// 2) 防止多目录塞爆 Windows 令牌 1024B 动态区（ERROR_ALLOTTED_SPACE_EXCEEDED）。
+		var existingScratch []string
+		for _, sd := range policy.ScratchDirs {
+			clean := filepath.Clean(strings.TrimSpace(sd))
+			if clean == "" || clean == "." {
+				continue
+			}
+			if info, statErr := os.Stat(clean); statErr == nil && info.IsDir() {
+				existingScratch = append(existingScratch, clean)
+			}
+		}
+		if len(existingScratch) > 0 {
+			scratchSeed := strings.TrimSpace(policy.DataDir)
+			if scratchSeed == "" {
+				scratchSeed = existingScratch[0]
+			}
+			scratchSID, err := windows.StringToSid(WindowsCapabilitySID(scratchSeed, "scratch"))
 			if err != nil {
 				return 0, "", err
 			}
-			if err := ensureDirWriteGrant(dir, dirSID); err != nil {
-				return 0, "", fmt.Errorf("grant writable dir acl (%s): %w", dir, err)
+			for _, dir := range existingScratch {
+				if err := ensureDirWriteGrant(dir, scratchSID); err != nil {
+					return 0, "", fmt.Errorf("grant scratch dir acl (%s): %w", dir, err)
+				}
 			}
-			if i == 0 && wsRootClean != "" {
-				wsSID = dirSID
-			}
-			restricted = append(restricted, sidAndAttributes{Sid: dirSID})
-			defaultDaclSIDs = append(defaultDaclSIDs, dirSID)
-			keepAliveSIDs = append(keepAliveSIDs, dirSID)
+			restricted = append(restricted, sidAndAttributes{Sid: scratchSID})
+			defaultDaclSIDs = append(defaultDaclSIDs, scratchSID)
+			keepAliveSIDs = append(keepAliveSIDs, scratchSID)
 		}
+
 		// 若 WorkspaceRoot 涵盖 DataDir 或主目录凭据区（如 $HOME），仅针对受限能力 wsSID 施加显式 DENY 写 ACE，
 		// 既与 macOS Seatbelt 后置保护对齐，又不影响用户本人或独立 scratchSID 写权限。
 		if wsSID != nil && wsRootClean != "" {
@@ -140,20 +170,9 @@ func createWindowsRestrictedToken(policy Policy) (windows.Token, string, error) 
 		}
 	}
 
-	var newTok windows.Token
-	r1, _, callErr := procCreateRestrictedTok.Call(
-		uintptr(curTok),
-		uintptr(winWriteRestricted|winDisableMaxPrivilege|winLuaToken),
-		0, 0, // DisableSidCount, SidsToDisable
-		0, 0, // DeletePrivilegeCount, PrivilegesToDelete
-		uintptr(len(restricted)),
-		uintptr(unsafe.Pointer(&restricted[0])),
-		uintptr(unsafe.Pointer(&newTok)),
-	)
-	runtime.KeepAlive(restricted)
-	runtime.KeepAlive(keepAliveSIDs)
-	if r1 == 0 {
-		return 0, "", fmt.Errorf("CreateRestrictedToken: %w", callErr)
+	newTok, err := buildRestrictedTokenWithFallback(curTok, restricted, keepAliveSIDs)
+	if err != nil {
+		return 0, "", err
 	}
 
 	if err := extendTokenDefaultDACL(newTok, defaultDaclSIDs); err != nil {
@@ -161,6 +180,102 @@ func createWindowsRestrictedToken(policy Policy) (windows.Token, string, error) 
 		return 0, "", fmt.Errorf("extend TokenDefaultDacl: %w", err)
 	}
 	return newTok, privTemp, nil
+}
+
+func buildRestrictedTokenWithFallback(curTok windows.Token, restricted []sidAndAttributes, keepAliveSIDs []*windows.SID) (windows.Token, error) {
+	elevType := queryTokenElevationType(curTok)
+	baseFlags := uintptr(winWriteRestricted | winDisableMaxPrivilege)
+
+	// 仅在 UAC 完整提权令牌下首选 LUA_TOKEN；若已处于标准用户/受限 UAC 令牌或 LUA_TOKEN 遭内核拒绝，
+	// 则回退为 WRITE_RESTRICTED|DISABLE_MAX_PRIVILEGE 并显式禁用 BUILTIN\Administrators 组。
+	if elevType == winTokenElevationTypeFull {
+		if tok, err := invokeCreateRestrictedToken(curTok, baseFlags|winLuaToken, nil, restricted, keepAliveSIDs); err == nil {
+			return tok, nil
+		}
+	}
+
+	var disableSIDs []sidAndAttributes
+	if adminSID := findEnabledAdminSID(curTok); adminSID != nil {
+		disableSIDs = []sidAndAttributes{{Sid: adminSID}}
+		keepAliveSIDs = append(keepAliveSIDs, adminSID)
+	}
+	tok, err := invokeCreateRestrictedToken(curTok, baseFlags, disableSIDs, restricted, keepAliveSIDs)
+	if err == nil {
+		return tok, nil
+	}
+	if len(disableSIDs) > 0 {
+		if fallbackTok, fallbackErr := invokeCreateRestrictedToken(curTok, baseFlags, nil, restricted, keepAliveSIDs); fallbackErr == nil {
+			return fallbackTok, nil
+		}
+	}
+	return 0, fmt.Errorf("CreateRestrictedToken(elev=%d): %w", elevType, err)
+}
+
+func invokeCreateRestrictedToken(
+	curTok windows.Token,
+	flags uintptr,
+	disableSIDs []sidAndAttributes,
+	restricted []sidAndAttributes,
+	keepAliveSIDs []*windows.SID,
+) (windows.Token, error) {
+	var disablePtr uintptr
+	if len(disableSIDs) > 0 {
+		disablePtr = uintptr(unsafe.Pointer(&disableSIDs[0]))
+	}
+	var newTok windows.Token
+	r1, _, callErr := procCreateRestrictedTok.Call(
+		uintptr(curTok),
+		flags,
+		uintptr(len(disableSIDs)),
+		disablePtr,
+		0, 0, // DeletePrivilegeCount, PrivilegesToDelete
+		uintptr(len(restricted)),
+		uintptr(unsafe.Pointer(&restricted[0])),
+		uintptr(unsafe.Pointer(&newTok)),
+	)
+	runtime.KeepAlive(disableSIDs)
+	runtime.KeepAlive(restricted)
+	runtime.KeepAlive(keepAliveSIDs)
+	if r1 == 0 {
+		return 0, callErr
+	}
+	return newTok, nil
+}
+
+func queryTokenElevationType(tok windows.Token) uint32 {
+	var elev uint32
+	var outLen uint32
+	if err := windows.GetTokenInformation(tok, windows.TokenElevationType, (*byte)(unsafe.Pointer(&elev)), uint32(unsafe.Sizeof(elev)), &outLen); err != nil {
+		return winTokenElevationTypeDefault
+	}
+	return elev
+}
+
+func findEnabledAdminSID(tok windows.Token) *windows.SID {
+	adminSID, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil || adminSID == nil {
+		return nil
+	}
+	var needed uint32
+	_ = windows.GetTokenInformation(tok, windows.TokenGroups, nil, 0, &needed)
+	if needed == 0 {
+		return nil
+	}
+	buf := make([]byte, needed)
+	if err := windows.GetTokenInformation(tok, windows.TokenGroups, &buf[0], needed, &needed); err != nil {
+		return nil
+	}
+	tg := (*windows.Tokengroups)(unsafe.Pointer(&buf[0]))
+	groups := unsafe.Slice(&tg.Groups[0], tg.GroupCount)
+	for _, g := range groups {
+		if g.Sid == nil || g.Attributes&winSEGroupUseDenyOnly != 0 || g.Attributes&winSEGroupEnabled == 0 {
+			continue
+		}
+		if windows.EqualSid(g.Sid, adminSID) {
+			return adminSID
+		}
+	}
+	return nil
 }
 
 func findLogonSID(tok windows.Token) (*windows.SID, error) {
@@ -185,9 +300,13 @@ func findLogonSID(tok windows.Token) (*windows.SID, error) {
 
 func ensureDirWriteGrant(dir string, sid *windows.SID) error {
 	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
+	if err != nil || sd == nil {
+		if err == nil {
+			return fmt.Errorf("empty security descriptor for %s", dir)
+		}
 		return err
 	}
+	defer runtime.KeepAlive(sd)
 	oldDacl, _, err := sd.DACL()
 	if err != nil {
 		return err
@@ -201,15 +320,19 @@ func ensureDirWriteGrant(dir string, sid *windows.SID) error {
 		Inheritance:       winContainerObjectInh,
 		Trustee: windows.TRUSTEE{
 			TrusteeForm:  windows.TRUSTEE_IS_SID,
-			TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+			TrusteeType:  windows.TRUSTEE_IS_UNKNOWN,
 			TrusteeValue: windows.TrusteeValueFromSID(sid),
 		},
 	}}
 	newDacl, err := windows.ACLFromEntries(entries, oldDacl)
+	runtime.KeepAlive(entries)
+	runtime.KeepAlive(sid)
 	if err != nil {
 		return err
 	}
-	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, newDacl, nil)
+	err = windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, newDacl, nil)
+	runtime.KeepAlive(newDacl)
+	return err
 }
 
 func ensureDirWriteDeny(target string, sid *windows.SID, inherit uint32) {
@@ -217,9 +340,10 @@ func ensureDirWriteDeny(target string, sid *windows.SID, inherit uint32) {
 		return
 	}
 	sd, err := windows.GetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
+	if err != nil || sd == nil {
 		return
 	}
+	defer runtime.KeepAlive(sd)
 	oldDacl, _, err := sd.DACL()
 	if err != nil {
 		return
@@ -230,12 +354,16 @@ func ensureDirWriteDeny(target string, sid *windows.SID, inherit uint32) {
 		Inheritance:       inherit,
 		Trustee: windows.TRUSTEE{
 			TrusteeForm:  windows.TRUSTEE_IS_SID,
-			TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+			TrusteeType:  windows.TRUSTEE_IS_UNKNOWN,
 			TrusteeValue: windows.TrusteeValueFromSID(sid),
 		},
 	}}
-	if newDacl, err := windows.ACLFromEntries(entries, oldDacl); err == nil {
+	newDacl, err := windows.ACLFromEntries(entries, oldDacl)
+	runtime.KeepAlive(entries)
+	runtime.KeepAlive(sid)
+	if err == nil {
 		_ = windows.SetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, newDacl, nil)
+		runtime.KeepAlive(newDacl)
 	}
 }
 
@@ -333,6 +461,26 @@ func hasInheritedWriteACE(dacl *windows.ACL, target *windows.SID) bool {
 	return false
 }
 
+func hasDefaultDaclSID(dacl *windows.ACL, target *windows.SID) bool {
+	if dacl == nil || target == nil {
+		return false
+	}
+	for i := uint32(0); ; i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil || ace == nil {
+			break
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			continue
+		}
+		aceSID := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if windows.EqualSid(aceSID, target) {
+			return true
+		}
+	}
+	return false
+}
+
 func extendTokenDefaultDACL(tok windows.Token, sids []*windows.SID) error {
 	var needed uint32
 	_ = windows.GetTokenInformation(tok, windows.TokenDefaultDacl, nil, 0, &needed)
@@ -347,16 +495,23 @@ func extendTokenDefaultDACL(tok windows.Token, sids []*windows.SID) error {
 	}
 	entries := make([]windows.EXPLICIT_ACCESS, 0, len(sids))
 	for _, s := range sids {
+		if s == nil || hasDefaultDaclSID(oldDacl, s) {
+			continue
+		}
 		entries = append(entries, windows.EXPLICIT_ACCESS{
 			AccessPermissions: windows.GENERIC_ALL,
 			AccessMode:        windows.GRANT_ACCESS,
 			Inheritance:       windows.NO_INHERITANCE,
 			Trustee: windows.TRUSTEE{
 				TrusteeForm:  windows.TRUSTEE_IS_SID,
-				TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+				TrusteeType:  windows.TRUSTEE_IS_UNKNOWN,
 				TrusteeValue: windows.TrusteeValueFromSID(s),
 			},
 		})
+	}
+	if len(entries) == 0 {
+		runtime.KeepAlive(buf)
+		return nil
 	}
 	newDacl, err := windows.ACLFromEntries(entries, oldDacl)
 	runtime.KeepAlive(buf)

@@ -243,7 +243,9 @@ func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState
 				pageToolbarFn := a.resolvePageToolbarFn(palRes)
 				ui.Row().Key("ext-top-drag").Style(
 					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center),
-					s.Padding(func() s.Edges { return s.Pad(0, 14, 0, vs.geomMemo.Get().titlePadLeft) }),
+					s.Padding(func() s.Edges {
+						return s.Pad(0, 14+vs.layoutMemo.Get().headerUpdatePad, 0, vs.geomMemo.Get().titlePadLeft)
+					}),
 				).DragWindow().Children(func() {
 					if pageToolbarFn != nil {
 						ui.Row().Key("page-toolbar-slot").Style(s.Height(28), s.Align(s.Center), s.Gap(4)).Children(pageToolbarFn)
@@ -552,7 +554,9 @@ func (s *collabRolePolicyStore) AgentHook() agent.Hook {
 	}
 }
 
-// collabOwnerScopedToolAllowed 对 plume.side-chat 4 工具与 plume.ssh/ssh_{sessions,run} 执行会话归属硬过滤（fail-closed）。
+// collabOwnerScopedToolAllowed 对专属隐藏会话归属工具执行双向隔离（fail-closed）：
+// 1) plume.side-chat 与 plume.ssh 插件工具仅允许在其对应 Owner 会话内暴露；
+// 2) plume.ssh 远端运维会话屏蔽本机 bash/powershell，避免助手绕过 SSH 插件访问本机 Shell。
 func collabOwnerScopedToolAllowed(store *session.Store, sessionID string, t agent.Tool) bool {
 	name := strings.ToLower(strings.TrimSpace(t.Definition().Name))
 	shortName, pluginID := name[strings.LastIndex(name, "/")+1:], ""
@@ -567,19 +571,24 @@ func collabOwnerScopedToolAllowed(store *session.Store, sessionID string, t agen
 			collabsidechat.ToolDispatchTask, collabsidechat.ToolSendToSession,
 		}, shortName):
 		wantOwner = collabsidechat.PluginID
-	case (pluginID == "plume.ssh" || strings.HasPrefix(name, "plume.ssh/") || pluginID == "") &&
-		(shortName == "ssh_sessions" || shortName == "ssh_run"):
+	case pluginID == "plume.ssh" || strings.HasPrefix(name, "plume.ssh/"),
+		pluginID == "" && slices.Contains([]string{"ssh_sessions", "ssh_connect", "ssh_run"}, shortName):
 		wantOwner = "plume.ssh"
 	}
-	if wantOwner == "" {
-		return true
-	}
 	sid := strings.TrimSpace(sessionID)
-	if store == nil || sid == "" {
-		return false
+	if wantOwner != "" {
+		if store == nil || sid == "" {
+			return false
+		}
+		sum, err := store.Get(context.Background(), sid)
+		return err == nil && strings.EqualFold(strings.TrimSpace(sum.Owner), wantOwner)
 	}
-	sum, err := store.Get(context.Background(), sid)
-	return err == nil && strings.EqualFold(strings.TrimSpace(sum.Owner), wantOwner)
+	if store != nil && sid != "" && pluginID == "" && (shortName == "bash" || shortName == "powershell") {
+		if sum, err := store.Get(context.Background(), sid); err == nil && strings.EqualFold(strings.TrimSpace(sum.Owner), "plume.ssh") {
+			return false
+		}
+	}
+	return true
 }
 
 func collabModelHarnessID(m state.ComposerModel) string {

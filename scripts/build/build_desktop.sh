@@ -28,6 +28,26 @@ if [ "$TARGET_OS" != darwin ]; then
   mkdir -p "$RES"
   cp -R "$STAGE/tools-stage/." "$RES/"
 fi
+if [ -z "${MYGO_LDFLAGS:-}" ]; then
+  OTA_META="$(python3 - "$TARGET_OS" "$TARGET_ARCH" <<'PY'
+import json, sys
+goos, goarch = sys.argv[1], sys.argv[2]
+with open("mygo.json", "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+upd = cfg.get("updates") or {}
+pub = str(upd.get("publicKey") or "").strip()
+repo = str(upd.get("github") or "").strip()
+if pub and repo and pub != "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=":
+    feed = f"https://github.com/{repo}/releases/latest/download/update-{goos}-{goarch}.json"
+    print(f"{pub}\t{feed}")
+PY
+)"
+  if [ -n "$OTA_META" ]; then
+    OTA_PUBKEY="${OTA_META%%$'\t'*}"
+    OTA_FEED_URL="${OTA_META#*$'\t'}"
+    export MYGO_LDFLAGS="-X 'plume/internal/infra/platform/ota.embeddedPublicKey=${OTA_PUBKEY}' -X 'plume/internal/infra/platform/ota.embeddedFeedURL=${OTA_FEED_URL}' -X 'plume/internal/infra/platform/ota.embeddedChannel=stable'"
+  fi
+fi
 GOFLAGS="" python3 scripts/build/mygo_locale.py go tool mygo build -o "$OUT_ROOT" -skip-dmg
 if [ "$TARGET_OS" = darwin ]; then
   BIN_DIR="$OUT/Plume.app/Contents/MacOS"

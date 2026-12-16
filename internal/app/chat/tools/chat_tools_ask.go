@@ -108,21 +108,19 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 			}
 			if len(ap.Options) > 0 {
 				winSize := c.Size()
-				var dockSig *ui.Signal[float32]
-				if cp != nil {
-					dockSig = cp.EnsureComposerDockH()
-				}
 				maxScrollLen := func() s.Length {
-					return s.Px(clampFloatingCardScrollMaxH(winSize.Get().Height, dockSig, 240, ap.AllowCustomInput))
+					return s.Px(clampApprovalCardScrollMaxH(winSize.Get().Height, cp, 240, ap.AllowCustomInput))
 				}
 				scrollWrap := layout.NativeScroll(paneScopedKey(cp, "ask-scroll-"+reqID), st.scroll, layout.NativeScrollOptions{
 					FitContent: true, GuardNested: true, TopInset: 2,
-					BottomInset: func() float32 { return 2 },
+					BottomInset:    func() float32 { return 4 },
+					EdgeFadeColor:  func() s.Color { return pal.Get().Float },
+					EdgeFadeHeight: 18,
 					OnScrollElement: func(sc ui.Element) {
 						sc.Style(s.MaxHeight(maxScrollLen))
 					},
 				}, func() {
-					ui.Column().Style(s.Width(s.Fill), s.Padding(2, 8), s.Gap(2)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(2, 8, 6, 8), s.Gap(2)).Children(func() {
 						for idx, opt := range ap.Options {
 							a.buildAskOptionRow(cp, reqID, idx, opt, isMulti, st, pal)
 						}
@@ -131,6 +129,12 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 				scrollWrap.Style(s.MaxHeight(maxScrollLen))
 			}
 			if ap.AllowCustomInput {
+				if len(ap.Options) > 0 {
+					ui.Box().Style(
+						s.Width(s.Fill), s.Height(1), s.Margin(2, 12, 2, 12),
+						theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Background(cur.LineSoft) }),
+					)
+				}
 				a.buildAskCustomRow(cp, reqID, len(ap.Options), isMulti, st, pal, submitAnswer)
 			}
 			a.buildAskFooter(cp, reqID, pa, ap, st, canSubmitMemo, pal, submitAnswer)
@@ -174,91 +178,105 @@ func (a *view) buildAskHeader(
 	caretCol := cardChevronColor(pal, func() bool { return hdrHovered.Get() || toggleHovered.Get() })
 	metaStyle := approvalCardMetaStyle(pal)
 
-	ui.Row().Key(paneScopedKey(cp, "ask-head-wrap-"+reqID)).Style(s.Width(s.Fill), s.Gap(6), s.Dynamic(func() s.Attr {
+	ui.Column().Key(paneScopedKey(cp, "ask-head-wrap-"+reqID)).Style(s.Width(s.Fill), s.Gap(4), s.Dynamic(func() s.Attr {
 		if collapsedSig.Get() {
-			return s.Of(s.Padding(9, 12, 9, 16), s.Align(s.Center))
+			return s.Padding(9, 12, 9, 16)
 		}
-		return s.Of(s.Padding(10, 12, 3, 16), s.Align(s.Start))
+		return s.Padding(10, 12, 4, 16)
 	})).Children(func() {
-		primitive.ClickableBox(primitive.ClickableBoxSpec{
-			Key:        paneScopedKey(cp, "ask-head-"+reqID),
-			Label:      func() string { return readMsgs().AskUserCardTitle() },
-			Tone:       primitive.ToneBare,
-			Align:      s.Stretch,
-			Expanded:   openReader,
-			ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
-			OnHover:    hdrHovered.Set,
-			OnClick:    toggleCollapse,
-			Children: func(_ primitive.InteractiveState) {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Dynamic(func() s.Attr {
-					if collapsedSig.Get() {
-						return s.Align(s.Center)
-					}
-					return s.Align(s.Start)
-				})).Children(func() {
-					ui.Icon(icons.CircleHelp).Style(s.Width(15), s.Height(15), s.TextColor(palIcon(pal)), s.NoShrink(true), s.When(openReader, s.Margin(2, 0, 0, 0)))
-					ui.Text(func() string {
-						if headline != "" {
-							return headline
-						}
-						return readMsgs().AskUserCardTitle()
-					}).Style(
-						s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.LineHeight(1.4),
-						s.TextColor(palInk(pal)), s.Grow(1), s.MinWidth(0),
-						s.When(collapsedSig.Get, s.SingleLine(true)),
-					)
-				})
-			},
-		})
-		ui.Row().Style(s.NoShrink(true), s.Gap(4), s.Align(s.Center)).Children(func() {
-			if isMulti {
-				ui.Box().Style(s.Padding(1, 6), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						return s.Of(s.Radius(cur.RPill), s.Background(cur.Ink.Alpha(theme.Lerp(0.05, 0.09, cur.DarkMix))))
-					})).Children(func() {
-					ui.Text(func() string {
-						return readMsgs().AskUserMultiBadge()
-					}).Style(s.FontSize(11), s.FontWeight(theme.WeightMedium), s.TextColor(palMuted(pal)), s.SingleLine(true))
-				})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Dynamic(func() s.Attr {
+			if collapsedSig.Get() {
+				return s.Align(s.Center)
 			}
-			renderExtraCountMetaText(readExtra, func(n int) string { return fmt.Sprintf("1/%d", n+1) }, metaStyle)
-			renderExpiryMetaText(expiryReader, metaStyle)
+			return s.Align(s.Start)
+		})).Children(func() {
 			primitive.ClickableBox(primitive.ClickableBoxSpec{
-				Key:        paneScopedKey(cp, "ask-toggle-"+reqID),
-				Tone:       primitive.ToneGhost,
-				Radius:     primitive.RadiusSM,
-				Width:      22,
-				Height:     22,
-				Justify:    s.Center,
-				ShrinkZero: true,
-				Label: func() string {
-					if collapsedSig.Get() {
-						return readMsgs().ApprovalExpandCard()
-					}
-					return readMsgs().ApprovalCollapseCard()
-				},
-				Expanded: openReader,
-				OnHover:  toggleHovered.Set,
-				OnClick:  toggleCollapse,
+				Key:        paneScopedKey(cp, "ask-head-"+reqID),
+				Label:      func() string { return readMsgs().AskUserCardTitle() },
+				Tone:       primitive.ToneBare,
+				Align:      s.Stretch,
+				Expanded:   openReader,
+				ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+				OnHover:    hdrHovered.Set,
+				OnClick:    toggleCollapse,
 				Children: func(_ primitive.InteractiveState) {
-					anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion())
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Dynamic(func() s.Attr {
+						if collapsedSig.Get() {
+							return s.Align(s.Center)
+						}
+						return s.Align(s.Start)
+					})).Children(func() {
+						ui.Icon(icons.CircleHelp).Style(s.Width(15), s.Height(15), s.TextColor(palIcon(pal)), s.NoShrink(true), s.When(openReader, s.Margin(2, 0, 0, 0)))
+						ui.Text(func() string {
+							if headline != "" {
+								return headline
+							}
+							return readMsgs().AskUserCardTitle()
+						}).Style(
+							s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.LineHeight(1.4),
+							s.TextColor(palInk(pal)), s.Grow(1), s.MinWidth(0),
+							s.When(collapsedSig.Get, s.SingleLine(true)),
+						)
+					})
 				},
 			})
-			dismissFn := func() string { return readMsgs().AskUserDismissButton() }
-			action.IconButton(action.IconSpec{
-				Key:      paneScopedKey(cp, "ask-decline-"+reqID),
-				Icon:     icons.Close,
-				Label:    dismissFn,
-				Tooltip:  dismissFn,
-				Size:     22,
-				IconSize: 13,
-				Disabled: func() bool { return disabled },
-				OnClick: func() {
-					if a.host.ResolveAskUser != nil {
-						delete(a.host.askDrafts, reqID)
-						a.host.ResolveAskUser(reqID, statewf.AskUserReply{Declined: true})
-					}
-				},
+			ui.Row().Style(s.NoShrink(true), s.Gap(2), s.Align(s.Center)).Children(func() {
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        paneScopedKey(cp, "ask-toggle-"+reqID),
+					Tone:       primitive.ToneGhost,
+					Radius:     primitive.RadiusSM,
+					Width:      22,
+					Height:     22,
+					Justify:    s.Center,
+					ShrinkZero: true,
+					Label: func() string {
+						if collapsedSig.Get() {
+							return readMsgs().ApprovalExpandCard()
+						}
+						return readMsgs().ApprovalCollapseCard()
+					},
+					Expanded: openReader,
+					OnHover:  toggleHovered.Set,
+					OnClick:  toggleCollapse,
+					Children: func(_ primitive.InteractiveState) {
+						anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion())
+					},
+				})
+				dismissFn := func() string { return readMsgs().AskUserDismissButton() }
+				action.IconButton(action.IconSpec{
+					Key:      paneScopedKey(cp, "ask-decline-"+reqID),
+					Icon:     icons.Close,
+					Label:    dismissFn,
+					Tooltip:  dismissFn,
+					Size:     22,
+					IconSize: 13,
+					Disabled: func() bool { return disabled },
+					OnClick: func() {
+						if a.host.ResolveAskUser != nil {
+							delete(a.host.askDrafts, reqID)
+							a.host.ResolveAskUser(reqID, statewf.AskUserReply{Declined: true})
+						}
+					},
+				})
+			})
+		})
+		// 将多选标签、队列计数与失效倒计时下沉至标题下方独立紧凑副行，避免窄侧栏下挤压标题成竖条。
+		ui.Show(func() bool {
+			return isMulti || (readExtra != nil && readExtra() > 0) || (expiryReader != nil && expiryReader.Get() != "")
+		}, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 23), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				if isMulti {
+					ui.Box().Style(s.Padding(1, 6), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+							return s.Of(s.Radius(cur.RPill), s.Background(cur.Ink.Alpha(theme.Lerp(0.05, 0.09, cur.DarkMix))))
+						})).Children(func() {
+						ui.Text(func() string {
+							return readMsgs().AskUserMultiBadge()
+						}).Style(s.FontSize(11), s.FontWeight(theme.WeightMedium), s.TextColor(palMuted(pal)), s.SingleLine(true))
+					})
+				}
+				renderExtraCountMetaText(readExtra, func(n int) string { return fmt.Sprintf("1/%d", n+1) }, metaStyle)
+				renderExpiryMetaText(expiryReader, metaStyle)
 			})
 		})
 	})
@@ -447,16 +465,39 @@ func askCardDefaultOptionLabel(ap *statewf.AskUserPayload) string {
 	return ""
 }
 
+// clampApprovalCardScrollMaxH 按窗格挂载模式为审批卡与问答卡计算滚动区高度上限：
+// 独立悬浮宿主（FloatingApprovalHost）直接依据底部 composer-dock 总高；
+// 嵌入式子会话（!FloatingApprovalHost）的卡片位于 composer-dock 内部，必须改读不含自身的纯输入卡高度
+// ComposerCardH，从数据流拓扑上彻底杜绝「卡片增高 → dockH 增高 → 上限骤降 → 卡片塌缩」自激震荡。
+func clampApprovalCardScrollMaxH(winH float32, cp *state.ChatPane, ceiling float32, hasCustomRow bool) float32 {
+	if cp != nil && cp.FloatingApprovalHost {
+		return clampFloatingCardScrollMaxH(winH, cp.EnsureComposerDockH(), ceiling, hasCustomRow)
+	}
+	effH := winH
+	var cardSig *ui.Signal[float32]
+	if cp != nil {
+		cardSig = cp.EnsureComposerCardH()
+		if cp.StageH > 0 && (effH <= 0 || cp.StageH < effH) {
+			effH = cp.StageH
+		}
+	}
+	return clampFloatingCardScrollMaxHWithExtra(effH, cardSig, 28, ceiling, hasCustomRow)
+}
+
 // clampFloatingCardScrollMaxH 根据窗口高度与底部输入停靠区动态计算悬浮审批/问答卡滚动区上限，
 // 防止较矮窗口下卡片顶部标题、倒计时与关闭按钮被顶出顶栏之外。
 func clampFloatingCardScrollMaxH(winH float32, dockSig *ui.Signal[float32], ceiling float32, hasCustomRow bool) float32 {
+	return clampFloatingCardScrollMaxHWithExtra(winH, dockSig, 0, ceiling, hasCustomRow)
+}
+
+func clampFloatingCardScrollMaxHWithExtra(winH float32, dockSig *ui.Signal[float32], extraDock float32, ceiling float32, hasCustomRow bool) float32 {
 	if winH <= 0 {
 		return ceiling
 	}
 	dockH := float32(116)
 	if dockSig != nil {
 		if measured := dockSig.Get(); measured > 0.5 {
-			dockH = measured
+			dockH = measured + extraDock
 		}
 	}
 	// 预留顶栏（~44px）+ 卡片标题/底栏与安全边距；含自定义输入行时额外留出 42px。
