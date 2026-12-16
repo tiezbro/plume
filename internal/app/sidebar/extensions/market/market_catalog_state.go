@@ -21,12 +21,11 @@ import (
 
 // CatalogItemState 描述单张市场目录卡片合并市场记录、本机来源与运行态后的生效状态。
 type CatalogItemState struct {
-	Installed    bool
-	Origin       coremarket.PluginOrigin
-	CanUpdate    bool
-	Disabled     bool
-	PendingTrust bool
-	Failed       bool
+	Installed bool
+	Origin    coremarket.PluginOrigin
+	CanUpdate bool
+	Disabled  bool
+	Failed    bool
 }
 
 // ResolveCatalogItemState 合并在线市场 installed.json、ResolvePluginSources 与宿主 PluginMeta，
@@ -72,35 +71,18 @@ func ResolveCatalogItemState(
 		phase := strings.ToLower(strings.TrimSpace(meta.Phase))
 		switch phase {
 		case "faulted", "degraded":
-			if meta.LocalTrustPending {
-				out.PendingTrust = true
-			} else {
-				out.Failed = true
-			}
+			out.Failed = true
 		case "stopped":
-			if meta.LocalTrustPending {
-				out.PendingTrust = true
-			} else if !meta.DesiredEnabled && status != "enabled" {
+			if !meta.DesiredEnabled && status != "enabled" {
 				out.Disabled = true
 			}
 		case "ready", "starting":
-			if meta.LocalTrustPending {
-				out.PendingTrust = true
-			}
 		default:
 			switch status {
 			case "disabled":
 				out.Disabled = true
 			case "unavailable":
-				if meta.LocalTrustPending {
-					out.PendingTrust = true
-				} else {
-					out.Failed = true
-				}
-			case "":
-				if meta.LocalTrustPending {
-					out.PendingTrust = true
-				}
+				out.Failed = true
 			}
 		}
 	}

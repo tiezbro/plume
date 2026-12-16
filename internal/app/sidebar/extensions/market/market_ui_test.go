@@ -601,8 +601,7 @@ func TestLocalUploadInspectFingerprintAndReviewDialogFlow(t *testing.T) {
 		gotApproval.PluginID != "acme.reviewer" ||
 		gotApproval.ManifestSHA256 != wantManSHA ||
 		gotApproval.ArtifactSHA256 != wantArtSHA ||
-		gotApproval.UIAssetsDigest != wantUIDigest ||
-		gotApproval.DevMode {
+		gotApproval.UIAssetsDigest != wantUIDigest {
 		t.Fatalf("确认信任后应回传完整摘要快照并关闭弹窗：calls=%d approval=%+v open=%v", confirmCalls, gotApproval, hub.LocalUpload.Open)
 	}
 

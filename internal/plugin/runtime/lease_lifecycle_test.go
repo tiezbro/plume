@@ -605,10 +605,10 @@ func TestBuiltinContractPluginInMemoryTransportEndToEndAndRefreshSurvival(t *tes
 	dataDir := t.TempDir()
 	pluginID := "plume.contract-e2e"
 
-	// 即便宿主注入 DenySandboxLauncher，内置契约插件经 InMemoryTransport 仍可完整运行。
+	// 即便宿主注入 DenyProcessLauncher，内置契约插件经 InMemoryTransport 仍可完整运行。
 	rt := NewWithConfig(pluginhost.Config{
 		DataDir:  dataDir,
-		Launcher: pluginhost.DenySandboxLauncher{},
+		Launcher: pluginhost.DenyProcessLauncher{},
 	}, func(fn func()) { fn() })
 	t.Cleanup(func() { _ = rt.Close(context.Background()) })
 

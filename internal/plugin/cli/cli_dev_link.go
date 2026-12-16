@@ -1,4 +1,4 @@
-// cli_dev_link.go 实现 plume-plugin 的 dev（构建+校验+原子安装+DevMode 信任登记+可选监听热重载）与 link 子命令。
+// cli_dev_link.go 实现 plume-plugin 的 dev（构建+校验+原子安装至 local-plugins+可选监听热重载）与 link 子命令。
 package plugincli
 
 import (
@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"plume/internal/infra/platform"
-	"plume/internal/plugin/host/trust"
 )
 
 func cmdLink(args []string, stdout io.Writer) error {
@@ -47,7 +46,7 @@ func cmdDev(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("dev", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dataDir := fs.String("data-dir", platform.DefaultDataDir(), "Plume data directory")
-	once := fs.Bool("once", false, "build, check, install and register DevMode trust once then exit")
+	once := fs.Bool("once", false, "build, check and install to local-plugins once then exit")
 	interval := fs.Duration("interval", time.Second, "polling interval for file changes when watching")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -121,36 +120,8 @@ func devSyncOnce(absDir, dataDir string, stdout, stderr io.Writer) (string, erro
 	if err != nil {
 		return "", err
 	}
-
-	cleanDataDir := strings.TrimSpace(dataDir)
-	if cleanDataDir == "" {
-		cleanDataDir = platform.DefaultDataDir()
-	}
-	trustPath := filepath.Join(filepath.Clean(cleanDataDir), "trusted-local.json")
-	store, err := trust.OpenLocalTrustStore(trustPath)
-	if err != nil {
-		return "", fmt.Errorf("打开本机信任表 %s 失败：%w", trustPath, err)
-	}
-	grantedCaps := make([]string, 0, len(sum.Manifest.Capabilities))
-	for _, cg := range sum.Manifest.Capabilities {
-		grantedCaps = append(grantedCaps, string(cg.Name))
-	}
-	sort.Strings(grantedCaps)
-
-	rec := trust.LocalTrustRecord{
-		PluginID:       sum.Manifest.ID,
-		OriginDir:      destDir,
-		ManifestSHA256: sum.ManifestSHA256,
-		ArtifactSHA256: sum.ArtifactSHA256,
-		UIAssetsDigest: sum.UIAssetsDigest,
-		DevMode:        true,
-		GrantedCaps:    grantedCaps,
-	}
-	if err := store.Approve(rec); err != nil {
-		return "", fmt.Errorf("写入本机开发信任记录失败：%w", err)
-	}
-	fmt.Fprintf(stdout, "DEV 已安装 %s@%s 至 %s 并登记 DevMode 信任（%s）\n",
-		sum.Manifest.ID, sum.Manifest.Version, destDir, trustPath)
+	fmt.Fprintf(stdout, "DEV 已安装 %s@%s 至 %s（local-plugins 默认信任）\n",
+		sum.Manifest.ID, sum.Manifest.Version, destDir)
 	return destDir, nil
 }
 

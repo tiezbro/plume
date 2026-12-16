@@ -1,17 +1,14 @@
-// 宿主级回调注册、用户启停（SetUserEnabled）、依赖门控（SetWaitingDeps）、服务冲突诊断、本地信任审批与动态工具同步。
+// 宿主级回调注册、用户启停（SetUserEnabled）、依赖门控（SetWaitingDeps）、服务冲突诊断与动态工具同步。
 package pluginhost
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/plugin/host/capgate"
-	"plume/internal/plugin/host/trust"
 )
 
 // SetCapabilityRouter 动态绑定或替换受控能力下游路由器（经宿主 capgate 统一鉴权与限流）。
@@ -47,7 +44,7 @@ func (h *Host) SetStateSyncCallback(fn func(pluginID string, body pluginapi.Stat
 	storeCallback(h, &h.onStateSync, fn)
 }
 
-// SetDiagnosticCallback 注册宿主后台诊断告警回调（用于本地信任库异常、常驻自启失败与服务冲突诊断）。
+// SetDiagnosticCallback 注册宿主后台诊断告警回调（用于常驻自启失败与服务冲突诊断）。
 func (h *Host) SetDiagnosticCallback(fn func(op, pluginID string, err error)) {
 	storeCallback(h, &h.onDiagnostic, fn)
 }
@@ -259,151 +256,6 @@ func (h *Host) ServiceConflicts() map[string]string {
 		out[svc] = diag
 	}
 	return out
-}
-
-// LocalTrustApproveOptions 描述用户批准本地或开发路径插件指纹信任时的模式选项与防 TOCTOU 快照。
-// AllowDirect 与 DevMode 互斥；Expected* 非空字段须与当前候选目录及三份摘要严格一致，防止审阅后被掉包。
-type LocalTrustApproveOptions struct {
-	DevMode          bool
-	AllowDirect      bool
-	ExpectedDir      string
-	ExpectedManifest string
-	ExpectedArtifact string
-	ExpectedUIAssets string
-}
-
-// ApproveLocalTrust 在用户显式审阅权限与指纹后将本地/开发插件写入 trusted-local.json 并刷新目录使其就绪。
-func (h *Host) ApproveLocalTrust(ctx context.Context, pluginID string, opts LocalTrustApproveOptions) error {
-	if h == nil || h.closed.Load() {
-		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
-	}
-	if h.localTrust == nil {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "local trust store is not configured")
-	}
-	if opts.AllowDirect && opts.DevMode {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "direct execution cannot be combined with devMode")
-	}
-	id := strings.TrimSpace(pluginID)
-	if id == "" {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "plugin id is required")
-	}
-
-	h.mu.RLock()
-	ep := h.externals[id]
-	h.mu.RUnlock()
-	if ep == nil {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin not found")
-	}
-
-	ep.mu.Lock()
-	cand := ep.current
-	if cand == nil {
-		ep.mu.Unlock()
-		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin candidate not found")
-	}
-	snap := *cand
-	ep.mu.Unlock()
-
-	if snap.Origin != OriginLocal && snap.Origin != OriginEnvPath {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "local trust approval only applies to local or env plugins")
-	}
-	if snap.Manifest.ID == "" || snap.ManifestSHA256 == "" {
-		code := snap.DisabledCode
-		if code == "" {
-			code = pluginapi.CodeUntrusted
-		}
-		return pluginapi.NewError(code, "plugin manifest failed validation and cannot be approved")
-	}
-	if snap.Manifest.EffectiveExecution() == pluginapi.ExecutionDirect && !opts.AllowDirect {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "direct execution plugin requires explicit AllowDirect approval")
-	}
-
-	artifactSHA := snap.ArtifactSHA256
-	if artifactSHA == "" {
-		_, sha, err := trust.VerifyArtifactFile(snap.DirPath, snap.Manifest)
-		if err != nil {
-			return err
-		}
-		artifactSHA = sha
-	}
-	uiDigest := snap.UIAssetsDigest
-	if uiDigest == "" && len(snap.Manifest.UIAssets) > 0 {
-		d, err := trust.VerifyUIAssets(snap.DirPath, snap.Manifest.UIAssets)
-		if err != nil {
-			return err
-		}
-		uiDigest = d
-	}
-	if err := verifyLocalApproveSnapshot(snap.DirPath, snap.ManifestSHA256, artifactSHA, uiDigest, opts); err != nil {
-		return err
-	}
-
-	granted := make([]string, 0, len(snap.Manifest.Capabilities))
-	for _, cg := range snap.Manifest.Capabilities {
-		granted = append(granted, string(cg.Name))
-	}
-	rec := trust.LocalTrustRecord{
-		PluginID:       snap.ID,
-		OriginDir:      snap.DirPath,
-		ManifestSHA256: snap.ManifestSHA256,
-		ArtifactSHA256: artifactSHA,
-		UIAssetsDigest: uiDigest,
-		DevMode:        opts.DevMode,
-		AllowDirect:    opts.AllowDirect,
-		GrantedCaps:    granted,
-		ApprovedAt:     h.clock.Now().UTC().Format(time.RFC3339),
-	}
-	if err := h.localTrust.Approve(rec); err != nil {
-		return err
-	}
-	_, err := h.Refresh(ctx)
-	return err
-}
-
-func verifyLocalApproveSnapshot(dirPath, manifestSHA, artifactSHA, uiDigest string, opts LocalTrustApproveOptions) error {
-	if wantDir := strings.TrimSpace(opts.ExpectedDir); wantDir != "" && !sameLocalApproveDir(wantDir, dirPath) {
-		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
-	}
-	if wantMan := strings.TrimSpace(opts.ExpectedManifest); wantMan != "" && !strings.EqualFold(wantMan, manifestSHA) {
-		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
-	}
-	if wantArt := strings.TrimSpace(opts.ExpectedArtifact); wantArt != "" && !strings.EqualFold(wantArt, artifactSHA) {
-		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
-	}
-	if wantUI := strings.TrimSpace(opts.ExpectedUIAssets); wantUI != "" && !strings.EqualFold(wantUI, uiDigest) {
-		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
-	}
-	return nil
-}
-
-func sameLocalApproveDir(want, got string) bool {
-	cleanWant := filepath.Clean(strings.TrimSpace(want))
-	cleanGot := filepath.Clean(strings.TrimSpace(got))
-	if cleanWant == cleanGot {
-		return true
-	}
-	realWant, err1 := filepath.EvalSymlinks(cleanWant)
-	realGot, err2 := filepath.EvalSymlinks(cleanGot)
-	return err1 == nil && err2 == nil && filepath.Clean(realWant) == filepath.Clean(realGot)
-}
-
-// RevokeLocalTrust 撤销指定本地/开发插件的指纹信任并立即刷新宿主回收其运行实例。
-func (h *Host) RevokeLocalTrust(ctx context.Context, pluginID string) error {
-	if h == nil || h.closed.Load() {
-		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
-	}
-	if h.localTrust == nil {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "local trust store is not configured")
-	}
-	id := strings.TrimSpace(pluginID)
-	if id == "" {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "plugin id is required")
-	}
-	if err := h.localTrust.Revoke(id); err != nil {
-		return err
-	}
-	_, err := h.Refresh(ctx)
-	return err
 }
 
 func (h *Host) applyToolsSync(pluginID string, inst *runningInstance, tools []pluginapi.ToolDef) {

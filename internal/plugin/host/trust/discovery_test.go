@@ -165,7 +165,7 @@ func TestDiscoverPluginRootsPriorityShadowsAndDirectEnvDir(t *testing.T) {
 	}
 }
 
-func TestDiscoverPluginRootsLocalTrustAndNodeRuntime(t *testing.T) {
+func TestDiscoverPluginRootsLocalAndEnvDefaultTrustAndNodeRuntime(t *testing.T) {
 	base := t.TempDir()
 	localRoot := filepath.Join(base, "local-plugins")
 	localDir := filepath.Join(localRoot, "vendor.localdirect")
@@ -183,28 +183,22 @@ func TestDiscoverPluginRootsLocalTrustAndNodeRuntime(t *testing.T) {
 		map[string][]byte{"ui/index.html": []byte("<div>ok</div>")},
 	)
 	manifestSHA := sha256HexBytes(rawManifest)
+	policy := TrustPolicy{}
 
-	store, err := OpenLocalTrustStore(filepath.Join(base, "trusted-local.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy := TrustPolicy{LocalTrust: store}
-
-	// 0) OriginLocal 无需信任表记录，完整性校验通过后直接启用。
+	// 1) OriginLocal 默认信任，清单与资产 SHA-256 核验通过后直接启用。
 	gotLocal, err := DiscoverPluginRoots([]PluginRoot{{Origin: OriginLocal, Dir: localRoot}}, NewVerifier(), policy, pluginapi.V2_0Range, CurrentPlatform())
 	if err != nil || len(gotLocal) != 1 {
 		t.Fatalf("DiscoverPluginRoots(OriginLocal) failed: len=%d err=%v", len(gotLocal), err)
 	}
 	lp := gotLocal[0]
-	if lp.Disabled() || !lp.LocalTrusted || !lp.LocalDevMode || lp.LocalTrustPending ||
+	if lp.Disabled() || !lp.LocalTrusted || !lp.Unsigned ||
 		lp.ArtifactSHA256 != localArtSHA || lp.UIAssetsDigest != localUIDigest ||
 		lp.Generation != localManSHA+":"+localArtSHA+":"+localUIDigest {
 		t.Fatalf("expected OriginLocal plugin enabled directly, got %+v", lp)
 	}
 
+	// 2) OriginEnvPath 与 OriginLocal 一致默认信任，完成完整性校验后直接启用。
 	roots := []PluginRoot{{Origin: OriginEnvPath, Dir: envRoot}}
-
-	// 1) OriginEnvPath 未审批前：处于 LocalTrustPending，保留解析后的清单与摘要以供权限审阅界面展示。
 	got, err := DiscoverPluginRoots(roots, NewVerifier(), policy, pluginapi.V2_0Range, CurrentPlatform())
 	if err != nil {
 		t.Fatalf("DiscoverPluginRoots failed: %v", err)
@@ -213,31 +207,8 @@ func TestDiscoverPluginRootsLocalTrustAndNodeRuntime(t *testing.T) {
 		t.Fatalf("expected 1 plugin, got %d", len(got))
 	}
 	p := got[0]
-	if !p.Disabled() || p.DisabledCode != pluginapi.CodeUntrusted || !p.LocalTrustPending ||
-		!strings.Contains(p.DisabledReason, LocalTrustReasonRequired) {
-		t.Fatalf("expected pending local approval, got %+v", p)
-	}
-	if p.Manifest.ID != "vendor.nodeui" || p.ArtifactSHA256 != artSHA || p.UIAssetsDigest != uiDigest {
-		t.Fatalf("expected metadata preserved for approval prompt, got %+v", p)
-	}
-
-	// 2) 审批通过后重新发现：启用，LocalTrusted=true，含 Node 产物与 UI 摘要。
-	if err := store.Approve(LocalTrustRecord{
-		PluginID:       "vendor.nodeui",
-		OriginDir:      pluginDir,
-		ManifestSHA256: manifestSHA,
-		ArtifactSHA256: artSHA,
-		UIAssetsDigest: uiDigest,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	got, err = DiscoverPluginRoots(roots, NewVerifier(), policy, pluginapi.V2_0Range, CurrentPlatform())
-	if err != nil {
-		t.Fatalf("DiscoverPluginRoots after approve failed: %v", err)
-	}
-	p = got[0]
-	if p.Disabled() || !p.LocalTrusted || p.LocalTrustPending || p.Artifact.Path != "dist/index.mjs" || p.UIAssetsDigest != uiDigest {
-		t.Fatalf("expected enabled local node plugin, got %+v", p)
+	if p.Disabled() || !p.LocalTrusted || !p.Unsigned || p.Artifact.Path != "dist/index.mjs" || p.UIAssetsDigest != uiDigest {
+		t.Fatalf("expected enabled env node plugin, got %+v", p)
 	}
 	if wantGen := manifestSHA + ":" + artSHA + ":" + uiDigest; p.Generation != wantGen {
 		t.Fatalf("generation mismatch: got=%q want=%q", p.Generation, wantGen)

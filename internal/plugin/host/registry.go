@@ -1,4 +1,4 @@
-// Package pluginhost 实现原生插件统一宿主（多目录发现、双轨验签与本地指纹授权、私有 staging、四通道并发进程生命周期与 60Hz UI 合批）。
+// Package pluginhost 实现原生插件统一宿主（多目录发现、市场验签与本地默认信任、私有 staging、四通道并发进程生命周期与 60Hz UI 合批）。
 // 本文件承载 Host 核心定义、透明子包类型导出与构造入口 New。
 package pluginhost
 
@@ -28,7 +28,6 @@ type (
 	UIBatchConfig     = uibatch.UIBatchConfig
 	UIBatch           = uibatch.UIBatch
 	PluginOrigin      = trust.PluginOrigin
-	TrustSource       = trust.TrustSource
 	PluginRoot        = trust.PluginRoot
 	PluginStatus      = trust.PluginStatus
 	RuntimePhase      = trust.RuntimePhase
@@ -40,8 +39,6 @@ type (
 	TrustPolicy       = trust.TrustPolicy
 	VerifiedManifest  = trust.VerifiedManifest
 	Verifier          = trust.Verifier
-	LocalTrustRecord  = trust.LocalTrustRecord
-	LocalTrustStore   = trust.LocalTrustStore
 	CapabilityRouter  = capgate.Router
 	CallerIdentity    = capgate.CallerIdentity
 	CapabilityRequest = capgate.Request
@@ -50,49 +47,40 @@ type (
 )
 
 const (
-	OriginBuiltin                 = trust.OriginBuiltin
-	OriginEnvPath                 = trust.OriginEnvPath
-	OriginLocal                   = trust.OriginLocal
-	OriginMarket                  = trust.OriginMarket
-	TrustSourceOfficialKey        = trust.TrustSourceOfficialKey
-	TrustSourceLocalFingerprint   = trust.TrustSourceLocalFingerprint
-	TrustSourceSandboxDefault     = trust.TrustSourceSandboxDefault
-	StatusEnabled                 = trust.StatusEnabled
-	StatusDisabled                = trust.StatusDisabled
-	PhaseStopped                  = trust.PhaseStopped
-	PhaseStarting                 = trust.PhaseStarting
-	PhaseReady                    = trust.PhaseReady
-	PhaseDegraded                 = trust.PhaseDegraded
-	PhaseFaulted                  = trust.PhaseFaulted
-	MaxBinaryBytes                = trust.MaxBinaryBytes
-	DevAllowUnsignedEnv           = trust.DevAllowUnsignedEnv
-	LocalTrustReasonRequired      = trust.LocalTrustReasonRequired
-	LocalTrustReasonDigestChanged = trust.LocalTrustReasonDigestChanged
-	MaxTotalPendingUIBytes        = uibatch.MaxTotalPendingUIBytes
+	OriginBuiltin          = trust.OriginBuiltin
+	OriginEnvPath          = trust.OriginEnvPath
+	OriginLocal            = trust.OriginLocal
+	OriginMarket           = trust.OriginMarket
+	StatusEnabled          = trust.StatusEnabled
+	StatusDisabled         = trust.StatusDisabled
+	PhaseStopped           = trust.PhaseStopped
+	PhaseStarting          = trust.PhaseStarting
+	PhaseReady             = trust.PhaseReady
+	PhaseDegraded          = trust.PhaseDegraded
+	PhaseFaulted           = trust.PhaseFaulted
+	MaxBinaryBytes         = trust.MaxBinaryBytes
+	DevAllowUnsignedEnv    = trust.DevAllowUnsignedEnv
+	MaxTotalPendingUIBytes = uibatch.MaxTotalPendingUIBytes
 )
 
 var (
-	NewUIBatch             = uibatch.NewUIBatch
-	CurrentPlatform        = trust.CurrentPlatform
-	NewVerifier            = trust.NewVerifier
-	SignManifest           = trust.SignManifest
-	ReleaseTrustPolicy     = trust.ReleasePolicy
-	OpenLocalTrustStore    = trust.OpenLocalTrustStore
-	IsLocalTrustPendingErr = trust.IsLocalTrustPendingErr
+	NewUIBatch         = uibatch.NewUIBatch
+	CurrentPlatform    = trust.CurrentPlatform
+	NewVerifier        = trust.NewVerifier
+	SignManifest       = trust.SignManifest
+	ReleaseTrustPolicy = trust.ReleasePolicy
 )
 
-// Config 配置插件宿主根路径、多目录优先级来源、双轨信任策略、能力网关、隔离启动器、时钟与生命周期预算。
+// Config 配置插件宿主根路径、多目录优先级来源、验签策略、能力网关、子进程启动器、时钟与生命周期预算。
 type Config struct {
 	DataDir             string
 	PluginsDir          string
 	PluginRoots         []PluginRoot
 	StagingDir          string
 	TrustPolicy         TrustPolicy
-	LocalTrust          *trust.LocalTrustStore
 	CapabilityRouter    capgate.Router
 	CapabilityQuota     capgate.QuotaConfig
-	Launcher            SandboxLauncher
-	DirectLauncher      SandboxLauncher
+	Launcher            ProcessLauncher
 	Clock               Clock
 	UIBatch             *UIBatch
 	HostAPI             pluginapi.VersionRange
@@ -162,7 +150,6 @@ type externalPlugin struct {
 	startingKeyID       string
 	startingUnsigned    bool
 	startingLocalTrust  bool
-	startingExecution   pluginapi.ExecutionMode
 	startingDirPath     string
 	startingManifestSHA string
 	startingArtifactSHA string
@@ -180,7 +167,6 @@ func (p *externalPlugin) clearStartingLocked() {
 	p.startingKeyID = ""
 	p.startingUnsigned = false
 	p.startingLocalTrust = false
-	p.startingExecution = ""
 	p.startingDirPath = ""
 	p.startingManifestSHA = ""
 	p.startingArtifactSHA = ""
@@ -218,17 +204,15 @@ func (r hostDynamicRouter) Invoke(ctx context.Context, req capgate.Request) (jso
 // Host 是 Plume v2 外部插件四通道并发调度与生命周期宿主。
 // 唯一合法锁序：Host.mu (L1) → externalPlugin.mu (L2) → runningInstance.mu (L3) → transport/uiBatch (L4)。
 type Host struct {
-	cfg            Config
-	verifier       Verifier
-	launcher       SandboxLauncher
-	directLauncher SandboxLauncher
-	clock          Clock
-	uiBatch        *UIBatch
-	steward        *steward.Controller
-	localTrust     *trust.LocalTrustStore
-	capGate        *capgate.Gate
-	lifeCtx        context.Context
-	lifeCancel     context.CancelFunc
+	cfg        Config
+	verifier   Verifier
+	launcher   ProcessLauncher
+	clock      Clock
+	uiBatch    *UIBatch
+	steward    *steward.Controller
+	capGate    *capgate.Gate
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
 
 	cbMu               sync.RWMutex
 	capRouter          capgate.Router
@@ -272,7 +256,7 @@ type Host struct {
 	totalRestarts   atomic.Uint64
 }
 
-// New 构造 v2 插件宿主。未指定 Launcher 或 DirectLauncher 时固定使用拒绝型 DenySandboxLauncher，绝不以普通进程降级运行外部插件。
+// New 构造 v2 插件宿主。未指定 Launcher 时固定使用拒绝型 DenyProcessLauncher，绝不隐式启动未配置启动器的外部进程。
 func New(cfg Config) *Host {
 	if len(cfg.PluginRoots) == 0 {
 		switch {
@@ -295,29 +279,8 @@ func New(cfg Config) *Host {
 	if cfg.StagingDir == "" && cfg.DataDir != "" {
 		cfg.StagingDir = filepath.Join(cfg.DataDir, ".plugin-staging")
 	}
-	if cfg.LocalTrust != nil {
-		if cfg.TrustPolicy.LocalTrust == nil {
-			cfg.TrustPolicy.LocalTrust = cfg.LocalTrust
-		}
-	} else if cfg.TrustPolicy.LocalTrust != nil {
-		cfg.LocalTrust = cfg.TrustPolicy.LocalTrust
-	} else if cfg.DataDir != "" {
-		store, err := trust.OpenLocalTrustStore(filepath.Join(cfg.DataDir, "trusted-local.json"))
-		if err != nil {
-			log.Printf("plugin host open local trust store failed: %v", err)
-			if cfg.OnDiagnostic != nil {
-				cfg.OnDiagnostic("local_trust_open", "", err)
-			}
-		} else {
-			cfg.LocalTrust = store
-			cfg.TrustPolicy.LocalTrust = store
-		}
-	}
 	if cfg.Launcher == nil {
-		cfg.Launcher = DenySandboxLauncher{}
-	}
-	if cfg.DirectLauncher == nil {
-		cfg.DirectLauncher = DenySandboxLauncher{}
+		cfg.Launcher = DenyProcessLauncher{}
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = uibatch.RealClock{}
@@ -367,11 +330,9 @@ func New(cfg Config) *Host {
 		cfg:                cfg,
 		verifier:           NewVerifier(),
 		launcher:           cfg.Launcher,
-		directLauncher:     cfg.DirectLauncher,
 		clock:              cfg.Clock,
 		uiBatch:            cfg.UIBatch,
 		steward:            steward.New(),
-		localTrust:         cfg.LocalTrust,
 		lifeCtx:            lifeCtx,
 		lifeCancel:         lifeCancel,
 		capRouter:          cfg.CapabilityRouter,

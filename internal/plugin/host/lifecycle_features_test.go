@@ -430,29 +430,10 @@ func TestRestartPluginOnDemandAndOnStartup(t *testing.T) {
 	}
 }
 
-func TestNodeBinaryResolverContextInterruptedByHostCloseAndLocalTrustDiagnostic(t *testing.T) {
+func TestNodeBinaryResolverContextInterruptedByHostClose(t *testing.T) {
 	pub, priv := generateTestKeypair(t)
 
-	// 1. trusted-local.json 打开失败（目录占位非普通文件）必须通过诊断回调上报，绝不静默丢弃。
-	badDataDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(badDataDir, "trusted-local.json"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	gotTrustDiag := false
-	badHost := New(Config{
-		DataDir: badDataDir,
-		OnDiagnostic: func(op, _ string, err error) {
-			if op == "local_trust_open" && err != nil {
-				gotTrustDiag = true
-			}
-		},
-	})
-	_ = badHost.Close(context.Background())
-	if !gotTrustDiag {
-		t.Fatal("expected local_trust_open diagnostic when OpenLocalTrustStore fails")
-	}
-
-	// 2. NodeBinaryResolver(ctx) 必须透传启动 startCtx，Host.Close() 可即时打断阻塞下载。
+	// NodeBinaryResolver(ctx) 必须透传启动 startCtx，Host.Close() 可即时打断阻塞下载。
 	dataDir := t.TempDir()
 	pluginsDir := filepath.Join(dataDir, "plugins")
 	installSignedNodePlugin(t, filepath.Join(pluginsDir, "vendor.node"), "vendor.node", "k1", priv)

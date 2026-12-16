@@ -188,10 +188,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 ---
 
-## 5. 必须遵守的沙箱与协议红线
+## 5. 必须遵守的协议与安全红线
 
 1. **绝不向 `stdout` 写日志**：`stdout` 专用于单行紧凑 LF JSON-RPC v2 帧（单帧 ≤ 1 MiB、JSON 深度 ≤ 16），所有调试输出必须走 `ctx.log(...)` 或 `stderr`。
-2. **OS 硬沙箱断网**：插件子进程在 macOS Seatbelt / Linux `bwrap`+seccomp / Windows AppContainer 中默认断网，严禁在子进程内直连外网 Socket；所有 HTTP(S) 请求必须声明 `net.fetch` 及精确域名白名单，经 `run.fetch(...)` 由宿主代发。
+2. **优先走宿主受控能力网关**：外部插件由宿主经不可变 staging 与环境净化受控启动；对外 HTTP(S) 请求建议优先声明 `net.fetch` 及精确域名白名单并经 `run.fetch(...)` 发起，自动复用宿主抗 SSRF、脱敏与统一代理策略。
 3. **工作区文件乐观 CAS**：写工作区文件必须走 `run.workspace.fileReadLock(path)` 获取 `stamp` 后再 `run.workspace.fileCommit({ path, content, expectedStamp: stamp })`，避免跨进程竞态覆盖。
 4. **敏感凭据加密存储**：API Token 等密钥必须经 `run.secrets.seal` 加密后存入 `settings`，使用时经 `run.secrets.unseal` 解密，严禁明文落盘。
 5. **最小权限原则**：`capabilities` 仅声明实际需要的能力与域名；默认使用 `activation: { mode: "onDemand" }`，仅在跨会话观察、供应商源或后台守护任务时申请 `onStartup`。
@@ -216,6 +216,6 @@ Plume 启动时会自动在动态数据目录 `<DataDir>/bin/plume-plugin` 生�
 4. **严格静态校验**：
    - `<DataDir>/bin/plume-plugin check .`（核验 `manifest.json` v2 Schema、产物与 `uiAssets` SHA-256、`dist/build.json` 与目录无软链）。
 5. **本地安装与热加载验证**：
-   - `<DataDir>/bin/plume-plugin install .`（原子安装至 `<DataDir>/local-plugins/<id>`；随后在 Plume 权限审阅对话框确认授权即可立即启用）。
+   - `<DataDir>/bin/plume-plugin install .`（原子安装至 `<DataDir>/local-plugins/<id>`；本地目录无签名时经清单与 SHA-256 校验默认信任，自动热加载生效）。
    - 迭代调试可使用 `<DataDir>/bin/plume-plugin dev .` 或 `export PLUME_PLUGIN_PATHS="<绝对路径>"`。
    - 准备公开发布到市场时再使用 `<DataDir>/bin/plume-plugin sign` 与 `<DataDir>/bin/plume-plugin pack`。

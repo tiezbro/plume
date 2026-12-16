@@ -1,5 +1,5 @@
-// direct_baseenv_test.go 验证 DirectLauncher 注入自定义 BaseEnv 时生效且仍强制经过敏感键净化与回环 NO_PROXY 硬化。
-package sandbox
+// launcher_baseenv_test.go 验证 Launcher 注入自定义 BaseEnv 时生效且仍强制经过敏感键净化与回环 NO_PROXY 硬化。
+package launcher
 
 import (
 	"bytes"
@@ -13,17 +13,17 @@ import (
 	pluginhost "plume/internal/plugin/host"
 )
 
-func TestDirectLauncherCustomBaseEnvInjectedAndSanitized(t *testing.T) {
-	probeBin := buildDirectProbeBytes(t)
+func TestLauncherCustomBaseEnvInjectedAndSanitized(t *testing.T) {
+	probeBin := buildProbeBytes(t)
 	stagedBin := stageProbeCopy(t, probeBin)
 	tempDir := t.TempDir()
 
 	var ctxSeen bool
-	launcher := &DirectLauncher{
+	l := &Launcher{
 		BaseEnv: func(ctx context.Context) []string {
 			ctxSeen = ctx != nil
 			return []string{
-				directProbeModeEnv + "=inspect",
+				probeModeEnv + "=inspect",
 				"PATH=/custom/login/bin:/usr/bin",
 				"HTTPS_PROXY=http://login-proxy.example.com:8080",
 				"LOGIN_SHELL_API_KEY=from-login-shell",
@@ -37,7 +37,7 @@ func TestDirectLauncherCustomBaseEnvInjectedAndSanitized(t *testing.T) {
 		},
 	}
 
-	child, err := launcher.Launch(context.Background(), pluginhost.VerifiedImage{
+	child, err := l.Launch(context.Background(), pluginhost.VerifiedImage{
 		PluginID:   "com.plumeai.acp",
 		Generation: "g-baseenv",
 		Runtime:    pluginapi.RuntimeNativeBin,
@@ -50,7 +50,7 @@ func TestDirectLauncherCustomBaseEnvInjectedAndSanitized(t *testing.T) {
 		Locale:     "zh-Hans",
 	})
 	if err != nil {
-		t.Fatalf("DirectLauncher with custom BaseEnv failed: %v", err)
+		t.Fatalf("Launcher with custom BaseEnv failed: %v", err)
 	}
 	outBytes, _ := io.ReadAll(child.Stdout())
 	errBytes, _ := io.ReadAll(child.Stderr())

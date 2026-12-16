@@ -1,4 +1,4 @@
-// 外部插件单飞按需冷启动、不可变 staging、双轨运行时隔离拉起与 v2 hello 并发度握手编排。
+// 外部插件单飞按需冷启动、不可变 staging、子进程拉起与 v2 hello 并发度握手编排。
 package pluginhost
 
 import (
@@ -159,7 +159,7 @@ func (p *externalPlugin) runSingleflightStart(
 		}
 	}()
 
-	// 2. 登记在途取消句柄与身份；内置契约插件走 InMemoryTransport，其余外部候选 100% 强制走 staging + SandboxLauncher。
+	// 2. 登记在途取消句柄与身份；内置契约插件走 InMemoryTransport，其余外部候选 100% 强制走 staging + ProcessLauncher。
 	if cerr := p.claimStartingCandidate(snap, startCancel, startDone, isProbe); cerr != nil {
 		return nil, cerr
 	}
@@ -185,7 +185,7 @@ func (p *externalPlugin) runSingleflightStart(
 			return nil, serr
 		}
 
-		// 3. 按需解析托管 Node 可执行路径、准备隔离目录并派生沙箱子进程。
+		// 3. 按需解析托管 Node 可执行路径、准备临时/数据目录并派生外部子进程。
 		nodeBinPath, nerr := p.resolveManagedNodeBinary(callerCtx, callCtx, startCtx, img, startDone, isProbe)
 		if nerr != nil {
 			return nil, nerr
@@ -293,7 +293,6 @@ func (p *externalPlugin) claimStartingCandidate(
 	p.startingKeyID = snap.KeyID
 	p.startingUnsigned = snap.Unsigned
 	p.startingLocalTrust = snap.LocalTrusted
-	p.startingExecution = effectiveCandidateExecution(&snap)
 	p.startingDirPath = snap.DirPath
 	p.startingManifestSHA = snap.ManifestSHA256
 	p.startingArtifactSHA = snap.ArtifactSHA256

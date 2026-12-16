@@ -1,4 +1,4 @@
-// direct_env_test.go 验证 Windows 直跑基础环境合并注册表最新 PATH 与 API Key 并保留安静变量与大小写去重。
+// direct_env_test.go 验证 Windows 外部插件基础环境合并注册表最新 PATH 与 API Key 并保留安静变量与大小写去重。
 package pluginruntime
 
 import (
@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestMergeWindowsDirectBaseEnv(t *testing.T) {
+func TestMergeWindowsBaseEnv(t *testing.T) {
 	cmdEnv := []string{
 		"PATH=C:\\OldBin;C:\\Plume\\rg",
 		"TERM=dumb",
@@ -20,7 +20,7 @@ func TestMergeWindowsDirectBaseEnv(t *testing.T) {
 		"NEW_REG_TOKEN=reg-val",
 	}
 
-	merged := mergeWindowsDirectBaseEnv(cmdEnv, freshEnv)
+	merged := mergeWindowsBaseEnv(cmdEnv, freshEnv)
 	kv := make(map[string]string, len(merged))
 	seenUpper := make(map[string]int, len(merged))
 	for _, entry := range merged {
@@ -48,7 +48,7 @@ func TestMergeWindowsDirectBaseEnv(t *testing.T) {
 	}
 
 	// freshEnv 为空时直接保留原 cmdEnv。
-	if got := mergeWindowsDirectBaseEnv(cmdEnv, nil); len(got) != len(cmdEnv) {
+	if got := mergeWindowsBaseEnv(cmdEnv, nil); len(got) != len(cmdEnv) {
 		t.Fatalf("empty freshEnv should return cmdEnv unchanged, got %v", got)
 	}
 }

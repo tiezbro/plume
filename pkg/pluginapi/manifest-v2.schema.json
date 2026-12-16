@@ -39,7 +39,6 @@
       }
     },
     "runtime": { "enum": ["node", "native-bin"] },
-    "execution": { "enum": ["sandbox", "direct"] },
     "artifacts": {
       "type": "object",
       "minProperties": 1,

@@ -556,11 +556,6 @@ func TestForceKillRetiredAndActiveOnDisableRevokeTamperUninstall(t *testing.T) {
 			if _, err := host.Refresh(context.Background()); err != nil {
 				t.Fatalf("Refresh v1 failed: %v", err)
 			}
-			if tc.localMode {
-				if err := host.ApproveLocalTrust(context.Background(), "demo.kill", LocalTrustApproveOptions{DevMode: true}); err != nil {
-					t.Fatalf("ApproveLocalTrust v1 failed: %v", err)
-				}
-			}
 
 			// 启动 v1.0.0 长回合 t1。
 			t1Err := make(chan error, 1)

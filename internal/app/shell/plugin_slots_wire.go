@@ -79,27 +79,24 @@ func mapPluginOverview(e pluginruntime.PluginEntry, engines []stateplugins.Plugi
 		}
 	}
 	return stateplugins.PluginOverview{
-		ID:                e.ID,
-		Name:              name,
-		Desc:              e.Description,
-		Version:           e.Version,
-		Origin:            e.Origin,
-		Runtime:           e.Runtime,
-		Execution:         e.Execution,
-		TrustSource:       e.TrustSource,
-		Source:            src,
-		Category:          cat,
-		Icon:              icon,
-		Status:            mapPluginStatus(e.Status),
-		DesiredEnabled:    e.DesiredEnabled,
-		Phase:             e.Phase,
-		Reason:            e.Reason,
-		CanDisable:        e.CanDisable,
-		HasSettings:       e.HasSettings || hasInlineSettings,
-		LocalTrustPending: e.LocalTrustPending,
-		ToolCount:         e.ToolCount,
-		Capabilities:      append([]string(nil), e.Capabilities...),
-		Engines:           engines,
+		ID:             e.ID,
+		Name:           name,
+		Desc:           e.Description,
+		Version:        e.Version,
+		Origin:         e.Origin,
+		Runtime:        e.Runtime,
+		Source:         src,
+		Category:       cat,
+		Icon:           icon,
+		Status:         mapPluginStatus(e.Status),
+		DesiredEnabled: e.DesiredEnabled,
+		Phase:          e.Phase,
+		Reason:         e.Reason,
+		CanDisable:     e.CanDisable,
+		HasSettings:    e.HasSettings || hasInlineSettings,
+		ToolCount:      e.ToolCount,
+		Capabilities:   append([]string(nil), e.Capabilities...),
+		Engines:        engines,
 	}
 }
 
@@ -471,8 +468,6 @@ func (a *app) settingsDialogPluginSlots() *setdialog.PluginSlotsHost {
 		HasChildOverlay:    func(pluginID string) bool { return a.extUI.HasSettingsChildOverlay(pluginID) },
 		BuildSettings:      a.buildPluginSettings,
 		SettingsNavEntries: a.pluginSettingsNavEntries,
-		ApproveLocalDirect: a.approveLocalDirect,
-		RevokeLocalTrust:   func(pluginID string) error { return a.revokeLocalTrust(a.lifecycleCtx(), pluginID) },
 	}
 }
 

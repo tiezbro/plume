@@ -17,7 +17,6 @@ func writeEngineManifestPluginDir(
 	pluginDir, id string,
 	apiRange pluginapi.VersionRange,
 	engines []pluginapi.EngineDecl,
-	execution pluginapi.ExecutionMode,
 ) []byte {
 	t.Helper()
 	bundle := []byte("export default {};\n")
@@ -35,7 +34,6 @@ func writeEngineManifestPluginDir(
 		DisplayName:     "Engine Fixture " + id,
 		API:             apiRange,
 		Runtime:         pluginapi.RuntimeNode,
-		Execution:       execution,
 		Artifacts: map[string]pluginapi.Artifact{
 			"any": {
 				Path:   "dist/index.mjs",
@@ -60,10 +58,6 @@ func TestExternalEnginePluginRequiresAPI23(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	thirdPub, thirdPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	base := t.TempDir()
 	marketRoot := filepath.Join(base, "market")
@@ -73,16 +67,9 @@ func TestExternalEnginePluginRequiresAPI23(t *testing.T) {
 	policy := TrustPolicy{
 		Keys: []TrustedKey{
 			{
-				KeyID:                "k-official",
-				PublicKey:            officialPub,
-				AllowedPrefixes:      []string{"com.plumeai"},
-				AllowDirectExecution: true,
-			},
-			{
-				KeyID:                "k-third",
-				PublicKey:            thirdPub,
-				AllowedPrefixes:      []string{"com.third"},
-				AllowDirectExecution: false,
+				KeyID:           "k-official",
+				PublicKey:       officialPub,
+				AllowedPrefixes: []string{"com.plumeai"},
 			},
 		},
 	}
@@ -97,7 +84,7 @@ func TestExternalEnginePluginRequiresAPI23(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(marketRoot, "com.plumeai."+tc.name)
-			raw := writeEngineManifestPluginDir(t, dir, "com.plumeai."+tc.name, tc.api, engines, "")
+			raw := writeEngineManifestPluginDir(t, dir, "com.plumeai."+tc.name, tc.api, engines)
 			sig, serr := SignManifest(raw, "k-official", officialPriv)
 			if serr != nil {
 				t.Fatal(serr)
@@ -109,28 +96,15 @@ func TestExternalEnginePluginRequiresAPI23(t *testing.T) {
 			_, badErr := VerifyForOrigin(OriginMarket, dir, raw, flipSigByte(t, sig), policy)
 			assertPluginErr(t, badErr, pluginapi.CodeUntrusted, "")
 
-			// 无签名 OriginLocal 旧引擎直接返 CodeIncompatible（而非 LocalTrustPending）。
+			// 无签名 OriginLocal 旧引擎同样返 CodeIncompatible。
 			_, locErr := VerifyForOrigin(OriginLocal, dir, raw, nil, policy)
 			assertPluginErr(t, locErr, pluginapi.CodeIncompatible, "")
-			if IsLocalTrustPendingErr(locErr) {
-				t.Fatalf("incompatible <2.3 engine must not be treated as local trust pending: %v", locErr)
-			}
 		})
 	}
 
-	// 2. 第三方非官方密钥签名的 <2.3 直跑引擎：安全拒绝 CodeUntrusted 优先于兼容性错误。
-	thirdDir := filepath.Join(marketRoot, "com.third.olddirect")
-	thirdRaw := writeEngineManifestPluginDir(t, thirdDir, "com.third.olddirect", pluginapi.V2_2Range, engines, pluginapi.ExecutionDirect)
-	thirdSig, err := SignManifest(thirdRaw, "k-third", thirdPriv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = VerifyForOrigin(OriginMarket, thirdDir, thirdRaw, thirdSig, policy)
-	assertPluginErr(t, err, pluginapi.CodeUntrusted, directExecutionUntrustedMsg)
-
-	// 3. 升级至 api.maxMinor >= 3（2.3）的外部引擎插件放行；非引擎插件（Engines 为空）保持 2.0/2.1/2.2 兼容。
+	// 2. 升级至 api.maxMinor >= 3（2.3）的外部引擎插件放行；非引擎插件（Engines 为空）保持 2.0/2.1/2.2 兼容。
 	okEngDir := filepath.Join(marketRoot, "com.plumeai.v23eng")
-	okEngRaw := writeEngineManifestPluginDir(t, okEngDir, "com.plumeai.v23eng", pluginapi.V2_3Range, engines, pluginapi.ExecutionDirect)
+	okEngRaw := writeEngineManifestPluginDir(t, okEngDir, "com.plumeai.v23eng", pluginapi.V2_3Range, engines)
 	okEngSig, err := SignManifest(okEngRaw, "k-official", officialPriv)
 	if err != nil {
 		t.Fatal(err)
@@ -139,19 +113,19 @@ func TestExternalEnginePluginRequiresAPI23(t *testing.T) {
 		t.Fatal(err)
 	}
 	vmEng, err := VerifyForOrigin(OriginMarket, okEngDir, okEngRaw, okEngSig, policy)
-	if err != nil || !vmEng.DirectAuthorized || vmEng.TrustSource != TrustSourceOfficialKey {
-		t.Fatalf("v2.3 official direct engine should pass: vm=%+v err=%v", vmEng, err)
+	if err != nil || vmEng.KeyID != "k-official" {
+		t.Fatalf("v2.3 official engine should pass: vm=%+v err=%v", vmEng, err)
 	}
 
 	plainDir := filepath.Join(localRoot, "vendor.v22tool")
-	plainRaw := writeEngineManifestPluginDir(t, plainDir, "vendor.v22tool", pluginapi.V2_2Range, nil, "")
+	plainRaw := writeEngineManifestPluginDir(t, plainDir, "vendor.v22tool", pluginapi.V2_2Range, nil)
 	if _, err := VerifyForOrigin(OriginLocal, plainDir, plainRaw, nil, policy); err != nil {
 		t.Fatalf("non-engine v2.2 plugin must remain compatible: %v", err)
 	}
 
-	// 4. DiscoverPluginRoots 端到端对旧 2.2 引擎标 CodeIncompatible。
+	// 3. DiscoverPluginRoots 端到端对旧 2.2 引擎标 CodeIncompatible。
 	oldDiscDir := filepath.Join(localRoot, "vendor.oldeng")
-	writeEngineManifestPluginDir(t, oldDiscDir, "vendor.oldeng", pluginapi.V2_2Range, engines, "")
+	writeEngineManifestPluginDir(t, oldDiscDir, "vendor.oldeng", pluginapi.V2_2Range, engines)
 	got, err := DiscoverPluginRoots(
 		[]PluginRoot{{Origin: OriginLocal, Dir: localRoot}, {Origin: OriginMarket, Dir: marketRoot}},
 		NewVerifier(),
@@ -166,10 +140,10 @@ func TestExternalEnginePluginRequiresAPI23(t *testing.T) {
 	for _, p := range got {
 		byID[p.ID] = p
 	}
-	if p := byID["vendor.oldeng"]; p == nil || !p.Disabled() || p.DisabledCode != pluginapi.CodeIncompatible || p.LocalTrustPending || !strings.Contains(p.DisabledReason, "2.3") {
+	if p := byID["vendor.oldeng"]; p == nil || !p.Disabled() || p.DisabledCode != pluginapi.CodeIncompatible || !strings.Contains(p.DisabledReason, "2.3") {
 		t.Fatalf("expected vendor.oldeng disabled with CodeIncompatible mentioning 2.3, got %+v", p)
 	}
-	if p := byID["com.plumeai.v23eng"]; p == nil || p.Disabled() || !p.DirectAuthorized {
+	if p := byID["com.plumeai.v23eng"]; p == nil || p.Disabled() {
 		t.Fatalf("expected com.plumeai.v23eng enabled, got %+v", p)
 	}
 }

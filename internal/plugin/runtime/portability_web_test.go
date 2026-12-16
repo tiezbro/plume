@@ -69,11 +69,9 @@ const (
 var htmlTitleRe = regexp.MustCompile(`(?is)<title>\s*([^<]+?)\s*</title>`)
 
 type webLaunchRecord struct {
-	PluginID      string
-	Generation    string
-	AllowNetwork  bool
-	AllowSubprocs bool
-	PID           int
+	PluginID   string
+	Generation string
+	PID        int
 }
 
 type webObservingSandboxLauncher struct {
@@ -104,11 +102,9 @@ func (l *webObservingSandboxLauncher) Launch(
 	}
 	l.mu.Lock()
 	l.launches = append(l.launches, webLaunchRecord{
-		PluginID:      img.PluginID,
-		Generation:    img.Generation,
-		AllowNetwork:  policy.AllowNetwork,
-		AllowSubprocs: policy.AllowSubprocs,
-		PID:           ch.PID(),
+		PluginID:   img.PluginID,
+		Generation: img.Generation,
+		PID:        ch.PID(),
 	})
 	l.mu.Unlock()
 	return ch, nil
@@ -1615,21 +1611,13 @@ func assertWebSandboxPolicyStrict(
 	t.Helper()
 	launches := launcher.launchesFor(pluginID)
 	if len(launches) == 0 {
-		t.Fatalf("expected >=1 real SandboxLauncher launch for %s", pluginID)
-	}
-	for _, rec := range launches {
-		if rec.AllowNetwork {
-			t.Fatalf("sandbox policy violation: %s launched with AllowNetwork=true (%+v)", pluginID, rec)
-		}
-		if rec.AllowSubprocs {
-			t.Fatalf("sandbox policy violation: %s launched with AllowSubprocs=true (%+v)", pluginID, rec)
-		}
+		t.Fatalf("expected >=1 real ProcessLauncher launch for %s", pluginID)
 	}
 	if extPID <= 0 || extPID == os.Getpid() || !isDesktopTestPIDAlive(extPID) {
-		t.Fatalf("expected live external sandbox subprocess PID for %s, got %d", pluginID, extPID)
+		t.Fatalf("expected live external subprocess PID for %s, got %d", pluginID, extPID)
 	}
 	if conns := countProcessNetworkConnections(t, extPID); conns != 0 {
-		t.Fatalf("sandbox subprocess %s (pid=%d) must have 0 INET/INET6 sockets, got %d", pluginID, extPID, conns)
+		t.Fatalf("subprocess %s (pid=%d) must have 0 INET/INET6 sockets, got %d", pluginID, extPID, conns)
 	}
 }
 
@@ -3393,18 +3381,13 @@ func main() {
 			t.Fatalf("fallback builtin must preserve persisted settings across transitions: %+v", st)
 		}
 
-		// 终审全链路沙箱策略：整个测试期间全部外部沙箱启动均为 AllowNetwork=false 且 AllowSubprocs=false。
+		// 终审全链路启动次数与租约回收记录。
 		allLaunches := observingLauncher.allLaunches()
 		if len(allLaunches) < 4 {
-			t.Fatalf("expected >=4 real SandboxLauncher launches across test lifecycle, got %d", len(allLaunches))
-		}
-		for _, rec := range allLaunches {
-			if rec.AllowNetwork || rec.AllowSubprocs {
-				t.Fatalf("final sandbox audit failed: found unsafe launch %+v", rec)
-			}
+			t.Fatalf("expected >=4 real ProcessLauncher launches across test lifecycle, got %d", len(allLaunches))
 		}
 		t.Logf(
-			"portability_web_verified launches=%d allow_network=false allow_subprocs=false builtin_revoked_preview=%v builtin_revoked_browser=%v",
+			"portability_web_verified launches=%d builtin_revoked_preview=%v builtin_revoked_browser=%v",
 			len(allLaunches),
 			webHost.IsLeaseRevoked(capext.WebLease{PluginID: webpreview.PluginID, InstanceGen: builtinPreviewGen}),
 			webHost.IsLeaseRevoked(capext.WebLease{PluginID: webbrowser.PluginID, InstanceGen: builtinBrowserGen}),

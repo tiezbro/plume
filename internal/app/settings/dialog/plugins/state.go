@@ -38,8 +38,6 @@ type Host struct {
 	OnCloseDetail            func()
 	MarketAutoUpdateEnabled  func() bool
 	OnToggleMarketAutoUpdate func(enabled bool)
-	ApproveLocalDirect       func(pluginID string) error
-	RevokeLocalTrust         func(pluginID string) error
 }
 
 // NewState 创建「设置 › 插件」页的强类型状态实例。

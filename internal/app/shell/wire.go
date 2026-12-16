@@ -271,8 +271,6 @@ func (a *app) buildTurnHost() turnhost.Host {
 			OnWorkspaceMutated:        func(cwd string, paths ...string) { a.notifyWorkspaceMutated(cwd, paths...) },
 		},
 		ExtensionOps: turnhost.ExtensionOps{
-			ApproveLocalTrust:   a.approveLocalTrust,
-			RevokeLocalTrust:    a.revokeLocalTrust,
 			RefreshPlugins:      a.refreshPlugins,
 			InspectLocalDir:     a.inspectLocalPluginDir,
 			PluginDetailMeta:    a.pluginDetailMeta,

@@ -60,7 +60,6 @@ type LocalPluginPreview struct {
 	DisplayName     string
 	Description     string
 	Runtime         string
-	Execution       string
 	ProtocolVersion int
 	Capabilities    []LocalPluginCapPreview
 	NetworkDomains  []string
@@ -105,7 +104,6 @@ type InstalledPluginMeta struct {
 	Capabilities      []string
 	HasSettings       bool
 	HasInlineSettings bool
-	LocalTrustPending bool
 	ServiceConflicts  []PluginServiceConflict
 }
 

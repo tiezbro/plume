@@ -67,7 +67,7 @@ type firstWriteNotifyChild struct {
 func (c *firstWriteNotifyChild) Stdin() io.WriteCloser { return c.stdin }
 
 type helloWriteNotifyLauncher struct {
-	inner        SandboxLauncher
+	inner        ProcessLauncher
 	onHelloWrite chan<- struct{}
 }
 

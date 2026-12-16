@@ -251,7 +251,7 @@ func TestOfficialMarketPlumeSupersedesBuiltinAndFallsBack(t *testing.T) {
 	_ = os.RemoveAll(filepath.Join(localDir, "plume.demo"))
 
 	// 3. 官方签名更高 SemVer（1.10.0 > 1.2.0）市场包接替内置：
-	// 正确挂接 stagedImage、将 builtin 记入 Shadows、停止旧内置实例、经 SandboxLauncher 运行外部子进程。
+	// 正确挂接 stagedImage、将 builtin 记入 Shadows、停止旧内置实例、经 ProcessLauncher 运行外部子进程。
 	marketUI := map[string][]byte{"ui/index.html": []byte("<div>market-1.10.0</div>")}
 	installSignedFixtureWithUI(t, marketDir, binBytes, binSHA, tpl, "plume.demo", "1.10.0", "plume-official-test", officialPriv, marketUI)
 
@@ -284,7 +284,7 @@ func TestOfficialMarketPlumeSupersedesBuiltinAndFallsBack(t *testing.T) {
 		PID  int    `json:"pid"`
 	}
 	if err := json.Unmarshal(mRes.Output, &mOut); err != nil || mOut.Text != "market-call" || mOut.PID <= 0 || mOut.PID == os.Getpid() {
-		t.Fatalf("expected external sandbox process response, got %s", string(mRes.Output))
+		t.Fatalf("expected external process response, got %s", string(mRes.Output))
 	}
 	if host.Stats().RunningProcs != 1 {
 		t.Fatalf("expected 1 external running proc, got %+v", host.Stats())

@@ -316,7 +316,7 @@ func TestInProcessPluginRunsUnderDenySandboxWhileExternalBlocked(t *testing.T) {
 	}
 	syncCh := make(chan syncRecord, 4)
 
-	// 刻意不注入 Launcher（默认 DenySandboxLauncher）并将 MaxRunning 设为 1，
+	// 刻意不注入 Launcher（默认 DenyProcessLauncher）并将 MaxRunning 设为 1，
 	// 验证多个内置插件不占外部配额且正常运行，同时外部插件 100% 返回 isolation_unavailable。
 	host := New(Config{
 		DataDir:    dataDir,
@@ -373,11 +373,11 @@ func TestInProcessPluginRunsUnderDenySandboxWhileExternalBlocked(t *testing.T) {
 		t.Fatalf("Refresh failed: %v", err)
 	}
 
-	// 常驻内置插件在 DenySandboxLauncher 下自动预热至 PhaseReady。
+	// 常驻内置插件在 DenyProcessLauncher 下自动预热至 PhaseReady。
 	waitUntil(t, 2*time.Second, func() bool {
 		e := findEntry(t, host.List(), "plume.startup")
 		return e.Phase == PhaseReady
-	}, "plume.startup auto-started under DenySandboxLauncher")
+	}, "plume.startup auto-started under DenyProcessLauncher")
 
 	pid, alive := host.RunningPID("plume.startup")
 	if !alive || pid != 0 {
@@ -404,7 +404,7 @@ func TestInProcessPluginRunsUnderDenySandboxWhileExternalBlocked(t *testing.T) {
 		t.Fatalf("in-process builtins must not consume external RunningProcs quota, got %d", got)
 	}
 
-	// 外部插件在 DenySandboxLauncher 下 100% 阻断，呈现 DesiredEnabled=true + PhaseFaulted + isolation_unavailable。
+	// 外部插件在 DenyProcessLauncher 下 100% 阻断，呈现 DesiredEnabled=true + PhaseFaulted + isolation_unavailable。
 	extEntry := findEntry(t, cat, "vendor.ext")
 	if !extEntry.DesiredEnabled || extEntry.Status != StatusDisabled || extEntry.Phase != PhaseFaulted || extEntry.DisabledCode != pluginapi.CodeIsolationUnavailable {
 		t.Fatalf("expected vendor.ext blocked with isolation_unavailable/PhaseFaulted, got %+v", extEntry)
@@ -415,7 +415,7 @@ func TestInProcessPluginRunsUnderDenySandboxWhileExternalBlocked(t *testing.T) {
 		t.Fatalf("expected external call blocked with CodeIsolationUnavailable, got %v", extErr)
 	}
 	if _, extAlive := host.RunningPID("vendor.ext"); extAlive {
-		t.Fatal("external plugin must never have a running instance under DenySandboxLauncher")
+		t.Fatal("external plugin must never have a running instance under DenyProcessLauncher")
 	}
 }
 

@@ -1,5 +1,5 @@
 // local_inspect.go 实现本地/开发插件目录的唯一审阅真源：严格读取 ≤128 KiB 非软链 manifest.json，
-// 经 pluginapi.ParseManifest 与宿主双轨校验器（底层复用 trust.VerifyArtifactFile 与 trust.VerifyUIAssets）
+// 经 pluginapi.ParseManifest 与宿主校验器（底层复用 trust.VerifyArtifactFile 与 trust.VerifyUIAssets）
 // 核验当前平台产物与 UI 资产完整性及防软链穿越，返回不可变审阅元数据与 SHA-256 指纹。
 package pluginruntime
 
@@ -26,7 +26,6 @@ type LocalInspectResult struct {
 	Version         string
 	Description     string
 	Runtime         string
-	Execution       string
 	ProtocolVersion int
 	Observe         string
 	Manage          string
@@ -42,7 +41,7 @@ type LocalInspectResult struct {
 }
 
 // InspectLocalDir 严格校验指定本地插件目录的 manifest.json、当前平台产物与 uiAssets 完整性，
-// 拒绝目录或任意子路径中的符号链接与路径穿越，绝不启动外部子进程或改写本地信任表。
+// 拒绝目录或任意子路径中的符号链接与路径穿越，绝不启动外部子进程。
 func InspectLocalDir(dir string) (LocalInspectResult, error) {
 	trimmed := strings.TrimSpace(dir)
 	if trimmed == "" {
@@ -79,9 +78,8 @@ func InspectLocalDir(dir string) (LocalInspectResult, error) {
 	}
 
 	// 复用宿主 OriginLocal 完整性核验（内部直接执行清单解析、防软链及 trust.VerifyArtifactFile / trust.VerifyUIAssets）。
-	// 对无签 execution="direct" 本地插件，若仅因待用户审批返回 LocalTrustPending 且产物摘要已完成校验，放行进入审阅弹窗。
 	verified, verifyErr := pluginhost.NewVerifier().VerifyForOrigin(pluginhost.OriginLocal, cleanDir, rawManifest, nil, pluginhost.TrustPolicy{})
-	if verifyErr != nil && !(pluginhost.IsLocalTrustPendingErr(verifyErr) && verified.ArtifactSHA256 != "") {
+	if verifyErr != nil {
 		return LocalInspectResult{}, verifyErr
 	}
 	if verified.ArtifactSHA256 == "" {
@@ -102,7 +100,6 @@ func InspectLocalDir(dir string) (LocalInspectResult, error) {
 		Version:         manifest.Version,
 		Description:     manifest.Description,
 		Runtime:         string(manifest.Runtime),
-		Execution:       string(manifest.EffectiveExecution()),
 		ProtocolVersion: manifest.ManifestVersion,
 		Observe:         string(manifest.Observe),
 		Manage:          string(manifest.Manage),

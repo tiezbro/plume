@@ -19,9 +19,6 @@ func (m Manifest) validateInner() error {
 	v := manifestcheck.NewValidator()
 	v.Header(m.ManifestVersion, m.ID, m.Version, m.DisplayName, m.Description, m.API.Major, m.API.MinMinor, m.API.MaxMinor)
 	v.Check(validateManifestArtifacts(m.Runtime, m.Artifacts))
-	if m.Execution != "" && !ValidExecutionMode(m.Execution) {
-		v.Check(fmt.Errorf("unsupported execution mode %q", m.Execution))
-	}
 	v.SectionCounts(len(m.UIAssets), len(m.Provides), len(m.Events), len(m.Interceptors), len(m.Commands), len(m.Resources), len(m.Engines), len(m.Capabilities), len(m.UISlots))
 	v.ActivationAndScopes(string(m.Activation.Mode), m.Activation.Reason, string(m.Observe), string(m.Manage))
 	for i, a := range m.UIAssets {

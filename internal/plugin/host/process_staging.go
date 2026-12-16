@@ -1,4 +1,4 @@
-// 外部插件双轨产物与 UIAssets 私有不可变 staging、隔离启动器契约与生命周期常量定义。
+// 外部插件产物与 UIAssets 私有不可变 staging、子进程启动器契约与生命周期常量定义。
 package pluginhost
 
 import (
@@ -86,7 +86,7 @@ type VerifiedImage struct {
 	Size           int64
 }
 
-// LaunchPolicy 描述外部子进程必须满足的最低 OS 隔离策略。
+// LaunchPolicy 描述拉起外部插件独立子进程所需的目录、运行时路径与界面语言。
 type LaunchPolicy struct {
 	PluginID       string
 	Generation     string
@@ -95,30 +95,26 @@ type LaunchPolicy struct {
 	PluginDataDir  string
 	NodeBinaryPath string
 	Locale         string
-	MaxMemoryBytes int64
-	MaxOpenFiles   int
-	AllowNetwork   bool
-	AllowSubprocs  bool
 }
 
-// Child 复用 transport.Child，抽象隔离启动器返回的外部进程及其 stdio 管道与进程树回收接口。
+// Child 复用 transport.Child，抽象启动器返回的外部进程及其 stdio 管道与进程树回收接口。
 type Child = transport.Child
 
-// SandboxLauncher 是宿主启动任何外部插件后端进程的唯一入口。
-type SandboxLauncher interface {
+// ProcessLauncher 是宿主启动任何外部插件后端子进程的唯一入口。
+type ProcessLauncher interface {
 	Available() bool
 	Launch(ctx context.Context, image VerifiedImage, policy LaunchPolicy) (Child, error)
 }
 
-// DenySandboxLauncher 是无可用 OS 隔离后端时的默认拒绝型启动器：一律在启动前拒绝，零 PID。
-type DenySandboxLauncher struct{}
+// DenyProcessLauncher 是未配置可用外部启动器时的默认拒绝型启动器：一律在启动前拒绝，零 PID。
+type DenyProcessLauncher struct{}
 
 // Available 恒返回 false。
-func (DenySandboxLauncher) Available() bool { return false }
+func (DenyProcessLauncher) Available() bool { return false }
 
 // Launch 在执行任何外部指令前返回 isolation_unavailable。
-func (DenySandboxLauncher) Launch(_ context.Context, _ VerifiedImage, _ LaunchPolicy) (Child, error) {
-	return nil, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "OS isolation backend is unavailable")
+func (DenyProcessLauncher) Launch(_ context.Context, _ VerifiedImage, _ LaunchPolicy) (Child, error) {
+	return nil, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "plugin process launcher is unavailable")
 }
 
 // verifyStagedImage 校验私有 staging 中的不可变后端产物与前端 UIAssets 是否仍完好且与预期 SHA-256 一致。

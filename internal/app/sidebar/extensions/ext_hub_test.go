@@ -774,8 +774,7 @@ func TestPluginsTabNewPluginDropdownLocalUploadAndUninstallRestore(t *testing.T)
 		confirmedApproval.PluginID != "vendor.localdemo" ||
 		confirmedApproval.ManifestSHA256 != wantManSHA ||
 		confirmedApproval.ArtifactSHA256 != wantArtSHA ||
-		confirmedApproval.UIAssetsDigest != wantUIDigest ||
-		confirmedApproval.DevMode {
+		confirmedApproval.UIAssetsDigest != wantUIDigest {
 		t.Fatalf("确认信任后应透传完整 LocalUploadApproval 并关闭弹窗：approval=%+v open=%v", confirmedApproval, hub.LocalUpload.Open)
 	}
 	assertCleanExtSignals(t, tester)

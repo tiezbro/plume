@@ -53,11 +53,9 @@ const (
 )
 
 type sshLaunchRecord struct {
-	PluginID      string
-	Generation    string
-	AllowNetwork  bool
-	AllowSubprocs bool
-	PID           int
+	PluginID   string
+	Generation string
+	PID        int
 }
 
 type sshObservingSandboxLauncher struct {
@@ -88,11 +86,9 @@ func (l *sshObservingSandboxLauncher) Launch(
 	}
 	l.mu.Lock()
 	l.launches = append(l.launches, sshLaunchRecord{
-		PluginID:      img.PluginID,
-		Generation:    img.Generation,
-		AllowNetwork:  policy.AllowNetwork,
-		AllowSubprocs: policy.AllowSubprocs,
-		PID:           ch.PID(),
+		PluginID:   img.PluginID,
+		Generation: img.Generation,
+		PID:        ch.PID(),
 	})
 	l.mu.Unlock()
 	return ch, nil
@@ -765,18 +761,10 @@ func assertPluginZeroOutboundNetwork(
 	t.Helper()
 	launches := launcher.launchesFor(opsssh.PluginID)
 	if len(launches) == 0 {
-		t.Fatalf("expected >=1 real SandboxLauncher launch for %s", opsssh.PluginID)
-	}
-	for _, rec := range launches {
-		if rec.AllowNetwork {
-			t.Fatalf("sandbox policy violation: %s launched with AllowNetwork=true (%+v)", opsssh.PluginID, rec)
-		}
-		if rec.AllowSubprocs {
-			t.Fatalf("sandbox policy violation: %s launched with AllowSubprocs=true (%+v)", opsssh.PluginID, rec)
-		}
+		t.Fatalf("expected >=1 real ProcessLauncher launch for %s", opsssh.PluginID)
 	}
 	if extPID <= 0 || extPID == os.Getpid() || !isDesktopTestPIDAlive(extPID) {
-		t.Fatalf("expected live external sandbox subprocess PID for %s, got %d", opsssh.PluginID, extPID)
+		t.Fatalf("expected live external subprocess PID for %s, got %d", opsssh.PluginID, extPID)
 	}
 	// 先对宿主测试进程自身自检套接字观测工具，排除 lsof 静默失灵导致假阳性 0。
 	hostNetConns := countProcessNetworkConnections(t, os.Getpid())
@@ -1975,11 +1963,9 @@ func main() {
 			t.Fatalf("fallback builtin v1.0.0 disconnect failed: %+v", discResp)
 		}
 
-		// 最终全链路总核：全部外部沙箱启动均为 AllowNetwork=false，回环连接全归宿主，canary 零连接。
-		for _, rec := range observingLauncher.launchesFor(opsssh.PluginID) {
-			if rec.AllowNetwork {
-				t.Fatalf("final audit failed: found AllowNetwork=true launch %+v", rec)
-			}
+		// 最终全链路总核：回环连接全归宿主，canary 零连接。
+		if len(observingLauncher.launchesFor(opsssh.PluginID)) == 0 {
+			t.Fatal("final audit failed: expected external process launches")
 		}
 		if sshSrv.acceptedCount() != hostSSHConnects.Load() {
 			t.Fatalf("final audit mismatch: loopback SSH accepts (%d) != host Connect count (%d)", sshSrv.acceptedCount(), hostSSHConnects.Load())

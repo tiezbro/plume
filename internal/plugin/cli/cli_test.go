@@ -140,26 +140,15 @@ func TestCLINodeTrackFullLifecycleAndDevOnce(t *testing.T) {
 		}
 	}
 
-	// 7. dev --once 完成 build+check+install 并写入 trusted-local.json（DevMode: true）。
+	// 7. dev --once 完成 build+check+install 至默认信任的 local-plugins，不再生成 trusted-local.json。
 	if out, errOut, code := runCLI("dev", "--once", "--data-dir", dataDir, plugDir); code != 0 {
 		t.Fatalf("dev --once 失败 code=%d out=%s err=%s", code, out, errOut)
 	}
-	trustStore, err := trust.OpenLocalTrustStore(filepath.Join(dataDir, "trusted-local.json"))
-	if err != nil {
-		t.Fatalf("打开 trusted-local.json 失败：%v", err)
+	if _, err := os.Stat(filepath.Join(dataDir, "trusted-local.json")); !os.IsNotExist(err) {
+		t.Fatalf("dev --once 不应再写入 trusted-local.json，got err=%v", err)
 	}
-	rec, ok := trustStore.Lookup("com.example.nodehello")
-	if !ok {
-		t.Fatal("dev --once 未写入 trusted-local.json 记录")
-	}
-	if !rec.DevMode {
-		t.Fatalf("dev --once 写入记录必须为 DevMode=true：%+v", rec)
-	}
-	if rec.OriginDir != filepath.Clean(installedDir) || rec.ArtifactSHA256 != wantDistSHA || rec.UIAssetsDigest == "" {
-		t.Fatalf("trusted-local.json 记录摘要或目录不匹配：%+v", rec)
-	}
-	if _, err := trustStore.Verify("com.example.nodehello", installedDir, rec.ManifestSHA256, rec.ArtifactSHA256, rec.UIAssetsDigest); err != nil {
-		t.Fatalf("LocalTrustStore.Verify 核验失败：%v", err)
+	if _, err := os.Stat(filepath.Join(installedDir, "manifest.json")); err != nil {
+		t.Fatalf("dev --once 未更新 installedDir/manifest.json：%v", err)
 	}
 
 	// 8. 负例安全拦截：禁止 .node 原生扩展、dist/node_modules 与目录软链。

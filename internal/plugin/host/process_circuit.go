@@ -135,7 +135,7 @@ func (p *externalPlugin) checkCallableLocked() (*trust.DiscoveredPlugin, *plugin
 		return nil, pluginapi.NewError(pluginapi.CodeNotFound, "plugin unavailable")
 	}
 	if cand.Disabled() {
-		return nil, pluginapi.NewError(cand.DisabledCode, normalizeDisabledReason(cand))
+		return nil, pluginapi.NewError(cand.DisabledCode, cand.DisabledReason)
 	}
 	if p.userDisabled {
 		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin is disabled by user")

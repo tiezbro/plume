@@ -58,7 +58,7 @@ func buildPluginsReserveTab(st *stateext.HubState, sig *extmarket.HubSignals, ho
 					ui.Text(locales.ExtPluginsPhaseTitle).Style(s.FontSize(theme.FontTitle), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(lc.Ink))
 					display.Badge(display.BadgeSpec{
 						Key:  "ext-plugins-runtime-badge",
-						Text: locales.ExtRuntimeSandboxReady,
+						Text: locales.ExtRuntimeReady,
 						Tone: display.BadgeSuccess,
 					})
 				})

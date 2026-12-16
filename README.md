@@ -1,6 +1,6 @@
 # Plume
 
-Plume 是一款基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建的原生 GPU 渲染 AI 编程与对话桌面应用。整个主体采用单进程原生二进制形态，不依赖 Electron 或内嵌浏览器，同时通过独立纯标准库契约子模块 `pkg/` 与跨平台 OS 沙箱为外部原生插件提供强隔离扩展能力。
+Plume 是一款基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建的原生 GPU 渲染 AI 编程与对话桌面应用。整个主体采用单进程原生二进制形态，不依赖 Electron 或内嵌浏览器，同时通过独立纯标准库契约子模块 `pkg/`、Ed25519 验签与隔离 HTML WebView 为外部原生插件提供可控扩展能力。
 
 ---
 
@@ -11,7 +11,7 @@ Plume 是一款基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建的原
 - **多步编程 Agent、计划/问答与工作区安全边界**：内置读写/搜索/命令/回忆/计划/提问工具集，支持 200 步自愈循环、Prompt 首轮冻结、运行中步骤边界插话（Steer）、90% 上下文自动/手动分段压缩与诊断轨迹记录；提供 `ask_user` 问答卡、计划模式与右侧计划面板（划线评论双向同步）、按回合文件交付回退（Undo/Revert）、符号链接防逃逸、Git/Worktree 全套防恶意协议/合并驱动/filter/hook RCE 隔离、macOS Seatbelt fail-closed 沙箱及三档权限审批流。
 - **后台运行时、环境卡片与全能多面板工作台**：支持一次性后台命令/长驻监控、定时唤醒（`schedule_wakeup`）、项目脚本管理与端口发现、右上角宽屏并排/窄屏悬浮环境卡片；右侧多标签面板涵盖原生终端、虚拟化项目文件树与搜索、代码/多媒体与零 cgo Office（XLSX/XLS/ODS/DOCX/PPTX）/SQLite 只读预览、虚拟化 Git Diff（图片 Diff、行/段级评论、`$HOME` 风险防护与 Worktree 全生命周期）、内置浏览器、交互网页预览、计划/审核/诊断面板与 AI 换肤工坊，支持按会话持久化、窄窗自动底部堆叠以及独立会话窗与弹出面板窗。
 - **内置可热启停插件生态（Phase 7–9 全量完结）**：内置协作与分屏 7 插件（`subagents`、`side-chat`、`spawn-session`、`sessions`、`review`、`scheduled`、`split-view`）+ 工程与运维插件（`worktree`、`pull-requests` 4 平台拉取请求、`native-ui` 原生界面块、`browser` 内置浏览器与 Chrome Cookie 同步、`preview` 回复内交互网页、`ssh` 三栏 SSH/SFTP 运维台与 AI 助手、`usage` 使用统计与 `spend` 账本分析、`session-status-cards` 会话状态卡、`image` 生图与画廊），均支持热启停与自动清理；全局截屏等扩展已迁出至独立插件市场 `plume-plugins`。
-- **插件市场、MCP 连接器与插件体系 v2 生态**：统一「插件市场」支持 v2 在线目录（抗 SSRF、真实 PNG 图标并发流式解码与语义兜底）、本地插件上传与热重载、Skills / MCP 连接器（含 `.mcp.json` 启停、`${NAME}` 变量配置与可取消 OAuth 登录）/ Hooks / 长期记忆自动整理 / LSP / 符号索引；外部插件通过纯标准库 `pkg/`（`pluginapi` / `uischema` / `pluginsdk`）、Node 24 / Go 双轨运行时、双层 UI 槽位、Ed25519 验签、macOS Seatbelt / Linux `bwrap`+seccomp / Windows AppContainer+Job Object 三端硬沙箱、Steward 代管与 `plume-plugin` CLI 接入；内置应用内独立更新模态弹窗（下载/暂停/继续/取消、多语日志与一键重启）。
+- **插件市场、MCP 连接器与插件体系 v2 生态**：统一「插件市场」支持 v2 在线目录（抗 SSRF、真实 PNG 图标并发流式解码与语义兜底）、本地插件上传与热重载、Skills / MCP 连接器（含 `.mcp.json` 启停、`${NAME}` 变量配置与可取消 OAuth 登录）/ Hooks / 长期记忆自动整理 / LSP / 符号索引；外部插件通过纯标准库 `pkg/`（`pluginapi` / `uischema` / `pluginsdk`）、Node 24 / Go 双轨运行时、双层 UI 槽位、Ed25519 验签、受控进程启动器（不可变 staging、环境净化与进程树回收）、Steward 代管与 `plume-plugin` CLI 接入；内置应用内独立更新模态弹窗（下载/暂停/继续/取消、多语日志与一键重启）。
 
 ---
 
@@ -27,7 +27,7 @@ plume/
 ├── internal/
 │   ├── infra/                       L0 资源、多语、平台、网络与存储
 │   ├── core/                        L1 会话、模型、智能体、命令和工作区
-│   ├── plugin/                      L1/L3 插件内核、宿主、沙箱、运行时和 CLI
+│   ├── plugin/                      L1/L3 插件内核、宿主、启动器、运行时和 CLI
 │   ├── ui/                          L2 tokens → atoms → molecules → engines
 │   └── app/                         L3 共享状态、五大业务域与应用主壳
 │       ├── state/                   主线程 App 与后台 Runtime
@@ -111,7 +111,7 @@ make check-gates
 - [ARCHITECTURE.md](ARCHITECTURE.md)：系统架构、生产包目录全景、双模块依赖图与核心能力清单
 - [AGENTS.md](AGENTS.md)：面向开发者与 AI 代理的代码规范、封装约束与 L1/L2/L3 验证工作流红线
 - [CONTRIBUTING.md](CONTRIBUTING.md)：贡献指南、提交规范与 PR 自检清单
-- [docs/features/plugins-and-market.md](docs/features/plugins-and-market.md)：插件市场、跨平台 OS 沙箱、Steward 代管、CLI 与自动更新规范
+- [docs/features/plugins-and-market.md](docs/features/plugins-and-market.md)：插件市场、外部插件受控启动、Steward 代管、CLI 与自动更新规范
 - [docs/plugins/v2.md](docs/plugins/v2.md)：Plume 插件体系 v2 协议、Node/Go 双轨与双层 UI 规范
 - [docs/adr/0006-plugin-v2-architecture.md](docs/adr/0006-plugin-v2-architecture.md)：插件体系 v2、Node/Go 双轨、双层 UI 与三端硬沙箱决策
 - [docs/adr/0002-native-plugin-boundary.md](docs/adr/0002-native-plugin-boundary.md)：原生插件微内核与双模块安全边界决策

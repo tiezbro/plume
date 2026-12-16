@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/wJiaaa/plume/pkg/internal/strictjson"
@@ -53,99 +52,7 @@ func TestV23HostAPIRangeAndNegotiation(t *testing.T) {
 	}
 }
 
-func TestExecutionModeValidationDecodeAndRoundtrip(t *testing.T) {
-	if !ValidExecutionMode(ExecutionSandbox) || !ValidExecutionMode(ExecutionDirect) {
-		t.Fatal("sandbox and direct must be valid execution modes")
-	}
-	for _, bad := range []ExecutionMode{"", "SANDBOX", "DIRECT", "host", "none", "unsandboxed"} {
-		if ValidExecutionMode(bad) {
-			t.Fatalf("expected execution mode %q to be invalid", bad)
-		}
-	}
-
-	base := `{
-		"manifestVersion": 2,
-		"id": "com.example.directdemo",
-		"version": "1.0.0",
-		"displayName": "Direct Demo",
-		"api": {"major": 2, "minMinor": 3, "maxMinor": 3},
-		"runtime": "native-bin",
-		"artifacts": {
-			"darwin-arm64": {"path": "bin/darwin-arm64/plugin", "sha256": "` + validSHA + `"}
-		}
-	}`
-
-	// 1. 省略 execution 时缺省生效为 sandbox，且序列化保持省略。
-	mDefault, err := ParseManifest([]byte(base))
-	if err != nil {
-		t.Fatalf("ParseManifest default execution failed: %v", err)
-	}
-	if mDefault.Execution != "" || mDefault.EffectiveExecution() != ExecutionSandbox {
-		t.Fatalf("unexpected default execution: raw=%q effective=%q", mDefault.Execution, mDefault.EffectiveExecution())
-	}
-	encodedDefault, err := json.Marshal(mDefault)
-	if err != nil {
-		t.Fatalf("marshal default manifest failed: %v", err)
-	}
-	if strings.Contains(string(encodedDefault), `"execution"`) {
-		t.Fatalf("empty execution must be omitted on marshal: %s", string(encodedDefault))
-	}
-	if _, err := ParseManifest(encodedDefault); err != nil {
-		t.Fatalf("roundtrip default manifest failed: %v", err)
-	}
-
-	// 2. 显式声明 sandbox 与 direct 均支持解析与无损 JSON 往返。
-	for _, mode := range []ExecutionMode{ExecutionSandbox, ExecutionDirect} {
-		raw := strings.Replace(base, `"runtime": "native-bin",`, `"runtime": "native-bin", "execution": "`+string(mode)+`",`, 1)
-		m, err := ParseManifest([]byte(raw))
-		if err != nil {
-			t.Fatalf("ParseManifest execution=%q failed: %v", mode, err)
-		}
-		if m.Execution != mode || m.EffectiveExecution() != mode {
-			t.Fatalf("execution mismatch: raw=%q effective=%q want=%q", m.Execution, m.EffectiveExecution(), mode)
-		}
-		encoded, err := json.Marshal(m)
-		if err != nil {
-			t.Fatalf("marshal execution=%q failed: %v", mode, err)
-		}
-		m2, err := ParseManifest(encoded)
-		if err != nil || m2.Execution != mode || m2.EffectiveExecution() != mode {
-			t.Fatalf("roundtrip execution=%q failed: m2=%+v err=%v", mode, m2, err)
-		}
-	}
-
-	// 3. 负例：空字符串、未知值、null、非字符串及 Go 结构体非法值均须返回 CodeInvalidManifest。
-	negCases := []struct {
-		name  string
-		field string
-	}{
-		{"empty_string", `"execution": ""`},
-		{"unknown_value", `"execution": "host"`},
-		{"uppercase_direct", `"execution": "DIRECT"`},
-		{"null_value", `"execution": null`},
-		{"bool_value", `"execution": true`},
-		{"int_value", `"execution": 1`},
-	}
-	for _, tc := range negCases {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := strings.Replace(base, `"runtime": "native-bin",`, `"runtime": "native-bin", `+tc.field+`,`, 1)
-			_, err := ParseManifest([]byte(raw))
-			var perr *Error
-			if !errors.As(err, &perr) || perr.Code != CodeInvalidManifest {
-				t.Fatalf("expected CodeInvalidManifest for %s, got %v", tc.name, err)
-			}
-		})
-	}
-
-	badStruct := mDefault
-	badStruct.Execution = "bogus"
-	var perr *Error
-	if err := badStruct.Validate(); !errors.As(err, &perr) || perr.Code != CodeInvalidManifest {
-		t.Fatalf("expected Manifest.Validate to reject invalid execution, got %v", err)
-	}
-}
-
-func TestManifestV2SchemaJSONHasV23ExecutionProperty(t *testing.T) {
+func TestManifestV2RejectsLegacyExecutionField(t *testing.T) {
 	raw, err := os.ReadFile("manifest-v2.schema.json")
 	if err != nil {
 		t.Fatalf("read manifest-v2.schema.json: %v", err)
@@ -158,18 +65,25 @@ func TestManifestV2SchemaJSONHasV23ExecutionProperty(t *testing.T) {
 	if props == nil {
 		t.Fatal("missing properties in manifest-v2.schema.json")
 	}
-	execProp := props.Get("execution")
-	if execProp == nil {
-		t.Fatal("missing properties.execution in manifest-v2.schema.json")
+	if props.Get("execution") != nil {
+		t.Fatal("legacy properties.execution must be removed from manifest-v2.schema.json")
 	}
-	enumNode := execProp.Get("enum")
-	if enumNode == nil || len(enumNode.Elems) != 2 {
-		t.Fatalf("unexpected execution enum node: %+v", enumNode)
-	}
-	got0, err0 := enumNode.Elems[0].AsString()
-	got1, err1 := enumNode.Elems[1].AsString()
-	if err0 != nil || err1 != nil || got0 != "sandbox" || got1 != "direct" {
-		t.Fatalf("unexpected execution enum values: %q, %q (errs: %v, %v)", got0, got1, err0, err1)
+	manifestWithExec := `{
+		"manifestVersion": 2,
+		"id": "com.example.demo",
+		"version": "1.0.0",
+		"displayName": "Demo",
+		"api": {"major": 2, "minMinor": 3, "maxMinor": 3},
+		"runtime": "native-bin",
+		"execution": "direct",
+		"artifacts": {
+			"darwin-arm64": {"path": "bin/darwin-arm64/plugin", "sha256": "` + validSHA + `"}
+		}
+	}`
+	_, err = ParseManifest([]byte(manifestWithExec))
+	var perr *Error
+	if !errors.As(err, &perr) || perr.Code != CodeInvalidManifest {
+		t.Fatalf("ParseManifest must reject legacy execution field with CodeInvalidManifest, got %v", err)
 	}
 }
 

@@ -9,25 +9,23 @@
 - **连接器托管与 OAuth 取消**：支持 `.mcp.json` 插件托管连接器的独立启停与卡片内 `${NAME}` 占位符变量填写/替换/清除；OAuth 授权流支持即时取消，并经递增世代号（`gen`）隔离取消后立即重连的旧协程回调防竞态。
 - **统一四级发现、完整安装与市场交互闭环**：
   - 由 `pluginhost.Host` 统一按「内置 > `PLUME_PLUGIN_PATHS` > `<DataDir>/local-plugins` > `<DataDir>/plugins`」四级优先级扫描外部插件并记录 `Origin` 与被遮蔽副本 `Shadows`；校验 SHA-256 与字节长度后，经纯 Go 防路径穿越/防软链 `tar.gz` 原子换名安装 `skill`、`connector` 与 v2 `plugin`；
-  - 「插件市场 › 插件」页头「新建插件」提供下拉菜单，包含「让 Agent 写一个」（直达新对话预填 `$plume-plugin`）与「从本地上传」（安装至 `<DataDir>/local-plugins/<id>` 并触发本地权限审阅与指纹锁定）；卸载本地副本自动恢复被遮蔽的市场副本；
+  - 「插件市场 › 插件」页头「新建插件」提供下拉菜单，包含「让 Agent 写一个」（直达新对话预填 `$plume-plugin`）与「从本地上传」（安装至 `<DataDir>/local-plugins/<id>`，经完整清单与 SHA-256 核验后默认信任并热重载）；卸载本地副本自动恢复被遮蔽的市场副本；
   - 已安装卡片与详情页支持读取 `dist/build.json` 对比宿主 SDK 版本并展示温和的新/旧版本提示（不阻断加载）、安全展示插件根目录内 README 相对路径图片（限 PNG/JPEG/GIF/WebP/SVG ≤ 5 MiB、禁软链穿越）、展示 `observe: "all"` 权限标签与 Steward 独占代管确认开关；
   - 「设置 › 插件」开放外部插件启停开关、内联 HTML 设置区或 `uischema` 轻表单以及错误码/SDK 版本展开诊断；
   - 后台 30 分钟空闲自动更新调度器（绑 `context.Context`、`time.Ticker`）与「全部更新」快捷按钮。
 
-## 2. Node/Go 双轨运行、双层 UI、三端 OS 沙箱与 Steward 代管
+## 2. Node/Go 双轨运行、双层 UI、受控启动器与 Steward 代管
 
 - **纯 v2 协议、Node/Go 双轨与能力网关**：全面切换至 `manifestVersion: 2`（签名域 `plume.plugin.manifest.v2\x00`、四通道并发线协议 `v: 2`、标准 JSON Schema 富工具结果、6 大分阶段洋葱拦截钩子、跨插件 `provides`/`inject` 服务拓扑与 12 类 `CapabilityRouter` 原语），不再兼容 v1/v1.1 协议。支持两条后端轨道：
-  - **托管 Node 轨道（`runtime: "node"`）**：宿主按需下载经官方 SHA-256 校验的单一固定版本 Node 至 `<DataDir>/runtimes/node-<ver>/`，仅在 OS 沙箱内运行不可变单文件 `dist/index.mjs`（默认 `--jitless`，禁止 `node_modules` 与 `.node`），一份产物跨 macOS/Linux/Windows 且零 Go 工具链即可现场生成热加载；
+  - **托管 Node 轨道（`runtime: "node"`）**：宿主按需下载经官方 SHA-256 校验的单一固定版本 Node 至 `<DataDir>/runtimes/node-<ver>/`，经宿主不可变 staging 与受控启动器运行单文件 `dist/index.mjs`（禁止 `node_modules` 与 `.node`），一份产物跨 macOS/Linux/Windows 且零 Go 工具链即可现场生成热加载；
   - **Go 原生二进制轨道（`runtime: "native-bin"`）**：沿用纯标准库 `pkg/pluginsdk` v2 与 `pkg/pluginsdk/plugintest`，适合低内存常驻服务、重计算或闭源分发。
 - **双层 UI 宿主（内置原生视图 + 外置隔离 HTML WebView + 原生轻槽位）**：
   - **内置原生视图与排他绑定**（`internal/app/state/extensions/views/` + `internal/app/shell/pluginui`）：14 个纯契约内置插件零内嵌 HTML 资产，27 个复杂/专属槽位归口 13 个原生视图叶子包（由主壳静态登记 `(PluginID, Slot, SlotID)` 绑定并经 `ValidateBuiltinViewBindings` 双向核验），保留轻槽位走声明式渲染，单槽单所有者；
   - **隔离 HTML 视图层**（`internal/app/shell/pluginui`，仅服务外置插件）：外置插件的大块交互页面（`page`、`panel`、`settings`、`tool_card`、`request_card`、`code_block`、`document_viewer`、`agent_delivery`、`conversation_card`，须具非空 `entry` 与受验 `uiAssets`；空入口与已退役 `host_native`/`nativeView` 在 `ParseManifest` 与发现边界直接拒载）在独立临时会话、`Untrusted: true` 的 `mygo.WebView` 中经 `plume-plugin-ui://` 内存协议渲染，强制校验 `mygo.CallerPage` 归属、清单 `uiAssets` SHA-256 白名单、统一 `MountSeq`/`InstanceGeneration` 代际与严格 CSP，由宿主注入实时主题 CSS 变量与 `window.plume` Bridge（敏感动作校验单次手势登记表签发的 `gestureToken`），并受单窗对话流卡片上限（默认 4）、全局面板/独立页 LRU 上限（默认 6）与弹窗遮挡规则管控；
   - **原生轻槽位层**（`internal/ui/engines/pluginsurface` + `nativeui`）：高频微控件（`toolLine`、`skin`、`replyTransform`、`composerItem`/`composerChip`/`composerAbove`、`sessionToolbar`、`turnFooter`、`replyAction`、`environmentSection`、`sessionMark` 等）与纯 Go 可选 `uischema` 表单零 WebView 开销，经清单本地求值或 60Hz `UIBatch` 不可变快照由 MyGo 原生绘制，统一携带精确 `SurfaceID`、6 元组草稿隔离与 5 参 `ActionCallback` 修订核验。
-- **三端硬 OS 沙箱与双轨信任**（`internal/plugin/sandbox`、`internal/plugin/host/trust`）：
-  - **macOS**：Seatbelt (`sandbox-exec`) 最小权限策略，覆盖 `native-bin` 与托管 Node（对解释器与脚本祖先链放行精确 `literal` 元数据、默认 `--jitless`），仅放行 staged 产物、专属 `TempDir` 与 `<DataDir>/plugin-data/<id>`，阻断敏感 XPC/Mach 服务（含 `com.apple.system.opendirectoryd`、`com.apple.system.DirectoryService`、`com.apple.cfprefsd` 与 `apple.cfprefs.` POSIX SHM）、`/private/etc/passwd`、`/Users` 与 `/private/var/folders` 枚举，默认禁网络与禁子进程；
-  - **Linux**：`bubblewrap` (`bwrap --unshare-all --die-with-parent`) 最小动态库只读挂载配合零 cgo 内嵌静态 seccomp-bpf 过滤器，阻断高危系统调用；
-  - **Windows**：纯 Go 零 cgo **AppContainer SID + Restricted Token + Job Object**（`KILL_ON_JOB_CLOSE`、内存上限、`ActiveProcessLimit=1`、零 `INTERNET_CLIENT` 能力）；
-  - **Fail-Closed 与双轨信任**：任一平台缺失可用隔离后端一律在启动前返回 `isolation_unavailable`（零 PID），绝不降级裸 `exec.Command`；市场包强制校验正式发行 Ed25519 Keyring（不可复活吊销表，绝不内嵌 RFC 8032 或测试公钥），本地上传/开发包经用户显式权限审阅并原子写入 `<DataDir>/trusted-local.json`，非开发热重载模式下文件篡改立即挂起复审。
+- **单轨受控启动器与来源信任**（`internal/plugin/launcher`、`internal/plugin/host/trust`）：
+  - **统一受控启动**：全部外部插件统一经 `ProcessLauncher.Launch` 从宿主私有不可变 staging 启动（移除 OS 沙箱层与 `execution` 双轨字段），启动前剥离 `DYLD_*`/`LD_*`/`NODE_OPTIONS`/`BASH_ENV`/`ENV`/`IFS` 等注入类环境变量并补齐回环 `NO_PROXY`；Unix 以独立进程组（Linux 附 `Pdeathsig`）加 `SIGSTOP`/`SIGKILL` 回收整棵子进程树，Windows 通过 `KILL_ON_JOB_CLOSE` Job Object 兜底回收。未注入启动器时默认使用拒绝型 `DenyProcessLauncher`（启动前返回 `isolation_unavailable`、零 PID）。
+  - **来源验真与本地默认信任**：市场包（`OriginMarket`，`<DataDir>/plugins`）强制校验正式发行 Ed25519 Keyring 与不可复活吊销表（严禁内嵌 RFC 8032 或测试公钥）；本地目录（`OriginLocal`，`<DataDir>/local-plugins`）与 `PLUME_PLUGIN_PATHS`（`OriginEnvPath`）无 `manifest.sig` 时经完整清单校验、防软链校验与 SHA-256 完整性核验默认信任并支持无感热重载，不再维护 `trusted-local.json`；若携带 `manifest.sig` 则强制走严格 Ed25519 验签，坏签名绝不当作未签放行。
 - **热重载与 `plugin://` 只读资源**（`internal/plugin/runtime/watcher.go`、`internal/core/commands/market/market_resource.go`）：窗口启动前确保创建 `<DataDir>/plugins` 与 `<DataDir>/local-plugins`，通过 `mygo.WatchFiles` 递归监听上述目录与 `PLUME_PLUGIN_PATHS`（绑定 `Runtime.Close` 生命周期），经 200ms 防抖合批自动触发 `Host.Refresh()`；`plugin://` 协议统一接入 `resources.Router` 并经 `resources.ReadOnly` 剥离写权，支持按四级优先级列举与有界读取插件内文档（512 KiB 有界读 + O(1) UTF-8 截断边界回退）。
 - **v2 Steward 代管会话**：通过 v2 受控能力 `session.observe.all`（`observe: "all"`）与独占 `session.manage`（`manage: "sessions"`）支持跨会话观察与受限代管；需用户在插件详情页显式确认授权后激活，代管期间会话顶部常驻「由 X 代管转话（未核实）」与一键「停止代管」按钮，前后端双重硬拦截「以后不再问 / 总是允许」（审批卡片、`resolveApproval`、`BuildApprover`、`OnToggleToolAlwaysAllow`、`ResolvePlanApproval`、`OnPlanApproved`）以及权限模式向上提权（`requestPermissionModeChange`、`confirmEnableFullAccess` 仅允许收紧降权）。
 

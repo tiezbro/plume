@@ -1,4 +1,4 @@
-// plugins.go 封装桌面端插件 v2 运行时总装：多目录发现、OS 沙箱、能力网关 capimpl/capgate、Agent 工具桥接与按帧 UI 合批。
+// plugins.go 封装桌面端插件 v2 运行时总装：多目录发现、独立子进程启动器、能力网关 capimpl/capgate、Agent 工具桥接与按帧 UI 合批。
 package pluginruntime
 
 import (
@@ -21,6 +21,7 @@ import (
 	pluginhost "plume/internal/plugin/host"
 	"plume/internal/plugin/host/capgate"
 	"plume/internal/plugin/host/services"
+	pluginlauncher "plume/internal/plugin/launcher"
 	"plume/internal/plugin/runtime/agentbridge"
 	"plume/internal/plugin/runtime/capext"
 	"plume/internal/plugin/runtime/capimpl"
@@ -28,7 +29,6 @@ import (
 	"plume/internal/plugin/runtime/mcpbridge"
 	"plume/internal/plugin/runtime/noderuntime"
 	"plume/internal/plugin/runtime/procstdio"
-	pluginsandbox "plume/internal/plugin/sandbox"
 	"plume/internal/ui/engines/pluginsurface"
 )
 
@@ -36,7 +36,7 @@ import (
 const EnvPluginPaths = "PLUME_PLUGIN_PATHS"
 
 // Runtime 封装桌面端插件宿主、能力实装网关、Agent 工具桥接与按帧 UI 合批器。
-// 生产装配默认注入跨平台 OS 隔离启动器与正式发行 Ed25519 公钥表，且绝不向 internal/ui/* 暴露 *pluginhost.Host。
+// 生产装配默认注入跨平台独立子进程启动器与正式发行 Ed25519 公钥表，且绝不向 internal/ui/* 暴露 *pluginhost.Host。
 type Runtime struct {
 	host         *pluginhost.Host
 	capRouter    *capimpl.Router
@@ -133,25 +133,21 @@ func buildPluginRoots(dataDir, envPaths string) []pluginhost.PluginRoot {
 	return roots
 }
 
-// New 构造生产桌面插件运行时：接入跨平台 OS 沙箱后端、多目录优先级发现、能力网关与官方 Ed25519 发行公钥表。
+// New 构造生产桌面插件运行时：接入跨平台独立子进程启动器、多目录优先级发现、能力网关与官方 Ed25519 发行公钥表。
 func New(dataDir string, update func(fn func())) *Runtime {
 	return NewWithOptions(dataDir, update, nil)
 }
-
-// LocalTrustApproveOptions 转发 pluginhost.LocalTrustApproveOptions，供应用壳层透传防 TOCTOU 本地信任审批快照而不直引 plugin/host。
-type LocalTrustApproveOptions = pluginhost.LocalTrustApproveOptions
 
 // NewWithOptions 构造生产桌面插件运行时，并注入冷启动期持久化插件启停态判定函数 initialEnabled。
 func NewWithOptions(dataDir string, update func(fn func()), initialEnabled func(pluginID string) bool) *Runtime {
 	return NewWithConfig(pluginhost.Config{
 		DataDir:     dataDir,
 		PluginRoots: DefaultPluginRoots(dataDir),
-		Launcher:    pluginsandbox.DefaultLauncher(),
-		// 通过注入而非让 internal/plugin/sandbox 直接导入 workspace/sandbox，
-		// 既守住 Tier A 依赖边界，又让桌面 GUI 启动的可信直跑插件在 Unix 继承登录 Shell 环境、
+		// 通过注入而非让 internal/plugin/launcher 直接导入 workspace/sandbox，
+		// 既守住 Tier A 依赖边界，又让桌面 GUI 启动的外部插件在 Unix 继承登录 Shell 环境、
 		// 在 Windows 合并注册表最新 PATH 与 API Key。
-		DirectLauncher: &pluginsandbox.DirectLauncher{
-			BaseEnv: directLauncherBaseEnv,
+		Launcher: &pluginlauncher.Launcher{
+			BaseEnv: launcherBaseEnv,
 		},
 		TrustPolicy:      pluginhost.ReleaseTrustPolicy(),
 		HostAPI:          pluginapi.HostAPIRange,
@@ -159,17 +155,17 @@ func NewWithOptions(dataDir string, update func(fn func()), initialEnabled func(
 	}, update)
 }
 
-func directLauncherBaseEnv(ctx context.Context) []string {
+func launcherBaseEnv(ctx context.Context) []string {
 	cmdEnv := workspacesandbox.CommandEnvContext(ctx, nil)
 	if runtime.GOOS != "windows" {
 		return cmdEnv
 	}
-	return mergeWindowsDirectBaseEnv(cmdEnv, platform.FreshTerminalEnv())
+	return mergeWindowsBaseEnv(cmdEnv, platform.FreshTerminalEnv())
 }
 
-// mergeWindowsDirectBaseEnv 在 Windows 上合并 CommandEnvContext（含 PLUME_RIPGREP 与安静变量）
+// mergeWindowsBaseEnv 在 Windows 上合并 CommandEnvContext（含 PLUME_RIPGREP 与安静变量）
 // 和 platform.FreshTerminalEnv（重读 HKLM/HKCU 注册表最新 PATH 与 API Key），按大小写不敏感去重。
-func mergeWindowsDirectBaseEnv(cmdEnv, freshEnv []string) []string {
+func mergeWindowsBaseEnv(cmdEnv, freshEnv []string) []string {
 	if len(freshEnv) == 0 {
 		return cmdEnv
 	}
@@ -376,80 +372,6 @@ func (rt *Runtime) SetPluginEnabled(ctx context.Context, pluginID string, enable
 	if onStateChanged != nil {
 		onStateChanged(pid, enabled)
 	}
-	return nil
-}
-
-// ApproveLocalTrust 按完整防 TOCTOU 快照批准本地/开发外部插件的指纹授权并同步其工具注册。
-func (rt *Runtime) ApproveLocalTrust(ctx context.Context, pluginID string, opts LocalTrustApproveOptions) error {
-	if rt == nil || rt.host == nil {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
-	}
-	if err := rt.host.ApproveLocalTrust(ctx, pluginID, opts); err != nil {
-		return err
-	}
-	rt.SyncAgentTools()
-	return nil
-}
-
-// ApproveLocalDirect 针对当前目录中的待审本地或开发直跑插件重新核验落盘目录，并携带防 TOCTOU 指纹快照批准直跑授权。
-func (rt *Runtime) ApproveLocalDirect(ctx context.Context, pluginID string) error {
-	if rt == nil || rt.host == nil {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	id := strings.TrimSpace(pluginID)
-	if id == "" {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "plugin id is required")
-	}
-	entry, found := rt.findCatalogEntry(id)
-	if !found {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin not found")
-	}
-	if entry.Origin != string(pluginhost.OriginLocal) && entry.Origin != string(pluginhost.OriginEnvPath) {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "local direct approval only applies to local or env plugins")
-	}
-	if entry.Execution != string(pluginapi.ExecutionDirect) {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin does not declare direct execution")
-	}
-	if strings.TrimSpace(entry.Dir) == "" {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "plugin directory is unavailable")
-	}
-	insp, err := InspectLocalDir(entry.Dir)
-	if err != nil {
-		return err
-	}
-	if insp.ID != id || insp.Execution != string(pluginapi.ExecutionDirect) {
-		return pluginapi.NewError(pluginapi.CodeUntrusted, pluginhost.LocalTrustReasonDigestChanged)
-	}
-	return rt.ApproveLocalTrust(ctx, id, LocalTrustApproveOptions{
-		AllowDirect:      true,
-		ExpectedDir:      insp.Dir,
-		ExpectedManifest: insp.ManifestSHA256,
-		ExpectedArtifact: insp.ArtifactSHA256,
-		ExpectedUIAssets: insp.UIAssetsDigest,
-	})
-}
-
-func (rt *Runtime) findCatalogEntry(pluginID string) (PluginEntry, bool) {
-	for _, entry := range rt.CatalogSnapshot() {
-		if entry.ID == pluginID {
-			return entry, true
-		}
-	}
-	return PluginEntry{}, false
-}
-
-// RevokeLocalTrust 吊销本地/开发外部插件授权并立即移除其工具与活跃视图。
-func (rt *Runtime) RevokeLocalTrust(ctx context.Context, pluginID string) error {
-	if rt == nil || rt.host == nil {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
-	}
-	if err := rt.host.RevokeLocalTrust(ctx, pluginID); err != nil {
-		return err
-	}
-	rt.syncSubsystemsWithDisabled(strings.TrimSpace(pluginID))
 	return nil
 }
 

@@ -239,18 +239,6 @@ func (a *app) buildComposerHost(
 	}
 }
 
-func (a *app) approveLocalTrust(ctx context.Context, pluginID string, opts turnhost.LocalTrustApproveOptions) error {
-	if rt := a.pluginRT.Load(); rt != nil {
-		return rt.ApproveLocalTrust(ctx, pluginID, opts)
-	}
-	return errors.New("plugin runtime unavailable")
-}
-func (a *app) revokeLocalTrust(ctx context.Context, pluginID string) error {
-	if rt := a.pluginRT.Load(); rt != nil {
-		return rt.RevokeLocalTrust(ctx, pluginID)
-	}
-	return errors.New("plugin runtime unavailable")
-}
 func (a *app) refreshPlugins(ctx context.Context) error {
 	if rt := a.pluginRT.Load(); rt != nil {
 		return rt.RefreshAndSync(ctx)

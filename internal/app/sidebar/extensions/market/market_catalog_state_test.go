@@ -38,12 +38,12 @@ func TestResolveCatalogItemStateAndOutdatedCount(t *testing.T) {
 	meta := map[string]stateext.InstalledPluginMeta{
 		"com.plumeai.acp":   {ID: "com.plumeai.acp", Origin: "local", Dir: "/tmp/local/com.plumeai.acp", Status: "enabled"},
 		"com.plumeai.codex": {ID: "com.plumeai.codex", Origin: "local", Dir: "/tmp/local/com.plumeai.codex", Status: "disabled"},
-		"vendor.env":        {ID: "vendor.env", Origin: "env", Dir: "/tmp/dev/vendor.env", Status: "unavailable", LocalTrustPending: true},
+		"vendor.env":        {ID: "vendor.env", Origin: "env", Dir: "/tmp/dev/vendor.env", Status: "enabled"},
 		"vendor.builtin":    {ID: "vendor.builtin", Origin: "builtin", Status: "unavailable", Reason: "crash"},
 	}
 
 	acp := ResolveCatalogItemState(snap, snap.Entries[0], sources, meta)
-	if !acp.Installed || acp.Origin != coremarket.OriginLocal || acp.CanUpdate || acp.Disabled || acp.Failed || acp.PendingTrust {
+	if !acp.Installed || acp.Origin != coremarket.OriginLocal || acp.CanUpdate || acp.Disabled || acp.Failed {
 		t.Fatalf("纯本地已启用插件状态异常：%+v", acp)
 	}
 
@@ -58,8 +58,8 @@ func TestResolveCatalogItemStateAndOutdatedCount(t *testing.T) {
 	}
 
 	envDev := ResolveCatalogItemState(snap, snap.Entries[3], sources, meta)
-	if !envDev.Installed || envDev.Origin != coremarket.OriginEnvPath || envDev.CanUpdate || !envDev.PendingTrust || envDev.Failed {
-		t.Fatalf("PLUME_PLUGIN_PATHS 待授权插件应抑制更新并标记待授权：%+v", envDev)
+	if !envDev.Installed || envDev.Origin != coremarket.OriginEnvPath || envDev.CanUpdate || envDev.Failed || envDev.Disabled {
+		t.Fatalf("PLUME_PLUGIN_PATHS 默认信任插件应抑制更新并保持健康已安装态：%+v", envDev)
 	}
 
 	builtin := ResolveCatalogItemState(snap, snap.Entries[4], sources, meta)
@@ -100,13 +100,12 @@ func TestResolveCatalogItemStateConsumesPhaseAndDesiredEnabled(t *testing.T) {
 	entryDisabled := coremarket.Entry{ID: "vendor.disabled", Kind: coremarket.KindPlugin, Name: "Disabled Plugin", Version: "1.0.0"}
 	entryMetaOnly := coremarket.Entry{ID: "vendor.metaonly", Kind: coremarket.KindPlugin, Name: "MetaOnly Faulted", Version: "1.0.0"}
 	entryDegraded := coremarket.Entry{ID: "vendor.degraded", Kind: coremarket.KindPlugin, Name: "Degraded Plugin", Version: "1.0.0"}
-	entryTrustFault := coremarket.Entry{ID: "vendor.trustfault", Kind: coremarket.KindPlugin, Name: "Trust Faulted", Version: "1.0.0"}
 	entryReady := coremarket.Entry{ID: "vendor.ready", Kind: coremarket.KindPlugin, Name: "Ready Plugin", Version: "1.0.0"}
 
 	snap := coremarket.CatalogSnapshot{
 		Loaded: true,
 		Entries: []coremarket.Entry{
-			entryFaulted, entryStandby, entryDisabled, entryMetaOnly, entryDegraded, entryTrustFault, entryReady,
+			entryFaulted, entryStandby, entryDisabled, entryMetaOnly, entryDegraded, entryReady,
 		},
 	}
 	sources := []coremarket.ResolvedPluginSource{
@@ -114,51 +113,44 @@ func TestResolveCatalogItemStateConsumesPhaseAndDesiredEnabled(t *testing.T) {
 		{ID: entryStandby.ID, Origin: coremarket.OriginLocal, Dir: "/tmp/local/vendor.standby"},
 		{ID: entryDisabled.ID, Origin: coremarket.OriginLocal, Dir: "/tmp/local/vendor.disabled"},
 		{ID: entryDegraded.ID, Origin: coremarket.OriginLocal, Dir: "/tmp/local/vendor.degraded"},
-		{ID: entryTrustFault.ID, Origin: coremarket.OriginEnvPath, Dir: "/tmp/dev/vendor.trustfault"},
 		{ID: entryReady.ID, Origin: coremarket.OriginLocal, Dir: "/tmp/local/vendor.ready"},
 	}
 	meta := map[string]stateext.InstalledPluginMeta{
-		entryFaulted.ID:    {ID: entryFaulted.ID, Origin: "local", Dir: "/tmp/local/vendor.faulted", Status: "enabled", DesiredEnabled: true, Phase: "faulted", Reason: "process_exited: boom"},
-		entryStandby.ID:    {ID: entryStandby.ID, Origin: "local", Dir: "/tmp/local/vendor.standby", Status: "enabled", DesiredEnabled: true, Phase: "stopped"},
-		entryDisabled.ID:   {ID: entryDisabled.ID, Origin: "local", Dir: "/tmp/local/vendor.disabled", Status: "disabled", DesiredEnabled: false, Phase: "stopped"},
-		entryMetaOnly.ID:   {DesiredEnabled: true, Phase: "faulted"},
-		entryDegraded.ID:   {ID: entryDegraded.ID, Origin: "local", Status: "unavailable", DesiredEnabled: true, Phase: "degraded"},
-		entryTrustFault.ID: {ID: entryTrustFault.ID, Origin: "env", Status: "unavailable", DesiredEnabled: true, Phase: "faulted", LocalTrustPending: true},
-		entryReady.ID:      {ID: entryReady.ID, Origin: "local", Status: "enabled", DesiredEnabled: true, Phase: "ready"},
+		entryFaulted.ID:  {ID: entryFaulted.ID, Origin: "local", Dir: "/tmp/local/vendor.faulted", Status: "enabled", DesiredEnabled: true, Phase: "faulted", Reason: "process_exited: boom"},
+		entryStandby.ID:  {ID: entryStandby.ID, Origin: "local", Dir: "/tmp/local/vendor.standby", Status: "enabled", DesiredEnabled: true, Phase: "stopped"},
+		entryDisabled.ID: {ID: entryDisabled.ID, Origin: "local", Dir: "/tmp/local/vendor.disabled", Status: "disabled", DesiredEnabled: false, Phase: "stopped"},
+		entryMetaOnly.ID: {DesiredEnabled: true, Phase: "faulted"},
+		entryDegraded.ID: {ID: entryDegraded.ID, Origin: "local", Status: "unavailable", DesiredEnabled: true, Phase: "degraded"},
+		entryReady.ID:    {ID: entryReady.ID, Origin: "local", Status: "enabled", DesiredEnabled: true, Phase: "ready"},
 	}
 
 	gotFaulted := ResolveCatalogItemState(snap, entryFaulted, sources, meta)
-	if !gotFaulted.Installed || !gotFaulted.Failed || gotFaulted.Disabled || gotFaulted.PendingTrust {
+	if !gotFaulted.Installed || !gotFaulted.Failed || gotFaulted.Disabled {
 		t.Fatalf("Status=enabled + DesiredEnabled=true + Phase=faulted 必须映射为已安装加载失败态，got=%+v", gotFaulted)
 	}
 
 	gotStandby := ResolveCatalogItemState(snap, entryStandby, sources, meta)
-	if !gotStandby.Installed || gotStandby.Disabled || gotStandby.Failed || gotStandby.PendingTrust {
+	if !gotStandby.Installed || gotStandby.Disabled || gotStandby.Failed {
 		t.Fatalf("Status=enabled + DesiredEnabled=true + Phase=stopped 按需待机态应保持健康已安装，got=%+v", gotStandby)
 	}
 
 	gotDisabled := ResolveCatalogItemState(snap, entryDisabled, sources, meta)
-	if !gotDisabled.Installed || !gotDisabled.Disabled || gotDisabled.Failed || gotDisabled.PendingTrust {
+	if !gotDisabled.Installed || !gotDisabled.Disabled || gotDisabled.Failed {
 		t.Fatalf("Status=disabled + DesiredEnabled=false + Phase=stopped 必须映射为已停用，got=%+v", gotDisabled)
 	}
 
 	gotMetaOnly := ResolveCatalogItemState(snap, entryMetaOnly, nil, meta)
-	if !gotMetaOnly.Installed || !gotMetaOnly.Failed || gotMetaOnly.Disabled || gotMetaOnly.PendingTrust {
+	if !gotMetaOnly.Installed || !gotMetaOnly.Failed || gotMetaOnly.Disabled {
 		t.Fatalf("仅填充 Phase=faulted 与 DesiredEnabled=true 时 metaPresent 必须识别为已安装故障态，got=%+v", gotMetaOnly)
 	}
 
 	gotDegraded := ResolveCatalogItemState(snap, entryDegraded, sources, meta)
-	if !gotDegraded.Installed || !gotDegraded.Failed || gotDegraded.Disabled || gotDegraded.PendingTrust {
+	if !gotDegraded.Installed || !gotDegraded.Failed || gotDegraded.Disabled {
 		t.Fatalf("Phase=degraded 应映射为加载失败提示态，got=%+v", gotDegraded)
 	}
 
-	gotTrustFault := ResolveCatalogItemState(snap, entryTrustFault, sources, meta)
-	if !gotTrustFault.Installed || !gotTrustFault.PendingTrust || gotTrustFault.Failed || gotTrustFault.Disabled {
-		t.Fatalf("Phase=faulted 且 LocalTrustPending=true 应优先映射为待授权态，got=%+v", gotTrustFault)
-	}
-
 	gotReady := ResolveCatalogItemState(snap, entryReady, sources, meta)
-	if !gotReady.Installed || gotReady.Failed || gotReady.Disabled || gotReady.PendingTrust {
+	if !gotReady.Installed || gotReady.Failed || gotReady.Disabled {
 		t.Fatalf("Phase=ready 应保持健康已安装态，got=%+v", gotReady)
 	}
 

@@ -30,7 +30,7 @@
 一次任务可以同时命中多篇 rule。例如：
 
 - **修复聊天面板滚动与悬停高亮问题**：`safety.md` + `comments.md` + `tech/ui-design-system.md` + `tech/mygo-runtime.md` + `tech/app-concurrency.md`。
-- **新增外部插件能力或改插件沙箱**：`safety.md` + `comments.md` + `domain/plugin-system.md` + `tech/architecture-layout.md` + `tech/backend-storage.md`。
+- **新增外部插件能力或改插件启动器/信任校验**：`safety.md` + `comments.md` + `domain/plugin-system.md` + `tech/architecture-layout.md` + `tech/backend-storage.md`。
 - **修改本地持久化或 SQLite 会话投影**：`safety.md` + `comments.md` + `tech/backend-storage.md` + `tech/verification-e2e.md`。
 
 ## `spec/` 与 `docs/` 的分工

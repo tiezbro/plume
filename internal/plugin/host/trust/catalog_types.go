@@ -30,16 +30,6 @@ const (
 	OriginMarket  PluginOrigin = "market"
 )
 
-// TrustSource 标识外部插件当前生效的运行信任来源，用于直跑准入审计与设置页徽标派生。
-type TrustSource string
-
-// TrustSourceOfficialKey 等常量定义外部插件的三类运行信任来源。
-const (
-	TrustSourceOfficialKey      TrustSource = "official_key"
-	TrustSourceLocalFingerprint TrustSource = "local_fingerprint"
-	TrustSourceSandboxDefault   TrustSource = "sandbox_default"
-)
-
 // PluginRoot 描述单个待扫描的外部插件目录及其来源层级。
 type PluginRoot struct {
 	Origin PluginOrigin
@@ -107,11 +97,7 @@ type PluginEntry struct {
 	UserDisabled            bool
 	DesiredEnabled          bool
 	Phase                   RuntimePhase
-	LocalTrustPending       bool
 	ReservedPlumeAuthorized bool
-	Execution               pluginapi.ExecutionMode
-	TrustSource             TrustSource
-	DirectAuthorized        bool
 	StagedUIDir             string
 }
 
@@ -138,12 +124,7 @@ type DiscoveredPlugin struct {
 	KeyID                   string
 	Unsigned                bool
 	LocalTrusted            bool
-	LocalDevMode            bool
-	LocalTrustPending       bool
 	ReservedPlumeAuthorized bool
-	Execution               pluginapi.ExecutionMode
-	TrustSource             TrustSource
-	DirectAuthorized        bool
 	DisabledCode            pluginapi.Code
 	DisabledReason          string
 }

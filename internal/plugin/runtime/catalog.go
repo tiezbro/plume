@@ -22,31 +22,28 @@ type PluginServiceConflict struct {
 
 // PluginEntry 是面向应用壳层与设置页暴露的插件目录摘要（统一覆盖内置契约与外部插件），仅包含基础类型与公开契约类型。
 type PluginEntry struct {
-	ID                string
-	Name              string
-	Description       string
-	Version           string
-	Generation        string
-	Origin            string
-	Runtime           string
-	Execution         string
-	TrustSource       string
-	Dir               string
-	Shadows           []string
-	DesiredEnabled    bool
-	Phase             string // "stopped" | "starting" | "ready" | "degraded" | "faulted"
-	Status            string // "enabled" | "disabled" | "unavailable"
-	Reason            string
-	ToolCount         int
-	Capabilities      []string
-	HasSettings       bool
-	CanDisable        bool
-	LocalTrustPending bool
-	Observe           string
-	Manage            string
-	EnabledOrder      uint64
-	UISlots           []pluginapi.UISlotDecl
-	ServiceConflicts  []PluginServiceConflict
+	ID               string
+	Name             string
+	Description      string
+	Version          string
+	Generation       string
+	Origin           string
+	Runtime          string
+	Dir              string
+	Shadows          []string
+	DesiredEnabled   bool
+	Phase            string // "stopped" | "starting" | "ready" | "degraded" | "faulted"
+	Status           string // "enabled" | "disabled" | "unavailable"
+	Reason           string
+	ToolCount        int
+	Capabilities     []string
+	HasSettings      bool
+	CanDisable       bool
+	Observe          string
+	Manage           string
+	EnabledOrder     uint64
+	UISlots          []pluginapi.UISlotDecl
+	ServiceConflicts []PluginServiceConflict
 }
 
 // CatalogVersion 返回外部插件目录与子系统同步完成后的原子单调递增版本号。
@@ -166,31 +163,28 @@ func (rt *Runtime) CatalogSnapshot() []PluginEntry {
 			}
 		}
 		out = append(out, PluginEntry{
-			ID:                p.ID,
-			Name:              name,
-			Description:       p.Description,
-			Version:           p.Version,
-			Generation:        p.Generation,
-			Origin:            string(p.Origin),
-			Runtime:           string(p.Runtime),
-			Execution:         string(p.Execution),
-			TrustSource:       string(p.TrustSource),
-			Dir:               p.Dir,
-			Shadows:           append([]string(nil), p.Shadows...),
-			DesiredEnabled:    p.DesiredEnabled,
-			Phase:             mapExternalPhase(p, status),
-			Status:            status,
-			Reason:            reason,
-			ToolCount:         len(p.Tools),
-			Capabilities:      caps,
-			HasSettings:       p.HasSettings,
-			CanDisable:        true,
-			LocalTrustPending: p.LocalTrustPending,
-			Observe:           string(p.Observe),
-			Manage:            string(p.Manage),
-			EnabledOrder:      enabledOrder[p.ID],
-			UISlots:           append([]pluginapi.UISlotDecl(nil), p.UISlots...),
-			ServiceConflicts:  conflictsByPlugin[p.ID],
+			ID:               p.ID,
+			Name:             name,
+			Description:      p.Description,
+			Version:          p.Version,
+			Generation:       p.Generation,
+			Origin:           string(p.Origin),
+			Runtime:          string(p.Runtime),
+			Dir:              p.Dir,
+			Shadows:          append([]string(nil), p.Shadows...),
+			DesiredEnabled:   p.DesiredEnabled,
+			Phase:            mapExternalPhase(p, status),
+			Status:           status,
+			Reason:           reason,
+			ToolCount:        len(p.Tools),
+			Capabilities:     caps,
+			HasSettings:      p.HasSettings,
+			CanDisable:       true,
+			Observe:          string(p.Observe),
+			Manage:           string(p.Manage),
+			EnabledOrder:     enabledOrder[p.ID],
+			UISlots:          append([]pluginapi.UISlotDecl(nil), p.UISlots...),
+			ServiceConflicts: conflictsByPlugin[p.ID],
 		})
 	}
 	if len(out) == 0 {
@@ -207,7 +201,7 @@ func mapExternalStatus(p pluginhost.PluginEntry) (status, reason string) {
 	if p.Status == pluginhost.StatusEnabled {
 		return "enabled", reason
 	}
-	if strings.TrimSpace(string(p.DisabledCode)) != "" || p.LocalTrustPending {
+	if strings.TrimSpace(string(p.DisabledCode)) != "" {
 		return "unavailable", reason
 	}
 	return "disabled", reason
@@ -237,7 +231,7 @@ func mapExternalPhase(p pluginhost.PluginEntry, status string) string {
 		return string(pluginhost.PhaseStopped)
 	}
 	if status == "unavailable" {
-		if p.LocalTrustPending || p.DisabledCode == pluginapi.CodeDependencyMissing {
+		if p.DisabledCode == pluginapi.CodeDependencyMissing {
 			return string(pluginhost.PhaseDegraded)
 		}
 		return string(pluginhost.PhaseFaulted)
