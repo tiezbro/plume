@@ -237,12 +237,16 @@ func UninstallLocalPluginAsync(s *state.App, deps Deps, pluginID string) error {
 	pctx := lifeCtxOrBg(s)
 	spawnBG(s, func() {
 		restored, err := mktStore.UninstallLocalPlugin(pluginID)
-		if err == nil && deps.OnPluginUninstalled != nil {
-			deps.OnPluginUninstalled(pluginID)
-		}
-		if err == nil && deps.RefreshPlugins != nil {
-			if rErr := deps.RefreshPlugins(pctx); rErr != nil {
-				log.Printf("plume: refresh plugins after local uninstall %q failed: %v", pluginID, rErr)
+		if err == nil {
+			if deps.RefreshPlugins != nil {
+				if rErr := deps.RefreshPlugins(pctx); rErr != nil {
+					log.Printf("plume: refresh plugins after local uninstall %q failed: %v", pluginID, rErr)
+					if deps.OnPluginUninstalled != nil {
+						deps.OnPluginUninstalled(pluginID)
+					}
+				}
+			} else if deps.OnPluginUninstalled != nil {
+				deps.OnPluginUninstalled(pluginID)
 			}
 		}
 		installed := mktStore.ListInstalled()

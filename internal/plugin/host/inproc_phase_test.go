@@ -327,7 +327,7 @@ func TestInProcessPluginRunsUnderDenySandboxWhileExternalBlocked(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = host.Close(context.Background()) })
 
-	host.SetToolsSyncCallback(func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef) {
+	host.SetToolsSyncCallback(func(pluginID string, instanceGen, _ uint64, tools []pluginapi.ToolDef) {
 		syncCh <- syncRecord{pluginID: pluginID, gen: instanceGen, count: len(tools)}
 	})
 

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"math"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -254,11 +255,19 @@ func (s *Service) IsLeaseActive(lease Lease) bool {
 		return false
 	}
 	st := s.loadState()
-	if _, revoked := st.revokedLeases[norm]; revoked {
-		return false
-	}
+	_, revoked := st.revokedLeases[norm]
 	_, active := st.activeLeases[norm]
-	return active
+	return !revoked && active
+}
+
+// IsLeaseRevoked 以纯只读方式报告给定租约是否无效、服务已关闭或已被撤销（不写入 activeLeases）。
+func (s *Service) IsLeaseRevoked(lease Lease) bool {
+	norm := lease.Normalize()
+	if s == nil || s.closed.Load() || !norm.Valid() {
+		return true
+	}
+	_, revoked := s.loadState().revokedLeases[norm]
+	return revoked
 }
 
 // EnsureSurfaceMountSeq 确保指定租约与表面已登记至少为 1 的 MountSeq。
@@ -453,46 +462,27 @@ func (s *Service) RevokeLease(lease Lease) {
 	}
 }
 
-// RevokePlugin 撤销指定插件 ID 下的全部活跃租约与资源句柄。
+// RevokePlugin 撤销指定插件 ID 下的全部活跃租约、表面映射、本地令牌与底层 WebView 句柄。
 func (s *Service) RevokePlugin(pluginID string) {
+	s.RevokePluginBefore(pluginID, math.MaxUint64)
+}
+
+// RevokePluginBefore 仅撤销插件实例代际 <= maxInstanceGen 的活跃租约、表面映射、本地令牌与底层句柄，
+// 防止异步停用回调误伤随后重启用产生的新代际页面与标签。
+func (s *Service) RevokePluginBefore(pluginID string, maxInstanceGen uint64) {
 	pid := strings.TrimSpace(pluginID)
 	if s == nil || pid == "" {
 		return
 	}
-	var matching []Lease
-	s.mutate(func(next *serviceState) bool {
-		matching = matching[:0]
-		changed := false
-		for lease := range next.activeLeases {
-			if lease.PluginID == pid {
-				matching = append(matching, lease)
-				delete(next.activeLeases, lease)
-				next.revokedLeases[lease] = struct{}{}
-				changed = true
-			}
-		}
-		for k := range next.surfaces {
-			if k.lease.PluginID == pid {
-				delete(next.surfaces, k)
-				changed = true
-			}
-		}
-		for tok, entry := range next.localTokens {
-			if entry.binding.Lease.PluginID == pid {
-				delete(next.localTokens, tok)
-				changed = true
-			}
-		}
-		return changed
-	})
-	for _, lease := range matching {
-		if s.previewHost != nil {
-			s.previewHost.revokeLease(lease)
-		}
-		if s.browserMgr != nil {
-			s.browserMgr.revokeLease(lease)
-		}
+	s.revokePluginStateBefore(pid, maxInstanceGen)
+	var detached []Lease
+	if s.previewHost != nil {
+		detached = append(detached, s.previewHost.revokePluginBefore(pid, maxInstanceGen)...)
 	}
+	if s.browserMgr != nil {
+		detached = append(detached, s.browserMgr.revokePluginBefore(pid, maxInstanceGen)...)
+	}
+	s.recordRevokedPositiveLeases(detached)
 }
 
 // OnSessionDeleted 级联清理指定会话的预览快照、浏览器标签、本地令牌与窗口工厂。
@@ -626,14 +616,7 @@ func (s *Service) RouteOpenURL(ctx context.Context, lease Lease, rawURL, session
 		if forceExternal {
 			return &SchemeBlockedError{Scheme: "file", RawURL: rawURL}
 		}
-		target, rErr := ResolveTarget(rawURL, s.policyOptionsFor(sid, nil))
-		if rErr != nil {
-			return rErr
-		}
-		_, _, oErr := s.browserMgr.OpenTabWithLease(ctx, lease, sid, "", target, true, false)
-		return oErr
-	}
-	if !ShouldRouteExternalLinkInApp(rawURL, s.browserSettings.Get(), forceExternal) {
+	} else if !ShouldRouteExternalLinkInApp(rawURL, s.browserSettings.Get(), forceExternal) {
 		if s.opts.OpenExternalURL != nil {
 			return s.opts.OpenExternalURL(rawURL, sid, forceExternal)
 		}

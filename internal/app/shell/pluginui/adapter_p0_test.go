@@ -477,7 +477,7 @@ func TestNativeSettingsSlotHasSettingsAndDeduplicatedMount(t *testing.T) {
 	}
 
 	// 停用卸载后应清空去重状态，允许重新挂载。
-	mgr.UnmountPlugin("com.demo.native")
+	mgr.UnmountPlugin("com.demo.native", UnmountAllMountSeq)
 	adapter.ensureNativeSettingsMounted(slots)
 	select {
 	case req := <-rt.mountCh:
@@ -489,7 +489,7 @@ func TestNativeSettingsSlotHasSettingsAndDeduplicatedMount(t *testing.T) {
 	}
 
 	// 实例异常退出/空闲回收触发 ClearNativeMounts 后，同代际也应清理去重标记并允许自动重挂，避免永久卡在加载中。
-	mgr.ClearNativeMounts("com.demo.native")
+	mgr.ClearNativeMounts("com.demo.native", 0, 0)
 	adapter.ensureNativeSettingsMounted(slots)
 	select {
 	case req := <-rt.mountCh:
@@ -598,7 +598,7 @@ func TestWelcomeLineSlotOnDemandMountAndDisabled(t *testing.T) {
 
 	// 5. 空闲回收或停用清态后应允许再次挂载。
 	surfaces.SetSurfaces(nil)
-	mgr.ClearNativeMounts("com.demo.welcome")
+	mgr.ClearNativeMounts("com.demo.welcome", 0, 0)
 	adapter.RefreshWelcomeLine(context.Background(), "zh-Hans")
 	select {
 	case req := <-rt.mountCh:
@@ -893,4 +893,185 @@ func TestBuildPluginSettingsBodyReactiveMountFromEmptyToPublished(t *testing.T) 
 	if got := tester.StaticEffects(); len(got) > 0 {
 		t.Fatalf("unexpected StaticEffects: %v", got)
 	}
+}
+
+func hasRoleStatusNode(tt *ui.Tester) bool {
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleStatus {
+			return true
+		}
+	}
+	return false
+}
+
+func TestBuildPluginSettingsBodyHidesSkeletonOnMountFailureAndGraceExpiry(t *testing.T) {
+	// 1. MountUI 失败：首帧加载中显示骨架，失败后立即撤除骨架并将 HasPluginSettings 收敛为 false；
+	//    若后续插件推送了文档，应重新变为可用并原地渲染配置表单。
+	t.Run("mount_failure", func(t *testing.T) {
+		rt := newFakeRuntime()
+		unblockMount := make(chan struct{})
+		rt.mountFn = func(_ context.Context, _ string, _ pluginapi.UIMountRequest) (json.RawMessage, string, error) {
+			<-unblockMount
+			return nil, "", pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "startup deadline exceeded")
+		}
+		invalidated := make(chan struct{}, 8)
+		mgr := NewManager(ManagerConfig{
+			Runtime: rt,
+			OnInvalidate: func() {
+				select {
+				case invalidated <- struct{}{}:
+				default:
+				}
+			},
+		})
+		t.Cleanup(mgr.Close)
+
+		surfaces := pluginsurface.NewState(nil)
+		slots := []ExternalSlotEntry{{
+			PluginID:    "com.demo.failing",
+			DisplayName: "Failing ACP",
+			Generation:  "gen1",
+			Slot:        pluginapi.UISlotDecl{Kind: pluginapi.UISlotNativeSettings, ID: "acp-settings", Title: "Failing ACP"},
+		}}
+		adapter := NewExternalUIAdapter(ExternalUIAdapterConfig{
+			Manager:   mgr,
+			Surfaces:  surfaces,
+			CatalogFn: func() []ExternalSlotEntry { return slots },
+		})
+
+		tester := ui.NewTester(func() {
+			p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+			theme.With(p, func() {
+				adapter.BuildPluginSettingsBody("com.demo.failing")
+			})
+		}, 820, 640)
+		defer tester.Close()
+
+		tester.Frame()
+		select {
+		case <-rt.mountCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for native_settings MountUI")
+		}
+		if !hasRoleStatusNode(tester) {
+			t.Fatal("MountUI 进行中应展示加载骨架屏")
+		}
+		if !adapter.HasPluginSettings("com.demo.failing") {
+			t.Fatal("MountUI 进行中 HasPluginSettings 应保持 true")
+		}
+
+		close(unblockMount)
+		select {
+		case <-invalidated:
+		case <-time.After(2 * time.Second):
+			t.Fatal("MountUI 失败后应触发 OnInvalidate 通知界面撤除骨架屏")
+		}
+		tester.Frame()
+		if hasRoleStatusNode(tester) {
+			t.Fatal("MountUI 失败后不得继续滞留骨架屏")
+		}
+		if adapter.HasPluginSettings("com.demo.failing") {
+			t.Fatal("MountUI 失败且无已发布文档时 HasPluginSettings 应返回 false")
+		}
+
+		// 若插件晚到发布了配置文档，应立即恢复可用并原地渲染表单。
+		surfaces.SetSurfaces([]pluginsurface.Surface{{
+			Owner:      "com.demo.failing",
+			OwnerName:  "Failing ACP",
+			Generation: "gen1",
+			SurfaceID:  "ext:com.demo.failing:acp-settings",
+			Document: uischema.Document{
+				SchemaVersion: uischema.SchemaVersion,
+				Slot:          uischema.SlotNativeSettings,
+				ID:            "acp-settings",
+				Title:         "延迟恢复配置",
+				Nodes:         []uischema.Node{{Kind: uischema.NodeText, Text: "已恢复展示"}},
+			},
+		}})
+		tester.Frame()
+		if !adapter.HasPluginSettings("com.demo.failing") || !tester.HasText("延迟恢复配置") {
+			t.Fatalf("晚到推送配置文档后应恢复可用并渲染表单，has=%v texts=%v", adapter.HasPluginSettings("com.demo.failing"), tester.Texts())
+		}
+		if got := tester.Untracked(); len(got) > 0 {
+			t.Fatalf("unexpected Untracked reads: %v", got)
+		}
+		if got := tester.OwnedWrites(); len(got) > 0 {
+			t.Fatalf("unexpected OwnedWrites: %v", got)
+		}
+		if got := tester.StaticEffects(); len(got) > 0 {
+			t.Fatalf("unexpected StaticEffects: %v", got)
+		}
+	})
+
+	// 2. MountUI 返回成功但插件始终不推送文档：首推宽限期到期后自动撤除骨架屏并隐藏不可用配置区。
+	t.Run("silent_grace_expiry", func(t *testing.T) {
+		rt := newFakeRuntime()
+		invalidated := make(chan struct{}, 8)
+		mgr := NewManager(ManagerConfig{
+			Runtime: rt,
+			OnInvalidate: func() {
+				select {
+				case invalidated <- struct{}{}:
+				default:
+				}
+			},
+		})
+		mgr.nativeSlotGraceDur = 25 * time.Millisecond
+		t.Cleanup(mgr.Close)
+
+		surfaces := pluginsurface.NewState(nil)
+		slots := []ExternalSlotEntry{{
+			PluginID:    "com.demo.silent",
+			DisplayName: "Silent Plugin",
+			Generation:  "gen1",
+			Slot:        pluginapi.UISlotDecl{Kind: pluginapi.UISlotNativeSettings, ID: "cfg", Title: "Silent"},
+		}}
+		adapter := NewExternalUIAdapter(ExternalUIAdapterConfig{
+			Manager:   mgr,
+			Surfaces:  surfaces,
+			CatalogFn: func() []ExternalSlotEntry { return slots },
+		})
+
+		tester := ui.NewTester(func() {
+			p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+			theme.With(p, func() {
+				adapter.BuildPluginSettingsBody("com.demo.silent")
+			})
+		}, 820, 640)
+		defer tester.Close()
+
+		tester.Frame()
+		select {
+		case <-rt.mountCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for silent native_settings MountUI")
+		}
+		// 宽限计时器到期后会再次触发 invalidate，轮询至宽限耗尽。
+		deadline := time.Now().Add(2 * time.Second)
+		for mgr.IsNativeSlotLoading("ext:com.demo.silent:cfg", "gen1") {
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for native_settings grace expiry")
+			}
+			select {
+			case <-invalidated:
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		tester.Frame()
+		if hasRoleStatusNode(tester) {
+			t.Fatal("首推宽限期到期且无文档后不得继续滞留骨架屏")
+		}
+		if adapter.HasPluginSettings("com.demo.silent") {
+			t.Fatal("首推宽限期到期且无文档时 HasPluginSettings 应返回 false")
+		}
+		if got := tester.Untracked(); len(got) > 0 {
+			t.Fatalf("unexpected Untracked reads: %v", got)
+		}
+		if got := tester.OwnedWrites(); len(got) > 0 {
+			t.Fatalf("unexpected OwnedWrites: %v", got)
+		}
+		if got := tester.StaticEffects(); len(got) > 0 {
+			t.Fatalf("unexpected StaticEffects: %v", got)
+		}
+	})
 }

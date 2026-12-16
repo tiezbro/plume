@@ -1171,6 +1171,84 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 		t.Fatalf("SetPluginEnabled(false): %v", err)
 	}
 	assertPollerExited("插件实例停止后", entryStop)
+
+	// 3. 重新启用后快速重载（genOld -> genNew）：旧实例迟到停止通知不得误杀新实例正在运行的检视轮询与新标签页。
+	if err := pluginRT.SetPluginEnabled(context.Background(), webbrowser.PluginID, true); err != nil {
+		t.Fatalf("SetPluginEnabled(true): %v", err)
+	}
+	if err := h.app.routeOpenURL("https://inspect-leak.test/p1", sid, false); err != nil {
+		t.Fatalf("re-enabled routeOpenURL p1: %v", err)
+	}
+	var genOld uint64
+	h.applyUntil("等待重新启用后的 genOld 运行就绪", func() bool {
+		genOld = pluginRT.InstanceGen(webbrowser.PluginID)
+		return genOld > 0 && len(svc.BrowserManager().ListTabs(sid)) > 0
+	})
+	tabsOld := svc.BrowserManager().ListTabs(sid)
+	toggleOld, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
+		ActionID: "toggle_inspect", ResourceID: tabsOld[0].ID, Params: map[string]string{"active": "true"},
+	})
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, toggleOld); err != nil {
+		t.Fatalf("toggle_inspect(genOld): %v", err)
+	}
+	entryOld := waitPollerEntry("genOld 检视轮询启动")
+
+	// 重启换代到 genNew 并重新打开标签与启动检视轮询。
+	if err := pluginRT.Host().RestartPlugin(context.Background(), webbrowser.PluginID); err != nil {
+		t.Fatalf("RestartPlugin(browser): %v", err)
+	}
+	assertPollerExited("genOld 实例重启停止后", entryOld)
+
+	if err := h.app.routeOpenURL("https://inspect-leak.test/p2", sid, false); err != nil {
+		t.Fatalf("genNew routeOpenURL p2: %v", err)
+	}
+	var genNew uint64
+	h.applyUntil("等待 genNew 运行就绪并挂载面板", func() bool {
+		h.tester.Frame()
+		genNew = pluginRT.InstanceGen(webbrowser.PluginID)
+		_, genTag, _, _, active := h.app.pluginUIMgr.ActiveSurfaceIdentity(browserPanelSurfID)
+		parsed, ok := pluginruntime.ParseInstanceGenTag(webbrowser.PluginID, genTag)
+		return genNew > genOld && active && ok && parsed == genNew && len(svc.BrowserManager().ListTabs(sid)) > 0
+	})
+	tabsNew := svc.BrowserManager().ListTabs(sid)
+	toggleNew, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
+		ActionID: "toggle_inspect", ResourceID: tabsNew[0].ID, Params: map[string]string{"active": "true"},
+	})
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, toggleNew); err != nil {
+		t.Fatalf("toggle_inspect(genNew): %v", err)
+	}
+	entryNew := waitPollerEntry("genNew 检视轮询启动")
+	if entryNew.instanceGen != genNew {
+		t.Fatalf("genNew 检视轮询应绑定精确代际 %d，got=%d", genNew, entryNew.instanceGen)
+	}
+
+	// 模拟旧实例 genOld 迟到停止通知在 genNew 打开新页面后才到达：绝不得杀掉 genNew 的检视、面板与标签页。
+	h.app.cancelWebInspectPollersByInstance(webbrowser.PluginID, genOld)
+	h.app.pluginUIMgr.ClearNativeMounts(webbrowser.PluginID, genOld, genNew)
+	svc.RevokeLease(deskweb.Lease{PluginID: webbrowser.PluginID, InstanceGen: genOld})
+	select {
+	case <-entryNew.done:
+		t.Fatal("旧实例 genOld 迟到停止不得误杀 genNew 正在运行的检视轮询")
+	default:
+	}
+	if _, ok := h.app.webInspectCancels.Load(sid); !ok {
+		t.Fatal("旧实例 genOld 迟到停止后 genNew 的检视条目应继续保留")
+	}
+	if len(svc.BrowserManager().ListTabs(sid)) == 0 {
+		t.Fatal("旧实例 genOld 迟到停止不得关闭 genNew 的活跃标签页")
+	}
+	if _, curGenTag, _, _, alive := h.app.pluginUIMgr.ActiveSurfaceIdentity(browserPanelSurfID); !alive || curGenTag != fmt.Sprintf("inst:%s:%d", webbrowser.PluginID, genNew) {
+		t.Fatalf("旧实例 genOld 迟到停止不得拆除 genNew 的原生面板: alive=%v gen=%q", alive, curGenTag)
+	}
+
+	// 最后整插件停用：genNew 检视协程与全部标签页均彻底释放。
+	if err := pluginRT.SetPluginEnabled(context.Background(), webbrowser.PluginID, false); err != nil {
+		t.Fatalf("final SetPluginEnabled(false): %v", err)
+	}
+	assertPollerExited("最终整插件停用后", entryNew)
+	if rem := svc.BrowserManager().ListTabs(sid); len(rem) != 0 {
+		t.Fatalf("整插件停用后浏览器标签应全部清空，got=%d", len(rem))
+	}
 }
 
 func TestWebSurfacesPoolCapsAnd120fpsChatScrollBudget(t *testing.T) {
@@ -1441,5 +1519,39 @@ func TestWebPublishStaleGenerationAndMountSeqRejected(t *testing.T) {
 	}
 	if svc.BrowserManager().AgentLock(sid).Locked {
 		t.Fatal("合法活跃代际与精确 MountSeq 的 stop_takeover 应正常释放 Agent 锁")
+	}
+
+	// 快速重载换代后：原 activeGen/activeSeq 的迟到事件必须被丢弃，而新代际事件正常生效。
+	pluginRT := h.app.pluginRT.Load()
+	if err := pluginRT.Host().RestartPlugin(context.Background(), webbrowser.PluginID); err != nil {
+		t.Fatalf("RestartPlugin for hot reload: %v", err)
+	}
+	if err := h.app.routeOpenURL("https://origin-a.test/home", sid, false); err != nil {
+		t.Fatalf("重载后打开受控浏览器页失败: %v", err)
+	}
+	var nextGen string
+	var nextSeq uint64
+	h.applyUntil("等待重载后新代际面板提交挂载", func() bool {
+		h.tester.Frame()
+		pid, gen, seq, isNative, ok := h.app.pluginUIMgr.ActiveSurfaceIdentity(browserPanelSurfID)
+		if !ok || !isNative || pid != webbrowser.PluginID || gen == "" || gen == activeGen || seq == 0 {
+			return false
+		}
+		nextGen, nextSeq = gen, seq
+		return len(svc.BrowserManager().ListTabs(sid)) > 0
+	})
+	h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, activeGen, pluginapi.UIPublishBody{
+		SurfaceID: browserPanelSurfID, MountSeq: activeSeq, Event: "web_surface.approval_resolved",
+		Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": "https://late-gen1.test", "kind": "navigation", "approved": true}),
+	})
+	if svc.BrowserManager().IsOriginApproved(sid, "https://late-gen1.test") {
+		t.Fatal("快速重载后旧代际迟到 approval_resolved 不得写入 BrowserManager")
+	}
+	h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, nextGen, pluginapi.UIPublishBody{
+		SurfaceID: browserPanelSurfID, MountSeq: nextSeq, Event: "web_surface.approval_resolved",
+		Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": "https://live-gen2.test", "kind": "navigation", "approved": true}),
+	})
+	if !svc.BrowserManager().IsOriginApproved(sid, "https://live-gen2.test") {
+		t.Fatal("快速重载后新代际精确 MountSeq 的 approval_resolved 应正常写入 BrowserManager")
 	}
 }

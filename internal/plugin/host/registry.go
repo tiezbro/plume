@@ -96,7 +96,7 @@ type Config struct {
 	CircuitThreshold    int
 	CloseBudget         time.Duration
 
-	OnToolsSync        func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef)
+	OnToolsSync        func(pluginID string, instanceGen, syncSeq uint64, tools []pluginapi.ToolDef)
 	OnHostAction       func(ctx context.Context, pluginID string, req pluginapi.UIHostActionRequest) (json.RawMessage, error)
 	OnUIHTMLPublish    func(pluginID, instanceGeneration string, body pluginapi.UIPublishBody)
 	OnServiceCall      func(ctx context.Context, caller capgate.CallerIdentity, req pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)
@@ -156,6 +156,9 @@ type externalPlugin struct {
 	startingUIDigest    string
 	startingImage       *VerifiedImage
 	breaker             circuitBreaker
+	cooldownTimer       Stoppable
+	cooldownTimerSeq    uint64
+	toolsSyncSeq        uint64
 	restarts            uint64
 	helloFeatureGen     string
 	helloFeatures       map[string]struct{}
@@ -216,7 +219,7 @@ type Host struct {
 
 	cbMu               sync.RWMutex
 	capRouter          capgate.Router
-	onToolsSync        func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef)
+	onToolsSync        func(pluginID string, instanceGen, syncSeq uint64, tools []pluginapi.ToolDef)
 	onHostAction       func(ctx context.Context, pluginID string, req pluginapi.UIHostActionRequest) (json.RawMessage, error)
 	onUIHTMLPublish    func(pluginID, instanceGeneration string, body pluginapi.UIPublishBody)
 	onServiceCall      func(ctx context.Context, caller capgate.CallerIdentity, req pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)
@@ -248,12 +251,21 @@ type Host struct {
 	pendingStarts    map[uint64]*pendingStart
 	startWG          sync.WaitGroup
 
-	nextInstanceGen atomic.Uint64
-	launchAttempts  atomic.Uint64
-	droppedHooks    atomic.Uint64
-	deniedCaps      atomic.Uint64
-	droppedUI       atomic.Uint64
-	totalRestarts   atomic.Uint64
+	nextInstanceGen   atomic.Uint64
+	snapshotSeqAtomic atomic.Uint64
+	launchAttempts    atomic.Uint64
+	droppedHooks      atomic.Uint64
+	deniedCaps        atomic.Uint64
+	droppedUI         atomic.Uint64
+	totalRestarts     atomic.Uint64
+}
+
+// CurrentInstanceGenSeq 返回宿主当前全局单调实例代际计数器快照（无锁原子读），用于停用回调隔离随后重启用产生的新实例。
+func (h *Host) CurrentInstanceGenSeq() uint64 {
+	if h == nil {
+		return 0
+	}
+	return h.nextInstanceGen.Load()
 }
 
 // New 构造 v2 插件宿主。未指定 Launcher 时固定使用拒绝型 DenyProcessLauncher，绝不隐式启动未配置启动器的外部进程。

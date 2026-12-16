@@ -379,6 +379,7 @@ func (a *view) pluginsHost() pluginsview.Host {
 			a.signals.Notify(kit.DomainSettings)
 			return nil
 		},
+		CanRenderSettings: a.hasPluginSettings,
 		BuildSettingsBody: a.buildPluginSettingsBody,
 		OnOpenDetail: func(string) {
 			kit.EnsureScroll(&a.settings.SettingsScroll).ScrollTo(0, 0)

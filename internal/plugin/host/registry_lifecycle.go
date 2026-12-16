@@ -14,8 +14,8 @@ import (
 // SetCapabilityRouter 动态绑定或替换受控能力下游路由器（经宿主 capgate 统一鉴权与限流）。
 func (h *Host) SetCapabilityRouter(r capgate.Router) { storeCallback(h, &h.capRouter, r) }
 
-// SetToolsSyncCallback 注册插件运行期 tools.sync 动态工具变更回调（显式携带触发实例代际 instanceGen）。
-func (h *Host) SetToolsSyncCallback(fn func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef)) {
+// SetToolsSyncCallback 注册插件运行期 tools.sync 动态工具变更回调（显式携带触发实例代际 instanceGen 与单调同步序号 syncSeq）。
+func (h *Host) SetToolsSyncCallback(fn func(pluginID string, instanceGen, syncSeq uint64, tools []pluginapi.ToolDef)) {
 	storeCallback(h, &h.onToolsSync, fn)
 }
 
@@ -118,15 +118,21 @@ func (h *Host) SetUserEnabled(_ context.Context, pluginID string, enabled bool) 
 	ep.lastStartErr = nil
 	if !enabled {
 		ep.userDisabled = true
+		ep.stopCooldownTimerLocked()
 		collectAndClearRunningLocked(ep, &toCancels, &toStop)
 		ep.resetDynamicToolsLocked()
-		if ep.current != nil && !ep.current.Disabled() {
+		if ep.current != nil && !ep.current.Disabled() && ep.state != StateQuarantined {
 			ep.state = StateDisabledByUser
 		}
 	} else {
 		ep.userDisabled = false
 		if ep.state == StateDisabledByUser {
-			ep.state = ep.idleFallbackStateLocked()
+			now := h.clock.Now()
+			if open, _ := ep.breaker.isOpen(now); open {
+				ep.openCircuitLocked(now)
+			} else {
+				ep.state = ep.idleFallbackStateLocked()
+			}
 		}
 	}
 	ep.mu.Unlock()
@@ -145,14 +151,30 @@ func (h *Host) SetUserEnabled(_ context.Context, pluginID string, enabled bool) 
 	return nil
 }
 
-// SetWaitingDeps 设置或解除插件的跨插件命名服务依赖等待状态（StateWaitingDeps）。
+// SetWaitingDeps 设置或解除插件的跨插件命名服务依赖等待状态（StateWaitingDeps），状态变化时通知目录订阅方。
 func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
+	diagReason, stopFn := h.setWaitingDeps(pluginID, waiting, reason, true)
+	if stopFn != nil {
+		stopFn()
+	}
+	if diagReason != "" {
+		h.reportDiagnostic("waiting_deps", strings.TrimSpace(pluginID), errors.New(diagReason))
+	}
+}
+
+// SetWaitingDepsQuiet 设置或解除跨插件命名服务依赖等待状态但不向外触发 OnCatalogChanged 或同步诊断/停机回调；
+// 返回的新增诊断说明与待执行的实例停止闭包供 Runtime 在释放 syncMu 后统一派发，杜绝持锁重入死锁。
+func (h *Host) SetWaitingDepsQuiet(pluginID string, waiting bool, reason string) (diagReason string, stopFn func()) {
+	return h.setWaitingDeps(pluginID, waiting, reason, false)
+}
+
+func (h *Host) setWaitingDeps(pluginID string, waiting bool, reason string, notify bool) (diagReason string, stopFn func()) {
 	if h == nil || h.closed.Load() {
-		return
+		return "", nil
 	}
 	id := strings.TrimSpace(pluginID)
 	if id == "" {
-		return
+		return "", nil
 	}
 
 	var (
@@ -163,12 +185,12 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 	h.mu.Lock()
 	if h.closed.Load() {
 		h.mu.Unlock()
-		return
+		return "", nil
 	}
 	ep := h.externals[id]
 	if ep == nil {
 		h.mu.Unlock()
-		return
+		return "", nil
 	}
 
 	trimmedReason := strings.TrimSpace(reason)
@@ -182,7 +204,7 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 		ep.lastStartErr = nil
 		collectAndClearRunningLocked(ep, &toCancels, &toStop)
 		ep.resetDynamicToolsLocked()
-		if ep.current != nil && !ep.current.Disabled() && !ep.userDisabled {
+		if ep.current != nil && !ep.current.Disabled() && !ep.userDisabled && ep.state != StateQuarantined {
 			ep.state = StateWaitingDeps
 		}
 	} else if ep.state == StateWaitingDeps {
@@ -198,19 +220,30 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 	// 因为依赖等待状态与实例均未变化，所以跳过无意义的目录重建与全量通知，避免 reconcileServices 循环放大回调风暴。
 	if !changed {
 		h.mu.Unlock()
-		return
+		return "", nil
 	}
 	h.rebuildCatalogLocked()
 	h.mu.Unlock()
 
 	if waiting {
-		h.stopInstances(toCancels, toStop, nil)
-		h.reconcileStewardAfterRefresh()
+		if len(toCancels) > 0 || len(toStop) > 0 {
+			stopFn = func() {
+				h.stopInstances(toCancels, toStop, nil)
+				h.reconcileStewardAfterRefresh()
+			}
+		} else {
+			stopFn = func() {
+				h.reconcileStewardAfterRefresh()
+			}
+		}
 		if trimmedReason != "" && trimmedReason != prevReason {
-			h.reportDiagnostic("waiting_deps", id, errors.New(trimmedReason))
+			diagReason = trimmedReason
 		}
 	}
-	h.notifyCatalogChanged()
+	if notify {
+		h.notifyCatalogChanged()
+	}
+	return diagReason, stopFn
 }
 
 // SetServiceConflict 记录或清除跨插件命名服务冲突诊断（diagnostic 为空时清除该服务的历史冲突记录），并上报宿主诊断告警。
@@ -264,6 +297,7 @@ func (h *Host) applyToolsSync(pluginID string, inst *runningInstance, tools []pl
 	}
 	cloned := cloneToolDefs(tools)
 	instanceGen := inst.instanceGen
+	var syncSeq uint64
 	updated := false
 
 	h.mu.Lock()
@@ -274,6 +308,8 @@ func (h *Host) applyToolsSync(pluginID string, inst *runningInstance, tools []pl
 				ep.dynamicTools = cloned
 				ep.hasDynamicTools = true
 				ep.tools, ep.toolAliases = buildToolMaps(cloned)
+				ep.toolsSyncSeq++
+				syncSeq = ep.toolsSyncSeq
 				updated = true
 			}
 			ep.mu.Unlock()
@@ -287,13 +323,14 @@ func (h *Host) applyToolsSync(pluginID string, inst *runningInstance, tools []pl
 	if !updated {
 		return
 	}
-	h.notifyCatalogChanged()
+	// 先完成带代际与单调序号校验的 Agent 工具桥接同步，再对外发布目录变化，避免目录回调观测到新 ToolCount 但工具注册表滞后。
 	h.cbMu.RLock()
 	cb := h.onToolsSync
 	h.cbMu.RUnlock()
 	if cb != nil {
-		cb(pluginID, instanceGen, cloneToolDefs(cloned))
+		cb(pluginID, instanceGen, syncSeq, cloneToolDefs(cloned))
 	}
+	h.notifyCatalogChanged()
 }
 
 // SendProcessStdioEvent 向当前活跃插件实例推送受控子进程 stdio 流式事件，未运行时返回 process_exited。

@@ -123,21 +123,21 @@ func mapWebHostErr(err error) error {
 }
 
 func (h *capextWebHost) RevokeLease(lease capext.WebLease) {
-	if svc := h.service(); svc != nil {
-		svc.RevokeLease(toDeskWebLease(lease))
+	if h != nil && h.app != nil {
+		if svc := h.app.webHost.Load(); svc != nil {
+			svc.RevokeLease(toDeskWebLease(lease))
+		}
 	}
 }
 
 func (h *capextWebHost) IsLeaseRevoked(lease capext.WebLease) bool {
-	svc := h.service()
-	dl := toDeskWebLease(lease)
-	if svc == nil || !dl.Valid() {
+	if h == nil || h.app == nil || h.app.closing.Load() {
 		return true
 	}
-	if svc.IsLeaseActive(dl) {
-		return false
+	if svc := h.app.webHost.Load(); svc != nil {
+		return svc.IsLeaseRevoked(toDeskWebLease(lease))
 	}
-	return !svc.RegisterLease(dl)
+	return false
 }
 
 func (h *capextWebHost) PreviewCreate(ctx context.Context, lease capext.WebLease, req pluginapi.WebPreviewCreateRequest) (pluginapi.WebPreviewCreateResponse, error) {
@@ -577,7 +577,7 @@ func (a *app) sendWebPreviewMessage(ctx context.Context, sessionID, text string)
 }
 
 func (a *app) writeWebClipboardImage(pngBytes []byte) error {
-	if a == nil || len(pngBytes) == 0 {
+	if len(pngBytes) == 0 || a == nil {
 		return nil
 	}
 	var writeImg func([]byte) error

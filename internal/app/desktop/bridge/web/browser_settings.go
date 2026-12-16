@@ -549,3 +549,43 @@ func pickActiveChromeProfile(lastUsed string, lastActive []string, profiles []Ch
 	}
 	return "Default"
 }
+
+func sameCookiePayload(a, b SyncCookie) bool {
+	return a.Value == b.Value &&
+		a.Secure == b.Secure &&
+		a.HTTPOnly == b.HTTPOnly &&
+		a.SameSite == b.SameSite &&
+		a.Expires.Unix() == b.Expires.Unix()
+}
+
+// errSkipInvalidCookie 标识单条 Chrome Cookie 因属性或格式不被目标 WebView 接受而跳过，不触发整条同步链路暂停。
+var errSkipInvalidCookie = errors.New("browser: skip incompatible cookie")
+
+func normalizeSetCookieErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.HasPrefix(msg, "mygo: cookies: invalid ") ||
+		strings.HasPrefix(msg, "mygo: cookies: Set could not construct NSHTTPCookie") ||
+		strings.HasPrefix(msg, "mygo: cookies: Set made NSHTTPCookie ") {
+		return errSkipInvalidCookie
+	}
+	return err
+}
+
+func redactSyncError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, ErrFDARequired) {
+		return ErrFDARequired.Error()
+	}
+	if errors.Is(err, ErrChromeSyncUnsupported) {
+		return ErrChromeSyncUnsupported.Error()
+	}
+	if errors.Is(err, ErrKeychainUnavailable) {
+		return ErrKeychainUnavailable.Error()
+	}
+	return "Chrome cookie sync failed"
+}

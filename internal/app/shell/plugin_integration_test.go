@@ -414,9 +414,9 @@ func TestExternalPluginDisablePersistsAcrossRestart(t *testing.T) {
 
 	var disabledMu sync.Mutex
 	var disabledIDs []string
-	rt1.SetOnPluginDisabledCallback(func(id string) {
+	rt1.SetOnPluginDisabledCallback(func(ev pluginruntime.PluginDisabledEvent) {
 		disabledMu.Lock()
-		disabledIDs = append(disabledIDs, id)
+		disabledIDs = append(disabledIDs, ev.PluginID)
 		disabledMu.Unlock()
 	})
 	if err := rt1.SetPluginEnabled(ctx, "vendor.persist", false); err != nil {

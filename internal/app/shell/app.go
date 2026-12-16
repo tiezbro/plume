@@ -139,6 +139,7 @@ type app struct {
 	extUI                  *pluginui.ExternalUIAdapter
 	cmdBridge              *externalCommandMentionBridge
 	pluginPersistReady     atomic.Bool
+	closing                atomic.Bool
 	screenHost             *screenhost.Service
 	sshHost                atomic.Pointer[sshhost.Service]
 	webHost                atomic.Pointer[deskweb.Service]
@@ -331,16 +332,27 @@ func (a *app) close() {
 		a.AgentRuntime.ExtensionsHub.CancelAllOAuth()
 		a.SessionList.HoverCard.CancelLoad()
 	}, func() {
-		if a.screenHost != nil {
-			a.screenHost.CloseAll()
-		}
-		a.closeCollabWorktreeServices()
-		if svc := a.sshHost.Load(); svc != nil {
-			svc.Close()
-		}
-		a.closeWebHost()
 		deskwin.CloseAllSessionTerminals(&a.App, &a.desktop.windows)
 	})
+	// 兜底幂等回收设备宿主服务：RT.Close 内已按「插件运行时 → UI 管理器 → 设备服务」顺序执行 ShutdownPlugins，
+	// 此处放在 RT.Close 之后保证未装配 ShutdownPlugins 的精简单测路径也能干净收尾且绝不倒置停机顺序。
+	a.closeDeviceServices()
+}
+
+// closeDeviceServices 幂等回收全部桌面设备宿主服务（全局热键/采集/贴图、协作定时服务、SSH 与 WebView 宿主）。
+func (a *app) closeDeviceServices() {
+	if a == nil {
+		return
+	}
+	a.closing.Store(true)
+	if a.screenHost != nil {
+		a.screenHost.CloseAll()
+	}
+	a.closeCollabWorktreeServices()
+	if svc := a.sshHost.Swap(nil); svc != nil {
+		svc.Close()
+	}
+	a.closeWebHost()
 }
 
 func anthropicModel(gateway magpie.Gateway, modelID string) agent.Model {
@@ -476,48 +488,82 @@ func (a *app) collectSessionStatusSnaps() map[string]pluginruntime.SessionStatus
 }
 
 type webInspectPollerEntry struct {
-	pluginID string
-	cancel   context.CancelFunc
-	done     chan struct{}
-}
-
-func cancelWebInspectEntry(raw any) {
-	if entry, ok := raw.(*webInspectPollerEntry); ok && entry != nil && entry.cancel != nil {
-		entry.cancel()
-	}
+	pluginID    string
+	instanceGen uint64
+	surfaceID   string
+	mountSeq    uint64
+	tabID       string
+	cancel      context.CancelFunc
+	done        chan struct{}
 }
 
 func (a *app) cancelWebInspectPoller(sid string) {
 	if a != nil {
 		if prev, loaded := a.webInspectCancels.LoadAndDelete(sid); loaded {
-			cancelWebInspectEntry(prev)
-		}
-	}
-}
-
-func (a *app) cancelWebInspectPollersByPlugin(pluginID string) {
-	pid := strings.TrimSpace(pluginID)
-	if a == nil || pid == "" {
-		return
-	}
-	a.webInspectCancels.Range(func(k, v any) bool {
-		if entry, ok := v.(*webInspectPollerEntry); ok && entry != nil && entry.pluginID == pid {
-			if a.webInspectCancels.CompareAndDelete(k, v) {
-				cancelWebInspectEntry(v)
+			if cur, ok := webInspectEntryMeta(prev); ok && cur.Cancel != nil {
+				cur.Cancel()
 			}
 		}
-		return true
-	})
+	}
 }
 
-func (a *app) cancelAllWebInspectPollers() {
+func (a *app) cancelWebInspectPollersMatching(match func(turnhost.WebInspectPollerMeta) bool) {
 	if a != nil {
-		a.webInspectCancels.Range(func(k, v any) bool {
-			a.webInspectCancels.Delete(k)
-			cancelWebInspectEntry(v)
-			return true
+		turnhost.CancelWebInspectPollersMatching(&a.webInspectCancels, match, webInspectEntryMeta)
+	}
+}
+
+func webInspectEntryMeta(raw any) (turnhost.WebInspectPollerMeta, bool) {
+	e, ok := raw.(*webInspectPollerEntry)
+	if !ok || e == nil {
+		return turnhost.WebInspectPollerMeta{}, false
+	}
+	return turnhost.WebInspectPollerMeta{
+		PluginID: e.pluginID, InstanceGen: e.instanceGen, SurfaceID: e.surfaceID, MountSeq: e.mountSeq, Cancel: e.cancel,
+	}, true
+}
+func (a *app) cancelWebInspectPollerIfMatching(sid, pluginID string, instanceGen, mountSeq uint64) {
+	if a != nil {
+		turnhost.CancelWebInspectPollerIfMatching(&a.webInspectCancels, sid, pluginID, instanceGen, mountSeq, webInspectEntryMeta)
+	}
+}
+func (a *app) cancelWebInspectPollersByPluginBefore(pluginID string, maxInstanceGen uint64) {
+	if pid := strings.TrimSpace(pluginID); pid != "" {
+		a.cancelWebInspectPollersMatching(func(e turnhost.WebInspectPollerMeta) bool {
+			return e.PluginID == pid && e.InstanceGen <= maxInstanceGen
 		})
 	}
+}
+func (a *app) cancelWebInspectPollersByInstance(pluginID string, instanceGen uint64) {
+	if pid := strings.TrimSpace(pluginID); pid != "" && instanceGen > 0 {
+		a.cancelWebInspectPollersMatching(func(e turnhost.WebInspectPollerMeta) bool { return e.PluginID == pid && e.InstanceGen == instanceGen })
+	}
+}
+func (a *app) bindWebInspectPoller(sid string, entry *webInspectPollerEntry) bool {
+	rt := a.pluginRT.Load()
+	reg := func() bool {
+		return rt == nil || (entry.instanceGen > 0 &&
+			rt.RegisterInstanceCleanup(entry.pluginID, entry.instanceGen, "web.inspect:"+sid, func() {
+				a.cancelWebInspectPollersByInstance(entry.pluginID, entry.instanceGen)
+			}))
+	}
+	if !reg() {
+		return abortWebInspectEntry(entry)
+	}
+	if !turnhost.CompareAndInstallWebInspectPoller(&a.webInspectCancels, sid, entry, webInspectEntryMeta) {
+		return abortWebInspectEntry(entry)
+	}
+	if !reg() {
+		a.webInspectCancels.CompareAndDelete(sid, entry)
+		return abortWebInspectEntry(entry)
+	}
+	return true
+}
+func (a *app) cancelWebInspectPollersBySurface(surfaceIDs ...string) {
+	a.cancelWebInspectPollersMatching(func(e turnhost.WebInspectPollerMeta) bool { return slices.Contains(surfaceIDs, e.SurfaceID) })
+}
+func (a *app) cancelAllWebInspectPollers() {
+	a.cancelWebInspectPollersMatching(func(turnhost.WebInspectPollerMeta) bool { return true })
 }
 
 func (a *app) pushErrorToast(msg string) {

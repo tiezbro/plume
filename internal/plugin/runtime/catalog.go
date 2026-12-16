@@ -46,12 +46,16 @@ type PluginEntry struct {
 	ServiceConflicts []PluginServiceConflict
 }
 
-// CatalogVersion 返回外部插件目录与子系统同步完成后的原子单调递增版本号。
+// CatalogVersion 返回外部插件目录与子系统同步完成后的原子单调递增版本号（混入宿主快照序避免停用窗口缓存滞后）。
 func (rt *Runtime) CatalogVersion() uint64 {
 	if rt == nil {
 		return 0
 	}
-	return rt.catalogVersion.Load()
+	ver := rt.catalogVersion.Load()
+	if rt.host != nil {
+		ver += rt.host.SnapshotSeq()
+	}
+	return ver
 }
 
 // IsPluginEnabled 以 O(1) 零分配方式查询指定插件当前是否处于已启用激活态。
@@ -69,8 +73,42 @@ func (rt *Runtime) IsPluginEnabled(pluginID string) bool {
 	return ok
 }
 
-// SetOnPluginDisabledCallback 绑定插件停用、撤销信任、热重载消失或卸载时的清理回调（供壳层立即 UnmountPlugin）。
-func (rt *Runtime) SetOnPluginDisabledCallback(fn func(pluginID string)) {
+// PluginDisabledEvent 描述插件停用/卸载时在对账临界区内同步采样的不可变水位快照，
+// 供壳层按精确代际与挂载序号隔离清理，防止迟到停用回调误伤随后重启用产生的新实例与新页面。
+type PluginDisabledEvent struct {
+	PluginID          string
+	CutoffMountSeq    uint64
+	CutoffInstanceGen uint64
+	StateEpoch        uint64
+}
+
+// PluginStateEpoch 返回指定插件启停状态跃迁的单调版本号（只增不减），用于锁外回调复核并发重启用。
+func (rt *Runtime) PluginStateEpoch(pluginID string) uint64 {
+	if rt == nil {
+		return 0
+	}
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return 0
+	}
+	rt.mu.RLock()
+	epoch := rt.stateEpoch[pid]
+	rt.mu.RUnlock()
+	return epoch
+}
+
+// SetMountSeqProvider 注入无锁 UI 挂载序号水位读取函数，供对账提交停用态时同步采样精确 CutoffMountSeq。
+func (rt *Runtime) SetMountSeqProvider(fn func() uint64) {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.mountSeqFn = fn
+	rt.mu.Unlock()
+}
+
+// SetOnPluginDisabledCallback 绑定插件停用、撤销信任、热重载消失或卸载时的清理回调（携带同步采样水位，供壳层精准清理）。
+func (rt *Runtime) SetOnPluginDisabledCallback(fn func(PluginDisabledEvent)) {
 	if rt == nil {
 		return
 	}

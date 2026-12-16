@@ -147,6 +147,12 @@ func (p *externalPlugin) checkCallableLocked() (*trust.DiscoveredPlugin, *plugin
 		}
 		return nil, pluginapi.NewError(pluginapi.CodeDependencyMissing, msg)
 	}
+	if p.state == StateQuarantined {
+		if p.lastStartErr != nil {
+			return nil, p.lastStartErr
+		}
+		return nil, pluginapi.NewError(pluginapi.CodeUntrusted, "plugin is quarantined")
+	}
 	return cand, nil
 }
 
@@ -165,12 +171,67 @@ func (p *externalPlugin) finishStartNeutral(isProbe bool) {
 	p.mu.Unlock()
 }
 
+func (p *externalPlugin) stopCooldownTimerLocked() {
+	p.cooldownTimerSeq++
+	if p.cooldownTimer != nil {
+		p.cooldownTimer.Stop()
+		p.cooldownTimer = nil
+	}
+}
+
+func (p *externalPlugin) openCircuitLocked(now time.Time) {
+	rem := p.breaker.openUntil.Sub(now)
+	if rem <= 0 {
+		// 冷却窗口在本次采样瞬间已过期，严禁进入无定时器的 StateOpenCircuit，直接恢复就绪/空闲回退态。
+		p.stopCooldownTimerLocked()
+		if p.activeInst != nil {
+			p.state = StateReady
+		} else {
+			p.state = p.idleFallbackStateLocked()
+		}
+		return
+	}
+	p.state = StateOpenCircuit
+	p.stopCooldownTimerLocked()
+	if p.host == nil || p.host.clock == nil || p.host.closed.Load() {
+		return
+	}
+	timerSeq := p.cooldownTimerSeq
+	h := p.host
+	// 因为熔断期间目录已隐藏该插件工具，所以开路到期后自动刷新目录并触发运行时恢复工具可见性。
+	p.cooldownTimer = h.clock.AfterFunc(rem, func() {
+		if h.closed.Load() {
+			return
+		}
+		p.mu.Lock()
+		if p.cooldownTimerSeq != timerSeq {
+			p.mu.Unlock()
+			return
+		}
+		p.cooldownTimer = nil
+		open, _ := p.breaker.isOpen(h.clock.Now())
+		recovered := !open && p.state == StateOpenCircuit
+		if recovered {
+			if p.activeInst != nil {
+				p.state = StateReady
+			} else {
+				p.state = p.idleFallbackStateLocked()
+			}
+			p.lastStartErr = nil
+		}
+		p.mu.Unlock()
+		if recovered {
+			h.refreshCatalogAfterStateChange()
+		}
+	})
+}
+
 func (p *externalPlugin) finishStartInfraFailure(isProbe bool, token string) {
 	now := p.host.clock.Now()
 	p.mu.Lock()
 	opened := p.breaker.recordInfraFailure(now, token, isProbe)
 	if opened {
-		p.state = StateOpenCircuit
+		p.openCircuitLocked(now)
 	} else if p.state == StateStarting {
 		p.state = p.idleFallbackStateLocked()
 	}
@@ -189,6 +250,9 @@ func (p *externalPlugin) finishNeutralProbe(isProbe bool) {
 func (p *externalPlugin) recordCallSuccess(isProbe bool) {
 	p.mu.Lock()
 	p.breaker.recordSuccess(isProbe)
+	if isProbe {
+		p.stopCooldownTimerLocked()
+	}
 	p.mu.Unlock()
 }
 
@@ -211,20 +275,40 @@ func (p *externalPlugin) recordCallOutcome(inst *runningInstance, isProbe bool, 
 	}
 	if perr.Code == pluginapi.CodeProcessExited && inst != nil {
 		token = inst.instanceFailToken
-		inst.failRecorded.Store(true)
-		go inst.terminate(false, 0)
-		p.detachInstance(inst)
 	}
 
 	now := p.host.clock.Now()
 	p.mu.Lock()
-	opened := p.breaker.recordInfraFailure(now, token, isProbe)
-	stateChanged := false
-	if opened && p.state != StateQuarantined && p.state != StateDisabledByUser && p.state != StateWaitingDeps && p.state != StateStopping {
-		p.state = StateOpenCircuit
-		stateChanged = true
+	// 因为热重载退役或已摘除的旧实例不再代表当前活跃实例健康度，所以仅当其仍为活跃实例（或无实例阶段失败）时才计入熔断。
+	isStaleInst := inst != nil && p.activeInst != inst
+	var stateChanged bool
+	var retireOnCircuit *runningInstance
+	if isStaleInst {
+		p.breaker.releaseProbeNeutral(isProbe)
+	} else {
+		opened := p.breaker.recordInfraFailure(now, token, isProbe)
+		if opened && p.state != StateQuarantined && p.state != StateDisabledByUser && p.state != StateWaitingDeps && p.state != StateStopping {
+			if p.activeInst != nil {
+				// 熔断停用会永久吊销当前实例代际的设备租约，必须同步退役并终止该实例，使冷却恢复后启新代际。
+				retireOnCircuit = p.activeInst
+				p.activeInst = nil
+				p.resetDynamicToolsLocked()
+				p.removeRetiredLocked(retireOnCircuit)
+				p.clearTurnsForInstanceLocked(retireOnCircuit)
+			}
+			p.openCircuitLocked(now)
+			stateChanged = true
+		}
 	}
 	p.mu.Unlock()
+	if retireOnCircuit != nil {
+		retireOnCircuit.failRecorded.Store(true)
+		go retireOnCircuit.terminate(false, 0)
+	} else if perr.Code == pluginapi.CodeProcessExited && inst != nil {
+		inst.failRecorded.Store(true)
+		go inst.terminate(false, 0)
+		p.detachInstance(inst)
+	}
 	if stateChanged {
 		p.host.refreshCatalogAfterStateChange()
 	}
@@ -233,18 +317,24 @@ func (p *externalPlugin) recordCallOutcome(inst *runningInstance, isProbe bool, 
 func (p *externalPlugin) onInstanceFailure(inst *runningInstance, token string, _ bool) {
 	now := p.host.clock.Now()
 	p.mu.Lock()
-	if p.activeInst == inst {
+	wasActive := p.activeInst == inst
+	if wasActive {
 		p.activeInst = nil
 		p.resetDynamicToolsLocked()
 	}
 	p.removeRetiredLocked(inst)
 	p.clearTurnsForInstanceLocked(inst)
+	if !wasActive {
+		// 退役旧实例的迟到崩溃仅回收自身记录，绝不污染当前活跃代际的熔断器或状态机。
+		p.mu.Unlock()
+		return
+	}
 	opened := p.breaker.recordInfraFailure(now, token, false)
 	terminal := p.state == StateQuarantined || p.state == StateDisabledByUser || p.state == StateWaitingDeps || p.state == StateStopping
 	if opened && !terminal {
-		p.state = StateOpenCircuit
+		p.openCircuitLocked(now)
 	} else if open, _ := p.breaker.isOpen(now); open && !terminal {
-		p.state = StateOpenCircuit
+		p.openCircuitLocked(now)
 	} else if p.activeInst == nil && !terminal {
 		p.state = p.idleFallbackStateLocked()
 	}
@@ -259,8 +349,9 @@ func (p *externalPlugin) detachInstance(inst *runningInstance) {
 		detachedActive = true
 		p.activeInst = nil
 		p.resetDynamicToolsLocked()
-		if open, _ := p.breaker.isOpen(p.host.clock.Now()); open {
-			p.state = StateOpenCircuit
+		now := p.host.clock.Now()
+		if open, _ := p.breaker.isOpen(now); open {
+			p.openCircuitLocked(now)
 		} else if p.state != StateQuarantined && p.state != StateDisabledByUser && p.state != StateWaitingDeps {
 			p.state = p.idleFallbackStateLocked()
 		}
@@ -342,6 +433,7 @@ func collectAndClearRunningLocked(ep *externalPlugin, toCancels *[]context.Cance
 }
 
 func (p *externalPlugin) isAutoStartCandidateLocked() bool {
+	open, _ := p.breaker.isOpen(p.host.clock.Now())
 	return p.current != nil &&
 		!p.current.Disabled() &&
 		!p.userDisabled &&
@@ -349,6 +441,9 @@ func (p *externalPlugin) isAutoStartCandidateLocked() bool {
 		p.activeInst == nil &&
 		p.state != StateReady &&
 		p.state != StateStarting &&
+		p.state != StateQuarantined &&
+		p.state != StateOpenCircuit &&
+		!open &&
 		p.current.Manifest.Activation.EffectiveMode() == pluginapi.ActivationOnStartup
 }
 

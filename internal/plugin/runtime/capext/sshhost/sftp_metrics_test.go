@@ -487,4 +487,84 @@ func TestMetricsPollerPauseZeroPacketsAndResume(t *testing.T) {
 	if _, err := svc.ValidateAuthorizedDir(lease.PluginID, authDir); !errors.Is(err, ErrPathNotAuthorized) {
 		t.Fatalf("RevokePlugin 后授权目录必须清空，got=%v", err)
 	}
+	// 重复 RevokePlugin 必须幂等，且不得永久毒化 InstanceGen == 0，重新启用后新代际可继续使用。
+	svc.RevokePlugin(lease.PluginID)
+	if !svc.IsLeaseRevoked(lease) {
+		t.Fatal("RevokePlugin 后已撤销的 gen1 历史代际应保持不可复活")
+	}
+	if svc.IsLeaseRevoked(Lease{PluginID: lease.PluginID, InstanceGen: 0}) {
+		t.Fatal("RevokePlugin 不得永久封禁 InstanceGen == 0 以免阻塞停用后重启用")
+	}
+	lease2 := Lease{PluginID: lease.PluginID, InstanceGen: lease.InstanceGen + 1}
+	if svc.IsLeaseRevoked(lease2) {
+		t.Fatal("RevokePlugin 后重新启用获得的新代际 gen2 不得被误判撤销")
+	}
+	if err := svc.AuthorizeLocalDir(lease2.PluginID, authDir); err != nil {
+		t.Fatalf("重新启用后应允许重新授权目录: %v", err)
+	}
+	if _, err := svc.ValidateAuthorizedDir(lease2.PluginID, authDir); err != nil {
+		t.Fatalf("重新启用后授权目录应生效: %v", err)
+	}
+}
+
+func TestSSHMetricsLeaseClearAtomicity(t *testing.T) {
+	svc, err := NewService(ServiceOptions{
+		DataDir:         t.TempDir(),
+		MetricsInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	var calls atomic.Int32
+	sampled := make(chan struct{}, 8)
+	for i := uint64(1); i <= 40; i++ {
+		genOld := Lease{PluginID: PluginID, InstanceGen: i * 2}
+		genNew := Lease{PluginID: PluginID, InstanceGen: i*2 + 1}
+		execOld := &probeMetricsExecutor{id: "conn-old", calls: &calls, sampled: sampled}
+		execNew := &probeMetricsExecutor{id: "conn-new", calls: &calls, sampled: sampled}
+		if err := svc.SetMetricsExecutor(genOld, execOld); err != nil {
+			t.Fatalf("bind old: %v", err)
+		}
+		if err := svc.SetMetricsActive(genOld, true, execOld.id); err != nil {
+			t.Fatalf("activate old: %v", err)
+		}
+		start := make(chan struct{})
+		var (
+			wg      sync.WaitGroup
+			bindErr error
+			actErr  error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			svc.RevokeLease(genOld)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			bindErr = svc.SetMetricsExecutor(genNew, execNew)
+			if bindErr == nil {
+				actErr = svc.SetMetricsActive(genNew, true, execNew.id)
+			}
+		}()
+		close(start)
+		wg.Wait()
+		if bindErr != nil || actErr != nil {
+			t.Fatalf("iter %d concurrent genNew metrics bind/activate must succeed: bindErr=%v actErr=%v", i, bindErr, actErr)
+		}
+		// 严禁重绑掩盖结果：直接断言并发竞争完成后 genNew 仍为当前活跃监控目标且未暂停。
+		if svc.MetricsPaused() || svc.metrics.CurrentTargetID() != execNew.id {
+			t.Fatalf("iter %d concurrent genOld RevokeLease wiped genNew metrics: paused=%v target=%q",
+				i, svc.MetricsPaused(), svc.metrics.CurrentTargetID())
+		}
+		// 再次调用迟到的旧代际清理，仍严禁清空 genNew 的活跃目标或暂停 genNew。
+		svc.clearMetricsForLease(genOld)
+		if svc.MetricsPaused() || svc.metrics.CurrentTargetID() != execNew.id {
+			t.Fatalf("iter %d stale genOld clear must not wipe genNew metrics: paused=%v target=%q",
+				i, svc.MetricsPaused(), svc.metrics.CurrentTargetID())
+		}
+	}
 }

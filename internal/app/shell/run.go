@@ -124,12 +124,7 @@ func Run() {
 	a.RT.Ext.IsStewardActiveFn = func() bool {
 		return pluginRT.StewardState().Active
 	}
-	a.RT.Ext.ShutdownPlugins = func(ctx context.Context) error {
-		if a.pluginUIMgr != nil {
-			a.pluginUIMgr.Close()
-		}
-		return pluginRT.Close(ctx)
-	}
+	a.RT.Ext.ShutdownPlugins = a.shutdownPluginsAndDevices
 	a.claimStewardFn = func(pluginID string) error {
 		_, err := pluginRT.ClaimSteward(pluginID)
 		return err
@@ -139,19 +134,9 @@ func Run() {
 	}
 	linkBundledPluginCLI(dataDir)
 	defer func() {
-		if a.screenHost != nil {
-			a.screenHost.CloseAll()
-		}
-		if svc := a.sshHost.Load(); svc != nil {
-			svc.Close()
-		}
-		a.closeWebHost()
-		if a.pluginUIMgr != nil {
-			a.pluginUIMgr.Close()
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if closeErr := pluginRT.Close(ctx); closeErr != nil {
+		if closeErr := a.shutdownPluginsAndDevices(ctx); closeErr != nil {
 			log.Printf("plugin runtime close warning: %v", closeErr)
 		}
 	}()
@@ -642,4 +627,21 @@ func expandFirstExistingSymlink(absClean string) (string, bool, error) {
 		return resolved, true, nil
 	}
 	return absClean, false, nil
+}
+
+// shutdownPluginsAndDevices 按「插件运行时 → UI 挂载管理器 → 设备宿主服务」唯一顺序幂等收尾，
+// 保证 PluginLease 撤销时设备服务尚存活，随后再统一销毁残留视图与设备句柄。
+func (a *app) shutdownPluginsAndDevices(ctx context.Context) error {
+	if a == nil {
+		return nil
+	}
+	var closeErr error
+	if rt := a.pluginRT.Load(); rt != nil {
+		closeErr = rt.Close(ctx)
+	}
+	if a.pluginUIMgr != nil {
+		a.pluginUIMgr.Close()
+	}
+	a.closeDeviceServices()
+	return closeErr
 }

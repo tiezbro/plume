@@ -568,7 +568,7 @@ func TestInvokeCapabilityViaGateCallbacksAndStateSync(t *testing.T) {
 		}, 8)
 		stateSyncs = make(chan pluginapi.StateSyncBody, 4)
 	)
-	rt.SetOnPluginDisabledCallback(func(id string) { disabledIDs = append(disabledIDs, id) })
+	rt.SetOnPluginDisabledCallback(func(ev PluginDisabledEvent) { disabledIDs = append(disabledIDs, ev.PluginID) })
 	rt.SetOnCatalogChangedCallback(func() { changedCnt.Add(1) })
 	rt.SetHTMLStateSyncCallback(func(_, topic string, payload any) {
 		htmlEvents <- struct {

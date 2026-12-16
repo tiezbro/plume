@@ -1428,8 +1428,8 @@ func main() {
 			}
 		},
 	})
-	rt.SetOnPluginDisabledCallback(func(pluginID string) {
-		sshSvc.RevokePlugin(pluginID)
+	rt.SetOnPluginDisabledCallback(func(ev PluginDisabledEvent) {
+		sshSvc.RevokePlugin(ev.PluginID)
 	})
 	rt.SetOnInstanceStoppedCallback(func(pluginID string, instanceGen uint64) {
 		sshSvc.RevokeLease(sshhost.Lease{PluginID: pluginID, InstanceGen: instanceGen})

@@ -96,6 +96,7 @@ func (p *externalPlugin) runSingleflightStart(
 		h := p.host
 		rebuilt := false
 		errChanged := false
+		aborted := false
 
 		p.mu.Lock()
 		owned := p.startDone == startDone
@@ -108,7 +109,7 @@ func (p *externalPlugin) runSingleflightStart(
 				p.current.Generation == snap.Generation
 			// 因为外部重启/换代/停用/关闭会先清空 startCancel 或取消 startCtx，
 			// 所以仅当同一健康候选发生真实启动失败时才持久化 lastStartErr，避免给新代际误标 PhaseFaulted。
-			aborted := externallyCancelled || (claimedStart && p.startCancel == nil) || isNeutralStartAbortErr(startErr)
+			aborted = externallyCancelled || (claimedStart && p.startCancel == nil) || isNeutralStartAbortErr(startErr)
 			var nextErr *pluginapi.Error
 			if startErr != nil && stillSameCallable && !aborted {
 				nextErr = startErr
@@ -131,6 +132,9 @@ func (p *externalPlugin) runSingleflightStart(
 			h.mu.Unlock()
 		}
 		close(startDone)
+		if owned && startErr != nil && errChanged && !aborted && !h.closed.Load() {
+			h.reportDiagnostic("start", p.id, startErr)
+		}
 		if rebuilt {
 			h.notifyCatalogChanged()
 		}
@@ -258,7 +262,7 @@ func (p *externalPlugin) finishOwnedStart(startDone chan struct{}, isProbe bool,
 		return
 	}
 	if p.breaker.recordInfraFailure(now, infraToken, isProbe) {
-		p.state = StateOpenCircuit
+		p.openCircuitLocked(now)
 	} else if p.state == StateStarting {
 		p.state = p.idleFallbackStateLocked()
 	}
@@ -373,6 +377,7 @@ func (p *externalPlugin) stageAndVerifyImage(
 		if err != nil {
 			p.mu.Lock()
 			if p.startDone == startDone && p.current != nil && p.current.Generation == snap.Generation {
+				p.stopCooldownTimerLocked()
 				p.state = StateQuarantined
 			}
 			p.breaker.releaseProbeNeutral(isProbe)

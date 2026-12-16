@@ -60,7 +60,7 @@ func TestManagerViewCacheReusesAcrossRemountAndClearsOnLifecycle(t *testing.T) {
 	otherPlugin := mgr.bindViewCache("plume.pull-requests", "g1", "win-main")
 	otherPlugin.Save("pr-ws", "pr-snap")
 
-	mgr.ClearNativeMounts("plume.ssh")
+	mgr.ClearNativeMounts("plume.ssh", 0, 0)
 	if _, hit := view2.Cache.Load("ssh-ws"); hit {
 		t.Fatal("ClearNativeMounts 后必须清空该插件的视图快照缓存")
 	}
@@ -68,7 +68,7 @@ func TestManagerViewCacheReusesAcrossRemountAndClearsOnLifecycle(t *testing.T) {
 		t.Fatalf("清理 plume.ssh 不得误伤其他插件快照，got=%v hit=%v", val, hit)
 	}
 
-	mgr.UnmountPlugin("plume.pull-requests")
+	mgr.UnmountPlugin("plume.pull-requests", UnmountAllMountSeq)
 	if _, hit := otherPlugin.Load("pr-ws"); hit {
 		t.Fatal("UnmountPlugin 后必须清空该插件的视图快照缓存")
 	}

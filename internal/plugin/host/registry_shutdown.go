@@ -85,6 +85,7 @@ func (h *Host) startCloseOnce() <-chan struct{} {
 	}
 	for _, ep := range h.externals {
 		ep.mu.Lock()
+		ep.stopCooldownTimerLocked()
 		if ep.startCancel != nil {
 			startCancels = append(startCancels, ep.startCancel)
 			ep.clearStartingLocked()

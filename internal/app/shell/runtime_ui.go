@@ -127,9 +127,9 @@ func (a *app) onPanelTabMountSeq(tabID int, kind, windowID string, popout bool, 
 	if !ok {
 		return
 	}
-	if svc := a.webHost.Load(); svc != nil {
+	if a.webHost.Load() != nil {
 		_, _, _, newWV := a.panelCtrl.ResolveWebViewTarget(tabID, nil)
-		svc.SyncSurfaceMountSeq(a.webLease(pluginID), surfaceID, true, synced, windowID, popout, newWV)
+		a.syncPanelWebMount(pluginID, surfaceID, synced, windowID, popout, newWV)
 	}
 }
 

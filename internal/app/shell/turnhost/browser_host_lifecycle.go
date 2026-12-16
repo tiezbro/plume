@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskweb "plume/internal/app/desktop/bridge/web"
@@ -592,4 +593,44 @@ func ApplyBrowserSettingsMutation(
 		}
 	}
 	return profiles, nil
+}
+
+// SyncWebHostSurfaceMount 同步桌面 WebView 宿主表面挂载序号，并在存在活跃运行实例代际时将租约纳入 PluginLease。
+func SyncWebHostSurfaceMount(
+	svc *deskweb.Service,
+	lease deskweb.Lease,
+	regCleanup func(pluginID string, instanceGen uint64, name string, cleanup func()) bool,
+	surfaceID string,
+	isPanel bool,
+	minSeq uint64,
+	windowID string,
+	popout bool,
+	newWV func(mygo.WebViewOptions) *mygo.WebView,
+) {
+	if svc == nil {
+		return
+	}
+	norm := lease.Normalize()
+	if norm.InstanceGen > 0 && regCleanup != nil {
+		if !regCleanup(norm.PluginID, norm.InstanceGen, "webhost.lease", func() {
+			svc.RevokeLease(norm)
+		}) {
+			return
+		}
+	}
+	svc.SyncSurfaceMountSeq(norm, surfaceID, isPanel, minSeq, windowID, popout, newWV)
+}
+
+// BuildInspectCaptureParams 将受控浏览器元素检视结果序列化为插件回写参数字典。
+func BuildInspectCaptureParams(capData *deskweb.InspectCapture, tabID string) map[string]string {
+	params := map[string]string{
+		"tabId": tabID, "url": capData.URL, "title": capData.Title,
+		"selector": capData.Selector, "tag": capData.Tag, "text": capData.Text, "outerHtml": capData.OuterHTML,
+	}
+	if len(capData.Styles) > 0 {
+		if rawStyles, err := json.Marshal(capData.Styles); err == nil {
+			params["styles"] = string(rawStyles)
+		}
+	}
+	return params
 }

@@ -3,6 +3,7 @@ package sshhost
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -420,26 +421,31 @@ func (s *Service) StopMetrics() {
 // SetMetricsActive 切换指标轮询的活跃/暂停态，并可选绑定指定活跃连接目标；active=false 时立即暂停零网络发包。
 // 当 connectionID 为空且当前已绑定其他租约的监控目标时，严格返回 ErrLeaseMismatch 防止跨租约越权启停。
 func (s *Service) SetMetricsActive(lease Lease, active bool, connectionID string) error {
+	cid := strings.TrimSpace(connectionID)
+	var (
+		ls *LiveSession
+		ok bool
+	)
+	if cid != "" {
+		ls, ok = s.pool.Get(cid)
+	}
+	// 全程在 metricsMu 内核验租约并原子更新 metricsLease 与轮询器目标/启停态，杜绝旧代际清理误清已切换的新代际目标。
+	s.metricsMu.Lock()
+	defer s.metricsMu.Unlock()
 	normLease, err := s.requireActiveLease(lease)
 	if err != nil {
 		return err
 	}
-	cid := strings.TrimSpace(connectionID)
 	if cid != "" {
-		ls, ok := s.pool.Get(cid)
 		if ok {
 			if !ls.Lease.Matches(normLease) {
 				return ErrLeaseMismatch
 			}
-			s.metricsMu.Lock()
 			s.metricsLease = normLease
-			s.metricsMu.Unlock()
 			s.metrics.SetTarget(NewLiveMetricsTarget(ls))
 		} else {
-			s.metricsMu.Lock()
 			bound := s.metricsLease
 			sameTarget := s.metrics.CurrentTargetID() == cid
-			s.metricsMu.Unlock()
 			if sameTarget {
 				if bound.Valid() && !bound.Matches(normLease) {
 					return ErrLeaseMismatch
@@ -450,13 +456,8 @@ func (s *Service) SetMetricsActive(lease Lease, active bool, connectionID string
 				return ErrLeaseMismatch
 			}
 		}
-	} else {
-		s.metricsMu.Lock()
-		bound := s.metricsLease
-		s.metricsMu.Unlock()
-		if bound.Valid() && !bound.Matches(normLease) {
-			return ErrLeaseMismatch
-		}
+	} else if s.metricsLease.Valid() && !s.metricsLease.Matches(normLease) {
+		return ErrLeaseMismatch
 	}
 	s.metrics.SetActive(active)
 	return nil
@@ -464,13 +465,13 @@ func (s *Service) SetMetricsActive(lease Lease, active bool, connectionID string
 
 // SetMetricsExecutor 注入自定义指标采样执行器并绑定至指定租约（供单测零 sleep 验证暂停与恢复）。
 func (s *Service) SetMetricsExecutor(lease Lease, target MetricsExecutor) error {
+	s.metricsMu.Lock()
+	defer s.metricsMu.Unlock()
 	normLease, err := s.requireActiveLease(lease)
 	if err != nil {
 		return err
 	}
-	s.metricsMu.Lock()
 	s.metricsLease = normLease
-	s.metricsMu.Unlock()
 	s.metrics.SetTarget(target)
 	return nil
 }
@@ -492,26 +493,91 @@ func (s *Service) PollMetricsOnce(ctx context.Context) bool {
 
 func (s *Service) clearMetricsForLease(lease Lease) {
 	s.metricsMu.Lock()
-	matched := s.metricsLease.Valid() && s.metricsLease.Matches(lease)
-	if matched {
+	defer s.metricsMu.Unlock()
+	if s.metricsLease.Valid() && s.metricsLease.Matches(lease) {
 		s.metricsLease = Lease{}
-	}
-	s.metricsMu.Unlock()
-	if matched {
 		s.metrics.SetActive(false)
 		s.metrics.SetTarget(nil)
 	}
 }
 
 func (s *Service) clearMetricsForPlugin(pluginID string) {
+	s.clearMetricsForPluginBefore(pluginID, math.MaxUint64)
+}
+
+func (s *Service) clearMetricsForPluginBefore(pluginID string, maxInstanceGen uint64) {
 	s.metricsMu.Lock()
-	matched := s.metricsLease.Normalized().PluginID == pluginID
-	if matched {
+	defer s.metricsMu.Unlock()
+	norm := s.metricsLease.Normalized()
+	if norm.PluginID == pluginID && norm.InstanceGen <= maxInstanceGen {
 		s.metricsLease = Lease{}
-	}
-	s.metricsMu.Unlock()
-	if matched {
 		s.metrics.SetActive(false)
 		s.metrics.SetTarget(nil)
+	}
+}
+
+// RevokePluginBefore 仅撤销插件实例代际 <= maxInstanceGen 的 SSH 资源，
+// 当 revokePluginPaths 为 true 时同步清空整插件级授权路径，防止异步停用回调误伤随后重启用产生的新实例。
+func (s *Service) RevokePluginBefore(pluginID string, maxInstanceGen uint64, revokePluginPaths bool) {
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return
+	}
+	var allLeases []Lease
+	allLeases = append(allLeases, s.pool.LeasesForPlugin(pid)...)
+	allLeases = append(allLeases, s.gate.LeasesForPlugin(pid)...)
+	allLeases = append(allLeases, s.transferLeasesForPlugin(pid)...)
+	s.metricsMu.Lock()
+	if s.metricsLease.Normalized().PluginID == pid {
+		allLeases = append(allLeases, s.metricsLease)
+	}
+	s.metricsMu.Unlock()
+
+	seen := make(map[Lease]struct{}, len(allLeases))
+	matched := make([]Lease, 0, len(allLeases))
+	for _, raw := range allLeases {
+		norm := raw.Normalized()
+		if norm.PluginID != pid || norm.InstanceGen > maxInstanceGen {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		matched = append(matched, norm)
+	}
+
+	s.mu.Lock()
+	for _, norm := range matched {
+		if norm.InstanceGen > 0 {
+			s.revokedLeases[norm] = struct{}{}
+		}
+	}
+	s.mu.Unlock()
+
+	if revokePluginPaths {
+		s.RevokeAuthorizedPaths(pid)
+	}
+	if maxInstanceGen == math.MaxUint64 {
+		s.gate.DenyForPlugin(pid, "plugin revoked")
+		s.cancelTransfersMatching(func(snap TransferSnapshot) bool {
+			return snap.Lease.Normalized().PluginID == pid
+		})
+		s.clearMetricsForPlugin(pid)
+		for _, cid := range s.pool.DisconnectByPlugin(pid) {
+			s.metrics.ForgetSession(cid)
+		}
+		return
+	}
+	s.cancelTransfersMatching(func(snap TransferSnapshot) bool {
+		norm := snap.Lease.Normalized()
+		return norm.PluginID == pid && norm.InstanceGen <= maxInstanceGen
+	})
+	s.clearMetricsForPluginBefore(pid, maxInstanceGen)
+	for _, norm := range matched {
+		s.gate.DenyForLease(norm, "plugin revoked")
+		for _, cid := range s.pool.DisconnectByLease(norm) {
+			s.metrics.ForgetSession(cid)
+		}
 	}
 }

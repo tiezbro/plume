@@ -61,11 +61,11 @@ func (a *app) ensureWebHost(dataDir string) *deskweb.Service {
 }
 
 func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver) *deskweb.Service {
-	if a == nil || a.webHost.Load() != nil {
-		if a == nil {
-			return nil
-		}
-		return a.webHost.Load()
+	if a == nil || a.closing.Load() {
+		return nil
+	}
+	if existing := a.webHost.Load(); existing != nil {
+		return existing
 	}
 	dir := cmp.Or(strings.TrimSpace(dataDir), strings.TrimSpace(a.DataDir))
 	if dir == "" && a.RT != nil && a.RT.Data != nil {
@@ -131,6 +131,12 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 	if !a.webHost.CompareAndSwap(nil, svc) {
 		svc.Close()
 		return a.webHost.Load()
+	}
+	if a.closing.Load() {
+		if swapped := a.webHost.Swap(nil); swapped != nil {
+			swapped.Close()
+		}
+		return nil
 	}
 	svc.BrowserManager().SetSessionPoolResolver(func(sid string) (string, deskweb.AgentActor) {
 		var store *session.Store
@@ -239,35 +245,31 @@ func (a *app) dispatchWebHostNativeEvent(pluginID, sessionID, slotID, event stri
 }
 
 // handlePluginHTMLPublishEvent 接收带真实实例代际的 ui.publish 视图事件：
-// 按精确身份投递至原生视图，仅对活跃外置 HTML 实例解码派发，再按最小权限校验驱动桌面浏览器宿主。
+// 先校验宿主当前活跃运行实例代际，再按精确身份投递至原生/外置 HTML 视图及受控桌面浏览器宿主。
 func (a *app) handlePluginHTMLPublishEvent(pluginID, instanceGeneration string, body pluginapi.UIPublishBody) {
 	if a == nil {
 		return
 	}
+	var instGen uint64
+	if rt := a.pluginRT.Load(); rt != nil {
+		var ok bool
+		if instGen, ok = rt.MatchInstanceGenTag(pluginID, instanceGeneration); !ok {
+			return
+		}
+	}
 	nativeMatched := false
 	if a.pluginUIMgr != nil {
 		nativeMatched = a.pluginUIMgr.DispatchNativeViewEvent(pluginID, instanceGeneration, body)
-		if a.pluginUIMgr.HasHTMLSurface(pluginID, body.SurfaceID) {
-			var payload any
-			if raw := bytes.TrimSpace(body.Payload); len(raw) > 0 {
-				_ = json.Unmarshal(raw, &payload)
-			}
-			a.pluginUIMgr.DispatchHTMLEvent(pluginID, body.SurfaceID, body.Event, payload)
-		}
+		a.pluginUIMgr.DispatchHTMLPublishEvent(pluginID, instanceGeneration, body)
 	}
 	trimmedTopic := strings.TrimSpace(body.Event)
 	if !strings.HasPrefix(trimmedTopic, "web_surface.") || !a.hasEnabledPluginCapability(pluginID, pluginapi.CapBrowser) {
 		return
 	}
-	if rt := a.pluginRT.Load(); rt != nil {
-		if gen := rt.InstanceGen(pluginID); gen > 0 && strings.TrimSpace(instanceGeneration) != fmt.Sprintf("inst:%s:%d", strings.TrimSpace(pluginID), gen) {
-			return
-		}
-	}
 	if !nativeMatched && !a.allowUnmountedBrowserControlEvent(pluginID, trimmedTopic, body) {
 		return
 	}
-	a.handleBrowserSurfacePublishEvent(pluginID, body.SurfaceID, trimmedTopic, body.Payload)
+	a.handleBrowserSurfacePublishEvent(pluginID, instGen, body.SurfaceID, body.MountSeq, trimmedTopic, body.Payload)
 }
 
 func (a *app) hasMountedPluginSurface(pluginID, surfaceID, slotID string) bool {
@@ -300,32 +302,21 @@ func (a *app) allowUnmountedBrowserControlEvent(pluginID, topic string, body plu
 	}
 }
 
-func webPayloadMap(raw json.RawMessage) map[string]any {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
-	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
-	return out
+func webPayloadMap(raw json.RawMessage) map[string]any { return turnhost.WebPayloadMap(raw) }
+
+func abortWebInspectEntry(entry *webInspectPollerEntry) bool {
+	entry.cancel()
+	close(entry.done)
+	return false
 }
 
-func webPayloadStr(m map[string]any, key string) string {
-	s, _ := m[key].(string)
-	return strings.TrimSpace(s)
-}
-
-func webPayloadBool(m map[string]any, key string) bool {
-	b, _ := m[key].(bool)
-	return b
-}
-
-func (a *app) revokeWebPlugin(pluginID string) {
+func (a *app) revokeWebPluginBefore(pluginID string, maxInstanceGen uint64) {
 	if a == nil {
 		return
 	}
-	a.cancelWebInspectPollersByPlugin(pluginID)
+	a.cancelWebInspectPollersByPluginBefore(pluginID, maxInstanceGen)
 	if svc := a.webHost.Load(); svc != nil {
-		svc.RevokePlugin(pluginID)
+		svc.RevokePluginBefore(pluginID, maxInstanceGen)
 	}
 }
 
@@ -365,8 +356,8 @@ func (a *app) syncBrowserSearchRunner() {
 			life := svc.LifeCtx()
 			a.RT.Spawn(func() { _ = apply(life) })
 		}
-	} else if svc.ChromeSyncer().IsPolling() {
-		a.RT.Spawn(func() { svc.ChromeSyncer().Stop() })
+	} else if stop := svc.ChromeSyncer().RequestStop(); stop != nil {
+		a.RT.Spawn(stop)
 	}
 }
 
@@ -482,7 +473,7 @@ func (a *app) syncWebSurfaceMount(v pluginsurface.View, isPanel bool) {
 			winID = state.MainWindowID
 		}
 	}
-	svc.SyncSurfaceMountSeq(a.webLease(v.PluginID), v.SurfaceID, isPanel, max(uint64(1), v.MountSeq), winID, v.Popout, newWV)
+	turnhost.SyncWebHostSurfaceMount(svc, a.webLease(v.PluginID), a.registerPluginInstanceCleanup, v.SurfaceID, isPanel, max(uint64(1), v.MountSeq), winID, v.Popout, newWV)
 }
 
 func (a *app) buildWebViewport(mode string, v pluginsurface.View, resourceID string) {
@@ -646,6 +637,7 @@ func (a *app) cleanupPanelTab(tabID int, kind string) {
 		turnhost.CleanupSubagentPanelTab(&a.App, a.panelCtrl, a.panels.subagentTabs, tabID)
 	}
 	if kind == a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID) {
+		a.cancelWebInspectPollersBySurface(kind, fmt.Sprintf("%s:%d", kind, tabID))
 		turnhost.CleanupBrowserPanelTab(a.ActiveSessionID(), a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(), kind, tabID)
 	}
 	if a.extUI != nil {

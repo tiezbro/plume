@@ -302,8 +302,7 @@ func (m *Manager) EnsureNativeViewMounted(nvCtx NativeViewContext) (uint64, bool
 		return 0, false
 	}
 	mountCtx, mountCancel := context.WithCancel(baseCtx)
-	m.st.mountSeq++
-	mountSeq = m.st.mountSeq
+	mountSeq = m.nextMountSeqLocked()
 	var mountDone chan struct{}
 	if m.cfg.Runtime != nil {
 		mountDone = make(chan struct{})
@@ -387,39 +386,50 @@ func (m *Manager) commitPendingNativeMount(surfaceID string, inst *nativeViewIns
 		return
 	}
 	var toWake []*nativeEventSubscriber
-	committed := false
+	var revokedCancel context.CancelFunc
+	committed, revokedDrop := false, false
 	m.mu.Lock()
 	if !m.st.closed && m.st.nativeInstances[surfaceID] == inst {
-		inst.instanceGeneration = instGen
-		inst.mountCommitted = true
-		m.clearMountBackoffLocked(surfaceID)
-		committed = true
-		staged := inst.pendingEvents
-		inst.pendingEvents = nil
-		if len(staged) > 0 {
-			var ready []nativeEventItem
-			for _, ev := range staged {
-				if ev.mountSeq != inst.mountSeq {
-					continue
-				}
-				if !ev.trustedHost {
-					if inst.instanceGeneration == "" || ev.instanceGeneration != inst.instanceGeneration {
+		if isInstanceGenRevokedLocked(m.st, inst.pluginID, instGen) {
+			// 在途挂载返回已停实例代际时拒绝提交、取消挂载上下文并推进 nativeClearSeq 驱动重挂。
+			revokedCancel = inst.mountCancel
+			dropRevokedNativeMountLocked(m.st, surfaceID, inst)
+			revokedDrop = true
+		} else {
+			inst.instanceGeneration = instGen
+			inst.mountCommitted = true
+			if inst.slot == pluginapi.UISlotPanel {
+				recordLastPanelMountLocked(m.st, surfaceID, inst.pluginID, instGen, inst.mountSeq)
+			}
+			m.clearMountBackoffLocked(surfaceID)
+			committed = true
+			staged := inst.pendingEvents
+			inst.pendingEvents = nil
+			if len(staged) > 0 {
+				var ready []nativeEventItem
+				for _, ev := range staged {
+					if ev.mountSeq != inst.mountSeq {
 						continue
 					}
-					if ev.revision > 0 {
-						if inst.pluginTopicRev == nil {
-							inst.pluginTopicRev = map[string]uint64{}
-						}
-						if ev.revision <= inst.pluginTopicRev[ev.topic] {
+					if !ev.trustedHost {
+						if inst.instanceGeneration == "" || ev.instanceGeneration != inst.instanceGeneration {
 							continue
 						}
-						inst.pluginTopicRev[ev.topic] = ev.revision
+						if ev.revision > 0 {
+							if inst.pluginTopicRev == nil {
+								inst.pluginTopicRev = map[string]uint64{}
+							}
+							if ev.revision <= inst.pluginTopicRev[ev.topic] {
+								continue
+							}
+							inst.pluginTopicRev[ev.topic] = ev.revision
+						}
 					}
+					ready = append(ready, nativeEventItem{topic: ev.topic, raw: ev.raw})
 				}
-				ready = append(ready, nativeEventItem{topic: ev.topic, raw: ev.raw})
-			}
-			if len(ready) > 0 {
-				toWake = enqueueNativeEventsLocked(inst, ready...)
+				if len(ready) > 0 {
+					toWake = enqueueNativeEventsLocked(inst, ready...)
+				}
 			}
 		}
 	} else {
@@ -429,8 +439,11 @@ func (m *Manager) commitPendingNativeMount(surfaceID string, inst *nativeViewIns
 		closeNativeSubscribersLocked(inst)
 	}
 	m.mu.Unlock()
+	if revokedCancel != nil {
+		revokedCancel()
+	}
 	m.wakeNativeSubscribers(toWake)
-	if committed {
+	if committed || revokedDrop {
 		m.invalidate()
 	}
 }
@@ -510,9 +523,7 @@ func (m *Manager) SyncNativeViewMountSeq(surfaceID, windowID string, seq uint64)
 		}
 		seq = m.st.nativeInstances[surfaceID].mountSeq
 	}
-	if seq > m.st.mountSeq {
-		m.st.mountSeq = seq
-	}
+	m.bumpMountSeqLocked(seq)
 	m.mu.Unlock()
 	if staleOld != nil && staleOld.mountSeq > 0 {
 		// 先取消并卸载活跃旧挂载序号，再发起新序号 MountUI，避免插件后端残留旧序号状态。
@@ -594,7 +605,7 @@ func (m *Manager) teardownNativeViewInstance(inst *nativeViewInstance, reason st
 			SurfaceID: inst.surfaceID,
 			Reason:    reason,
 			MountSeq:  inst.mountSeq,
-		}); err != nil {
+		}); shouldReportUnmountErr(reason, err) {
 			m.reportError(inst.pluginID, err)
 		}
 	}

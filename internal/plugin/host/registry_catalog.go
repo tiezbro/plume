@@ -98,6 +98,7 @@ func (h *Host) tryBeginExternalStart(callCtx context.Context, pluginID string, c
 
 func (h *Host) rebuildCatalogLocked() {
 	h.snapshotSeq++
+	h.snapshotSeqAtomic.Store(h.snapshotSeq)
 	var (
 		entries []PluginEntry
 		tools   []QualifiedTool
@@ -159,6 +160,24 @@ func (h *Host) rebuildCatalogLocked() {
 			entry.Status = StatusDisabled
 			entry.DisabledCode = launcherErr.Code
 			entry.DisabledReason = launcherErr.Message
+		case state == StateQuarantined:
+			entry.Status = StatusDisabled
+			if lastStartErr != nil {
+				entry.DisabledCode = lastStartErr.Code
+				entry.DisabledReason = lastStartErr.Error()
+			} else {
+				entry.DisabledCode = pluginapi.CodeUntrusted
+				entry.DisabledReason = "plugin quarantined"
+			}
+		case state == StateOpenCircuit || breakerOpen:
+			entry.Status = StatusDisabled
+			if lastStartErr != nil {
+				entry.DisabledCode = lastStartErr.Code
+				entry.DisabledReason = lastStartErr.Error()
+			} else {
+				entry.DisabledCode = pluginapi.CodeCircuitOpen
+				entry.DisabledReason = "plugin circuit breaker is open"
+			}
 		default:
 			activeDefs := cand.Manifest.Tools
 			if hasDynamic {

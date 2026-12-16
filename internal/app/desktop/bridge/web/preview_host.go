@@ -568,3 +568,57 @@ func clampPreviewHeight(h int) int {
 	}
 	return h
 }
+
+func (s *Service) revokePluginStateBefore(pid string, maxInstanceGen uint64) {
+	s.mutate(func(next *serviceState) bool {
+		changed := false
+		for lease := range next.activeLeases {
+			if lease.PluginID == pid && lease.InstanceGen <= maxInstanceGen {
+				delete(next.activeLeases, lease)
+				// 仅永久封禁单调运行实例代际，保证停用后重启用产生的新代际可正常使用。
+				if lease.InstanceGen > 0 {
+					next.revokedLeases[lease] = struct{}{}
+				}
+				changed = true
+			}
+		}
+		for k := range next.surfaces {
+			if k.lease.PluginID == pid && k.lease.InstanceGen <= maxInstanceGen {
+				if k.lease.InstanceGen > 0 {
+					next.revokedLeases[k.lease] = struct{}{}
+				}
+				delete(next.surfaces, k)
+				changed = true
+			}
+		}
+		for tok, entry := range next.localTokens {
+			if entry.binding.Lease.PluginID == pid && entry.binding.Lease.InstanceGen <= maxInstanceGen {
+				if entry.binding.Lease.InstanceGen > 0 {
+					next.revokedLeases[entry.binding.Lease] = struct{}{}
+				}
+				delete(next.localTokens, tok)
+				changed = true
+			}
+		}
+		return changed
+	})
+}
+
+func (s *Service) recordRevokedPositiveLeases(leases []Lease) {
+	if s == nil || len(leases) == 0 {
+		return
+	}
+	s.mutate(func(next *serviceState) bool {
+		changed := false
+		for _, raw := range leases {
+			if norm := raw.Normalize(); norm.Valid() && norm.InstanceGen > 0 {
+				delete(next.activeLeases, norm)
+				if _, exists := next.revokedLeases[norm]; !exists {
+					next.revokedLeases[norm] = struct{}{}
+					changed = true
+				}
+			}
+		}
+		return changed
+	})
+}

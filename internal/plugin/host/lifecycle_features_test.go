@@ -533,3 +533,63 @@ func TestMaxRunningRepeatedCodeBusyDoesNotSpamCatalogChanged(t *testing.T) {
 		t.Fatalf("repeated CodeBusy retries must emit at most 1 catalog change, got %d", delta)
 	}
 }
+
+func TestQuarantinedOnStartupPluginBlockedFromAutoStartAndCalls(t *testing.T) {
+	pub, priv := generateTestKeypair(t)
+	dataDir := t.TempDir()
+	pluginsDir := filepath.Join(dataDir, "plugins")
+	plugDir := filepath.Join(pluginsDir, "vendor.quarantine-auto")
+
+	// 先以未授权密钥签名安装，使 Refresh 在触发任何 StartAutoPlugins 前即自然落入 StateQuarantined（零竞态）。
+	_, roguePriv := generateTestKeypair(t)
+	m := manifestWithLifecycle("vendor.quarantine-auto", "Quarantine Auto", pluginapi.ActivationOnStartup, pluginapi.StewardObserveNone)
+	installSignedManifestPlugin(t, plugDir, m, "k1", roguePriv)
+
+	launcher := &inProcMockLauncher{
+		apiRange: pluginapi.V2_0Range,
+	}
+	host := New(Config{
+		DataDir:  dataDir,
+		Launcher: launcher,
+		TrustPolicy: TrustPolicy{
+			Keys: []TrustedKey{{KeyID: "k1", PublicKey: pub, AllowedPrefixes: []string{"vendor."}}},
+		},
+	})
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+
+	if _, err := host.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh failed: %v", err)
+	}
+	host.StartAutoPlugins(context.Background())
+	if starts := launcher.nextPID.Load(); starts != 0 {
+		t.Fatalf("quarantined onStartup plugin must not auto-start, starts=%d", starts)
+	}
+	// M4a: 手工停用再启用绝不得绕过隔离态。
+	if err := host.SetUserEnabled(context.Background(), "vendor.quarantine-auto", false); err != nil {
+		t.Fatalf("SetUserEnabled(false) on quarantined: %v", err)
+	}
+	if err := host.SetUserEnabled(context.Background(), "vendor.quarantine-auto", true); err != nil {
+		t.Fatalf("SetUserEnabled(true) on quarantined: %v", err)
+	}
+	host.StartAutoPlugins(context.Background())
+	if starts := launcher.nextPID.Load(); starts != 0 {
+		t.Fatalf("toggle disable->enable must not bypass quarantine, starts=%d", starts)
+	}
+	_, err := host.Call(context.Background(), "vendor.quarantine-auto/echo", json.RawMessage(`{}`))
+	var perr *pluginapi.Error
+	if !errors.As(err, &perr) || perr.Code != pluginapi.CodeUntrusted {
+		t.Fatalf("quarantined plugin call must be rejected with CodeUntrusted, got %v", err)
+	}
+	if starts := launcher.nextPID.Load(); starts != 0 {
+		t.Fatalf("quarantined plugin call must not launch process, starts=%d", starts)
+	}
+
+	// M4b: 恢复可信签名后刷新目录，即使安装代际与源码相同也必须重新核验并解除隔离。
+	installSignedManifestPlugin(t, plugDir, m, "k1", priv)
+	if _, err := host.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh after trust restore failed: %v", err)
+	}
+	if _, err := host.Call(context.Background(), "vendor.quarantine-auto/echo", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("restored plugin must recover from quarantine on Refresh, got %v", err)
+	}
+}

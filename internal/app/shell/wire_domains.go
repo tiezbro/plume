@@ -633,3 +633,13 @@ func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload,
 	res["panel"], res["page"] = openKey, openKey
 	return true, nil
 }
+
+func webPayloadStr(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return strings.TrimSpace(s)
+}
+
+func webPayloadBool(m map[string]any, key string) bool {
+	b, _ := m[key].(bool)
+	return b
+}

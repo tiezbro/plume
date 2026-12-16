@@ -5,6 +5,7 @@ package turnhost
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -214,4 +216,122 @@ func NewBrowserStartPageDeps(
 		OnEngineChanged: onEngineChanged,
 		IconColors:      browserdata.StartPageIconColors,
 	}
+}
+
+// WebInspectPollerMeta 描述单会话浏览器元素检视轮询的身份代际、挂载序号与取消函数，供单调 CAS 替换校验。
+type WebInspectPollerMeta struct {
+	PluginID    string
+	InstanceGen uint64
+	SurfaceID   string
+	MountSeq    uint64
+	Cancel      func()
+}
+
+// CompareAndInstallWebInspectPoller 在 sync.Map 中以单调 CAS 安装新元素检视轮询：
+// 若当前槽位已登记同插件更高实例代际或同代更高 MountSeq 的活跃轮询，则拒绝旧请求覆写，防止旧代际误取消新代际轮询。
+func CompareAndInstallWebInspectPoller(m *sync.Map, sid string, entry any, meta func(any) (WebInspectPollerMeta, bool)) bool {
+	cand, ok := meta(entry)
+	if m == nil || !ok {
+		return false
+	}
+	for {
+		existing, loaded := m.LoadOrStore(sid, entry)
+		if !loaded {
+			return true
+		}
+		cur, okCur := meta(existing)
+		if okCur && cur.PluginID == cand.PluginID &&
+			(cur.InstanceGen > cand.InstanceGen || (cur.InstanceGen == cand.InstanceGen && cur.MountSeq > cand.MountSeq)) {
+			return false
+		}
+		if m.CompareAndSwap(sid, existing, entry) {
+			if okCur && cur.Cancel != nil {
+				cur.Cancel()
+			}
+			return true
+		}
+	}
+}
+
+// CancelWebInspectPollerIfMatching 仅当当前登记的轮询归属同一插件且其代际/序号不晚于取消事件来源时才执行取消，
+// 防止旧代际或旧挂载序号的 inspect_changed(false) 误杀新代际活跃检视轮询。
+func CancelWebInspectPollerIfMatching(
+	m *sync.Map, sid, pluginID string, instanceGen, mountSeq uint64, meta func(any) (WebInspectPollerMeta, bool),
+) {
+	pid := strings.TrimSpace(pluginID)
+	if m == nil || sid == "" || pid == "" {
+		return
+	}
+	existing, ok := m.Load(sid)
+	if !ok {
+		return
+	}
+	cur, okCur := meta(existing)
+	if !okCur || cur.PluginID != pid {
+		return
+	}
+	if instanceGen > 0 && cur.InstanceGen > instanceGen {
+		return
+	}
+	if instanceGen > 0 && cur.InstanceGen == instanceGen && mountSeq > 0 && cur.MountSeq > mountSeq {
+		return
+	}
+	if m.CompareAndDelete(sid, existing) && cur.Cancel != nil {
+		cur.Cancel()
+	}
+}
+
+// CancelWebInspectPollersMatching 原子摘除并取消 sync.Map 中满足 match 条件的所有元素检视轮询。
+func CancelWebInspectPollersMatching(
+	m *sync.Map, match func(WebInspectPollerMeta) bool, meta func(any) (WebInspectPollerMeta, bool),
+) {
+	if m == nil || match == nil {
+		return
+	}
+	m.Range(func(k, v any) bool {
+		if cur, ok := meta(v); ok && match(cur) {
+			if m.CompareAndDelete(k, v) && cur.Cancel != nil {
+				cur.Cancel()
+			}
+		}
+		return true
+	})
+}
+
+// WebPayloadMap 解析 web_surface 负载 JSON 对象，空串或非法 JSON 返回 nil。
+func WebPayloadMap(raw json.RawMessage) map[string]any {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// IsInspectPollerIdentityValid 在 PopInspectCapture 前前置核对租约与表面挂载代际/序号，避免孤儿检视协程在无采集数据时无限空转。
+func IsInspectPollerIdentityValid(
+	svc *deskweb.Service,
+	lease deskweb.Lease,
+	targetSurf, initGen string,
+	initSeq uint64,
+	hadActiveAtStart bool,
+	curGen string,
+	curSeq uint64,
+	active bool,
+) bool {
+	if svc == nil || svc.IsLeaseRevoked(lease) {
+		return false
+	}
+	if hadActiveAtStart && !active {
+		return false
+	}
+	if active {
+		if (initGen != "" && curGen != "" && curGen != initGen) || (initSeq > 0 && curSeq != initSeq) {
+			return false
+		}
+	}
+	if hostSeq := svc.CurrentSurfaceMountSeq(lease, targetSurf); initSeq > 0 && hostSeq > 0 && hostSeq != initSeq {
+		return false
+	}
+	return true
 }

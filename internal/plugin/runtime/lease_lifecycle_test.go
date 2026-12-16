@@ -469,7 +469,7 @@ func TestPluginLeaseRestartIncrementingGenStaleStopNeverHarmsNewInstance(t *test
 	}
 
 	// 为活跃 gen2 写入动态工具、同名动态 MCP、MCP 会话桥、动态 UI 快照与租约清理闭包。
-	rt.handleToolsSync(pluginID, gen2, []pluginapi.ToolDef{
+	rt.handleToolsSync(pluginID, gen2, 0, []pluginapi.ToolDef{
 		{Name: "ping", Description: "static ping", ReadOnly: true, TimeoutMs: 5000, InputSchema: json.RawMessage(`{"type":"object"}`)},
 		{Name: "dyn_v2", Description: "v2 dynamic tool", ReadOnly: true, TimeoutMs: 5000, InputSchema: json.RawMessage(`{"type":"object"}`)},
 	})
@@ -510,7 +510,7 @@ func TestPluginLeaseRestartIncrementingGenStaleStopNeverHarmsNewInstance(t *test
 	}
 	// 同时再构造一个从未撤销过的旧代际（若 gen1 与 gen2 间有间隔则取中间值，否则模拟另一延迟旧代际）
 	// 重点：对 gen1 发起迟到 tools.sync 与迟到 handleInstanceStopped，绝不能伤害 gen2 的任何动态资源！
-	rt.handleToolsSync(pluginID, staleGen, []pluginapi.ToolDef{{Name: "stale_v1", Description: "stale", ReadOnly: true}})
+	rt.handleToolsSync(pluginID, staleGen, 0, []pluginapi.ToolDef{{Name: "stale_v1", Description: "stale", ReadOnly: true}})
 	rt.handleInstanceStopped(pluginID, staleGen)
 
 	if _, ok := agentReg.LookupFor("s1", pluginID+"/dyn_v2", rt.ToolFilter()); !ok {
@@ -876,13 +876,13 @@ func TestToolsSyncConcurrentSameGenStopAndCrossGenHandover(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 6 {
-				rt.handleToolsSync(pluginID, gen, dynTools)
+				rt.handleToolsSync(pluginID, gen, 0, dynTools)
 			}
 		}()
 		go func() {
 			defer wg.Done()
 			for range 6 {
-				rt.handleToolsSync(pluginID, gen, dynTools)
+				rt.handleToolsSync(pluginID, gen, 0, dynTools)
 			}
 		}()
 		go func() {
@@ -923,15 +923,15 @@ func TestToolsSyncConcurrentSameGenStopAndCrossGenHandover(t *testing.T) {
 			{Name: "dyn_v2", Description: "v2", ReadOnly: true, TimeoutMs: 5000, InputSchema: json.RawMessage(`{"type":"object"}`)},
 		}
 
-		rt.handleToolsSync(pluginID, gen1, dynV1)
-		rt.handleToolsSync(pluginID, gen2, dynV2)
+		rt.handleToolsSync(pluginID, gen1, 0, dynV1)
+		rt.handleToolsSync(pluginID, gen2, 0, dynV2)
 
 		var wg sync.WaitGroup
 		wg.Add(4)
 		go func() {
 			defer wg.Done()
 			for range 6 {
-				rt.handleToolsSync(pluginID, gen1, dynV1Late)
+				rt.handleToolsSync(pluginID, gen1, 0, dynV1Late)
 			}
 		}()
 		go func() {
@@ -945,7 +945,7 @@ func TestToolsSyncConcurrentSameGenStopAndCrossGenHandover(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 4 {
-				rt.handleToolsSync(pluginID, gen2, dynV2)
+				rt.handleToolsSync(pluginID, gen2, 0, dynV2)
 			}
 		}()
 		wg.Wait()

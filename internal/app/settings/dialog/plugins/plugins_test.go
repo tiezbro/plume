@@ -925,3 +925,68 @@ func TestPluginsSettingsDetailActivatesSettingsAndEnginesWhenEnabled(t *testing.
 	}
 	assertNoReactiveIssues(t, tester)
 }
+
+func TestPluginsSettingsDetailHidesConfigSectionWhenUnusable(t *testing.T) {
+	m := locales.In("zh-Hans")
+	st := NewState()
+	st.SelectedPluginID = "com.plumeai.antigravity"
+
+	canRender := true
+	buildBodyCalls := 0
+	host := Host{
+		Reduced: true,
+		Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+			return []stateplugins.PluginOverview{{
+				ID:             "com.plumeai.antigravity",
+				Name:           "Antigravity (ACP)",
+				Version:        "0.1.0",
+				Source:         stateplugins.SourceExternal,
+				Origin:         "local",
+				Runtime:        "native-bin",
+				Status:         stateplugins.StatusEnabled,
+				DesiredEnabled: true,
+				Phase:          "ready",
+				CanDisable:     true,
+				HasSettings:    true,
+			}}
+		},
+		CanRenderSettings: func(string) bool { return canRender },
+		BuildSettingsBody: func(pluginID string, _ locales.Messages) bool {
+			buildBodyCalls++
+			ui.Text("Antigravity 配置主体-"+pluginID).Key("agy-body-"+pluginID).Style(s.FontSize(theme.FontCaption), s.TextColor(theme.Peek().Ink))
+			return true
+		},
+	}
+
+	tester := ui.NewTester(func() {
+		p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+		theme.With(p, func() {
+			ui.ScrollView().Key("detail-hide-unusable-scroll").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				BuildPage(m, st, host)
+			})
+		})
+	}, 820, 860)
+
+	// 1. 初始可用：渲染「插件配置」小节标题与主体。
+	tester.Frame()
+	if !tester.HasText(m.SettingsPluginsConfigTitle()) || !tester.HasText("Antigravity 配置主体-com.plumeai.antigravity") {
+		t.Fatalf("可用时应渲染配置标题与主体，texts=%v", tester.Texts())
+	}
+
+	// 2. 配置变为不可用（停用、挂载失败或超时无文档）：连同「插件配置」标题整块隐藏。
+	canRender = false
+	st.Notify()
+	tester.Frame()
+	if tester.HasText(m.SettingsPluginsConfigTitle()) || tester.HasText("Antigravity 配置主体-com.plumeai.antigravity") {
+		t.Fatalf("配置不可用时应连同标题整块隐藏，texts=%v", tester.Texts())
+	}
+
+	// 3. 恢复可用后应立即重新渲染配置标题与主体，无需二次进页。
+	canRender = true
+	st.Notify()
+	tester.Frame()
+	if buildBodyCalls != 2 || !tester.HasText(m.SettingsPluginsConfigTitle()) || !tester.HasText("Antigravity 配置主体-com.plumeai.antigravity") {
+		t.Fatalf("恢复可用后应立即重挂配置区，buildBodyCalls=%d texts=%v", buildBodyCalls, tester.Texts())
+	}
+	assertNoReactiveIssues(t, tester)
+}

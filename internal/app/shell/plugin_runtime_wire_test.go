@@ -39,20 +39,83 @@ import (
 )
 
 func TestShouldClearPluginNativeMountsOnInstanceStopped(t *testing.T) {
-	if shouldClearPluginNativeMountsOnInstanceStopped(1, 2) {
-		t.Fatal("过期代际停止回调不应触发 ClearNativeMounts")
+	h := newSplitE2EHarness(t)
+	pluginRT := pluginruntime.New(h.app.DataDir, nil)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginRT.Close(ctx)
+	})
+	h.app.pluginRT.Store(pluginRT)
+	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
+		t.Fatalf("initPluginUIManager failed: %v", err)
 	}
-	if shouldClearPluginNativeMountsOnInstanceStopped(0, 2) {
-		t.Fatal("存在活跃实例时零代际停止回调不应误伤新活跃实例")
+	t.Cleanup(h.app.pluginUIMgr.Close)
+
+	// 注册一个纯契约原生探针插件，在 gen1 -> gen2 换代后核验旧代际迟到停止不会误清 gen2 已提交挂载。
+	const pid = "plume.mount-gen-probe"
+	const surfID = "ext:plume.mount-gen-probe:panel"
+	if err := pluginRT.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
+		Manifest: pluginapi.Manifest{
+			ManifestVersion: pluginapi.ManifestVersion,
+			ID:              pid,
+			DisplayName:     "Mount Gen Probe",
+			Version:         "1.0.0",
+			API:             pluginapi.V2_2Range,
+			Runtime:         pluginapi.RuntimeNativeBin,
+			Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnDemand},
+			UISlots:         []pluginapi.UISlotDecl{{ID: "panel", Kind: pluginapi.UISlotPanel, Title: "Panel"}},
+		},
+		RunStream: func(ctx context.Context, r io.Reader, w io.Writer) error {
+			srv := pluginsdk.New(pluginapi.Identity{ID: pid, Version: "1.0.0"})
+			_ = srv.OnUIMount(func(_ context.Context, _ pluginapi.UIMountRequest, _ *pluginsdk.Host) error { return nil })
+			return srv.RunStream(ctx, r, w)
+		},
+	}); err != nil {
+		t.Fatalf("RegisterBuiltinContractPlugin: %v", err)
 	}
-	if !shouldClearPluginNativeMountsOnInstanceStopped(2, 2) {
-		t.Fatal("当前活跃代际停止应正常触发 ClearNativeMounts")
+
+	// 1. 拉起 gen1 并重启换代到 gen2，随后挂载并提交原生视图到 gen2。
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, genTag1, err := pluginRT.MountUI(ctx, pid, pluginapi.UIMountRequest{SurfaceID: surfID, SlotID: "panel", Kind: pluginapi.UISlotPanel, MountSeq: 1})
+	if err != nil {
+		t.Fatalf("initial MountUI gen1: %v", err)
 	}
-	if !shouldClearPluginNativeMountsOnInstanceStopped(1, 0) {
-		t.Fatal("已无活跃实例时应正常触发原生槽位挂载状态清理")
+	gen1, ok := pluginruntime.ParseInstanceGenTag(pid, genTag1)
+	if !ok || gen1 == 0 {
+		t.Fatalf("unexpected gen1 tag %q", genTag1)
 	}
-	if !shouldClearPluginNativeMountsOnInstanceStopped(0, 0) {
-		t.Fatal("无活跃实例且停止代际为 0 时应允许兜底清理")
+	if err := pluginRT.Host().RestartPlugin(ctx, pid); err != nil {
+		t.Fatalf("RestartPlugin: %v", err)
+	}
+	seq2, ok := h.app.pluginUIMgr.EnsureNativeViewMounted(pluginui.NativeViewContext{
+		PluginID: pid, Generation: "1.0.0", SurfaceID: surfID, SlotID: "panel", Slot: pluginapi.UISlotPanel,
+	})
+	if !ok || seq2 == 0 {
+		t.Fatal("EnsureNativeViewMounted gen2 failed")
+	}
+	genTag2, gotSeq, isNative, err := h.app.pluginUIMgr.WaitSurfaceIdentity(ctx, pid, surfID)
+	if err != nil || !isNative || gotSeq != seq2 {
+		t.Fatalf("WaitSurfaceIdentity gen2 failed: tag=%q seq=%d native=%v err=%v", genTag2, gotSeq, isNative, err)
+	}
+	gen2, ok := pluginruntime.ParseInstanceGenTag(pid, genTag2)
+	if !ok || gen2 <= gen1 {
+		t.Fatalf("expected gen2 > gen1(%d), got tag=%q", gen1, genTag2)
+	}
+
+	// 2. 旧实例 gen1 迟到触发 ClearNativeMounts：无论 activeGen=gen2 还是短暂为 0，都绝不误拆 gen2 原生视图。
+	h.app.pluginUIMgr.ClearNativeMounts(pid, gen1, gen2)
+	h.app.pluginUIMgr.ClearNativeMounts(pid, gen1, 0)
+	if _, curGen, curSeq, _, alive := h.app.pluginUIMgr.ActiveSurfaceIdentity(surfID); !alive || curGen != genTag2 || curSeq != seq2 {
+		t.Fatalf("stale gen1 stop harmed live gen2 mount: alive=%v gen=%q seq=%d", alive, curGen, curSeq)
+	}
+
+	// 3. 当前活跃代际 gen2 停止时应正常清理，且重复调用幂等。
+	h.app.pluginUIMgr.ClearNativeMounts(pid, gen2, 0)
+	h.app.pluginUIMgr.ClearNativeMounts(pid, gen2, 0)
+	if _, _, _, _, alive := h.app.pluginUIMgr.ActiveSurfaceIdentity(surfID); alive {
+		t.Fatal("gen2 stop must clear gen2 native surface mount")
 	}
 }
 

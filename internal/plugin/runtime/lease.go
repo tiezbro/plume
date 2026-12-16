@@ -5,6 +5,7 @@ package pluginruntime
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -139,7 +140,42 @@ func (rt *Runtime) SetOnInstanceStoppedCallback(fn func(pluginID string, instanc
 	rt.mu.Unlock()
 }
 
-// RegisterInstanceCleanup 为指定运行实例代际登记动态资源清理闭包（如全局热键、运行中贴图等）。
+// ParseInstanceGenTag 严格解析宿主实例代际标签（"inst:<pluginID>:<gen>"），拒绝跨插件标签与零代际。
+func ParseInstanceGenTag(pluginID, tag string) (uint64, bool) {
+	pid := strings.TrimSpace(pluginID)
+	raw := strings.TrimSpace(tag)
+	if pid == "" || raw == "" {
+		return 0, false
+	}
+	prefix := "inst:" + pid + ":"
+	if !strings.HasPrefix(raw, prefix) {
+		return 0, false
+	}
+	gen, err := strconv.ParseUint(strings.TrimPrefix(raw, prefix), 10, 64)
+	if err != nil || gen == 0 {
+		return 0, false
+	}
+	return gen, true
+}
+
+// MatchInstanceGenTag 严格解析并核验事件携带的实例代际标签是否匹配宿主当前活跃运行实例；
+// 空标签、格式非法、无活跃运行实例（curGen == 0）或代际不一致一律返回 false。
+func (rt *Runtime) MatchInstanceGenTag(pluginID, tag string) (uint64, bool) {
+	gen, ok := ParseInstanceGenTag(pluginID, tag)
+	if !ok {
+		return 0, false
+	}
+	if rt == nil {
+		return gen, true
+	}
+	curGen := rt.InstanceGen(pluginID)
+	if curGen == 0 || gen != curGen {
+		return 0, false
+	}
+	return gen, true
+}
+
+// RegisterInstanceCleanup 为指定运行实例代际按非空 name 去重登记动态资源清理闭包（如全局热键、贴图、检视轮询与设备租约）。
 // 当 instanceGen == 0 时自动查询宿主当前活跃实例代际；若无活跃代际或目标代际已停止撤销则返回 false 且不悬挂泄漏。
 func (rt *Runtime) RegisterInstanceCleanup(pluginID string, instanceGen uint64, name string, cleanup func()) bool {
 	if rt == nil || cleanup == nil {
@@ -166,7 +202,7 @@ func (rt *Runtime) RegisterInstanceCleanup(pluginID string, instanceGen uint64, 
 	if !ok {
 		return false
 	}
-	return lease.Register(name, cleanup)
+	return lease.registerUnique(name, cleanup)
 }
 
 func (rt *Runtime) registerLeaseCleanupUnique(pluginID string, instanceGen uint64, name string, cleanup func()) bool {
@@ -362,6 +398,12 @@ func (rt *Runtime) syncPluginBridgeTools(p pluginhost.PluginEntry, active bool, 
 			rt.manifestTools = make(map[string]manifestToolsSnapshot)
 		}
 		existing, hasCached := rt.manifestTools[pid]
+		// 安装代际切换时必须立即清除旧代际动态工具缓存，杜绝退休旧实例的动态工具在新代际二次对账时复活。
+		if hasCached && existing.generation != p.Generation {
+			delete(rt.dynamicToolGen, pid)
+			delete(rt.dynamicToolSeq, pid)
+			delete(rt.dynamicToolDefs, pid)
+		}
 		// 因为动态 tools.sync 可能覆盖目录快照里的 ToolDefs，所以同一 Generation 仅在无动态工具或首次同步时刷新静态基线。
 		if !hasCached || existing.generation != p.Generation || rt.dynamicToolGen[pid] == 0 {
 			rt.manifestTools[pid] = manifestToolsSnapshot{
@@ -377,6 +419,7 @@ func (rt *Runtime) syncPluginBridgeTools(p pluginhost.PluginEntry, active bool, 
 		}
 	} else {
 		delete(rt.dynamicToolGen, pid)
+		delete(rt.dynamicToolSeq, pid)
 		delete(rt.dynamicToolDefs, pid)
 	}
 	rt.mu.Unlock()
@@ -408,6 +451,7 @@ func (rt *Runtime) prunePluginBridgeTools(pluginID string, br *agentbridge.Bridg
 
 	rt.mu.Lock()
 	delete(rt.dynamicToolGen, pid)
+	delete(rt.dynamicToolSeq, pid)
 	delete(rt.dynamicToolDefs, pid)
 	delete(rt.manifestTools, pid)
 	rt.mu.Unlock()
@@ -418,16 +462,22 @@ func (rt *Runtime) prunePluginBridgeTools(pluginID string, br *agentbridge.Bridg
 	}
 }
 
-// handleToolsSync 响应宿主带单调数值代际的 tools.sync 通知：
-// 在 toolsSyncMu 串行边界内先校验租约与代际、先绑定 PluginLease 再更新 agentBridge，
-// 防止迟到旧代际覆写新代或同代停止竞态导致动态工具残留。
-func (rt *Runtime) handleToolsSync(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef) {
+// handleToolsSync 响应宿主带单调数值代际与同步序号的 tools.sync 通知：
+// 在 toolsSyncMu 串行边界内先校验租约、代际与同代序号，先绑定 PluginLease 再更新 agentBridge，
+// 防止迟到旧代际、同代乱序包覆写新工具或同代停止竞态导致动态工具残留。
+func (rt *Runtime) handleToolsSync(pluginID string, instanceGen, syncSeq uint64, tools []pluginapi.ToolDef) {
 	if rt == nil || instanceGen == 0 {
 		return
 	}
 	pid := strings.TrimSpace(pluginID)
 	if pid == "" {
 		return
+	}
+	// 生产路径携带 syncSeq > 0，在获取 toolsSyncMu 之前核验当前宿主活跃实例代际，拒绝已退休旧实例的迟到回调。
+	if syncSeq > 0 && rt.host != nil {
+		if activeGen, running := rt.host.InstanceGen(pid); !running || activeGen != instanceGen {
+			return
+		}
 	}
 
 	// 严格遵循单向锁序 toolsSyncMu -> leaseMu -> rt.mu -> br.mu，持锁期间绝不调用 rt.host.*。
@@ -440,8 +490,9 @@ func (rt *Runtime) handleToolsSync(pluginID string, instanceGen uint64, tools []
 
 	rt.mu.RLock()
 	curGen := rt.dynamicToolGen[pid]
+	curSeq := rt.dynamicToolSeq[pid]
 	rt.mu.RUnlock()
-	if instanceGen < curGen {
+	if instanceGen < curGen || (instanceGen == curGen && syncSeq > 0 && syncSeq <= curSeq) {
 		return
 	}
 
@@ -457,10 +508,14 @@ func (rt *Runtime) handleToolsSync(pluginID string, instanceGen uint64, tools []
 	if rt.dynamicToolGen == nil {
 		rt.dynamicToolGen = make(map[string]uint64)
 	}
+	if rt.dynamicToolSeq == nil {
+		rt.dynamicToolSeq = make(map[string]uint64)
+	}
 	if rt.dynamicToolDefs == nil {
 		rt.dynamicToolDefs = make(map[string][]pluginapi.ToolDef)
 	}
 	rt.dynamicToolGen[pid] = instanceGen
+	rt.dynamicToolSeq[pid] = syncSeq
 	rt.dynamicToolDefs[pid] = cloned
 	br := rt.agentBridge
 	rt.mu.Unlock()
@@ -508,6 +563,7 @@ func (rt *Runtime) restoreStaticToolsForInstance(pluginID string, stoppedGen uin
 		return
 	}
 	delete(rt.dynamicToolGen, pid)
+	delete(rt.dynamicToolSeq, pid)
 	delete(rt.dynamicToolDefs, pid)
 	br := rt.agentBridge
 	cached, hasCached := rt.manifestTools[pid]

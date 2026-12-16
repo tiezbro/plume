@@ -4,14 +4,26 @@ package pluginui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-const hostOverlayStateMethod = "host.overlay_state"
+const (
+	hostOverlayStateMethod          = "host.overlay_state"
+	maxRevokedInstanceGensPerPlugin = 256
+)
+
+type panelMountIdentity struct {
+	pluginID    string
+	instanceGen string
+	mountSeq    uint64
+}
 
 type surfaceOverlayState struct {
 	pluginID string
@@ -418,4 +430,202 @@ func (a *ExternalUIAdapter) hasPanelEscapeOverlay(tabID int, kind string) bool {
 		return a.cfg.Manager.HasSurfaceOverlay(kind)
 	}
 	return false
+}
+
+func markInstanceGenRevokedLocked(st *managerState, pluginID, instGen string) {
+	pid := strings.TrimSpace(pluginID)
+	tag := strings.TrimSpace(instGen)
+	if st == nil || pid == "" || tag == "" {
+		return
+	}
+	if st.revokedInstanceGens == nil {
+		st.revokedInstanceGens = map[string]map[string]uint64{}
+	}
+	gens := st.revokedInstanceGens[pid]
+	if gens == nil {
+		gens = map[string]uint64{}
+		st.revokedInstanceGens[pid] = gens
+	}
+	if _, exists := gens[tag]; exists {
+		return
+	}
+	if len(gens) >= maxRevokedInstanceGensPerPlugin {
+		type revItem struct {
+			tag string
+			seq uint64
+		}
+		items := make([]revItem, 0, len(gens))
+		for k, seq := range gens {
+			items = append(items, revItem{tag: k, seq: seq})
+		}
+		slices.SortFunc(items, func(a, b revItem) int {
+			if a.seq < b.seq {
+				return -1
+			}
+			if a.seq > b.seq {
+				return 1
+			}
+			return strings.Compare(a.tag, b.tag)
+		})
+		for _, old := range items[:len(items)/2] {
+			delete(gens, old.tag)
+		}
+	}
+	st.revokedGenSeq++
+	gens[tag] = st.revokedGenSeq
+}
+
+func isInstanceGenRevokedLocked(st *managerState, pluginID, instGen string) bool {
+	if st == nil {
+		return false
+	}
+	tag := strings.TrimSpace(instGen)
+	if tag == "" {
+		return false
+	}
+	gens := st.revokedInstanceGens[strings.TrimSpace(pluginID)]
+	if len(gens) == 0 {
+		return false
+	}
+	_, revoked := gens[tag]
+	return revoked
+}
+
+func recordLastPanelMountLocked(st *managerState, surfaceID, pluginID, instGen string, mountSeq uint64) {
+	sid := strings.TrimSpace(surfaceID)
+	pid := strings.TrimSpace(pluginID)
+	gen := strings.TrimSpace(instGen)
+	if st == nil || sid == "" || pid == "" || gen == "" || mountSeq == 0 {
+		return
+	}
+	if st.lastPanelMounts == nil {
+		st.lastPanelMounts = map[string]panelMountIdentity{}
+	}
+	st.lastPanelMounts[sid] = panelMountIdentity{pluginID: pid, instanceGen: gen, mountSeq: mountSeq}
+}
+
+func clearPluginLastPanelMountsLocked(st *managerState, pluginID, stoppedTag string, maxMountSeq uint64) {
+	if st == nil || len(st.lastPanelMounts) == 0 {
+		return
+	}
+	pid := strings.TrimSpace(pluginID)
+	for sid, rec := range st.lastPanelMounts {
+		if rec.pluginID != pid {
+			continue
+		}
+		if stoppedTag != "" && rec.instanceGen != stoppedTag {
+			continue
+		}
+		if rec.mountSeq > maxMountSeq {
+			continue
+		}
+		delete(st.lastPanelMounts, sid)
+	}
+}
+
+func (m *Manager) takeLastPanelMount(surfaceID string) (panelMountIdentity, bool) {
+	sid := strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || sid == "" {
+		return panelMountIdentity{}, false
+	}
+	m.mu.Lock()
+	rec, ok := m.st.lastPanelMounts[sid]
+	if ok {
+		delete(m.st.lastPanelMounts, sid)
+	}
+	m.mu.Unlock()
+	return rec, ok
+}
+
+func (m *Manager) clearLastPanelMount(surfaceID string) {
+	sid := strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || sid == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.st.lastPanelMounts, sid)
+	m.mu.Unlock()
+}
+
+func (m *Manager) commitPendingHTMLMount(surfaceID string, inst *surfaceInstance, mountSeq uint64, cleanGen string) {
+	if m == nil || m.st == nil || inst == nil {
+		return
+	}
+	var stale *surfaceInstance
+	teardownReason := "instance_stopped"
+	m.mu.Lock()
+	if !m.st.closed && m.st.instances[surfaceID] == inst && inst.mountSeq == mountSeq {
+		switch {
+		case cleanGen == "":
+			inst.mountErr = pluginapi.NewError(pluginapi.CodeProcessExited, "empty plugin instance generation")
+			stale = detachSurfaceLocked(m.st, surfaceID)
+			clearSurfaceGesturesLocked(m.st, surfaceID)
+			clearSurfaceOverlaysLocked(m.st, surfaceID)
+			teardownReason = "mount_failed"
+		case isInstanceGenRevokedLocked(m.st, inst.desc.PluginID, cleanGen):
+			// 该 HTML 挂载在途期间其宿主实例已停止，严禁将已停代际提交为活跃视图，立即摘除并通知重绘。
+			inst.mountErr = context.Canceled
+			stale = detachSurfaceLocked(m.st, surfaceID)
+			clearSurfaceGesturesLocked(m.st, surfaceID)
+			clearSurfaceOverlaysLocked(m.st, surfaceID)
+		default:
+			inst.instanceGeneration = cleanGen
+			if inst.desc.Slot == uischema.SlotPanel {
+				recordLastPanelMountLocked(m.st, surfaceID, inst.desc.PluginID, cleanGen, mountSeq)
+			}
+		}
+	} else {
+		inst.mountErr = context.Canceled
+	}
+	m.mu.Unlock()
+	if stale != nil {
+		m.teardownInstance(stale, teardownReason)
+		m.invalidate()
+	}
+}
+
+// DispatchHTMLPublishEvent 在向隔离 HTML WebView 派发 ui.publish 前核对实例代际与 MountSeq，
+// 并在同一把锁内锁定目标句柄后直接派发，消除校验与二次查找之间的跨挂载 TOCTOU。
+func (m *Manager) DispatchHTMLPublishEvent(pluginID, instanceGeneration string, body pluginapi.UIPublishBody) bool {
+	pid := strings.TrimSpace(pluginID)
+	sid := strings.TrimSpace(body.SurfaceID)
+	topic := strings.TrimSpace(body.Event)
+	instGen := strings.TrimSpace(instanceGeneration)
+	if m == nil || m.st == nil || pid == "" || sid == "" || topic == "" || body.MountSeq == 0 {
+		return false
+	}
+	requireGen := m.cfg.Runtime != nil
+	if requireGen && instGen == "" {
+		return false
+	}
+	var target WebViewHandle
+	m.mu.RLock()
+	inst := m.st.instances[sid]
+	allowed := !m.st.closed && inst != nil && inst.desc.PluginID == pid && inst.handle != nil && inst.mountSeq == body.MountSeq
+	if allowed && (requireGen || inst.instanceGeneration != "") {
+		allowed = inst.instanceGeneration != "" && inst.instanceGeneration == instGen
+	}
+	if allowed {
+		target = inst.handle
+	}
+	m.mu.RUnlock()
+	if !allowed || target == nil || target.IsDestroyed() {
+		return false
+	}
+	var payload any
+	if raw := bytes.TrimSpace(body.Payload); len(raw) > 0 {
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return false
+		}
+	}
+	js, err := BuildEventDispatchJS(topic, payload)
+	if err != nil {
+		m.reportError(pid, err)
+		return false
+	}
+	if evalErr := target.Eval(js); evalErr != nil {
+		m.reportError(pid, evalErr)
+		return false
+	}
+	return true
 }

@@ -86,7 +86,8 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 		} else if ep.startingImage != nil {
 			oldStagedToVerify[cand.ID] = *ep.startingImage
 		}
-		if hasLiveOrStaged && oldCand != nil && !oldCand.Disabled() && !cand.Disabled() && candidateChanged(oldCand, cand) {
+		needQuarantineRecheck := ep.state == StateQuarantined && !cand.Disabled() && cand.Origin != OriginBuiltin
+		if needQuarantineRecheck || (hasLiveOrStaged && oldCand != nil && !oldCand.Disabled() && !cand.Disabled() && candidateChanged(oldCand, cand)) {
 			toPreStage = append(toPreStage, preCheckItem{cand: cand})
 		}
 		ep.mu.Unlock()
@@ -172,6 +173,7 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 			continue
 		}
 		ep.mu.Lock()
+		ep.stopCooldownTimerLocked()
 		collectAndClearRunningLocked(ep, &toCancels, &toForceKill)
 		ep.stagedImage = nil
 		ep.mu.Unlock()
@@ -396,7 +398,7 @@ func (h *Host) reconcileExistingPluginLocked(
 	}
 
 	// 3. 新候选清单与信任均合法。
-	if oldCand == nil || oldCand.Disabled() || !oldTrustOK || candidateChanged(oldCand, cand) {
+	if oldCand == nil || oldCand.Disabled() || !oldTrustOK || existing.state == StateQuarantined || candidateChanged(oldCand, cand) {
 		if cand.Origin == OriginBuiltin {
 			// 内置契约插件在进程内运行，不经磁盘 staging。
 			existing.stagedImage = nil
@@ -453,6 +455,7 @@ func (h *Host) reconcileExistingPluginLocked(
 		}
 		if cand.Origin == OriginBuiltin && oldCand != nil && oldCand.Origin != OriginBuiltin {
 			// 因为外部市场包已卸载、损坏或吊销并回落至内置契约插件，所以重置熔断状态避免外部故障残留阻塞内置运行。
+			existing.stopCooldownTimerLocked()
 			existing.breaker = newCircuitBreaker(h.cfg.CircuitWindow, h.cfg.CircuitOpenDuration, h.cfg.CircuitThreshold)
 			if existing.state == StateOpenCircuit {
 				existing.state = existing.idleFallbackStateLocked()
@@ -488,6 +491,7 @@ func quarantineExistingLocked(
 	toCancels *[]context.CancelFunc,
 ) {
 	collectAndClearRunningLocked(existing, toCancels, toForceKill)
+	existing.stopCooldownTimerLocked()
 	existing.current = cand
 	existing.stagedImage = nil
 	existing.hasDynamicTools = false

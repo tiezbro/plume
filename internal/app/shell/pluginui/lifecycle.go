@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 	"time"
 
@@ -100,8 +101,7 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 		evicted = append(evicted, prev)
 	}
 	m.st.seq++
-	m.st.mountSeq++
-	mountSeq := m.st.mountSeq
+	mountSeq := m.nextMountSeqLocked()
 	height := m.st.heights[norm.SurfaceID]
 	if height <= 0 && norm.PreferredHeight > 0 {
 		height = clampSurfaceHeight(norm.PreferredHeight)
@@ -237,60 +237,14 @@ func (m *Manager) UnmountMatching(pred func(SurfaceDescriptor) bool, reason stri
 	return len(removed)
 }
 
-// UnmountPlugin 在插件停用或卸载时立即销毁其全部关联 WebView 与宿主原生视图、解绑页面、清零手势与元数据并通知后端 UnmountUI。
-func (m *Manager) UnmountPlugin(pluginID string) {
-	if pluginID = strings.TrimSpace(pluginID); m == nil || m.st == nil || pluginID == "" {
-		return
-	}
-	var removed []*surfaceInstance
-	var removedNative []*nativeViewInstance
-	var stoppedRelays []*ptyRelay
-	m.mu.Lock()
-	for id, inst := range m.st.instances {
-		if inst != nil && inst.desc.PluginID == pluginID {
-			removed = append(removed, detachSurfaceLocked(m.st, id))
-			delete(m.st.heights, id)
-			clearSurfaceGesturesLocked(m.st, id)
-		}
-	}
-	for id, inst := range m.st.nativeInstances {
-		if inst != nil && inst.pluginID == pluginID {
-			closeNativeSubscribersLocked(inst)
-			inst.pendingEvents = nil
-			inst.readyEvents = nil
-			removedNative = append(removedNative, inst)
-			delete(m.st.nativeInstances, id)
-			clearSurfaceGesturesLocked(m.st, id)
-		}
-	}
-	stoppedRelays = detachPluginTermRelaysLocked(m.st, pluginID)
-	for pg, bind := range m.st.boundPages {
-		if bind.pluginID == pluginID {
-			delete(m.st.boundPages, pg)
-		}
-	}
-	clearPluginGesturesLocked(m.st, pluginID)
-	clearPluginOverlaysLocked(m.st, pluginID)
-	clearPluginViewCacheLocked(m.st, pluginID)
-	if clearPluginSlotMetaLocked(m.st, pluginID) {
-		m.slotMetaVer.Add(1)
-	}
-	if clearPluginNativeMountsLocked(m.st, pluginID) {
-		m.nativeMountVer.Add(1)
-	}
-	m.mu.Unlock()
-	for _, rl := range stoppedRelays {
-		rl.stop()
-	}
-	if len(removed) > 0 {
-		m.teardownAll(removed, "plugin_disabled")
-	}
-	if len(removedNative) > 0 {
-		m.teardownNativeViewAll(removedNative, "plugin_disabled")
-	}
-	if len(removed) > 0 || len(removedNative) > 0 || len(stoppedRelays) > 0 {
-		m.invalidate()
-	}
+// UnmountAllMountSeq 表示无上界全量回收目标插件全部挂载（与同步采样水位 0 严格区分）。
+const UnmountAllMountSeq uint64 = math.MaxUint64
+
+// UnmountPlugin 在插件停用或卸载时销毁其关联 WebView 与宿主原生视图并通知后端 UnmountUI；
+// 仅回收序号 <= maxMountSeq 的旧挂载（传 UnmountAllMountSeq 表示无上界全清），避免异步停用回调误伤随后重启用产生的新挂载，返回是否已清空整插件级状态。
+func (m *Manager) UnmountPlugin(pluginID string, maxMountSeq uint64) bool {
+	clearedAll, _ := m.unmountPluginTracked(pluginID, maxMountSeq)
+	return clearedAll
 }
 
 // Close 在应用退出时停止后台挂载通知、按身份解绑全局协议接收者，并立即销毁全部活跃插件 WebView、宿主原生视图、页面绑定、手势令牌与元数据。
@@ -332,10 +286,15 @@ func (m *Manager) Close() {
 				m.nativeMountVer.Add(1)
 			}
 			m.st.instances, m.st.boundPages = map[string]*surfaceInstance{}, map[*mygo.Page]pageBinding{}
-			m.st.heights, m.st.slotMeta, m.st.nativeMounts = map[string]float32{}, map[string]SlotMeta{}, map[string]string{}
+			m.st.heights = map[string]float32{}
+			m.st.slotMeta = map[string]SlotMeta{}
+			m.st.nativeMounts = map[string]nativeSlotMount{}
 			m.st.gestures, m.st.gestureRates = map[string]gestureRecord{}, map[string][]time.Time{}
 			clear(m.st.mountBackoffs)
 			m.st.nativeInstances = map[string]*nativeViewInstance{}
+			clear(m.st.nativeClearSeq)
+			clear(m.st.revokedInstanceGens)
+			clear(m.st.lastPanelMounts)
 			m.st.surfaceOverlays, m.st.surfaceOverlayGuards = map[string]surfaceOverlayState{}, map[string][]surfaceOverlayGuard{}
 			clear(m.st.viewCache)
 		}
@@ -468,37 +427,6 @@ func (m *Manager) WaitSurfaceIdentity(ctx context.Context, pluginID, surfaceID s
 	}
 }
 
-// ActiveCounts 返回当前总活跃数、卡片池活跃数与面板池活跃数。
-func (m *Manager) ActiveCounts() (total, cards, panels int) {
-	if m == nil || m.st == nil {
-		return 0, 0, 0
-	}
-	type activeEntry struct {
-		handle WebViewHandle
-		isCard bool
-	}
-	m.mu.RLock()
-	entries := make([]activeEntry, 0, len(m.st.instances))
-	for _, inst := range m.st.instances {
-		if inst != nil && inst.handle != nil {
-			entries = append(entries, activeEntry{handle: inst.handle, isCard: isCardSlot(inst.desc.Slot)})
-		}
-	}
-	m.mu.RUnlock()
-	for _, e := range entries {
-		if e.handle.IsDestroyed() {
-			continue
-		}
-		total++
-		if e.isCard {
-			cards++
-		} else {
-			panels++
-		}
-	}
-	return total, cards, panels
-}
-
 // UnbindPage 显式解除指定 *mygo.Page 的身份绑定，防止已销毁页面残留映射。
 func (m *Manager) UnbindPage(pg *mygo.Page) {
 	if m == nil || m.st == nil || pg == nil {
@@ -553,13 +481,13 @@ func (m *Manager) teardownInstance(inst *surfaceInstance, reason string) {
 	if inst.handle != nil && !inst.handle.IsDestroyed() {
 		inst.handle.Destroy()
 	}
-	if m.cfg.Runtime != nil {
+	if m.cfg.Runtime != nil && reason != "instance_stopped" && reason != "mount_failed" {
 		ctx, cancel := context.WithTimeout(context.Background(), unmountRPCTimeout)
 		defer cancel()
 		// 因为卸载可能晚于同表面新实例挂载到达，所以必须携带该被卸载实例原本的代际与 mountSeq。
 		if err := m.cfg.Runtime.UnmountUI(ctx, inst.desc.PluginID, inst.instanceGeneration, pluginapi.UIUnmountBody{
 			SurfaceID: inst.desc.SurfaceID, Reason: reason, MountSeq: inst.mountSeq,
-		}); err != nil {
+		}); shouldReportUnmountErr(reason, err) {
 			m.reportError(inst.desc.PluginID, err)
 		}
 	}
@@ -600,26 +528,10 @@ func (m *Manager) notifyMountAsync(mountCtx context.Context, inst *surfaceInstan
 			SessionID: sid, Context: initCtx, MountSeq: mountSeq,
 		})
 		if err != nil {
-			m.mu.Lock()
-			inst.mountErr = err
-			m.mu.Unlock()
-			m.reportError(desc.PluginID, err)
+			m.failPendingHTMLMount(desc.SurfaceID, inst, mountSeq, err)
 			return
 		}
-		cleanGen := strings.TrimSpace(instGen)
-		if m.st != nil {
-			m.mu.Lock()
-			if !m.st.closed && m.st.instances[desc.SurfaceID] == inst && inst.mountSeq == mountSeq {
-				if cleanGen != "" {
-					inst.instanceGeneration = cleanGen
-				} else {
-					inst.mountErr = pluginapi.NewError(pluginapi.CodeProcessExited, "empty plugin instance generation")
-				}
-			} else {
-				inst.mountErr = context.Canceled
-			}
-			m.mu.Unlock()
-		}
+		m.commitPendingHTMLMount(desc.SurfaceID, inst, mountSeq, strings.TrimSpace(instGen))
 	}()
 }
 
@@ -634,6 +546,8 @@ func tryReuseMountedLocked(
 		return nil, nil, false
 	}
 	if !destroyed &&
+		existing.mountErr == nil &&
+		!isInstanceGenRevokedLocked(st, existing.desc.PluginID, existing.instanceGeneration) &&
 		existing.desc.PluginID == norm.PluginID && existing.desc.Generation == norm.Generation &&
 		existing.desc.Entry == norm.Entry && existing.desc.Slot == norm.Slot &&
 		existing.desc.Popout == norm.Popout && existing.desc.WindowID == norm.WindowID && existing.win == win {

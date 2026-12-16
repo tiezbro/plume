@@ -287,19 +287,29 @@ func (a *ExternalUIAdapter) SlotSnapshotVersion() uint64 {
 	return mixSlotSnapshotVersion(catKey, metaVer, surfRev, a.invalidationSeq.Load())
 }
 
-// CleanupPlugin 在插件停用或卸载时清理其全部隔离 HTML 视图、宿主原生视图与关闭确认弹窗，并失效全部槽位快照缓存。
-func (a *ExternalUIAdapter) CleanupPlugin(pluginID string) {
+// CleanupPlugin 在插件停用或卸载时清理其隔离 HTML 视图、宿主原生视图与关闭确认弹窗，并失效槽位快照缓存。
+// 仅回收序号 <= maxMountSeq 的旧挂载（传 UnmountAllMountSeq 表示无上界全清），防止异步停用回调误伤随后重启用产生的新挂载。
+func (a *ExternalUIAdapter) CleanupPlugin(pluginID string, maxMountSeq uint64) bool {
 	pluginID = strings.TrimSpace(pluginID)
 	if a == nil || pluginID == "" {
-		return
+		return false
 	}
-	if cur := a.closePrompt.Load(); cur != nil && cur.pluginID == pluginID && a.closePrompt.CompareAndSwap(cur, nil) {
-		a.promptNotif.Notify()
-	}
+	clearedAll := true
+	var removedSurfaces map[string]struct{}
 	if a.cfg.Manager != nil {
-		a.cfg.Manager.UnmountPlugin(pluginID)
+		clearedAll, removedSurfaces = a.cfg.Manager.unmountPluginTracked(pluginID, maxMountSeq)
+	}
+	if cur := a.closePrompt.Load(); cur != nil && cur.pluginID == pluginID {
+		_, surfaceRemoved := removedSurfaces[cur.surfaceID]
+		seqExpired := cur.mountSeq > 0 && cur.mountSeq <= maxMountSeq
+		if clearedAll || surfaceRemoved || seqExpired {
+			if a.closePrompt.CompareAndSwap(cur, nil) {
+				a.promptNotif.Notify()
+			}
+		}
 	}
 	a.InvalidateCatalogCache()
+	return clearedAll
 }
 
 // BuildPanelBody 渲染右侧面板或独立副窗中的插件标签页内容：内置可信槽位命中注册键时渲染原生 Go 视图，外置插件挂载隔离 HTML。
@@ -554,66 +564,6 @@ func (a *ExternalUIAdapter) nativeViewCtxFromEntry(
 		Width:          width,
 		Height:         height,
 	}
-}
-
-func (a *ExternalUIAdapter) mountNativeView(e ExternalSlotEntry, nvCtx NativeViewContext) bool {
-	if a == nil || a.cfg.Manager == nil {
-		return false
-	}
-	renderer, ok := a.cfg.Manager.LookupNativeView(e)
-	if !ok {
-		return false
-	}
-	mountSeq, mounted := a.cfg.Manager.EnsureNativeViewMounted(nvCtx)
-	if !mounted {
-		return false
-	}
-	uiCtx := ui.Current()
-	var measuredSize ui.Reader[ui.Size]
-	wrapRender := func(render func()) { render() }
-	if uiCtx != nil {
-		switch e.Slot.Kind {
-		case pluginapi.UISlotPage, pluginapi.UISlotPanel:
-			// 因为外层面板或窗口缩放时不会重建视图子树，所以在构建期绑定容器 Size() 驱动 v.Width/v.Height 实时更新。
-			box := ui.Column().Key("ext-nv-box-"+sanitizeSurfaceSegment(nvCtx.SurfaceID)).Style(
-				s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Overflow(s.Clip),
-			)
-			measuredSize = box.Size()
-			wrapRender = func(render func()) { box.Children(render) }
-		case pluginapi.UISlotToolCard:
-			box := ui.Column().Key("ext-nv-box-"+sanitizeSurfaceSegment(nvCtx.SurfaceID)).Style(
-				s.Width(s.Fill), s.MinWidth(0),
-			)
-			measuredSize = box.Size()
-			wrapRender = func(render func()) { box.Children(render) }
-		}
-	}
-	view := a.cfg.Manager.buildNativeView(nvCtx, mountSeq, uiCtx, measuredSize)
-	// 先登记卸载清理，再构建视图子树：MyGo 清理时先执行子视图 OnCleanup 停用信号，再精确卸载本次 MountSeq。
-	if uiCtx != nil {
-		mgr := a.cfg.Manager
-		sid := view.SurfaceID
-		var cancelFallback func()
-		mgr.mu.RLock()
-		if inst := mgr.st.nativeInstances[sid]; inst != nil && inst.mountSeq == mountSeq {
-			cancelFallback = inst.mountCancel
-		}
-		mgr.mu.RUnlock()
-		released := false
-		ui.OnCleanup(func() {
-			if released {
-				return
-			}
-			released = true
-			if !mgr.ReleaseNativeViewMount(sid, mountSeq, "view_unmounted") && cancelFallback != nil {
-				cancelFallback()
-			}
-		})
-	}
-	wrapRender(func() {
-		renderer(view)
-	})
-	return true
 }
 
 func (a *ExternalUIAdapter) nativeSurfacesBySlot(slot uischema.SlotKind, pluginID string) (out []pluginsurface.Surface) {

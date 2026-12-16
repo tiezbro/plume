@@ -129,24 +129,31 @@ func buildPluginDetailPage(m locales.Messages, st *State, host Host, item statep
 
 		buildPluginEnginesSection(m, st, host, item, true)
 
-		// 3. 插件配置主体（按 hasSettings / builtinDisabled / enabled 三态切替，不随无关 pageRev 误拆重建；
-		// 外部插件从停用切换为 StatusEnabled 时 key 变化会自动重挂配置体，不再需要二次进页）
+		// 3. 插件配置主体（按 hasSettings / builtinDisabled / enabled / canRender 四态切替，不随无关 pageRev 误拆重建；
+		// 外部插件停用、不可用或配置挂载失败时整块隐藏，不再遗留空标题或滞留骨架屏）
 		type pluginSettingsBodyKey struct {
 			hasSettings  bool
 			disabledHint bool
 			enabled      bool
+			canRender    bool
 		}
 		if host.BuildSettingsBody != nil {
 			ui.DynamicOn(func() pluginSettingsBodyKey {
 				_ = st.pageRev.Get()
 				cur := liveItem()
+				disabledHint := cur.Source == stateplugins.SourceBuiltin && !cur.DesiredEnabled
+				canRender := true
+				if !disabledHint && host.CanRenderSettings != nil {
+					canRender = host.CanRenderSettings(id)
+				}
 				return pluginSettingsBodyKey{
 					hasSettings:  cur.HasSettings,
-					disabledHint: cur.Source == stateplugins.SourceBuiltin && !cur.DesiredEnabled,
+					disabledHint: disabledHint,
 					enabled:      cur.Status == stateplugins.StatusEnabled,
+					canRender:    canRender,
 				}
 			}, func(k pluginSettingsBodyKey) {
-				if !k.hasSettings {
+				if !k.hasSettings || (!k.disabledHint && !k.canRender) {
 					return
 				}
 				ui.Column().Key("plugin-settings-"+id).Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {

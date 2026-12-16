@@ -62,8 +62,9 @@ type Runtime struct {
 	providerHub               *extproviders.ProviderHub
 	setSurfaces               func([]pluginsurface.Surface)
 	onError                   func(error)
-	onPluginDisabled          func(pluginID string)
+	onPluginDisabled          func(PluginDisabledEvent)
 	onPluginStateChanged      func(pluginID string, enabled bool)
+	mountSeqFn                func() uint64
 	onInstanceStopped         func(pluginID string, instanceGen uint64)
 	onCatalogChanged          func()
 	htmlStateSyncCb           func(pluginID, topic string, payload any)
@@ -73,8 +74,11 @@ type Runtime struct {
 	activePlugins             map[string]struct{}
 	enabledOrder              map[string]uint64
 	enableSeq                 uint64
+	stateEpoch                map[string]uint64
+	toggleSeq                 map[string]uint64
 	knownPlugins              map[string]struct{}
 	dynamicToolGen            map[string]uint64
+	dynamicToolSeq            map[string]uint64
 	dynamicToolDefs           map[string][]pluginapi.ToolDef
 	manifestTools             map[string]manifestToolsSnapshot
 	manifestResMu             sync.Mutex
@@ -86,12 +90,23 @@ type Runtime struct {
 	needAutoStart             bool
 	stateSyncFn               func(ctx context.Context, pluginID string, body pluginapi.StateSyncBody) error
 
+	// toggleMu 串行化外部用户启停事务（SetPluginEnabled），位于 syncMu 之外，防止快速停用/重启用交错覆写偏好或误清资源。
+	toggleMu sync.Mutex
+
+	// syncMu 串行化全量子系统与目录对账，严格位于 toolsSyncMu 之前；持锁期间绝不调用宿主 RPC 或派发外部回调。
+	syncMu sync.Mutex
+
 	// toolsSyncMu 串行化 tools.sync、实例停止静态工具恢复与目录工具同步；
-	// 严格遵循单向锁序 toolsSyncMu -> leaseMu -> rt.mu -> br.mu，持锁期间绝不调用 rt.host.*。
+	// 严格遵循单向锁序 toggleMu -> syncMu -> toolsSyncMu -> leaseMu -> rt.mu -> br.mu，持锁期间绝不调用 rt.host.*。
 	toolsSyncMu   sync.Mutex
 	leaseMu       sync.Mutex
 	leases        map[LeaseKey]*PluginLease
 	revokedLeases map[string]map[uint64]struct{}
+
+	// suppressMu 为叶锁，仅保护屏蔽计数与待补发脏标志，绝不持锁调用外部逻辑或获取其他锁。
+	suppressMu             sync.Mutex
+	suppressHostCatalog    int32
+	suppressedCatalogDirty bool
 
 	catalogVersion    atomic.Uint64
 	stateSyncSeq      atomic.Uint64
@@ -286,8 +301,8 @@ func NewWithConfig(cfg pluginhost.Config, update func(fn func())) *Runtime {
 	rt.host = pluginhost.New(cfg)
 	rt.host.SetDynamicNetFetchDomains(rt.capRouter.DynamicNetFetchDomains)
 	rt.wireHostCallbacks()
-	rt.host.SetToolsSyncCallback(func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef) {
-		rt.handleToolsSync(pluginID, instanceGen, tools)
+	rt.host.SetToolsSyncCallback(func(pluginID string, instanceGen, syncSeq uint64, tools []pluginapi.ToolDef) {
+		rt.handleToolsSync(pluginID, instanceGen, syncSeq, tools)
 	})
 	return rt
 }
@@ -357,20 +372,31 @@ func (rt *Runtime) SetPluginEnabled(ctx context.Context, pluginID string, enable
 		ctx = context.Background()
 	}
 	pid := strings.TrimSpace(pluginID)
-	if err := rt.host.SetUserEnabled(ctx, pluginID, enabled); err != nil {
+
+	// toggleMu 仅保护宿主启停与子系统内存状态提交，绝不持锁派发外部回调，杜绝回调重入自锁；
+	// 提交时分配单调 toggleSeq，解锁后仅最新版本触发 onStateChanged 防止过期状态反向覆写持久化偏好。
+	rt.toggleMu.Lock()
+	if err := rt.withHostCatalogSuppressed(true, func() error {
+		return rt.host.SetUserEnabled(ctx, pluginID, enabled)
+	}); err != nil {
+		rt.toggleMu.Unlock()
 		return err
 	}
+	explicitDisabled := ""
 	if !enabled {
-		rt.syncSubsystemsWithDisabled(pid)
-	} else {
-		rt.SyncAgentTools()
+		explicitDisabled = pid
 	}
-	// 状态变更回调在锁外触发，供主壳持久化偏好并刷新局部 UI 信号，避免与 rt.mu 形成重入死锁。
-	rt.mu.RLock()
-	onStateChanged := rt.onPluginStateChanged
-	rt.mu.RUnlock()
-	if onStateChanged != nil {
-		onStateChanged(pid, enabled)
+	plan, myToggleSeq, onStateChanged := rt.commitSubsystemsState(explicitDisabled, pid)
+	rt.toggleMu.Unlock()
+
+	rt.dispatchSyncPlan(plan)
+	if onStateChanged != nil && pid != "" {
+		rt.mu.RLock()
+		latest := rt.toggleSeq[pid] == myToggleSeq
+		rt.mu.RUnlock()
+		if latest {
+			onStateChanged(pid, enabled)
+		}
 	}
 	return nil
 }
@@ -424,7 +450,10 @@ func (rt *Runtime) RefreshAndSync(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if _, err := rt.host.Refresh(ctx); err != nil {
+	if err := rt.withHostCatalogSuppressed(true, func() error {
+		_, err := rt.host.Refresh(ctx)
+		return err
+	}); err != nil {
 		return err
 	}
 	rt.SyncAgentTools()
@@ -437,7 +466,10 @@ func (rt *Runtime) StartAsync(ctx context.Context) {
 		return
 	}
 	go func() {
-		if _, err := rt.host.Refresh(ctx); err != nil {
+		if err := rt.withHostCatalogSuppressed(true, func() error {
+			_, err := rt.host.Refresh(ctx)
+			return err
+		}); err != nil {
 			rt.reportError("refresh", err)
 			return
 		}
@@ -445,16 +477,55 @@ func (rt *Runtime) StartAsync(ctx context.Context) {
 	}()
 }
 
-// Close 在应用退出前有界关闭宿主与合批器，回收全部子进程、活跃租约与观察流定时器。
+// withHostCatalogSuppressed 在宿主启停/刷新期间屏蔽中间态目录早发，并通过叶锁 suppressMu 原子配对计数与脏标志；
+// 当调用失败或 panic 跳过后续 syncSubsystems 且窗口内曾压下并发目录事件时，锁外补触发对账/通知避免丢事件。
+func (rt *Runtime) withHostCatalogSuppressed(willSyncOnSuccess bool, fn func() error) (err error) {
+	rt.suppressMu.Lock()
+	rt.suppressHostCatalog++
+	rt.suppressMu.Unlock()
+	completed := false
+	defer func() {
+		rt.suppressMu.Lock()
+		rt.suppressHostCatalog--
+		shouldFlush := false
+		if rt.suppressHostCatalog == 0 {
+			if completed && willSyncOnSuccess && err == nil {
+				rt.suppressedCatalogDirty = false
+			} else if rt.suppressedCatalogDirty {
+				rt.suppressedCatalogDirty = false
+				shouldFlush = true
+			}
+		}
+		rt.suppressMu.Unlock()
+		if shouldFlush {
+			rt.handleHostCatalogChanged()
+		}
+	}()
+	err = fn()
+	completed = true
+	return err
+}
+
+func (rt *Runtime) suppressedCatalogCount() int32 {
+	if rt == nil {
+		return 0
+	}
+	rt.suppressMu.Lock()
+	defer rt.suppressMu.Unlock()
+	return rt.suppressHostCatalog
+}
+
+// Close 在应用退出前有界关闭宿主与合批器，按「阻断新调度 → 停宿主并触发实例租约撤销 → 兜底清残余租约 → 关内部子系统」顺序幂等回收。
 func (rt *Runtime) Close(ctx context.Context) error {
 	if rt == nil || rt.host == nil {
 		return nil
 	}
-	rt.closeSubsystems()
 	if rt.baseCancel != nil {
 		rt.baseCancel()
 	}
+	rt.clearServiceLifecycleQueue()
 	err := rt.host.Close(ctx)
 	rt.closeAllLeases()
+	rt.closeSubsystems()
 	return err
 }

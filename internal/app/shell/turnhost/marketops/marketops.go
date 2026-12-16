@@ -363,16 +363,18 @@ func UninstallEntry(s *state.App, deps Deps, entry coremarket.Entry) {
 		}
 	}
 	if it.Kind == coremarket.KindPlugin {
-		if deps.OnPluginUninstalled != nil {
-			deps.OnPluginUninstalled(entry.ID)
-		}
 		if deps.RefreshPlugins != nil {
 			pctx := lifeCtxOrBg(s)
 			spawnBG(s, func() {
 				if rErr := deps.RefreshPlugins(pctx); rErr != nil {
 					log.Printf("plume: refresh plugins after market uninstall %q failed: %v", entry.ID, rErr)
+					if deps.OnPluginUninstalled != nil {
+						deps.OnPluginUninstalled(entry.ID)
+					}
 				}
 			})
+		} else if deps.OnPluginUninstalled != nil {
+			deps.OnPluginUninstalled(entry.ID)
 		}
 	}
 	s.AgentRuntime.ExtensionsHub.Market.Catalog.Installed = s.RT.Ext.MarketStore.ListInstalled()

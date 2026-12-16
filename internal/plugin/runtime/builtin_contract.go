@@ -21,9 +21,11 @@ func (rt *Runtime) RegisterBuiltinContractPlugin(spec BuiltinContractSpec) error
 	if rt == nil || rt.host == nil {
 		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
 	}
-	if err := rt.host.RegisterInProcessPlugin(pluginhost.InProcessPluginSpec{
-		Manifest:  spec.Manifest,
-		RunStream: spec.RunStream,
+	if err := rt.withHostCatalogSuppressed(true, func() error {
+		return rt.host.RegisterInProcessPlugin(pluginhost.InProcessPluginSpec{
+			Manifest:  spec.Manifest,
+			RunStream: spec.RunStream,
+		})
 	}); err != nil {
 		return err
 	}

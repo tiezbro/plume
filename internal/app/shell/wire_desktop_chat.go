@@ -249,11 +249,19 @@ func (a *app) onPluginUninstalled(pluginID string) {
 	if a == nil || a.pluginUIMgr == nil || pluginID == "" {
 		return
 	}
+	cutoffSeq := a.pluginUIMgr.CurrentMountSeq()
+	cleanup := func() {
+		if a.extUI != nil {
+			a.extUI.CleanupPlugin(pluginID, cutoffSeq)
+			return
+		}
+		a.pluginUIMgr.UnmountPlugin(pluginID, cutoffSeq)
+	}
 	if a.RT != nil && a.RT.HasDispatch() {
-		a.RT.Dispatch(func() { a.pluginUIMgr.UnmountPlugin(pluginID) })
+		a.RT.Dispatch(cleanup)
 		return
 	}
-	a.pluginUIMgr.UnmountPlugin(pluginID)
+	cleanup()
 }
 func (a *app) onAssistantDelta(sessionID, delta string) {
 	if rt := a.pluginRT.Load(); rt != nil && sessionID != "" && delta != "" {
@@ -615,24 +623,22 @@ func (a *app) openSideChatSession(parentID, sideID string) {
 	}
 }
 
-// onCollabSubsessionPluginDisabled 在三套轨道一协作插件停用时清理可能残留的宿主原生面板标签。
-func (a *app) onCollabSubsessionPluginDisabled(pluginID string) {
+// closeCollabSubsessionPanelsOnUI 在 UI 主线程清理已停用协作插件残留的宿主原生面板标签。
+func (a *app) closeCollabSubsessionPanelsOnUI(pluginID string) {
 	kind := state.PanelTabKind(map[string]string{
 		collabsubagents.PluginID: prefs.CanonicalPanelKindSubagents,
 		collabsidechat.PluginID:  prefs.CanonicalPanelKindSideChat,
 	}[strings.TrimSpace(pluginID)])
-	if a == nil || a.RT == nil || kind == "" {
+	if a == nil || kind == "" {
 		return
 	}
-	a.RT.Dispatch(func() {
-		for _, id := range a.panelCtrl.MainTabIDsByKind(kind) {
-			panelframe.ForceClosePanelTab(&a.App, &a.panels.frame, id)
+	for _, id := range a.panelCtrl.MainTabIDsByKind(kind) {
+		panelframe.ForceClosePanelTab(&a.App, &a.panels.frame, id)
+	}
+	for _, ref := range deskwin.PopoutTabRefs(&a.desktop.windows) {
+		if ref.Kind == string(kind) {
+			a.panelCtrl.Close(ref.ID, true)
 		}
-		for _, ref := range deskwin.PopoutTabRefs(&a.desktop.windows) {
-			if ref.Kind == string(kind) {
-				a.panelCtrl.Close(ref.ID, true)
-			}
-		}
-		a.Signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainPlugins)
-	})
+	}
+	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainPlugins)
 }

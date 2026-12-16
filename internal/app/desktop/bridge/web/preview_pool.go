@@ -43,19 +43,27 @@ func (h *PreviewHost) activateSurface(
 	factory, _ := h.svc.resolveSurfaceFactory(normLease, surf)
 
 	var (
-		disposed   bool
-		oldPanel   PageHandle
-		existing   PageHandle
-		needCreate bool
-		cardSeq    uint64
-		createGen  uint64
+		disposed      bool
+		leaseRevoked  bool
+		oldPanel      PageHandle
+		oldSlotHandle PageHandle
+		existing      PageHandle
+		needCreate    bool
+		cardSeq       uint64
+		createGen     uint64
 	)
 	h.mutate(func(next *previewHostState) bool {
 		disposed = next.disposed
+		leaseRevoked = false
 		oldPanel = nil
+		oldSlotHandle = nil
 		existing = nil
 		needCreate = false
 		if disposed {
+			return false
+		}
+		if h.svc != nil && !h.svc.IsLeaseActive(normLease) {
+			leaseRevoked = true
 			return false
 		}
 		next.touchSeq++
@@ -71,20 +79,28 @@ func (h *PreviewHost) activateSurface(
 		}
 		sl := rt.slot(isPanel)
 		sl.lastTouch = next.touchSeq
-		if sl.wv != nil && !sl.wv.IsDestroyed() {
+		sameBinding := sl.binding.Lease == normLease && sl.binding.SurfaceID == surf && sl.binding.MountSeq == mountSeq
+		if sl.wv != nil && !sl.wv.IsDestroyed() && sameBinding {
 			existing = sl.wv
-		} else if !sl.creating {
-			sl.creating = true
-			needCreate = true
-			createGen = next.gen
+		} else {
+			if sl.wv != nil {
+				oldSlotHandle = sl.wv
+				sl.wv = nil
+			}
+			if !sl.creating {
+				sl.creating = true
+				needCreate = true
+				createGen = next.gen
+			}
 		}
 		next.cards[id] = rt
 		return true
 	})
-	if disposed {
+	if disposed || leaseRevoked {
 		return nil, ErrLeaseRevoked
 	}
 	h.destroyHandle(oldPanel)
+	h.destroyHandle(oldSlotHandle)
 	if existing != nil || !needCreate {
 		return existing, nil
 	}
@@ -278,15 +294,20 @@ func (h *PreviewHost) createSandboxedHandle(
 	if h.svc == nil || h.svc.driver == nil {
 		return nil, nil
 	}
+	var boundPage *mygo.Page
 	handle, err := h.svc.driver.NewPreviewPage(ctx, PageCreateRequest{
 		Binding: binding, SessionKind: SessionEphemeral, URL: SnapshotURL(binding.ResourceID),
 		DevTools: mygo.DevToolsDisabled, IsCheck: isCheck, Factory: factory, OnFinishLoad: onFinishLoad,
 		OnBeforeLoad: func(pg *mygo.Page) error {
+			boundPage = pg
 			h.BindPage(pg, binding, isCheck)
 			return nil
 		},
 	})
 	if err != nil || handle == nil {
+		if boundPage != nil {
+			h.UnbindPage(boundPage)
+		}
 		return nil, err
 	}
 	if pg := handle.Page(); pg != nil {
@@ -329,15 +350,19 @@ func (h *PreviewHost) destroyHandle(wv PageHandle) {
 	}
 }
 
-func (h *PreviewHost) detachHandles(match func(id string, b PageBinding) bool, resetFlags bool) {
+func (h *PreviewHost) detachHandles(match func(id string, b PageBinding) bool, resetFlags bool) []Lease {
 	var toClose []PageHandle
+	var detachedLeases []Lease
 	h.mutate(func(next *previewHostState) bool {
-		toClose = toClose[:0]
+		toClose, detachedLeases = toClose[:0], detachedLeases[:0]
 		changed := false
 		for id, rt := range next.cards {
 			mod := false
 			if rt.chat.wv != nil && match(id, rt.chat.binding) {
 				toClose = append(toClose, rt.chat.wv)
+				if rt.chat.binding.Lease.InstanceGen > 0 {
+					detachedLeases = append(detachedLeases, rt.chat.binding.Lease)
+				}
 				rt.chat.wv = nil
 				if resetFlags {
 					rt.activeInChat = false
@@ -346,6 +371,9 @@ func (h *PreviewHost) detachHandles(match func(id string, b PageBinding) bool, r
 			}
 			if rt.panel.wv != nil && match(id, rt.panel.binding) {
 				toClose = append(toClose, rt.panel.wv)
+				if rt.panel.binding.Lease.InstanceGen > 0 {
+					detachedLeases = append(detachedLeases, rt.panel.binding.Lease)
+				}
 				rt.panel.wv = nil
 				if resetFlags {
 					rt.movedToPanel = false
@@ -359,6 +387,9 @@ func (h *PreviewHost) detachHandles(match func(id string, b PageBinding) bool, r
 		}
 		for pg, info := range next.boundPages {
 			if match(info.binding.ResourceID, info.binding) {
+				if info.binding.Lease.InstanceGen > 0 {
+					detachedLeases = append(detachedLeases, info.binding.Lease)
+				}
 				delete(next.boundPages, pg)
 				changed = true
 			}
@@ -368,6 +399,7 @@ func (h *PreviewHost) detachHandles(match func(id string, b PageBinding) bool, r
 	for _, wv := range toClose {
 		h.destroyHandle(wv)
 	}
+	return detachedLeases
 }
 
 func (h *PreviewHost) invalidateSurfaceMountSeq(lease Lease, surfaceID string, newSeq uint64) {
@@ -408,6 +440,15 @@ func (h *PreviewHost) promoteSurfaceMountSeq(lease Lease, surfaceID string, newS
 func (h *PreviewHost) revokeLease(lease Lease) {
 	h.detachHandles(func(_ string, b PageBinding) bool {
 		return b.Lease == lease
+	}, true)
+}
+
+func (h *PreviewHost) revokePluginBefore(pluginID string, maxInstanceGen uint64) []Lease {
+	if pluginID == "" {
+		return nil
+	}
+	return h.detachHandles(func(_ string, b PageBinding) bool {
+		return b.Lease.PluginID == pluginID && b.Lease.InstanceGen <= maxInstanceGen
 	}, true)
 }
 
