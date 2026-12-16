@@ -17,7 +17,7 @@ Plume 是一款基于 Go 与 [MyGo](https://github.com/egoist/mygo) 构建的原
 
 ## 目录结构与模块地图（ADR-0005 全仓原子化分层）
 
-全仓严格执行 **5 个顶层大域、任意目录扇出 ≤ 7、任意单包生产文件 ≤ 12、单文件 ≤ 650 行、零横向耦合**。包数、子包清单和依赖图以 [架构文档](ARCHITECTURE.md) 及 `make check-layout`、`bash scripts/ci/check-imports.sh` 为准。
+全仓严格执行 **5 个顶层大域、任意目录扇出 ≤ 7、单文件 ≤ 650 行、零横向耦合**。单包生产文件上限见[架构规范](spec/tech/architecture-layout.md#2-目录扇出与单包硬上限)。包数、子包清单和依赖图以 [架构文档](ARCHITECTURE.md) 及 `make check-layout`、`bash scripts/ci/check-imports.sh` 为准。
 
 ```text
 plume/
@@ -97,7 +97,7 @@ make check-gates
 
 所有贡献与迭代均需遵守 [AGENTS.md](AGENTS.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md) 定义的硬性工程规范，并由 [scripts/ci/check.sh](scripts/ci/check.sh) 自动校验：
 
-1. **薄根入口与原子目录硬红线（ADR-0005）**：仓库根目录仅允许 `main.go`（≤ 30 行）与 `automation_e2e.go`（≤ 15 行）、`resources/` 仅留安装包图标源、`internal/` 仅 5 个顶层大域、全仓任意目录扇出 ≤ 7、全仓任意单包手写生产文件上限 ≤ 12 个（零历史豁免基线，由 `scripts/ci/check-package-layout.sh` 强制守护）。
+1. **薄根入口与原子目录硬红线（ADR-0005）**：仓库根目录仅允许 `main.go`（≤ 30 行）与 `automation_e2e.go`（≤ 15 行）、`resources/` 仅留安装包图标源、`internal/` 仅 5 个顶层大域、全仓任意目录扇出 ≤ 7。单包手写生产文件上限见[架构规范](spec/tech/architecture-layout.md#2-目录扇出与单包硬上限)，由 `scripts/ci/check-package-layout.sh` 强制校验，无历史豁免。
 2. **单文件规模红线（100% 达标）**：全仓库所有手写生产 Go 文件均严格控制在 **≤ 650 行**（由 `scripts/ci/check-file-size.sh` 强制守护，仅按 Go 官方约定豁免 `// Code generated ... DO NOT EDIT.` 机器生成文件，历史基线已清零）。
 3. **严格自底向上单向依赖边界**：由 `scripts/ci/check-imports.sh` 强制校验双模块全部生产包白名单、领域/平台包零 GUI 依赖、UI 四级原子单向递增且零 `*app`/零业务/零 `plugin/host` 依赖、`internal/app` 五大垂直业务域零横向耦合、`pkg/` 纯标准库零 cgo 以及 `-tags=e2e` 隔离。
 4. **主题过渡零撕裂与 MyGo 防坑门禁**：UI 生产代码（`internal/app/**` 与 `internal/ui/**`，除 `internal/ui/tokens/theme/`）禁止裸调 `Element.Transition(...)`、`Element.Cache()`、`Element.AnimateColor(...)` 或 `p.Dark` 布尔硬切，且严禁已实证 MyGo API 陷阱（由 `check-theme-transitions.sh` 与 `check-mygo-pitfalls.sh` 强制校验）。
