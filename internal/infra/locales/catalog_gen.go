@@ -2265,18 +2265,6 @@ func (msgs Messages) SettingsAboutUpdateFreqHours(hours int) string {
 	return Catalog.Format(msgs.locale, "settingsAboutUpdateFreqHours", map[string]any{"hours": hours})
 }
 
-// SettingsAboutRuntimeTitle says "运行环境"
-// in the language the app shows.
-func SettingsAboutRuntimeTitle() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsAboutRuntimeTitle() })
-}
-
-// SettingsAboutRuntimeTitle says "运行环境"
-// in the language of msgs.
-func (msgs Messages) SettingsAboutRuntimeTitle() string {
-	return Catalog.Format(msgs.locale, "settingsAboutRuntimeTitle", nil)
-}
-
 // SettingsAboutDataDirTitle says "数据目录"
 // in the language the app shows.
 func SettingsAboutDataDirTitle() string {
@@ -46837,13 +46825,13 @@ func (msgs Messages) SettingsStorageSubtitle() string {
 	return Catalog.Format(msgs.locale, "settingsStorageSubtitle", nil)
 }
 
-// SettingsAboutSubtitle says "查看应用版本、运行环境与更新渠道设置，保持 Plume 处于最新状态。"
+// SettingsAboutSubtitle says "查看应用版本与更新渠道设置，保持 Plume 处于最新状态。"
 // in the language the app shows.
 func SettingsAboutSubtitle() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsAboutSubtitle() })
 }
 
-// SettingsAboutSubtitle says "查看应用版本、运行环境与更新渠道设置，保持 Plume 处于最新状态。"
+// SettingsAboutSubtitle says "查看应用版本与更新渠道设置，保持 Plume 处于最新状态。"
 // in the language of msgs.
 func (msgs Messages) SettingsAboutSubtitle() string {
 	return Catalog.Format(msgs.locale, "settingsAboutSubtitle", nil)

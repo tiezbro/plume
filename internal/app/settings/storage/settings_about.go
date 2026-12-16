@@ -1,10 +1,7 @@
-// settings_about.go 渲染设置页「关于 Plume」主页面壳层（品牌信息、更新渠道/频率偏好、版本发布与运行环境）。
+// settings_about.go 渲染设置页「关于 Plume」主页面壳层（品牌信息、更新渠道/频率偏好、版本发布与数据目录）。
 package storage
 
 import (
-	"fmt"
-	"runtime"
-	"runtime/debug"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -25,8 +22,6 @@ import (
 var (
 	aboutBrandLogoOnce sync.Once
 	aboutBrandLogo     *ui.Bitmap
-	mygoVersionOnce    sync.Once
-	mygoVersionLabel   string
 )
 
 // AboutBrandLogoBitmap 返回已解码缓存的 Plume 应用品牌 Logo 位图。
@@ -37,21 +32,6 @@ func AboutBrandLogoBitmap() *ui.Bitmap {
 		}
 	})
 	return aboutBrandLogo
-}
-
-func resolvedMyGoVersion() string {
-	mygoVersionOnce.Do(func() {
-		mygoVersionLabel = "v1.0.0-beta.8"
-		if info, ok := debug.ReadBuildInfo(); ok {
-			for _, dep := range info.Deps {
-				if dep.Path == "github.com/egoist/mygo" && dep.Version != "" {
-					mygoVersionLabel = dep.Version
-					break
-				}
-			}
-		}
-	})
-	return mygoVersionLabel
 }
 
 func (a *view) buildAboutPage(m locales.Messages, locale string) {
@@ -177,7 +157,6 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 			})
 		})
 
-		kit.SettingsRow(m.SettingsAboutRuntimeTitle(), fmt.Sprintf("%s · %s/%s · MyGo %s", runtime.Version(), runtime.GOOS, runtime.GOARCH, resolvedMyGoVersion()), nil)
 		kit.SettingsRow(m.SettingsAboutDataDirTitle(), a.dataDir, func() {
 			kit.SettingsButton("show-data-dir", m.SettingsRevealInFinder(), func() { mygo.Shell.ShowItemInFolder(a.dataDir) })
 		})

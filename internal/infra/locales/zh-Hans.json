@@ -388,7 +388,6 @@
       }
     }
   },
-  "settingsAboutRuntimeTitle": "运行环境",
   "settingsAboutDataDirTitle": "数据目录",
   "cmdKThemePrefix": "切换主题：{theme}",
   "@cmdKThemePrefix": {
@@ -9249,7 +9248,7 @@
   "settingsPersonalizationSubtitle": "设定全局回复指令、身份准则预设与常用语气，让每次对话更契合你的习惯。",
   "settingsCommandsSubtitle": "管理用户级与项目级斜杠命令，统一查看可用命令与加载状态。",
   "settingsStorageSubtitle": "查看本地 SQLite 会话库占用，按日期清理历史记录或导出全量数据。",
-  "settingsAboutSubtitle": "查看应用版本、运行环境与更新渠道设置，保持 Plume 处于最新状态。",
+  "settingsAboutSubtitle": "查看应用版本与更新渠道设置，保持 Plume 处于最新状态。",
   "settingsArchivedSubtitle": "按项目浏览已归档的历史会话，支持搜索、筛选、恢复或批量彻底删除。",
   "settingsModelsSubtitle": "管理模型服务商与密钥配置，启停可用模型并同步官方模型目录。",
   "browserStartMenuAddApp": "添加应用",
