@@ -34,7 +34,7 @@ import (
 
 type shellLayoutSnap struct {
 	winW, winH, sidebarW, maxSidebarW, panelW, minPanelW, maxPanelW float32
-	panelToggleRight, panelTogglePad, headerUpdatePad               float32
+	panelToggleRight, panelTogglePad                                float32
 	topInsetH, headerStart, headerEnd, navStartX, collapsedPad      float32
 	bar                                                             ui.TitleBar
 	narrowDrawer, inlineSidebarOpen, panelOpen, wantPanelMax        bool
@@ -161,7 +161,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		}
 		var updPad float32
 		if !hasHeaderBar {
-			updPad = deskupdater.HeaderUpdatePillReservedWidth(&a.App)
+			updPad = deskupdater.HeaderUpdatePillReservedWidthFor(&a.App, c.Locale())
 		}
 		return shellLayoutSnap{
 			winW: winW, winH: winH, bar: bar, narrowDrawer: narrowDrawer, inlineSidebarOpen: inlineOpen,
@@ -169,7 +169,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 			panelOpen: a.panelCtrl.IsPanelOpen(), wantPanelMax: a.panelCtrl.IsPanelOpen() && a.panelCtrl.IsMaximized(),
 			inExtensions: inExtensions, railPageID: railPageID, sessionID: a.CurrentID, inStandalonePage: inExtensions || railPageID != "",
 			panelToggleRight: max(kit.CardInset+8, bar.Right+8), panelTogglePad: max(kit.PanelToggleRoom, bar.Right+8+28+6-kit.CardInset) + updPad,
-			headerUpdatePad: updPad, topInsetH: max(bar.Height, topBase), headerStart: max(bar.Left, float32(12)), headerEnd: bar.Right,
+			topInsetH: max(bar.Height, topBase), headerStart: max(bar.Left, float32(12)), headerEnd: bar.Right,
 			navStartX: navStartX, collapsedPad: max(float32(10), navStartX+sidebarrail.TopToolbarWidth+10),
 		}
 	})
@@ -446,16 +446,6 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 				return [2]float32{(ls.topInsetH - 28) / 2, ls.panelToggleRight}
 			}, func(pos [2]float32) { panelframe.BuildPanelToggle(&a.App, &a.panels.frame, pos[0], pos[1]) })
 		})
-		if !vs.hasHeaderBar {
-			ui.DynamicOn(func() [2]float32 {
-				ls := vs.layoutMemo.Get()
-				right := ls.panelToggleRight
-				if !ls.inStandalonePage {
-					right += 34
-				}
-				return [2]float32{(ls.topInsetH - 24) / 2, right}
-			}, func(pos [2]float32) { deskupdater.BuildHeaderUpdatePillAt(&a.App, &a.desktop.updater, pos[0], pos[1]) })
-		}
 	}
 	if vs.hasHeaderBar {
 		ui.Column().Key("app-root").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -470,10 +460,13 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 				return headerKey{ls.topInsetH, ls.headerStart, ls.headerEnd, ls.railPageID, ls.inExtensions}
 			}, func(hk headerKey) {
 				ui.Row().Key("window-header").Style(
-					s.Height(hk.topH), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Gap(2), s.Padding(0, hk.end, 0, hk.start),
+					s.Height(hk.topH), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Gap(2),
+					s.Padding(0, hk.end, 0, hk.start), s.Overflow(s.Clip),
 				).DragWindow().Children(func() {
-					sidebarrail.BuildTopToolbarControlsForPage(&a.App, &a.sidebar.rail, true, a.resolvePageToolbarFn(palRes))
-					ui.Spacer()
+					ui.Row().Key("window-header-leading").Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(2), s.Overflow(s.Clip)).Children(func() {
+						sidebarrail.BuildTopToolbarControlsForPage(&a.App, &a.sidebar.rail, true, a.resolvePageToolbarFn(palRes))
+						ui.Spacer()
+					})
 					var pillRight float32
 					if runtime.GOOS == "windows" {
 						pillRight = 8
@@ -506,6 +499,18 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 			sidebarrail.BuildTopToolbarForPage(&a.App, &a.sidebar.rail, pos[0], pos[1], true, nil)
 		})
 		buildPanelToggle()
+	})
+}
+
+func (a *app) buildMacTopTrailingSlot(vs *shellViewState) {
+	ui.Row().Key("shell-top-trailing").Style(
+		s.NoShrink(true), s.Height(s.Fill), s.Align(s.Center), s.Gap(6),
+		s.Padding(func() s.Edges { return s.Pad(0, vs.layoutMemo.Get().panelToggleRight, 0, 0) }),
+	).DragWindow().Children(func() {
+		deskupdater.BuildHeaderUpdatePill(&a.App, &a.desktop.updater, 0)
+		ui.Show(func() bool { return !vs.layoutMemo.Get().inStandalonePage }, func() {
+			ui.Box().Key("panel-toggle-spacer").Style(s.Width(28), s.Height(28), s.NoShrink(true)).IgnoreInput(true)
+		})
 	})
 }
 

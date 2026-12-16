@@ -8,9 +8,13 @@ $RepoRoot = Resolve-Path (Join-Path $ScriptDir "..\..")
 
 Push-Location $RepoRoot
 try {
-    $env:GOWORK = "off"
-    $env:CGO_ENABLED = "0"
-    & go run ./internal/infra/platform/ota/otagen @args
+    if (-not [string]::IsNullOrWhiteSpace($env:PLUME_OTAGEN_BIN) -and (Test-Path $env:PLUME_OTAGEN_BIN)) {
+        & $env:PLUME_OTAGEN_BIN @args
+    } else {
+        $env:GOWORK = "off"
+        $env:CGO_ENABLED = "0"
+        & go run ./internal/infra/platform/ota/otagen @args
+    }
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE
     }

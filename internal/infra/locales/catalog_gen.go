@@ -2229,13 +2229,13 @@ func (msgs Messages) SettingsAboutUpdateFreqTitle() string {
 	return Catalog.Format(msgs.locale, "settingsAboutUpdateFreqTitle", nil)
 }
 
-// SettingsAboutUpdateFreqDetail says "后台定期检查新版本并在活动栏底部提示"
+// SettingsAboutUpdateFreqDetail says "后台定期检查新版本并在顶栏提示"
 // in the language the app shows.
 func SettingsAboutUpdateFreqDetail() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsAboutUpdateFreqDetail() })
 }
 
-// SettingsAboutUpdateFreqDetail says "后台定期检查新版本并在活动栏底部提示"
+// SettingsAboutUpdateFreqDetail says "后台定期检查新版本并在顶栏提示"
 // in the language of msgs.
 func (msgs Messages) SettingsAboutUpdateFreqDetail() string {
 	return Catalog.Format(msgs.locale, "settingsAboutUpdateFreqDetail", nil)
@@ -3315,30 +3315,6 @@ func RailSettingsTooltip(shortcut string) string {
 // in the language of msgs.
 func (msgs Messages) RailSettingsTooltip(shortcut string) string {
 	return Catalog.Format(msgs.locale, "railSettingsTooltip", map[string]any{"shortcut": shortcut})
-}
-
-// RailUpdateReadyTooltip says "v{version} 已就绪，点击前往重启更新"
-// in the language the app shows.
-func RailUpdateReadyTooltip(version string) string {
-	return i18n.Say(func(l string) string { return In(l).RailUpdateReadyTooltip(version) })
-}
-
-// RailUpdateReadyTooltip says "v{version} 已就绪，点击前往重启更新"
-// in the language of msgs.
-func (msgs Messages) RailUpdateReadyTooltip(version string) string {
-	return Catalog.Format(msgs.locale, "railUpdateReadyTooltip", map[string]any{"version": version})
-}
-
-// RailUpdateLabel says "应用更新"
-// in the language the app shows.
-func RailUpdateLabel() string {
-	return i18n.Say(func(l string) string { return In(l).RailUpdateLabel() })
-}
-
-// RailUpdateLabel says "应用更新"
-// in the language of msgs.
-func (msgs Messages) RailUpdateLabel() string {
-	return Catalog.Format(msgs.locale, "railUpdateLabel", nil)
 }
 
 // RailNotifications says "通知"
@@ -47831,6 +47807,150 @@ func UpdaterHeaderTooltip(version string) string {
 // in the language of msgs.
 func (msgs Messages) UpdaterHeaderTooltip(version string) string {
 	return Catalog.Format(msgs.locale, "updaterHeaderTooltip", map[string]any{"version": version})
+}
+
+// UpdaterHeaderTooltipDownloading says "正在下载 v{version} · {percent}%"
+// in the language the app shows.
+func UpdaterHeaderTooltipDownloading(version string, percent int) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderTooltipDownloading(version, percent) })
+}
+
+// UpdaterHeaderTooltipDownloading says "正在下载 v{version} · {percent}%"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderTooltipDownloading(version string, percent int) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderTooltipDownloading", map[string]any{"version": version, "percent": percent})
+}
+
+// UpdaterHeaderTooltipDownloadingSpeed says "正在下载 v{version} · {percent}% · {speed}"
+// in the language the app shows.
+func UpdaterHeaderTooltipDownloadingSpeed(version string, percent int, speed string) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderTooltipDownloadingSpeed(version, percent, speed) })
+}
+
+// UpdaterHeaderTooltipDownloadingSpeed says "正在下载 v{version} · {percent}% · {speed}"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderTooltipDownloadingSpeed(version string, percent int, speed string) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderTooltipDownloadingSpeed", map[string]any{"version": version, "percent": percent, "speed": speed})
+}
+
+// UpdaterHeaderTooltipPaused says "已暂停下载 v{version} · {percent}%"
+// in the language the app shows.
+func UpdaterHeaderTooltipPaused(version string, percent int) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderTooltipPaused(version, percent) })
+}
+
+// UpdaterHeaderTooltipPaused says "已暂停下载 v{version} · {percent}%"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderTooltipPaused(version string, percent int) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderTooltipPaused", map[string]any{"version": version, "percent": percent})
+}
+
+// UpdaterHeaderTooltipReady says "v{version} 已就绪，点击重启后更新"
+// in the language the app shows.
+func UpdaterHeaderTooltipReady(version string) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderTooltipReady(version) })
+}
+
+// UpdaterHeaderTooltipReady says "v{version} 已就绪，点击重启后更新"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderTooltipReady(version string) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderTooltipReady", map[string]any{"version": version})
+}
+
+// UpdaterHeaderTooltipError says "更新失败，点击查看详情"
+// in the language the app shows.
+func UpdaterHeaderTooltipError() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderTooltipError() })
+}
+
+// UpdaterHeaderTooltipError says "更新失败，点击查看详情"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderTooltipError() string {
+	return Catalog.Format(msgs.locale, "updaterHeaderTooltipError", nil)
+}
+
+// UpdaterHeaderFullCompact says "完整包 {size}"
+// in the language the app shows.
+func UpdaterHeaderFullCompact(size string) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderFullCompact(size) })
+}
+
+// UpdaterHeaderFullCompact says "完整包 {size}"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderFullCompact(size string) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderFullCompact", map[string]any{"size": size})
+}
+
+// UpdaterHeaderReadyCompact says "已就绪，重启后生效"
+// in the language the app shows.
+func UpdaterHeaderReadyCompact() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderReadyCompact() })
+}
+
+// UpdaterHeaderReadyCompact says "已就绪，重启后生效"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderReadyCompact() string {
+	return Catalog.Format(msgs.locale, "updaterHeaderReadyCompact", nil)
+}
+
+// UpdaterHeaderPausedCompact says "已暂停 · {percent}%"
+// in the language the app shows.
+func UpdaterHeaderPausedCompact(percent int) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderPausedCompact(percent) })
+}
+
+// UpdaterHeaderPausedCompact says "已暂停 · {percent}%"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderPausedCompact(percent int) string {
+	return Catalog.Format(msgs.locale, "updaterHeaderPausedCompact", map[string]any{"percent": percent})
+}
+
+// UpdaterHeaderPhaseVerify says "正在校验签名…"
+// in the language the app shows.
+func UpdaterHeaderPhaseVerify() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderPhaseVerify() })
+}
+
+// UpdaterHeaderPhaseVerify says "正在校验签名…"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderPhaseVerify() string {
+	return Catalog.Format(msgs.locale, "updaterHeaderPhaseVerify", nil)
+}
+
+// UpdaterHeaderPhaseApply says "正在合成更新…"
+// in the language the app shows.
+func UpdaterHeaderPhaseApply() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderPhaseApply() })
+}
+
+// UpdaterHeaderPhaseApply says "正在合成更新…"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderPhaseApply() string {
+	return Catalog.Format(msgs.locale, "updaterHeaderPhaseApply", nil)
+}
+
+// UpdaterHeaderPhasePrepare says "正在准备更新…"
+// in the language the app shows.
+func UpdaterHeaderPhasePrepare() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderPhasePrepare() })
+}
+
+// UpdaterHeaderPhasePrepare says "正在准备更新…"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderPhasePrepare() string {
+	return Catalog.Format(msgs.locale, "updaterHeaderPhasePrepare", nil)
+}
+
+// UpdaterHeaderPhaseFallback says "切换全量包…"
+// in the language the app shows.
+func UpdaterHeaderPhaseFallback() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderPhaseFallback() })
+}
+
+// UpdaterHeaderPhaseFallback says "切换全量包…"
+// in the language of msgs.
+func (msgs Messages) UpdaterHeaderPhaseFallback() string {
+	return Catalog.Format(msgs.locale, "updaterHeaderPhaseFallback", nil)
 }
 
 // UpdaterHeaderViewChangelog says "查看更新日志"

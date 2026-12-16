@@ -377,7 +377,7 @@
     }
   },
   "settingsAboutUpdateFreqTitle": "自动检查更新频率",
-  "settingsAboutUpdateFreqDetail": "后台定期检查新版本并在活动栏底部提示",
+  "settingsAboutUpdateFreqDetail": "后台定期检查新版本并在顶栏提示",
   "settingsAboutUpdateFreqManual": "仅手动",
   "settingsAboutUpdateFreqHours": "{hours} 小时",
   "@settingsAboutUpdateFreqHours": {
@@ -634,15 +634,6 @@
       }
     }
   },
-  "railUpdateReadyTooltip": "v{version} 已就绪，点击前往重启更新",
-  "@railUpdateReadyTooltip": {
-    "placeholders": {
-      "version": {
-        "type": "String"
-      }
-    }
-  },
-  "railUpdateLabel": "应用更新",
   "railNotifications": "通知",
   "railNotificationsUnread": "通知（{count} 条未查看）",
   "@railNotificationsUnread": {
@@ -9397,6 +9388,82 @@
       }
     }
   },
+  "updaterHeaderTooltipDownloading": "正在下载 v{version} · {percent}%",
+  "@updaterHeaderTooltipDownloading": {
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.3.2"
+      },
+      "percent": {
+        "type": "int",
+        "example": "86"
+      }
+    }
+  },
+  "updaterHeaderTooltipDownloadingSpeed": "正在下载 v{version} · {percent}% · {speed}",
+  "@updaterHeaderTooltipDownloadingSpeed": {
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.3.2"
+      },
+      "percent": {
+        "type": "int",
+        "example": "86"
+      },
+      "speed": {
+        "type": "String",
+        "example": "1.2 MB/s"
+      }
+    }
+  },
+  "updaterHeaderTooltipPaused": "已暂停下载 v{version} · {percent}%",
+  "@updaterHeaderTooltipPaused": {
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.3.2"
+      },
+      "percent": {
+        "type": "int",
+        "example": "86"
+      }
+    }
+  },
+  "updaterHeaderTooltipReady": "v{version} 已就绪，点击重启后更新",
+  "@updaterHeaderTooltipReady": {
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.3.2"
+      }
+    }
+  },
+  "updaterHeaderTooltipError": "更新失败，点击查看详情",
+  "updaterHeaderFullCompact": "完整包 {size}",
+  "@updaterHeaderFullCompact": {
+    "placeholders": {
+      "size": {
+        "type": "String",
+        "example": "33.7 MB"
+      }
+    }
+  },
+  "updaterHeaderReadyCompact": "已就绪，重启后生效",
+  "updaterHeaderPausedCompact": "已暂停 · {percent}%",
+  "@updaterHeaderPausedCompact": {
+    "placeholders": {
+      "percent": {
+        "type": "int",
+        "example": "86"
+      }
+    }
+  },
+  "updaterHeaderPhaseVerify": "正在校验签名…",
+  "updaterHeaderPhaseApply": "正在合成更新…",
+  "updaterHeaderPhasePrepare": "正在准备更新…",
+  "updaterHeaderPhaseFallback": "切换全量包…",
   "updaterHeaderViewChangelog": "查看更新日志",
   "updaterDialogNoNotes": "暂无该版本的详细更新说明。",
   "updaterHeaderDeltaCompact": "增量包 {delta} · 省 {percent}%",

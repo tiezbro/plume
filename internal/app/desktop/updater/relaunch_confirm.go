@@ -38,11 +38,7 @@ func (a *view) requestRelaunchConfirm() {
 	if a.appHost == nil || a.appHost.Upd.Phase == state.UpdatePhaseInstalling {
 		return
 	}
-	a.cancelHeaderHoverClose()
 	a.appHost.Upd.HeaderPopoverOpen = false
-	a.appHost.Upd.HeaderPopoverHoverOpen = false
-	a.appHost.Upd.HeaderPillHovered = false
-	a.appHost.Upd.HeaderPopoverHovered = false
 	a.appHost.Upd.DialogOpen = false
 	a.appHost.Upd.RelaunchConfirmOpen = true
 	a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)

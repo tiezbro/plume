@@ -23,11 +23,7 @@ func (a *view) openUpdateDialog() {
 	if a.appHost == nil {
 		return
 	}
-	a.cancelHeaderHoverClose()
 	a.appHost.Upd.HeaderPopoverOpen = false
-	a.appHost.Upd.HeaderPopoverHoverOpen = false
-	a.appHost.Upd.HeaderPillHovered = false
-	a.appHost.Upd.HeaderPopoverHovered = false
 	a.appHost.Upd.DialogOpen = true
 	kit.EnsureScroll(&a.appHost.Upd.NotesScroll).ScrollTo(0, 0)
 	if a.appHost.Upd.Status == state.UpdateIdle {

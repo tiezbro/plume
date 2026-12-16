@@ -36,8 +36,22 @@ func TestResolveChannelFeedURL(t *testing.T) {
 }
 
 func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
-	a := &state.App{Prefs: state.DefaultPreferences()}
-	a.RT = &state.Runtime{LifeCtx: context.Background()}
+	uiQueue := make(chan func(), 64)
+	drainUI := func() {
+		for {
+			select {
+			case fn := <-uiQueue:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+	a := &state.App{
+		Prefs: state.DefaultPreferences(),
+		RT:    state.NewRuntime(state.RuntimeOptions{Dispatch: func(fn func()) { uiQueue <- fn }}),
+	}
+	t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 
@@ -56,15 +70,19 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 		})
 		BuildUpdateDialog(a, nil)
 	}, 960, 680)
+	tester.SetLocale("zh-Hans")
 	tester.Frame()
 	if tester.HasText("更新 v") {
 		t.Fatalf("空闲态不应渲染顶栏更新胶囊，texts=%q", tester.Texts())
 	}
 
-	// 1. Available 态：显示胶囊与非零预留宽；点击弹出轻浮层并展示增量节省徽标；点击查看更新日志进入主弹窗并关闭轻浮层。
+	// 1. Available 态：显示胶囊与非零预留宽；Hover 绝不自动弹浮层；点击才弹出精简浮层并展示增量节省；
+	// 点击「查看更新日志」进入主弹窗并关闭轻浮层。
+	fakeRel := &fakeRelease{version: "0.4.0", startedCh: make(chan struct{}, 2), finishCh: make(chan struct{}, 2)}
 	a.Host.Upd = state.UpdateState{
 		Status:       state.UpdateAvailable,
 		Version:      "0.4.0",
+		Release:      fakeRel,
 		IsDelta:      true,
 		DeltaSize:    4 * 1024 * 1024,
 		FullSize:     80 * 1024 * 1024,
@@ -76,15 +94,27 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	if w := HeaderUpdatePillReservedWidth(a); w <= 0 {
 		t.Fatalf("Available 态应预留正向避让宽度，got=%v", w)
 	}
-	if !tester.HasText("更新 v0.4.0") {
+	availRect, okAvail := tester.Find("更新 v0.4.0")
+	if !okAvail {
 		t.Fatalf("Available 态应渲染顶栏更新胶囊，texts=%q", tester.Texts())
+	}
+	tester.MoveTo(ui.Point{X: availRect.X + availRect.W/2, Y: availRect.Y + availRect.H/2})
+	for range 4 {
+		tester.Advance(100 * time.Millisecond)
+		tester.Frame()
+	}
+	if IsHeaderUpdatePopoverOpen(a) {
+		t.Fatal("仅 Hover 顶栏更新胶囊不得自动弹出浮层")
 	}
 	if err := tester.Click("更新 v0.4.0"); err != nil {
 		t.Fatalf("点击顶栏更新胶囊失败：%v", err)
 	}
 	tester.Frame()
 	if !IsHeaderUpdatePopoverOpen(a) {
-		t.Fatal("点击更新胶囊后轻盈进度浮层应打开")
+		t.Fatal("点击更新胶囊后精简浮层应打开")
+	}
+	if tester.HasText("发现新版本 v0.4.0") {
+		t.Fatalf("精简浮层不应重复展示「发现新版本」标题，texts=%q", tester.Texts())
 	}
 	if !tester.HasText("增量包 4.0 MB · 省 95%") || !tester.HasText("查看更新日志") {
 		t.Fatalf("轻浮层应展示增量节省与查看更新日志入口，texts=%q", tester.Texts())
@@ -102,30 +132,96 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	CloseUpdateDialog(a)
 	tester.Frame()
 
-	// 2. Downloading & Paused & Ready 态文案核验。
-	a.Host.Upd.Status = state.UpdateDownloading
-	a.Host.Upd.Downloaded = 2 * 1024 * 1024
-	a.Host.Upd.Total = 4 * 1024 * 1024
+	// 1b. 点击浮层内「下载并安装」后应立即自动收起浮层并开始下载。
 	a.Host.Upd.HeaderPopoverOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	if !tester.HasText("50%") || !tester.HasText("暂停") {
-		t.Fatalf("Downloading 态胶囊与浮层应显示紧凑百分比进度和暂停按钮，texts=%q", tester.Texts())
+	if err := tester.Click("下载并安装"); err != nil {
+		t.Fatalf("点击下载并安装失败：%v", err)
 	}
+	tester.Frame()
+	if IsHeaderUpdatePopoverOpen(a) {
+		t.Fatal("点击下载并安装后轻浮层必须立即自动收起，不得一直挂在顶栏挡画面")
+	}
+	close(fakeRel.finishCh)
+	select {
+	case <-fakeRel.startedCh:
+	case <-time.After(time.Second):
+	}
+	drainUI()
+	CancelPendingUpdate(a)
+	drainUI()
+	tester.Frame()
 
-	a.Host.Upd.Status = state.UpdatePaused
+	// 2. 五态切换及极限百分比：胶囊宽度保持严格恒定（零伸缩抖动），且极限长数字进度严格单行不折行。
+	assertSamePillWidth := func(stage string, label string) {
+		t.Helper()
+		if !tester.HasText(label) {
+			t.Fatalf("%s 态未渲染胶囊文案 %q，texts=%q", stage, label, tester.Texts())
+		}
+		r := a.Host.Upd.HeaderBtnHandle.Bounds()
+		if math.Abs(float64(r.W-availRect.W)) > 0.5 || math.Abs(float64(r.X-availRect.X)) > 0.5 || math.Abs(float64(r.H-availRect.H)) > 0.5 {
+			t.Fatalf("%s 态胶囊宽度/位置发生伸缩抖动：avail=%+v got=%+v", stage, availRect, r)
+		}
+	}
+	a.Host.Upd.Status = state.UpdateDownloading
+	a.Host.Upd.Downloaded = 2 * 1024 * 1024
+	a.Host.Upd.Total = 4 * 1024 * 1024
+	a.Host.Upd.SpeedBytesPerSec = 1_258_291
+	a.Host.Upd.HeaderPopoverOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	if !tester.HasText("已暂停 50%") || !tester.HasText("继续") {
-		t.Fatalf("Paused 态胶囊与浮层应显示已暂停与继续按钮，texts=%q", tester.Texts())
+	assertSamePillWidth("Downloading-50%", "50%")
+	if !tester.HasText("暂停") || !tester.HasText("50% · 2.0/4.0 MB · 1.2 MB/s") {
+		t.Fatalf("Downloading 态浮层应显示紧凑单行进度和暂停按钮，texts=%q", tester.Texts())
+	}
+
+	// 极限长数字：中/英双语下均严格单行（高度 <= 22px）且不与右侧按钮重叠。
+	a.Host.Upd.Downloaded = 1284 * 1024 * 1024 / 10
+	a.Host.Upd.Total = 1337 * 1024 * 1024 / 10
+	a.Host.Upd.SpeedBytesPerSec = 12.8 * 1024 * 1024
+	a.Signals.Notify(kit.DomainOverlays)
+	for _, tc := range []struct {
+		loc, btn string
+	}{{"zh-Hans", "取消"}, {"en", "Cancel"}} {
+		tester.SetLocale(tc.loc)
+		tester.Frame()
+		wantLine := formatCompactTransferLine(96, a.Host.Upd.Downloaded, a.Host.Upd.Total, a.Host.Upd.SpeedBytesPerSec)
+		metaR, okMeta := tester.Find(wantLine)
+		btnR, okBtn := tester.Find(tc.btn)
+		if !okMeta || !okBtn {
+			t.Fatalf("loc=%s 应同时渲染极限长进度 %q 与按钮 %q，texts=%q", tc.loc, wantLine, tc.btn, tester.Texts())
+		}
+		if metaR.H > 22 {
+			t.Fatalf("loc=%s 进度文案不得换行：rect=%+v text=%q", tc.loc, metaR, wantLine)
+		}
+		if metaR.X+metaR.W > btnR.X+1 {
+			t.Fatalf("loc=%s 进度文案不得与右侧按钮重叠：meta=%+v btn=%+v", tc.loc, metaR, btnR)
+		}
+	}
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+
+	a.Host.Upd.Status = state.UpdatePaused
+	a.Host.Upd.Downloaded = 2 * 1024 * 1024
+	a.Host.Upd.Total = 4 * 1024 * 1024
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	assertSamePillWidth("Paused-50%", "已暂停 50%")
+	if !tester.HasText("已暂停 · 50%") || !tester.HasText("继续") {
+		t.Fatalf("Paused 态浮层应显示紧凑已暂停文案与继续按钮，texts=%q", tester.Texts())
 	}
 
 	a.Host.Upd.Status = state.UpdateReady
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	if !tester.HasText("重启后更新") {
-		t.Fatalf("Ready 态胶囊应显示重启后更新，texts=%q", tester.Texts())
-	}
+	assertSamePillWidth("Ready", "重启后更新")
+
+	a.Host.Upd.Status = state.UpdateError
+	a.Host.Upd.ErrText = "网络超时"
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	assertSamePillWidth("Error", "更新失败")
 	assertNoReactiveViolations(t, tester)
 }
 
@@ -329,6 +425,9 @@ func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
 	hoverDiff := math.Abs(hoverAvg[0]-restAvg[0]) + math.Abs(hoverAvg[1]-restAvg[1]) + math.Abs(hoverAvg[2]-restAvg[2])
 	if hoverDiff < 1.0 {
 		t.Fatalf("鼠标 Hover 进入胶囊应产生可见视觉反馈：rest=%v hover=%v", restAvg, hoverAvg)
+	}
+	if IsHeaderUpdatePopoverOpen(a) {
+		t.Fatal("鼠标 Hover 期间不得自动弹出更新浮层")
 	}
 
 	// 指针移出至空白区，验证平滑恢复静息色且零位移。

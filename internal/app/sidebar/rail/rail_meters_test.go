@@ -26,7 +26,6 @@ func TestRailMetersHiddenWhenEmpty(t *testing.T) {
 			PluginSlotsHost:         PluginSlotsHost{RailMeters: readMeters},
 			ToggleCmdK:              func() {},
 			UnreadNotificationCount: func() int { return 0 },
-			HasUpdateIndicator:      func() bool { return false },
 			OpenSkinStudio:          func() {},
 		}
 		tester := ui.NewTester(func() {
@@ -84,7 +83,6 @@ func TestRailMetersDualRingHoverRefreshAndClickSettings(t *testing.T) {
 		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items }},
 		ToggleCmdK:              func() {},
 		UnreadNotificationCount: func() int { return 0 },
-		HasUpdateIndicator:      func() bool { return false },
 		OpenSkinStudio:          func() {},
 		OpenPluginSettings: func(pluginID string) {
 			openedSettingsID = pluginID
@@ -181,7 +179,6 @@ func TestRailMetersCapAtFour(t *testing.T) {
 		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items }},
 		ToggleCmdK:              func() {},
 		UnreadNotificationCount: func() int { return 0 },
-		HasUpdateIndicator:      func() bool { return false },
 		OpenSkinStudio:          func() {},
 	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
@@ -226,7 +223,6 @@ func TestTopRightMetersPlacementOverflowAndPopoverDownward(t *testing.T) {
 		Sessions:                &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items2 }},
 		UnreadNotificationCount: func() int { return 0 },
-		HasUpdateIndicator:      func() bool { return false },
 		OpenSkinStudio:          func() {},
 	}
 	if w := TopRightMetersReservedWidth(a2, h2, 1000, true); w <= 0 {
@@ -283,7 +279,6 @@ func TestTopRightMetersPlacementOverflowAndPopoverDownward(t *testing.T) {
 		Sessions:                &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items4 }},
 		UnreadNotificationCount: func() int { return 0 },
-		HasUpdateIndicator:      func() bool { return false },
 		OpenSkinStudio:          func() {},
 		OpenPluginSettings:      func(id string) { openedPlugin = id },
 	}
@@ -366,7 +361,6 @@ func TestRailMeterPopoverDelegatesToRenderPopover(t *testing.T) {
 	h := &Host{
 		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items }},
 		UnreadNotificationCount: func() int { return 0 },
-		HasUpdateIndicator:      func() bool { return false },
 		OpenSkinStudio:          func() {},
 	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)

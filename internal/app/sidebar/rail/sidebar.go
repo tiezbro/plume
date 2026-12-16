@@ -1,4 +1,4 @@
-// sidebar.go 负责侧栏顶部「新对话」行、左下角底栏（设置、通知、换肤工坊与更新）与两级透明吸顶槽渲染。
+// sidebar.go 负责侧栏顶部「新对话」行、左下角底栏（设置、通知与换肤工坊）与两级透明吸顶槽渲染。
 package rail
 
 import (
@@ -114,7 +114,7 @@ func (a *view) openLooseNewChat() {
 	}
 }
 
-// settingsFooterRow 渲染固定置底在侧栏左下角的「设置」主行与右侧轻量工具按钮（更新、换肤工坊悬停快切与通知中心）。
+// settingsFooterRow 渲染固定置底在侧栏左下角的「设置」主行与右侧轻量工具按钮（通知中心与换肤工坊悬停快切）。
 func (a *view) settingsFooterRow(keyPrefix string) {
 	r := theme.Reader()
 	ui.Row().Key(keyPrefix+"sidebar-footer-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
@@ -161,11 +161,6 @@ func (a *view) settingsFooterRow(keyPrefix string) {
 			a.signals.Notify(kit.DomainSidebar)
 		})
 
-		ui.Show(func() bool {
-			_ = a.signals.Watch(kit.DomainOverlays)
-			_ = a.signals.Watch(kit.DomainSidebar)
-			return a.host.HasUpdateIndicator != nil && a.host.HasUpdateIndicator()
-		}, func() { a.buildFooterUpdateButton(r, keyPrefix) })
 		a.buildFooterNotifyButton(r, keyPrefix)
 		a.buildFooterSkinButton(r, keyPrefix)
 	})
