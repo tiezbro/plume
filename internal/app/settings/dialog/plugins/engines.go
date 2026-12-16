@@ -46,43 +46,74 @@ func findPluginEngine(
 	return fallbackItem, fallbackEng
 }
 
-func buildPluginEnginesSection(m locales.Messages, st *State, host Host, item stateplugins.PluginOverview, detailMode bool) {
-	if len(item.Engines) == 0 {
-		return
+func pluginEnginesStructKey(engines []stateplugins.PluginEngineOverview) string {
+	if len(engines) == 0 {
+		return ""
 	}
+	var b strings.Builder
+	for i, eng := range engines {
+		if i > 0 {
+			b.WriteByte('\x00')
+		}
+		b.WriteString(eng.AgentID)
+	}
+	return b.String()
+}
+
+func buildPluginEnginesSection(m locales.Messages, st *State, host Host, item stateplugins.PluginOverview, detailMode bool) {
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	if detailMode {
-		ui.Column().Key("plugin-detail-engines-"+item.ID).Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Padding(0, theme.Space2)).Children(func() {
-				ui.Icon(icons.Terminal).Style(s.Width(13), s.Height(13), s.TextColor(inkMuted))
-				ui.Text(m.SettingsPluginsEngineTitle()).Style(
-					s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted),
-				)
-			})
-			ui.Column().Key("plugin-detail-engines-card-"+item.ID).Style(
-				s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
-				}),
-			).Children(func() {
-				for idx, eng := range item.Engines {
-					buildPluginEngineEntry(m, st, host, item, eng, "plugin-detail-eng-", true, idx > 0)
-				}
-			})
-		})
-		return
-	}
-	ui.Column().Key("plugin-row-engines-"+item.ID).Style(
-		s.Width(s.Fill), s.Padding(theme.Space8, theme.Space10), s.Gap(theme.Space8), s.BorderWidth(1),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg := cur.Elevated.Alpha(theme.Lerp(0.55, 0.45, cur.DarkMix))
-			return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.BorderColor(cur.LineSoft))
-		}),
-	).Children(func() {
-		for idx, eng := range item.Engines {
-			buildPluginEngineEntry(m, st, host, item, eng, "plugin-row-eng-", false, idx > 0)
+	id := item.ID
+	liveItem := func() stateplugins.PluginOverview {
+		if found, ok := findPluginByID(st, host, m, id); ok {
+			return found
 		}
+		return item
+	}
+	// 按引擎 AgentID 结构键响应式挂载，使插件在列表页或详情页内启用/授信后无需二次进页即刻呈现引擎区块。
+	ui.DynamicOn(func() string {
+		_ = st.pageRev.Get()
+		return pluginEnginesStructKey(liveItem().Engines)
+	}, func(structKey string) {
+		if structKey == "" {
+			return
+		}
+		cur := liveItem()
+		if len(cur.Engines) == 0 {
+			return
+		}
+		if detailMode {
+			ui.Column().Key("plugin-detail-engines-"+cur.ID).Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Padding(0, theme.Space2)).Children(func() {
+					ui.Icon(icons.Terminal).Style(s.Width(13), s.Height(13), s.TextColor(inkMuted))
+					ui.Text(m.SettingsPluginsEngineTitle()).Style(
+						s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted),
+					)
+				})
+				ui.Column().Key("plugin-detail-engines-card-"+cur.ID).Style(
+					s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
+					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+						return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
+					}),
+				).Children(func() {
+					for idx, eng := range cur.Engines {
+						buildPluginEngineEntry(m, st, host, cur, eng, "plugin-detail-eng-", true, idx > 0)
+					}
+				})
+			})
+			return
+		}
+		ui.Column().Key("plugin-row-engines-"+cur.ID).Style(
+			s.Width(s.Fill), s.Padding(theme.Space8, theme.Space10), s.Gap(theme.Space8), s.BorderWidth(1),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				bg := cur.Elevated.Alpha(theme.Lerp(0.55, 0.45, cur.DarkMix))
+				return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.BorderColor(cur.LineSoft))
+			}),
+		).Children(func() {
+			for idx, eng := range cur.Engines {
+				buildPluginEngineEntry(m, st, host, cur, eng, "plugin-row-eng-", false, idx > 0)
+			}
+		})
 	})
 }
 

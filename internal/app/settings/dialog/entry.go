@@ -33,7 +33,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// PluginSlotsHost 定义设置页所需的统一插件目录、启停控制、直跑授信审批、设置主体挂载与左侧动态导航窄回调契约。
+// PluginSlotsHost 定义设置页所需的统一插件目录、启停控制、设置主体挂载与左侧动态导航窄回调契约。
 type PluginSlotsHost struct {
 	Catalog            func(m locales.Messages) []stateplugins.PluginOverview
 	SetEnabled         func(pluginID string, enabled bool) error
@@ -42,8 +42,6 @@ type PluginSlotsHost struct {
 	HasChildOverlay    func(pluginID string) bool
 	BuildSettings      func(pluginID string, m locales.Messages)
 	SettingsNavEntries func(m locales.Messages) []stateplugins.SettingsNavEntry
-	ApproveLocalDirect func(pluginID string) error
-	RevokeLocalTrust   func(pluginID string) error
 }
 
 // Host 定义设置弹窗主容器与常规/归档/扩展子页所需的跨大域回调契约。

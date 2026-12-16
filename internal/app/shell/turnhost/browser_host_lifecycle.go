@@ -12,14 +12,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskweb "plume/internal/app/desktop/bridge/web"
 	panelframe "plume/internal/app/panel/frame"
 	"plume/internal/app/state"
 	"plume/internal/app/state/extensions/browserdata"
-	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
+	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/infra/storage/atomicfile"
 	"plume/internal/ui/tokens/icons"
@@ -27,16 +28,16 @@ import (
 
 // ResolveBrowserWorkspacePool 将子智能体会话自动归入顶层父会话的共享浏览器工作区池，
 // 并保留其独立 AgentID、标题与确定性色槽，供多个子智能体共享标签池并行或同页协作。
-func ResolveBrowserWorkspacePool(a *state.App, sessionID string) (string, browserdata.AgentActor) {
+func ResolveBrowserWorkspacePool(store *session.Store, sessionID string) (string, browserdata.AgentActor) {
 	sid := strings.TrimSpace(sessionID)
-	if sid == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+	if sid == "" || store == nil {
 		return sid, browserdata.AgentActor{ID: sid, ColorIndex: browserdata.AgentColorIndex(sid)}
 	}
 	curID := sid
 	label := ""
 	visited := 0
 	for visited < 6 {
-		sum, err := a.RT.Data.Store.Get(context.Background(), curID)
+		sum, err := store.Get(context.Background(), curID)
 		if err != nil {
 			break
 		}
@@ -63,7 +64,7 @@ func ResolveBrowserWorkspacePool(a *state.App, sessionID string) (string, browse
 // CleanupBrowserPanelTab 在关闭浏览器面板标签或关闭独立浏览器弹出窗时彻底静音并卸载该会话池全部 WebView 句柄，
 // 同时记录本轮用户主动关闭抑制态，避免运行中的 Agent 立即强弹。
 func CleanupBrowserPanelTab(
-	a *state.App,
+	activeSID string,
 	ctrl *panelframe.Controller,
 	bctrl *BrowserPanelController,
 	svc *deskweb.Service,
@@ -80,14 +81,14 @@ func CleanupBrowserPanelTab(
 			sid = strings.TrimSpace(ref.Owner.SessionID)
 		}
 	}
-	if sid == "" && a != nil {
-		sid = strings.TrimSpace(a.ActiveSessionID())
+	if sid == "" {
+		sid = strings.TrimSpace(activeSID)
 	}
 	if svc != nil && svc.BrowserManager() != nil && sid != "" {
 		mgr := svc.BrowserManager()
 		poolSID, _ := mgr.ResolveActor(sid, "", "")
 		bctrl.MarkUserDismissed(poolSID)
-		if !hasOtherLiveBrowserPanel(a, ctrl, bctrl, panelKind, poolSID, tabID) {
+		if !hasOtherLiveBrowserPanel(activeSID, ctrl, bctrl, panelKind, poolSID, tabID) {
 			mgr.SilenceSessionMedia(poolSID)
 			mgr.UnloadSessionHandles(poolSID)
 		}
@@ -97,7 +98,7 @@ func CleanupBrowserPanelTab(
 
 // HasOtherVisibleBrowserSurface 检查同会话池除 excludeTabID 外是否仍存在可见的浏览器面板或独立弹出窗。
 func HasOtherVisibleBrowserSurface(
-	a *state.App,
+	activeSID string,
 	ctrl *panelframe.Controller,
 	bctrl *BrowserPanelController,
 	panelKind, poolSID string,
@@ -107,10 +108,7 @@ func HasOtherVisibleBrowserSurface(
 		return false
 	}
 	kind := state.PanelTabKind(panelKind)
-	activeSID := ""
-	if a != nil {
-		activeSID = strings.TrimSpace(a.ActiveSessionID())
-	}
+	curActive := strings.TrimSpace(activeSID)
 	for _, id := range ctrl.VisibleTabIDsByKind(kind) {
 		if id == excludeTabID {
 			continue
@@ -125,7 +123,7 @@ func HasOtherVisibleBrowserSurface(
 			}
 		}
 		if owner == "" {
-			owner = activeSID
+			owner = curActive
 		}
 		if owner == "" || owner == poolSID {
 			return true
@@ -135,7 +133,7 @@ func HasOtherVisibleBrowserSurface(
 }
 
 func hasOtherLiveBrowserPanel(
-	a *state.App,
+	activeSID string,
 	ctrl *panelframe.Controller,
 	bctrl *BrowserPanelController,
 	panelKind, poolSID string,
@@ -145,10 +143,7 @@ func hasOtherLiveBrowserPanel(
 		return false
 	}
 	kind := state.PanelTabKind(panelKind)
-	activeSID := ""
-	if a != nil {
-		activeSID = strings.TrimSpace(a.ActiveSessionID())
-	}
+	curActive := strings.TrimSpace(activeSID)
 	checkID := func(id int) bool {
 		if id == excludeTabID {
 			return false
@@ -163,7 +158,7 @@ func hasOtherLiveBrowserPanel(
 			}
 		}
 		if owner == "" {
-			owner = activeSID
+			owner = curActive
 		}
 		return owner == "" || owner == poolSID
 	}
@@ -185,20 +180,21 @@ func hasOtherLiveBrowserPanel(
 // 2. 用户本轮主动收起或关闭后不再强弹打断；
 // 3. 右侧面板已展开且用户正在使用侧边聊天/终端/文件/Git/预览等其他真实标签时，仅后台挂出浏览器标签而不抢焦。
 func RevealBrowserPanelForAgent(
-	a *state.App,
+	activeSID string,
+	notifyPanel func(),
 	ctrl *panelframe.Controller,
 	bctrl *BrowserPanelController,
 	svc *deskweb.Service,
 	panelKind, sessionID string,
 	openForeground func(poolSID string),
 ) {
-	if a == nil || ctrl == nil || svc == nil || svc.BrowserManager() == nil {
+	if ctrl == nil || svc == nil || svc.BrowserManager() == nil {
 		return
 	}
 	mgr := svc.BrowserManager()
 	poolSID, _ := mgr.ResolveActor(strings.TrimSpace(sessionID), "", "")
-	activeSID := strings.TrimSpace(a.ActiveSessionID())
-	if poolSID != "" && activeSID != "" && poolSID != activeSID {
+	curActive := strings.TrimSpace(activeSID)
+	if poolSID != "" && curActive != "" && poolSID != curActive {
 		return
 	}
 	kind := state.PanelTabKind(panelKind)
@@ -209,7 +205,9 @@ func RevealBrowserPanelForAgent(
 		if ref, ok := ctrl.TabByID(id); ok {
 			owner := strings.TrimSpace(ref.Owner.SessionID)
 			if owner == "" || poolSID == "" || owner == poolSID {
-				a.Signals.Notify(kit.DomainPanel)
+				if notifyPanel != nil {
+					notifyPanel()
+				}
 				return
 			}
 		}
@@ -244,7 +242,7 @@ func RevealBrowserPanelForAgent(
 // MigrateDraftBrowserSession 在欢迎页草稿会话转正为新正式会话时，零销毁过继全部浏览器标签、
 // 原生 WebView 句柄、窗口工厂、本地 HTML 令牌与面板会话映射（须在 UI 主线程调用）。
 func MigrateDraftBrowserSession(
-	a *state.App,
+	notifyPanel func(),
 	bctrl *BrowserPanelController,
 	svc *deskweb.Service,
 	fromSID, toSID string,
@@ -286,8 +284,8 @@ func MigrateDraftBrowserSession(
 		}
 		bctrl.NotifyLocal()
 	}
-	if a != nil {
-		a.Signals.Notify(kit.DomainPanel)
+	if notifyPanel != nil {
+		notifyPanel()
 	}
 }
 
@@ -382,13 +380,13 @@ func SaveBrowserScreenshotToFile(cwd, rawPath string, pngBytes []byte) (string, 
 // ShouldNotifyBrowserPanelMeta 在 UI 主线程判定某网页元数据变更是否影响可见外层面板或独立弹出窗标题，
 // 并按当前激活标签标题去重防抖，彻底避免高频 SPA/404 跳转刷爆 DomainPanel。
 func ShouldNotifyBrowserPanelMeta(
-	a *state.App,
+	activeSID string,
 	ctrl *panelframe.Controller,
 	bctrl *BrowserPanelController,
 	svc *deskweb.Service,
 	panelKind, sessionID, tabID string,
 ) bool {
-	if a == nil || ctrl == nil {
+	if ctrl == nil {
 		return false
 	}
 	sid, tid := strings.TrimSpace(sessionID), strings.TrimSpace(tabID)
@@ -432,7 +430,7 @@ func ShouldNotifyBrowserPanelMeta(
 		if !ctrl.IsPanelOpen() {
 			return false
 		}
-		if activeSID := strings.TrimSpace(a.ActiveSessionID()); poolSID != "" && activeSID != "" && poolSID != activeSID {
+		if curActive := strings.TrimSpace(activeSID); poolSID != "" && curActive != "" && poolSID != curActive {
 			return false
 		}
 		act, ok := ctrl.ActiveTab()
@@ -573,17 +571,6 @@ func ApplyBrowserSettingsMutation(
 				})
 			}
 		}
-	case "add_bookmark":
-		if req.Bookmark == nil {
-			return nil, errors.New("invalid bookmark")
-		}
-		if _, err := store.AddBookmark(req.Bookmark.Title, req.Bookmark.URL); err != nil {
-			return nil, err
-		}
-	case "remove_bookmark":
-		if _, err := store.RemoveBookmark(req.BookmarkKey); err != nil {
-			return nil, err
-		}
 	case "sync_chrome":
 		cur := store.Get()
 		if err := svc.ChromeSyncer().RetryOrSync(ctx, svc.LifeCtx(), cur.ChromeCookieSync, cur.ChromeProfile); err != nil {
@@ -606,4 +593,44 @@ func ApplyBrowserSettingsMutation(
 		}
 	}
 	return profiles, nil
+}
+
+// SyncWebHostSurfaceMount 同步桌面 WebView 宿主表面挂载序号，并在存在活跃运行实例代际时将租约纳入 PluginLease。
+func SyncWebHostSurfaceMount(
+	svc *deskweb.Service,
+	lease deskweb.Lease,
+	regCleanup func(pluginID string, instanceGen uint64, name string, cleanup func()) bool,
+	surfaceID string,
+	isPanel bool,
+	minSeq uint64,
+	windowID string,
+	popout bool,
+	newWV func(mygo.WebViewOptions) *mygo.WebView,
+) {
+	if svc == nil {
+		return
+	}
+	norm := lease.Normalize()
+	if norm.InstanceGen > 0 && regCleanup != nil {
+		if !regCleanup(norm.PluginID, norm.InstanceGen, "webhost.lease", func() {
+			svc.RevokeLease(norm)
+		}) {
+			return
+		}
+	}
+	svc.SyncSurfaceMountSeq(norm, surfaceID, isPanel, minSeq, windowID, popout, newWV)
+}
+
+// BuildInspectCaptureParams 将受控浏览器元素检视结果序列化为插件回写参数字典。
+func BuildInspectCaptureParams(capData *deskweb.InspectCapture, tabID string) map[string]string {
+	params := map[string]string{
+		"tabId": tabID, "url": capData.URL, "title": capData.Title,
+		"selector": capData.Selector, "tag": capData.Tag, "text": capData.Text, "outerHtml": capData.OuterHTML,
+	}
+	if len(capData.Styles) > 0 {
+		if rawStyles, err := json.Marshal(capData.Styles); err == nil {
+			params["styles"] = string(rawStyles)
+		}
+	}
+	return params
 }

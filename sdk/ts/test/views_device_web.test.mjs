@@ -36,7 +36,6 @@ import {
   isValidCapability,
   isValidWebPreviewSnapshotId,
   validateBrowserAgentLockView,
-  validateBrowserBookmarkView,
   validateBrowserChromeProfileView,
   validateBrowserChromeSyncStatusView,
   validateBrowserDialogRecord,
@@ -150,7 +149,6 @@ const sampleSettings = () => ({
   defaultZoom: 1.0,
   searchEngine: "custom",
   customSearchUrl: "https://example.com/search?q=%s",
-  bookmarks: [{ id: "bm-1", title: "Example", url: "https://example.com" }],
   chromeCookieSync: true,
   chromeSyncConfirmed: true,
   chromeProfile: "Profile 1",
@@ -257,7 +255,6 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
   validateBrowserWallInfo({ kind: "verification", provider: "Turnstile", reason: "challenge", hint: "complete in tab" });
   validateBrowserAgentLockView({ locked: true, phase: "acting", tabId: "tab-1", stepIndex: 1, stepTotal: 2 });
   validateBrowserInspectCaptureView({ tabId: "tab-1", url: "https://example.com", selector: "h1", styles: { color: "#000" } });
-  validateBrowserBookmarkView({ id: "bm-1", title: "Ex", url: "https://example.com" });
   validateBrowserChromeProfileView({ dir: "Default", displayName: "Default", active: true });
   validateBrowserChromeSyncStatusView({ supported: true, enabled: false });
   validateBrowserSettingsView(sampleSettings());
@@ -280,7 +277,7 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
 
   validateWebSurfaceApprovalView({ approvalId: "a1", kind: "navigation", title: "Open site", allowAlways: true });
   validateWebSurfaceStateRequest({ resourceId: "tab-1", mountSeq: 1, offset: 0, limit: 50 });
-  validateWebSurfaceStateResponse({ mode: "browser", mountSeq: 1, tabs: [sampleTab()], settings: sampleSettings(), tweakDirty: true, readOnly: true });
+  validateWebSurfaceStateResponse({ mode: "browser", mountSeq: 1, tabs: [sampleTab()], tweakDirty: true, readOnly: true });
   validateWebSurfaceActionRequest({ actionId: "reload", resourceId: "tab-1", params: { force: "1" } });
   validateWebSurfaceActionResponse({ ok: true, openUrl: "https://example.com", draftText: "hi", appendDraft: true, attachMediaRefs: ["media://sess-1/a.png"] });
   validateWebSurfaceSyncMountRequest({ resourceId: "tab-1", mountSeq: 2, popout: true, width: 1000, height: 700 });
@@ -341,6 +338,8 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
   );
   assertInvalid(() => validateWebBrowserTabsRequest({ op: "close" }));
   assertInvalid(() => validateWebBrowserSettingsRequest({ op: "update" }));
+  assertInvalid(() => validateWebBrowserSettingsRequest({ op: "add_bookmark" }));
+  assertInvalid(() => validateWebBrowserSettingsRequest({ op: "remove_bookmark" }));
   assertInvalid(() => validateWebSurfaceStateResponse({ mode: "ssh" }));
   assertInvalid(() => validateWebSurfaceTweaksRequest({ resourceId: "BAD_ID" }));
   assertInvalid(() => validateWebSurfaceNavigateRequest({ op: "goto" }));
@@ -420,7 +419,6 @@ test("createWebPreviewClient & createWebBrowserClient cover all 15 actions, norm
   await browser.viewport({ tabId: "tab-1", viewport: { preset: "mobile" } });
   await browser.screenshot({ tabId: "tab-1" });
   const st = await browser.settings({ op: "get" });
-  assert.deepEqual(st.settings.bookmarks, []);
   assert.deepEqual(st.settings.chromeProfiles, []);
   await browser.linkRoute({ url: "https://example.com" });
   assert.equal(seenBrowser.length, 7);
@@ -440,7 +438,7 @@ test("dispatchWebSurfaceRPC end-to-end across all 5 methods and error boundaries
   const handlers = {
     state: async (req) => {
       if (req.resourceId === "bad-resp") return { mode: "ssh" };
-      return { mode: "browser", mountSeq: req.mountSeq, settings: { defaultOpenLinks: true, searchEngine: "bing" } };
+      return { mode: "browser", mountSeq: req.mountSeq };
     },
     action: async (req) => ({ ok: true, message: req.actionId, refresh: true }),
     syncMount: async (req) => ({ ok: true, mountSeq: req.mountSeq + 1, resourceId: req.resourceId }),
@@ -466,8 +464,6 @@ test("dispatchWebSurfaceRPC end-to-end across all 5 methods and error boundaries
     assert.deepEqual(state.artifacts, []);
     assert.deepEqual(state.tabs, []);
     assert.deepEqual(state.approvals, []);
-    assert.deepEqual(state.settings.bookmarks, []);
-    assert.deepEqual(state.settings.chromeProfiles, []);
 
     for (const [method, args] of [
       [WEB_SURFACE_RPC_ACTION, { actionId: "reload", resourceId: "tab-1", mountSeq: 3 }],

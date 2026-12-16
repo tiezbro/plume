@@ -101,6 +101,8 @@ type chromeSyncState struct {
 	interval    time.Duration
 	profile     string
 	enabled     bool
+	reqSeq      uint64
+	desiredOn   bool
 	synced      map[string]SyncCookie
 	status      ChromeSyncStatus
 	cancel      context.CancelFunc
@@ -119,7 +121,6 @@ func (s *chromeSyncState) clone() *chromeSyncState {
 
 // ChromeSyncer 管理无互斥锁的 15s 轮询单向同步（含删除）、保留 Plume 自建 Cookie 以及关闭清除。
 type ChromeSyncer struct {
-	request  atomic.Uint64
 	opSem    chan struct{} // 串行化 Configure 与 Stop，防止并发竞态与协程复活
 	cycleSem chan struct{} // 串行化单轮同步、关闭清理与索引恢复
 	reader   ChromeCookieReader
@@ -278,11 +279,57 @@ func (s *ChromeSyncer) Configure(parent context.Context, enabled bool, profile s
 	return s.RequestConfiguration(enabled, profile)(parent)
 }
 
-// RequestConfiguration 签发配置变更序号并返回后台执行闭包，过期请求不得覆盖新配置。
+// DesiredRunning 报告最近一次原子签发的启停意向是否为运行态，防止在途 RequestStop 期间误判 IsPolling 跳过重启。
+func (s *ChromeSyncer) DesiredRunning() bool {
+	return s != nil && s.loadState().desiredOn
+}
+
+// RequestConfiguration 原子签发配置变更序号并返回后台执行闭包，过期请求不得覆盖新配置。
 func (s *ChromeSyncer) RequestConfiguration(enabled bool, profile string) func(context.Context) error {
-	req := s.request.Add(1)
+	var req uint64
+	s.mutate(func(next *chromeSyncState) {
+		next.reqSeq++
+		req = next.reqSeq
+		next.desiredOn = enabled
+	})
 	return func(parent context.Context) error {
 		return s.configure(parent, enabled, profile, req)
+	}
+}
+
+// RequestStop 在单次原子状态变更中同时递增序号、置空运行意向并捕获当前在途 cancel，
+// 彻底杜绝旧停止请求唤醒后误取消由更新 RequestConfiguration 启动的新轮询上下文。
+func (s *ChromeSyncer) RequestStop() func() {
+	if s == nil {
+		return nil
+	}
+	var (
+		req        uint64
+		wasDesired bool
+		wasPolling bool
+		cancel     context.CancelFunc
+	)
+	s.mutate(func(next *chromeSyncState) {
+		wasDesired = next.desiredOn
+		wasPolling = next.cancel != nil
+		next.desiredOn = false
+		next.reqSeq++
+		req = next.reqSeq
+		cancel = next.cancel
+	})
+	if cancel != nil {
+		cancel()
+	}
+	if !wasDesired && !wasPolling {
+		return nil
+	}
+	return func() {
+		s.opSem <- struct{}{}
+		defer func() { <-s.opSem }()
+		if s.loadState().reqSeq != req {
+			return
+		}
+		s.stopLocked()
 	}
 }
 
@@ -293,7 +340,7 @@ func (s *ChromeSyncer) configure(parent context.Context, enabled bool, profile s
 	prof := strings.TrimSpace(profile)
 
 	s.opSem <- struct{}{}
-	if s.request.Load() != req {
+	if s.loadState().reqSeq != req {
 		<-s.opSem
 		return context.Canceled
 	}
@@ -337,7 +384,12 @@ func (s *ChromeSyncer) configure(parent context.Context, enabled bool, profile s
 	firstErrCh := make(chan error, 1)
 	interval := cur.interval
 
+	var aborted bool
 	s.mutate(func(next *chromeSyncState) {
+		aborted = next.reqSeq != req || !next.desiredOn
+		if aborted {
+			return
+		}
 		next.enabled = true
 		next.profile = prof
 		next.status.Enabled = true
@@ -345,6 +397,10 @@ func (s *ChromeSyncer) configure(parent context.Context, enabled bool, profile s
 		next.doneCh = done
 	})
 	<-s.opSem
+	if aborted {
+		cancel()
+		return context.Canceled
+	}
 
 	go func() {
 		defer close(done)
@@ -375,8 +431,13 @@ func (s *ChromeSyncer) Stop() {
 	if s == nil {
 		return
 	}
-	s.request.Add(1)
-	if cancel := s.loadState().cancel; cancel != nil {
+	var cancel context.CancelFunc
+	s.mutate(func(next *chromeSyncState) {
+		next.desiredOn = false
+		next.reqSeq++
+		cancel = next.cancel
+	})
+	if cancel != nil {
 		cancel()
 	}
 	s.opSem <- struct{}{}
@@ -473,6 +534,10 @@ func (s *ChromeSyncer) syncOnce(ctx context.Context, manual bool) error {
 			continue
 		}
 		if err := sink.SetCookie(c); err != nil {
+			// 单条遗留或格式不兼容的 Chrome Cookie 仅跳过，避免拖垮整条 15s 轮询链路。
+			if errors.Is(err, errSkipInvalidCookie) {
+				continue
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -582,28 +647,4 @@ func (s *ChromeSyncer) recordSyncError(err error) error {
 		after.onStatus(after.status)
 	}
 	return errors.Join(err, indexErr)
-}
-
-func sameCookiePayload(a, b SyncCookie) bool {
-	return a.Value == b.Value &&
-		a.Secure == b.Secure &&
-		a.HTTPOnly == b.HTTPOnly &&
-		a.SameSite == b.SameSite &&
-		a.Expires.Unix() == b.Expires.Unix()
-}
-
-func redactSyncError(err error) string {
-	if err == nil {
-		return ""
-	}
-	if errors.Is(err, ErrFDARequired) {
-		return ErrFDARequired.Error()
-	}
-	if errors.Is(err, ErrChromeSyncUnsupported) {
-		return ErrChromeSyncUnsupported.Error()
-	}
-	if errors.Is(err, ErrKeychainUnavailable) {
-		return ErrKeychainUnavailable.Error()
-	}
-	return "Chrome cookie sync failed"
 }

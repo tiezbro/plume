@@ -29,6 +29,14 @@ func (h *Host) List() Catalog {
 	return cloneCatalog(cat)
 }
 
+// SnapshotSeq 返回宿主目录快照单调递增版本号（零锁原子读，用于与运行时槽位缓存保持实时同步）。
+func (h *Host) SnapshotSeq() uint64 {
+	if h == nil {
+		return 0
+	}
+	return h.snapshotSeqAtomic.Load()
+}
+
 // Call 按 pluginID/localName 调用外部插件工具，是 CallToolWithContext 的便捷包装。
 func (h *Host) Call(ctx context.Context, qualifiedTool string, input json.RawMessage) (pluginapi.ToolResult, error) {
 	return h.CallToolWithContext(ctx, qualifiedTool, pluginapi.ToolCall{Input: input}, nil)

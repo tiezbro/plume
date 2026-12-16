@@ -149,7 +149,7 @@ type SessionListState struct {
 
 	HoverCard   SidebarHoverCardState
 	Shortcuts   SidebarShortcutsUIState
-	RailMeter   RailMeterPopoverState
+	RailMeter   kit.RailMeterPopoverState
 	GroupsCache SidebarGroupsCache
 	// TimeTickSig 由侧栏相对时间定时器每 30s 递增，仅由各会话行尾细粒度 DynamicOn 订阅，避免整棵侧栏树周期性重建闪烁。
 	TimeTickSig *ui.Signal[uint64]

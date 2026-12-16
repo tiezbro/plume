@@ -110,8 +110,8 @@ func ApplySkin(base Palette, skin SkinOverride) Palette {
 
 	out.CodeBg = pickColor(skin.CodeBg, out.Shell.Mix(s.RGB(0, 0, 0), Lerp(0.04, 0.16, out.DarkMix)))
 	out.CodeFg = pickColor(skin.CodeFg, out.Ink)
-	out.InlineCodeBg = pickColor(skin.InlineCodeBg, out.Ink.Alpha(Lerp(0.075, 0.10, out.DarkMix)))
-	out.InlineCodeFg = pickColor(skin.InlineCodeFg, out.Ink)
+	out.InlineCodeBg = pickColor(skin.InlineCodeBg, out.Ink.Alpha(Lerp(0.05, 0.075, out.DarkMix)))
+	out.InlineCodeFg = pickColor(skin.InlineCodeFg, out.Shell.Mix(out.Ink, 0.84))
 
 	if skin.HasBackdrop {
 		out.BackdropFrom = skin.BackdropFrom

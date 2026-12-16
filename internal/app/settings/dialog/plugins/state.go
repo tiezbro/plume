@@ -33,13 +33,12 @@ type Host struct {
 	Reduced                  bool
 	Catalog                  func(m locales.Messages) []stateplugins.PluginOverview
 	SetEnabled               func(pluginID string, enabled bool) error
+	CanRenderSettings        func(pluginID string) bool
 	BuildSettingsBody        func(pluginID string, m locales.Messages) bool
 	OnOpenDetail             func(pluginID string)
 	OnCloseDetail            func()
 	MarketAutoUpdateEnabled  func() bool
 	OnToggleMarketAutoUpdate func(enabled bool)
-	ApproveLocalDirect       func(pluginID string) error
-	RevokeLocalTrust         func(pluginID string) error
 }
 
 // NewState 创建「设置 › 插件」页的强类型状态实例。

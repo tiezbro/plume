@@ -1,4 +1,4 @@
-// rpc.go 实现 terminal_session.* 全部 17 类强类型 ui.rpc 处理器、宿主特权引擎委托与脱敏状态事件广播。
+// rpc.go 实现 terminal_session.* 全部 16 类强类型 ui.rpc 处理器、私有 ssh.ui_prefs 路由与脱敏状态事件广播。
 package ssh
 
 import (
@@ -15,7 +15,6 @@ const (
 	eventDisconnected     = "terminal_session.disconnected"
 	eventHostSaved        = "terminal_session.host_saved"
 	eventHostRemoved      = "terminal_session.host_removed"
-	eventHostUpdated      = "terminal_session.host_updated"
 	eventHostKeyUnknown   = "terminal_session.host_key_unknown"
 	eventHostKeyTrusted   = "terminal_session.host_key_trusted"
 	eventHostsImported    = "terminal_session.hosts_imported"
@@ -41,6 +40,9 @@ func (p *sshPlugin) handleUIRPC(ctx context.Context, req pluginapi.UIRPCRequest,
 		return pluginapi.UIRPCResponse{}, err
 	}
 	targetHost := p.resolveHost(host)
+	if req.Method == rpcMethodSSHUIPrefs {
+		return p.handleUIPrefsRPC(ctx, req, targetHost)
+	}
 	if resp, handled, err := pluginsdk.DispatchTerminalSessionRPC(ctx, req, targetHost, p.terminalSessionHandlers()); handled {
 		return resp, err
 	}
@@ -54,7 +56,6 @@ func (p *sshPlugin) terminalSessionHandlers() pluginsdk.TerminalSessionRPCHandle
 		Disconnect:      p.rpcDisconnect,
 		SaveHost:        p.rpcSaveHost,
 		RemoveHost:      p.rpcRemoveHost,
-		ToggleFavorite:  p.rpcToggleFavorite,
 		TrustHostKey:    p.rpcTrustHostKey,
 		ImportHosts:     p.rpcImportHosts,
 		ResolveApproval: p.rpcResolveApproval,
@@ -122,7 +123,6 @@ func (p *sshPlugin) rpcState(
 
 	return pluginapi.TerminalSessionStateResponse{
 		Hosts:              hostsResp.Items,
-		Groups:             hostsResp.Groups,
 		TotalHosts:         hostsResp.Total,
 		Sessions:           sessResp.Sessions,
 		Approvals:          apprResp.Approvals,
@@ -223,6 +223,7 @@ func (p *sshPlugin) rpcRemoveHost(
 	if err := host.SSH().RemoveHost(ctx, req); err != nil {
 		return pluginapi.TerminalSessionActionResponse{}, err
 	}
+	p.prunePinnedHost(ctx, host, req.HostID)
 	txt := textsForLocale(p.currentLocale(host))
 	_ = p.publishTerminalEvent(ctx, host, eventHostRemoved, map[string]any{
 		"removedHostId": req.HostID,
@@ -233,22 +234,6 @@ func (p *sshPlugin) rpcRemoveHost(
 		Message: txt.msgHostRemoved,
 		Refresh: true,
 	}, nil
-}
-
-func (p *sshPlugin) rpcToggleFavorite(
-	ctx context.Context,
-	req pluginapi.SSHHostFavoriteRequest,
-	host *pluginsdk.Host,
-) (pluginapi.SSHHostView, error) {
-	updated, err := host.SSH().ToggleFavorite(ctx, req)
-	if err != nil {
-		return pluginapi.SSHHostView{}, err
-	}
-	_ = p.publishTerminalEvent(ctx, host, eventHostUpdated, map[string]any{
-		"host":    updated,
-		"refresh": true,
-	})
-	return updated, nil
 }
 
 func (p *sshPlugin) rpcTrustHostKey(

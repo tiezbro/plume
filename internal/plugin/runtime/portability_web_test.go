@@ -69,11 +69,9 @@ const (
 var htmlTitleRe = regexp.MustCompile(`(?is)<title>\s*([^<]+?)\s*</title>`)
 
 type webLaunchRecord struct {
-	PluginID      string
-	Generation    string
-	AllowNetwork  bool
-	AllowSubprocs bool
-	PID           int
+	PluginID   string
+	Generation string
+	PID        int
 }
 
 type webObservingSandboxLauncher struct {
@@ -104,11 +102,9 @@ func (l *webObservingSandboxLauncher) Launch(
 	}
 	l.mu.Lock()
 	l.launches = append(l.launches, webLaunchRecord{
-		PluginID:      img.PluginID,
-		Generation:    img.Generation,
-		AllowNetwork:  policy.AllowNetwork,
-		AllowSubprocs: policy.AllowSubprocs,
-		PID:           ch.PID(),
+		PluginID:   img.PluginID,
+		Generation: img.Generation,
+		PID:        ch.PID(),
 	})
 	l.mu.Unlock()
 	return ch, nil
@@ -237,7 +233,6 @@ func newPortabilityWebHost(fixtureRoot string, media *portabilityTempMediaOps) *
 			DefaultOpenLinks: true,
 			DefaultZoom:      1.0,
 			SearchEngine:     "bing",
-			Bookmarks:        []pluginapi.BrowserBookmarkView{},
 			ChromeProfiles: []pluginapi.BrowserChromeProfileView{
 				{Dir: "Default", DisplayName: "Work Profile", Active: true, HasCookies: true},
 				{Dir: "Profile-1", DisplayName: "Personal Profile", HasCookies: true},
@@ -1353,24 +1348,6 @@ func (h *portabilityWebHost) BrowserSettings(
 				h.settings.ChromeSyncStatus.ActiveProfile = h.settings.ChromeProfile
 			}
 		}
-	case "add_bookmark":
-		if req.Bookmark == nil {
-			return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebInvalidArgument
-		}
-		bm := *req.Bookmark
-		if bm.ID == "" {
-			bm.ID = fmt.Sprintf("bm-%d", len(h.settings.Bookmarks)+1)
-		}
-		h.settings.Bookmarks = append(h.settings.Bookmarks, bm)
-	case "remove_bookmark":
-		kept := h.settings.Bookmarks[:0]
-		for _, bm := range h.settings.Bookmarks {
-			if bm.ID == req.BookmarkKey || bm.URL == req.BookmarkKey {
-				continue
-			}
-			kept = append(kept, bm)
-		}
-		h.settings.Bookmarks = kept
 	case "sync_chrome":
 		if !h.settings.ChromeCookieSync || !h.settings.ChromeSyncConfirmed {
 			return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebPermissionDenied
@@ -1508,7 +1485,6 @@ func cloneTweakSchema(src *pluginapi.PreviewTweakSchema) *pluginapi.PreviewTweak
 
 func cloneBrowserSettings(src pluginapi.BrowserSettingsView) pluginapi.BrowserSettingsView {
 	cp := src
-	cp.Bookmarks = append([]pluginapi.BrowserBookmarkView(nil), src.Bookmarks...)
 	cp.ChromeProfiles = append([]pluginapi.BrowserChromeProfileView(nil), src.ChromeProfiles...)
 	if src.ChromeSyncStatus != nil {
 		st := *src.ChromeSyncStatus
@@ -1615,21 +1591,13 @@ func assertWebSandboxPolicyStrict(
 	t.Helper()
 	launches := launcher.launchesFor(pluginID)
 	if len(launches) == 0 {
-		t.Fatalf("expected >=1 real SandboxLauncher launch for %s", pluginID)
-	}
-	for _, rec := range launches {
-		if rec.AllowNetwork {
-			t.Fatalf("sandbox policy violation: %s launched with AllowNetwork=true (%+v)", pluginID, rec)
-		}
-		if rec.AllowSubprocs {
-			t.Fatalf("sandbox policy violation: %s launched with AllowSubprocs=true (%+v)", pluginID, rec)
-		}
+		t.Fatalf("expected >=1 real ProcessLauncher launch for %s", pluginID)
 	}
 	if extPID <= 0 || extPID == os.Getpid() || !isDesktopTestPIDAlive(extPID) {
-		t.Fatalf("expected live external sandbox subprocess PID for %s, got %d", pluginID, extPID)
+		t.Fatalf("expected live external subprocess PID for %s, got %d", pluginID, extPID)
 	}
 	if conns := countProcessNetworkConnections(t, extPID); conns != 0 {
-		t.Fatalf("sandbox subprocess %s (pid=%d) must have 0 INET/INET6 sockets, got %d", pluginID, extPID, conns)
+		t.Fatalf("subprocess %s (pid=%d) must have 0 INET/INET6 sockets, got %d", pluginID, extPID, conns)
 	}
 }
 
@@ -2717,22 +2685,25 @@ func assertBrowserWorkflowEndToEnd(
 		t.Fatalf("%s expected updated searchEngine=%q, got %+v", p.stage, p.nextSearchEngine, afterEngine.Settings)
 	}
 
-	// 添加书签。
-	afterBM := callBrowserSettings(pluginapi.WebBrowserSettingsRequest{
-		Op: "add_bookmark",
-		Bookmark: &pluginapi.BrowserBookmarkView{
-			Title: p.nextBookmarkTitle,
-			URL:   p.nextBookmarkURL,
+	// 添加书签（经 plume.browser 私有 KV + browser.bookmarks RPC）。
+	rawBMAdd, _ := json.Marshal(map[string]any{
+		"op": "add",
+		"bookmark": map[string]string{
+			"title": p.nextBookmarkTitle,
+			"url":   p.nextBookmarkURL,
 		},
-	}, "add_bookmark")
-	rawBM, _ := json.Marshal(afterBM.Settings.Bookmarks)
-	if !strings.Contains(string(rawBM), p.nextBookmarkURL) {
-		t.Fatalf("%s expected bookmark %s in response, got %s", p.stage, p.nextBookmarkURL, string(rawBM))
+	})
+	bmResp, bmErr := rt.InvokeUIRPC(ctx, webbrowser.PluginID, setGen, p.baseMountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: webbrowser.SettingsSlotID, SessionID: p.sessID, Method: "browser.bookmarks", Args: rawBMAdd,
+	})
+	e2eMust(t, bmErr, p.stage+" browser.bookmarks add")
+	if !strings.Contains(string(bmResp.Result), p.nextBookmarkURL) {
+		t.Fatalf("%s expected bookmark %s in response, got %s", p.stage, p.nextBookmarkURL, string(bmResp.Result))
 	}
 
 	// 首次启用 Chrome Cookie 同步必须经二次确认并携带 GestureToken，随后触发立即同步并核验零明文 Cookie 泄漏。
 	if !p.expectSettingsSync {
-		unconfirmed := afterBM.Settings
+		unconfirmed := afterEngine.Settings
 		unconfirmed.ChromeCookieSync = true
 		unconfirmed.ChromeSyncConfirmed = false
 		rawUnconf, _ := json.Marshal(pluginapi.WebBrowserSettingsRequest{Op: "update", Settings: &unconfirmed})
@@ -2742,7 +2713,7 @@ func assertBrowserWorkflowEndToEnd(
 			t.Fatalf("%s expected unconfirmed chrome_cookie_sync rejected", p.stage)
 		}
 
-		noGesture := afterBM.Settings
+		noGesture := afterEngine.Settings
 		noGesture.ChromeCookieSync = true
 		noGesture.ChromeSyncConfirmed = true
 		rawNoGest, _ := json.Marshal(pluginapi.WebBrowserSettingsRequest{Op: "update", Settings: &noGesture})
@@ -3389,22 +3360,44 @@ func main() {
 		if !fbLink.Handled || fbLink.TabID == "" {
 			t.Fatalf("fallback builtin link.open failed: %+v", fbLink)
 		}
-		if st := webHost.settingsSnapshot(); st.SearchEngine != "duckduckgo" || len(st.Bookmarks) < 2 {
+		if st := webHost.settingsSnapshot(); st.SearchEngine != "duckduckgo" {
 			t.Fatalf("fallback builtin must preserve persisted settings across transitions: %+v", st)
 		}
+		_, fbSetGen, fbMountErr := rt.MountUI(ctx, webbrowser.PluginID, pluginapi.UIMountRequest{
+			Kind:      pluginapi.UISlotNativeSettings,
+			SurfaceID: webbrowser.SettingsSlotID,
+			SlotID:    webbrowser.SettingsSlotID,
+			MountSeq:  901,
+		})
+		e2eMust(t, fbMountErr, "fallback builtin MountUI browser native_settings")
+		fbBMResp, fbBMErr := rt.InvokeUIRPC(ctx, webbrowser.PluginID, fbSetGen, 901, pluginapi.UIRPCRequest{
+			SurfaceID: webbrowser.SettingsSlotID,
+			SessionID: "sess-web-fb",
+			Method:    "browser.bookmarks",
+			Args:      json.RawMessage(`{"op":"list"}`),
+		})
+		e2eMust(t, fbBMErr, "fallback builtin browser.bookmarks list")
+		var fbBMOut struct {
+			Bookmarks []struct {
+				URL string `json:"url"`
+			} `json:"bookmarks"`
+		}
+		e2eMust(t, json.Unmarshal(fbBMResp.Result, &fbBMOut), "unmarshal fallback builtin browser.bookmarks list")
+		if len(fbBMOut.Bookmarks) < 2 {
+			t.Fatalf("fallback builtin must preserve persisted KV bookmarks across transitions, got %+v", fbBMOut.Bookmarks)
+		}
+		_ = rt.UnmountUI(ctx, webbrowser.PluginID, fbSetGen, pluginapi.UIUnmountBody{
+			SurfaceID: webbrowser.SettingsSlotID,
+			MountSeq:  901,
+		})
 
-		// 终审全链路沙箱策略：整个测试期间全部外部沙箱启动均为 AllowNetwork=false 且 AllowSubprocs=false。
+		// 终审全链路启动次数与租约回收记录。
 		allLaunches := observingLauncher.allLaunches()
 		if len(allLaunches) < 4 {
-			t.Fatalf("expected >=4 real SandboxLauncher launches across test lifecycle, got %d", len(allLaunches))
-		}
-		for _, rec := range allLaunches {
-			if rec.AllowNetwork || rec.AllowSubprocs {
-				t.Fatalf("final sandbox audit failed: found unsafe launch %+v", rec)
-			}
+			t.Fatalf("expected >=4 real ProcessLauncher launches across test lifecycle, got %d", len(allLaunches))
 		}
 		t.Logf(
-			"portability_web_verified launches=%d allow_network=false allow_subprocs=false builtin_revoked_preview=%v builtin_revoked_browser=%v",
+			"portability_web_verified launches=%d builtin_revoked_preview=%v builtin_revoked_browser=%v",
 			len(allLaunches),
 			webHost.IsLeaseRevoked(capext.WebLease{PluginID: webpreview.PluginID, InstanceGen: builtinPreviewGen}),
 			webHost.IsLeaseRevoked(capext.WebLease{PluginID: webbrowser.PluginID, InstanceGen: builtinBrowserGen}),

@@ -14,8 +14,10 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/core/skinstudio"
 	"plume/internal/infra/locales"
 	uimd "plume/internal/ui/engines/markdown"
+	"plume/internal/ui/tokens/codetheme"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -289,18 +291,20 @@ func TestCodeBlockFitContentLongNoFoldAndOverflowTableLayout(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// 1. 短代码块无语言顶栏，且水平宽度收缩为 fit-content（远小于 760px 容器宽）。
-	if tt.HasExactText("go") {
-		t.Fatalf("代码块不应渲染独立语言顶栏 go，texts=%q", tt.Texts())
+	// 1. 短代码块全宽撑满并带轻顶栏语言标识，复制按钮稳居顶栏右侧。
+	if !tt.HasExactText("go") {
+		t.Fatalf("全宽代码块顶栏应渲染语言标签 go，texts=%q", tt.Texts())
 	}
 	copyR, okCopy := tt.Find(locales.In("zh-Hans").MdCopyCode())
 	codeR, okCode := tt.Find(`fmt.Println("short")`)
 	if !okCopy || !okCode {
 		t.Fatalf("找不到短代码块正文或复制按钮：okCopy=%v okCode=%v", okCopy, okCode)
 	}
-	shortW := (copyR.X + copyR.W + 8) - (codeR.X - 18)
-	if shortW >= 760*0.6 {
-		t.Fatalf("短代码块应自适应内容宽度，gotW=%.1f (container=760)", shortW)
+	if copyR.X < 760*0.85 {
+		t.Fatalf("全宽代码块复制按钮应贴近容器右侧，gotX=%.1f (container=760)", copyR.X)
+	}
+	if copyR.Y >= codeR.Y {
+		t.Fatalf("轻顶栏复制按钮应位于代码正文上方，copyY=%.1f codeY=%.1f", copyR.Y, codeR.Y)
 	}
 
 	// 2. 30 行长代码块不折叠。
@@ -313,4 +317,87 @@ func TestCodeBlockFitContentLongNoFoldAndOverflowTableLayout(t *testing.T) {
 		t.Fatalf("溢出宽表未正常渲染，texts=%q", tt.Texts())
 	}
 	assertCleanReactive(t, tt)
+}
+
+func TestAllSkinsAndModesKeepSoftInlineCodeColors(t *testing.T) {
+	a := &state.App{}
+	v := newView(a, &Host{})
+
+	// 1. 默认浅/深色板行内代码底色均保持轻柔低透明。
+	lightBase := kit.PlumePalette(false, s.Hex("#339cff"), 0.6)
+	darkBase := kit.PlumePalette(true, s.Hex("#339cff"), 0.6)
+	if float32(lightBase.InlineCodeBg.A)/255.0 > 0.06 {
+		t.Fatalf("默认浅色 InlineCodeBg 过深：alpha=%.3f", float32(lightBase.InlineCodeBg.A)/255.0)
+	}
+	if float32(darkBase.InlineCodeBg.A)/255.0 > 0.085 {
+		t.Fatalf("默认深色 InlineCodeBg 过深：alpha=%.3f", float32(darkBase.InlineCodeBg.A)/255.0)
+	}
+
+	// 2. 全部 12 套内置皮肤解析后：行内底色柔和、未手写 code-bg 的浅色皮肤自动与 Shell 拉开层次。
+	for _, preset := range skinstudio.BuiltinPresets() {
+		res := skinstudio.ResolveSkinTokens(preset.ToSkin())
+		col := func(k string) s.Color {
+			if c, ok := res.Colors[k]; ok {
+				return s.RGBA(c.R, c.G, c.B, c.A)
+			}
+			return s.Color{}
+		}
+		base := lightBase
+		if preset.Base == "dark" {
+			base = darkBase
+		}
+		p := theme.ApplySkin(base, theme.SkinOverride{
+			Key:          preset.ID,
+			Dark:         preset.Base == "dark",
+			Shell:        col("shell"),
+			Ink:          col("ink"),
+			CodeBg:       col("code-bg"),
+			CodeFg:       col("code-fg"),
+			InlineCodeBg: col("inline-code-bg"),
+			InlineCodeFg: col("inline-code-fg"),
+		})
+		th := v.replyMarkdownTheme(p)
+		maxA := float32(0.065)
+		if p.Dark {
+			maxA = 0.09
+		}
+		if gotA := float32(th.CodeBackground.A) / 255.0; gotA > maxA {
+			t.Fatalf("皮肤 %s 行内代码底色过深：gotAlpha=%.3f max=%.3f", preset.ID, gotA, maxA)
+		}
+		if p.CodeBg == p.Shell {
+			t.Fatalf("皮肤 %s 的代码块底色不应与正文背景完全相同：bg=%+v", preset.ID, p.CodeBg)
+		}
+		if th.Code == p.Ink {
+			t.Fatalf("皮肤 %s 的行内代码字色应较满墨 Ink 更柔和，避免压过中文正文：code=%+v ink=%+v", preset.ID, th.Code, p.Ink)
+		}
+		crInk := skinstudio.Contrast(preset.Colors.TextPrimary, preset.Colors.BgMain)
+		if crInk > 15.8 || crInk < 10.5 {
+			t.Fatalf("皮肤 %s 主字对比度超出舒适区间 [10.5, 15.8]：got=%.2f (ink=%s bg=%s)",
+				preset.ID, crInk, preset.Colors.TextPrimary, preset.Colors.BgMain)
+		}
+	}
+
+	// 3. 兼容用户本地已保存的旧版 16% 冷灰皮肤：在 replyMarkdownTheme 中自动收敛为同色系轻暖底。
+	legacyClawd := theme.ApplySkin(lightBase, theme.SkinOverride{
+		Key:          "custom-legacy-clawd",
+		Dark:         false,
+		Shell:        s.Hex("#FAF9F5"),
+		Ink:          s.Hex("#141413"),
+		InlineCodeBg: s.RGBA(127, 127, 127, 0.16),
+	})
+	thLegacy := v.replyMarkdownTheme(legacyClawd)
+	if gotA := float32(thLegacy.CodeBackground.A) / 255.0; gotA > 0.065 {
+		t.Fatalf("旧版 16%% 冷灰皮肤未柔和收敛：got=%+v alpha=%.3f", thLegacy.CodeBackground, gotA)
+	}
+	if thLegacy.CodeBackground.R == 127 {
+		t.Fatalf("暖色皮肤上的中性冷灰底应收敛到当前前景同色系，got=%+v", thLegacy.CodeBackground)
+	}
+
+	// 4. 跟随代码主题模式（继承主题）直接使用柔和 p.InlineCodeBg，不二次压暗。
+	bgSyn, _ := codetheme.ResolveInlineColors(lightBase, lightBase.CodeBg, codetheme.FindLight("plume-light"), codetheme.FindDark("plume-dark"), codetheme.InlineSpec{
+		Mode: codetheme.InlineModeSyntax,
+	})
+	if bgSyn != lightBase.InlineCodeBg {
+		t.Fatalf("继承代码主题模式下行内代码底色应复用 p.InlineCodeBg：got=%+v want=%+v", bgSyn, lightBase.InlineCodeBg)
+	}
 }

@@ -108,6 +108,7 @@ type Builder struct {
 	Fade         func(src int) float32                                                     // the opacity of text at a source offset, while revealing
 	StreamEffect func(src int, base style.Color, fontSize float32) syntax.StreamSpanEffect // 流式 5 选 1 逐字节样式计算器
 	style        Style
+	inCode       bool
 	codeOverhang float32
 	// html is the stack of inline HTML tags open, as <b>.
 	html []string
@@ -151,6 +152,7 @@ func (sb *Builder) Build(p *Para, base Style) {
 	sb.html = sb.html[:0]
 	sb.style = base
 	sb.cur = nil
+	sb.inCode = false
 	sb.codeOverhang = 0
 	sb.inlines(0, len(sb.in), base)
 	// 从复用池按三索引切出每个 piece 独立只读区间，零额外切片分配且互不串写。
@@ -169,19 +171,24 @@ func (sb *Builder) piece(link int) *Piece {
 	return sb.cur
 }
 
-func (sb *Builder) pushSpan(link int, sp ui.Span, codeOverhang float32) *Piece {
+func (sb *Builder) pushSpan(link int, sp ui.Span, isCode bool, codeOverhang float32) *Piece {
 	// 流式揭示可能把一段代码拆成多个 span，只在整段边缘留白，保留复制时的原文偏移。
 	if n := len(sb.p.SpanPool); n > 0 && sb.Theme.InlineCodeMargin > 0 {
 		prev := &sb.p.SpanPool[n-1]
 		switch {
-		case codeOverhang > 0 && sb.codeOverhang == 0:
+		case isCode && !sb.inCode:
 			r, _ := utf8.DecodeLastRuneInString(prev.Text)
-			sp.Style = style.Of(sp.Style, style.MarginStart(sb.codeMargin(r, codeOverhang)))
-		case codeOverhang == 0 && sb.codeOverhang > 0:
+			if m := sb.codeMargin(r, codeOverhang); m > 0 {
+				sp.Style = style.Of(sp.Style, style.MarginStart(m))
+			}
+		case !isCode && sb.inCode:
 			r, _ := utf8.DecodeRuneInString(sp.Text)
-			prev.Style = style.Of(prev.Style, style.MarginEnd(sb.codeMargin(r, sb.codeOverhang)))
+			if m := sb.codeMargin(r, sb.codeOverhang); m > 0 {
+				prev.Style = style.Of(prev.Style, style.MarginEnd(m))
+			}
 		}
 	}
+	sb.inCode = isCode
 	sb.codeOverhang = codeOverhang
 	pc := sb.piece(link)
 	sb.p.SpanPool = append(sb.p.SpanPool, sp)
@@ -191,10 +198,11 @@ func (sb *Builder) pushSpan(link int, sp ui.Span, codeOverhang float32) *Piece {
 
 func (sb *Builder) codeMargin(neighbor rune, overhang float32) float32 {
 	if unicode.IsSpace(neighbor) {
-		return 0
+		// CodePaddingX==0 时圆角背景外扩 overhang，遇空格补回等量外边距；CodePaddingX>0 时 overhang==0，不叠加双倍空格。
+		return overhang
 	}
 	if unicode.IsPunct(neighbor) {
-		return overhang
+		return overhang + sb.Theme.Em(sb.Theme.InlineCodeMargin)*0.4
 	}
 	return overhang + sb.Theme.Em(sb.Theme.InlineCodeMargin)
 }

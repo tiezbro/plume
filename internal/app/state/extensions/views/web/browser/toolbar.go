@@ -77,7 +77,7 @@ func (st *browserPanelState) buildToolbar(stateMemo *ui.Memo[*browserPanelSnap])
 	bookmarkedMemo := ui.NewMemo(func() bool {
 		_ = st.bookmarkRev.Get()
 		u := stateMemo.Get().curURL
-		return u != "" && panelHasBookmark(st.surfaceState.Settings, u)
+		return u != "" && panelHasBookmark(st.bookmarks, u)
 	})
 	vpOpenMemo := ui.NewMemo(func() bool {
 		_ = st.overlayRev.Get()

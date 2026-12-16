@@ -306,7 +306,7 @@ func (p *browserPlugin) publishPanelEvent(
 		})
 	}
 	hasPanelTarget := len(targets) > 0
-	if topic == eventSurfaceSettingsUpdated {
+	if topic == eventSurfaceSettingsUpdated || topic == eventSurfaceBookmarksUpdated {
 		for sid, st := range p.mountedSettings {
 			targets = append(targets, uiEventTarget{
 				surfaceID: sid,

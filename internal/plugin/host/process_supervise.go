@@ -462,7 +462,7 @@ func (inst *runningInstance) sessionEventDispatchLoop() {
 }
 
 // StartAutoPlugins 按插件 ID 确定性顺序预热拉起所有处于启用态、未等待依赖且声明 ActivationOnStartup 的未运行常驻插件，
-// 外部插件严格受 SandboxLauncher 与 MaxRunning 约束，内置契约插件不受外部进程配额限制；单插件失败仅记录诊断而不阻塞宿主刷新。
+// 外部插件严格受 ProcessLauncher 与 MaxRunning 约束，内置契约插件不受外部进程配额限制；单插件失败仅记录诊断而不阻塞宿主刷新。
 func (h *Host) StartAutoPlugins(ctx context.Context) {
 	if h == nil || h.closed.Load() {
 		return

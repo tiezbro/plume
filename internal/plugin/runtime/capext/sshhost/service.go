@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -543,32 +544,7 @@ func (s *Service) RevokeLease(lease Lease) {
 
 // RevokePlugin 按插件 ID 一键撤销该插件全部世代的活跃资源并清理其手势授权路径。
 func (s *Service) RevokePlugin(pluginID string) {
-	pid := strings.TrimSpace(pluginID)
-	if pid == "" {
-		return
-	}
-	var leases []Lease
-	leases = append(leases, Lease{PluginID: pid})
-	leases = append(leases, s.pool.LeasesForPlugin(pid)...)
-	leases = append(leases, s.gate.LeasesForPlugin(pid)...)
-	leases = append(leases, s.transferLeasesForPlugin(pid)...)
-
-	s.mu.Lock()
-	for _, l := range leases {
-		s.revokedLeases[l.Normalized()] = struct{}{}
-	}
-	s.mu.Unlock()
-
-	s.RevokeAuthorizedPaths(pid)
-	s.gate.DenyForPlugin(pid, "plugin revoked")
-	s.cancelTransfersMatching(func(snap TransferSnapshot) bool {
-		return snap.Lease.Normalized().PluginID == pid
-	})
-	s.clearMetricsForPlugin(pid)
-	closedIDs := s.pool.DisconnectByPlugin(pid)
-	for _, cid := range closedIDs {
-		s.metrics.ForgetSession(cid)
-	}
+	s.RevokePluginBefore(pluginID, math.MaxUint64, true)
 }
 
 // Close 关闭整个特权 SSH 宿主服务，安全回收监控协程、滞留审批、在途传输、所有连接与授权路径表。

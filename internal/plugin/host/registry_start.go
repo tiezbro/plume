@@ -1,4 +1,4 @@
-// 外部插件单飞按需冷启动、不可变 staging、双轨运行时隔离拉起与 v2 hello 并发度握手编排。
+// 外部插件单飞按需冷启动、不可变 staging、子进程拉起与 v2 hello 并发度握手编排。
 package pluginhost
 
 import (
@@ -96,6 +96,7 @@ func (p *externalPlugin) runSingleflightStart(
 		h := p.host
 		rebuilt := false
 		errChanged := false
+		aborted := false
 
 		p.mu.Lock()
 		owned := p.startDone == startDone
@@ -108,7 +109,7 @@ func (p *externalPlugin) runSingleflightStart(
 				p.current.Generation == snap.Generation
 			// 因为外部重启/换代/停用/关闭会先清空 startCancel 或取消 startCtx，
 			// 所以仅当同一健康候选发生真实启动失败时才持久化 lastStartErr，避免给新代际误标 PhaseFaulted。
-			aborted := externallyCancelled || (claimedStart && p.startCancel == nil) || isNeutralStartAbortErr(startErr)
+			aborted = externallyCancelled || (claimedStart && p.startCancel == nil) || isNeutralStartAbortErr(startErr)
 			var nextErr *pluginapi.Error
 			if startErr != nil && stillSameCallable && !aborted {
 				nextErr = startErr
@@ -131,6 +132,9 @@ func (p *externalPlugin) runSingleflightStart(
 			h.mu.Unlock()
 		}
 		close(startDone)
+		if owned && startErr != nil && errChanged && !aborted && !h.closed.Load() {
+			h.reportDiagnostic("start", p.id, startErr)
+		}
 		if rebuilt {
 			h.notifyCatalogChanged()
 		}
@@ -159,7 +163,7 @@ func (p *externalPlugin) runSingleflightStart(
 		}
 	}()
 
-	// 2. 登记在途取消句柄与身份；内置契约插件走 InMemoryTransport，其余外部候选 100% 强制走 staging + SandboxLauncher。
+	// 2. 登记在途取消句柄与身份；内置契约插件走 InMemoryTransport，其余外部候选 100% 强制走 staging + ProcessLauncher。
 	if cerr := p.claimStartingCandidate(snap, startCancel, startDone, isProbe); cerr != nil {
 		return nil, cerr
 	}
@@ -185,7 +189,7 @@ func (p *externalPlugin) runSingleflightStart(
 			return nil, serr
 		}
 
-		// 3. 按需解析托管 Node 可执行路径、准备隔离目录并派生沙箱子进程。
+		// 3. 按需解析托管 Node 可执行路径、准备临时/数据目录并派生外部子进程。
 		nodeBinPath, nerr := p.resolveManagedNodeBinary(callerCtx, callCtx, startCtx, img, startDone, isProbe)
 		if nerr != nil {
 			return nil, nerr
@@ -258,7 +262,7 @@ func (p *externalPlugin) finishOwnedStart(startDone chan struct{}, isProbe bool,
 		return
 	}
 	if p.breaker.recordInfraFailure(now, infraToken, isProbe) {
-		p.state = StateOpenCircuit
+		p.openCircuitLocked(now)
 	} else if p.state == StateStarting {
 		p.state = p.idleFallbackStateLocked()
 	}
@@ -293,7 +297,6 @@ func (p *externalPlugin) claimStartingCandidate(
 	p.startingKeyID = snap.KeyID
 	p.startingUnsigned = snap.Unsigned
 	p.startingLocalTrust = snap.LocalTrusted
-	p.startingExecution = effectiveCandidateExecution(&snap)
 	p.startingDirPath = snap.DirPath
 	p.startingManifestSHA = snap.ManifestSHA256
 	p.startingArtifactSHA = snap.ArtifactSHA256
@@ -374,6 +377,7 @@ func (p *externalPlugin) stageAndVerifyImage(
 		if err != nil {
 			p.mu.Lock()
 			if p.startDone == startDone && p.current != nil && p.current.Generation == snap.Generation {
+				p.stopCooldownTimerLocked()
 				p.state = StateQuarantined
 			}
 			p.breaker.releaseProbeNeutral(isProbe)

@@ -57,26 +57,26 @@ func (rt *Runtime) closeEngineAndProcSubsystems() {
 	}
 }
 
-func (rt *Runtime) syncPluginEngine(pluginID string, active bool, runtimeKind pluginapi.RuntimeKind, meta extproviders.EnginePluginMeta, engines []pluginapi.EngineDecl) {
+func (rt *Runtime) syncPluginEngine(
+	pluginID string,
+	active bool,
+	runtimeKind pluginapi.RuntimeKind,
+	meta extproviders.EnginePluginMeta,
+	engines []pluginapi.EngineDecl,
+) (changed bool, err error) {
 	if !active && rt.procMgr != nil {
 		rt.procMgr.ClosePlugin(pluginID)
 	}
 	if rt.agentReg == nil {
-		return
+		return false, nil
 	}
 	if active && len(engines) > 0 {
 		if runtimeKind == pluginapi.RuntimeNode {
 			rt.maybePrewarmManagedNode()
 		}
-		changed, err := rt.agentReg.SyncPlugin(pluginID, meta, engines)
-		if err != nil {
-			rt.reportError("engine register", err)
-		} else if changed {
-			rt.notifyProvidersChanged(pluginID)
-		}
-		return
+		return rt.agentReg.SyncPlugin(pluginID, meta, engines)
 	}
-	rt.removePluginEngine(pluginID)
+	return rt.removePluginEngine(pluginID)
 }
 
 // maybePrewarmManagedNode 在首次启用托管 Node 引擎插件且本地尚无锁定运行时时，以应用生命周期上下文后台单飞预热下载，
@@ -109,23 +109,18 @@ func (rt *Runtime) maybePrewarmManagedNode() {
 	}()
 }
 
-func (rt *Runtime) prunePluginEngine(pluginID string) {
+func (rt *Runtime) prunePluginEngine(pluginID string) (bool, error) {
 	if rt.procMgr != nil {
 		rt.procMgr.ClosePlugin(pluginID)
 	}
-	rt.removePluginEngine(pluginID)
+	return rt.removePluginEngine(pluginID)
 }
 
-func (rt *Runtime) removePluginEngine(pluginID string) {
+func (rt *Runtime) removePluginEngine(pluginID string) (bool, error) {
 	if rt.agentReg == nil {
-		return
+		return false, nil
 	}
-	changed, err := rt.agentReg.RemovePlugin(pluginID)
-	if err != nil {
-		rt.reportError("engine unregister", err)
-	} else if changed {
-		rt.notifyProvidersChanged(pluginID)
-	}
+	return rt.agentReg.RemovePlugin(pluginID)
 }
 
 // AgentRegistry 返回一等公民智能体引擎注册表。

@@ -24,7 +24,9 @@ func FileKindSVGAndColor(ext string, p theme.Palette) (*ui.SVG, s.Color) {
 	lower := strings.ToLower(ext)
 	col := theme.FileExtColor(lower, p)
 	switch lower {
-	case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs", ".css", ".scss", ".less", ".html", ".htm", ".xml":
+	case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs",
+		".java", ".kt", ".swift", ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".php", ".sql",
+		".css", ".scss", ".less", ".html", ".htm", ".xml":
 		return icons.FileCode, col
 	case ".json", ".jsonc", ".yaml", ".yml", ".toml":
 		return icons.FileJson, col

@@ -19,12 +19,10 @@ import (
 func TestBrowserPanelEmptyStartViewAutoFocusAndBookmarkChips(t *testing.T) {
 	h := newPanelTestHarness(pluginapi.WebSurfaceStateResponse{
 		Mode: "browser",
-		Settings: &pluginapi.BrowserSettingsView{
-			Bookmarks: []pluginapi.BrowserBookmarkView{
-				{ID: "bm-1", Title: "Example", URL: "https://example.com"},
-			},
-		},
 	})
+	h.bookmarks = []browserBookmark{
+		{ID: "bm-1", Title: "Example", URL: "https://example.com"},
+	}
 	initCtx := panelMarshalJSON(panelInitialCtx{AutoFocus: true})
 	v, deps := h.buildView("ext:plume.browser:browser-panel", "sess-empty", "main", 1, false, nil, initCtx)
 
@@ -52,14 +50,12 @@ func TestBrowserPanelEmptyStartViewAutoFocusAndBookmarkChips(t *testing.T) {
 		t.Fatalf("空页应展示已有书签芯片，texts=%v", tt.Texts())
 	}
 
-	// 收到 settings_updated 新增书签：仅刷新书签芯片，绝不重建空页搜索框或踢焦。
+	// 收到 browser.bookmarks_updated 新增书签：仅刷新书签芯片，绝不重建空页搜索框或踢焦。
 	remakesBefore := len(tt.Remakes())
-	h.emit(panelTopicSettingsUpdated, panelMarshalJSON(map[string]any{
-		"settings": pluginapi.BrowserSettingsView{
-			Bookmarks: []pluginapi.BrowserBookmarkView{
-				{ID: "bm-1", Title: "Example", URL: "https://example.com"},
-				{ID: "bm-2", Title: "Plume Docs", URL: "https://plume.example.com"},
-			},
+	h.emit(panelTopicBookmarksUpdated, panelMarshalJSON(map[string]any{
+		"bookmarks": []browserBookmark{
+			{ID: "bm-1", Title: "Example", URL: "https://example.com"},
+			{ID: "bm-2", Title: "Plume Docs", URL: "https://plume.example.com"},
 		},
 	}))
 	tt.Frame()
@@ -496,4 +492,87 @@ func TestBrowserPanelStage35UnavailableCrashBlankTabAndAgentLockInspect(t *testi
 		t.Fatalf("进入 AgentLock 应下发 toggle_inspect(active=false)，got ok=%v act=%+v", ok, act)
 	}
 	assertPanelCleanSignals(t, tt3)
+}
+
+func TestBrowserPanelBookmarksAsyncOrdering(t *testing.T) {
+	pal := theme.Compute(false, theme.AccentBlue, 0.5)
+	pal.Reduced = true
+
+	// 1. 空白起始页挂载时，新版本事件先于旧 list 响应到达，过期响应与低版本事件均不得回写覆盖。
+	hEmpty := newPanelTestHarness(pluginapi.WebSurfaceStateResponse{Mode: "browser"})
+	vEmpty, depsEmpty := hEmpty.buildView("ext:plume.browser:browser-panel", "sess-bm-empty", "main", 1, false, nil, nil)
+
+	var deferredList func()
+	baseEmptyCall := vEmpty.Call
+	vEmpty.Call = func(method string, args json.RawMessage, done func(json.RawMessage, error)) {
+		if method == panelRPCBookmarks {
+			var req struct {
+				Op string `json:"op"`
+			}
+			if panelDecodeJSON(args, &req) && req.Op == "list" && deferredList == nil {
+				deferredList = func() {
+					done(panelMarshalJSON(map[string]any{"version": 1, "bookmarks": []browserBookmark{}}), nil)
+				}
+				return
+			}
+		}
+		baseEmptyCall(method, args, done)
+	}
+
+	ttEmpty := ui.NewTester(func() { theme.With(pal, func() { BuildPanel(vEmpty, depsEmpty) }) }, 720, 720)
+	ttEmpty.SetLocale("zh-Hans")
+	ttEmpty.Frame()
+	ttEmpty.Frame()
+	if deferredList == nil {
+		t.Fatal("挂载浏览器面板应发出初始 browser.bookmarks list 请求")
+	}
+
+	hEmpty.emit(panelTopicBookmarksUpdated, panelMarshalJSON(map[string]any{
+		"version": 2,
+		"bookmarks": []browserBookmark{
+			{ID: "bm-fresh", Title: "Fresh Bookmark", URL: "https://fresh.example"},
+		},
+	}))
+	ttEmpty.Frame()
+
+	deferredList()
+	ttEmpty.Frame()
+	hEmpty.emit(panelTopicBookmarksUpdated, panelMarshalJSON(map[string]any{
+		"version":   1,
+		"bookmarks": []browserBookmark{},
+	}))
+	ttEmpty.Frame()
+
+	if !ttEmpty.HasText("Fresh Bookmark") {
+		t.Fatalf("过期 list 或低版本事件不应覆盖已同步的新书签，texts=%v", ttEmpty.Texts())
+	}
+	assertPanelCleanSignals(t, ttEmpty)
+
+	// 2. 超过 256 字符的长 URL 书签切换直走 browser.bookmarks toggle，不被 WebSurfaceActionRequest.Params 截断。
+	longURL := "https://example.com/" + strings.Repeat("segment/", 40)
+	hTab := newPanelTestHarness(pluginapi.WebSurfaceStateResponse{
+		Mode:     "browser",
+		ActiveID: "tab-bm",
+		Tabs: []pluginapi.BrowserTabView{
+			{ID: "tab-bm", URL: longURL, Title: "Long Page", ActiveForUser: true, Loaded: true},
+		},
+	})
+	vTab, depsTab := hTab.buildView("ext:plume.browser:browser-panel", "sess-bm-tab", "main", 1, false, nil, nil)
+	ttTab := ui.NewTester(func() { theme.With(pal, func() { BuildPanel(vTab, depsTab) }) }, 720, 720)
+	ttTab.SetLocale("zh-Hans")
+	ttTab.Frame()
+	ttTab.Frame()
+
+	mZH := locales.In("zh-Hans")
+	if err := ttTab.Click(mZH.BrowserBookmarkAdd()); err != nil {
+		t.Fatalf("点击添加书签按钮失败: %v", err)
+	}
+	ttTab.Frame()
+	if len(hTab.bookmarks) != 1 || hTab.bookmarks[0].URL != longURL {
+		t.Fatalf("长 URL 书签应完整经 browser.bookmarks toggle 落盘，got=%+v", hTab.bookmarks)
+	}
+	if !ttTab.HasText(mZH.BrowserBookmarkRemove()) {
+		t.Fatalf("切换成功后收藏按钮应变为取消收藏态，texts=%v", ttTab.Texts())
+	}
+	assertPanelCleanSignals(t, ttTab)
 }

@@ -139,15 +139,31 @@ func FolderIconColor(darkMix float32) s.Color {
 func FileExtColor(ext string, p Palette) s.Color {
 	switch ext {
 	case ".go":
-		return s.Hex("#00add8")
-	case ".ts", ".tsx":
-		return s.Hex("#3178c6")
+		return s.Hex("#1c7d8e").MixOklab(s.Hex("#5ec4d6"), p.DarkMix)
+	case ".ts", ".tsx", ".cpp", ".hpp":
+		return s.Hex("#2f74c0").MixOklab(s.Hex("#63a6e8"), p.DarkMix)
 	case ".js", ".jsx", ".mjs", ".cjs":
 		return s.Hex("#b8860b").MixOklab(s.Hex("#f7df1e"), p.DarkMix)
 	case ".py":
-		return s.Hex("#3776ab")
+		return s.Hex("#2f6fa8").MixOklab(s.Hex("#6fa8dc"), p.DarkMix)
 	case ".rs":
-		return s.Hex("#ce5a28")
+		return s.Hex("#a3562a").MixOklab(s.Hex("#dd9160"), p.DarkMix)
+	case ".java":
+		return s.Hex("#a8442a").MixOklab(s.Hex("#e08668"), p.DarkMix)
+	case ".kt":
+		return p.Violet
+	case ".swift":
+		return s.Hex("#c1502a").MixOklab(s.Hex("#ec8a63"), p.DarkMix)
+	case ".c", ".h":
+		return s.Hex("#4a6f9c").MixOklab(s.Hex("#8fb2dd"), p.DarkMix)
+	case ".cs":
+		return s.Hex("#4a8a3a").MixOklab(s.Hex("#8ccb73"), p.DarkMix)
+	case ".rb":
+		return s.Hex("#a8242a").MixOklab(s.Hex("#e06d72"), p.DarkMix)
+	case ".php":
+		return s.Hex("#5b6ba8").MixOklab(s.Hex("#98a6e0"), p.DarkMix)
+	case ".sql":
+		return s.Hex("#b0632a").MixOklab(s.Hex("#e0955c"), p.DarkMix)
 	case ".json", ".jsonc", ".yaml", ".yml", ".toml":
 		return p.Warning
 	case ".sh", ".bash", ".zsh":
@@ -155,7 +171,7 @@ func FileExtColor(ext string, p Palette) s.Color {
 	case ".css", ".scss", ".less":
 		return p.Violet
 	case ".html", ".htm", ".xml":
-		return s.Hex("#e34c26")
+		return s.Hex("#c1502a").MixOklab(s.Hex("#ec8a63"), p.DarkMix)
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg":
 		return p.Accent
 	default:

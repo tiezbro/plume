@@ -3,7 +3,6 @@ package extproviders
 
 import (
 	"cmp"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -74,20 +73,10 @@ func (r *AgentRegistry) recordAgentError(pid, engineID string, err error) {
 }
 
 func (r *AgentRegistry) pluginFingerprint(pid string, meta EnginePluginMeta) engineCatalogFingerprint {
-	r.mu.RLock()
-	goos := cmp.Or(r.goosOverride, runtime.GOOS)
-	envOverride := r.envOverride
-	r.mu.RUnlock()
-
-	digest := engineCatalogNoBinaryDigest
-	if len(meta.Binaries) > 0 {
-		digest = computeCLIBinaryStatDigest(meta.Binaries, meta.SearchHints, goos, envOverride)
-	}
 	return engineCatalogFingerprint{
-		PluginID:            pid,
-		Version:             meta.Version,
-		ManifestSHA256:      meta.ManifestSHA256,
-		CLIBinaryStatDigest: digest,
+		PluginID:       pid,
+		Version:        meta.Version,
+		ManifestSHA256: meta.ManifestSHA256,
 	}
 }
 
@@ -280,23 +269,10 @@ func normalizePluginCatalogResponse(
 }
 
 func normalizeEnginePluginMeta(raw EnginePluginMeta) EnginePluginMeta {
-	out := EnginePluginMeta{
+	return EnginePluginMeta{
 		Version:        strings.TrimSpace(raw.Version),
 		ManifestSHA256: strings.TrimSpace(raw.ManifestSHA256),
-		Binaries:       normalizeDigestBinaries(raw.Binaries),
 	}
-	if len(raw.SearchHints) > 0 {
-		out.SearchHints = make([]pluginapi.BinarySearchHint, 0, len(raw.SearchHints))
-		for _, h := range raw.SearchHints {
-			out.SearchHints = append(out.SearchHints, pluginapi.BinarySearchHint{
-				Root:    pluginapi.SearchHintRoot(strings.TrimSpace(string(h.Root))),
-				Subpath: strings.TrimSpace(h.Subpath),
-				Glob:    strings.TrimSpace(h.Glob),
-				OS:      strings.TrimSpace(h.OS),
-			})
-		}
-	}
-	return out
 }
 
 func normalizeEngineDecls(raw []pluginapi.EngineDecl) []pluginapi.EngineDecl {

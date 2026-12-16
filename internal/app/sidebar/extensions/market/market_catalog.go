@@ -453,10 +453,6 @@ func buildCatalogCardAction(
 		statusText(locales.ExtMarketStatusLoadFailed, func(cur theme.Palette) s.Color { return cur.Danger })
 		return
 	}
-	if st.PendingTrust {
-		statusText(locales.ExtMarketStatusPendingTrust, func(cur theme.Palette) s.Color { return cur.Warning })
-		return
-	}
 	if st.Disabled {
 		statusText(locales.ExtMarketStatusDisabled, func(cur theme.Palette) s.Color { return cur.InkFaint })
 		return

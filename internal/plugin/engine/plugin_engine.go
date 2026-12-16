@@ -244,7 +244,11 @@ func (e *PluginTurnEngine) runSingleTurnRound(
 	result agent.TurnResult,
 ) (roundRes agent.TurnResult, planApproved bool, planEnableAuto bool, runErr error) {
 	fail := func(err error) (agent.TurnResult, bool, bool, error) {
-		result.Stop = PersistTurnStop(ctx, store, req.SessionID, session.StopReasonError, err.Error())
+		result.Stop = PersistTurnStopRecord(ctx, store, req.SessionID, session.TurnStop{
+			Reason:   session.StopReasonError,
+			Error:    err.Error(),
+			PreStart: true,
+		})
 		return result, false, false, err
 	}
 
@@ -261,10 +265,16 @@ func (e *PluginTurnEngine) runSingleTurnRound(
 	}
 	defer fileObs.Close()
 
-	var priorMsgs []llm.Message
+	var (
+		priorMsgs []llm.Message
+		prevStop  *session.TurnStop
+	)
 	if store != nil && req.SessionID != "" {
 		if msgs, mErr := store.Messages(ctx, req.SessionID); mErr == nil && len(msgs) > 0 {
 			priorMsgs = msgs
+		}
+		if st, stErr := store.TurnStop(ctx, req.SessionID); stErr == nil {
+			prevStop = st
 		}
 		// 清除旧停机标记失败不阻断本轮启动，由轮末终态覆盖。
 		_ = store.SetTurnStop(context.WithoutCancel(ctx), req.SessionID, nil)
@@ -325,7 +335,23 @@ func (e *PluginTurnEngine) runSingleTurnRound(
 	}
 	sysAppend = AppendSystemPromptBlock(sysAppend, BuildWorkspaceRevertedNotice(dirtySnap.Paths))
 	sysAppend = AppendMCPToolsPrompt(sysAppend, k, req, effReadOnly, planMode, len(mcpServers) > 0, e.cfg.NativeTools)
-	briefing := BuildBriefing(TrimContinueDuplicateUserMsg(priorMsgs, req), MaxBriefingBytes)
+	effectiveText := req.Text
+	effectiveDisplayText := req.DisplayText
+	effectiveAttachments := req.Attachments
+	effectiveFileRefs := req.FileRefs
+	briefingPrior := TrimContinueDuplicateUserMsg(priorMsgs, req)
+	if req.Continue && strings.TrimSpace(req.Text) == "" && len(req.Attachments) == 0 && len(req.FileRefs) == 0 {
+		// 因为上轮用户消息可能在外部引擎尚未受理前即报错，所以仅在确认未受理（PreStart）或首轮空错时补发原文与附件；
+		// 已送达后中止/停滞/重试耗尽的场景保持空文本 Continue=true，交由外部引擎注入核查续跑指令且不重复落盘用户气泡。
+		if payload, found := ResolveUndeliveredContinuePayload(priorMsgs, prevStop); found {
+			effectiveText = payload.Text
+			effectiveDisplayText = payload.DisplayText
+			effectiveAttachments = payload.Attachments
+			effectiveFileRefs = payload.FileRefs
+			briefingPrior = payload.PriorBefore
+		}
+	}
+	briefing := BuildBriefing(briefingPrior, MaxBriefingBytes)
 
 	watcher := NewBudgetWatcher(BudgetWatcherConfig{
 		ParentCtx:    ctx,
@@ -368,23 +394,27 @@ func (e *PluginTurnEngine) runSingleTurnRound(
 	resetSession := e.cfg.Resets.Take(req.SessionID)
 	engRes, runErr := runner.RunEngineTurn(ctx, pluginID, pluginapi.EngineTurnRequest{
 		TurnID: turnID, SessionID: req.SessionID, EngineID: engineID, ModelID: cmp.Or(req.ModelID, e.cfg.Model.ModelID),
-		Text: req.Text, DisplayText: req.DisplayText, CWD: finalCWD, ExtraRoots: slices.Clone(req.Scope.ExtraRoots),
+		Text: effectiveText, DisplayText: effectiveDisplayText, CWD: finalCWD, ExtraRoots: slices.Clone(req.Scope.ExtraRoots),
 		PermissionMode: permMode, ThinkingEffort: string(req.Options.Thinking),
 		ReadOnly: effReadOnly, Continue: req.Continue, ResetSession: resetSession,
-		Attachments:        ResolveMediaRefsWithNamespace(req.Options.MediaDir, e.cfg.Deps.SessionAttachmentMediaNamespace, req.Attachments, req.FileRefs),
+		Attachments:        ResolveMediaRefsWithNamespace(req.Options.MediaDir, e.cfg.Deps.SessionAttachmentMediaNamespace, effectiveAttachments, effectiveFileRefs),
 		SystemPromptAppend: sysAppend, Briefing: briefing, MCPServers: mcpServers,
 	}, func(ev pluginapi.EngineTurnEvent) { acc.HandleEvent(ctx, ev) })
 	stopCancelWatch()
 	watcher.Close()
 
 	hasProgress := acc.SawAnyEvent() || engRes.Text != "" || engRes.Thinking != ""
-	preStartErr := engRes.StopReason == "error" && !hasProgress
+	preStartErr := (runErr != nil || engRes.StopReason == "error") && !hasProgress && ctx.Err() == nil
 	accepted := (runErr == nil && !preStartErr) || hasProgress
 	e.cfg.Resets.RestoreIfUnaccepted(req.SessionID, resetSession, accepted)
 	if accepted && dirtySnap.Version > 0 && e.cfg.Barrier != nil {
 		e.cfg.Barrier.ConsumeDirtyIfAcceptedForSession(finalCWD, req.SessionID, dirtySnap)
 	}
 	finalRes, finalErr := acc.Finalize(ctx, result, engRes, runErr)
+	if finalRes.Stop.Reason == session.StopReasonError && preStartErr {
+		finalRes.Stop.PreStart = true
+		finalRes.Stop = PersistTurnStopRecord(ctx, store, req.SessionID, finalRes.Stop)
+	}
 	return finalRes, approvedFlag.Load(), enableAutoFlag.Load(), finalErr
 }
 

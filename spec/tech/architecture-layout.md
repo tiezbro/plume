@@ -24,10 +24,10 @@ Plume 采用双模块原子化分层架构（ADR-0005），所有目录规模与
 ### 3. 两级默认拒绝依赖门禁与单向边界
 
 - **三端并发依赖检查**：`scripts/ci/check-imports.sh` 对根模块、`pkg/`（直接与传递）、`internal/plugin/host/...`（传递）与桌面普通/`-tags=e2e` 构建全量执行 Darwin/Linux/Windows 三端并发采集，每平台独立校验非空输出、退出码、E2E `automation == 1` 与零 `github.com/evanw/esbuild`。
-- **Tier A（精确白名单 + 双向紧致）**：覆盖 `pkg/**`、`plume`、`internal/plugin/{host,sandbox}/**`、`internal/infra/**`、`internal/ui/**` 与 `internal/app/state` 根包；必须与三端并集+E2E 实际导入双向紧致一致，拦截未授权边、幽灵包与过期未用边。
+- **Tier A（精确白名单 + 双向紧致）**：覆盖 `pkg/**`、`plume`、`internal/plugin/{host,launcher}/**`、`internal/infra/**`、`internal/ui/**` 与 `internal/app/state` 根包；必须与三端并集+E2E 实际导入双向紧致一致，拦截未授权边、幽灵包与过期未用边。
 - **Tier B（默认拒绝显式规则 + 同域 DAG + 纯契约内置白名单双向紧致）**：未知包与已永久退役的 `plume/internal/app/shell/builtin/...` 直接 FAIL；对 `internal/core/**`、`internal/plugin/{builtin,engine,harness,cli,runtime}/**`、`internal/app/state/*`、`internal/app/{chat,desktop,panel,settings,sidebar,shell}/**` 按显式声明的允许目标域集合默认拒绝其余边，并保留 `settings`/`chat`/`sidebar`/`desktop`/`panel`/`shell` 同域无环 DAG；对 `APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS`（14 个纯契约内置插件包）执行双向紧致集合校验——正向拦截任何未批准 `plume/internal/**` 包直接导入 `pkg/pluginsdk`，反向强制白名单每项实际存在于仓库且直接导入 `pkg/pluginsdk`（零幽灵包、零过期残留，与不导入 `pkg/pluginsdk` 的 `internal/plugin/builtin/documents` 精确区分）。
 - 任何包不得反向引用根包 `plume`；除根 `main.go` 外，任何包不得反向引用 `plume/internal/app/shell`。
-- **L0/L1 与 `plugin/host` 零 GUI 依赖**：`internal/infra/**`、`internal/core/**`、`internal/plugin/{builtin,host,sandbox,cli}/**` 严禁引用 `mygo/ui`、`mygo/markdown`、`mygo/shader`（仅 `infra/locales` 允许 `mygo/i18n`，仅受控 SQLite 白名单允许 `mygo/plugins/sqlite`）。
+- **L0/L1 与 `plugin/host` 零 GUI 依赖**：`internal/infra/**`、`internal/core/**`、`internal/plugin/{builtin,host,launcher,cli}/**` 严禁引用 `mygo/ui`、`mygo/markdown`、`mygo/shader`（仅 `infra/locales` 允许 `mygo/i18n`，仅受控 SQLite 白名单允许 `mygo/plugins/sqlite`）。
 - **无状态 L0 原语与跨线程有状态宿主分层**：无状态跨平台抓屏与窗口枚举原语归属 L0 `internal/infra/platform/screencap`；面向外部插件的跨线程有状态原生桌面交互宿主服务（热键、采集覆盖窗/贴图窗、导出目录）归属 L3 `internal/app/shell/screenhost`，不得混层。
 - **L2 UI 四级单向递增**：`internal/ui/tokens` → `atoms` → `molecules` → `engines` 严禁逆向依赖，且全系零 `*app`、零业务领域包、零 `plugin/host` 与 `pkg/pluginsdk` 依赖（仅 `tokens/codetheme` 允许 `infra/locales`，`engines/pluginsurface` 允许 `pkg/uischema`）。
 - **L3 垂直业务域零横向互引**：`internal/app/{panel,settings,desktop,sidebar,chat}/**` 五大业务域彼此禁止横向 `import`（且 `panel/*` 六个叶子面板包零互引，仅 `panel/frame` 单向组合）；跨大域联动统一经最小显式单轨 `Host` 子契约由 `internal/app/shell/wire*.go` 装配。

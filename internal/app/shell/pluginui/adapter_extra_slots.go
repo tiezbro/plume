@@ -29,25 +29,45 @@ func (a *ExternalUIAdapter) BuildSettingsBody(_ locales.Messages) {
 	a.BuildPluginSettingsBody("")
 }
 
-// HasPluginSettings 以 O(1) 预编译索引报告目标外部插件是否声明了 HTML/原生设置槽位或已发布原生轻设置表单。
+// HasPluginSettings 报告目标外部插件当前是否存在可用的 HTML/原生设置槽位或已发布原生轻设置表单。
+// 若插件仅声明了声明式 native_settings 且挂载已失败或首推宽限到期仍无文档，返回 false 以隐藏不可用配置区。
 func (a *ExternalUIAdapter) HasPluginSettings(pluginID string) bool {
 	if a == nil {
 		return false
 	}
-	if snap := a.catalogSnapshot(); snap != nil {
+	if surfSnap := a.surfaceSnapshot(); surfSnap != nil {
 		if pluginID == "" {
-			if len(snap.hasSettingsPlugin) > 0 {
+			if len(surfSnap.nativeSettingsPlugins) > 0 {
 				return true
 			}
-		} else if snap.hasSettingsPlugin[pluginID] {
+		} else if surfSnap.nativeSettingsPlugins[pluginID] {
 			return true
 		}
 	}
-	if surfSnap := a.surfaceSnapshot(); surfSnap != nil {
-		if pluginID == "" {
-			return len(surfSnap.nativeSettingsPlugins) > 0
+	snap := a.catalogSnapshot()
+	if snap == nil {
+		return false
+	}
+	if pluginID == "" {
+		if len(snap.hasSettingsPlugin) == 0 {
+			return false
 		}
-		return surfSnap.nativeSettingsPlugins[pluginID]
+	} else if !snap.hasSettingsPlugin[pluginID] {
+		return false
+	}
+	if a.cfg.Manager == nil {
+		return true
+	}
+	if len(a.slotsByKind(pluginapi.UISlotSettings, pluginID)) > 0 {
+		return true
+	}
+	for _, e := range a.slotsByKind(pluginapi.UISlotNativeSettings, pluginID) {
+		if _, ok := a.cfg.Manager.LookupNativeView(e); ok {
+			return true
+		}
+		if a.cfg.Manager.IsNativeSlotUsable(externalSlotKey(e.PluginID, e.Slot.ID), e.Generation) {
+			return true
+		}
 	}
 	return false
 }

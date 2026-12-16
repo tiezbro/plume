@@ -23,7 +23,6 @@ import {
   SSH_ACTION_RUN,
   SSH_ACTION_SAVE_HOST,
   SSH_ACTION_SET_METRICS_ACTIVE,
-  SSH_ACTION_TOGGLE_FAVORITE,
   SSH_ACTION_TRUST_HOST_KEY,
   SSH_ACTION_UPLOAD,
   TERMINAL_SESSION_RPC_ACTION,
@@ -40,7 +39,6 @@ import {
   TERMINAL_SESSION_RPC_SFTP_RENAME,
   TERMINAL_SESSION_RPC_SFTP_UPLOAD,
   TERMINAL_SESSION_RPC_STATE,
-  TERMINAL_SESSION_RPC_TOGGLE_FAVORITE,
   TERMINAL_SESSION_RPC_TRUST_HOST_KEY,
   TERMINAL_SESSION_RPC_VISIBILITY,
   createSSHClient,
@@ -90,7 +88,6 @@ const sampleHost = () => ({
   user: "ops",
   hasPassword: true,
   tags: ["api"],
-  favorite: true,
   notes: "Primary node",
   lastConnectedAt: 1700000000000,
   fingerprint: "SHA256:abcdef",
@@ -162,13 +159,12 @@ test("ops.ssh capability, terminal_session RPC constants, path guard and validat
     (err) => err instanceof PluginError && err.code === "invalid_manifest",
   );
 
-  // 全部 20 项 ops.ssh 动作名与 17 项 terminal_session RPC 方法名与 Go 1:1 对齐。
+  // 全部 19 项基础 ops.ssh 动作名与 16 项 terminal_session RPC 方法名与 Go 1:1 对齐。
   assert.deepEqual(
     [
       SSH_ACTION_LIST_HOSTS,
       SSH_ACTION_SAVE_HOST,
       SSH_ACTION_REMOVE_HOST,
-      SSH_ACTION_TOGGLE_FAVORITE,
       SSH_ACTION_IMPORT_HOSTS,
       SSH_ACTION_TRUST_HOST_KEY,
       SSH_ACTION_CONNECT,
@@ -190,7 +186,6 @@ test("ops.ssh capability, terminal_session RPC constants, path guard and validat
       "list_hosts",
       "save_host",
       "remove_host",
-      "toggle_favorite",
       "import_hosts",
       "trust_host_key",
       "connect",
@@ -216,7 +211,6 @@ test("ops.ssh capability, terminal_session RPC constants, path guard and validat
       TERMINAL_SESSION_RPC_DISCONNECT,
       TERMINAL_SESSION_RPC_SAVE_HOST,
       TERMINAL_SESSION_RPC_REMOVE_HOST,
-      TERMINAL_SESSION_RPC_TOGGLE_FAVORITE,
       TERMINAL_SESSION_RPC_TRUST_HOST_KEY,
       TERMINAL_SESSION_RPC_IMPORT_HOSTS,
       TERMINAL_SESSION_RPC_RESOLVE_APPROVAL,
@@ -235,7 +229,6 @@ test("ops.ssh capability, terminal_session RPC constants, path guard and validat
       "terminal_session.disconnect",
       "terminal_session.save_host",
       "terminal_session.remove_host",
-      "terminal_session.toggle_favorite",
       "terminal_session.trust_host_key",
       "terminal_session.import_hosts",
       "terminal_session.resolve_approval",
@@ -304,7 +297,6 @@ test("ops.ssh capability, terminal_session RPC constants, path guard and validat
   validateTerminalSessionStateRequest({ group: "prod", sftpPath: "/tmp", offset: 0, limit: 20 });
   validateTerminalSessionStateResponse({
     hosts: [sampleHost()],
-    groups: ["prod"],
     totalHosts: 1,
     sessions: [sampleConn()],
     approvals: [sampleApproval()],
@@ -341,7 +333,7 @@ test("ops.ssh capability, terminal_session RPC constants, path guard and validat
   assertInvalid(() => validateTerminalSessionStateRequest({ sftpPath: "../escape" }));
 });
 
-test("createSSHClient covers all 20 actions, normalization and boundary errors", async () => {
+test("createSSHClient covers all 19 actions, normalization and boundary errors", async () => {
   const seen = [];
   let badAction = "";
   const ssh = createSSHClient(async (cap, action, payload) => {
@@ -358,7 +350,6 @@ test("createSSHClient covers all 20 actions, normalization and boundary errors",
       case SSH_ACTION_LIST_TRANSFERS:
         return { data: {} };
       case SSH_ACTION_SAVE_HOST:
-      case SSH_ACTION_TOGGLE_FAVORITE:
         return { data: sampleHost() };
       case SSH_ACTION_CONNECT:
         return { data: { session: sampleConn() } };
@@ -379,7 +370,6 @@ test("createSSHClient covers all 20 actions, normalization and boundary errors",
   assert.deepEqual(hosts.groups, []);
   await ssh.saveHost({ name: "prod-1", address: "198.51.100.10", user: "ops" });
   await ssh.removeHost({ hostId: "host-1" });
-  await ssh.toggleFavorite({ hostId: "host-1" });
   const imp = await ssh.importHosts({ rows: [{ name: "n1", address: "example.com", user: "ops" }] });
   assert.deepEqual(imp.rows, []);
   await ssh.trustHostKey({ addr: "198.51.100.10:22", keyType: "ssh-ed25519", fingerprint: "SHA256:abc" });
@@ -398,7 +388,7 @@ test("createSSHClient covers all 20 actions, normalization and boundary errors",
   await ssh.delete({ connectionId: "conn-1", remotePath: "/tmp/b" });
   await ssh.setMetricsActive({ active: false, connectionId: "conn-1" });
 
-  assert.equal(seen.length, 20);
+  assert.equal(seen.length, 19);
 
   await assert.rejects(
     () => ssh.listHosts({ limit: MAX_VIEW_LIST_LIMIT + 1 }),
@@ -411,7 +401,7 @@ test("createSSHClient covers all 20 actions, normalization and boundary errors",
   );
 });
 
-test("dispatchTerminalSessionRPC end-to-end across all 17 methods and error boundaries", async () => {
+test("dispatchTerminalSessionRPC end-to-end across all 16 methods and error boundaries", async () => {
   const ack = (message) => ({ ok: true, message, refresh: true });
   const handlers = {
     state: async (req) => {
@@ -422,7 +412,6 @@ test("dispatchTerminalSessionRPC end-to-end across all 17 methods and error boun
     disconnect: async () => ack("disconnected"),
     saveHost: async () => sampleHost(),
     removeHost: async () => ack("removed"),
-    toggleFavorite: async () => sampleHost(),
     trustHostKey: async () => ack("trusted"),
     importHosts: async () => ({ validCount: 1, formulaCount: 0, errorCount: 0, duplicateCount: 0, imported: 1, skipped: 0 }),
     resolveApproval: async () => ack("resolved"),
@@ -461,7 +450,6 @@ test("dispatchTerminalSessionRPC end-to-end across all 17 methods and error boun
       [TERMINAL_SESSION_RPC_DISCONNECT, { connectionId: "conn-1" }],
       [TERMINAL_SESSION_RPC_SAVE_HOST, { name: "prod-1", address: "198.51.100.10", user: "ops" }],
       [TERMINAL_SESSION_RPC_REMOVE_HOST, { hostId: "host-1" }],
-      [TERMINAL_SESSION_RPC_TOGGLE_FAVORITE, { hostId: "host-1" }],
       [TERMINAL_SESSION_RPC_TRUST_HOST_KEY, { addr: "198.51.100.10:22", keyType: "ssh-ed25519", fingerprint: "SHA256:abc" }],
       [TERMINAL_SESSION_RPC_IMPORT_HOSTS, { rows: [{ name: "n1", address: "example.com", user: "ops" }] }],
       [TERMINAL_SESSION_RPC_RESOLVE_APPROVAL, { approvalId: "appr-1", approved: true }],

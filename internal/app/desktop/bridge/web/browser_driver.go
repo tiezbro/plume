@@ -389,7 +389,7 @@ func (d *MyGoDriver) SetCookie(c SyncCookie) error {
 	if sess == nil {
 		return ErrDriverUnavailable
 	}
-	return sess.Cookies.Set(toMyGoCookie(c))
+	return normalizeSetCookieErr(sess.Cookies.Set(toMyGoCookie(c)))
 }
 
 // DeleteCookie 实现 SessionCookieSink，从 plume-browser 独立分区移除指定 Cookie。
@@ -589,7 +589,7 @@ func (s *Service) ReconcileChromeSyncOnStartup() func(context.Context) error {
 	st := s.browserSyncer.Status()
 	switch {
 	case cur.ChromeCookieSync && cur.ChromeSyncConfirmed && !st.Paused:
-		if s.browserSyncer.IsPolling() {
+		if s.browserSyncer.IsPolling() && s.browserSyncer.DesiredRunning() {
 			return nil
 		}
 		return s.browserSyncer.RequestConfiguration(true, cur.ChromeProfile)

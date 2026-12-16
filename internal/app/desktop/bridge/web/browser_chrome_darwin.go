@@ -28,7 +28,8 @@ import (
 )
 
 const (
-	chromeEpochOffsetSeconds = 11644473600 // 1601-01-01 到 1970-01-01 的秒数差
+	chromeEpochOffsetSeconds = 11644473600  // 1601-01-01 到 1970-01-01 的秒数差
+	maxCookieExpiryUnixSec   = 253402300799 // 9999-12-31T23:59:59Z，避免超长过期时间触碰 mygo 年份上限
 	chromeSalt               = "saltysalt"
 	chromePBKDF2Iterations   = 1003
 	chromeKeyLen             = 16
@@ -276,7 +277,7 @@ func (r *darwinChromeReader) ReadCookies(ctx context.Context, profile string) ([
 		_ = eng.Close()
 	}()
 
-	rows, partCols, err := queryChromeCookieRows(ctx, eng)
+	rows, hasPartCol, err := queryChromeCookieRows(ctx, eng)
 	if err != nil {
 		return nil, err
 	}
@@ -292,32 +293,25 @@ func (r *darwinChromeReader) ReadCookies(ctx context.Context, profile string) ([
 			return nil, ErrKeychainUnavailable
 		}
 	}
-	return parseChromeCookieRows(rows, partCols, key, keyErr, time.Now())
+	return parseChromeCookieRows(rows, hasPartCol, key, keyErr, time.Now())
 }
 
-// queryChromeCookieRows 经 sqlitedb 只读句柄查询，兼容 Chrome v124+、v114–v123 及旧表结构。
-func queryChromeCookieRows(ctx context.Context, eng *sqlitedb.Engine) ([][]any, int, error) {
+// queryChromeCookieRows 经 sqlitedb 只读句柄查询，兼容 Chrome v92+（含 v124+/v24）及更早旧表结构。
+func queryChromeCookieRows(ctx context.Context, eng *sqlitedb.Engine) ([][]any, bool, error) {
 	rows, err := eng.QueryRowsRO(ctx,
-		`SELECT host_key, name, path, value, encrypted_value, expires_utc, is_secure, is_httponly, samesite,
-		        COALESCE(top_frame_site_key, ''), COALESCE(has_cross_site_ancestor, 0)
-		 FROM cookies`)
-	if err == nil {
-		return rows.Values, 2, nil
-	}
-	rows, err = eng.QueryRowsRO(ctx,
 		`SELECT host_key, name, path, value, encrypted_value, expires_utc, is_secure, is_httponly, samesite,
 		        COALESCE(top_frame_site_key, '')
 		 FROM cookies`)
 	if err == nil {
-		return rows.Values, 1, nil
+		return rows.Values, true, nil
 	}
 	rows, err = eng.QueryRowsRO(ctx,
 		`SELECT host_key, name, path, value, encrypted_value, expires_utc, is_secure, is_httponly, samesite
 		 FROM cookies`)
 	if err != nil {
-		return nil, 0, err
+		return nil, false, err
 	}
-	return rows.Values, 0, nil
+	return rows.Values, false, nil
 }
 
 func rowsNeedDecryption(rows [][]any) bool {
@@ -329,7 +323,7 @@ func rowsNeedDecryption(rows [][]any) bool {
 	return false
 }
 
-func parseChromeCookieRows(rows [][]any, partitionCols int, key []byte, keyErr error, now time.Time) ([]SyncCookie, error) {
+func parseChromeCookieRows(rows [][]any, hasPartitionCol bool, key []byte, keyErr error, now time.Time) ([]SyncCookie, error) {
 	var out []SyncCookie
 	for _, row := range rows {
 		if len(row) < 9 {
@@ -337,8 +331,9 @@ func parseChromeCookieRows(rows [][]any, partitionCols int, key []byte, keyErr e
 		}
 		host, name, path := sqlStr(row[0]), sqlStr(row[1]), sqlStr(row[2])
 		val, encVal := sqlStr(row[3]), sqlBytes(row[4])
-		partitioned := (partitionCols >= 1 && len(row) >= 10 && strings.TrimSpace(sqlStr(row[9])) != "") ||
-			(partitionCols >= 2 && len(row) >= 11 && sqlInt64(row[10]) != 0)
+		// 因为 Chromium DB v23+ 会将所有未分区 Cookie 的 has_cross_site_ancestor 固定写为 1，
+		// 所以是否分区仅由 top_frame_site_key 非空决定（与 CookiePartitionKey::FromStorage 一致）。
+		partitioned := hasPartitionCol && len(row) >= 10 && strings.TrimSpace(sqlStr(row[9])) != ""
 		if val == "" && len(encVal) > 0 {
 			if keyErr != nil || len(key) != chromeKeyLen {
 				return nil, ErrKeychainUnavailable
@@ -353,10 +348,11 @@ func parseChromeCookieRows(rows [][]any, partitionCols int, key []byte, keyErr e
 		if !exp.IsZero() && exp.Before(now) {
 			continue
 		}
+		secure := sqlInt64(row[6]) != 0
 		out = append(out, SyncCookie{
 			Name: name, Value: val, Domain: host, Path: path, Expires: exp,
-			Secure: sqlInt64(row[6]) != 0, HTTPOnly: sqlInt64(row[7]) != 0,
-			SameSite: chromeSameSite(sqlInt64(row[8])), Partitioned: partitioned,
+			Secure: secure, HTTPOnly: sqlInt64(row[7]) != 0,
+			SameSite: chromeSameSite(sqlInt64(row[8]), secure), Partitioned: partitioned,
 		})
 	}
 	return out, nil
@@ -502,12 +498,19 @@ func chromeExpiresToTime(micros int64) time.Time {
 	if unixSec <= 0 {
 		return time.Time{}
 	}
+	if unixSec > maxCookieExpiryUnixSec {
+		unixSec = maxCookieExpiryUnixSec
+	}
 	return time.Unix(unixSec, 0).UTC()
 }
 
-func chromeSameSite(v int64) string {
+func chromeSameSite(v int64, secure bool) string {
 	switch v {
 	case 0:
+		// 因为 WebKit 与 mygo 拒绝未开启 Secure 的 SameSite=None，所以非安全遗留项回落为默认 Lax。
+		if !secure {
+			return ""
+		}
 		return "none"
 	case 1:
 		return "lax"

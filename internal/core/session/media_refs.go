@@ -404,6 +404,56 @@ func (s *Store) ListLiveIDs(ctx context.Context) ([]string, error) {
 	return scanSessionIDs(rows.Values), nil
 }
 
+const existingIDsBatchSize = 500
+
+// ExistingIDs 经无锁只读 WAL 句柄按主键分批核对给定会话 ID 是否仍在 sessions 表中存在。
+// 仅查主键覆盖索引，不读取 summary、不统计 records，也避免少量查询扫描海量历史会话。
+func (s *Store) ExistingIDs(ctx context.Context, ids []string) (map[string]struct{}, error) {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+
+	found := make(map[string]struct{}, len(unique))
+	err := s.eng.QueryRO(ctx, func(ro *sqlitedb.DB) error {
+		for start := 0; start < len(unique); start += existingIDsBatchSize {
+			end := min(start+existingIDsBatchSize, len(unique))
+			batch := unique[start:end]
+			args := make([]any, len(batch))
+			for i, id := range batch {
+				args[i] = id
+			}
+			placeholders := strings.Repeat("?,", len(batch)-1) + "?"
+			rows, qerr := ro.Query(ctx, "SELECT id FROM sessions WHERE id IN ("+placeholders+")", args...)
+			if qerr != nil {
+				return qerr
+			}
+			for _, r := range rows.Values {
+				if id := sqlitedb.RowOf(r).String(0); id != "" {
+					found[id] = struct{}{}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, locales.Wrap(locales.SessionErrList(err.Error()), err)
+	}
+	return found, nil
+}
+
 func collectRemovedToolCallIDsOn(ctx context.Context, rw *sqlitedb.DB, sessionID string, fromSeq int) ([]string, error) {
 	rows, err := rw.Query(ctx, "SELECT body FROM records WHERE session_id = ? AND seq >= ? ORDER BY seq", sessionID, fromSeq)
 	if err != nil {

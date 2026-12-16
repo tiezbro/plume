@@ -46,10 +46,14 @@ type managerState struct {
 	gestures                                                                        map[string]gestureRecord
 	gestureRates                                                                    map[string][]time.Time
 	slotMeta                                                                        map[string]SlotMeta
-	nativeMounts                                                                    map[string]string
+	nativeMounts                                                                    map[string]nativeSlotMount
 	mountBackoffs                                                                   map[string]mountRetryState
 	nativeViews                                                                     map[NativeViewKey]NativeViewRenderer
 	nativeInstances                                                                 map[string]*nativeViewInstance
+	nativeClearSeq                                                                  map[string]uint64
+	revokedInstanceGens                                                             map[string]map[string]uint64
+	revokedGenSeq                                                                   uint64
+	lastPanelMounts                                                                 map[string]panelMountIdentity
 	termRelays                                                                      map[termRelayKey]*ptyRelay
 	surfaceOverlays                                                                 map[string]surfaceOverlayState
 	surfaceOverlayGuards                                                            map[string][]surfaceOverlayGuard
@@ -66,7 +70,9 @@ func newManagerState() *managerState {
 		settingsBgColor: strings.ToLower(theme.ColorToHex(settingsCanvasColor(initialPal))),
 		instances:       map[string]*surfaceInstance{}, boundPages: map[*mygo.Page]pageBinding{}, heights: map[string]float32{},
 		gestures: map[string]gestureRecord{}, gestureRates: map[string][]time.Time{}, slotMeta: map[string]SlotMeta{},
-		nativeMounts: map[string]string{}, nativeViews: map[NativeViewKey]NativeViewRenderer{}, nativeInstances: map[string]*nativeViewInstance{},
+		nativeMounts: map[string]nativeSlotMount{}, nativeViews: map[NativeViewKey]NativeViewRenderer{},
+		nativeInstances: map[string]*nativeViewInstance{}, nativeClearSeq: map[string]uint64{},
+		revokedInstanceGens: map[string]map[string]uint64{}, lastPanelMounts: map[string]panelMountIdentity{},
 		termRelays: map[termRelayKey]*ptyRelay{}, surfaceOverlays: map[string]surfaceOverlayState{},
 		surfaceOverlayGuards: map[string][]surfaceOverlayGuard{}, viewCache: map[viewCacheKey]any{},
 	}
@@ -79,11 +85,13 @@ type Manager struct {
 	lifeCtx               context.Context
 	lifeCancel            context.CancelFunc
 	nowFn                 func() time.Time
+	nativeSlotGraceDur    time.Duration
 	mu                    sync.RWMutex
 	st                    *managerState
 	uiNotif               uiNotifier
 	slotMetaVer           atomic.Uint64
 	nativeMountVer        atomic.Uint64
+	mountSeqAtomic        atomic.Uint64
 	onPanelMetaInvalidate atomic.Pointer[func()]
 }
 
@@ -102,47 +110,35 @@ func (m *Manager) BindProtocol() {
 // HasRuntime 报告管理器是否已注入外部插件运行时门面。
 func (m *Manager) HasRuntime() bool { return m != nil && m.cfg.Runtime != nil }
 
-// ClearNativeMounts 在插件实例意外退出或空闲回收后清理其原生槽位与宿主原生视图挂载去重标记，使可见槽位自动重新触发 MountUI。
-func (m *Manager) ClearNativeMounts(pluginID string) {
-	if m == nil || m.st == nil || pluginID == "" {
-		return
+// ActiveCounts 返回当前总活跃数、卡片池活跃数与面板池活跃数。
+func (m *Manager) ActiveCounts() (total, cards, panels int) {
+	if m == nil || m.st == nil {
+		return 0, 0, 0
 	}
-	var cancelled []context.CancelFunc
-	var stoppedRelays []*ptyRelay
-	m.mu.Lock()
-	clearedMounts := clearPluginNativeMountsLocked(m.st, pluginID)
-	changed := clearedMounts
-	if clearedMounts {
-		m.nativeMountVer.Add(1)
+	type activeEntry struct {
+		handle WebViewHandle
+		isCard bool
 	}
-	for id, inst := range m.st.nativeInstances {
-		if inst != nil && inst.pluginID == pluginID {
-			if inst.mountCancel != nil {
-				cancelled = append(cancelled, inst.mountCancel)
-			}
-			closeNativeSubscribersLocked(inst)
-			inst.pendingEvents = nil
-			inst.readyEvents = nil
-			delete(m.st.nativeInstances, id)
-			clearSurfaceGesturesLocked(m.st, id)
-			changed = true
+	m.mu.RLock()
+	entries := make([]activeEntry, 0, len(m.st.instances))
+	for _, inst := range m.st.instances {
+		if inst != nil && inst.handle != nil {
+			entries = append(entries, activeEntry{handle: inst.handle, isCard: isCardSlot(inst.desc.Slot)})
 		}
 	}
-	if clearPluginOverlaysLocked(m.st, pluginID) {
-		changed = true
+	m.mu.RUnlock()
+	for _, e := range entries {
+		if e.handle.IsDestroyed() {
+			continue
+		}
+		total++
+		if e.isCard {
+			cards++
+		} else {
+			panels++
+		}
 	}
-	clearPluginViewCacheLocked(m.st, pluginID)
-	stoppedRelays = detachPluginTermRelaysLocked(m.st, pluginID)
-	m.mu.Unlock()
-	for _, rl := range stoppedRelays {
-		rl.stop()
-	}
-	for _, cancel := range cancelled {
-		cancel()
-	}
-	if changed {
-		m.invalidate()
-	}
+	return total, cards, panels
 }
 
 func (m *Manager) now() time.Time {
@@ -234,10 +230,11 @@ func (m *Manager) AuthorizeCallerPage(pluginID, surfaceID string, caller *mygo.P
 	return !handle.IsDestroyed()
 }
 
-// HandleBridgeCall 处理隔离页面发往 /__plume_bridge 的结构化桥接请求，先强校验页面归属再按动作路由。
+// HandleBridgeCall 处理隔离页面发往 /__plume_bridge 的结构化桥接请求，先强校验页面归属并锁定精确挂载实例再路由。
 func (m *Manager) HandleBridgeCall(ctx context.Context, pluginID, surfaceID string, caller *mygo.Page, req BridgeRequest) (json.RawMessage, error) {
 	pluginID, surfaceID = strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID)
-	if !m.AuthorizeCallerPage(pluginID, surfaceID, caller) {
+	authInst, ok := m.authorizeCallerInstance(pluginID, surfaceID, caller)
+	if !ok {
 		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "unauthorized caller page")
 	}
 	if ctx == nil {
@@ -246,7 +243,7 @@ func (m *Manager) HandleBridgeCall(ctx context.Context, pluginID, surfaceID stri
 	sid := m.resolveSessionID(surfaceID, req.SessionID)
 	switch strings.TrimSpace(req.Kind) {
 	case "remote.call":
-		return m.handleRemoteCall(ctx, pluginID, surfaceID, sid, req)
+		return m.handleRemoteCall(ctx, pluginID, surfaceID, sid, caller, authInst, req)
 	case "settings.get":
 		return m.handleKVBridge(ctx, pluginID, pluginapi.CapSettingsRead, "all", sid, req.Key, nil)
 	case "settings.set":
@@ -315,7 +312,9 @@ func (m *Manager) resolveSessionID(surfaceID, reqSessionID string) string {
 	return ""
 }
 
-func (m *Manager) handleRemoteCall(ctx context.Context, pluginID, surfaceID, sid string, req BridgeRequest) (json.RawMessage, error) {
+func (m *Manager) handleRemoteCall(
+	ctx context.Context, pluginID, surfaceID, sid string, caller *mygo.Page, authInst *surfaceInstance, req BridgeRequest,
+) (json.RawMessage, error) {
 	if m.cfg.Runtime == nil {
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "plugin runtime unavailable")
 	}
@@ -328,7 +327,7 @@ func (m *Manager) handleRemoteCall(ctx context.Context, pluginID, surfaceID, sid
 	} else if !json.Valid(args) {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "remote.call args must be valid JSON")
 	}
-	instGen, mountSeq, _, err := m.WaitSurfaceIdentity(ctx, pluginID, surfaceID)
+	instGen, mountSeq, err := m.waitAuthorizedInstanceIdentity(ctx, pluginID, surfaceID, caller, authInst)
 	if err != nil {
 		return nil, err
 	}

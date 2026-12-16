@@ -1,4 +1,4 @@
-// Plume v2 插件清单 Ed25519 签名验证、来源分流双轨信任核验与严格签名解析。
+// Plume v2 插件清单 Ed25519 签名验证、来源分流信任核验与严格签名解析。
 package trust
 
 import (
@@ -26,8 +26,6 @@ const (
 	// DevAllowUnsignedEnv 仅在 plumeplugindev 构建标签下生效的开发未签环境变量名。
 	DevAllowUnsignedEnv = "PLUME_ALLOW_UNSIGNED_PLUGINS"
 
-	directExecutionUntrustedMsg = "direct execution requires official signature or explicit local trust"
-
 	// minEnginePluginAPIMinor 是宿主启用统一审批契约并移除 procstdio.ProtectedDirs 后，
 	// 外部引擎插件所需的最低协议次版本（2.3）。
 	minEnginePluginAPIMinor uint16 = 3
@@ -41,16 +39,14 @@ type SignatureFile struct {
 }
 
 // TrustedKey 描述宿主独立受信公钥表中的单条发布方密钥与授权边界。
-// AllowReservedPlume 与 AllowDirectExecution 仅由编译期内置或构建期注入的官方密钥持有，
-// 分别用于授权市场包合法占用保留命名空间 plume.* 与授权可信插件以直跑模式运行。
+// AllowReservedPlume 仅由编译期内置或构建期注入的官方密钥持有，用于授权市场包合法占用保留命名空间 plume.*。
 type TrustedKey struct {
-	KeyID                string
-	PublicKey            ed25519.PublicKey
-	AllowedIDs           []string
-	AllowedPrefixes      []string
-	Revoked              bool
-	AllowReservedPlume   bool
-	AllowDirectExecution bool
+	KeyID              string
+	PublicKey          ed25519.PublicKey
+	AllowedIDs         []string
+	AllowedPrefixes    []string
+	Revoked            bool
+	AllowReservedPlume bool
 }
 
 func (k TrustedKey) allowsPluginID(id string) bool {
@@ -77,30 +73,25 @@ func (k TrustedKey) allowsPluginID(id string) bool {
 	return false
 }
 
-// TrustPolicy 描述宿主验签与本地指纹信任策略。空 Keys 在常规市场分发轨道下一律拒绝。
+// TrustPolicy 描述宿主市场插件验签策略。空 Keys 在常规市场分发轨道下一律拒绝。
 type TrustPolicy struct {
 	Keys             []TrustedKey
 	AllowUnsignedDev bool
-	LocalTrust       *LocalTrustStore
 }
 
-// VerifiedManifest 是通过 v2 清单解析、签名或本地指纹信任校验及资产完整性核验的结果。
+// VerifiedManifest 是通过 v2 清单解析、签名或本地目录默认信任及资产完整性核验的结果。
 type VerifiedManifest struct {
 	Manifest                pluginapi.Manifest
 	ManifestSHA256          string
 	KeyID                   string
 	Unsigned                bool
 	LocalTrusted            bool
-	LocalDevMode            bool
 	ReservedPlumeAuthorized bool
-	Execution               pluginapi.ExecutionMode
-	TrustSource             TrustSource
-	DirectAuthorized        bool
 	UIAssetsDigest          string
 	ArtifactSHA256          string
 }
 
-// Verifier 使用标准库 Ed25519、SHA-256 与本地指纹表校验 v2 插件来源与完整性。
+// Verifier 使用标准库 Ed25519 与 SHA-256 校验 v2 插件来源与完整性。
 type Verifier struct{}
 
 // NewVerifier 创建无状态的 v2 插件验签器。
@@ -129,16 +120,11 @@ func (Verifier) verifySignedWithReservedPolicy(rawManifest []byte, signature []b
 		return VerifiedManifest{}, err
 	}
 	manifestSHA := sha256HexBytes(rawManifest)
-	execMode := manifest.EffectiveExecution()
 
 	if signature == nil {
 		if isReservedPlume {
 			// 因为保留命名空间 plume.* 绝不允许未签名（含 plumeplugindev 开发未签）放行，所以直接返回 CodeInvalidManifest。
 			return VerifiedManifest{}, pluginapi.NewError(pluginapi.CodeInvalidManifest, "external plugin must not claim reserved plume.* namespace")
-		}
-		if execMode == pluginapi.ExecutionDirect {
-			// 因为直跑模式绝不允许靠未签名开发开关或市场未签名放行，也不静默降级为沙箱，所以直接拒绝。
-			return VerifiedManifest{}, pluginapi.NewError(pluginapi.CodeUntrusted, directExecutionUntrustedMsg)
 		}
 		if isDevUnsignedAllowed(policy) {
 			if err := checkEnginePluginMinAPI(manifest); err != nil {
@@ -148,8 +134,6 @@ func (Verifier) verifySignedWithReservedPolicy(rawManifest []byte, signature []b
 				Manifest:       manifest,
 				ManifestSHA256: manifestSHA,
 				Unsigned:       true,
-				Execution:      execMode,
-				TrustSource:    TrustSourceSandboxDefault,
 			}, nil
 		}
 		return VerifiedManifest{}, pluginapi.NewError(pluginapi.CodeUntrusted, "missing manifest.sig")
@@ -167,16 +151,6 @@ func (Verifier) verifySignedWithReservedPolicy(rawManifest []byte, signature []b
 		}
 		reservedAuthorized = true
 	}
-	trustSource := TrustSourceSandboxDefault
-	directAuthorized := false
-	if execMode == pluginapi.ExecutionDirect {
-		// 因为带签名直跑仅向持有 AllowDirectExecution 的官方根密钥开放，且绝不静默降级为沙箱运行，所以缺权直接拒绝。
-		if !matched.AllowDirectExecution {
-			return VerifiedManifest{}, pluginapi.NewError(pluginapi.CodeUntrusted, directExecutionUntrustedMsg)
-		}
-		trustSource = TrustSourceOfficialKey
-		directAuthorized = true
-	}
 	if err := checkEnginePluginMinAPI(manifest); err != nil {
 		return VerifiedManifest{}, err
 	}
@@ -186,17 +160,13 @@ func (Verifier) verifySignedWithReservedPolicy(rawManifest []byte, signature []b
 		KeyID:                   matched.KeyID,
 		Unsigned:                false,
 		ReservedPlumeAuthorized: reservedAuthorized,
-		Execution:               execMode,
-		TrustSource:             trustSource,
-		DirectAuthorized:        directAuthorized,
 	}, nil
 }
 
-// VerifyForOrigin 按插件来源分流执行 v2 清单解析、当前平台目标产物与 UI 资产核验及双轨信任校验。
-// OriginMarket 强制 Ed25519 签名（沙箱模式仅开发标签+环境变量允许缺失签名，直跑模式强制官方 AllowDirectExecution 签名，坏签永不放行）；
-// OriginLocal 与 OriginEnvPath 带签名走 Keyring（坏签永不放行；直跑模式须官方 AllowDirectExecution）；
-// 无签名沙箱模式保持 OriginLocal 免审批与 OriginEnvPath 核验 policy.LocalTrust；
-// 无签名直跑模式（含 OriginLocal 与 OriginEnvPath）强制命中 policy.LocalTrust 且 AllowDirect && !DevMode，否则挂起待用户审阅。
+// VerifyForOrigin 按插件来源分流执行 v2 清单解析、当前平台目标产物与 UI 资产核验及信任校验。
+// OriginMarket 强制 Ed25519 签名（仅开发标签+环境变量允许缺失签名，坏签永不放行）；
+// OriginLocal 与 OriginEnvPath 带 manifest.sig 时走严格 Keyring 验签（坏签永不放行），
+// 无签名时在完成清单、最低协议版本与磁盘资产 SHA-256 校验后默认信任。
 func (v Verifier) VerifyForOrigin(origin PluginOrigin, dirPath string, rawManifest, signature []byte, policy TrustPolicy) (VerifiedManifest, error) {
 	return v.verifyForOriginWithTarget(origin, dirPath, rawManifest, signature, policy, CurrentPlatform())
 }
@@ -233,48 +203,14 @@ func (v Verifier) verifyForOriginWithTarget(origin PluginOrigin, dirPath string,
 		if err := checkEnginePluginMinAPI(manifest); err != nil {
 			return VerifiedManifest{}, err
 		}
-		execMode := manifest.EffectiveExecution()
-		partial := VerifiedManifest{
+		// <DataDir>/local-plugins 与 PLUME_PLUGIN_PATHS 下的无签名插件默认信任，仍强制核验产物与 UI 资产完整性。
+		verified := VerifiedManifest{
 			Manifest:       manifest,
 			ManifestSHA256: sha256HexBytes(rawManifest),
 			Unsigned:       true,
-			Execution:      execMode,
+			LocalTrusted:   true,
 		}
-		if execMode == pluginapi.ExecutionSandbox {
-			partial.TrustSource = TrustSourceSandboxDefault
-		}
-		partial, err = verifyDiskAssetsInto(dirPath, partial, target)
-		if err != nil {
-			return VerifiedManifest{}, err
-		}
-		if origin == OriginLocal && execMode == pluginapi.ExecutionSandbox {
-			// <DataDir>/local-plugins 目录下的无签名沙箱本地插件通过完整性核验后直接信任并允许热更新。
-			partial.LocalTrusted = true
-			partial.LocalDevMode = true
-			return partial, nil
-		}
-		if policy.LocalTrust == nil {
-			return partial, pluginapi.NewError(pluginapi.CodeUntrusted, LocalTrustReasonRequired)
-		}
-		rec, err := policy.LocalTrust.Verify(manifest.ID, dirPath, partial.ManifestSHA256, partial.ArtifactSHA256, partial.UIAssetsDigest)
-		if err != nil {
-			return partial, err
-		}
-		if execMode == pluginapi.ExecutionDirect {
-			// 因为无签名本地直跑必须具备显式 AllowDirect 且非 DevMode 的完整指纹授权，所以仅有沙箱授权记录时须挂起待用户审阅。
-			if !rec.AllowDirect || rec.DevMode {
-				return partial, pluginapi.NewError(pluginapi.CodeUntrusted, LocalTrustReasonRequired)
-			}
-			partial.LocalTrusted = true
-			partial.LocalDevMode = false
-			partial.TrustSource = TrustSourceLocalFingerprint
-			partial.DirectAuthorized = true
-			return partial, nil
-		}
-		partial.LocalTrusted = true
-		partial.LocalDevMode = rec.DevMode
-		partial.TrustSource = TrustSourceSandboxDefault
-		return partial, nil
+		return verifyDiskAssetsInto(dirPath, verified, target)
 
 	default:
 		return VerifiedManifest{}, pluginapi.NewError(pluginapi.CodeUntrusted, fmt.Sprintf("unsupported plugin origin %q", origin))
@@ -459,29 +395,12 @@ func isDevUnsignedAllowed(policy TrustPolicy) bool {
 	return devUnsignedBuildEnabled && policy.AllowUnsignedDev && os.Getenv(DevAllowUnsignedEnv) == "1"
 }
 
-// IsPolicyTrustingManifest 检查已暂存的旧沙箱映像签名身份在当前策略下是否仍然受信且未被撤销。
+// IsPolicyTrustingManifest 检查已暂存的市场映像签名身份在当前策略下是否仍然受信且未被撤销。
 // 对保留命名空间 plume.* 强制要求非未签且匹配密钥仍持有 AllowReservedPlume。
 func IsPolicyTrustingManifest(policy TrustPolicy, keyID, pluginID string, unsigned bool) bool {
-	return isPolicyTrustingManifest(policy, keyID, pluginID, unsigned, pluginapi.ExecutionSandbox)
-}
-
-// IsPolicyTrustingDirectManifest 检查已暂存的直跑映像签名身份在当前策略下是否仍然受信、未被吊销，
-// 且匹配密钥仍持有 AllowDirectExecution（直跑映像绝不接受未签名放行；保留命名空间 plume.* 同时校验 AllowReservedPlume）。
-func IsPolicyTrustingDirectManifest(policy TrustPolicy, keyID, pluginID string, unsigned bool) bool {
-	return isPolicyTrustingManifest(policy, keyID, pluginID, unsigned, pluginapi.ExecutionDirect)
-}
-
-func isPolicyTrustingManifest(policy TrustPolicy, keyID, pluginID string, unsigned bool, execution pluginapi.ExecutionMode) bool {
-	if execution == "" {
-		execution = pluginapi.ExecutionSandbox
-	}
-	if !pluginapi.ValidExecutionMode(execution) {
-		return false
-	}
-	requireDirect := execution == pluginapi.ExecutionDirect
 	isReserved := pluginapi.IsBuiltinNamespace(pluginID)
 	if unsigned {
-		if isReserved || requireDirect {
+		if isReserved {
 			return false
 		}
 		return isDevUnsignedAllowed(policy)
@@ -493,9 +412,6 @@ func isPolicyTrustingManifest(policy TrustPolicy, keyID, pluginID string, unsign
 		k := &policy.Keys[i]
 		if k.KeyID == keyID {
 			if isReserved && !k.AllowReservedPlume {
-				return false
-			}
-			if requireDirect && !k.AllowDirectExecution {
 				return false
 			}
 			return !k.Revoked && len(k.PublicKey) == ed25519.PublicKeySize &&
@@ -514,15 +430,6 @@ func VerifySignatureSyntax(raw []byte) (SignatureFile, error) {
 func sha256HexBytes(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
-}
-
-// IsLocalTrustPendingErr 报告 err 是否表示本地插件格式与资产完整但尚待用户审阅或摘要变更需重新审批。
-func IsLocalTrustPendingErr(err error) bool {
-	var perr *pluginapi.Error
-	if !errors.As(err, &perr) || perr.Code != pluginapi.CodeUntrusted {
-		return false
-	}
-	return perr.Message == LocalTrustReasonRequired || perr.Message == LocalTrustReasonDigestChanged
 }
 
 func parseStrictSignatureFile(raw []byte) (SignatureFile, error) {

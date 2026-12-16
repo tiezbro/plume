@@ -287,7 +287,7 @@ func TestTopRightMetersPlacedLeftOfEnvironmentToggle(t *testing.T) {
 			Rings:    []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 90}},
 		},
 	}
-	h.app.sidebar.rail.RailMeters = func() []state.RailMeterItem { return meters }
+	h.app.sidebar.rail.RailMeters = func() []stateplugins.RailMeterItem { return meters }
 	h.notifyAll()
 
 	sess := seedTestSession(t, h, "顶栏环位置校验", []llm.Message{

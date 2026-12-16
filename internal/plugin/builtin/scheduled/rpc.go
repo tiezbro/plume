@@ -50,7 +50,7 @@ func (s *scheduledService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCR
 	case rpcMethodList:
 		return s.handleListRPC(ctx, targetHost)
 	case rpcMethodSave:
-		return s.handleSaveRPC(ctx, req.Args, targetHost)
+		return s.handleSaveRPC(ctx, req.SurfaceID, req.Args, targetHost)
 	case rpcMethodRemove:
 		return s.handleRemoveRPC(ctx, req.Args, targetHost)
 	case rpcMethodRunNow:
@@ -60,7 +60,7 @@ func (s *scheduledService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCR
 	case rpcMethodMarkSeen:
 		return s.handleMarkSeenRPC(ctx, req.Args, targetHost)
 	case rpcMethodMarkAllSeen:
-		return s.handleMarkAllSeenRPC(ctx, targetHost)
+		return s.handleMarkAllSeenRPC(ctx, req.SurfaceID, targetHost)
 	case rpcMethodOpenSession:
 		return s.handleOpenSessionRPC(ctx, req, targetHost)
 	case rpcMethodSlotInvoke:
@@ -72,14 +72,14 @@ func (s *scheduledService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCR
 
 func (s *scheduledService) handleListRPC(ctx context.Context, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
 	// 因为 scheduled.list 是纯读快照操作，所以绝不触发新一轮 scheduled.changed 通知以防刷新死循环。
-	tasks, _, err := s.refreshAndSync(ctx, host, false)
+	tasks, nowMs, _, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	return s.encodeSnapshotResponse(ctx, host, tasks, true)
+	return s.encodeSnapshotResponse(ctx, host, tasks, nowMs, true)
 }
 
-func (s *scheduledService) handleSaveRPC(ctx context.Context, rawArgs json.RawMessage, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
+func (s *scheduledService) handleSaveRPC(ctx context.Context, surfaceID string, rawArgs json.RawMessage, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
 	if host == nil {
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
@@ -87,24 +87,41 @@ func (s *scheduledService) handleSaveRPC(ctx context.Context, rawArgs json.RawMe
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	if !saveReq.MarkAllSeen && !saveReq.MarkSeen && saveReq.ToggleEnabled == nil {
-		if err := ValidateScheduledTask(&saveReq.Task); err != nil {
-			return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
+	if saveReq.MarkAllSeen {
+		tasks, markedCount, err := s.markAllSeenAndSync(ctx, host, false, surfaceID)
+		if err != nil {
+			return pluginapi.UIRPCResponse{}, err
 		}
+		return s.encodeMutationResponse(host, map[string]any{
+			"markedCount": markedCount,
+			"tasks":       nonNilTasks(tasks),
+		})
 	}
+	if saveReq.MarkSeen && saveReq.ToggleEnabled == nil {
+		res, tasks, err := s.markTaskSeenAndSync(ctx, host, saveReq.Task.ID, "")
+		if err != nil {
+			return pluginapi.UIRPCResponse{}, err
+		}
+		return s.encodeMutationResponse(host, map[string]any{
+			"task":        pickSyncedTask(tasks, res.Task),
+			"markedCount": res.MarkedCount,
+			"tasks":       nonNilTasks(tasks),
+		})
+	}
+	// 定时计划的最终校验、归一化与 NextRunAt 计算统一交由宿主常驻调度器裁决。
 	res, err := host.Wakeups().SaveTask(ctx, saveReq)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	tasks, changed, err := s.refreshAndSync(ctx, host, false)
+	tasks, _, changed, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	if changed || (!saveReq.MarkAllSeen && !saveReq.MarkSeen) || res.MarkedCount > 0 {
-		s.notifyMountedPagesChanged(ctx, host)
+	if changed || !saveReq.MarkSeen || res.MarkedCount > 0 {
+		s.notifyMountedPagesChanged(ctx, host, "")
 	}
 	return s.encodeMutationResponse(host, map[string]any{
-		"task":        res.Task,
+		"task":        pickSyncedTask(tasks, res.Task),
 		"markedCount": res.MarkedCount,
 		"tasks":       nonNilTasks(tasks),
 	})
@@ -122,11 +139,11 @@ func (s *scheduledService) handleRemoveRPC(ctx context.Context, rawArgs json.Raw
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	tasks, _, err := s.refreshAndSync(ctx, host, false)
+	tasks, _, _, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	s.notifyMountedPagesChanged(ctx, host)
+	s.notifyMountedPagesChanged(ctx, host, "")
 	return s.encodeMutationResponse(host, map[string]any{
 		"ok":     res.OK,
 		"taskId": res.TaskID,
@@ -146,13 +163,13 @@ func (s *scheduledService) handleRunNowRPC(ctx context.Context, rawArgs json.Raw
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	tasks, _, err := s.refreshAndSync(ctx, host, false)
+	tasks, _, _, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	s.notifyMountedPagesChanged(ctx, host)
+	s.notifyMountedPagesChanged(ctx, host, "")
 	return s.encodeMutationResponse(host, map[string]any{
-		"task":      res.Task,
+		"task":      pickSyncedTask(tasks, res.Task),
 		"sessionId": res.SessionID,
 		"tasks":     nonNilTasks(tasks),
 	})
@@ -178,51 +195,29 @@ func (s *scheduledService) handleCheckDueRPC(ctx context.Context, rawArgs json.R
 }
 
 func (s *scheduledService) handleMarkSeenRPC(ctx context.Context, rawArgs json.RawMessage, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
-	if host == nil {
-		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
-	}
 	taskID, err := parseTaskIDArg(rawArgs)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	res, err := host.Wakeups().SaveTask(ctx, pluginapi.ScheduledTaskSaveRequest{
-		Task:     pluginapi.ScheduledTask{ID: taskID},
-		MarkSeen: true,
-	})
+	res, tasks, err := s.markTaskSeenAndSync(ctx, host, taskID, "")
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
-	}
-	tasks, changed, err := s.refreshAndSync(ctx, host, false)
-	if err != nil {
-		return pluginapi.UIRPCResponse{}, err
-	}
-	if res.MarkedCount > 0 || changed {
-		s.notifyMountedPagesChanged(ctx, host)
 	}
 	return s.encodeMutationResponse(host, map[string]any{
-		"task":        res.Task,
+		"task":        pickSyncedTask(tasks, res.Task),
 		"markedCount": res.MarkedCount,
 		"tasks":       nonNilTasks(tasks),
 	})
 }
 
-func (s *scheduledService) handleMarkAllSeenRPC(ctx context.Context, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
-	if host == nil {
-		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
-	}
-	res, err := host.Wakeups().SaveTask(ctx, pluginapi.ScheduledTaskSaveRequest{MarkAllSeen: true})
+func (s *scheduledService) handleMarkAllSeenRPC(ctx context.Context, surfaceID string, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
+	// 发起本次标已读的页面会直接消费返回体中的最新 tasks，排除该页面避免回弹触发二次 scheduled.list。
+	tasks, markedCount, err := s.markAllSeenAndSync(ctx, host, false, surfaceID)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
-	}
-	tasks, changed, err := s.refreshAndSync(ctx, host, false)
-	if err != nil {
-		return pluginapi.UIRPCResponse{}, err
-	}
-	if res.MarkedCount > 0 || changed {
-		s.notifyMountedPagesChanged(ctx, host)
 	}
 	return s.encodeMutationResponse(host, map[string]any{
-		"markedCount": res.MarkedCount,
+		"markedCount": markedCount,
 		"tasks":       nonNilTasks(tasks),
 	})
 }
@@ -261,26 +256,50 @@ func (s *scheduledService) handleOpenSessionRPC(ctx context.Context, req plugina
 		return pluginapi.UIRPCResponse{}, err
 	}
 
-	taskID := strings.TrimSpace(args.TaskID)
-	if taskID == "" {
-		s.mu.Lock()
-		for _, item := range s.tasks {
-			if item.UnseenFailure && strings.TrimSpace(item.LastSessionID) == sessionID {
-				taskID = item.ID
-				break
+	// 同时覆盖显式传入的 taskId 与共享同一 sessionID 的全部未看失败任务，保持契约对称。
+	targetTaskIDs := s.unseenTaskIDsForSession(sessionID)
+	if taskID := strings.TrimSpace(args.TaskID); taskID != "" {
+		if needSave, _ := s.shouldMarkTaskSeenLocally(taskID); needSave {
+			already := false
+			for _, id := range targetTaskIDs {
+				if id == taskID {
+					already = true
+					break
+				}
+			}
+			if !already {
+				targetTaskIDs = append(targetTaskIDs, taskID)
 			}
 		}
-		s.mu.Unlock()
 	}
-	if taskID != "" {
-		if res, err := host.Wakeups().SaveTask(ctx, pluginapi.ScheduledTaskSaveRequest{
-			Task:     pluginapi.ScheduledTask{ID: taskID},
-			MarkSeen: true,
-		}); err == nil {
-			// 会话已成功打开且标已读落盘，快照刷新失败不影响已完成的跳转响应。
-			_, changed, _ := s.refreshAndSync(ctx, host, false)
-			if res.MarkedCount > 0 || changed {
-				s.notifyMountedPagesChanged(ctx, host)
+	if len(targetTaskIDs) > 0 {
+		updated := make([]pluginapi.ScheduledTask, 0, len(targetTaskIDs))
+		markedAny := false
+		for _, tid := range targetTaskIDs {
+			res, err := host.Wakeups().SaveTask(ctx, pluginapi.ScheduledTaskSaveRequest{
+				Task:     pluginapi.ScheduledTask{ID: tid},
+				MarkSeen: true,
+			})
+			if err != nil {
+				continue
+			}
+			if res.Task.ID != "" {
+				updated = append(updated, res.Task)
+			}
+			if res.MarkedCount > 0 {
+				markedAny = true
+			}
+		}
+		if len(updated) > 0 {
+			// 会话已成功打开且标已读落盘，原地更新本地快照同步提醒条与角标，不再触发全量 ListTasks。
+			_, changed, matched := s.applyMarkedSeenTasksLocally(updated)
+			if !matched {
+				_, _, changed, _ = s.refreshAndSync(ctx, host, false)
+			} else {
+				_ = s.syncNativeUIAndBadge(ctx, host, false)
+			}
+			if markedAny || changed {
+				s.notifyMountedPagesChanged(ctx, host, req.SurfaceID)
 			}
 		}
 	}
@@ -331,7 +350,7 @@ func (s *scheduledService) handleSlotInvokeRPC(ctx context.Context, req pluginap
 				return pluginapi.UIRPCResponse{}, err
 			}
 		} else {
-			_, _, _ = s.refreshAndSync(ctx, host, false)
+			_, _, _, _ = s.refreshAndSync(ctx, host, false)
 		}
 		return encodeJSONResult(map[string]any{"ok": true, "actionId": actionID, "pageId": RailPageID})
 	case actionCheckDue, "check":
@@ -352,7 +371,7 @@ func (s *scheduledService) handleSlotInvokeRPC(ctx context.Context, req pluginap
 			s.mu.Lock()
 			s.focusTaskID = focusID
 			s.mu.Unlock()
-			s.notifyMountedPagesChanged(ctx, host)
+			s.notifyMountedPagesChanged(ctx, host, "")
 		}
 		return encodeJSONResult(map[string]any{"ok": true, "actionId": actionID, "focusTaskId": focusID})
 	case "refresh", "":
@@ -361,11 +380,11 @@ func (s *scheduledService) handleSlotInvokeRPC(ctx context.Context, req pluginap
 			s.focusTaskID = focusID
 			s.mu.Unlock()
 		}
-		tasks, _, err := s.refreshAndSync(ctx, host, false)
+		tasks, nowMs, _, err := s.refreshAndSync(ctx, host, false)
 		if err != nil {
 			return pluginapi.UIRPCResponse{}, err
 		}
-		return s.encodeSnapshotResponse(ctx, host, tasks, false)
+		return s.encodeSnapshotResponse(ctx, host, tasks, nowMs, false)
 	default:
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown slot.invoke actionId %q", actionID))
 	}
@@ -375,11 +394,11 @@ func (s *scheduledService) encodeSnapshotResponse(
 	ctx context.Context,
 	host *pluginsdk.Host,
 	tasks []pluginapi.ScheduledTask,
+	nowMs int64,
 	consumeFocus bool,
 ) (pluginapi.UIRPCResponse, error) {
 	s.mu.Lock()
 	unseen := s.unseenCount
-	nowMs := s.serverNowMs
 	focusID := s.focusTaskID
 	if consumeFocus {
 		s.focusTaskID = ""
@@ -407,7 +426,6 @@ func (s *scheduledService) encodeSnapshotResponse(
 func (s *scheduledService) encodeMutationResponse(host *pluginsdk.Host, payload map[string]any) (pluginapi.UIRPCResponse, error) {
 	s.mu.Lock()
 	payload["unseenFailureCount"] = s.unseenCount
-	payload["serverNowUnixMs"] = s.serverNowMs
 	s.mu.Unlock()
 	payload["locale"] = s.currentLocale(host)
 	return encodeJSONResult(payload)

@@ -159,6 +159,62 @@ func (st *browserSettingsState) commitCustomSearchURL(raw string) {
 	})
 }
 
+func (st *browserSettingsState) callBookmarksRPC(
+	req map[string]any,
+	readOnly bool,
+	onSuccess func([]browserBookmark, uint64),
+	onError func(error),
+) {
+	if st.disposed || st.view.Call == nil {
+		return
+	}
+	args, err := json.Marshal(req)
+	if err != nil {
+		if onError != nil {
+			onError(err)
+		}
+		return
+	}
+	var readGen uint64
+	if readOnly {
+		st.bookmarksGen++
+		readGen = st.bookmarksGen
+	}
+	st.view.Call(panelRPCBookmarks, args, func(raw json.RawMessage, callErr error) {
+		if st.disposed {
+			return
+		}
+		if readOnly && readGen != st.bookmarksGen {
+			return
+		}
+		if callErr != nil {
+			if onError != nil {
+				onError(callErr)
+			}
+			return
+		}
+		var resp struct {
+			Version   uint64            `json:"version,omitempty"`
+			Bookmarks []browserBookmark `json:"bookmarks"`
+		}
+		if decErr := json.Unmarshal(raw, &resp); decErr != nil {
+			if onError != nil {
+				onError(decErr)
+			}
+			return
+		}
+		if onSuccess != nil {
+			onSuccess(resp.Bookmarks, resp.Version)
+		}
+	})
+}
+
+func (st *browserSettingsState) loadBookmarks() {
+	st.callBookmarksRPC(map[string]any{"op": "list"}, true, func(got []browserBookmark, ver uint64) {
+		st.applyBookmarks(got, ver, false)
+	}, nil)
+}
+
 func (st *browserSettingsState) addBookmark() {
 	titleDraft := strings.TrimSpace(st.newBookmarkTitleSig.Peek())
 	urlDraft := strings.TrimSpace(st.newBookmarkURLSig.Peek())
@@ -168,21 +224,18 @@ func (st *browserSettingsState) addBookmark() {
 	}
 	st.bookmarkErrSig.Set("")
 	st.clearNotice()
-	title := titleDraft
-	if title == "" {
-		title = urlDraft
-	}
-	st.callSettingsRPC(pluginapi.WebBrowserSettingsRequest{
-		Op: "add_bookmark",
-		Bookmark: &pluginapi.BrowserBookmarkView{
-			Title: title,
+	// 留空标题直接透传给后端，确保已存在书签保留原自定义标题、新建书签由后端回退为 URL。
+	st.callBookmarksRPC(map[string]any{
+		"op": "add",
+		"bookmark": browserBookmark{
+			Title: titleDraft,
 			URL:   urlDraft,
 		},
-	}, func(got pluginapi.BrowserSettingsView) {
+	}, false, func(got []browserBookmark, ver uint64) {
 		st.newBookmarkTitleSig.Set("")
 		st.newBookmarkURLSig.Set("")
 		st.bookmarkErrSig.Set("")
-		st.applyAuthoritative(got)
+		st.applyBookmarks(got, ver, true)
 	}, func(err error) {
 		st.bookmarkErrSig.Set(err.Error())
 	})
@@ -194,11 +247,11 @@ func (st *browserSettingsState) removeBookmark(key string) {
 		return
 	}
 	st.clearNotice()
-	st.callSettingsRPC(pluginapi.WebBrowserSettingsRequest{
-		Op:          "remove_bookmark",
-		BookmarkKey: trimmed,
-	}, func(got pluginapi.BrowserSettingsView) {
-		st.applyAuthoritative(got)
+	st.callBookmarksRPC(map[string]any{
+		"op":          "remove",
+		"bookmarkKey": trimmed,
+	}, false, func(got []browserBookmark, ver uint64) {
+		st.applyBookmarks(got, ver, true)
 	}, func(err error) {
 		st.setNotice(feedback.NoticeDanger, err.Error())
 	})

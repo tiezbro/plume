@@ -1,5 +1,5 @@
 // helpers.go 提供内置浏览器纯数据模型与无副作用辅助逻辑（视口预设、检视格式化、动作脱敏、
-// 搜索引擎/书签清洗、重定向循环熔断判定、Favicon PNG 解码与页面内联脚本常量），零互斥锁且零 GUI 依赖。
+// 搜索引擎清洗、重定向循环熔断判定、Favicon PNG 解码与页面内联脚本常量），零互斥锁且零 GUI 依赖。
 package browserdata
 
 import (
@@ -152,13 +152,6 @@ func DecodeFaviconPNG(raw string) image.Image {
 	return img
 }
 
-// Bookmark 描述一条用户收藏的书签条目。
-type Bookmark struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	URL   string `json:"url"`
-}
-
 // BuiltinSearchEngines 返回内置浏览器预置搜索引擎列表（默认必应）。
 func BuiltinSearchEngines() []SearchEnginePreset {
 	return []SearchEnginePreset{
@@ -185,32 +178,6 @@ func SearchEngineLabel(id string) string {
 // BuiltinZoomPresets 返回设置页可选的默认缩放比例挡位。
 func BuiltinZoomPresets() []float64 {
 	return []float64{0.75, 0.9, 1.0, 1.1, 1.25, 1.5}
-}
-
-// NormalizeBookmarks 去重并截断书签列表。
-func NormalizeBookmarks(src []Bookmark, maxCount int) []Bookmark {
-	if len(src) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(src))
-	cleaned := make([]Bookmark, 0, min(len(src), maxCount))
-	for i, bm := range src {
-		u := strings.TrimSpace(bm.URL)
-		if u == "" {
-			continue
-		}
-		key := strings.ToLower(u)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		id := cmp.Or(strings.TrimSpace(bm.ID), fmt.Sprintf("bm-%d", i+1))
-		cleaned = append(cleaned, Bookmark{ID: id, Title: cmp.Or(strings.TrimSpace(bm.Title), u), URL: u})
-		if len(cleaned) >= maxCount {
-			break
-		}
-	}
-	return cleaned
 }
 
 // BuildSearchURL 根据当前搜索引擎 ID、自定义引擎列表与关键词生成合法搜索 URL。

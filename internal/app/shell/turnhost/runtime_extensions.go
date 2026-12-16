@@ -349,8 +349,6 @@ func marketOpsDeps(s *state.App, th *Host) marketops.Deps {
 		},
 		RefreshPlugins:      host.RefreshPlugins,
 		InspectLocalDir:     host.InspectLocalDir,
-		ApproveLocalTrust:   host.ApproveLocalTrust,
-		RevokeLocalTrust:    host.RevokeLocalTrust,
 		OnPluginUninstalled: host.OnPluginUninstalled,
 		SyncHubState:        func() { syncExtensionsHub(s) },
 	}

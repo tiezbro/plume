@@ -33,16 +33,85 @@ func isUntrustedBuiltinNamespaceSpoof(p pluginhost.PluginEntry) bool {
 	return !(p.Origin == pluginhost.OriginMarket && p.ReservedPlumeAuthorized)
 }
 
+func isPluginEntryActive(p pluginhost.PluginEntry) bool {
+	return !isUntrustedBuiltinNamespaceSpoof(p) && p.Status == pluginhost.StatusEnabled && !p.UserDisabled
+}
+
+// hasActiveCatalogDrift 比较宿主最新目录快照的活跃插件集合与 Runtime 已同步的 activePlugins 是否一致。
+func (rt *Runtime) hasActiveCatalogDrift() bool {
+	if rt == nil || rt.host == nil {
+		return false
+	}
+	cat := rt.host.List()
+	expectedActive := make(map[string]struct{}, len(cat.Plugins))
+	for _, p := range cat.Plugins {
+		if isPluginEntryActive(p) {
+			expectedActive[p.ID] = struct{}{}
+		}
+	}
+	rt.mu.RLock()
+	defer rt.mu.RUnlock()
+	if len(expectedActive) != len(rt.activePlugins) {
+		return true
+	}
+	for id := range expectedActive {
+		if _, ok := rt.activePlugins[id]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (rt *Runtime) syncSubsystems() {
 	rt.syncSubsystemsWithDisabled("")
+}
+
+type syncDeferredError struct {
+	op  string
+	err error
+}
+
+type syncProviderOp struct {
+	pluginID    string
+	register    bool
+	expectedSrc *extproviders.PluginProviderSource
+}
+
+type syncDeferredWork struct {
+	stops          []func()
+	errors         []syncDeferredError
+	engineChanged  []string
+	providerOps    []syncProviderOp
+	providerHubRef *extproviders.ProviderHub
+	mcpChanged     func()
+}
+
+type syncDispatchPlan struct {
+	deferred      syncDeferredWork
+	newlyDisabled []PluginDisabledEvent
+	onDisabled    func(PluginDisabledEvent)
+	onChanged     func()
 }
 
 func (rt *Runtime) syncSubsystemsWithDisabled(explicitDisabledID string) {
 	if rt == nil || rt.host == nil {
 		return
 	}
+	plan, _, _ := rt.commitSubsystemsState(explicitDisabledID, "")
+	rt.dispatchSyncPlan(plan)
+}
+
+func (rt *Runtime) commitSubsystemsState(explicitDisabledID, togglePID string) (syncDispatchPlan, uint64, func(string, bool)) {
+	if rt == nil || rt.host == nil {
+		return syncDispatchPlan{}, 0, nil
+	}
+	// 串行化全量子系统对账，并在派发任何宿主 RPC、实例停止或外部回调前释放 syncMu，彻底杜绝回调重入自锁。
+	rt.syncMu.Lock()
+	defer rt.syncMu.Unlock()
+
+	var deferred syncDeferredWork
 	cat := rt.host.List()
-	servicePlan := rt.reconcileServices(cat)
+	servicePlan := rt.reconcileServices(cat, &deferred)
 	cat = rt.host.List()
 
 	rt.mu.RLock()
@@ -50,6 +119,7 @@ func (rt *Runtime) syncSubsystemsWithDisabled(explicitDisabledID string) {
 	ha := rt.hookAdapter
 	ph := rt.providerHub
 	rt.mu.RUnlock()
+	deferred.providerHubRef = ph
 
 	seenIDs := make(map[string]struct{}, len(cat.Plugins))
 	nextActive := make(map[string]struct{}, len(cat.Plugins))
@@ -58,31 +128,110 @@ func (rt *Runtime) syncSubsystemsWithDisabled(explicitDisabledID string) {
 			continue
 		}
 		seenIDs[p.ID] = struct{}{}
-		active := p.Status == pluginhost.StatusEnabled && !p.UserDisabled
+		active := isPluginEntryActive(p)
 		if active {
 			nextActive[p.ID] = struct{}{}
 		}
-		rt.syncPluginSubsystems(p, active, br, ha, ph)
+		rt.syncPluginSubsystems(p, active, br, ha, ph, &deferred)
 	}
-	rt.pruneRemovedSubsystems(seenIDs, br, ha, ph)
+	rt.pruneRemovedSubsystems(seenIDs, br, ha, ph, &deferred)
 	rt.pruneRemovedToolLineOwners(seenIDs)
 	rt.pruneRemovedSkinOwners(seenIDs)
 	rt.pruneRemovedReplyTransformOwners(seenIDs)
 	rt.syncManifestResources(cat)
 
-	newlyDisabled, onDisabled, onChanged := rt.finishCatalogSyncState(seenIDs, nextActive, explicitDisabledID)
+	newlyDisabled, onDisabled, onChanged, toggleSeq, onStateChanged := rt.finishCatalogSyncState(seenIDs, nextActive, explicitDisabledID, togglePID)
 	// 先发布启用归属再启动 onStartup 处理器，防止其登记资源时看到旧的停用快照。
 	rt.scheduleServiceLifecycle(servicePlan.RestartOrder, len(servicePlan.Ready) > 0)
 	rt.catalogVersion.Add(1)
-	for _, id := range newlyDisabled {
-		rt.clearDynamicMCP(id)
-		if onDisabled != nil {
-			onDisabled(id)
+	for _, ev := range newlyDisabled {
+		if cb := rt.clearDynamicMCP(ev.PluginID); cb != nil {
+			deferred.mcpChanged = cb
 		}
 	}
-	if onChanged != nil {
-		onChanged()
+	return syncDispatchPlan{
+		deferred:      deferred,
+		newlyDisabled: newlyDisabled,
+		onDisabled:    onDisabled,
+		onChanged:     onChanged,
+	}, toggleSeq, onStateChanged
+}
+
+func (rt *Runtime) dispatchSyncPlan(plan syncDispatchPlan) {
+	rt.flushSyncDeferredWork(plan.deferred)
+	for _, ev := range plan.newlyDisabled {
+		if plan.onDisabled != nil && rt.PluginStateEpoch(ev.PluginID) == ev.StateEpoch && !rt.IsPluginEnabled(ev.PluginID) {
+			plan.onDisabled(ev)
+		}
 	}
+	if plan.onChanged != nil {
+		plan.onChanged()
+	}
+}
+
+func (rt *Runtime) flushSyncDeferredWork(deferred syncDeferredWork) {
+	for _, stopFn := range deferred.stops {
+		if stopFn != nil {
+			stopFn()
+		}
+	}
+	if deferred.mcpChanged != nil {
+		deferred.mcpChanged()
+	}
+	for _, item := range deferred.errors {
+		rt.reportError(item.op, item.err)
+	}
+	for _, pid := range deferred.engineChanged {
+		rt.notifyProvidersChanged(pid)
+	}
+	ph := deferred.providerHubRef
+	if ph == nil {
+		return
+	}
+	for _, op := range deferred.providerOps {
+		if op.register {
+			if !rt.isProviderPluginActive(op.pluginID) {
+				continue
+			}
+			src, err := ph.RegisterPlugin(op.pluginID)
+			if err != nil {
+				rt.reportError("provider register", err)
+				continue
+			}
+			// RegisterPlugin 期间会冷启动插件 RPC，若并发已被停用或撤销供应商声明则按精确指针条件注销。
+			if !rt.isProviderPluginActive(op.pluginID) {
+				rt.unregisterPluginProviderIfSource(ph, op.pluginID, src)
+				continue
+			}
+			rt.notifyProvidersChanged(op.pluginID)
+			continue
+		}
+		if rt.isProviderPluginActive(op.pluginID) {
+			continue
+		}
+		rt.unregisterPluginProviderIfSource(ph, op.pluginID, op.expectedSrc)
+		// 若在注销窗口内插件被并发重新启用，立即补回注册避免新启用源丢失。
+		if rt.isProviderPluginActive(op.pluginID) {
+			if _, err := ph.RegisterPlugin(op.pluginID); err != nil {
+				rt.reportError("provider register", err)
+			} else {
+				rt.notifyProvidersChanged(op.pluginID)
+			}
+		}
+	}
+}
+
+func (rt *Runtime) isProviderPluginActive(pluginID string) bool {
+	if !rt.IsPluginEnabled(pluginID) || rt.host == nil {
+		return false
+	}
+	cat := rt.host.List()
+	for _, p := range cat.Plugins {
+		if p.ID == pluginID {
+			return isPluginEntryActive(p) && p.Providers
+		}
+	}
+	return false
 }
 
 func (rt *Runtime) syncPluginSubsystems(
@@ -91,6 +240,7 @@ func (rt *Runtime) syncPluginSubsystems(
 	br *agentbridge.Bridge,
 	ha *agentbridge.HookAdapter,
 	ph *extproviders.ProviderHub,
+	deferred *syncDeferredWork,
 ) {
 	rt.syncPluginBridgeTools(p, active, br)
 	if ha != nil {
@@ -116,13 +266,9 @@ func (rt *Runtime) syncPluginSubsystems(
 	}
 	if ph != nil {
 		if active && p.Providers {
-			if _, err := ph.RegisterPlugin(p.ID); err != nil {
-				rt.reportError("provider register", err)
-			} else {
-				rt.notifyProvidersChanged(p.ID)
-			}
-		} else {
-			rt.unregisterPluginProvider(ph, p.ID)
+			deferred.providerOps = append(deferred.providerOps, syncProviderOp{pluginID: p.ID, register: true})
+		} else if src, registered := ph.Source(p.ID); registered {
+			deferred.providerOps = append(deferred.providerOps, syncProviderOp{pluginID: p.ID, register: false, expectedSrc: src})
 		}
 	}
 	if rt.obsHub != nil {
@@ -132,8 +278,16 @@ func (rt *Runtime) syncPluginSubsystems(
 			rt.obsHub.Unsubscribe(p.ID)
 		}
 	}
-	meta := extproviders.EnginePluginMetaFromCapabilities(p.Version, p.Generation, p.Capabilities)
-	rt.syncPluginEngine(p.ID, active, p.Runtime, meta, p.Engines)
+	meta := extproviders.EnginePluginMeta{Version: p.Version, ManifestSHA256: p.Generation}
+	if changed, err := rt.syncPluginEngine(p.ID, active, p.Runtime, meta, p.Engines); err != nil {
+		op := "engine unregister"
+		if active && len(p.Engines) > 0 {
+			op = "engine register"
+		}
+		deferred.errors = append(deferred.errors, syncDeferredError{op: op, err: err})
+	} else if changed {
+		deferred.engineChanged = append(deferred.engineChanged, p.ID)
+	}
 	rt.syncToolLineRules(p.ID, active, p.UISlots)
 	rt.syncSkinManifests(p.ID, active, p.UISlots)
 	rt.syncReplyTransformRules(p.ID, active, p.UISlots)
@@ -144,6 +298,7 @@ func (rt *Runtime) pruneRemovedSubsystems(
 	br *agentbridge.Bridge,
 	ha *agentbridge.HookAdapter,
 	ph *extproviders.ProviderHub,
+	deferred *syncDeferredWork,
 ) {
 	rt.mu.RLock()
 	var removed []string
@@ -166,20 +321,29 @@ func (rt *Runtime) pruneRemovedSubsystems(
 			rt.mentionHub.UnregisterPlugin(id)
 		}
 		if ph != nil {
-			rt.unregisterPluginProvider(ph, id)
+			if src, registered := ph.Source(id); registered {
+				deferred.providerOps = append(deferred.providerOps, syncProviderOp{pluginID: id, register: false, expectedSrc: src})
+			}
 		}
 		if rt.obsHub != nil {
 			rt.obsHub.Unsubscribe(id)
 		}
-		rt.prunePluginEngine(id)
+		if changed, err := rt.prunePluginEngine(id); err != nil {
+			deferred.errors = append(deferred.errors, syncDeferredError{op: "engine unregister", err: err})
+		} else if changed {
+			deferred.engineChanged = append(deferred.engineChanged, id)
+		}
 	}
 }
 
-func (rt *Runtime) unregisterPluginProvider(ph *extproviders.ProviderHub, pluginID string) {
-	_, wasRegistered := ph.Source(pluginID)
-	if err := ph.UnregisterPlugin(pluginID); err != nil {
+func (rt *Runtime) unregisterPluginProviderIfSource(ph *extproviders.ProviderHub, pluginID string, expected *extproviders.PluginProviderSource) {
+	if expected == nil {
+		return
+	}
+	removed, err := ph.UnregisterPluginIfSource(pluginID, expected)
+	if err != nil {
 		rt.reportError("provider unregister", err)
-	} else if wasRegistered {
+	} else if removed {
 		rt.notifyProvidersChanged(pluginID)
 	}
 }
@@ -188,8 +352,14 @@ func (rt *Runtime) finishCatalogSyncState(
 	seenIDs map[string]struct{},
 	nextActive map[string]struct{},
 	explicitDisabledID string,
-) (newlyDisabled []string, onDisabled func(string), onChanged func()) {
+	togglePID string,
+) (newlyDisabled []PluginDisabledEvent, onDisabled func(PluginDisabledEvent), onChanged func(), myToggleSeq uint64, onStateChanged func(string, bool)) {
+	cutoffGen := uint64(0)
+	if rt.host != nil {
+		cutoffGen = rt.host.CurrentInstanceGenSeq()
+	}
 	rt.mu.Lock()
+	mountSeqFn := rt.mountSeqFn
 	disabledSet := make(map[string]struct{})
 	for id := range rt.activePlugins {
 		if _, stillActive := nextActive[id]; !stillActive {
@@ -201,12 +371,16 @@ func (rt *Runtime) finishCatalogSyncState(
 			disabledSet[explicitDisabledID] = struct{}{}
 		}
 	}
+	disabledIDs := make([]string, 0, len(disabledSet))
 	for id := range disabledSet {
-		newlyDisabled = append(newlyDisabled, id)
+		disabledIDs = append(disabledIDs, id)
 	}
-	slices.Sort(newlyDisabled)
+	slices.Sort(disabledIDs)
 	if rt.enabledOrder == nil {
 		rt.enabledOrder = make(map[string]uint64, len(nextActive))
+	}
+	if rt.stateEpoch == nil {
+		rt.stateEpoch = make(map[string]uint64, len(nextActive)+len(disabledIDs))
 	}
 	for id := range rt.enabledOrder {
 		if _, stillActive := nextActive[id]; !stillActive {
@@ -223,13 +397,36 @@ func (rt *Runtime) finishCatalogSyncState(
 	for _, id := range newlyEnabled {
 		rt.enableSeq++
 		rt.enabledOrder[id] = rt.enableSeq
+		rt.stateEpoch[id]++
+	}
+	var cutoffMountSeq uint64
+	if len(disabledIDs) > 0 && mountSeqFn != nil {
+		cutoffMountSeq = mountSeqFn()
+	}
+	newlyDisabled = make([]PluginDisabledEvent, 0, len(disabledIDs))
+	for _, id := range disabledIDs {
+		rt.stateEpoch[id]++
+		newlyDisabled = append(newlyDisabled, PluginDisabledEvent{
+			PluginID:          id,
+			CutoffMountSeq:    cutoffMountSeq,
+			CutoffInstanceGen: cutoffGen,
+			StateEpoch:        rt.stateEpoch[id],
+		})
+	}
+	if togglePID != "" {
+		if rt.toggleSeq == nil {
+			rt.toggleSeq = make(map[string]uint64)
+		}
+		rt.toggleSeq[togglePID]++
+		myToggleSeq = rt.toggleSeq[togglePID]
 	}
 	rt.activePlugins = nextActive
 	rt.knownPlugins = seenIDs
 	onDisabled = rt.onPluginDisabled
 	onChanged = rt.onCatalogChanged
+	onStateChanged = rt.onPluginStateChanged
 	rt.mu.Unlock()
-	return newlyDisabled, onDisabled, onChanged
+	return newlyDisabled, onDisabled, onChanged, myToggleSeq, onStateChanged
 }
 
 func hasMentionSlot(slots []pluginapi.UISlotDecl) bool {
@@ -241,7 +438,7 @@ func hasMentionSlot(slots []pluginapi.UISlotDecl) bool {
 	return false
 }
 
-func (rt *Runtime) reconcileServices(cat pluginhost.Catalog) services.TransitionPlan {
+func (rt *Runtime) reconcileServices(cat pluginhost.Catalog, deferred *syncDeferredWork) services.TransitionPlan {
 	if rt.svcReg == nil || rt.host == nil {
 		return services.TransitionPlan{}
 	}
@@ -271,16 +468,40 @@ func (rt *Runtime) reconcileServices(cat pluginhost.Catalog) services.Transition
 	}
 	plan := rt.svcReg.Reconcile(specs)
 	for _, id := range plan.Ready {
-		rt.host.SetWaitingDeps(id, false, "")
+		if _, stopFn := rt.host.SetWaitingDepsQuiet(id, false, ""); stopFn != nil && deferred != nil {
+			deferred.stops = append(deferred.stops, stopFn)
+		}
 	}
-	for id, missing := range plan.WaitingDeps {
-		rt.host.SetWaitingDeps(id, true, "missing services: "+strings.Join(missing, ", "))
+	for _, id := range slices.Sorted(maps.Keys(plan.WaitingDeps)) {
+		missing := plan.WaitingDeps[id]
+		if diag, stopFn := rt.host.SetWaitingDepsQuiet(id, true, "missing services: "+strings.Join(missing, ", ")); deferred != nil {
+			if stopFn != nil {
+				deferred.stops = append(deferred.stops, stopFn)
+			}
+			if diag != "" {
+				deferred.errors = append(deferred.errors, syncDeferredError{
+					op:  "host:waiting_deps:" + id,
+					err: errors.New(diag),
+				})
+			}
+		}
 	}
-	for id, reason := range plan.CycleErrors {
-		rt.host.SetWaitingDeps(id, true, reason)
+	for _, id := range slices.Sorted(maps.Keys(plan.CycleErrors)) {
+		reason := plan.CycleErrors[id]
+		if diag, stopFn := rt.host.SetWaitingDepsQuiet(id, true, reason); deferred != nil {
+			if stopFn != nil {
+				deferred.stops = append(deferred.stops, stopFn)
+			}
+			if diag != "" {
+				deferred.errors = append(deferred.errors, syncDeferredError{
+					op:  "host:waiting_deps:" + id,
+					err: errors.New(diag),
+				})
+			}
+		}
 	}
 
-	// 同步服务冲突诊断：清除已消除的旧冲突，登记新冲突并经 runtime 错误通道记录。
+	// 同步服务冲突诊断：清除已消除的旧冲突，登记新冲突并延后至 syncMu 锁外统一通过 runtime 错误通道记录。
 	prevConflicts := rt.host.ServiceConflicts()
 	for svc := range prevConflicts {
 		if _, stillConflicted := plan.Conflicts[svc]; !stillConflicted {
@@ -293,8 +514,11 @@ func (rt *Runtime) reconcileServices(cat pluginhost.Catalog) services.Transition
 			continue
 		}
 		rt.host.SetServiceConflict(svc, diag)
-		if prevConflicts[svc] != diag {
-			rt.reportError("service-conflict", errors.New(diag))
+		if prevConflicts[svc] != diag && deferred != nil {
+			deferred.errors = append(deferred.errors, syncDeferredError{
+				op:  "service-conflict",
+				err: errors.New(diag),
+			})
 		}
 	}
 

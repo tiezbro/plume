@@ -66,13 +66,11 @@ type sidebarState struct {
 	forcedReduced bool
 	vibrantOuter  bool
 
-	disposed        bool
-	collapsedGroups map[string]bool
-	scroll          *ui.ScrollState
-	searchEl        ui.Element
+	disposed bool
+	scroll   *ui.ScrollState
+	searchEl ui.Element
 
 	searchSig          *ui.Signal[string]
-	collapseRevSig     *ui.Signal[uint64]
 	ctxMenuSig         *ui.Signal[hostContextMenu]
 	deleteTarget       pluginapi.SSHHostView
 	deleteTargetIDSig  *ui.Signal[string]
@@ -96,10 +94,8 @@ func newSidebarState(v pluginsurface.View, c *ui.Context, ws *sshWorkspace) *sid
 		keyPrefix:          initCtx.KeyPrefix,
 		forcedReduced:      initCtx.ReducedMotion,
 		vibrantOuter:       initCtx.VibrantOuter,
-		collapsedGroups:    map[string]bool{},
 		scroll:             ui.NewScrollState(),
 		searchSig:          ui.NewSignal(initCtx.Query),
-		collapseRevSig:     ui.NewSignal(uint64(0)),
 		ctxMenuSig:         ui.NewSignal(hostContextMenu{}),
 		deleteTargetIDSig:  ui.NewSignal(""),
 		deleteErrSig:       ui.NewSignal(""),
@@ -117,15 +113,40 @@ func (st *sidebarState) reducedFn(r ui.Reader[theme.Palette]) func() bool {
 }
 
 func (st *sidebarState) isSectionCollapsed(key string) bool {
-	return st.collapsedGroups != nil && st.collapsedGroups[key]
+	return st.ws.IsGroupCollapsed(key)
 }
 
 func (st *sidebarState) toggleSectionCollapsed(key string) {
-	if st.collapsedGroups == nil {
-		st.collapsedGroups = map[string]bool{}
+	k := strings.TrimSpace(key)
+	if st.disposed || k == "" {
+		return
 	}
-	st.collapsedGroups[key] = !st.collapsedGroups[key]
-	bumpRev(st.collapseRevSig)
+	prev := st.ws.collapsedGroups[k]
+	next := !prev
+	st.ws.uiPrefsGen++
+	opGen := st.ws.uiPrefsGen
+	st.ws.SetGroupCollapsedLocal(k, next)
+	callRPC(st.view, rpcMethodSSHUIPrefs, sshUIPrefsRequest{
+		Op:        "set_group_collapsed",
+		GroupKey:  k,
+		Collapsed: &next,
+	}, func(raw json.RawMessage, err error) {
+		if st.disposed {
+			return
+		}
+		if err != nil {
+			// 仅当期间无更新的偏好写入或事件覆盖时回滚乐观折叠态，避免撤销后续操作。
+			if st.ws.uiPrefsGen == opGen {
+				st.ws.SetGroupCollapsedLocal(k, prev)
+			}
+			st.ws.ReportError(err.Error())
+			return
+		}
+		var resp sshUIPrefsResponse
+		if decodeJSON(raw, &resp) {
+			st.ws.ApplyUIPrefs(resp.PinnedHostIDs, resp.CollapsedGroups, resp.Version, true)
+		}
+	})
 }
 
 func (st *sidebarState) loadState() {
@@ -133,6 +154,7 @@ func (st *sidebarState) loadState() {
 		return
 	}
 	st.ws.loadAllState(st.view)
+	st.ws.loadUIPrefs(st.view)
 }
 
 func (st *sidebarState) refreshRemoteSearch(query string) {
@@ -341,14 +363,14 @@ func BuildSidebar(v pluginsurface.View) {
 
 func (st *sidebarState) buildHostsSnapMemo() *ui.Memo[*sidebarHostsSnap] {
 	return ui.NewMemo(func() *sidebarHostsSnap {
-		_ = st.collapseRevSig.Get()
+		_ = st.ws.uiPrefsRev.Get()
 		_ = st.remoteHostsRevSig.Get()
 		query := st.searchSig.Get()
 		source := st.ws.HostsSnapshot()
 		if trimmed := strings.TrimSpace(query); trimmed != "" && st.remoteQuery == trimmed && len(st.remoteHosts) > 0 {
 			source = st.remoteHosts
 		}
-		filtered := filterAndSortHosts(source, query)
+		filtered := filterAndSortHosts(source, st.ws.pinnedHosts, query)
 		snap := &sidebarHostsSnap{
 			Query: query,
 			ByKey: make(map[string]hostSection, 4),
@@ -358,11 +380,11 @@ func (st *sidebarState) buildHostsSnapMemo() *ui.Memo[*sidebarHostsSnap] {
 			snap.ByID[h.ID] = h
 		}
 		if len(filtered) > 0 {
-			snap.Sections = groupHostsForSidebar(filtered, query, sidebarLocale(st.ctx))
+			snap.Sections = groupHostsForSidebar(filtered, st.ws.pinnedHosts, query, sidebarLocale(st.ctx))
 			for _, sec := range snap.Sections {
 				snap.ByKey[sec.Key] = sec
 			}
-			snap.Visible = visibleHostIDs(snap.Sections, st.collapsedGroups)
+			snap.Visible = visibleHostIDs(snap.Sections, st.ws.collapsedGroups)
 		}
 		return snap
 	})

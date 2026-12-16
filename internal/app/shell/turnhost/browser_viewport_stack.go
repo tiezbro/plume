@@ -126,7 +126,11 @@ func NewBrowserPanelDeps(opts BrowserPanelDepsOptions) viewsbrowser.Deps {
 			if bctrl != nil && opts.PanelCtrl != nil && !opts.PanelCtrl.IsPanelOpen() && len(mgr.ActiveAgentSessions(poolSID)) > 0 {
 				bctrl.MarkUserDismissed(poolSID)
 			}
-			if !HasOtherVisibleBrowserSurface(opts.App, opts.PanelCtrl, bctrl, opts.PanelKind, poolSID, v.TabID) {
+			activeSID := ""
+			if opts.App != nil {
+				activeSID = opts.App.ActiveSessionID()
+			}
+			if !HasOtherVisibleBrowserSurface(activeSID, opts.PanelCtrl, bctrl, opts.PanelKind, poolSID, v.TabID) {
 				mgr.SilenceSessionMedia(poolSID)
 			}
 		},

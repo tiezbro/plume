@@ -111,7 +111,7 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 		t.Fatal("主壳应已初始化特权 sshHost 服务")
 	}
 	seeds := []sshhost.HostInput{
-		{Name: "prod-gateway-01", Group: "生产集群", Address: "10.20.0.10", Port: 22, User: "ops", Password: "secret-gw-password", Tags: []string{"nginx", "edge"}, Favorite: true},
+		{Name: "prod-gateway-01", Group: "生产集群", Address: "10.20.0.10", Port: 22, User: "ops", Password: "secret-gw-password", Tags: []string{"nginx", "edge"}},
 		{Name: "prod-api-01", Group: "生产集群", Address: "10.20.0.21", Port: 22, User: "ops", Password: "secret-api-password", Tags: []string{"go"}},
 		{Name: "prod-db-01", Group: "生产集群", Address: "10.20.0.35", Port: 22, User: "dba", Password: "secret-db-password", Tags: []string{"pg"}},
 		{Name: "staging-worker", Group: "预发环境", Address: "10.30.1.8", Port: 2222, User: "deploy", Password: "secret-stg-password"},
@@ -127,8 +127,7 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	}
 	h.app.dispatchSSHHostEvent(sshhost.Lease{PluginID: domainssh.PluginID}, "refresh", map[string]any{"refresh": true})
 
-	wantTexts := []string{
-		m.SidebarSectionPinned(),
+	baseWantTexts := []string{
 		"prod-gateway-01",
 		"生产集群",
 		"prod-api-01",
@@ -139,12 +138,23 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	}
 	h.applyUntil("page_sidebar 与 terminal_session 同步渲染主机树", func() bool {
 		h.tester.Frame()
-		for _, want := range wantTexts {
+		for _, want := range baseWantTexts {
 			if !h.tester.HasText(want) {
 				return false
 			}
 		}
 		return true
+	})
+	if err := h.tester.RightClick("prod-gateway-01"); err != nil {
+		t.Fatalf("右键 prod-gateway-01 打开上下文菜单失败: %v", err)
+	}
+	h.tester.Frame()
+	if err := h.tester.Click(m.ModelMenuFavoriteTooltip()); err != nil {
+		t.Fatalf("点击收藏置顶 prod-gateway-01 失败: %v", err)
+	}
+	h.applyUntil("经 plume.ssh 私有 KV 置顶 prod-gateway-01 后渲染置顶分组", func() bool {
+		h.tester.Frame()
+		return h.tester.HasText(m.SidebarSectionPinned())
 	})
 	rendered := strings.Join(h.tester.Texts(), "\n")
 	for _, in := range seeds {

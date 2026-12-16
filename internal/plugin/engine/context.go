@@ -435,6 +435,84 @@ func TrimContinueDuplicateUserMsg(prior []llm.Message, req agent.TurnRequest) []
 	return prior
 }
 
+// UndeliveredContinuePayload 描述点击「继续」时从历史尾部提取的未送达原始用户消息及其之前的前置历史。
+type UndeliveredContinuePayload struct {
+	Text        string
+	DisplayText string
+	Attachments []llm.Content
+	FileRefs    []llm.FileAttachment
+	PriorBefore []llm.Message
+}
+
+// ResolveUndeliveredContinuePayload 在空文本续跑（Continue=true 且无新文本与附件）时检查历史尾部：
+// 仅当上一轮在引擎未受理前即报错（TurnStop.PreStart=true，或首轮缺少停机元信息且尾部为空 StopError 占位）时，
+// 才提取最近一条未推进的用户原文与附件补发，并裁出其之前历史供 Briefing 使用；
+// 对于用户中止、静默停滞或已进入重试/执行期的非首轮空回复一律返回 false，交由外部引擎发送核查续跑指令，避免重复用户回合。
+func ResolveUndeliveredContinuePayload(prior []llm.Message, prevStop *session.TurnStop) (UndeliveredContinuePayload, bool) {
+	if len(prior) == 0 {
+		return UndeliveredContinuePayload{}, false
+	}
+	if prevStop != nil && prevStop.Reason != "" && prevStop.Reason != session.StopReasonError {
+		return UndeliveredContinuePayload{}, false
+	}
+	idx := len(prior) - 1
+	for idx >= 0 {
+		msg := prior[idx]
+		if isEmptyErrorAssistantPlaceholder(msg) {
+			idx--
+			continue
+		}
+		break
+	}
+	if idx < 0 {
+		return UndeliveredContinuePayload{}, false
+	}
+	cand := prior[idx]
+	if cand.Role != llm.RoleUser || cand.IsToolResultOnly() {
+		return UndeliveredContinuePayload{}, false
+	}
+	if prevStop != nil {
+		if !prevStop.PreStart {
+			return UndeliveredContinuePayload{}, false
+		}
+	} else if idx > 0 || idx == len(prior)-1 {
+		// 缺少 TurnStop 元信息时仅对首轮紧跟空 StopError 占位的场景兜底补发，避免误重发已送达的非首轮消息。
+		return UndeliveredContinuePayload{}, false
+	}
+	var (
+		textParts []string
+		atts      []llm.Content
+	)
+	for _, block := range cand.Content {
+		if block.Type == "text" {
+			if block.Text != "" {
+				textParts = append(textParts, block.Text)
+			}
+			continue
+		}
+		atts = append(atts, block)
+	}
+	text := strings.Join(textParts, "\n")
+	refs := append([]llm.FileAttachment(nil), cand.Attachments...)
+	if strings.TrimSpace(text) == "" && len(atts) == 0 && len(refs) == 0 {
+		return UndeliveredContinuePayload{}, false
+	}
+	return UndeliveredContinuePayload{
+		Text:        text,
+		DisplayText: cand.DisplayText,
+		Attachments: atts,
+		FileRefs:    refs,
+		PriorBefore: prior[:idx],
+	}, true
+}
+
+func isEmptyErrorAssistantPlaceholder(msg llm.Message) bool {
+	if msg.Role != llm.RoleAssistant || len(msg.Content) > 0 || msg.FileChanges != nil {
+		return false
+	}
+	return msg.StopReason == llm.StopError
+}
+
 // IsToolResultOnlyMessage 报告消息是否仅包含 tool_result 块。
 func IsToolResultOnlyMessage(m llm.Message) bool {
 	if len(m.Content) == 0 {

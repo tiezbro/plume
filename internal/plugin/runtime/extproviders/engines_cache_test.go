@@ -1,5 +1,5 @@
-// engines_cache_test.go 实证单飞登录 PATH 缓存、纯本地 os.Stat cliBinaryStatDigest 指纹、
-// _engine-catalog-cache.json 磁盘命中零子进程、空列表/报错绝不写正缓存及 Force:true 强刷暴露错误。
+// engines_cache_test.go 实证 _engine-catalog-cache.json 首次安装落盘、重启零子进程命中、
+// 手动强刷与 OnProviderChanged 更新、卸载重装与插件清单变更失效、空列表/报错绝不写正缓存及旧 schema/损坏重建。
 package extproviders
 
 import (
@@ -7,53 +7,25 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
-	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 )
 
-func writeFakeExecutable(t *testing.T, dir, name string, content []byte) string {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("mkdir %s: %v", dir, err)
-	}
-	full := filepath.Join(dir, name)
-	if err := os.WriteFile(full, content, 0o755); err != nil {
-		t.Fatalf("write %s: %v", full, err)
-	}
-	return full
-}
-
-func TestAgentRegistryDiskCacheHitSpawnsZeroPluginRPCsAndInvalidatesOnFingerprintChange(t *testing.T) {
+func TestAgentRegistryDiskCacheHitSpawnsZeroPluginRPCsAndInvalidatesOnInstallChange(t *testing.T) {
 	dataDir := t.TempDir()
-	homeDir := t.TempDir()
-	binDir := filepath.Join(homeDir, ".agent-tools", "bin")
-	binName := "demo-cli"
-	if runtime.GOOS == "windows" {
-		binName = "demo-cli.exe"
-	}
-	binPath := writeFakeExecutable(t, binDir, binName, []byte("#!/bin/sh\necho v1\n"))
 
 	const pid = "com.example.cached"
 	decl := []pluginapi.EngineDecl{{ID: "runner", DisplayName: "Demo Runner"}}
-	meta := EnginePluginMetaFromCapabilities("1.0.0", "sha-manifest-v1", []pluginapi.CapabilityGrant{{
-		Name:     pluginapi.CapProcessStdio,
-		Binaries: []string{"demo-cli"},
-		SearchHints: []pluginapi.BinarySearchHint{
-			{Root: pluginapi.SearchHintRootHome, Subpath: ".agent-tools/bin"},
-		},
-	}})
+	meta := EnginePluginMeta{Version: "1.0.0", ManifestSHA256: "sha-manifest-v1"}
 	agentID := AgentID(pid, "runner")
 
-	// 1. 首次冷启动未命中磁盘缓存：调用 1 次 ListEngineModels 并原子落盘。
+	// 1. 首次安装冷启动未命中磁盘缓存：调用 1 次 ListEngineModels 并原子落盘。
 	inv1 := newFakeEngineInvoker()
 	inv1.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "demo-1", Name: "Demo 1", ContextWindow: 128000}}
 	inv1.commands[pid] = []pluginapi.EngineSlashCommand{{EngineID: "runner", Name: "inspect", Description: "Inspect repo"}}
 
 	ar1 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv1, DataDir: dataDir})
-	ar1.envOverride = map[string]string{"HOME": homeDir, "PATH": ""}
 	if _, err := ar1.SyncPlugin(pid, meta, decl); err != nil {
 		t.Fatal(err)
 	}
@@ -66,11 +38,10 @@ func TestAgentRegistryDiskCacheHitSpawnsZeroPluginRPCsAndInvalidatesOnFingerprin
 		t.Fatalf("expected disk cache created at %s: %v", cacheFile, err)
 	}
 
-	// 2. 新建 AgentRegistry 模拟重启，同指纹命中磁盘缓存：拉起插件子进程 / ListEngineModels 次数必须严格为 0！
+	// 2. 新建 AgentRegistry 模拟重启，同安装指纹命中磁盘缓存：拉起插件子进程 / ListEngineModels 次数必须严格为 0。
 	inv2 := newFakeEngineInvoker()
 	inv2.listErr[pid] = errors.New("must not be invoked on disk cache hit")
 	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
-	ar2.envOverride = map[string]string{"HOME": homeDir, "PATH": ""}
 	if _, err := ar2.SyncPlugin(pid, meta, decl); err != nil {
 		t.Fatal(err)
 	}
@@ -88,31 +59,39 @@ func TestAgentRegistryDiskCacheHitSpawnsZeroPluginRPCsAndInvalidatesOnFingerprin
 		t.Fatalf("expected cached slash commands restored without RPC, got %+v", cmds)
 	}
 
-	// 3. 修改本地 CLI 二进制大小/mtime -> cliBinaryStatDigest 变化 -> 自动失效并触发 1 次重探测。
-	future := time.Now().Add(5 * time.Second)
-	writeFakeExecutable(t, binDir, binName, []byte("#!/bin/sh\necho v2-upgraded-binary\n"))
-	if err := os.Chtimes(binPath, future, future); err != nil {
-		t.Fatalf("chtimes: %v", err)
+	// 3. 仅用户手动强刷（RefreshAgent Force:true）更新为 demo-2 并覆盖落盘；重启后继续 0 RPC 命中新版。
+	inv2.mu.Lock()
+	inv2.listErr[pid] = nil
+	inv2.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "demo-2", Name: "Demo 2"}}
+	inv2.mu.Unlock()
+	if got, err := ar2.RefreshAgent(context.Background(), agentID, ""); err != nil || len(got) != 1 || got[0].Model.ModelID != "demo-2" {
+		t.Fatalf("manual RefreshAgent failed: got=%+v err=%v", got, err)
 	}
 	inv3 := newFakeEngineInvoker()
-	inv3.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "demo-2", Name: "Demo 2"}}
+	inv3.listErr[pid] = errors.New("must not invoke after manual refresh persisted")
 	ar3 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv3, DataDir: dataDir})
-	ar3.envOverride = map[string]string{"HOME": homeDir, "PATH": ""}
 	if _, err := ar3.SyncPlugin(pid, meta, decl); err != nil {
 		t.Fatal(err)
 	}
-	models3 := ar3.ModelsForAgent(agentID)
-	if inv3.callCount(pid) != 1 || len(models3) != 1 || models3[0].Model.ModelID != "demo-2" {
-		t.Fatalf("binary stat change must invalidate cache: calls=%d models=%+v", inv3.callCount(pid), models3)
+	if got := ar3.ModelsForAgent(agentID); inv3.callCount(pid) != 0 || len(got) != 1 || got[0].Model.ModelID != "demo-2" {
+		t.Fatalf("restart after manual refresh expected 0 RPCs and demo-2: calls=%d got=%+v", inv3.callCount(pid), got)
 	}
 
-	// 4. 修改 manifestSHA256 -> 缓存失效并触发重探测。
+	// 4. 插件主动推送 OnProviderChanged 立即清盘，下一次查询触发重探测拿到 demo-changed。
+	inv2.mu.Lock()
+	inv2.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "demo-changed", Name: "Demo Changed"}}
+	inv2.mu.Unlock()
+	ar2.OnProviderChanged(pid)
+	if got := ar2.ModelsForAgent(agentID); inv2.callCount(pid) != 2 || len(got) != 1 || got[0].Model.ModelID != "demo-changed" {
+		t.Fatalf("OnProviderChanged must invalidate immediately: calls=%d got=%+v", inv2.callCount(pid), got)
+	}
+
+	// 5. 插件升级（manifestSHA256 变化）-> 缓存失效并触发 1 次重探测。
 	metaV2 := meta
 	metaV2.ManifestSHA256 = "sha-manifest-v2"
 	inv4 := newFakeEngineInvoker()
 	inv4.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "demo-3", Name: "Demo 3"}}
 	ar4 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv4, DataDir: dataDir})
-	ar4.envOverride = map[string]string{"HOME": homeDir, "PATH": ""}
 	if _, err := ar4.SyncPlugin(pid, metaV2, decl); err != nil {
 		t.Fatal(err)
 	}
@@ -120,48 +99,20 @@ func TestAgentRegistryDiskCacheHitSpawnsZeroPluginRPCsAndInvalidatesOnFingerprin
 	if inv4.callCount(pid) != 1 || len(models4) != 1 || models4[0].Model.ModelID != "demo-3" {
 		t.Fatalf("manifest SHA change must invalidate cache: calls=%d models=%+v", inv4.callCount(pid), models4)
 	}
-}
 
-func TestAgentRegistrySharedProcstdioResolverTracksNvmUpgrade(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX nvm layout test")
+	// 6. 插件卸载（RemovePlugin 清盘）后重新安装同版本 -> 视作首次安装触发 1 次探测。
+	if removed, err := ar4.RemovePlugin(pid); err != nil || !removed {
+		t.Fatalf("RemovePlugin failed: removed=%v err=%v", removed, err)
 	}
-	dataDir := t.TempDir()
-	homeDir := t.TempDir()
-	nvmOld := filepath.Join(homeDir, ".nvm", "versions", "node", "v20.9.0", "bin")
-	nvmNew := filepath.Join(homeDir, ".nvm", "versions", "node", "v20.12.0", "bin")
-	writeFakeExecutable(t, nvmOld, "nvm-demo-cli", []byte("#!/bin/sh\necho v1\n"))
-
-	const pid = "com.example.nvm"
-	agentID := AgentID(pid, "runner")
-	decl := []pluginapi.EngineDecl{{ID: "runner", DisplayName: "NVM Runner"}}
-	meta := EnginePluginMeta{Version: "1.0.0", ManifestSHA256: "sha-nvm-v1", Binaries: []string{"nvm-demo-cli"}}
-
-	// 1. 首次冷启动解析到 nvm v20.9.0 并写入磁盘缓存。
-	inv1 := newFakeEngineInvoker()
-	inv1.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "m-v1", Name: "M v1"}}
-	ar1 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv1, DataDir: dataDir})
-	ar1.goosOverride = "linux"
-	ar1.envOverride = map[string]string{"HOME": homeDir, "PATH": ""}
-	if _, err := ar1.SyncPlugin(pid, meta, decl); err != nil {
+	inv5 := newFakeEngineInvoker()
+	inv5.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "demo-reinstalled", Name: "Demo Reinstalled"}}
+	ar5 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv5, DataDir: dataDir})
+	if _, err := ar5.SyncPlugin(pid, metaV2, decl); err != nil {
 		t.Fatal(err)
 	}
-	if got := ar1.ModelsForAgent(agentID); len(got) != 1 || got[0].Model.ModelID != "m-v1" {
-		t.Fatalf("cold start mismatch: %+v", got)
-	}
-
-	// 2. 安装更高版本 nvm v20.12.0 的同名 CLI：共享 procstdio 解析器应优先命中新版路径并触发缓存失效重探。
-	writeFakeExecutable(t, nvmNew, "nvm-demo-cli", []byte("#!/bin/sh\necho v2-new-nvm\n"))
-	inv2 := newFakeEngineInvoker()
-	inv2.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "m-v2", Name: "M v2"}}
-	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
-	ar2.goosOverride = "linux"
-	ar2.envOverride = map[string]string{"HOME": homeDir, "PATH": ""}
-	if _, err := ar2.SyncPlugin(pid, meta, decl); err != nil {
-		t.Fatal(err)
-	}
-	if got := ar2.ModelsForAgent(agentID); inv2.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "m-v2" {
-		t.Fatalf("nvm version upgrade must invalidate disk cache via shared procstdio resolver: calls=%d got=%+v", inv2.callCount(pid), got)
+	models5 := ar5.ModelsForAgent(agentID)
+	if inv5.callCount(pid) != 1 || len(models5) != 1 || models5[0].Model.ModelID != "demo-reinstalled" {
+		t.Fatalf("reinstall after RemovePlugin must probe once: calls=%d models=%+v", inv5.callCount(pid), models5)
 	}
 }
 
@@ -198,35 +149,46 @@ func TestEmptyModelsAndErrorsNeverWritePositiveDiskCache(t *testing.T) {
 	}
 }
 
-func TestCorruptDiskCacheDiscardedAndRebuiltAtomically(t *testing.T) {
-	dataDir := t.TempDir()
-	cachePath := EngineCatalogCachePath(dataDir)
-	if err := os.MkdirAll(filepath.Dir(cachePath), 0o700); err != nil {
-		t.Fatal(err)
+func TestCorruptAndOutdatedSchemaDiskCacheDiscardedAndRebuiltAtomically(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "corrupt-json", raw: "{corrupt-json!!!"},
+		{name: "outdated-schema-v1", raw: `{"schemaVersion":1,"entries":{"com.example.rebuild":{"pluginId":"com.example.rebuild","version":"1.0.0","manifestSha256":"sha-1","modelsByEngine":{"eng":[{"engineId":"eng","modelId":"stale","name":"Stale"}]}}}}`},
 	}
-	if err := os.WriteFile(cachePath, []byte("{corrupt-json!!!"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			cachePath := EngineCatalogCachePath(dataDir)
+			if err := os.MkdirAll(filepath.Dir(cachePath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cachePath, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
 
-	const pid = "com.example.rebuild"
-	inv := newFakeEngineInvoker()
-	inv.models[pid] = []pluginapi.EngineModel{{EngineID: "eng", ModelID: "m1", Name: "M1"}}
-	ar := NewAgentRegistry(AgentRegistryConfig{Invoker: inv, DataDir: dataDir})
-	meta := EnginePluginMeta{Version: "1.0.0", ManifestSHA256: "sha-1"}
-	_, _ = ar.SyncPlugin(pid, meta, []pluginapi.EngineDecl{{ID: "eng", DisplayName: "Rebuild"}})
+			const pid = "com.example.rebuild"
+			inv := newFakeEngineInvoker()
+			inv.models[pid] = []pluginapi.EngineModel{{EngineID: "eng", ModelID: "m1", Name: "M1"}}
+			ar := NewAgentRegistry(AgentRegistryConfig{Invoker: inv, DataDir: dataDir})
+			meta := EnginePluginMeta{Version: "1.0.0", ManifestSHA256: "sha-1"}
+			_, _ = ar.SyncPlugin(pid, meta, []pluginapi.EngineDecl{{ID: "eng", DisplayName: "Rebuild"}})
 
-	models := ar.ModelsForAgent(AgentID(pid, "eng"))
-	if len(models) != 1 || models[0].Model.ModelID != "m1" || inv.callCount(pid) != 1 {
-		t.Fatalf("expected fallback RPC and rebuild after corrupt cache: models=%+v calls=%d", models, inv.callCount(pid))
-	}
+			models := ar.ModelsForAgent(AgentID(pid, "eng"))
+			if len(models) != 1 || models[0].Model.ModelID != "m1" || inv.callCount(pid) != 1 {
+				t.Fatalf("expected fallback RPC and rebuild after %s: models=%+v calls=%d", tc.name, models, inv.callCount(pid))
+			}
 
-	// 重建后新的 AgentRegistry 应能无报错命中磁盘缓存且 0 次 RPC。
-	inv2 := newFakeEngineInvoker()
-	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
-	_, _ = ar2.SyncPlugin(pid, meta, []pluginapi.EngineDecl{{ID: "eng", DisplayName: "Rebuild"}})
-	models2 := ar2.ModelsForAgent(AgentID(pid, "eng"))
-	if inv2.callCount(pid) != 0 || len(models2) != 1 || models2[0].Model.ModelID != "m1" {
-		t.Fatalf("rebuilt disk cache must serve hit with 0 RPCs: calls=%d models=%+v", inv2.callCount(pid), models2)
+			// 重建后新的 AgentRegistry 应能无报错命中磁盘缓存且 0 次 RPC。
+			inv2 := newFakeEngineInvoker()
+			ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
+			_, _ = ar2.SyncPlugin(pid, meta, []pluginapi.EngineDecl{{ID: "eng", DisplayName: "Rebuild"}})
+			models2 := ar2.ModelsForAgent(AgentID(pid, "eng"))
+			if inv2.callCount(pid) != 0 || len(models2) != 1 || models2[0].Model.ModelID != "m1" {
+				t.Fatalf("rebuilt disk cache must serve hit with 0 RPCs: calls=%d models=%+v", inv2.callCount(pid), models2)
+			}
+		})
 	}
 }
 
@@ -296,127 +258,10 @@ func TestRefreshAgentBypassesCacheWithForceTrueAndExposesRealErrors(t *testing.T
 	}
 }
 
-func TestNoBinaryDigestDirectEngineCacheTTLExpirationAndProviderChanged(t *testing.T) {
-	dataDir := t.TempDir()
-	const pid = "com.plumeai.direct-acp"
-	agentID := AgentID(pid, "antigravity")
-	decl := []pluginapi.EngineDecl{{ID: "antigravity", DisplayName: "Antigravity"}}
-	// 无 process.stdio 声明的直跑引擎插件，其 cliBinaryStatDigest 为 "none"。
-	meta := EnginePluginMetaFromCapabilities("0.3.0", "sha-direct-v1", nil)
-
-	curTime := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
-	nowFn := func() time.Time { return curTime }
-
-	// 1. 首次冷启拉取 v1 并写入磁盘缓存。
-	inv1 := newFakeEngineInvoker()
-	inv1.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v1", Name: "Direct v1"}}
-	ar1 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv1, DataDir: dataDir})
-	ar1.diskStore.nowFn = nowFn
-	if _, err := ar1.SyncPlugin(pid, meta, decl); err != nil {
-		t.Fatal(err)
-	}
-	if got := ar1.ModelsForAgent(agentID); inv1.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "direct-v1" {
-		t.Fatalf("cold start mismatch: calls=%d got=%+v", inv1.callCount(pid), got)
-	}
-
-	// 2. TTL 内（4m59s）新实例命中磁盘缓存，零插件 RPC。
-	curTime = curTime.Add(defaultNoBinaryCacheTTL - time.Second)
-	inv2 := newFakeEngineInvoker()
-	inv2.listErr[pid] = errors.New("must not invoke within TTL")
-	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
-	ar2.diskStore.nowFn = nowFn
-	if _, err := ar2.SyncPlugin(pid, meta, decl); err != nil {
-		t.Fatal(err)
-	}
-	if got := ar2.ModelsForAgent(agentID); inv2.callCount(pid) != 0 || len(got) != 1 || got[0].Model.ModelID != "direct-v1" {
-		t.Fatalf("within-TTL cache hit expected 0 RPCs: calls=%d got=%+v", inv2.callCount(pid), got)
-	}
-
-	// 3. 超过 TTL（5m）新实例缓存自动失效并重新探测，拿到新模型 direct-v2 并刷新时间戳。
-	curTime = curTime.Add(time.Second)
-	inv3 := newFakeEngineInvoker()
-	inv3.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v2", Name: "Direct v2"}}
-	ar3 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv3, DataDir: dataDir})
-	ar3.diskStore.nowFn = nowFn
-	if _, err := ar3.SyncPlugin(pid, meta, decl); err != nil {
-		t.Fatal(err)
-	}
-	if got := ar3.ModelsForAgent(agentID); inv3.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "direct-v2" {
-		t.Fatalf("expired no-binary cache must re-probe: calls=%d got=%+v", inv3.callCount(pid), got)
-	}
-
-	// 4. TTL 内收到 OnProviderChanged 立即清盘，下一次查询触发重探测。
-	inv3.mu.Lock()
-	inv3.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v3", Name: "Direct v3"}}
-	inv3.mu.Unlock()
-	ar3.OnProviderChanged(pid)
-	if got := ar3.ModelsForAgent(agentID); inv3.callCount(pid) != 2 || len(got) != 1 || got[0].Model.ModelID != "direct-v3" {
-		t.Fatalf("OnProviderChanged must invalidate immediately within TTL: calls=%d got=%+v", inv3.callCount(pid), got)
-	}
-
-	// 5. 时钟回拨（now < UpdatedAtUnix）保守判定为过期并触发重探测。
-	curTime = curTime.Add(-time.Minute)
-	inv4 := newFakeEngineInvoker()
-	inv4.models[pid] = []pluginapi.EngineModel{{EngineID: "antigravity", ModelID: "direct-v4", Name: "Direct v4"}}
-	ar4 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv4, DataDir: dataDir})
-	ar4.diskStore.nowFn = nowFn
-	if _, err := ar4.SyncPlugin(pid, meta, decl); err != nil {
-		t.Fatal(err)
-	}
-	if got := ar4.ModelsForAgent(agentID); inv4.callCount(pid) != 1 || len(got) != 1 || got[0].Model.ModelID != "direct-v4" {
-		t.Fatalf("clock rollback must miss no-binary cache: calls=%d got=%+v", inv4.callCount(pid), got)
-	}
-}
-
-func TestBinaryDigestCacheNotExpiredByNoBinaryTTL(t *testing.T) {
-	dataDir := t.TempDir()
-	homeDir := t.TempDir()
-	binDir := filepath.Join(homeDir, "bin")
-	binName := "tracked-cli"
-	if runtime.GOOS == "windows" {
-		binName = "tracked-cli.exe"
-	}
-	writeFakeExecutable(t, binDir, binName, []byte("#!/bin/sh\necho v1\n"))
-
-	const pid = "com.example.tracked"
-	agentID := AgentID(pid, "runner")
-	decl := []pluginapi.EngineDecl{{ID: "runner", DisplayName: "Tracked"}}
-	meta := EnginePluginMeta{Version: "1.0.0", ManifestSHA256: "sha-t1", Binaries: []string{"tracked-cli"}}
-
-	curTime := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
-	nowFn := func() time.Time { return curTime }
-
-	inv1 := newFakeEngineInvoker()
-	inv1.models[pid] = []pluginapi.EngineModel{{EngineID: "runner", ModelID: "m1", Name: "M1"}}
-	ar1 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv1, DataDir: dataDir})
-	ar1.envOverride = map[string]string{"HOME": homeDir, "PATH": binDir}
-	ar1.diskStore.nowFn = nowFn
-	if _, err := ar1.SyncPlugin(pid, meta, decl); err != nil {
-		t.Fatal(err)
-	}
-	if got := ar1.ModelsForAgent(agentID); inv1.callCount(pid) != 1 || len(got) != 1 {
-		t.Fatalf("cold start mismatch: calls=%d got=%+v", inv1.callCount(pid), got)
-	}
-
-	// 携带真实 cliBinaryStatDigest 的缓存不受 5 分钟无指纹 TTL 影响，1 小时后仍命中 0 RPC。
-	curTime = curTime.Add(time.Hour)
-	inv2 := newFakeEngineInvoker()
-	inv2.listErr[pid] = errors.New("must not invoke when binary digest unchanged")
-	ar2 := NewAgentRegistry(AgentRegistryConfig{Invoker: inv2, DataDir: dataDir})
-	ar2.envOverride = map[string]string{"HOME": homeDir, "PATH": binDir}
-	ar2.diskStore.nowFn = nowFn
-	if _, err := ar2.SyncPlugin(pid, meta, decl); err != nil {
-		t.Fatal(err)
-	}
-	if got := ar2.ModelsForAgent(agentID); inv2.callCount(pid) != 0 || len(got) != 1 || got[0].Model.ModelID != "m1" {
-		t.Fatalf("binary-fingerprinted cache must remain valid beyond no-binary TTL: calls=%d got=%+v", inv2.callCount(pid), got)
-	}
-}
-
 func TestMultiEnginePartialInstallHydratesFromDiskWithoutCacheBusting(t *testing.T) {
 	dataDir := t.TempDir()
 	const pid = "com.plumeai.acp"
-	meta := EnginePluginMetaFromCapabilities("0.3.0", "sha-acp-6slots", nil)
+	meta := EnginePluginMeta{Version: "0.3.0", ManifestSHA256: "sha-acp-6slots"}
 	decls := []pluginapi.EngineDecl{
 		{ID: "antigravity", DisplayName: "Antigravity"},
 		{ID: "gemini", DisplayName: "Gemini"},

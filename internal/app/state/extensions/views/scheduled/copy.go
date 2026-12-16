@@ -1,4 +1,4 @@
-// copy.go 逐项对齐 c9e681b7 原生定时任务页的双语文案字典、响应式语言读取器、时间格式化与调度校验计算。
+// copy.go 逐项对齐 c9e681b7 原生定时任务页的双语文案字典、响应式语言读取器、时间格式化与表单编辑校验。
 package scheduled
 
 import (
@@ -216,33 +216,28 @@ func formatLocaleTime(ts time.Time, cp pageCopy) string {
 	return ts.Format("2006/1/2 15:04:05")
 }
 
-func formatTimestampLocale(ms int64, now time.Time, cp pageCopy) string {
+func formatTimestampLocale(ms int64, loc *time.Location, cp pageCopy) string {
 	if ms <= 0 {
 		return cp.Never
 	}
-	loc := now.Location()
 	if loc == nil {
 		loc = time.Local
 	}
 	return formatLocaleTime(time.UnixMilli(ms).In(loc), cp)
 }
 
-func describeNextRun(task pluginapi.ScheduledTask, now time.Time, cp pageCopy) (string, bool) {
+func describeNextRun(task pluginapi.ScheduledTask, loc *time.Location, cp pageCopy) (string, bool) {
 	if !task.Enabled {
 		return cp.Paused, true
 	}
-	loc := now.Location()
+	// 下次运行时间唯一由宿主常驻调度器裁决，视图层不自行推算兜底。
+	if task.NextRunAt <= 0 {
+		return "", false
+	}
 	if loc == nil {
 		loc = time.Local
 	}
-	if task.NextRunAt > 0 {
-		return formatLocaleTime(time.UnixMilli(task.NextRunAt).In(loc), cp), true
-	}
-	next, ok := computeNextRunAt(task, now)
-	if !ok || next.IsZero() {
-		return "", false
-	}
-	return formatLocaleTime(next.In(loc), cp), true
+	return formatLocaleTime(time.UnixMilli(task.NextRunAt).In(loc), cp), true
 }
 
 // parseDailyTime 严格校验 24 小时制 HH:MM（00:00..23:59），返回小时、分钟与规范化文本。
@@ -273,32 +268,6 @@ func splitDailyTime(raw string) (hour, minute string) {
 		return "00", "00"
 	}
 	return fmt.Sprintf("%02d", h), fmt.Sprintf("%02d", m)
-}
-
-func computeNextRunAt(task pluginapi.ScheduledTask, from time.Time) (time.Time, bool) {
-	if from.IsZero() {
-		return time.Time{}, false
-	}
-	switch task.Kind {
-	case pluginapi.ScheduledTaskKindDaily:
-		h, m, _, ok := parseDailyTime(task.DailyTime)
-		if !ok {
-			return time.Time{}, false
-		}
-		loc := from.Location()
-		cand := time.Date(from.Year(), from.Month(), from.Day(), h, m, 0, 0, loc)
-		if !cand.After(from) {
-			cand = time.Date(from.Year(), from.Month(), from.Day()+1, h, m, 0, 0, loc)
-		}
-		return cand, true
-	case pluginapi.ScheduledTaskKindInterval:
-		if task.IntervalMinutes < 1 {
-			return time.Time{}, false
-		}
-		return from.Add(time.Duration(task.IntervalMinutes) * time.Minute), true
-	default:
-		return time.Time{}, false
-	}
 }
 
 func clampIntervalMinutes(mins int) int {

@@ -250,7 +250,6 @@ func TestE2EPluginUIBridgeWithRealRuntime(t *testing.T) {
 	t.Cleanup(func() { _ = rt.Close(context.Background()); launcher.assertZeroResidual(t) })
 	_, err = rt.Host().Refresh(ctx)
 	bridgeMust(t, err, "refresh")
-	bridgeMust(t, rt.ApproveLocalTrust(ctx, pluginID, pluginruntime.LocalTrustApproveOptions{}), "ApproveLocalTrust")
 
 	var hostActionCalls []uischema.HostAction
 	var answeredReqID, answeredDecision string

@@ -571,7 +571,7 @@ func (a *app) inspectLocalPluginDir(dir string) (turnhost.LocalInspectInfo, erro
 	}
 	return turnhost.LocalInspectInfo{
 		Dir: res.Dir, ID: res.ID, DisplayName: res.DisplayName, Version: res.Version,
-		Description: res.Description, Runtime: res.Runtime, Execution: res.Execution, ProtocolVersion: res.ProtocolVersion,
+		Description: res.Description, Runtime: res.Runtime, ProtocolVersion: res.ProtocolVersion,
 		Observe: res.Observe, Manage: res.Manage,
 		Capabilities: append([]string(nil), res.Capabilities...), Domains: append([]string(nil), res.Domains...),
 		Engines: append([]string(nil), res.Engines...), ProcessBinaries: append([]string(nil), res.ProcessBinaries...),
@@ -627,7 +627,7 @@ func (a *app) installedPluginMetaMap() map[string]turnhost.InstalledPluginMeta {
 			Status: e.Status, DesiredEnabled: e.DesiredEnabled, Phase: e.Phase,
 			Reason: e.Reason, Observe: e.Observe, Manage: e.Manage,
 			Capabilities: append([]string(nil), e.Capabilities...), HasSettings: e.HasSettings,
-			LocalTrustPending: e.LocalTrustPending, ServiceConflicts: conflicts,
+			ServiceConflicts: conflicts,
 		}
 	}
 	return out

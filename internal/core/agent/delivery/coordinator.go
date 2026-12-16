@@ -166,6 +166,21 @@ func (c *Coordinator) PendingSummary(parentID string) (int, string) {
 	return count, strings.Join(labels, ", ")
 }
 
+// ActiveParentIDs 一次性返回存在活跃托管子任务的全部父会话 ID 集合（含本地 ChildTasks 与非原生 TaskLedger）。
+func (c *Coordinator) ActiveParentIDs() map[string]struct{} {
+	if c == nil {
+		return nil
+	}
+	parents := c.childTasks.ActiveParentIDs()
+	for pid := range c.tasks.ActiveManagedParentIDs() {
+		if parents == nil {
+			parents = make(map[string]struct{})
+		}
+		parents[pid] = struct{}{}
+	}
+	return parents
+}
+
 func formatPendingTaskLabel(task TaskRecord) string {
 	agent := strings.TrimSpace(task.Agent)
 	desc := strings.TrimSpace(task.Description)

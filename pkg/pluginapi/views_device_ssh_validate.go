@@ -130,9 +130,6 @@ func (r SSHHostListResponse) Validate() error {
 // Validate 校验主机删除请求的 hostId 合法性。
 func (r SSHHostRemoveRequest) Validate() error { return sshID(r.HostID) }
 
-// Validate 校验主机收藏切换请求的 hostId 合法性。
-func (r SSHHostFavoriteRequest) Validate() error { return sshID(r.HostID) }
-
 // Validate 校验单条主机导入写入行的主机字段与可选认证元数据字符边界。
 func (r SSHHostImportRow) Validate() error {
 	if err := sshHost(false, "", r.Name, r.Group, r.Address, r.User, r.Password, r.Notes, "", r.Port, 0, 0, r.Tags); err != nil {
@@ -325,7 +322,7 @@ func (r TerminalSessionStateRequest) Validate() error {
 
 // Validate 校验 terminal_session.state 汇总响应的全部嵌套脱敏视图边界。
 func (r TerminalSessionStateResponse) Validate() error {
-	v := noSSHV.ok(r.TotalHosts >= 0 && isOptID(r.ActiveConnectionID) && isOptDisp(r.RecoveredNotice, 256), "invalid state").strs(r.Groups, 200, 256, "bad groups")
+	v := noSSHV.ok(r.TotalHosts >= 0 && isOptID(r.ActiveConnectionID) && isOptDisp(r.RecoveredNotice, 256), "invalid state")
 	return checkSSHSlice(checkSSHSlice(checkSSHSlice(checkSSHSlice(v, r.Hosts, 200), r.Sessions, 200), r.Approvals, 200), r.Transfers, 200).err
 }
 

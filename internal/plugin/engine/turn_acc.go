@@ -126,7 +126,10 @@ func (acc *TurnAcc) HandleEvent(ctx context.Context, ev pluginapi.EngineTurnEven
 		<-acc.sem
 		return
 	}
-	acc.sawAnyEvent = true
+	// 因为 warning 属于非进度类提示（如原会话失效回落重建告警），不应将启动前即失败的回合误判为已受理进展。
+	if ev.Kind != "warning" {
+		acc.sawAnyEvent = true
+	}
 	postFn := acc.applyEventLocked(ctx, ev)
 	<-acc.sem
 	if acc.budget != nil {

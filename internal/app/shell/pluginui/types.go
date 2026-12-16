@@ -114,6 +114,7 @@ type SlotMeta struct {
 	HasBadge   bool
 	Unread     bool
 	HasUnread  bool
+	mountSeq   uint64
 }
 
 // ExternalSlotEntry 描述已启用外部插件声明的单个 UI 槽位元信息，供壳层从目录快照投影传入。

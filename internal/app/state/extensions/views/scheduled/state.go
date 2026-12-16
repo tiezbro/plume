@@ -58,7 +58,6 @@ type snapshotPayload struct {
 	Locale             string                       `json:"locale"`
 	Tasks              []pluginapi.ScheduledTask    `json:"tasks"`
 	UnseenFailureCount *int                         `json:"unseenFailureCount,omitempty"`
-	ServerNowUnixMs    int64                        `json:"serverNowUnixMs,omitempty"`
 	FocusTaskID        string                       `json:"focusTaskId,omitempty"`
 	SessionStatus      map[string]sessionStatusItem `json:"sessionStatus,omitempty"`
 	Task               *pluginapi.ScheduledTask     `json:"task,omitempty"`
@@ -125,7 +124,6 @@ type pageState struct {
 	scroll   *ui.ScrollState
 
 	backendLocaleSig *ui.Signal[string]
-	serverNowSig     *ui.Signal[int64]
 	initialLoadedSig *ui.Signal[bool]
 	loadingSig       *ui.Signal[bool]
 	creatingSig      *ui.Signal[bool]
@@ -184,7 +182,6 @@ func newPageState(v pluginsurface.View, c *ui.Context) *pageState {
 		readCopy:         makeCopyReader(c, backendLocale),
 		scroll:           ui.NewScrollState(),
 		backendLocaleSig: backendLocale,
-		serverNowSig:     ui.NewSignal(int64(0)),
 		initialLoadedSig: ui.NewSignal(initLoaded),
 		loadingSig:       ui.NewSignal(false),
 		creatingSig:      ui.NewSignal(false),
@@ -231,16 +228,6 @@ func parseInitialFocusTaskID(raw json.RawMessage) string {
 		return ""
 	}
 	return strings.TrimSpace(in.FocusTaskID)
-}
-
-func (st *pageState) now() time.Time {
-	if ms := st.serverNowSig.Peek(); ms > 0 {
-		return time.UnixMilli(ms).In(time.Local)
-	}
-	if st.ctx != nil {
-		return st.ctx.Now()
-	}
-	return time.Now()
 }
 
 func (st *pageState) ctxNow() time.Time {
@@ -373,9 +360,6 @@ func (st *pageState) applySnapshot(raw json.RawMessage, isList bool, optimisticR
 	}
 	if loc := strings.TrimSpace(snap.Locale); loc != "" && st.backendLocaleSig.Peek() != loc {
 		st.backendLocaleSig.Set(loc)
-	}
-	if snap.ServerNowUnixMs > 0 {
-		st.serverNowSig.Set(snap.ServerNowUnixMs)
 	}
 
 	tasks := snap.Tasks

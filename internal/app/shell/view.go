@@ -130,7 +130,7 @@ func (a *app) view() {
 	vs := a.initShellViewState(c, palRes, vibrancy)
 	a.buildShellBody(palRes, vs)
 	deskoverlays.BuildGlobalOverlaysLive(&a.App, &a.desktop.overlays, func() float32 { return vs.layoutMemo.Get().topInsetH })
-	deskonboarding.BuildOnboardingLayer(&a.App, &a.desktop.onboarding, &a.onboarding)
+	deskonboarding.BuildOnboardingLayer(&a.desktop.onboarding, &a.onboarding)
 	panelskinstudio.BuildSkinStudioQuickPopover(&a.App, &a.panels.skinstudio)
 }
 

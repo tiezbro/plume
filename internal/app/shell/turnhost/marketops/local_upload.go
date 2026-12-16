@@ -14,11 +14,7 @@ import (
 	"plume/internal/app/state"
 	stateext "plume/internal/app/state/extensions"
 	coremarket "plume/internal/core/commands/market"
-	pluginruntime "plume/internal/plugin/runtime"
 )
-
-// LocalTrustApproveOptions 转发 pluginruntime.LocalTrustApproveOptions，保持跨壳层单一防 TOCTOU 审批参数类型。
-type LocalTrustApproveOptions = pluginruntime.LocalTrustApproveOptions
 
 // LocalInspectInfo 承载后台唯一真源 pluginruntime.InspectLocalDir 返回的本地插件摘要与指纹。
 type LocalInspectInfo struct {
@@ -28,7 +24,6 @@ type LocalInspectInfo struct {
 	Version         string
 	Description     string
 	Runtime         string
-	Execution       string
 	ProtocolVersion int
 	Observe         string
 	Manage          string
@@ -43,15 +38,13 @@ type LocalInspectInfo struct {
 	HasSettings     bool
 }
 
-// LocalUploadApproval 携带用户审阅并确认信任时锁定的目录与 SHA-256 指纹快照，用于落盘后防 TOCTOU 复验。
+// LocalUploadApproval 携带用户审阅并确认安装时锁定的目录与 SHA-256 指纹快照，用于落盘后防 TOCTOU 复验。
 type LocalUploadApproval struct {
 	Dir            string
 	PluginID       string
 	ManifestSHA256 string
 	ArtifactSHA256 string
 	UIAssetsDigest string
-	DevMode        bool
-	AllowDirect    bool
 }
 
 // PickLocalPluginDirAsync 通过宿主原生目录选择器异步选取本地 v2 插件目录并回主线程回调。
@@ -121,7 +114,6 @@ func InspectLocalDirAsync(s *state.App, deps Deps, dir string) {
 				DisplayName:     info.DisplayName,
 				Description:     info.Description,
 				Runtime:         info.Runtime,
-				Execution:       info.Execution,
 				ProtocolVersion: info.ProtocolVersion,
 				Capabilities:    caps,
 				NetworkDomains:  append([]string(nil), info.Domains...),
@@ -139,8 +131,8 @@ func InspectLocalDirAsync(s *state.App, deps Deps, dir string) {
 	})
 }
 
-// InstallLocalPluginAsync 异步复制安装本地插件目录、对落盘目录执行防 TOCTOU SHA-256 复验（不一致立即回滚）、
-// 再刷新宿主发现并执行 ApproveLocalTrust 指纹授权。
+// InstallLocalPluginAsync 异步复制安装本地插件目录至默认信任的 local-plugins、
+// 对落盘目录执行防 TOCTOU SHA-256 复验（不一致立即回滚），再刷新宿主发现。
 func InstallLocalPluginAsync(s *state.App, deps Deps, approval LocalUploadApproval) error {
 	mktStore := resolveMarketStore(s)
 	if mktStore == nil {
@@ -167,19 +159,6 @@ func InstallLocalPluginAsync(s *state.App, deps Deps, approval LocalUploadApprov
 		if err == nil && deps.RefreshPlugins != nil {
 			if rErr := deps.RefreshPlugins(pctx); rErr != nil {
 				err = fmt.Errorf("刷新插件宿主失败：%w", rErr)
-			}
-		}
-		if err == nil && deps.ApproveLocalTrust != nil {
-			// ExpectedDir 须绑定落盘后的目标目录 src.Dir（而非用户原始选区 approval.Dir），连同审阅三摘要一起防 TOCTOU 替换。
-			if aErr := deps.ApproveLocalTrust(pctx, src.ID, LocalTrustApproveOptions{
-				DevMode:          approval.DevMode,
-				AllowDirect:      approval.AllowDirect,
-				ExpectedDir:      src.Dir,
-				ExpectedManifest: approval.ManifestSHA256,
-				ExpectedArtifact: approval.ArtifactSHA256,
-				ExpectedUIAssets: approval.UIAssetsDigest,
-			}); aErr != nil {
-				err = fmt.Errorf("写入本地指纹信任表失败：%w", aErr)
 			}
 		}
 		installed := mktStore.ListInstalled()
@@ -258,17 +237,16 @@ func UninstallLocalPluginAsync(s *state.App, deps Deps, pluginID string) error {
 	pctx := lifeCtxOrBg(s)
 	spawnBG(s, func() {
 		restored, err := mktStore.UninstallLocalPlugin(pluginID)
-		if err == nil && deps.RevokeLocalTrust != nil {
-			if rErr := deps.RevokeLocalTrust(pctx, pluginID); rErr != nil {
-				log.Printf("plume: revoke local trust after local uninstall %q failed: %v", pluginID, rErr)
-			}
-		}
-		if err == nil && deps.OnPluginUninstalled != nil {
-			deps.OnPluginUninstalled(pluginID)
-		}
-		if err == nil && deps.RefreshPlugins != nil {
-			if rErr := deps.RefreshPlugins(pctx); rErr != nil {
-				log.Printf("plume: refresh plugins after local uninstall %q failed: %v", pluginID, rErr)
+		if err == nil {
+			if deps.RefreshPlugins != nil {
+				if rErr := deps.RefreshPlugins(pctx); rErr != nil {
+					log.Printf("plume: refresh plugins after local uninstall %q failed: %v", pluginID, rErr)
+					if deps.OnPluginUninstalled != nil {
+						deps.OnPluginUninstalled(pluginID)
+					}
+				}
+			} else if deps.OnPluginUninstalled != nil {
+				deps.OnPluginUninstalled(pluginID)
 			}
 		}
 		installed := mktStore.ListInstalled()

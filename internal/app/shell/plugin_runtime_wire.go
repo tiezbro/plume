@@ -20,7 +20,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	chattools "plume/internal/app/chat/tools"
-	deskweb "plume/internal/app/desktop/bridge/web"
 	panelframe "plume/internal/app/panel/frame"
 	panelpreview "plume/internal/app/panel/preview"
 	setproviders "plume/internal/app/settings/providers"
@@ -40,7 +39,6 @@ import (
 	opsusage "plume/internal/plugin/builtin/ops/usage"
 	turnengine "plume/internal/plugin/engine"
 	pluginruntime "plume/internal/plugin/runtime"
-	"plume/internal/plugin/runtime/capext/sshhost"
 	"plume/internal/ui/engines/pluginsurface"
 )
 
@@ -94,7 +92,7 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 	if err := registerCollabSubsessionContractPlugins(a, rt); err != nil {
 		errs = append(errs, err)
 	}
-	if err := registerDeviceSurfaceContractPlugins(a, rt); err != nil {
+	if err := registerDeviceSurfaceContractPlugins(resolveAppDataDir(a), rt); err != nil {
 		errs = append(errs, err)
 	}
 	if a != nil {
@@ -151,51 +149,52 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 			a.pluginUIMgr.DispatchHTMLEvent(pluginID, "", topic, payload)
 		}
 	})
-	pluginRT.SetOnPluginDisabledCallback(func(id string) {
-		if a.screenHost != nil {
-			a.screenHost.ClosePlugin(id)
+	pluginRT.SetMountSeqProvider(a.pluginUIMgr.CurrentMountSeq)
+	pluginRT.SetOnPluginDisabledCallback(func(ev pluginruntime.PluginDisabledEvent) {
+		stillDisabled := pluginRT.PluginStateEpoch(ev.PluginID) == ev.StateEpoch && !pluginRT.IsPluginEnabled(ev.PluginID)
+		if stillDisabled {
+			if a.screenHost != nil {
+				a.screenHost.ClosePlugin(ev.PluginID)
+			}
+			a.onCollabWorktreePluginDisabled(ev.PluginID)
 		}
-		a.onCollabWorktreePluginDisabled(id)
-		a.onCollabSubsessionPluginDisabled(id)
 		if svc := a.sshHost.Load(); svc != nil {
-			svc.RevokePlugin(id)
+			svc.RevokePluginBefore(ev.PluginID, ev.CutoffInstanceGen, stillDisabled)
 		}
-		a.revokeWebPlugin(id)
+		a.revokeWebPluginBefore(ev.PluginID, ev.CutoffInstanceGen)
 		a.syncBrowserSearchRunner()
 		a.RT.Dispatch(func() {
-			if a.pluginUIMgr != nil {
-				a.pluginUIMgr.UnmountPlugin(id)
+			if a.extUI != nil {
+				a.extUI.CleanupPlugin(ev.PluginID, ev.CutoffMountSeq)
+			} else if a.pluginUIMgr != nil {
+				a.pluginUIMgr.UnmountPlugin(ev.PluginID, ev.CutoffMountSeq)
+			}
+			if pluginRT.PluginStateEpoch(ev.PluginID) == ev.StateEpoch && !pluginRT.IsPluginEnabled(ev.PluginID) {
+				a.closeCollabSubsessionPanelsOnUI(ev.PluginID)
 			}
 		})
 	})
 	pluginRT.SetOnInstanceStoppedCallback(func(id string, instanceGen uint64) {
-		if svc := a.sshHost.Load(); svc != nil && instanceGen > 0 {
-			svc.RevokeLease(sshhost.Lease{PluginID: id, InstanceGen: instanceGen})
-		}
-		if svc := a.webHost.Load(); svc != nil && instanceGen > 0 {
-			svc.RevokeLease(deskweb.Lease{PluginID: id, InstanceGen: instanceGen})
-		}
-		a.cancelWebInspectPollersByPlugin(id)
-		// 因为 screenhost 实例级全局快捷键与运行中贴图已由 PluginLease 按精确 instanceGen 撤销，
-		// 所以实例停止回调不再调用整插件异步清场的 screenHost.ClosePlugin，仅按代际回收原生槽位挂载状态。
-		if !shouldClearPluginNativeMountsOnInstanceStopped(instanceGen, pluginRT.InstanceGen(id)) {
-			return
+		if a.extUI != nil {
+			a.extUI.InvalidateCatalogCache()
 		}
 		if a.pluginUIMgr != nil {
-			a.pluginUIMgr.ClearNativeMounts(id)
+			a.pluginUIMgr.ClearNativeMounts(id, instanceGen, pluginRT.InstanceGen(id))
 		}
 	})
 	return nil
 }
 
-// shouldClearPluginNativeMountsOnInstanceStopped 判定实例停止回调是否仍需清空插件原生槽位挂载状态。
-// 因为插件可能已热重启切换至更新代际（curGen > 0 且 stoppedGen != curGen），此时跳过 ClearNativeMounts，
-// 避免旧代际异步停止误伤当前活跃实例；screenhost 实例级快捷键与贴图由 PluginLease 按精确 instanceGen 撤销。
-func shouldClearPluginNativeMountsOnInstanceStopped(stoppedGen, curGen uint64) bool {
-	if curGen == 0 {
-		return true
+func (a *app) registerPluginInstanceCleanup(pluginID string, instanceGen uint64, name string, cleanup func()) bool {
+	if a == nil {
+		return false
 	}
-	return stoppedGen > 0 && stoppedGen == curGen
+	rt := a.pluginRT.Load()
+	return rt == nil || rt.RegisterInstanceCleanup(pluginID, instanceGen, name, cleanup)
+}
+
+func (a *app) syncPanelWebMount(pluginID, surfaceID string, minSeq uint64, winID string, popout bool, newWV func(mygo.WebViewOptions) *mygo.WebView) {
+	turnhost.SyncWebHostSurfaceMount(a.webHost.Load(), a.webLease(pluginID), a.registerPluginInstanceCleanup, surfaceID, true, minSeq, winID, popout, newWV)
 }
 
 // pluginBackendWireDeps 汇集外部插件纯后端运行时装配所需的底座句柄，编译期严禁持有 *app 或 *state.App。

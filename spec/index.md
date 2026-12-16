@@ -15,7 +15,7 @@
 
 | rule | 何时读（when） | 触发文件（files） |
 | :--- | :--- | :--- |
-| [plugin-system](./domain/plugin-system.md) ⚠️ | 内置/外部插件、双轨启停归属、插件市场 v2、Node/Go 双轨、`plume-plugin-ui://` 隔离 WebView、`screenhost` 原生宿主服务、原生轻槽位、三端 OS 沙箱、签名信任、能力网关、Steward 代管、`plume-plugin` CLI | `pkg/**`、`internal/plugin/**`、`internal/core/commands/market/**`、`internal/ui/engines/pluginsurface/**`、`internal/app/state/extensions/plugins/**`、`internal/app/shell/pluginui/**`、`internal/app/shell/screenhost/**`、`internal/app/shell/builtin/**`、`internal/app/sidebar/extensions/**`、`internal/app/settings/dialog/plugins/**` |
+| [plugin-system](./domain/plugin-system.md) ⚠️ | 内置/外部插件、双轨启停归属、插件市场 v2、Node/Go 双轨、`plume-plugin-ui://` 隔离 WebView、`screenhost` 原生宿主服务、原生轻槽位、受控进程启动器（`launcher`）、签名信任、能力网关、Steward 代管、`plume-plugin` CLI | `pkg/**`、`internal/plugin/**`、`internal/core/commands/market/**`、`internal/ui/engines/pluginsurface/**`、`internal/app/state/extensions/plugins/**`、`internal/app/shell/pluginui/**`、`internal/app/shell/screenhost/**`、`internal/app/shell/builtin/**`、`internal/app/sidebar/extensions/**`、`internal/app/settings/dialog/plugins/**` |
 | [desktop-workspace](./domain/desktop-workspace.md) | 主窗无左侧 Rail 极简两栏布局防回退、多窗口与双会话分屏、右侧 6 叶子面板零互引、应用在线自动更新与二进制差分增量更新（OTA）、发布打包顺序 | `internal/app/sidebar/rail/**`、`internal/app/panel/**`、`internal/app/desktop/windows/**`、`internal/app/desktop/updater/**`、`internal/app/settings/storage/**`、`internal/infra/platform/ota/**`、`mygo.json`、`.github/workflows/release.yml` |
 
 ## 技术事实（tech/）

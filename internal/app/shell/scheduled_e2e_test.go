@@ -439,8 +439,8 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		h.app.ModelIdx = 0
 
 		ran2, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID)
-		if runErr == nil || !errors.Is(runErr, errScheduledBoundEngineMissing) || !strings.Contains(runErr.Error(), "codex") {
-			t.Fatalf("expected errScheduledBoundEngineMissing mentioning codex, got task=%+v err=%v", ran2, runErr)
+		if runErr == nil || !errors.Is(runErr, state.ErrScheduledBoundEngineMissing) || !strings.Contains(runErr.Error(), "codex") {
+			t.Fatalf("expected ErrScheduledBoundEngineMissing mentioning codex, got task=%+v err=%v", ran2, runErr)
 		}
 		if started.Load() != 1 {
 			t.Fatalf("must never invoke StartTurn with fallback paid model, started=%d", started.Load())
@@ -466,8 +466,8 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, errScheduledBoundEngineMissing) {
-			t.Fatalf("expected errScheduledBoundEngineMissing when Prefs.Model engine removed, got %v", runErr)
+		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, state.ErrScheduledBoundEngineMissing) {
+			t.Fatalf("expected ErrScheduledBoundEngineMissing when Prefs.Model engine removed, got %v", runErr)
 		}
 		if started.Load() != 0 {
 			t.Fatalf("must never invoke StartTurn on fallback paid model, started=%d", started.Load())
@@ -502,7 +502,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 			t.Fatal(err)
 		}
 
-		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, errScheduledBoundEngineMissing) || started.Load() != 0 {
+		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, state.ErrScheduledBoundEngineMissing) || started.Load() != 0 {
 			t.Fatalf("expected missing previous model to fail without fallback: err=%v started=%d", runErr, started.Load())
 		}
 	})
@@ -546,8 +546,143 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 
 		// 卸载 codex 后即使 LastSessionID 已清空，依然必须拦截静默偷换 openai/gpt-5。
 		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
-		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, errScheduledBoundEngineMissing) || !strings.Contains(runErr.Error(), "codex") || started.Load() != 1 {
+		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, state.ErrScheduledBoundEngineMissing) || !strings.Contains(runErr.Error(), "codex") || started.Load() != 1 {
 			t.Fatalf("expected task.AgentID to block silent fallback after LastSessionID cleared, err=%v started=%d", runErr, started.Load())
+		}
+	})
+
+	t.Run("same_engine_model_switch_allowed_without_paid_fallback", func(t *testing.T) {
+		h, alphaDir, started := newEngineCaseHarness(t)
+		h.app.Models = []state.ComposerModel{
+			{Id: "codex/gpt-5.4", AgentID: "codex", ProviderID: "codex", ModelID: "gpt-5.4"},
+			{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"},
+		}
+		h.app.ModelIdx = 0
+		h.app.Prefs.Model = ""
+		var picked []string
+		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) {
+			started.Add(1)
+			picked = append(picked, m.Id)
+		}
+
+		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+			Task: pluginapi.ScheduledTask{
+				Name: "Codex Model Switch", Prompt: "audit", ProjectID: "proj-alpha", CWD: alphaDir,
+				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ran1, err := runScheduledNowWithHarness(t, h, saved.Task.ID)
+		if err != nil || started.Load() != 1 {
+			t.Fatalf("first run failed: task=%+v err=%v", ran1, err)
+		}
+		if _, _, err := h.app.scheduledSched.OnTurnFinished(ran1.LastSessionID, false, ""); err != nil {
+			t.Fatal(err)
+		}
+
+		// 同引擎下旧模型下线但新模型在线，允许同引擎内切换，绝不误选 openai/gpt-5。
+		h.app.Models = []state.ComposerModel{
+			{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"},
+			{Id: "codex/gpt-5.5", AgentID: "codex", ProviderID: "codex", ModelID: "gpt-5.5"},
+		}
+		h.app.ModelIdx = 0
+		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr != nil {
+			t.Fatalf("same-engine model switch should succeed, got %v", runErr)
+		}
+		if len(picked) != 2 || picked[1] != "codex/gpt-5.5" {
+			t.Fatalf("expected second run to pick codex/gpt-5.5, got %v", picked)
+		}
+	})
+
+	t.Run("empty_model_catalog_returns_no_available_model", func(t *testing.T) {
+		h, alphaDir, started := newEngineCaseHarness(t)
+		h.app.Models = nil
+		h.app.ModelIdx = 0
+		h.app.Prefs.Model = ""
+
+		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+			Task: pluginapi.ScheduledTask{
+				Name: "Empty Models Task", Prompt: "check", ProjectID: "proj-alpha", CWD: alphaDir,
+				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 60, Enabled: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, state.ErrNoAvailableModel) || started.Load() != 0 {
+			t.Fatalf("expected ErrNoAvailableModel, got err=%v started=%d", runErr, started.Load())
+		}
+	})
+
+	t.Run("multi_window_and_active_session_switch_do_not_interfere", func(t *testing.T) {
+		h, alphaDir, started := newEngineCaseHarness(t)
+		betaDir := t.TempDir()
+		h.app.Projects = append(h.app.Projects, project.Project{ID: "proj-beta", Name: "Beta", Path: betaDir})
+		h.app.Models = []state.ComposerModel{
+			{Id: "codex/gpt-5.4", AgentID: "codex", ProviderID: "codex", ModelID: "gpt-5.4"},
+			{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"},
+		}
+		h.app.Prefs.Model = ""
+
+		var (
+			mu         sync.Mutex
+			gotModelID string
+			gotSID     string
+		)
+		h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) {
+			started.Add(1)
+			mu.Lock()
+			gotModelID = m.Id
+			if view != nil {
+				gotSID = view.Id
+			}
+			mu.Unlock()
+		}
+
+		// 在另一个项目上打开主窗活跃会话并挂载独立副窗，同时把全局当前激活模型切到 openai/gpt-5。
+		betaSess, err := h.store.CreateWithOptions(ctx, session.CreateOptions{
+			ProjectID: "proj-beta", CWD: betaDir, Title: "Beta Active", Model: "openai/gpt-5",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.app.sessions.OpenSession(betaSess.ID)
+		waitSessionLoaded(t, h, betaSess.ID)
+		h.app.SessionWindows[betaSess.ID] = &state.SessionPopoutWindow{SessionID: betaSess.ID}
+		h.app.ModelIdx = 1
+
+		// 定时任务显式绑定 proj-alpha 与 codex，触发后必须严格按任务绑定执行，不被主/副窗切换串味。
+		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+			Task: pluginapi.ScheduledTask{
+				Name: "Alpha Codex Isolation", Prompt: "audit alpha", ProjectID: "proj-alpha", AgentID: "codex",
+				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ran, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID)
+		if runErr != nil || started.Load() != 1 || ran.LastSessionID == "" {
+			t.Fatalf("bound scheduled task should run independently: task=%+v err=%v started=%d", ran, runErr, started.Load())
+		}
+		mu.Lock()
+		pickedModel, pickedSID := gotModelID, gotSID
+		mu.Unlock()
+		if pickedModel != "codex/gpt-5.4" || pickedSID != ran.LastSessionID {
+			t.Fatalf("scheduled task must keep bound codex model without drifting to active window model: model=%q sid=%q last=%q",
+				pickedModel, pickedSID, ran.LastSessionID)
+		}
+		persisted, err := h.store.Get(ctx, ran.LastSessionID)
+		if err != nil {
+			t.Fatalf("load scheduled session: %v", err)
+		}
+		if persisted.HarnessID != "codex" || persisted.ProjectID != "proj-alpha" || persisted.CWD != alphaDir {
+			t.Fatalf("scheduled session must persist bound harness/project/cwd, got %+v (want alphaDir=%q)", persisted, alphaDir)
+		}
+		if h.app.CurrentID != betaSess.ID {
+			t.Fatalf("running scheduled task must not hijack main window active session: got=%q want=%q", h.app.CurrentID, betaSess.ID)
 		}
 	})
 }

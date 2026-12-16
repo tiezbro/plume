@@ -18,7 +18,7 @@ import (
 	"plume/internal/infra/locales"
 )
 
-// Deps 封装市场操作对 turnhost 缓存失效、导航、自动补全失效、MCP 同步与插件宿主刷新/本地授权的反向回调，避免包循环依赖。
+// Deps 封装市场操作对 turnhost 缓存失效、导航、自动补全失效、MCP 同步与插件宿主刷新的反向回调，避免包循环依赖。
 type Deps struct {
 	InvalidateCache              func(*state.App)
 	InvalidateAutocompleteCaches func()
@@ -27,8 +27,6 @@ type Deps struct {
 	DeleteMCPServer              func(*state.App, string) error
 	RefreshPlugins               func(context.Context) error
 	InspectLocalDir              func(dir string) (LocalInspectInfo, error)
-	ApproveLocalTrust            func(ctx context.Context, pluginID string, opts LocalTrustApproveOptions) error
-	RevokeLocalTrust             func(ctx context.Context, pluginID string) error
 	OnPluginUninstalled          func(pluginID string)
 	SyncHubState                 func()
 }
@@ -365,16 +363,18 @@ func UninstallEntry(s *state.App, deps Deps, entry coremarket.Entry) {
 		}
 	}
 	if it.Kind == coremarket.KindPlugin {
-		if deps.OnPluginUninstalled != nil {
-			deps.OnPluginUninstalled(entry.ID)
-		}
 		if deps.RefreshPlugins != nil {
 			pctx := lifeCtxOrBg(s)
 			spawnBG(s, func() {
 				if rErr := deps.RefreshPlugins(pctx); rErr != nil {
 					log.Printf("plume: refresh plugins after market uninstall %q failed: %v", entry.ID, rErr)
+					if deps.OnPluginUninstalled != nil {
+						deps.OnPluginUninstalled(entry.ID)
+					}
 				}
 			})
+		} else if deps.OnPluginUninstalled != nil {
+			deps.OnPluginUninstalled(entry.ID)
 		}
 	}
 	s.AgentRuntime.ExtensionsHub.Market.Catalog.Installed = s.RT.Ext.MarketStore.ListInstalled()

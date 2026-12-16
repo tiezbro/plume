@@ -243,7 +243,7 @@ func TestWebSurfaceRPCsAndMountSeq(t *testing.T) {
 		t.Fatal("expected stale navigate MountSeq to be rejected")
 	}
 
-	// 3. web_surface.state 返回 Mode="browser"、Tabs、Settings 与 MountSeq=3，且拒绝过期 MountSeq。
+	// 3. web_surface.state 返回 Mode="browser"、Tabs 与 MountSeq=3，且拒绝过期 MountSeq。
 	stateRaw, err := callWebSurfaceRPC(t, h, surfaceID, pluginapi.WebSurfaceRPCState, pluginapi.WebSurfaceStateRequest{
 		MountSeq: 3,
 	})
@@ -252,7 +252,7 @@ func TestWebSurfaceRPCsAndMountSeq(t *testing.T) {
 	}
 	var stateResp pluginapi.WebSurfaceStateResponse
 	_ = json.Unmarshal(stateRaw.Result, &stateResp)
-	if stateResp.Mode != "browser" || stateResp.MountSeq != 3 || len(stateResp.Tabs) < 2 || stateResp.Settings == nil {
+	if stateResp.Mode != "browser" || stateResp.MountSeq != 3 || len(stateResp.Tabs) < 2 {
 		t.Fatalf("unexpected state response: %+v", stateResp)
 	}
 	if _, err := callWebSurfaceRPC(t, h, surfaceID, pluginapi.WebSurfaceRPCState, pluginapi.WebSurfaceStateRequest{
@@ -276,25 +276,35 @@ func TestWebSurfaceRPCsAndMountSeq(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected unsafe omnibox scheme to be rejected")
 	}
-	if _, err := callWebSurfaceRPC(t, h, surfaceID, pluginapi.WebSurfaceRPCAction, pluginapi.WebSurfaceActionRequest{
-		MountSeq: 3,
-		ActionID: "toggle_bookmark",
-		Params:   map[string]string{"url": "https://example.com/start", "title": "Example Start"},
-	}); err != nil {
-		t.Fatalf("action toggle_bookmark add: %v", err)
+	settingsCallsBefore := len(backend.settingsCalls)
+	longBookmarkURL := "https://example.com/search?" + strings.Repeat("filter=alpha&", 24) + "page=1"
+	toggledAdd, err := callBrowserBookmarksRPC(t, h, surfaceID, browserBookmarksRequest{
+		Op: "toggle",
+		Bookmark: &browserBookmark{
+			Title: "Example Long Search",
+			URL:   longBookmarkURL,
+		},
+	})
+	if err != nil || len(toggledAdd.Bookmarks) != 1 || toggledAdd.Bookmarks[0].URL != longBookmarkURL || toggledAdd.Version == 0 {
+		t.Fatalf("browser.bookmarks toggle add failed: %+v err=%v", toggledAdd, err)
 	}
-	if len(backend.settings.Bookmarks) != 1 {
-		t.Fatalf("expected 1 bookmark added, got %+v", backend.settings.Bookmarks)
+	listed, err := callBrowserBookmarksRPC(t, h, surfaceID, browserBookmarksRequest{Op: "list"})
+	if err != nil || len(listed.Bookmarks) != 1 || listed.Bookmarks[0].URL != longBookmarkURL {
+		t.Fatalf("expected 1 bookmark in plugin KV after toggle add, got %+v err=%v", listed.Bookmarks, err)
 	}
-	if _, err := callWebSurfaceRPC(t, h, surfaceID, pluginapi.WebSurfaceRPCAction, pluginapi.WebSurfaceActionRequest{
-		MountSeq: 3,
-		ActionID: "toggle_bookmark",
-		Params:   map[string]string{"url": "https://example.com/start"},
-	}); err != nil {
-		t.Fatalf("action toggle_bookmark remove: %v", err)
+	toggledRm, err := callBrowserBookmarksRPC(t, h, surfaceID, browserBookmarksRequest{
+		Op:       "toggle",
+		Bookmark: &browserBookmark{URL: longBookmarkURL},
+	})
+	if err != nil || len(toggledRm.Bookmarks) != 0 || toggledRm.Version <= toggledAdd.Version {
+		t.Fatalf("browser.bookmarks toggle remove failed: %+v err=%v", toggledRm, err)
 	}
-	if len(backend.settings.Bookmarks) != 0 {
-		t.Fatalf("expected bookmark removed, got %+v", backend.settings.Bookmarks)
+	listedAfter, err := callBrowserBookmarksRPC(t, h, surfaceID, browserBookmarksRequest{Op: "list"})
+	if err != nil || len(listedAfter.Bookmarks) != 0 {
+		t.Fatalf("expected bookmark removed from plugin KV, got %+v err=%v", listedAfter.Bookmarks, err)
+	}
+	if len(backend.settingsCalls) != settingsCallsBefore {
+		t.Fatalf("browser.bookmarks toggle must not invoke host web.browser/settings, got calls=%d", len(backend.settingsCalls)-settingsCallsBefore)
 	}
 
 	if _, err := callWebSurfaceRPC(t, h, surfaceID, pluginapi.WebSurfaceRPCAction, pluginapi.WebSurfaceActionRequest{

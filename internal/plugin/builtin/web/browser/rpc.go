@@ -47,6 +47,8 @@ func (p *browserPlugin) handleUIRPC(
 		return p.handleSlotInvokeRPC(ctx, req, targetHost)
 	case rpcMethodBrowserSettings:
 		return p.handleBrowserSettingsRPC(ctx, req, targetHost)
+	case rpcMethodBrowserBookmarks:
+		return p.handleBrowserBookmarksRPC(ctx, req, targetHost)
 	}
 
 	surfaceID := firstNonEmpty(req.SurfaceID, PanelSlotID)
@@ -183,8 +185,6 @@ func (p *browserPlugin) rpcState(
 		return pluginapi.WebSurfaceStateResponse{}, err
 	}
 
-	settingsView := p.loadCachedSettings(ctx, host)
-
 	p.mu.Lock()
 	st := p.getOrCreateSessionLocked(sessionID)
 	st.lastTabs = append([]pluginapi.BrowserTabView(nil), tabsResp.Tabs...)
@@ -213,7 +213,6 @@ func (p *browserPlugin) rpcState(
 	if approvals == nil {
 		approvals = []pluginapi.WebSurfaceApprovalView{}
 	}
-	settingsCopy := settingsView
 	return pluginapi.WebSurfaceStateResponse{
 		Mode:          "browser",
 		MountSeq:      curMountSeq,
@@ -223,7 +222,6 @@ func (p *browserPlugin) rpcState(
 		Approvals:     approvals,
 		AgentLock:     tabsResp.AgentLock,
 		Inspect:       inspectCopy,
-		Settings:      &settingsCopy,
 		Wall:          wallCopy,
 		InspectActive: inspectActive,
 		Notice:        notice,

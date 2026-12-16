@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// PluginSource 标识插件来源：内置契约插件或外部沙箱子进程插件。
+// PluginSource 标识插件来源：内置契约插件或外部子进程插件。
 type PluginSource string
 
 const (
@@ -80,28 +80,25 @@ type PluginEngineOverview struct {
 
 // PluginOverview 是设置页与诊断面板消费的统一只读插件目录条目（覆盖内置契约与外部插件）。
 type PluginOverview struct {
-	ID                string
-	Name              string
-	Desc              string
-	Version           string
-	Source            PluginSource
-	Origin            string // 插件发现来源："builtin" | "market" | "local" | "env"
-	Runtime           string // 插件运行轨道："builtin-contract" | "node" | "native-bin"
-	Execution         string // 插件执行模式："sandbox" | "direct"
-	TrustSource       string // 可信来源："official_key" | "local_fingerprint" | "sandbox_default"
-	LocalTrustPending bool   // 外部本地或开发插件是否等待首次授权或变更复审
-	Category          PluginCategory
-	Icon              *ui.SVG
-	Status            PluginStatus
-	DesiredEnabled    bool   // 用户持久启用意图，与运行阶段 Phase 严格分离
-	Phase             string // 当前运行健康阶段："stopped" | "starting" | "ready" | "degraded" | "faulted"
-	Reason            string
-	CanDisable        bool
-	HasSettings       bool
-	ToolCount         int
-	SoftDeps          []string
-	Capabilities      []string
-	Engines           []PluginEngineOverview
+	ID             string
+	Name           string
+	Desc           string
+	Version        string
+	Source         PluginSource
+	Origin         string // 插件发现来源："builtin" | "market" | "local" | "env"
+	Runtime        string // 插件运行轨道："builtin-contract" | "node" | "native-bin"
+	Category       PluginCategory
+	Icon           *ui.SVG
+	Status         PluginStatus
+	DesiredEnabled bool   // 用户持久启用意图，与运行阶段 Phase 严格分离
+	Phase          string // 当前运行健康阶段："stopped" | "starting" | "ready" | "degraded" | "faulted"
+	Reason         string
+	CanDisable     bool
+	HasSettings    bool
+	ToolCount      int
+	SoftDeps       []string
+	Capabilities   []string
+	Engines        []PluginEngineOverview
 }
 
 // OpenSessionTarget 指定请求打开目标会话时的目标载体。

@@ -79,7 +79,6 @@ func defaultSettingsView() pluginapi.BrowserSettingsView {
 		DefaultOpenLinks: true,
 		DefaultZoom:      1.0,
 		SearchEngine:     defaultEngineID,
-		Bookmarks:        []pluginapi.BrowserBookmarkView{},
 		ChromeProfiles:   []pluginapi.BrowserChromeProfileView{},
 	}
 }
@@ -107,9 +106,6 @@ func normalizeSettingsView(st pluginapi.BrowserSettingsView) pluginapi.BrowserSe
 	out.CustomSearchURL = strings.TrimSpace(out.CustomSearchURL)
 	if out.SearchEngine == customEngineID && out.CustomSearchURL == "" {
 		out.CustomSearchURL = defaultCustomTmpl
-	}
-	if out.Bookmarks == nil {
-		out.Bookmarks = []pluginapi.BrowserBookmarkView{}
 	}
 	if out.ChromeProfiles == nil {
 		out.ChromeProfiles = []pluginapi.BrowserChromeProfileView{}

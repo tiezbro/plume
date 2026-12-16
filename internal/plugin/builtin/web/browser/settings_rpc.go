@@ -1,5 +1,5 @@
 // settings_rpc.go 实现 browser.settings 私有 ui.rpc 处理器（I26），
-// 严格复用 pluginapi.WebBrowserSettingsRequest/Response 承载 7 项受控设置读写与敏感操作授权校验。
+// 严格复用 pluginapi.WebBrowserSettingsRequest/Response 承载 5 项受控设置读写与敏感操作授权校验。
 package browser
 
 import (
@@ -36,10 +36,6 @@ func (p *browserPlugin) handleBrowserSettingsRPC(
 		return p.rpcSettingsListProfiles(ctx, host)
 	case "update":
 		return p.rpcSettingsUpdate(ctx, host, in)
-	case "add_bookmark":
-		return p.rpcSettingsAddBookmark(ctx, host, in)
-	case "remove_bookmark":
-		return p.rpcSettingsRemoveBookmark(ctx, host, in)
 	case "sync_chrome":
 		return p.rpcSettingsSyncChrome(ctx, host, in)
 	case "clear_site_data":
@@ -66,16 +62,8 @@ func decodeBrowserSettingsRequest(raw json.RawMessage) (pluginapi.WebBrowserSett
 	}
 
 	in.Op = strings.TrimSpace(in.Op)
-	in.BookmarkKey = strings.TrimSpace(in.BookmarkKey)
 	in.GestureToken = strings.TrimSpace(in.GestureToken)
 
-	if in.Op == "add_bookmark" && in.Bookmark != nil {
-		bm := *in.Bookmark
-		bm.ID = strings.TrimSpace(bm.ID)
-		bm.URL = strings.TrimSpace(bm.URL)
-		bm.Title = sanitizeSingleLine(firstNonEmpty(bm.Title, bm.URL), pluginapi.MaxViewShortTextRunes)
-		in.Bookmark = &bm
-	}
 	if in.Op == "update" && in.Settings != nil {
 		st := *in.Settings
 		st.SearchEngine = strings.TrimSpace(strings.ToLower(st.SearchEngine))
@@ -147,7 +135,7 @@ func (p *browserPlugin) refreshSettingsCache(ctx context.Context, host *pluginsd
 }
 
 func mergeSettingsResponse(base, resp pluginapi.BrowserSettingsView) pluginapi.BrowserSettingsView {
-	if strings.TrimSpace(resp.SearchEngine) != "" || resp.DefaultZoom > 0 || len(resp.Bookmarks) > 0 {
+	if strings.TrimSpace(resp.SearchEngine) != "" || resp.DefaultZoom > 0 {
 		merged := normalizeSettingsView(resp)
 		if len(merged.ChromeProfiles) == 0 && len(base.ChromeProfiles) > 0 {
 			merged.ChromeProfiles = base.ChromeProfiles
@@ -225,52 +213,6 @@ func (p *browserPlugin) rpcSettingsUpdate(
 	resp, err := host.WebBrowser().Settings(ctx, pluginapi.WebBrowserSettingsRequest{
 		Op:           "update",
 		Settings:     &norm,
-		GestureToken: in.GestureToken,
-	})
-	if err != nil {
-		return pluginapi.UIRPCResponse{}, err
-	}
-	merged := mergeSettingsResponse(cur, resp.Settings)
-	p.cacheSettings(merged)
-	p.broadcastSettingsMutation(ctx, host)
-	return encodeBrowserSettingsResponse(merged)
-}
-
-func (p *browserPlugin) rpcSettingsAddBookmark(
-	ctx context.Context,
-	host *pluginsdk.Host,
-	in pluginapi.WebBrowserSettingsRequest,
-) (pluginapi.UIRPCResponse, error) {
-	if in.Bookmark == nil || !pluginapi.IsSafeHTTPURL(in.Bookmark.URL) {
-		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "bookmark requires valid http/https URL")
-	}
-	cur := p.loadCachedSettings(ctx, host)
-	resp, err := host.WebBrowser().Settings(ctx, pluginapi.WebBrowserSettingsRequest{
-		Op:           "add_bookmark",
-		Bookmark:     in.Bookmark,
-		GestureToken: in.GestureToken,
-	})
-	if err != nil {
-		return pluginapi.UIRPCResponse{}, err
-	}
-	merged := mergeSettingsResponse(cur, resp.Settings)
-	p.cacheSettings(merged)
-	p.broadcastSettingsMutation(ctx, host)
-	return encodeBrowserSettingsResponse(merged)
-}
-
-func (p *browserPlugin) rpcSettingsRemoveBookmark(
-	ctx context.Context,
-	host *pluginsdk.Host,
-	in pluginapi.WebBrowserSettingsRequest,
-) (pluginapi.UIRPCResponse, error) {
-	if in.BookmarkKey == "" {
-		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "remove_bookmark requires non-empty bookmarkKey")
-	}
-	cur := p.loadCachedSettings(ctx, host)
-	resp, err := host.WebBrowser().Settings(ctx, pluginapi.WebBrowserSettingsRequest{
-		Op:           "remove_bookmark",
-		BookmarkKey:  in.BookmarkKey,
 		GestureToken: in.GestureToken,
 	})
 	if err != nil {

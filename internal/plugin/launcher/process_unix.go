@@ -1,7 +1,7 @@
 //go:build !windows
 
-// direct_unix.go 实现 Unix 平台可信直跑插件的单进程组启动（Linux 附加 Pdeathsig）与整树原子强杀回收。
-package sandbox
+// process_unix.go 实现 Unix 平台外部插件的单进程组启动（Linux 附加 Pdeathsig）与整树原子强杀回收。
+package launcher
 
 import (
 	"context"
@@ -16,9 +16,9 @@ import (
 	pluginhost "plume/internal/plugin/host"
 )
 
-func directPlatformAvailable() bool { return true }
+func platformAvailable() bool { return true }
 
-func configureDirectSysProcAttr(cmd *exec.Cmd) {
+func configureSysProcAttr(cmd *exec.Cmd) {
 	attr := &syscall.SysProcAttr{Setpgid: true}
 	if runtime.GOOS == "linux" {
 		// Linux 侧附加 Pdeathsig，宿主异常崩溃时由内核向插件投递 SIGKILL；
@@ -30,11 +30,11 @@ func configureDirectSysProcAttr(cmd *exec.Cmd) {
 	cmd.SysProcAttr = attr
 }
 
-func launchDirectProcess(ctx context.Context, spec directLaunchSpec) (pluginhost.Child, error) {
+func launchProcess(ctx context.Context, spec launchSpec) (pluginhost.Child, error) {
 	cmd := exec.Command(spec.exePath, spec.args...)
 	cmd.Dir = spec.workDir
 	cmd.Env = spec.env
-	configureDirectSysProcAttr(cmd)
+	configureSysProcAttr(cmd)
 
 	// pgMu 串行化进程组强杀与 Wait 后的兜底清扫，避免并发 Kill/Wait 竞态或向已回收复用的 PGID 误发信号。
 	var (

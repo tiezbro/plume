@@ -20,13 +20,13 @@ const (
 	InlineModeCustom = "custom"
 
 	// DefaultInlineLightBg 是自定义模式下浅色行内代码默认背景色。
-	DefaultInlineLightBg = "#F4F4F5"
+	DefaultInlineLightBg = "#F5F5F6"
 	// DefaultInlineLightFg 是自定义模式下浅色行内代码默认前景色。
-	DefaultInlineLightFg = "#1C1C21"
+	DefaultInlineLightFg = "#3B3B40"
 	// DefaultInlineDarkBg 是自定义模式下深色行内代码默认背景色。
-	DefaultInlineDarkBg = "#242424"
+	DefaultInlineDarkBg = "#232325"
 	// DefaultInlineDarkFg 是自定义模式下深色行内代码默认前景色。
-	DefaultInlineDarkFg = "#EDEDED"
+	DefaultInlineDarkFg = "#D4D4D8"
 )
 
 type inlineRGBColor struct {
@@ -176,18 +176,29 @@ type InlineSpec struct {
 func ResolveInlineColors(p theme.Palette, fallbackCodeBg style.Color, lightSpec, darkSpec Spec, inline InlineSpec) (bg, fg style.Color) {
 	switch inline.Mode {
 	case InlineModeSyntax:
-		lBaseBg, dBaseBg := fallbackCodeBg, fallbackCodeBg
-		lBaseFg, dBaseFg := p.Ink, p.Ink
+		lBaseBg, dBaseBg := p.InlineCodeBg, p.InlineCodeBg
+		if !lBaseBg.IsSet() || lBaseBg.A == 0 {
+			lBaseBg = p.Ink.Alpha(0.05)
+		}
+		if !dBaseBg.IsSet() || dBaseBg.A == 0 {
+			dBaseBg = p.Ink.Alpha(0.075)
+		}
+		fallbackFg := p.InlineCodeFg
+		if !fallbackFg.IsSet() || fallbackFg.A == 0 {
+			fallbackFg = p.Shell.Mix(p.Ink, 0.84)
+		}
+		lBaseFg, dBaseFg := fallbackFg, fallbackFg
+		lBg, dBg := lBaseBg, dBaseBg
 		if !lightSpec.Inherit {
 			lBaseBg = style.Hex(lightSpec.Background)
 			lBaseFg = style.Hex(lightSpec.Foreground)
+			lBg = lBaseBg.Mix(lBaseFg, 0.045)
 		}
 		if !darkSpec.Inherit {
 			dBaseBg = style.Hex(darkSpec.Background)
 			dBaseFg = style.Hex(darkSpec.Foreground)
+			dBg = dBaseBg.Mix(dBaseFg, 0.06)
 		}
-		lBg := lBaseBg.Mix(lBaseFg, 0.08)
-		dBg := dBaseBg.Mix(dBaseFg, 0.08)
 		return MixColor(lBg, dBg, p.DarkMix), MixColor(lBaseFg, dBaseFg, p.DarkMix)
 	case InlineModeCustom:
 		lBg := style.Hex(inline.LightBg)
@@ -198,11 +209,11 @@ func ResolveInlineColors(p theme.Palette, fallbackCodeBg style.Color, lightSpec,
 	default:
 		bg = p.InlineCodeBg
 		if !bg.IsSet() || bg.A == 0 {
-			bg = p.Ink.Alpha(theme.Lerp(0.075, 0.10, p.DarkMix))
+			bg = p.Ink.Alpha(theme.Lerp(0.05, 0.075, p.DarkMix))
 		}
 		fg = p.InlineCodeFg
 		if !fg.IsSet() || fg.A == 0 {
-			fg = p.Ink
+			fg = p.Shell.Mix(p.Ink, 0.84)
 		}
 		return bg, fg
 	}

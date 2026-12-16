@@ -165,8 +165,6 @@ func buildArcGalleryTopBadge(r ui.Reader[theme.Palette], st CatalogItemState) {
 	switch {
 	case st.Failed:
 		BuildGalleryMetaTag(r, icons.CircleAlert, locales.ExtMarketStatusLoadFailed, func(cur theme.Palette) s.Color { return cur.Danger }, false)
-	case st.PendingTrust:
-		BuildGalleryMetaTag(r, icons.ShieldAlert, locales.ExtMarketStatusPendingTrust, func(cur theme.Palette) s.Color { return cur.Warning }, false)
 	case st.Disabled:
 		BuildGalleryMetaTag(r, icons.Pause, locales.ExtMarketStatusDisabled, func(cur theme.Palette) s.Color { return cur.InkFaint }, false)
 	case hasCatalogOriginBadge(st.Origin):

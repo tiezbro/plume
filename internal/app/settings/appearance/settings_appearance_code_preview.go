@@ -29,7 +29,7 @@ func (a *view) buildCodeAppearancePreviewRow(m locales.Messages, lightSpec, dark
 		}
 		inlineBg, inlineFg = codetheme.ResolveInlineColors(cur, fallbackCodeBg, lightSpec, darkSpec, cs.InlineCode)
 		if cs.InlineCodeBorder {
-			borderCol = inlineFg.Alpha(0.22)
+			borderCol = inlineFg.Alpha(0.14)
 		}
 		return inlineBg, inlineFg, borderCol
 	}
@@ -45,7 +45,7 @@ func (a *view) buildCodeAppearancePreviewRow(m locales.Messages, lightSpec, dark
 		previewBox.Children(func() {
 			parts := strings.Split(m.SettingsCodePreviewInline(), "`")
 			bodySize := a.prefs.FontSizeValue()
-			inlineSize := max(float32(10), codeSize*0.92)
+			inlineSize := max(float32(10), codeSize*0.86)
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(4)).Children(func() {
 				for i, part := range parts {
 					if part == "" {
@@ -53,7 +53,7 @@ func (a *view) buildCodeAppearancePreviewRow(m locales.Messages, lightSpec, dark
 					}
 					if i%2 == 1 {
 						ui.Box().Style(
-							s.Padding(1, 5), s.Radius(max(3, inlineSize/4)),
+							s.Padding(1, 5.5), s.Radius(5.5),
 							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 								bg, _, bCol := resolveInline(cur)
 								if bCol.A > 0 {

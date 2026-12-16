@@ -77,21 +77,26 @@ func TestDarwinChromeReaderViaSQLiteDB(t *testing.T) {
 	encV130 := encryptTestChromeCookie(t, aesKey, ".v130.example.com", "v130-secret-2", true)
 
 	err = eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
+		// Chromium DB v23+ 对所有未分区 Cookie 固定写入 top_frame_site_key="" 且 has_cross_site_ancestor=1。
 		rows := []struct {
 			host, name, path, val string
 			enc                   []byte
 			exp                   int64
+			secure                int64
+			sameSite              int64
 			partKey               string
+			crossSiteAncestor     int64
 		}{
-			{".example.com", "sid", "/", "", encLegacy, futureMicros, ""},
-			{".v130.example.com", "auth", "/app", "", encV130, futureMicros, ""},
-			{".part.example.com", "chip", "/", "part-val", nil, futureMicros, "https://embed.example.com"},
+			{".example.com", "sid", "/", "", encLegacy, futureMicros, 1, 1, "", 1},
+			{".v130.example.com", "auth", "/app", "", encV130, futureMicros, 1, 0, "", 1},
+			{".legacy-http.example.com", "prefs", "/", "theme=dark", nil, 9_000_000_000_000_000_000, 0, 0, "", 1},
+			{".part.example.com", "chip", "/", "part-val", nil, futureMicros, 1, 1, "https://embed.example.com", 0},
 		}
 		for _, r := range rows {
 			if _, e := rw.Execute(ctx,
 				`INSERT INTO cookies (host_key, name, path, value, encrypted_value, expires_utc, is_secure, is_httponly, samesite, top_frame_site_key, has_cross_site_ancestor)
-				 VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1, ?, 0)`,
-				r.host, r.name, r.path, r.val, r.enc, r.exp, r.partKey,
+				 VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+				r.host, r.name, r.path, r.val, r.enc, r.exp, r.secure, r.sameSite, r.partKey, r.crossSiteAncestor,
 			); e != nil {
 				return e
 			}
@@ -116,8 +121,8 @@ func TestDarwinChromeReaderViaSQLiteDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadCookies failed: %v", err)
 	}
-	if len(cookies) != 3 {
-		t.Fatalf("got %d cookies, want 3", len(cookies))
+	if len(cookies) != 4 {
+		t.Fatalf("got %d cookies, want 4", len(cookies))
 	}
 	byName := map[string]SyncCookie{}
 	for _, c := range cookies {
@@ -127,10 +132,13 @@ func TestDarwinChromeReaderViaSQLiteDB(t *testing.T) {
 		}
 	}
 	if byName["sid"].Value != "legacy-secret-1" || byName["sid"].Partitioned {
-		t.Fatalf("unexpected legacy cookie: %+v", byName["sid"])
+		t.Fatalf("unexpected legacy cookie (has_cross_site_ancestor=1 with empty top_frame_site_key must be unpartitioned): %+v", byName["sid"])
 	}
-	if byName["auth"].Value != "v130-secret-2" || byName["auth"].Partitioned {
+	if byName["auth"].Value != "v130-secret-2" || byName["auth"].Partitioned || byName["auth"].SameSite != "none" {
 		t.Fatalf("unexpected v130 cookie: %+v", byName["auth"])
+	}
+	if byName["prefs"].Partitioned || byName["prefs"].SameSite == "none" || byName["prefs"].Expires.Year() > 9999 {
+		t.Fatalf("non-secure SameSite=None / far-future expiry cookie must be normalized safely: %+v", byName["prefs"])
 	}
 	if !byName["chip"].Partitioned {
 		t.Fatalf("expected partitioned cookie flagged: %+v", byName["chip"])

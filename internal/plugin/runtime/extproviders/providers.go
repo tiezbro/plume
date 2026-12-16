@@ -303,19 +303,35 @@ func (h *ProviderHub) RegisterPlugin(pluginID string) (*PluginProviderSource, er
 
 // UnregisterPlugin 停用并注销指定外部插件的供应商源，立即从本体 Registry 合并视图中移除。
 func (h *ProviderHub) UnregisterPlugin(pluginID string) error {
+	_, err := h.unregisterPlugin(pluginID, nil, false)
+	return err
+}
+
+// UnregisterPluginIfSource 仅当当前登记的供应商源仍精确等于 expected 指针时才执行注销，
+// 消除锁外延后注销与并发重新注册之间的 TOCTOU 误删。
+func (h *ProviderHub) UnregisterPluginIfSource(pluginID string, expected *PluginProviderSource) (bool, error) {
+	return h.unregisterPlugin(pluginID, expected, true)
+}
+
+func (h *ProviderHub) unregisterPlugin(pluginID string, expected *PluginProviderSource, checkExpected bool) (bool, error) {
 	pid := strings.TrimSpace(pluginID)
 	if h == nil || pid == "" {
-		return nil
+		return false, nil
 	}
 	h.mu.Lock()
+	cur, existed := h.sources[pid]
+	if checkExpected && (!existed || cur != expected) {
+		h.mu.Unlock()
+		return false, nil
+	}
 	delete(h.sources, pid)
 	h.order = slices.DeleteFunc(h.order, func(id string) bool { return id == pid })
 	h.mu.Unlock()
 	if h.registry != nil {
 		_, err := h.registry.UnregisterSource(pid)
-		return err
+		return existed, err
 	}
-	return nil
+	return existed, nil
 }
 
 // Source 按插件 ID 查询已注册的外部供应商源适配器。

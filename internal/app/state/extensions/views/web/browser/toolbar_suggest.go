@@ -168,7 +168,7 @@ func (st *browserPanelState) buildAddressSuggestRow(
 		if !sk.hasTab || sk.locked || sk.draft == "" || sk.draft == sk.curURL {
 			return
 		}
-		bmHits := panelMatchBookmarks(st.surfaceState.Settings, sk.draft, 5)
+		bmHits := panelMatchBookmarks(st.bookmarks, sk.draft, 5)
 		seenURLs := make(map[string]bool, len(bmHits))
 		for _, bm := range bmHits {
 			seenURLs[strings.ToLower(strings.TrimSpace(bm.URL))] = true

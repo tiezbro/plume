@@ -411,15 +411,12 @@ func TestExternalPluginDisablePersistsAcrossRestart(t *testing.T) {
 	if err := rt1.RefreshAndSync(ctx); err != nil {
 		t.Fatalf("rt1 RefreshAndSync failed: %v", err)
 	}
-	if err := rt1.ApproveLocalTrust(ctx, "vendor.persist", pluginruntime.LocalTrustApproveOptions{}); err != nil {
-		t.Fatalf("ApproveLocalTrust failed: %v", err)
-	}
 
 	var disabledMu sync.Mutex
 	var disabledIDs []string
-	rt1.SetOnPluginDisabledCallback(func(id string) {
+	rt1.SetOnPluginDisabledCallback(func(ev pluginruntime.PluginDisabledEvent) {
 		disabledMu.Lock()
-		disabledIDs = append(disabledIDs, id)
+		disabledIDs = append(disabledIDs, ev.PluginID)
 		disabledMu.Unlock()
 	})
 	if err := rt1.SetPluginEnabled(ctx, "vendor.persist", false); err != nil {
@@ -659,100 +656,5 @@ func TestExternalUIAdapterStaticSlotRoutesToSlotInvokeRPC(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("等待静态槽位触发 slot.invoke RPC 超时")
-	}
-}
-
-func TestSettingsDetailDirectTrustEndToEndApproveAndRevoke(t *testing.T) {
-	h := newHarness(t)
-	h.app.setGateway(testGateway)
-	h.settle()
-
-	dataDir := t.TempDir()
-	pluginID := "vendor.shell-direct"
-	pluginDir := filepath.Join(dataDir, "local-plugins", pluginID)
-	if err := os.MkdirAll(filepath.Join(pluginDir, "dist"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	jsBytes := []byte("export default { direct: true };\n")
-	if err := os.WriteFile(filepath.Join(pluginDir, "dist", "index.mjs"), jsBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(jsBytes)
-	manifest := pluginapi.Manifest{
-		ManifestVersion: pluginapi.ManifestVersion,
-		ID:              pluginID,
-		Version:         "1.0.0",
-		DisplayName:     "Shell Direct Demo",
-		Description:     "验证设置详情页直跑授权与吊销端到端接线",
-		API:             pluginapi.V2_3Range,
-		Runtime:         pluginapi.RuntimeNode,
-		Execution:       pluginapi.ExecutionDirect,
-		Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnDemand},
-		Artifacts: map[string]pluginapi.Artifact{
-			"any": {Path: "dist/index.mjs", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(jsBytes))},
-		},
-	}
-	rawMan, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), rawMan, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	ctx := context.Background()
-	rt := pluginruntime.NewWithOptions(dataDir, func(fn func()) { fn() }, nil)
-	t.Cleanup(func() { _ = rt.Close(context.Background()) })
-	if err := rt.RefreshAndSync(ctx); err != nil {
-		t.Fatalf("RefreshAndSync failed: %v", err)
-	}
-
-	prevRT := h.app.pluginRT.Swap(rt)
-	t.Cleanup(func() { h.app.pluginRT.Store(prevRT) })
-
-	findEntry := func() pluginruntime.PluginEntry {
-		t.Helper()
-		for _, e := range rt.CatalogSnapshot() {
-			if e.ID == pluginID {
-				return e
-			}
-		}
-		t.Fatalf("plugin %q not found in runtime catalog", pluginID)
-		return pluginruntime.PluginEntry{}
-	}
-
-	// 打开设置弹窗并直达该本地直跑插件详情页。
-	m := locales.In("zh-Hans")
-	setdialog.OpenPluginSettings(&h.app.App, &h.app.settings.dialog, pluginID)
-	h.settle()
-
-	if !h.tester.HasText(m.SettingsPluginsDirectTrustWarn()) || !h.tester.HasText(m.SettingsPluginsDirectTrustApprove()) {
-		t.Fatalf("待授权直跑详情页应渲染警示条与授权按钮，texts=%q", h.tester.Texts())
-	}
-
-	// 1. 点击「信任并允许直跑」按钮：经 shell -> pluginruntime.ApproveLocalDirect -> Host.ApproveLocalTrust 落盘生效。
-	if err := h.tester.Click(m.SettingsPluginsDirectTrustApprove()); err != nil {
-		t.Fatalf("点击详情页直跑授权按钮失败：%v", err)
-	}
-	h.settle()
-
-	if got := findEntry(); got.LocalTrustPending || got.Status != "enabled" || got.TrustSource != "local_fingerprint" {
-		t.Fatalf("点击详情页授权直跑后宿主应切换为启用 local_fingerprint 态，got=%+v", got)
-	}
-	if !h.tester.HasText(m.SettingsPluginsDirectTrustRevoke()) || !h.tester.HasText(m.SettingsPluginsExecLocalDirect()) {
-		t.Fatalf("授权成功后详情页应立即切换为本地直跑徽章与吊销按钮，texts=%q", h.tester.Texts())
-	}
-
-	// 2. 点击「撤销本地信任」按钮：经 shell -> pluginruntime.RevokeLocalTrust 立即吊销并退回待审。
-	if err := h.tester.Click(m.SettingsPluginsDirectTrustRevoke()); err != nil {
-		t.Fatalf("点击详情页撤销本地信任按钮失败：%v", err)
-	}
-	h.settle()
-
-	if got := findEntry(); !got.LocalTrustPending || got.Status != "unavailable" || got.TrustSource != "" {
-		t.Fatalf("点击详情页撤销信任后宿主应退回待审不可用态，got=%+v", got)
-	}
-	if !h.tester.HasText(m.SettingsPluginsDirectTrustApprove()) || !h.tester.HasText(m.SettingsPluginsExecDirectPending()) {
-		t.Fatalf("撤销信任后详情页应恢复待授权直跑徽章与授权按钮，texts=%q", h.tester.Texts())
 	}
 }

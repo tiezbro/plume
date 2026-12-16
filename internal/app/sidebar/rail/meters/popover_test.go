@@ -9,13 +9,13 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 )
 
 func TestPopoverDelegatesToRenderPopoverWithoutHostDuplicateRefresh(t *testing.T) {
 	actionCount := 0
-	items := []state.RailMeterItem{{
+	items := []stateplugins.RailMeterItem{{
 		ID:        "ext:com.acme.tunnel:status",
 		PluginID:  "com.acme.tunnel",
 		SlotID:    "status",
@@ -35,16 +35,17 @@ func TestPopoverDelegatesToRenderPopoverWithoutHostDuplicateRefresh(t *testing.T
 		},
 	}}
 
-	a := &state.App{}
-	h := &Host{RailMeters: func() []state.RailMeterItem { return items }}
-	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
+	var meter kit.RailMeterPopoverState
+	var signals kit.UISignals
+	h := &Host{RailMeters: func() []stateplugins.RailMeterItem { return items }}
+	p := kit.PlumePalette(false, s.RGB(0, 122, 255), 0.5)
 	p.Reduced = true
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.WindowBg))
 		ui.Box().Key("stage").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell))
-		BuildTopRight(a, h, 40, 16, 900, false)
-		BuildPopover(a, h)
+		BuildTopRight(&meter, &signals, h, 40, 16, 900, false)
+		BuildPopover(&meter, &signals, h)
 	}, 900, 560)
 	tester.SetLocale("zh-Hans")
 	t.Cleanup(func() { tester.SetLocale("") })
@@ -77,30 +78,31 @@ func TestPopoverDelegatesToRenderPopoverWithoutHostDuplicateRefresh(t *testing.T
 
 func TestOverflowPopoverUsesGenericStatusLabels(t *testing.T) {
 	var refreshed, opened string
-	items := []state.RailMeterItem{
-		{ID: "m1", PluginID: "p1", Title: "Svc 1", Order: 10, Rings: []state.RailMeterRing{{Label: "CPU", RemainingPercent: 85}}},
-		{ID: "m2", PluginID: "p2", Title: "Svc 2", Order: 20, Rings: []state.RailMeterRing{{Label: "MEM", RemainingPercent: 70}}},
+	items := []stateplugins.RailMeterItem{
+		{ID: "m1", PluginID: "p1", Title: "Svc 1", Order: 10, Rings: []stateplugins.RailMeterRing{{Label: "CPU", RemainingPercent: 85}}},
+		{ID: "m2", PluginID: "p2", Title: "Svc 2", Order: 20, Rings: []stateplugins.RailMeterRing{{Label: "MEM", RemainingPercent: 70}}},
 		{
 			ID: "m3", PluginID: "p3", Title: "Svc 3", Subtitle: "v2", Order: 30,
-			Rings:     []state.RailMeterRing{{Label: "磁盘", RemainingPercent: 18}},
+			Rings:     []stateplugins.RailMeterRing{{Label: "磁盘", RemainingPercent: 18}},
 			OnRefresh: func() { refreshed = "m3" },
 		},
 		{ID: "m4", PluginID: "p4", Title: "Svc 4", Order: 40, Badge: "待机"},
 	}
 
-	a := &state.App{}
+	var meter kit.RailMeterPopoverState
+	var signals kit.UISignals
 	h := &Host{
 		OpenPluginSettings: func(id string) { opened = id },
-		RailMeters:         func() []state.RailMeterItem { return items },
+		RailMeters:         func() []stateplugins.RailMeterItem { return items },
 	}
-	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
+	p := kit.PlumePalette(false, s.RGB(0, 122, 255), 0.5)
 	p.Reduced = true
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.WindowBg))
 		ui.Box().Key("stage").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell))
-		BuildTopRight(a, h, 40, 16, 640, false)
-		BuildPopover(a, h)
+		BuildTopRight(&meter, &signals, h, 40, 16, 640, false)
+		BuildPopover(&meter, &signals, h)
 	}, 640, 560)
 	tester.SetLocale("zh-Hans")
 	t.Cleanup(func() { tester.SetLocale("") })
@@ -109,7 +111,7 @@ func TestOverflowPopoverUsesGenericStatusLabels(t *testing.T) {
 
 	moreRect, ok := tester.Find("更多状态 (3)")
 	if !ok {
-		t.Fatalf("640px 宽度下应折叠为「更多状态 (3)」，visible=%d", a.SessionList.RailMeter.VisibleCount)
+		t.Fatalf("640px 宽度下应折叠为「更多状态 (3)」，visible=%d", meter.VisibleCount)
 	}
 	tester.MoveTo(ui.Point{X: moreRect.X + moreRect.W/2, Y: moreRect.Y + moreRect.H/2})
 	tester.Frame()
@@ -136,21 +138,22 @@ func TestOverflowPopoverUsesGenericStatusLabels(t *testing.T) {
 }
 
 func TestOverflowPopoverEnglishLocale(t *testing.T) {
-	items := []state.RailMeterItem{
-		{ID: "m1", PluginID: "p1", Title: "Svc 1", Order: 10, Rings: []state.RailMeterRing{{Label: "CPU", RemainingPercent: 85}}},
-		{ID: "m2", PluginID: "p2", Title: "Svc 2", Order: 20, Rings: []state.RailMeterRing{{Label: "MEM", RemainingPercent: 70}}},
+	items := []stateplugins.RailMeterItem{
+		{ID: "m1", PluginID: "p1", Title: "Svc 1", Order: 10, Rings: []stateplugins.RailMeterRing{{Label: "CPU", RemainingPercent: 85}}},
+		{ID: "m2", PluginID: "p2", Title: "Svc 2", Order: 20, Rings: []stateplugins.RailMeterRing{{Label: "MEM", RemainingPercent: 70}}},
 		{ID: "m3", PluginID: "p3", Title: "Svc 3", Order: 30, OnRefresh: func() {}},
 	}
-	a := &state.App{}
-	h := &Host{RailMeters: func() []state.RailMeterItem { return items }}
-	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
+	var meter kit.RailMeterPopoverState
+	var signals kit.UISignals
+	h := &Host{RailMeters: func() []stateplugins.RailMeterItem { return items }}
+	p := kit.PlumePalette(false, s.RGB(0, 122, 255), 0.5)
 	p.Reduced = true
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.WindowBg))
 		ui.Box().Key("stage").Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell))
-		BuildTopRight(a, h, 40, 16, 640, false)
-		BuildPopover(a, h)
+		BuildTopRight(&meter, &signals, h, 40, 16, 640, false)
+		BuildPopover(&meter, &signals, h)
 	}, 640, 560)
 	tester.SetLocale("en")
 	t.Cleanup(func() { tester.SetLocale("") })

@@ -323,7 +323,6 @@ func CommitStructuredImport(store *Store, rows []HostInput) (ImportCommitResult,
 			ProxyJump:  in.ProxyJump,
 			Group:      group,
 			Tags:       in.Tags,
-			Favorite:   in.Favorite,
 			Notes:      notes,
 		})
 		if err != nil {

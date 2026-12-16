@@ -71,7 +71,6 @@ func TestStoreEncryptedCRUDCorruptQuarantineAndSecretIsolation(t *testing.T) {
 		Port:     2222,
 		User:     "root",
 		Password: "super-secret-password-2",
-		Favorite: true,
 	})
 	if err != nil {
 		t.Fatalf("Upsert h2 失败: %v", err)
@@ -99,16 +98,13 @@ func TestStoreEncryptedCRUDCorruptQuarantineAndSecretIsolation(t *testing.T) {
 		t.Fatalf("PublicHost 序列化不得泄露密码: %s", pubJSON)
 	}
 
-	// 3. 排序：收藏优先。
+	// 3. 排序：最近连接优先，再按名称升序。
 	list := st.ListPublic("", "")
-	if len(list) != 2 || list[0].ID != h2.ID || list[1].ID != h1.ID {
-		t.Fatalf("收藏应排在首位: %+v", list)
+	if len(list) != 2 || list[0].ID != h1.ID || list[1].ID != h2.ID {
+		t.Fatalf("最近连接的主机应排在首位: %+v", list)
 	}
 	if groups := st.Groups(); len(groups) != 1 || groups[0] != "prod" {
 		t.Fatalf("Groups 异常: %+v", groups)
-	}
-	if _, err := st.ToggleFavorite(h1.ID); err != nil {
-		t.Fatalf("ToggleFavorite 失败: %v", err)
 	}
 
 	// 4. 编辑留空密码保留原密码。

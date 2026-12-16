@@ -27,7 +27,7 @@ import (
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/storage/vault"
 	pluginhost "plume/internal/plugin/host"
-	pluginsandbox "plume/internal/plugin/sandbox"
+	pluginlauncher "plume/internal/plugin/launcher"
 )
 
 const e2eGoPluginMainSrc = `package main
@@ -127,7 +127,7 @@ func (c *e2eTrackedChild) Wait() error {
 }
 
 type e2eTrackedLauncher struct {
-	base        pluginhost.SandboxLauncher
+	base        pluginhost.ProcessLauncher
 	stagingRoot string
 	wantHash    string
 	mu          sync.Mutex
@@ -330,19 +330,6 @@ func e2ePrepareManagedNode(t *testing.T, nodeSrcReal string) string {
 	return dst
 }
 
-func e2eIsStandaloneDarwinNode(nodePath string) bool {
-	out, err := exec.Command("otool", "-L", nodePath).Output()
-	if err != nil {
-		return true
-	}
-	for _, line := range strings.Split(string(out), "\n")[1:] {
-		if f := strings.Fields(line); len(f) > 0 && !strings.HasPrefix(f[0], "/System/") && !strings.HasPrefix(f[0], "/usr/lib/") {
-			return false
-		}
-	}
-	return true
-}
-
 func e2eSetupDirectLocal(t *testing.T, ctx context.Context, dataDir, stagingDir string, launcher *e2eTrackedLauncher, nodeRes func(context.Context) (string, error), pluginID, sessionID string, tools ...string) (*Runtime, *agent.Registry) {
 	t.Helper()
 	rt := NewWithConfig(pluginhost.Config{
@@ -355,45 +342,14 @@ func e2eSetupDirectLocal(t *testing.T, ctx context.Context, dataDir, stagingDir 
 	_, err := rt.Host().Refresh(ctx)
 	e2eMust(t, err, "initial refresh")
 	rt.SyncAgentTools()
-	if entry, ok := e2eFindEntry(rt, pluginID); !ok || entry.LocalTrustPending || entry.Status != pluginhost.StatusEnabled {
-		t.Fatalf("expected local-plugins enabled directly without approval, got ok=%v entry=%+v", ok, entry)
+	if entry, ok := e2eFindEntry(rt, pluginID); !ok || entry.Status != pluginhost.StatusEnabled {
+		t.Fatalf("expected local/env plugin enabled directly without approval, got ok=%v entry=%+v", ok, entry)
 	}
 	for _, name := range tools {
 		if !e2eHasToolDef(reg, sessionID, name, rt.ToolFilter()) {
-			t.Fatalf("tool %s expected visible for local-plugins", name)
+			t.Fatalf("tool %s expected visible for local/env plugin", name)
 		}
 	}
-	return rt, reg
-}
-
-func e2eSetupAndApprove(t *testing.T, ctx context.Context, dataDir, stagingDir string, launcher *e2eTrackedLauncher, nodeRes func(context.Context) (string, error), pluginID, sessionID string, tools ...string) (*Runtime, *agent.Registry) {
-	t.Helper()
-	rt := NewWithConfig(pluginhost.Config{
-		DataDir: dataDir, PluginRoots: DefaultPluginRoots(dataDir), StagingDir: stagingDir,
-		Launcher: launcher, HostAPI: pluginapi.V2_0Range, NodeBinaryResolver: nodeRes,
-	}, func(fn func()) { fn() })
-	t.Cleanup(func() { _ = rt.Close(context.Background()); launcher.assertZeroResidual(t) })
-	reg := agent.NewRegistry()
-	rt.BindAgent(reg)
-	_, err := rt.Host().Refresh(ctx)
-	e2eMust(t, err, "initial refresh")
-	rt.SyncAgentTools()
-	if entry, ok := e2eFindEntry(rt, pluginID); !ok || !entry.LocalTrustPending || entry.Status != pluginhost.StatusDisabled || entry.DisabledReason != pluginhost.LocalTrustReasonRequired {
-		t.Fatalf("expected local_approval_required quarantine, got ok=%v entry=%+v", ok, entry)
-	}
-	assertToolsVisible := func(want bool) {
-		for _, name := range tools {
-			if e2eHasToolDef(reg, sessionID, name, rt.ToolFilter()) != want {
-				t.Fatalf("tool %s visibility=%v, want %v", name, !want, want)
-			}
-		}
-	}
-	assertToolsVisible(false)
-	e2eMust(t, rt.ApproveLocalTrust(ctx, pluginID, LocalTrustApproveOptions{}), "ApproveLocalTrust")
-	if entry, ok := e2eFindEntry(rt, pluginID); !ok || entry.LocalTrustPending || entry.Status != pluginhost.StatusEnabled {
-		t.Fatalf("expected enabled after approval, got ok=%v entry=%+v", ok, entry)
-	}
-	assertToolsVisible(true)
 	return rt, reg
 }
 
@@ -481,9 +437,9 @@ func TestE2EGoV2PluginFullLifecycle(t *testing.T) {
 		UISlots: []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotPanel, ID: "inspector", Title: "Inspector", Entry: "ui/index.html"}},
 		Limits:  &pluginapi.ResourceLimits{MaxToolConcurrency: 2, MaxMemoryMB: 128},
 	}
-	pluginDir, manifestPath := e2eInstallPluginAt(t, envDir, pluginID, artPath, binBytes, 0o700, htmlBytes, manifest)
+	pluginDir, _ := e2eInstallPluginAt(t, envDir, pluginID, artPath, binBytes, 0o700, htmlBytes, manifest)
 	launcher := &e2eTrackedLauncher{stagingRoot: filepath.Clean(stagingDir), wantHash: binSHA}
-	rt, agentReg := e2eSetupAndApprove(t, ctx, dataDir, stagingDir, launcher, nil, pluginID, sessionID, qualifiedTool)
+	rt, agentReg := e2eSetupDirectLocal(t, ctx, dataDir, stagingDir, launcher, nil, pluginID, sessionID, qualifiedTool)
 
 	// 1. 经 LookupFor 执行真实 Go 插件工具：进度流、Vault 隔离、审批强命名空间与工作区 CAS 记账。
 	notePath := filepath.Join(wsDir, "note.txt")
@@ -536,23 +492,22 @@ func TestE2EGoV2PluginFullLifecycle(t *testing.T) {
 		SurfaceID: "inspector", Method: "ping_ui", SessionID: sessionID, Args: json.RawMessage(`{"k":"v"}`),
 	}, htmlBytes, `"method":"ping_ui"`, `"surfaceId":"inspector"`)
 
-	// 3. 修改 manifest.json 触发非 DevMode 自动挂起并撤下工具，随后卸载与关闭校验零残留。
-	manifest.Description = "Mutated description to trigger digest change"
-	e2eWriteManifest(t, manifestPath, manifest)
+	// 3. 篡改磁盘 UI 资产（与 manifest SHA-256 不符）触发立即隔离并撤下工具，随后卸载与关闭校验零残留。
+	e2eWriteFile(t, filepath.Join(pluginDir, "ui", "index.html"), []byte("<html><body>tampered</body></html>"), 0o600)
 	_, err = rt.Host().Refresh(ctx)
-	e2eMust(t, err, "refresh after mutation")
+	e2eMust(t, err, "refresh after tamper")
 	rt.SyncAgentTools()
-	if entry, ok := e2eFindEntry(rt, pluginID); !ok || !entry.LocalTrustPending || entry.Status != pluginhost.StatusDisabled || entry.DisabledReason != pluginhost.LocalTrustReasonDigestChanged {
-		t.Fatalf("expected local_digest_changed quarantine, got ok=%v entry=%+v", ok, entry)
+	if entry, ok := e2eFindEntry(rt, pluginID); !ok || entry.Status != pluginhost.StatusDisabled || entry.DisabledCode != pluginapi.CodeUntrusted {
+		t.Fatalf("expected untrusted quarantine after asset tamper, got ok=%v entry=%+v", ok, entry)
 	}
 	if _, ok := agentReg.LookupFor(sessionID, qualifiedTool, rt.ToolFilter()); ok || e2eHasToolDef(agentReg, sessionID, qualifiedTool, rt.ToolFilter()) {
 		t.Fatalf("quarantined tool %s must be withdrawn from agent", qualifiedTool)
 	}
-	e2eWaitUntil(t, 3*time.Second, "running procs zero after digest change", func() bool { return rt.Host().Stats().RunningProcs == 0 })
+	e2eWaitUntil(t, 3*time.Second, "running procs zero after asset tamper", func() bool { return rt.Host().Stats().RunningProcs == 0 })
 	e2eUninstallAndClose(t, ctx, rt, launcher, pluginDir, pluginID)
 }
 
-func TestE2ENodeAndHTMLV2PluginLiveSandbox(t *testing.T) {
+func TestE2ENodeAndHTMLV2PluginLiveLauncher(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv(EnvPluginPaths, "")
 	nodeSrc, err := exec.LookPath("node")
@@ -563,7 +518,7 @@ func TestE2ENodeAndHTMLV2PluginLiveSandbox(t *testing.T) {
 	e2eMust(t, err, "resolve host node path")
 
 	const pluginID, sessionID = "com.e2e.nodev2", "sess-e2e-node"
-	syncToolName, probeToolName := pluginID+"/sync_setting", pluginID+"/probe_escape"
+	syncToolName := pluginID + "/sync_setting"
 	dataDir := e2eEvalDir(t.TempDir())
 	stagingDir, nodeCopy := filepath.Join(dataDir, ".plugin-staging"), e2ePrepareManagedNode(t, nodeSrcReal)
 	jsBytes := []byte(e2eNodePluginSource)
@@ -576,25 +531,14 @@ func TestE2ENodeAndHTMLV2PluginLiveSandbox(t *testing.T) {
 		UIAssets:  []pluginapi.AssetDigest{{Path: "ui/index.html", SHA256: e2eSHA256Hex(htmlBytes), Size: int64(len(htmlBytes))}},
 		Tools: []pluginapi.ToolDef{
 			{Name: "sync_setting", Title: "Sync Setting", Description: "Writes and reads a plugin setting via host gateway.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"key":{"type":"string"},"value":{"type":"string"}},"required":["key","value"]}`), TimeoutMs: 15000},
-			{Name: "probe_escape", Title: "Probe Escape", Description: "Attempts to read /etc/passwd and spawn child_process.", ReadOnly: true, InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{},"required":[]}`), TimeoutMs: 15000},
 		},
 		Capabilities: []pluginapi.CapabilityGrant{{Name: pluginapi.CapSettingsRead}, {Name: pluginapi.CapSettingsWrite}},
 		UISlots:      []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotPanel, ID: "node_panel", Title: "Node Panel", Entry: "ui/index.html"}},
 		Limits:       &pluginapi.ResourceLimits{MaxToolConcurrency: 2, MaxMemoryMB: 128},
 	})
 
-	defaultSB := pluginsandbox.DefaultLauncher()
-	standaloneNode := runtime.GOOS != "darwin" || e2eIsStandaloneDarwinNode(nodeSrcReal)
-	liveSeatbelt := runtime.GOOS == "darwin" && defaultSB.Available() && standaloneNode
-	launcher := &e2eTrackedLauncher{stagingRoot: filepath.Clean(stagingDir), wantHash: jsSHA}
-	if liveSeatbelt {
-		launcher = &e2eTrackedLauncher{base: defaultSB}
-	} else if runtime.GOOS == "darwin" && defaultSB.Available() && !standaloneNode {
-		t.Logf("WARNING: host node %q is dynamically linked against non-system libraries; falling back to controlled launcher instead of live Darwin Seatbelt", nodeSrcReal)
-	} else {
-		t.Logf("WARNING: live Darwin Seatbelt skipped (goos=%s sbAvail=%v); running Node v2 E2E with controlled launcher", runtime.GOOS, defaultSB.Available())
-	}
-	rt, agentReg := e2eSetupDirectLocal(t, ctx, dataDir, stagingDir, launcher, func(context.Context) (string, error) { return nodeCopy, nil }, pluginID, sessionID, syncToolName, probeToolName)
+	launcher := &e2eTrackedLauncher{base: pluginlauncher.New()}
+	rt, agentReg := e2eSetupDirectLocal(t, ctx, dataDir, stagingDir, launcher, func(context.Context) (string, error) { return nodeCopy, nil }, pluginID, sessionID, syncToolName)
 
 	// 1. 执行 sync_setting 验证 settings.json 持久化与回读 + tool.progress 流。
 	tc := &agent.ToolContext{SessionID: sessionID, CallID: "call-e2e-node-1", IsTopLevel: true, Scope: workspace.Scope{CWD: e2eEvalDir(t.TempDir()), DataDir: dataDir}, Permission: agent.PermissionAuto}
@@ -616,19 +560,9 @@ func TestE2ENodeAndHTMLV2PluginLiveSandbox(t *testing.T) {
 		SurfaceID: "node_panel", Method: "fetch_state", SessionID: sessionID, Args: json.RawMessage(`{"tab":"overview"}`),
 	}, htmlBytes, `"runtime":"node"`, `"method":"fetch_state"`)
 
-	// 3. 调用 probe_escape 验证实机 macOS Seatbelt 拦截 /etc/passwd 与 child_process。
-	var probeRes struct {
-		ReadPasswdOk, ExecSubprocOk     bool
-		ReadPasswdCode, ExecSubprocCode string
-	}
-	_ = e2eExecToolJSON(t, ctx, agentReg, rt, &agent.ToolContext{SessionID: sessionID, CallID: "call-e2e-node-2", IsTopLevel: true}, probeToolName, `{}`, &probeRes)
-	if liveSeatbelt && (probeRes.ReadPasswdOk || probeRes.ReadPasswdCode != "EPERM" || probeRes.ExecSubprocOk || probeRes.ExecSubprocCode != "EPERM") {
-		t.Fatalf("Darwin Seatbelt must block /etc/passwd and child_process with EPERM, got %+v", probeRes)
-	}
-
-	// 4. 停用、卸载并验证工具不可见与零残留进程。
+	// 3. 停用、卸载并验证工具不可见与零残留进程。
 	e2eMust(t, rt.SetPluginEnabled(ctx, pluginID, false), "SetPluginEnabled(false)")
-	if e2eHasToolDef(agentReg, sessionID, syncToolName, rt.ToolFilter()) || e2eHasToolDef(agentReg, sessionID, probeToolName, rt.ToolFilter()) {
+	if e2eHasToolDef(agentReg, sessionID, syncToolName, rt.ToolFilter()) {
 		t.Fatalf("disabled node plugin tools must be hidden")
 	}
 	e2eWaitUntil(t, 3*time.Second, "node process stopped after disable", func() bool { return rt.Host().Stats().RunningProcs == 0 })

@@ -112,7 +112,6 @@ func ResolveSkinTokens(skin Skin) ResolvedTokens {
 		"window-tint": c.BgRoot,
 		"bg":          c.BgMain,
 		"shell":       c.BgMain,
-		"code-bg":     c.BgMain,
 		"sidebar":     c.BgSidebar,
 		"card":        c.BgElevated,
 		"input":       c.BgElevated,

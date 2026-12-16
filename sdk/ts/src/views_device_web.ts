@@ -56,7 +56,6 @@ export const MAX_WEB_PREVIEW_VIRTUAL_FILES = 64;
 export const MAX_WEB_BROWSER_ELEMENTS = 120;
 export const MAX_WEB_BROWSER_STEPS = 20;
 export const MAX_WEB_BROWSER_TABS = 20;
-export const MAX_WEB_BROWSER_BOOKMARKS = 200;
 export const MAX_WEB_BROWSER_DIALOGS = 32;
 const MAX_WEB_ID_BYTES = 128;
 
@@ -99,8 +98,6 @@ const TABS_OPS: ReadonlySet<string> = new Set(["list", "switch", "close", "new",
 const SETTINGS_OPS: ReadonlySet<string> = new Set([
   "get",
   "update",
-  "add_bookmark",
-  "remove_bookmark",
   "sync_chrome",
   "clear_site_data",
   "list_profiles",
@@ -352,12 +349,6 @@ export interface BrowserInspectCaptureView {
   mediaRef?: string;
 }
 
-export interface BrowserBookmarkView {
-  id?: string;
-  title: string;
-  url: string;
-}
-
 /** Chrome 配置目录脱敏元数据（绝不含 Cookie 值或本机文件系统路径）。 */
 export interface BrowserChromeProfileView {
   dir: string;
@@ -384,7 +375,6 @@ export interface BrowserSettingsView {
   defaultZoom?: number;
   searchEngine: string;
   customSearchUrl?: string;
-  bookmarks?: BrowserBookmarkView[];
   chromeCookieSync?: boolean;
   chromeSyncConfirmed?: boolean;
   chromeProfile?: string;
@@ -499,8 +489,6 @@ export interface WebBrowserScreenshotResponse {
 export interface WebBrowserSettingsRequest {
   op: string;
   settings?: BrowserSettingsView;
-  bookmark?: BrowserBookmarkView;
-  bookmarkKey?: string;
   gestureToken?: string;
 }
 
@@ -547,7 +535,6 @@ export interface WebSurfaceStateResponse {
   approvals?: WebSurfaceApprovalView[];
   agentLock?: BrowserAgentLockView;
   inspect?: BrowserInspectCaptureView;
-  settings?: BrowserSettingsView;
   wall?: BrowserWallInfo;
   inspectActive?: boolean;
   tweakOpen?: boolean;
@@ -1053,18 +1040,6 @@ export function validateBrowserInspectCaptureView(c: BrowserInspectCaptureView):
   checkMeta(c.styles);
 }
 
-export function validateBrowserBookmarkView(b: BrowserBookmarkView): void {
-  ok(
-    isObj(b) &&
-      isOptId(b.id) &&
-      typeof b.title === "string" &&
-      isValidDisplayText(b.title, 1, MAX_VIEW_SHORT_TEXT_RUNES) &&
-      typeof b.url === "string" &&
-      isSafeHTTPURL(b.url),
-    "invalid bookmark",
-  );
-}
-
 export function validateBrowserChromeProfileView(p: BrowserChromeProfileView): void {
   ok(
     isObj(p) && isWebProfile(p.dir) && typeof p.displayName === "string" && isValidDisplayText(p.displayName, 1, 256),
@@ -1096,10 +1071,6 @@ export function validateBrowserSettingsView(s: BrowserSettingsView): void {
       (s.chromeProfile === undefined || s.chromeProfile === "" || isWebProfile(s.chromeProfile)),
     "invalid browser settings",
   );
-  if (s.bookmarks !== undefined) {
-    ok(Array.isArray(s.bookmarks) && s.bookmarks.length <= MAX_WEB_BROWSER_BOOKMARKS, "invalid bookmarks");
-    for (const b of s.bookmarks) validateBrowserBookmarkView(b);
-  }
   if (s.chromeProfiles !== undefined) {
     ok(Array.isArray(s.chromeProfiles) && s.chromeProfiles.length <= 64, "invalid chrome profiles");
     for (const p of s.chromeProfiles) validateBrowserChromeProfileView(p);
@@ -1270,15 +1241,11 @@ export function validateWebBrowserSettingsRequest(req: WebBrowserSettingsRequest
     isObj(req) &&
       typeof req.op === "string" &&
       SETTINGS_OPS.has(req.op) &&
-      isOptDisp(req.bookmarkKey, MAX_VIEW_URL_LEN) &&
       isOptId(req.gestureToken),
     "invalid settings request",
   );
   ok(req.op !== "update" || req.settings !== undefined, "update requires settings");
-  ok(req.op !== "add_bookmark" || req.bookmark !== undefined, "add_bookmark requires bookmark");
-  ok(req.op !== "remove_bookmark" || Boolean(req.bookmarkKey), "remove_bookmark requires bookmarkKey");
   if (req.settings !== undefined) validateBrowserSettingsView(req.settings);
-  if (req.bookmark !== undefined) validateBrowserBookmarkView(req.bookmark);
 }
 
 export function validateWebBrowserSettingsResponse(resp: WebBrowserSettingsResponse): void {
@@ -1347,7 +1314,6 @@ export function validateWebSurfaceStateResponse(resp: WebSurfaceStateResponse): 
   }
   if (resp.agentLock !== undefined) validateBrowserAgentLockView(resp.agentLock);
   if (resp.inspect !== undefined) validateBrowserInspectCaptureView(resp.inspect);
-  if (resp.settings !== undefined) validateBrowserSettingsView(resp.settings);
   if (resp.wall !== undefined) validateBrowserWallInfo(resp.wall);
 }
 
@@ -1602,7 +1568,6 @@ export function createWebBrowserClient(callCapability: CapabilityCaller): WebBro
         {
           settings: {
             ...st,
-            bookmarks: Array.isArray(st.bookmarks) ? st.bookmarks : [],
             chromeProfiles: Array.isArray(st.chromeProfiles) ? st.chromeProfiles : [],
           },
         },
@@ -1692,13 +1657,6 @@ export async function dispatchWebSurfaceRPC(
           artifacts: r.artifacts ?? [],
           tabs: r.tabs ?? [],
           approvals: r.approvals ?? [],
-          settings: r.settings
-            ? {
-                ...r.settings,
-                bookmarks: r.settings.bookmarks ?? [],
-                chromeProfiles: r.settings.chromeProfiles ?? [],
-              }
-            : undefined,
         }),
         signal,
       );

@@ -1,5 +1,5 @@
-// direct_test.go 覆盖 DirectLauncher 的 staging 校验、环境净化、NO_PROXY 硬化、进程树原子回收、取消与并发关闭。
-package sandbox
+// launcher_test.go 覆盖 Launcher 的 staging 校验、环境净化、NO_PROXY 硬化、进程树原子回收、取消与并发关闭。
+package launcher
 
 import (
 	"bufio"
@@ -23,21 +23,20 @@ import (
 	pluginhost "plume/internal/plugin/host"
 )
 
-const directProbeModeEnv = "PLUME_DIRECT_PROBE_MODE"
+const probeModeEnv = "PLUME_LAUNCHER_PROBE_MODE"
 
 var (
-	directProbeOnce  sync.Once
-	directProbeBytes []byte
-	directProbeErr   error
+	probeOnce  sync.Once
+	probeBytes []byte
+	probeErr   error
 )
 
-// buildDirectProbeBytes 仅编译一次跨平台轻量 Go 探针并将二进制字节缓存在内存，构建目录随 t.TempDir 自动回收零残留。
-func buildDirectProbeBytes(t *testing.T) []byte {
+func buildProbeBytes(t *testing.T) []byte {
 	t.Helper()
-	directProbeOnce.Do(func() {
-		srcDir, err := os.MkdirTemp("", "plume-direct-probe-src-*")
+	probeOnce.Do(func() {
+		srcDir, err := os.MkdirTemp("", "plume-launcher-probe-src-*")
 		if err != nil {
-			directProbeErr = err
+			probeErr = err
 			return
 		}
 		defer func() {
@@ -65,7 +64,7 @@ type envReport struct {
 }
 
 func main() {
-	mode := os.Getenv("PLUME_DIRECT_PROBE_MODE")
+	mode := os.Getenv("PLUME_LAUNCHER_PROBE_MODE")
 	switch mode {
 	case "inspect":
 		cwd, _ := os.Getwd()
@@ -82,7 +81,7 @@ func main() {
 			os.Exit(2)
 		}
 		gc := exec.Command(exe)
-		gc.Env = append(os.Environ(), "PLUME_DIRECT_PROBE_MODE=sleep-grandchild")
+		gc.Env = append(os.Environ(), "PLUME_LAUNCHER_PROBE_MODE=sleep-grandchild")
 		gc.Stdout = os.Stdout
 		gc.Stderr = os.Stderr
 		if err := gc.Start(); err != nil {
@@ -104,12 +103,12 @@ func main() {
 	}
 }
 `
-		if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module example.invalid/directprobe\n\ngo 1.22.0\n"), 0o600); err != nil {
-			directProbeErr = err
+		if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module example.invalid/launcherprobe\n\ngo 1.22.0\n"), 0o600); err != nil {
+			probeErr = err
 			return
 		}
 		if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(probeSrc), 0o600); err != nil {
-			directProbeErr = err
+			probeErr = err
 			return
 		}
 		binName := "probe"
@@ -121,23 +120,23 @@ func main() {
 		cmd.Dir = srcDir
 		cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0", "GOMAXPROCS=2")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			directProbeErr = errors.New(string(out) + ": " + err.Error())
+			probeErr = errors.New(string(out) + ": " + err.Error())
 			return
 		}
 		raw, err := os.ReadFile(outBin)
 		if err != nil {
-			directProbeErr = err
+			probeErr = err
 			return
 		}
-		directProbeBytes = raw
+		probeBytes = raw
 	})
-	if directProbeErr != nil {
-		t.Fatalf("编译 DirectLauncher 探针失败：%v", directProbeErr)
+	if probeErr != nil {
+		t.Fatalf("编译 Launcher 探针失败：%v", probeErr)
 	}
-	return directProbeBytes
+	return probeBytes
 }
 
-func stageProbeCopy(t *testing.T, probeBytes []byte) string {
+func stageProbeCopy(t *testing.T, raw []byte) string {
 	t.Helper()
 	stagedDir := filepath.Join(t.TempDir(), "staging")
 	if err := os.MkdirAll(stagedDir, 0o700); err != nil {
@@ -148,13 +147,13 @@ func stageProbeCopy(t *testing.T, probeBytes []byte) string {
 		name += ".exe"
 	}
 	stagedPath := filepath.Join(stagedDir, name)
-	if err := os.WriteFile(stagedPath, probeBytes, 0o500); err != nil {
+	if err := os.WriteFile(stagedPath, raw, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	return stagedPath
 }
 
-func waitUntilDirect(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
 	if cond() {
 		return
@@ -175,7 +174,7 @@ func waitUntilDirect(t *testing.T, timeout time.Duration, desc string, cond func
 	}
 }
 
-func isDirectProcAlive(pid int) bool {
+func isProcAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
@@ -184,7 +183,7 @@ func isDirectProcAlive(pid int) bool {
 		return false
 	}
 	if runtime.GOOS == "windows" {
-		// Windows 无零号信号探测，仅用 OpenProcess 语义，测后立即释放句柄。
+		// Windows 无零号信号探测，测后立即释放句柄。
 		_ = proc.Release()
 		return true
 	}
@@ -192,7 +191,7 @@ func isDirectProcAlive(pid int) bool {
 	return err == nil || os.IsPermission(err)
 }
 
-func assertPluginCodeDirect(t *testing.T, err error, want pluginapi.Code) {
+func assertPluginCode(t *testing.T, err error, want pluginapi.Code) {
 	t.Helper()
 	var pe *pluginapi.Error
 	if err == nil || !errors.As(err, &pe) || pe.Code != want {
@@ -200,17 +199,17 @@ func assertPluginCodeDirect(t *testing.T, err error, want pluginapi.Code) {
 	}
 }
 
-func TestDirectLauncherAvailableAndValidation(t *testing.T) {
-	l := NewDirectLauncher()
+func TestLauncherAvailableAndValidation(t *testing.T) {
+	l := New()
 	if !l.Available() {
-		t.Fatal("NewDirectLauncher().Available() 应为 true")
+		t.Fatal("New().Available() 应为 true")
 	}
-	var nilLauncher *DirectLauncher
+	var nilLauncher *Launcher
 	if nilLauncher.Available() {
-		t.Fatal("nil *DirectLauncher 必须报告 Available()==false")
+		t.Fatal("nil *Launcher 必须报告 Available()==false")
 	}
 	_, nilErr := nilLauncher.Launch(context.Background(), pluginhost.VerifiedImage{}, pluginhost.LaunchPolicy{})
-	assertPluginCodeDirect(t, nilErr, pluginapi.CodeIsolationUnavailable)
+	assertPluginCode(t, nilErr, pluginapi.CodeProcessExited)
 
 	tempDir := t.TempDir()
 	stagedFile := filepath.Join(t.TempDir(), "plugin")
@@ -218,7 +217,6 @@ func TestDirectLauncherAvailableAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 空路径、相对路径、目录与不存在的 StagedPath 一律拒绝（CodeUntrusted）。
 	for _, badStaged := range []string{"", "relative/plugin", tempDir, filepath.Join(t.TempDir(), "missing")} {
 		ch, err := l.Launch(context.Background(), pluginhost.VerifiedImage{
 			PluginID:   "com.plumeai.test",
@@ -227,10 +225,9 @@ func TestDirectLauncherAvailableAndValidation(t *testing.T) {
 		if ch != nil {
 			t.Fatalf("非法 StagedPath=%q 不得返回 Child", badStaged)
 		}
-		assertPluginCodeDirect(t, err, pluginapi.CodeUntrusted)
+		assertPluginCode(t, err, pluginapi.CodeUntrusted)
 	}
 
-	// 符号链接 StagedPath 与符号链接 TempDir 必须被拦截。
 	if runtime.GOOS != "windows" {
 		symBin := filepath.Join(t.TempDir(), "sym-plugin")
 		if err := os.Symlink(stagedFile, symBin); err != nil {
@@ -240,7 +237,7 @@ func TestDirectLauncherAvailableAndValidation(t *testing.T) {
 			PluginID:   "com.plumeai.test",
 			StagedPath: symBin,
 		}, pluginhost.LaunchPolicy{TempDir: tempDir})
-		assertPluginCodeDirect(t, err, pluginapi.CodeUntrusted)
+		assertPluginCode(t, err, pluginapi.CodeUntrusted)
 
 		symTemp := filepath.Join(t.TempDir(), "sym-temp")
 		if err := os.Symlink(tempDir, symTemp); err != nil {
@@ -250,25 +247,23 @@ func TestDirectLauncherAvailableAndValidation(t *testing.T) {
 			PluginID:   "com.plumeai.test",
 			StagedPath: stagedFile,
 		}, pluginhost.LaunchPolicy{TempDir: symTemp})
-		assertPluginCodeDirect(t, err, pluginapi.CodeIsolationUnavailable)
+		assertPluginCode(t, err, pluginapi.CodeProcessExited)
 	}
 
-	// RuntimeNode 缺少或使用软链 NodeBinaryPath 必须拒绝；未知 Runtime 必须拒绝。
 	_, nodeMissingErr := l.Launch(context.Background(), pluginhost.VerifiedImage{
 		PluginID:   "com.plumeai.node",
 		Runtime:    pluginapi.RuntimeNode,
 		StagedPath: stagedFile,
 	}, pluginhost.LaunchPolicy{TempDir: tempDir, Runtime: pluginapi.RuntimeNode})
-	assertPluginCodeDirect(t, nodeMissingErr, pluginapi.CodeIsolationUnavailable)
+	assertPluginCode(t, nodeMissingErr, pluginapi.CodeProcessExited)
 
 	_, badRuntimeErr := l.Launch(context.Background(), pluginhost.VerifiedImage{
 		PluginID:   "com.plumeai.unknown",
 		Runtime:    pluginapi.RuntimeKind("python"),
 		StagedPath: stagedFile,
 	}, pluginhost.LaunchPolicy{TempDir: tempDir, Runtime: pluginapi.RuntimeKind("python")})
-	assertPluginCodeDirect(t, badRuntimeErr, pluginapi.CodeIsolationUnavailable)
+	assertPluginCode(t, badRuntimeErr, pluginapi.CodeInvalidManifest)
 
-	// 已取消上下文直接返回 context.Canceled，绝不派生进程。
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	ch, err := l.Launch(cancelCtx, pluginhost.VerifiedImage{
@@ -280,7 +275,7 @@ func TestDirectLauncherAvailableAndValidation(t *testing.T) {
 	}
 }
 
-func TestBuildDirectEnvSanitizesInjectionAndHardensNoProxy(t *testing.T) {
+func TestBuildEnvSanitizesInjectionAndHardensNoProxy(t *testing.T) {
 	base := []string{
 		"PATH=/usr/local/bin:/usr/bin",
 		"HOME=/fake/home",
@@ -315,7 +310,7 @@ func TestBuildDirectEnvSanitizesInjectionAndHardensNoProxy(t *testing.T) {
 	policy := pluginhost.LaunchPolicy{PluginID: "com.plumeai.acp", Locale: "en-US"}
 
 	for _, caseInsensitive := range []bool{false, true} {
-		env := buildDirectEnv(base, img, policy, "/tmp/plume-real-tmp", "/var/plume-real-data", caseInsensitive)
+		env := buildEnv(base, img, policy, "/tmp/plume-real-tmp", "/var/plume-real-data", caseInsensitive)
 		kv := make(map[string]string, len(env))
 		for _, entry := range env {
 			k, v, ok := strings.Cut(entry, "=")
@@ -328,14 +323,12 @@ func TestBuildDirectEnvSanitizesInjectionAndHardensNoProxy(t *testing.T) {
 			kv[k] = v
 		}
 
-		// 常规用户环境必须保留。
 		if kv["PATH"] != "/usr/local/bin:/usr/bin" || kv["HOME"] != "/fake/home" ||
 			kv["USERPROFILE"] != "/fake/profile" || kv["CUSTOM_USER_VAR"] != "keep-me" ||
 			kv["HTTPS_PROXY"] != "http://proxy.example.com:8080" {
 			t.Fatalf("常规用户环境变量被误删：%v", kv)
 		}
 
-		// 注入类环境变量必须全部剥离。
 		for _, forbidden := range []string{
 			"DYLD_INSERT_LIBRARIES", "dyld_framework_path", "LD_PRELOAD", "LD_LIBRARY_PATH", "ld_audit",
 			"NODE_OPTIONS", "BASH_ENV", "ENV", "IFS", "PROMPT_COMMAND", "CDPATH", "ZDOTDIR",
@@ -346,7 +339,6 @@ func TestBuildDirectEnvSanitizesInjectionAndHardensNoProxy(t *testing.T) {
 			}
 		}
 
-		// NO_PROXY 必须合并大小写条目并包含回环三元组。
 		noProxyNorm := "," + strings.ToLower(kv["NO_PROXY"]) + ","
 		for _, want := range []string{"corp.example.com", "internal.example.com", "127.0.0.1", "localhost", "::1"} {
 			if !strings.Contains(noProxyNorm, ","+want+",") {
@@ -354,7 +346,6 @@ func TestBuildDirectEnvSanitizesInjectionAndHardensNoProxy(t *testing.T) {
 			}
 		}
 
-		// 宿主权威变量必须覆写伪造值。
 		if kv[envPlumePluginID] != "com.plumeai.acp" ||
 			kv[envPlumePluginGeneration] != "gen-42" ||
 			kv[envPlumeTempDir] != "/tmp/plume-real-tmp" ||
@@ -364,8 +355,7 @@ func TestBuildDirectEnvSanitizesInjectionAndHardensNoProxy(t *testing.T) {
 		}
 	}
 
-	// 当 dataReal 为空时，不得继承父环境中的伪造 PLUME_PLUGIN_DATA_DIR。
-	noDataEnv := buildDirectEnv(base, img, policy, "/tmp/plume-real-tmp", "", false)
+	noDataEnv := buildEnv(base, img, policy, "/tmp/plume-real-tmp", "", false)
 	for _, entry := range noDataEnv {
 		if strings.HasPrefix(entry, envPlumePluginDataDir+"=") {
 			t.Fatalf("未配置 PluginDataDir 时不得泄漏继承值：%q", entry)
@@ -373,15 +363,14 @@ func TestBuildDirectEnvSanitizesInjectionAndHardensNoProxy(t *testing.T) {
 	}
 }
 
-func TestDirectLauncherExecutesStagedNativeAndNodeWithSanitizedEnv(t *testing.T) {
-	probeBin := buildDirectProbeBytes(t)
+func TestLauncherExecutesStagedNativeAndNodeWithSanitizedEnv(t *testing.T) {
+	probeBin := buildProbeBytes(t)
 	stagedBin := stageProbeCopy(t, probeBin)
 	tempDir := t.TempDir()
 	dataDir := filepath.Join(t.TempDir(), "plugin-data")
 
-	// 注入待剥离的危险变量与待保留的常规变量。
-	t.Setenv(directProbeModeEnv, "inspect")
-	t.Setenv("PLUME_DIRECT_KEEP_USER", "user-ok")
+	t.Setenv(probeModeEnv, "inspect")
+	t.Setenv("PLUME_LAUNCHER_KEEP_USER", "user-ok")
 	t.Setenv("DYLD_INSERT_LIBRARIES", "/fake/evil.dylib")
 	t.Setenv("LD_PRELOAD", "/fake/evil.so")
 	t.Setenv("LD_LIBRARY_PATH", "/fake/evil-lib")
@@ -393,8 +382,8 @@ func TestDirectLauncherExecutesStagedNativeAndNodeWithSanitizedEnv(t *testing.T)
 	t.Setenv("no_proxy", "legacy.example.com")
 	t.Setenv("PLUME_PLUGIN_DATA_DIR", "/fake/spoofed")
 
-	launcher := NewDirectLauncher()
-	child, err := launcher.Launch(context.Background(), pluginhost.VerifiedImage{
+	l := New()
+	child, err := l.Launch(context.Background(), pluginhost.VerifiedImage{
 		PluginID:   "com.plumeai.acp",
 		Generation: "g-native",
 		Runtime:    pluginapi.RuntimeNativeBin,
@@ -408,7 +397,7 @@ func TestDirectLauncherExecutesStagedNativeAndNodeWithSanitizedEnv(t *testing.T)
 		Locale:        "en",
 	})
 	if err != nil {
-		t.Fatalf("DirectLauncher 启动 native-bin 失败：%v", err)
+		t.Fatalf("Launcher 启动 native-bin 失败：%v", err)
 	}
 	outBytes, _ := io.ReadAll(child.Stdout())
 	errBytes, _ := io.ReadAll(child.Stderr())
@@ -446,12 +435,12 @@ func TestDirectLauncherExecutesStagedNativeAndNodeWithSanitizedEnv(t *testing.T)
 			kv[k] = v
 		}
 	}
-	if kv["PLUME_DIRECT_KEEP_USER"] != "user-ok" || kv["PATH"] == "" {
-		t.Fatalf("常规用户环境未继承：keep=%q pathLen=%d", kv["PLUME_DIRECT_KEEP_USER"], len(kv["PATH"]))
+	if kv["PLUME_LAUNCHER_KEEP_USER"] != "user-ok" || kv["PATH"] == "" {
+		t.Fatalf("常规用户环境未继承：keep=%q pathLen=%d", kv["PLUME_LAUNCHER_KEEP_USER"], len(kv["PATH"]))
 	}
 	for _, stripped := range []string{"DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS", "BASH_ENV", "ENV", "IFS"} {
 		if _, exists := kv[stripped]; exists {
-			t.Fatalf("危险环境变量 %q 泄漏到了直跑插件子进程", stripped)
+			t.Fatalf("危险环境变量 %q 泄漏到了插件子进程", stripped)
 		}
 	}
 	noProxyNorm := "," + strings.ToLower(kv["NO_PROXY"]) + ","
@@ -468,13 +457,12 @@ func TestDirectLauncherExecutesStagedNativeAndNodeWithSanitizedEnv(t *testing.T)
 			kv[envPlumePluginID], kv[envPlumePluginDataDir], kv[envPlumeTempDir], kv[pluginapi.EnvPluginLocale])
 	}
 
-	// 验证 RuntimeNode 走 policy.NodeBinaryPath + image.StagedPath（使用探针二进制模拟托管 node 可执行文件）。
 	stagedScript := filepath.Join(t.TempDir(), "index.mjs")
 	if err := os.WriteFile(stagedScript, []byte("export default 1;\n"), 0o400); err != nil {
 		t.Fatal(err)
 	}
 	wantScriptReal, _ := filepath.EvalSymlinks(stagedScript)
-	nodeChild, err := launcher.Launch(context.Background(), pluginhost.VerifiedImage{
+	nodeChild, err := l.Launch(context.Background(), pluginhost.VerifiedImage{
 		PluginID:   "com.plumeai.node",
 		Generation: "g-node",
 		Runtime:    pluginapi.RuntimeNode,
@@ -488,7 +476,7 @@ func TestDirectLauncherExecutesStagedNativeAndNodeWithSanitizedEnv(t *testing.T)
 		Locale:         "zh-Hans",
 	})
 	if err != nil {
-		t.Fatalf("DirectLauncher 启动 node 模式失败：%v", err)
+		t.Fatalf("Launcher 启动 node 模式失败：%v", err)
 	}
 	nodeOut, _ := io.ReadAll(nodeChild.Stdout())
 	if err := nodeChild.Wait(); err != nil {
@@ -542,14 +530,13 @@ func readGrandchildPID(t *testing.T, r io.Reader) int {
 	}
 }
 
-func TestDirectLauncherProcessTreeReapGrandchildOnKillAndEarlyExit(t *testing.T) {
-	probeBin := buildDirectProbeBytes(t)
+func TestLauncherProcessTreeReapGrandchildOnKillAndEarlyExit(t *testing.T) {
+	probeBin := buildProbeBytes(t)
 	stagedBin := stageProbeCopy(t, probeBin)
-	launcher := NewDirectLauncher()
+	l := New()
 
-	// 1. 插件拉起忽略 SIGTERM 的孙子进程后，触发 Kill() 确认主进程与孙子进程全部原子退出无孤儿。
-	t.Setenv(directProbeModeEnv, "spawn-grandchild")
-	child, err := launcher.Launch(context.Background(), pluginhost.VerifiedImage{
+	t.Setenv(probeModeEnv, "spawn-grandchild")
+	child, err := l.Launch(context.Background(), pluginhost.VerifiedImage{
 		PluginID:   "com.plumeai.tree",
 		Generation: "g-tree",
 		StagedPath: stagedBin,
@@ -561,7 +548,7 @@ func TestDirectLauncherProcessTreeReapGrandchildOnKillAndEarlyExit(t *testing.T)
 		t.Fatalf("启动进程树探针失败：%v", err)
 	}
 	gcPID := readGrandchildPID(t, child.Stdout())
-	if runtime.GOOS != "windows" && (!isDirectProcAlive(child.PID()) || !isDirectProcAlive(gcPID)) {
+	if runtime.GOOS != "windows" && (!isProcAlive(child.PID()) || !isProcAlive(gcPID)) {
 		t.Fatalf("Kill 前主进程(%d)与孙子进程(%d)应均存活", child.PID(), gcPID)
 	}
 
@@ -575,14 +562,13 @@ func TestDirectLauncherProcessTreeReapGrandchildOnKillAndEarlyExit(t *testing.T)
 	_ = child.Stderr().Close()
 
 	if runtime.GOOS != "windows" {
-		waitUntilDirect(t, 5*time.Second, "主进程与孙子进程均退出", func() bool {
-			return !isDirectProcAlive(child.PID()) && !isDirectProcAlive(gcPID)
+		waitUntil(t, 5*time.Second, "主进程与孙子进程均退出", func() bool {
+			return !isProcAlive(child.PID()) && !isProcAlive(gcPID)
 		})
 	}
 
-	// 2. 插件未清理孙子进程就先行退出时，Wait() 仍须兜底清扫共享进程组/JobObject 内的孙子进程。
-	t.Setenv(directProbeModeEnv, "exit-with-grandchild")
-	earlyChild, err := launcher.Launch(context.Background(), pluginhost.VerifiedImage{
+	t.Setenv(probeModeEnv, "exit-with-grandchild")
+	earlyChild, err := l.Launch(context.Background(), pluginhost.VerifiedImage{
 		PluginID:   "com.plumeai.early",
 		Generation: "g-early",
 		StagedPath: stagedBin,
@@ -601,19 +587,18 @@ func TestDirectLauncherProcessTreeReapGrandchildOnKillAndEarlyExit(t *testing.T)
 	_ = earlyChild.Stderr().Close()
 
 	if runtime.GOOS != "windows" {
-		waitUntilDirect(t, 5*time.Second, "先行退出插件的孤儿孙子进程被 Wait 清理", func() bool {
-			return !isDirectProcAlive(earlyGCPID)
+		waitUntil(t, 5*time.Second, "先行退出插件的孤儿孙子进程被 Wait 清理", func() bool {
+			return !isProcAlive(earlyGCPID)
 		})
 	}
 }
 
-func TestDirectLauncherCancelDuringStartAndConcurrentClose(t *testing.T) {
-	probeBin := buildDirectProbeBytes(t)
+func TestLauncherCancelDuringStartAndConcurrentClose(t *testing.T) {
+	probeBin := buildProbeBytes(t)
 	stagedBin := stageProbeCopy(t, probeBin)
-	launcher := NewDirectLauncher()
+	l := New()
 
-	// 1. 启动途中在 afterStart 阶段命中取消：验证立即强杀已派生的子进程并零孤儿、零管道泄漏。
-	t.Setenv(directProbeModeEnv, "hold")
+	t.Setenv(probeModeEnv, "hold")
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.Command(stagedBin)
 	cmd.Dir = t.TempDir()
@@ -640,14 +625,13 @@ func TestDirectLauncherCancelDuringStartAndConcurrentClose(t *testing.T) {
 		t.Fatalf("取消回滚应完成 closeFn 且记录 startedPID，got closed=%v pid=%d", closedCalled, startedPID)
 	}
 	if runtime.GOOS != "windows" {
-		waitUntilDirect(t, 5*time.Second, "取消回滚后已启动子进程退出", func() bool {
-			return !isDirectProcAlive(startedPID)
+		waitUntil(t, 5*time.Second, "取消回滚后已启动子进程退出", func() bool {
+			return !isProcAlive(startedPID)
 		})
 	}
 
-	// 2. 并发多次 Kill() + Wait() 压测（在 -race 下零数据竞态、零死锁、整棵进程树干净退出）。
-	t.Setenv(directProbeModeEnv, "spawn-grandchild")
-	child, err := launcher.Launch(context.Background(), pluginhost.VerifiedImage{
+	t.Setenv(probeModeEnv, "spawn-grandchild")
+	child, err := l.Launch(context.Background(), pluginhost.VerifiedImage{
 		PluginID:   "com.plumeai.race",
 		Generation: "g-race",
 		StagedPath: stagedBin,
@@ -688,8 +672,8 @@ func TestDirectLauncherCancelDuringStartAndConcurrentClose(t *testing.T) {
 	_ = child.Stderr().Close()
 
 	if runtime.GOOS != "windows" {
-		waitUntilDirect(t, 5*time.Second, "并发关闭后主进程与孙子进程均退出", func() bool {
-			return !isDirectProcAlive(child.PID()) && !isDirectProcAlive(gcPID)
+		waitUntil(t, 5*time.Second, "并发关闭后主进程与孙子进程均退出", func() bool {
+			return !isProcAlive(child.PID()) && !isProcAlive(gcPID)
 		})
 	}
 }

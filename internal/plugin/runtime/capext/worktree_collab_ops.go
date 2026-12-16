@@ -207,7 +207,8 @@ func handleScheduledWakeupAction(ctx context.Context, ops ScheduledTaskOps, acti
 			if p, ok := ops.(scheduledSessionStatusProvider); ok {
 				statuses = p.InspectTaskSessions(c, tasks)
 			}
-			return pluginapi.ScheduledTaskListResponse{Tasks: tasks, UnseenFailureCount: len(ops.UnseenFailures()), ServerNowUnixMs: ops.Now().UnixMilli(), SessionStatuses: statuses}, nil
+			unseen := countScheduledUnseenFailures(tasks)
+			return pluginapi.ScheduledTaskListResponse{Tasks: tasks, UnseenFailureCount: unseen, ServerNowUnixMs: ops.Now().UnixMilli(), SessionStatuses: statuses}, nil
 		})
 	case pluginapi.WakeupActionSave:
 		return invokeWorktreeOp(ctx, req.Payload, func(_ context.Context, in pluginapi.ScheduledTaskSaveRequest) (pluginapi.ScheduledTaskSaveResponse, error) {
@@ -238,18 +239,12 @@ func handleScheduledWakeupAction(ctx context.Context, ops ScheduledTaskOps, acti
 		})
 	case pluginapi.WakeupActionCheckDue:
 		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, _ pluginapi.ScheduledTaskCheckDueRequest) (pluginapi.ScheduledTaskCheckDueResponse, error) {
-			return pluginapi.ScheduledTaskCheckDueResponse{Triggered: ops.CheckDue(c), Tasks: nonNilScheduledTasks(ops.ListTasks()), UnseenFailureCount: len(ops.UnseenFailures())}, nil
+			triggered, tasks := ops.CheckDue(c), nonNilScheduledTasks(ops.ListTasks())
+			return pluginapi.ScheduledTaskCheckDueResponse{Triggered: triggered, Tasks: tasks, UnseenFailureCount: countScheduledUnseenFailures(tasks)}, nil
 		})
 	default:
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown wakeups.schedule action %q", action))
 	}
-}
-
-func nonNilScheduledTasks(tasks []pluginapi.ScheduledTask) []pluginapi.ScheduledTask {
-	if tasks == nil {
-		return []pluginapi.ScheduledTask{}
-	}
-	return tasks
 }
 
 func mapWorktreeCollabErr(ctx context.Context, err error) error {
@@ -545,7 +540,10 @@ func ValidateScheduledTask(task *pluginapi.ScheduledTask) error {
 	if task == nil {
 		return ErrScheduledEmptyName
 	}
-	for _, f := range []*string{&task.ID, &task.Name, &task.Prompt, &task.ProjectID, &task.CWD, &task.AgentID, &task.Kind, &task.DailyTime, &task.LastSessionID, &task.LastError} {
+	for _, f := range []*string{
+		&task.ID, &task.Name, &task.Prompt, &task.ProjectID, &task.CWD,
+		&task.AgentID, &task.Kind, &task.DailyTime, &task.LastSessionID, &task.LastStatus, &task.LastError,
+	} {
 		*f = strings.TrimSpace(*f)
 	}
 	if task.Name == "" {
@@ -602,44 +600,10 @@ func ScheduledNextRunAt(task pluginapi.ScheduledTask, from time.Time) (time.Time
 
 // ScheduledWasMissedSince 判断启用中的任务在当前时刻 now 是否已到达或错过触发周期。
 func ScheduledWasMissedSince(task pluginapi.ScheduledTask, now time.Time) bool {
-	if anchor, ok := scheduledTaskAnchor(task, now.Location()); task.Enabled && !now.IsZero() && ok {
-		due, ok := ScheduledNextRunAt(task, anchor)
-		return ok && !now.Before(due)
-	}
-	return false
+	return scheduledWasMissedWithAnchor(task, 0, now)
 }
 
 // ComputeScheduledNextRunAt 返回启用任务相对当前时刻 now 的下一次计划运行时间。
 func ComputeScheduledNextRunAt(task pluginapi.ScheduledTask, now time.Time) (time.Time, bool) {
-	if !task.Enabled || now.IsZero() {
-		return time.Time{}, false
-	}
-	if anchor, ok := scheduledTaskAnchor(task, now.Location()); ok {
-		if due, ok := ScheduledNextRunAt(task, anchor); ok && due.After(now) {
-			return due, true
-		}
-	}
-	return ScheduledNextRunAt(task, now)
-}
-
-func scheduledTaskAnchor(task pluginapi.ScheduledTask, loc *time.Location) (time.Time, bool) {
-	ts := task.LastRunAt
-	if ts <= 0 {
-		ts = task.CreatedAt
-	}
-	if ts <= 0 {
-		return time.Time{}, false
-	}
-	if loc == nil {
-		loc = time.Local
-	}
-	return time.UnixMilli(ts).In(loc), true
-}
-
-func withScheduledNextRunAt(task pluginapi.ScheduledTask, now time.Time) pluginapi.ScheduledTask {
-	task.NextRunAt = 0
-	if next, ok := ComputeScheduledNextRunAt(task, now); ok {
-		task.NextRunAt = next.UnixMilli()
-	}
-	return task
+	return computeScheduledNextRunWithAnchor(task, 0, now)
 }

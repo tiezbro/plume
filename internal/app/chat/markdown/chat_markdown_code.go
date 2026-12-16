@@ -1,4 +1,4 @@
-// chat_markdown_code.go 负责编辑器主题映射、自适应宽圆角代码块与右侧纯图标复制/终端运行操作区。
+// chat_markdown_code.go 负责编辑器主题映射、全宽圆角代码块与极简轻顶栏复制/终端运行操作区。
 package markdown
 
 import (
@@ -71,8 +71,7 @@ func codeBlockHasRunnableShell(b *markdown.CodeBlockView) bool {
 	return false
 }
 
-// buildCodeBlock 渲染对齐 Electron .markdown-code 的无顶栏两列自适应宽圆角代码块，
-// 左侧展示高亮代码，右侧顶部仅保留纯图标复制按钮与可执行 Shell 的终端运行按钮。
+// buildCodeBlock 渲染全宽撑满的圆角代码块：上方轻顶栏展示语言标识与操作按钮，下方承载对称留白的高亮代码。
 func (a *view) buildCodeBlock(b *markdown.CodeBlockView, msgID int, sessionID, paneID string) {
 	if a.tryBuildChoicesBlock(b, msgID, sessionID, paneID) {
 		return
@@ -139,11 +138,10 @@ func (a *view) renderPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessio
 	})
 
 	marginV := float32(math.Round(float64(0.2 * initTh.FontSize)))
-	ch := codeSize * 0.6
-	btnPadTop := max(float32(4), 12+(codeSize*initTh.CodeLineHeight-22)/2)
+	langText := strings.TrimSpace(b.Language)
 
-	box := ui.Row().Key("mdcode-"+copyKey).Style(
-		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Align(s.Start),
+	box := ui.Column().Key("mdcode-"+copyKey).Style(
+		s.AlignSelf(s.Stretch), s.Width(s.Fill),
 		s.Margin(marginV, 0), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			th := a.replyMarkdownTheme(cur)
@@ -151,48 +149,69 @@ func (a *view) renderPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessio
 		}),
 	)
 	box.Children(func() {
-		bodyEl := b.BodyWithPadding(codeSize, 12, ch, 12, 10+ch)
-		if letterSpacing != 0 {
-			bodyEl.Style(s.LetterSpacing(letterSpacing))
-		}
-
 		ui.Row().Style(
-			s.Align(s.Center), s.Gap(4), s.Padding(btnPadTop, 8, btnPadTop, 0), s.NoShrink(true),
+			s.Width(s.Fill), s.Align(s.Center), s.Padding(5, 10, 5, 14),
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				ink := codeInkOf(cur)
+				return s.Background(ink.Alpha(theme.Lerp(0.024, 0.036, cur.DarkMix)))
+			}),
 		).Children(func() {
-			ui.Show(runnable, func() {
-				action.IconButton(action.IconSpec{
-					Key:        "code-run-" + copyKey,
-					Icon:       icons.Play,
-					Label:      func() string { return locales.In(readLoc()).MdRunInTerminal() },
-					Size:       22,
-					IconSize:   13,
-					Radius:     6,
-					Ink:        codeInkOf,
-					ShrinkZero: true,
-					OnClick: func() {
-						if a.host.RunCommandInTerminal != nil {
-							a.host.RunCommandInTerminal(ui.Untrack(b.Code))
+			if langText != "" {
+				ui.Text(langText).Style(
+					s.Font(initTh.CodeFont), s.FontSize(11.5), s.FontWeight(s.Weight(500)),
+					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
+						return codeInkOf(cur).Alpha(0.56)
+					})),
+				).Unselectable()
+			}
+			ui.Spacer()
+			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+				ui.Show(runnable, func() {
+					action.IconButton(action.IconSpec{
+						Key:        "code-run-" + copyKey,
+						Icon:       icons.Play,
+						Label:      func() string { return locales.In(readLoc()).MdRunInTerminal() },
+						Size:       22,
+						IconSize:   13,
+						Radius:     6,
+						Ink:        codeInkOf,
+						ShrinkZero: true,
+						OnClick: func() {
+							if a.host.RunCommandInTerminal != nil {
+								a.host.RunCommandInTerminal(ui.Untrack(b.Code))
+							}
+						},
+					})
+				})
+
+				action.CopyButton(action.CopySpec{
+					Key:      "code-copy-" + copyKey,
+					Label:    locales.MdCopyCode(),
+					Size:     22,
+					IconSize: 13.5,
+					Radius:   6,
+					Ink:      codeInkOf,
+					Text: func() string {
+						code := ui.Untrack(b.Code)
+						if !ui.Untrack(b.Open) {
+							return strings.TrimSuffix(code, "\n")
 						}
+						return code
 					},
 				})
 			})
-
-			action.CopyButton(action.CopySpec{
-				Key:      "code-copy-" + copyKey,
-				Label:    locales.MdCopyCode(),
-				Size:     22,
-				IconSize: 13.5,
-				Radius:   6,
-				Ink:      codeInkOf,
-				Text: func() string {
-					code := ui.Untrack(b.Code)
-					if !ui.Untrack(b.Open) {
-						return strings.TrimSuffix(code, "\n")
-					}
-					return code
-				},
-			})
 		})
+		ui.Box().Style(
+			s.Width(s.Fill), s.Height(1),
+			s.Background(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
+				return a.replyMarkdownTheme(cur).CodeBlockBorder
+			})),
+		)
+
+		bodyEl := b.BodyWithPadding(codeSize, 12, 16, 12, 16)
+		if letterSpacing != 0 {
+			bodyEl.Style(s.LetterSpacing(letterSpacing))
+		}
 	})
 }
 

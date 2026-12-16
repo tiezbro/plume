@@ -376,7 +376,7 @@ func TestCapWebPreviewAndBrowserAllActions(t *testing.T) {
 		{pluginapi.WebBrowserActionViewport, pluginapi.WebBrowserViewportRequest{TabID: "tab-1", Viewport: pluginapi.BrowserViewportSpec{Preset: "desktop", Zoom: 1.0}}},
 		{pluginapi.WebBrowserActionScreenshot, pluginapi.WebBrowserScreenshotRequest{TabID: "tab-1"}},
 		{pluginapi.WebBrowserActionSettings, pluginapi.WebBrowserSettingsRequest{Op: "get"}},
-		{pluginapi.WebBrowserActionSettings, pluginapi.WebBrowserSettingsRequest{Op: "add_bookmark", Bookmark: &pluginapi.BrowserBookmarkView{Title: "Docs", URL: "https://example.com"}}},
+		{pluginapi.WebBrowserActionSettings, pluginapi.WebBrowserSettingsRequest{Op: "update", Settings: &pluginapi.BrowserSettingsView{DefaultOpenLinks: true, DefaultZoom: 1.0, SearchEngine: "bing"}}},
 		{pluginapi.WebBrowserActionLinkRoute, pluginapi.WebBrowserLinkRouteRequest{URL: "https://example.com/guide"}},
 	}
 	for _, tc := range browserCases {

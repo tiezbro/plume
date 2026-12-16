@@ -262,7 +262,7 @@ func (h *capextWebHost) BrowserTabs(ctx context.Context, lease capext.WebLease, 
 		active = &cp
 	}
 	return pluginapi.WebBrowserTabsResponse{
-		Tabs: tabs, ActiveTab: active, ClosedID: closedID, MaxTabs: deskweb.MaxTabsPerSession, AgentLock: toAPIAgentLock(mgr.AgentLock(poolSID)),
+		Tabs: tabs, ActiveTab: active, ClosedID: closedID, MaxTabs: deskweb.MaxTabsPerSession, AgentLock: turnhost.ToAPIAgentLock(mgr.AgentLock(poolSID)),
 	}, nil
 }
 
@@ -337,7 +337,7 @@ func (h *capextWebHost) BrowserSettings(ctx context.Context, _ capext.WebLease, 
 	if svc == nil {
 		return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebHostClosed
 	}
-	if (req.Op == "update" && req.Settings == nil) || (req.Op == "add_bookmark" && req.Bookmark == nil) {
+	if req.Op == "update" && req.Settings == nil {
 		return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebInvalidArgument
 	}
 	var spawn func(func())
@@ -393,7 +393,7 @@ func (h *capextWebHost) BrowserLinkRoute(ctx context.Context, lease capext.WebLe
 	return pluginapi.WebBrowserLinkRouteResponse{Route: "in_app", Scheme: scheme, Tab: &tv, Handled: true}, nil
 }
 
-func (a *app) handleBrowserSurfacePublishEvent(pluginID, surfaceID, topic string, payload json.RawMessage) {
+func (a *app) handleBrowserSurfacePublishEvent(pluginID string, instanceGen uint64, surfaceID string, mountSeq uint64, topic string, payload json.RawMessage) {
 	svc := a.webHost.Load()
 	if svc == nil {
 		return
@@ -465,9 +465,9 @@ func (a *app) handleBrowserSurfacePublishEvent(pluginID, surfaceID, topic string
 			}
 		}
 		if active {
-			a.startWebInspectPoller(pluginID, surfaceID, sid, tabID)
+			a.startWebInspectPoller(pluginID, instanceGen, surfaceID, mountSeq, sid, tabID)
 		} else {
-			a.cancelWebInspectPoller(sid)
+			a.cancelWebInspectPollerIfMatching(sid, pluginID, instanceGen, mountSeq)
 		}
 	case "web_surface.updated":
 		if webPayloadBool(m, "revealPanel") && a.RT != nil {
@@ -539,30 +539,38 @@ func (a *app) runWebControlUI(fn func()) {
 	fn()
 }
 
-func (a *app) startWebInspectPoller(pluginID, surfaceID, sid, tabID string) {
+func (a *app) startWebInspectPoller(pluginID string, instanceGen uint64, surfaceID string, mountSeq uint64, sid, tabID string) {
 	if a == nil || a.RT == nil || a.pluginUIMgr == nil {
 		return
 	}
-	a.cancelWebInspectPoller(sid)
-	parentCtx := cmp.Or(a.RT.LifeCtx, context.Background())
-	ctx, cancel := context.WithCancel(parentCtx)
-	entry := &webInspectPollerEntry{pluginID: strings.TrimSpace(pluginID), cancel: cancel, done: make(chan struct{})}
-	if prev, loaded := a.webInspectCancels.Swap(sid, entry); loaded {
-		if old, ok := prev.(*webInspectPollerEntry); ok && old != nil && old.cancel != nil {
-			old.cancel()
+	pid := strings.TrimSpace(pluginID)
+	targetSurf := a.webPanelSurfaceID(pid, cmp.Or(strings.TrimSpace(surfaceID), webbrowser.PanelSlotID))
+	uiMgr := a.pluginUIMgr
+	_, activeGen, activeSeq, _, hadActive := uiMgr.ActiveSurfaceIdentity(targetSurf)
+	if mountSeq > 0 && (!hadActive || (activeSeq > 0 && activeSeq != mountSeq)) {
+		return
+	}
+	initGen, initSeq := activeGen, cmp.Or(mountSeq, activeSeq)
+	if instanceGen == 0 {
+		if rt := a.pluginRT.Load(); rt != nil {
+			instanceGen = rt.InstanceGen(pid)
 		}
 	}
-	targetSurf := a.webPanelSurfaceID(pluginID, cmp.Or(strings.TrimSpace(surfaceID), webbrowser.PanelSlotID))
-	uiMgr := a.pluginUIMgr
-	webHostPtr := &a.webHost
-	cancels := &a.webInspectCancels
-	_, initGen, initSeq, _, _ := uiMgr.ActiveSurfaceIdentity(targetSurf)
+	ctx, cancel := context.WithCancel(cmp.Or(a.RT.LifeCtx, context.Background()))
+	entry := &webInspectPollerEntry{
+		pluginID: pid, instanceGen: instanceGen, surfaceID: targetSurf, mountSeq: initSeq, tabID: strings.TrimSpace(tabID),
+		cancel: cancel, done: make(chan struct{}),
+	}
+	if !a.bindWebInspectPoller(sid, entry) {
+		return
+	}
+	webHostPtr, cancels := &a.webHost, &a.webInspectCancels
+	lease := deskweb.Lease{PluginID: pid, InstanceGen: instanceGen}.Normalize()
 	pollOnce := func() bool {
-		if !a.hasEnabledPluginCapability(pluginID, pluginapi.CapBrowser) {
-			return true
-		}
 		svc := webHostPtr.Load()
-		if svc == nil {
+		_, curGen, curSeq, _, active := uiMgr.ActiveSurfaceIdentity(targetSurf)
+		if !a.hasEnabledPluginCapability(pluginID, pluginapi.CapBrowser) ||
+			!turnhost.IsInspectPollerIdentityValid(svc, lease, targetSurf, initGen, initSeq, hadActive, curGen, curSeq, active) {
 			return true
 		}
 		mgr := svc.BrowserManager()
@@ -590,15 +598,7 @@ func (a *app) startWebInspectPoller(pluginID, surfaceID, sid, tabID string) {
 		if !got || capData == nil || strings.TrimSpace(capData.Selector) == "" {
 			return false
 		}
-		params := map[string]string{
-			"tabId": resolvedTab, "url": capData.URL, "title": capData.Title,
-			"selector": capData.Selector, "tag": capData.Tag, "text": capData.Text, "outerHtml": capData.OuterHTML,
-		}
-		if len(capData.Styles) > 0 {
-			if rawStyles, err := json.Marshal(capData.Styles); err == nil {
-				params["styles"] = string(rawStyles)
-			}
-		}
+		params := turnhost.BuildInspectCaptureParams(capData, resolvedTab)
 		rpcCtx, rpcCancel := context.WithTimeout(ctx, webPanelRPCTimeout)
 		defer rpcCancel()
 		instGen, mountSeq, _, idErr := uiMgr.WaitSurfaceIdentity(rpcCtx, pluginID, targetSurf)
@@ -608,7 +608,7 @@ func (a *app) startWebInspectPoller(pluginID, surfaceID, sid, tabID string) {
 		if (initGen != "" && instGen != initGen) || (initSeq > 0 && mountSeq != initSeq) {
 			return true
 		}
-		if curSeq := svc.CurrentSurfaceMountSeq(a.webLease(pluginID), targetSurf); curSeq > 0 && curSeq != mountSeq {
+		if curSeq := svc.CurrentSurfaceMountSeq(lease, targetSurf); curSeq > 0 && curSeq != mountSeq {
 			return true
 		}
 		args, err := json.Marshal(pluginapi.WebSurfaceActionRequest{

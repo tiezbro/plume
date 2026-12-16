@@ -36,11 +36,12 @@ type closeCheckKey struct {
 }
 
 type panelClosePrompt struct {
-	pluginID, surfaceID, kind, title, message string
-	confirmLabel, dontAskLabel                string
-	showDontAsk, isNative                     bool
-	tabID                                     int
-	confirmClose                              func()
+	pluginID, surfaceID, kind, instanceGen, title, message string
+	confirmLabel, dontAskLabel                             string
+	showDontAsk, isNative, hadActiveSurface                bool
+	tabID                                                  int
+	mountSeq                                               uint64
+	confirmClose                                           func()
 }
 
 func (m *Manager) notifyUnmountedPanelClosed(pluginID, surfaceID string) {
@@ -49,8 +50,11 @@ func (m *Manager) notifyUnmountedPanelClosed(pluginID, surfaceID string) {
 	if m == nil || m.cfg.Runtime == nil || pluginID == "" || surfaceID == "" {
 		return
 	}
-	// 仅在目标插件已有活跃实例时异步通知 panel_closed，绝不冷启动已停用或未加载插件。
-	if m.activePluginGeneration(pluginID) == "" {
+	last, ok := m.takeLastPanelMount(surfaceID)
+	activeGen := m.activePluginGeneration(pluginID)
+	// 必须携带该标签最近一次提交的真实 (instanceGen, mountSeq) 且与当前活跃实例一致；
+	// 绝不向后端发送零序号无界 UnmountUI，防止迟到 goroutine 误拆随后重开的新标签。
+	if !ok || activeGen == "" || last.pluginID != pluginID || last.mountSeq == 0 || last.instanceGen != activeGen {
 		return
 	}
 	baseCtx := m.lifeCtx
@@ -60,9 +64,10 @@ func (m *Manager) notifyUnmountedPanelClosed(pluginID, surfaceID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(baseCtx, unmountRPCTimeout)
 		defer cancel()
-		if err := m.cfg.Runtime.UnmountUI(ctx, pluginID, "", pluginapi.UIUnmountBody{
+		if err := m.cfg.Runtime.UnmountUI(ctx, pluginID, last.instanceGen, pluginapi.UIUnmountBody{
 			SurfaceID: surfaceID,
 			Reason:    "panel_closed",
+			MountSeq:  last.mountSeq,
 		}); err != nil {
 			m.reportError(pluginID, err)
 		}
@@ -112,8 +117,13 @@ func (a *ExternalUIAdapter) cleanupPanelTab(tabID int, kind string) {
 		mgr.ClearSurfaceSlotMeta(kind)
 	}
 	if found && !unmountedCanonical {
-		// 后台标签视图在切走时已释放挂载，此处补发一次 UnmountUI(panel_closed) 通知插件回收会话/资源。
+		// 后台标签视图在切走时已释放挂载，此处补发一次带真实代际与序号的 UnmountUI(panel_closed) 通知插件回收会话/资源。
 		mgr.notifyUnmountedPanelClosed(e.PluginID, canonicalSID)
+	} else {
+		mgr.clearLastPanelMount(tabSID)
+		if !multi {
+			mgr.clearLastPanelMount(kind)
+		}
 	}
 }
 
@@ -184,9 +194,9 @@ func (a *ExternalUIAdapter) renderPanelCloseOverlayModal(m locales.Messages, pro
 					return
 				}
 				if a.cfg.RunAsyncUI(func() func() {
-					a.confirmPanelCloseRPC(prompt, dontAsk)
+					proceed := a.confirmPanelCloseRPC(prompt, dontAsk)
 					return func() {
-						if !a.finishCloseCheck(key, tok) {
+						if !a.finishCloseCheck(key, tok) || !proceed {
 							return
 						}
 						if prompt.confirmClose != nil {
@@ -198,54 +208,48 @@ func (a *ExternalUIAdapter) renderPanelCloseOverlayModal(m locales.Messages, pro
 				}
 				a.finishCloseCheck(key, tok)
 			}
-			a.confirmPanelCloseRPC(prompt, dontAsk)
-			if prompt.confirmClose != nil {
+			if a.confirmPanelCloseRPC(prompt, dontAsk) && prompt.confirmClose != nil {
 				prompt.confirmClose()
 			}
 		},
 	})
 }
 
-func (a *ExternalUIAdapter) confirmPanelCloseRPC(prompt *panelClosePrompt, dontAsk bool) {
+func (a *ExternalUIAdapter) confirmPanelCloseRPC(prompt *panelClosePrompt, dontAsk bool) bool {
 	if a == nil || a.cfg.Manager == nil || prompt == nil {
-		return
+		return false
+	}
+	instGen, mountSeq, valid := a.cfg.Manager.verifyPanelCloseIdentity(
+		prompt.pluginID, prompt.surfaceID, prompt.instanceGen, prompt.mountSeq, prompt.hadActiveSurface,
+	)
+	if !valid {
+		return false
 	}
 	if !prompt.isNative {
-		a.cfg.Manager.DispatchHTMLEvent(prompt.pluginID, prompt.surfaceID, "closeConfirmed", map[string]any{
-			"tabId":        prompt.tabID,
-			"surfaceId":    prompt.surfaceID,
-			"dontAskAgain": dontAsk,
-		})
+		if raw, err := marshalRaw(map[string]any{
+			"tabId": prompt.tabID, "surfaceId": prompt.surfaceID, "dontAskAgain": dontAsk,
+		}); err == nil && mountSeq > 0 {
+			a.cfg.Manager.DispatchHTMLPublishEvent(prompt.pluginID, instGen, pluginapi.UIPublishBody{
+				SurfaceID: prompt.surfaceID, MountSeq: mountSeq, Event: "closeConfirmed", Payload: raw,
+			})
+		}
 	}
 	if !a.cfg.Manager.HasRuntime() {
-		return
+		return true
 	}
 	args, err := marshalRaw(map[string]any{
-		"tabId":        prompt.tabID,
-		"kind":         prompt.kind,
-		"surfaceId":    prompt.surfaceID,
-		"phase":        "confirm",
-		"confirmed":    true,
-		"delete":       true,
-		"dontAskAgain": dontAsk,
+		"tabId": prompt.tabID, "kind": prompt.kind, "surfaceId": prompt.surfaceID,
+		"phase": "confirm", "confirmed": true, "delete": true, "dontAskAgain": dontAsk,
 	})
 	if err != nil {
-		return
+		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), panelCloseGuardTimeout)
 	defer cancel()
-	var instGen string
-	var mountSeq uint64
-	if instPluginID, _, _, _, active := a.cfg.Manager.ActiveSurfaceIdentity(prompt.surfaceID); active && instPluginID == prompt.pluginID {
-		if gen, seq, _, wErr := a.cfg.Manager.WaitSurfaceIdentity(ctx, prompt.pluginID, prompt.surfaceID); wErr == nil {
-			instGen, mountSeq = gen, seq
-		}
-	}
 	_, _ = a.cfg.Manager.InvokeUIRPCSync(ctx, prompt.pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
-		SurfaceID: prompt.surfaceID,
-		Method:    "panel.beforeClose",
-		Args:      args,
+		SurfaceID: prompt.surfaceID, Method: "panel.beforeClose", Args: args,
 	})
+	return true
 }
 
 func (a *ExternalUIAdapter) beginCloseCheck(key closeCheckKey) (uint64, bool) {
@@ -314,14 +318,21 @@ func (a *ExternalUIAdapter) runPanelBeforeCloseCheck(e ExternalSlotEntry, tabID 
 		return nil, false
 	}
 	showDontAsk := res.ShowDontAskAgain == nil || *res.ShowDontAskAgain
+	promptSeq := mountSeq
+	if promptSeq == 0 && a.cfg.Manager != nil {
+		promptSeq = a.cfg.Manager.CurrentMountSeq()
+	}
 	return &panelClosePrompt{
 		pluginID: e.PluginID, surfaceID: sid, tabID: tabID, kind: kind,
-		title:        firstNonEmptyStr(res.Title, e.Slot.Title, e.DisplayName, e.PluginID),
-		message:      firstNonEmptyStr(res.Message, res.Reason),
-		confirmLabel: strings.TrimSpace(res.ConfirmLabel),
-		dontAskLabel: strings.TrimSpace(res.DontAskLabel),
-		showDontAsk:  showDontAsk,
-		isNative:     isNative,
+		instanceGen:      instGen,
+		hadActiveSurface: useActiveSurface,
+		mountSeq:         promptSeq,
+		title:            firstNonEmptyStr(res.Title, e.Slot.Title, e.DisplayName, e.PluginID),
+		message:          firstNonEmptyStr(res.Message, res.Reason),
+		confirmLabel:     strings.TrimSpace(res.ConfirmLabel),
+		dontAskLabel:     strings.TrimSpace(res.DontAskLabel),
+		showDontAsk:      showDontAsk,
+		isNative:         isNative,
 	}, true
 }
 
@@ -525,4 +536,104 @@ func builtinPanelCopy(kind, fallbackTitle, fallbackDesc string, m locales.Messag
 	default:
 		return fallbackTitle, fallbackDesc
 	}
+}
+
+func (a *ExternalUIAdapter) mountNativeView(e ExternalSlotEntry, nvCtx NativeViewContext) bool {
+	if a == nil || a.cfg.Manager == nil {
+		return false
+	}
+	renderer, ok := a.cfg.Manager.LookupNativeView(e)
+	if !ok {
+		return false
+	}
+	uiCtx := ui.Current()
+	if uiCtx == nil {
+		return a.mountNativeViewOnce(e, nvCtx, renderer)
+	}
+	mgr := a.cfg.Manager
+	sid := strings.TrimSpace(nvCtx.SurfaceID)
+	epochSig := ui.NewSignal(mgr.NativeSurfaceClearEpoch(sid))
+	// 因为实例重启/崩溃清理该表面后外层面板 DynamicOn 不重建，所以仅在当前表面清除世代递增时精准重挂，零波及其他面板。
+	ui.OnCleanup(mgr.watchUI(uiCtx, func() {
+		if next := mgr.NativeSurfaceClearEpoch(sid); epochSig.Peek() != next {
+			epochSig.Set(next)
+		}
+	}))
+	slotKey := externalSlotKey(e.PluginID, e.Slot.ID)
+	initialOK, firstRun := false, true
+	ui.DynamicOn(epochSig.Get, func(epoch uint64) {
+		curEntry, curCtx, curRenderer := e, nvCtx, renderer
+		if !firstRun && epoch > 0 {
+			a.InvalidateCatalogCache()
+			latest, stillEnabled := a.findSlot(e.Slot.Kind, slotKey)
+			if !stillEnabled || latest.Origin != e.Origin {
+				return
+			}
+			latestRenderer, hasRenderer := mgr.LookupNativeView(latest)
+			if !hasRenderer {
+				return
+			}
+			curEntry, curRenderer = latest, latestRenderer
+			curCtx.DisplayName = latest.DisplayName
+			curCtx.Generation = latest.Generation
+		}
+		mounted := a.mountNativeViewOnce(curEntry, curCtx, curRenderer)
+		if firstRun {
+			firstRun, initialOK = false, mounted
+		}
+	})
+	return initialOK
+}
+
+func (a *ExternalUIAdapter) mountNativeViewOnce(e ExternalSlotEntry, nvCtx NativeViewContext, renderer NativeViewRenderer) bool {
+	mountSeq, mounted := a.cfg.Manager.EnsureNativeViewMounted(nvCtx)
+	if !mounted {
+		return false
+	}
+	uiCtx := ui.Current()
+	var measuredSize ui.Reader[ui.Size]
+	wrapRender := func(render func()) { render() }
+	if uiCtx != nil {
+		switch e.Slot.Kind {
+		case pluginapi.UISlotPage, pluginapi.UISlotPanel:
+			// 因为外层面板或窗口缩放时不会重建视图子树，所以在构建期绑定容器 Size() 驱动 v.Width/v.Height 实时更新。
+			box := ui.Column().Key("ext-nv-box-"+sanitizeSurfaceSegment(nvCtx.SurfaceID)).Style(
+				s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Overflow(s.Clip),
+			)
+			measuredSize = box.Size()
+			wrapRender = func(render func()) { box.Children(render) }
+		case pluginapi.UISlotToolCard:
+			box := ui.Column().Key("ext-nv-box-"+sanitizeSurfaceSegment(nvCtx.SurfaceID)).Style(
+				s.Width(s.Fill), s.MinWidth(0),
+			)
+			measuredSize = box.Size()
+			wrapRender = func(render func()) { box.Children(render) }
+		}
+	}
+	view := a.cfg.Manager.buildNativeView(nvCtx, mountSeq, uiCtx, measuredSize)
+	// 先登记卸载清理，再构建视图子树：MyGo 清理时先执行子视图 OnCleanup 停用信号，再精确卸载本次 MountSeq。
+	if uiCtx != nil {
+		mgr := a.cfg.Manager
+		sid := view.SurfaceID
+		var cancelFallback func()
+		mgr.mu.RLock()
+		if inst := mgr.st.nativeInstances[sid]; inst != nil && inst.mountSeq == mountSeq {
+			cancelFallback = inst.mountCancel
+		}
+		mgr.mu.RUnlock()
+		released := false
+		ui.OnCleanup(func() {
+			if released {
+				return
+			}
+			released = true
+			if !mgr.ReleaseNativeViewMount(sid, mountSeq, "view_unmounted") && cancelFallback != nil {
+				cancelFallback()
+			}
+		})
+	}
+	wrapRender(func() {
+		renderer(view)
+	})
+	return true
 }

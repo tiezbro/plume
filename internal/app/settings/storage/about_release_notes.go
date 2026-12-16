@@ -16,7 +16,7 @@ import (
 )
 
 var aboutEmbeddedNotes = map[string]string{
-	"0.3.4": `<!-- lang:zh-Hans -->
+	"0.3.5": `<!-- lang:zh-Hans -->
 ### 更新胶囊与顶栏布局优化
 - **自然宽度与紧凑文案**：取消顶栏更新胶囊的固定底宽，改为由图标与文字自然撑开并保持右缘贴齐；下载态文案升级为「下载中 65%」，搭配等宽数字彻底消除左右大片空白与刷新抖动。
 - **右侧面板展开跟随主区**：macOS 下展开或拖拽右侧面板时，更新胶囊平滑跟随主对话区顶行最右端并停在竖直分隔线紧左侧，完整释放面板标签栏空间；面板最大化时自动回落至右上角开关紧左侧，布局变化时自动收起已展开浮层且不再误触发重开冷却。
@@ -33,6 +33,23 @@ var aboutEmbeddedNotes = map[string]string{
 ### SSH Config Import Fixes
 - **Fixed silent ~/.ssh/config import**: Stopped skipping passwordless hosts (auto / key / agent) during structured import, preserved auth type, key path, passphrase, and jump host fields, and extended formula-injection checks.
 - **Clear feedback & cleaner empty state**: Wired toast feedback and double-click guards for import success, empty/skipped results, and errors (surfacing previously hidden workspace errors), and removed the duplicate **Import local ~/.ssh/config** button from the empty sidebar state.`,
+	"0.3.4": `<!-- lang:zh-Hans -->
+### 插件运行与外部引擎升级
+- **单轨受控启动与干净升级**：外部插件统一收口至受控启动链路，按插件短名命名运行副本并自动清理升级遗留旧文件；模型目录改为首次安装拉取后按需手动刷新，避免后台反复探测。
+- **外部引擎续聊与生命周期加固**：续聊时精准补发未受理的用户消息与附件且不重复生成气泡，隔离告警事件避免干扰续跑判断；完善插件启停、页面关闭与设备服务回收隔离，修复插件详情页首次打开配置与引擎区不刷新问题。
+
+### 阅读排版与日常修复
+- **全宽代码块顶栏与全套皮肤对比度**：优化行内代码胶囊比例、全宽代码块轻顶栏及全部内置皮肤字色对比度；精简「设置 › 关于」页，移除冗余运行环境展示项。
+- **定时任务与内置浏览器修复**：统一定时任务调度规则与周期锚点，批量核对会话存在性并消除重复刷新；修复 macOS Chrome v124+ 未分区 Cookie 误判为分区导致同步为 0 的问题。
+
+<!-- lang:en -->
+### Plugin Runtime & External Engines
+- **Unified controlled launch & clean upgrades**: Consolidated external plugins onto a single controlled launch path with short-name staging binaries and automatic stale-copy cleanup; engine model catalogs now load on first install and refresh manually on demand.
+- **Resilient continuation & lifecycle isolation**: Continuation accurately replays unaccepted user prompts and attachments without duplicating bubbles while isolating warning events; hardened plugin/view/device teardown isolation and fixed external plugin detail tabs not refreshing on first open.
+
+### Typography & Everyday Fixes
+- **Full-width code block headers & skin contrast**: Refined inline code capsule proportions, full-width code block top bars, and text contrast across all built-in skins; simplified **Settings › About** by removing redundant runtime environment rows.
+- **Scheduled tasks & in-app browser fixes**: Unified scheduled task rules and period anchors with batched session existence checks to eliminate redundant refreshes; fixed macOS Chrome v124+ unpartitioned cookies being misclassified as partitioned and syncing zero entries.`,
 	"0.3.3": `<!-- lang:zh-Hans -->
 ### 更新交互与视觉精简
 - **唯一更新入口**：移除侧栏左下角重复的「应用更新」圆钮，统一收敛至顶栏右上角更新胶囊与「设置 › 关于」。
@@ -148,7 +165,7 @@ func CurrentVersionAboutNotes(version, locale string) string {
 	clean := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	raw := aboutEmbeddedNotes[clean]
 	if raw == "" {
-		raw = aboutEmbeddedNotes["0.3.4"]
+		raw = aboutEmbeddedNotes["0.3.5"]
 	}
 	return SelectAboutReleaseNotes(raw, locale)
 }

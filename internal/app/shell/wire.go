@@ -2,10 +2,8 @@
 package shell
 
 import (
-	"cmp"
+	"context"
 	"errors"
-	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -48,7 +46,6 @@ import (
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/commands"
 	"plume/internal/core/llm"
-	"plume/internal/core/session"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
 )
@@ -273,8 +270,6 @@ func (a *app) buildTurnHost() turnhost.Host {
 			OnWorkspaceMutated:        func(cwd string, paths ...string) { a.notifyWorkspaceMutated(cwd, paths...) },
 		},
 		ExtensionOps: turnhost.ExtensionOps{
-			ApproveLocalTrust:   a.approveLocalTrust,
-			RevokeLocalTrust:    a.revokeLocalTrust,
 			RefreshPlugins:      a.refreshPlugins,
 			InspectLocalDir:     a.inspectLocalPluginDir,
 			PluginDetailMeta:    a.pluginDetailMeta,
@@ -291,16 +286,63 @@ func (a *app) buildTurnHost() turnhost.Host {
 
 func (a *app) wireDesktopHosts() {
 	s := &a.App
+	// 预先捕获不可变的 RT 与默认保存框句柄，确保 annotate 后台协程不直接读取主线程独占字段。
+	rt := s.RT
+	saveDlg := s.Host.SaveFileDialog
+	if saveDlg == nil {
+		saveDlg = mygo.Dialog.Save
+	}
 	a.desktop.annotate = deskannotate.Host{
+		Signals:            &s.Signals,
 		ApplyComposerDraft: a.sessions.ApplyComposerDraft,
+		AttachFallbackPNG: func(sessionID, outName string, raw []byte) error {
+			att, err := deskmedia.SaveImageAttachment(s, outName, raw, "image/png")
+			if err != nil {
+				return err
+			}
+			sid := strings.TrimSpace(sessionID)
+			if sid == "" {
+				sid = s.ActiveSessionID()
+			}
+			draft := s.SnapshotSessionDraft(sid)
+			draft.Attachments = append(draft.Attachments, att)
+			s.UpdateSessionDraft(sid, draft)
+			return nil
+		},
+		PushToast:      s.PushToast,
+		CloseLightbox:  s.CloseImageLightbox,
+		MediaDir:       func() string { return deskmedia.MediaDir(s) },
+		SaveFileDialog: saveDlg,
+		PostUI: func(fn func()) {
+			if rt != nil {
+				rt.PostUI(fn)
+			}
+		},
 	}
 	a.desktop.onboarding = deskonboarding.Host{
+		Signals: &s.Signals,
 		SetGlobalShortcutsSuspended: func(suspended bool) {
 			if a.screenHost != nil {
 				a.screenHost.SetShortcutsSuspended(suspended)
 			}
 		},
 		BuildWindowsCaptionButtons: bind1H(s, &a.desktop.bridge, deskbridge.BuildWindowsCaptionButtons),
+		WatchReduceMotion:          s.WatchReduceMotion,
+		IsOpen:                     func() bool { return s.MainWindow().OnboardingOpen },
+		SetOpen:                    func(open bool) { s.MainWindow().OnboardingOpen = open },
+		PrepareOpen: func() {
+			mainWin := s.MainWindow()
+			mainWin.CloseTransientPopovers()
+			s.CloseSettings()
+			mainWin.CmdK.Open = false
+			mainWin.SyncCmdKSignals()
+		},
+		CompleteOnboarding: func() {
+			if !s.Prefs.OnboardingCompleted {
+				s.Prefs.OnboardingCompleted = true
+				s.SavePreferences()
+			}
+		},
 	}
 	a.desktop.updater = deskupdater.Host{
 		ResolvedThemePalette: bind0HR(s, &a.panels.skinstudio, panelskinstudio.ResolvedThemePalette),
@@ -387,11 +429,13 @@ func (a *app) buildDesktopOverlaysHost() deskoverlays.Host {
 				_, ok := panelskinstudio.ActiveStudioSkin(s)
 				return ok
 			},
-			NotifyPopoutWindows:  func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
-			OpenFilePreview:      func(p string) { panelpreview.OpenFilePreview(s, &a.panels.preview, p) },
-			OpenLightboxAnnotate: bind3H(s, &a.desktop.annotate, deskannotate.Open),
-			OpenSkinStudio:       func() { panelskinstudio.OpenSkinStudio(s, &a.panels.skinstudio) },
-			OpenURL:              a.openURL,
+			NotifyPopoutWindows: func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
+			OpenFilePreview:     func(p string) { panelpreview.OpenFilePreview(s, &a.panels.preview, p) },
+			OpenLightboxAnnotate: func(src string, fromBubble bool, sid string) {
+				deskannotate.Open(&a.desktop.annotate, src, fromBubble, sid)
+			},
+			OpenSkinStudio: func() { panelskinstudio.OpenSkinStudio(s, &a.panels.skinstudio) },
+			OpenURL:        a.openURL,
 		},
 		SessionActionsHost: deskoverlays.SessionActionsHost{
 			ConfirmRevertMessage:         func() { sessionops.ConfirmRevertMessage(s) },
@@ -537,113 +581,63 @@ func (a *app) syncDeliveryReviewSummary(sessionID, turnKey string, sum filechang
 	a.Signals.Notify(kit.DomainPanel)
 }
 
-func resolveScheduledTaskWorkspace(a *state.App, projectID, cwd string) (string, string) {
-	pid, dir := strings.TrimSpace(projectID), strings.TrimSpace(cwd)
-	if a == nil {
-		return pid, dir
-	}
-	if pid != "" {
-		if proj, _ := a.FindProject(pid); proj != nil {
-			return proj.ID, cmp.Or(dir, proj.Path)
-		}
-	}
-	if dir != "" {
-		if proj, _ := a.FindProjectByPath(dir); proj != nil {
-			pid = proj.ID
-		}
-	}
-	return pid, dir
-}
-
-func scheduledModelHarnessID(m state.ComposerModel) string {
-	if !m.EngineMeta().IsExternalEngine() {
-		return ""
-	}
-	return cmp.Or(strings.TrimSpace(m.AgentID), strings.TrimSpace(m.PluginID), strings.TrimSpace(m.ProviderID))
-}
-
-func findScheduledBoundModel(a *state.App, wantModel, wantHarness string) (state.ComposerModel, bool) {
-	wantModel, wantHarness = strings.TrimSpace(wantModel), strings.TrimSpace(wantHarness)
-	if a == nil || len(a.Models) == 0 {
-		return state.ComposerModel{}, false
-	}
-	if wantHarness != "" {
-		if idx := slices.IndexFunc(a.Models, func(m state.ComposerModel) bool {
-			return scheduledModelHarnessID(m) == wantHarness && (wantModel == "" || m.Id == wantModel || m.ModelID == wantModel)
-		}); idx >= 0 {
-			return a.Models[idx], true
-		}
-		return state.ComposerModel{}, false
-	}
-	if wantModel == "" {
-		return state.ComposerModel{}, false
-	}
-	if idx := a.ModelIndexByID(wantModel); idx >= 0 {
-		return a.Models[idx], true
-	}
-	if idx := slices.IndexFunc(a.Models, func(m state.ComposerModel) bool { return m.ModelID == wantModel }); idx >= 0 {
-		return a.Models[idx], true
-	}
-	return state.ComposerModel{}, false
-}
-
-func resolveScheduledModelForTask(a *state.App, task pluginapi.ScheduledTask, lastSum session.Summary, hasLastSum bool) (state.ComposerModel, error) {
-	if a == nil {
-		return state.ComposerModel{}, errors.New("no available model configured")
-	}
-	wantHarness, wantModel := strings.TrimSpace(task.AgentID), ""
-	if hasLastSum {
-		wantHarness, wantModel = cmp.Or(wantHarness, strings.TrimSpace(lastSum.HarnessID)), strings.TrimSpace(lastSum.Model)
-	}
-	if wantHarness != "" {
-		if m, ok := findScheduledBoundModel(a, wantModel, wantHarness); ok {
-			return m, nil
-		}
-		if m, ok := findScheduledBoundModel(a, "", wantHarness); wantModel != "" && ok {
-			return m, nil
-		}
-		return state.ComposerModel{}, fmt.Errorf("%w: harness=%q model=%q", errScheduledBoundEngineMissing, wantHarness, wantModel)
-	}
-	for _, want := range []string{strings.TrimSpace(a.Prefs.Model), wantModel} {
-		if want == "" {
-			continue
-		}
-		if m, ok := findScheduledBoundModel(a, want, ""); ok {
-			return m, nil
-		}
-		return state.ComposerModel{}, fmt.Errorf("%w: model=%q", errScheduledBoundEngineMissing, want)
-	}
-	if m, ok := a.ActiveModel(); ok {
-		return m, nil
-	}
-	if len(a.Models) > 0 {
-		return a.Models[0], nil
-	}
-	return state.ComposerModel{}, errors.New("no available model configured")
-}
-
 // subagentChildLiveMeta 实时读取子智能体本地子会话的审批、重连、活跃工具与写入状态，供 V12/V13 响应式投影。
 func (a *app) subagentChildLiveMeta(childSessionID string) viewssubagents.ChildLiveMeta {
-	var meta viewssubagents.ChildLiveMeta
 	if cid := strings.TrimSpace(childSessionID); a != nil && cid != "" {
 		a.watchDomains(kit.DomainChat, kit.DomainOverlays)
-		meta.WaitingApproval = slices.ContainsFunc(a.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool {
-			return pa != nil && pa.Req.SessionID == cid
-		})
-		if v := a.Views[cid]; v != nil && len(v.Messages) > 0 {
-			for i := len(v.Messages) - 1; i >= 0; i-- {
-				if m := v.Messages[i]; m != nil {
-					meta.Reconnecting = meta.Reconnecting || m.Retry != nil
-					for j := len(m.ToolCalls) - 1; meta.CurrentActivity == "" && j >= 0; j-- {
-						if tc := m.ToolCalls[j]; tc != nil && !tc.Done {
-							meta.CurrentActivity = cmp.Or(strings.TrimSpace(tc.EnsureParsedArgs().Description), strings.TrimSpace(tc.Summary), tc.Name)
-						}
-					}
-				}
-			}
-			last := v.Messages[len(v.Messages)-1]
-			meta.Writing = meta.CurrentActivity != "" || (last != nil && !last.Mine && (strings.TrimSpace(last.Text) != "" || len(last.ToolCalls) > 0))
+		var msgs []*state.ChatMessage
+		if v := a.Views[cid]; v != nil {
+			msgs = v.Messages
+		}
+		meta := state.DeriveChildSessionLiveMeta(cid, a.AgentRuntime.Approvals, msgs)
+		return viewssubagents.ChildLiveMeta{
+			WaitingApproval: meta.WaitingApproval,
+			Reconnecting:    meta.Reconnecting,
+			CurrentActivity: meta.CurrentActivity,
+			Writing:         meta.Writing,
 		}
 	}
-	return meta
+	return viewssubagents.ChildLiveMeta{}
+}
+
+// evalScheduledSessionLive 在 CallUI 之外采集线程安全的协作任务、后台作业与追踪态，
+// 仅在 CallUI 内读取无锁 UI 状态，再交由 state.EvalSessionLiveState 纯函数判定。
+func (a *app) evalScheduledSessionLive(ctx context.Context, sid string) (running, waiting bool) {
+	sid = strings.TrimSpace(sid)
+	if a == nil || a.RT == nil || sid == "" {
+		return false, false
+	}
+	facts := state.SessionLiveFacts{TrackedRunning: a.isScheduledSessionTracked(sid)}
+	if collab := a.RT.Collab; collab != nil {
+		if collab.Waiters != nil {
+			if cnt, _ := collab.Waiters.PendingSummary(sid); cnt > 0 {
+				facts.PendingCollab = true
+			}
+		}
+		if !facts.PendingCollab && collab.Coordinator != nil && collab.Waiters != collab.Coordinator {
+			if cnt, _ := collab.Coordinator.PendingSummary(sid); cnt > 0 {
+				facts.PendingCollab = true
+			}
+		}
+	}
+	if a.RT.Ext != nil && a.RT.Ext.BgJobs != nil {
+		for _, job := range a.RT.Ext.BgJobs.List(sid) {
+			facts.BgJobs = append(facts.BgJobs, state.ScheduledBgJobFact{
+				Status: string(job.Status), Finished: job.FinishedAt != nil, Standing: job.Standing,
+				Kind: string(job.Kind), HasAdvertised: len(job.Advertised) > 0, Command: job.Command,
+			})
+		}
+	}
+	// CallUI 仅采集主线程独占的运行态、审批与子智能体会话；上下文已取消时沿用后台事实继续纯函数判定。
+	_ = a.RT.CallUI(ctx, func() {
+		facts.SelfRunning = a.IsRunning(sid)
+		facts.SelfWaitingApproval = state.HasPendingApproval(a.AgentRuntime.Approvals, sid)
+		for _, s := range a.Sessions {
+			if s.ParentSessionID == sid && strings.TrimSpace(s.Owner) == "plume.subagents" {
+				facts.AnySubagentWaiting = facts.AnySubagentWaiting || state.HasPendingApproval(a.AgentRuntime.Approvals, s.ID)
+				facts.AnySubagentRunning = facts.AnySubagentRunning || a.IsRunning(s.ID) || a.isScheduledSessionTracked(s.ID)
+			}
+		}
+	})
+	return state.EvalSessionLiveState(facts)
 }

@@ -34,8 +34,6 @@ type AgentRegistry struct {
 	listTimeout      time.Duration
 	cwdCache         *cwdCommandCache
 	diskStore        *catalogDiskStore
-	goosOverride     string
-	envOverride      map[string]string
 
 	fetchMu       sync.Mutex
 	inflightFetch map[string]*pluginFetchCall
@@ -122,7 +120,7 @@ func (r *AgentRegistry) setPluginState(pid string, meta EnginePluginMeta, clean 
 	r.mu.Lock()
 	prev, existed := r.plugins[pid]
 	if (len(clean) == 0 && !existed) ||
-		(len(clean) > 0 && existed && slices.EqualFunc(prev.decls, clean, pluginapi.EngineDecl.Equal) && prev.meta.equal(meta)) {
+		(len(clean) > 0 && existed && slices.EqualFunc(prev.decls, clean, pluginapi.EngineDecl.Equal) && prev.meta == meta) {
 		r.mu.Unlock()
 		return false, nil
 	}

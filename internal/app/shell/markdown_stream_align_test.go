@@ -522,13 +522,16 @@ func TestMarkdownStreamAlignStreamingCodeBlockGrowthCopyAndRun(t *testing.T) {
 		acc, ok := h.tester.AccessByRole(ui.RoleButton, "复制代码")
 		return acc.Bounds, ok
 	}
-	// 点击「在终端运行」打开右侧终端面板后，记录当前面板布局下的代码块右缘基线。
+	// 点击「在终端运行」打开右侧终端面板后，全宽代码块应随对话栏收窄并确立新的右缘基线。
 	copyRectAfterPanel, ok := findCopyBtn()
 	if !ok {
 		t.Fatal("打开终端面板后找不到复制代码按钮")
 	}
+	if copyRectAfterPanel.X >= copyRect1.X-40 {
+		t.Fatalf("打开右侧终端面板后全宽代码块应随对话栏收窄：unpaneledX=%.1f paneledX=%.1f", copyRect1.X, copyRectAfterPanel.X)
+	}
 
-	// 继续流式写入更长的一行，验证自适应宽代码块随内容平滑展开且不越过对话栏右界。
+	// 继续流式写入更长的一行，验证全宽代码块右缘保持稳定零跳动且不越过右侧面板左界。
 	reply.Text += "echo 'streaming-code-block-width-growth-check-1234567890'"
 	reply.EnsureStream().Sync(reply.Text, reply.Thinking, reply.Done, true)
 	for range 12 {
@@ -538,11 +541,11 @@ func TestMarkdownStreamAlignStreamingCodeBlockGrowthCopyAndRun(t *testing.T) {
 	if !ok {
 		t.Fatal("流式追加长行后找不到复制代码按钮")
 	}
-	if copyRectLong.X <= copyRectAfterPanel.X+40 {
-		t.Fatalf("自适应宽代码块在追加长行后应随内容展开：baseX=%.1f longX=%.1f", copyRectAfterPanel.X, copyRectLong.X)
+	if math.Abs(float64(copyRectLong.X-copyRectAfterPanel.X)) > 1.0 {
+		t.Fatalf("全宽代码块在流式追加长行时右缘应保持稳定零跳动：baseX=%.1f longX=%.1f", copyRectAfterPanel.X, copyRectLong.X)
 	}
 	if panelRect := h.panelRect(); panelRect.W > 0 && copyRectLong.X+copyRectLong.W > panelRect.X+1 {
-		t.Fatalf("自适应宽代码块复制按钮不应越过右侧面板左边界：btnRight=%.1f panelLeft=%.1f", copyRectLong.X+copyRectLong.W, panelRect.X)
+		t.Fatalf("全宽代码块复制按钮不应越过右侧面板左边界：btnRight=%.1f panelLeft=%.1f", copyRectLong.X+copyRectLong.W, panelRect.X)
 	}
 
 	// 收口围栏并结束流式，等待淡入落定，校验围栏闭合前后代码块右缘零跳动。

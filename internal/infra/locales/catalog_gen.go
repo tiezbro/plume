@@ -2265,18 +2265,6 @@ func (msgs Messages) SettingsAboutUpdateFreqHours(hours int) string {
 	return Catalog.Format(msgs.locale, "settingsAboutUpdateFreqHours", map[string]any{"hours": hours})
 }
 
-// SettingsAboutRuntimeTitle says "运行环境"
-// in the language the app shows.
-func SettingsAboutRuntimeTitle() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsAboutRuntimeTitle() })
-}
-
-// SettingsAboutRuntimeTitle says "运行环境"
-// in the language of msgs.
-func (msgs Messages) SettingsAboutRuntimeTitle() string {
-	return Catalog.Format(msgs.locale, "settingsAboutRuntimeTitle", nil)
-}
-
 // SettingsAboutDataDirTitle says "数据目录"
 // in the language the app shows.
 func SettingsAboutDataDirTitle() string {
@@ -22573,13 +22561,13 @@ func (msgs Messages) SettingsPluginsEmptyBuiltin() string {
 	return Catalog.Format(msgs.locale, "settingsPluginsEmptyBuiltin", nil)
 }
 
-// SettingsPluginsEmptyExternal says "未发现外部插件。外部扩展放置于应用数据目录的 plugins …"
+// SettingsPluginsEmptyExternal says "未发现外部插件。外部扩展可放置于应用数据目录的 plugins / local-plugins …"
 // in the language the app shows.
 func SettingsPluginsEmptyExternal() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsPluginsEmptyExternal() })
 }
 
-// SettingsPluginsEmptyExternal says "未发现外部插件。外部扩展放置于应用数据目录的 plugins …"
+// SettingsPluginsEmptyExternal says "未发现外部插件。外部扩展可放置于应用数据目录的 plugins / local-plugins …"
 // in the language of msgs.
 func (msgs Messages) SettingsPluginsEmptyExternal() string {
 	return Catalog.Format(msgs.locale, "settingsPluginsEmptyExternal", nil)
@@ -22701,13 +22689,13 @@ func (msgs Messages) SettingsPluginsToggleFailed(reason string) string {
 	return Catalog.Format(msgs.locale, "settingsPluginsToggleFailed", map[string]any{"reason": reason})
 }
 
-// SettingsPluginsReasonIsolation says "当前环境缺少可用的 OS 沙箱隔离后端，外部插件已被安全禁用。"
+// SettingsPluginsReasonIsolation says "当前环境缺少可用的外部插件进程启动器或运行时，外部插件已被安全禁用。"
 // in the language the app shows.
 func SettingsPluginsReasonIsolation() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsPluginsReasonIsolation() })
 }
 
-// SettingsPluginsReasonIsolation says "当前环境缺少可用的 OS 沙箱隔离后端，外部插件已被安全禁用。"
+// SettingsPluginsReasonIsolation says "当前环境缺少可用的外部插件进程启动器或运行时，外部插件已被安全禁用。"
 // in the language of msgs.
 func (msgs Messages) SettingsPluginsReasonIsolation() string {
 	return Catalog.Format(msgs.locale, "settingsPluginsReasonIsolation", nil)
@@ -40225,13 +40213,13 @@ func (msgs Messages) ExtPluginsPhaseTitle() string {
 	return Catalog.Format(msgs.locale, "extPluginsPhaseTitle", nil)
 }
 
-// ExtPluginsPhaseDetail says "支持从市场安装、让 Agent 生成或从本地目录上传 v2 插件，并在 OS …"
+// ExtPluginsPhaseDetail says "支持从市场安装、让 Agent 生成或从本地目录上传 v2 …"
 // in the language the app shows.
 func ExtPluginsPhaseDetail() string {
 	return i18n.Say(func(l string) string { return In(l).ExtPluginsPhaseDetail() })
 }
 
-// ExtPluginsPhaseDetail says "支持从市场安装、让 Agent 生成或从本地目录上传 v2 插件，并在 OS …"
+// ExtPluginsPhaseDetail says "支持从市场安装、让 Agent 生成或从本地目录上传 v2 …"
 // in the language of msgs.
 func (msgs Messages) ExtPluginsPhaseDetail() string {
 	return Catalog.Format(msgs.locale, "extPluginsPhaseDetail", nil)
@@ -40549,16 +40537,16 @@ func (msgs Messages) ExtFilterOther() string {
 	return Catalog.Format(msgs.locale, "extFilterOther", nil)
 }
 
-// ExtRuntimeSandboxReady says "OS 沙箱已就绪"
+// ExtRuntimeReady says "运行时已就绪"
 // in the language the app shows.
-func ExtRuntimeSandboxReady() string {
-	return i18n.Say(func(l string) string { return In(l).ExtRuntimeSandboxReady() })
+func ExtRuntimeReady() string {
+	return i18n.Say(func(l string) string { return In(l).ExtRuntimeReady() })
 }
 
-// ExtRuntimeSandboxReady says "OS 沙箱已就绪"
+// ExtRuntimeReady says "运行时已就绪"
 // in the language of msgs.
-func (msgs Messages) ExtRuntimeSandboxReady() string {
-	return Catalog.Format(msgs.locale, "extRuntimeSandboxReady", nil)
+func (msgs Messages) ExtRuntimeReady() string {
+	return Catalog.Format(msgs.locale, "extRuntimeReady", nil)
 }
 
 // ExtInstalledV2Plugins says "已安装 v2 插件"
@@ -42229,18 +42217,6 @@ func (msgs Messages) ExtMarketStatusLoadFailed() string {
 	return Catalog.Format(msgs.locale, "extMarketStatusLoadFailed", nil)
 }
 
-// ExtMarketStatusPendingTrust says "待授权"
-// in the language the app shows.
-func ExtMarketStatusPendingTrust() string {
-	return i18n.Say(func(l string) string { return In(l).ExtMarketStatusPendingTrust() })
-}
-
-// ExtMarketStatusPendingTrust says "待授权"
-// in the language of msgs.
-func (msgs Messages) ExtMarketStatusPendingTrust() string {
-	return Catalog.Format(msgs.locale, "extMarketStatusPendingTrust", nil)
-}
-
 // ExtMarketStatusDisabled says "已停用"
 // in the language the app shows.
 func ExtMarketStatusDisabled() string {
@@ -42757,13 +42733,13 @@ func (msgs Messages) ExtLocalUploadInspecting() string {
 	return Catalog.Format(msgs.locale, "extLocalUploadInspecting", nil)
 }
 
-// ExtLocalUploadUnsignedWarn says "本地插件未经官方 Ed25519 …"
+// ExtLocalUploadUnsignedWarn says "本地插件未经官方 Ed25519 签名，安装至 local-plugins …"
 // in the language the app shows.
 func ExtLocalUploadUnsignedWarn() string {
 	return i18n.Say(func(l string) string { return In(l).ExtLocalUploadUnsignedWarn() })
 }
 
-// ExtLocalUploadUnsignedWarn says "本地插件未经官方 Ed25519 …"
+// ExtLocalUploadUnsignedWarn says "本地插件未经官方 Ed25519 签名，安装至 local-plugins …"
 // in the language of msgs.
 func (msgs Messages) ExtLocalUploadUnsignedWarn() string {
 	return Catalog.Format(msgs.locale, "extLocalUploadUnsignedWarn", nil)
@@ -45001,102 +44977,6 @@ func (msgs Messages) SettingsPluginsAutoUpdateDetail() string {
 	return Catalog.Format(msgs.locale, "settingsPluginsAutoUpdateDetail", nil)
 }
 
-// SettingsPluginsExecOfficialDirect says "官方可信 · 直跑"
-// in the language the app shows.
-func SettingsPluginsExecOfficialDirect() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsPluginsExecOfficialDirect() })
-}
-
-// SettingsPluginsExecOfficialDirect says "官方可信 · 直跑"
-// in the language of msgs.
-func (msgs Messages) SettingsPluginsExecOfficialDirect() string {
-	return Catalog.Format(msgs.locale, "settingsPluginsExecOfficialDirect", nil)
-}
-
-// SettingsPluginsExecLocalDirect says "本地已信任 · 直跑"
-// in the language the app shows.
-func SettingsPluginsExecLocalDirect() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsPluginsExecLocalDirect() })
-}
-
-// SettingsPluginsExecLocalDirect says "本地已信任 · 直跑"
-// in the language of msgs.
-func (msgs Messages) SettingsPluginsExecLocalDirect() string {
-	return Catalog.Format(msgs.locale, "settingsPluginsExecLocalDirect", nil)
-}
-
-// SettingsPluginsExecDirectPending says "直跑 · 待授权"
-// in the language the app shows.
-func SettingsPluginsExecDirectPending() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsPluginsExecDirectPending() })
-}
-
-// SettingsPluginsExecDirectPending says "直跑 · 待授权"
-// in the language of msgs.
-func (msgs Messages) SettingsPluginsExecDirectPending() string {
-	return Catalog.Format(msgs.locale, "settingsPluginsExecDirectPending", nil)
-}
-
-// SettingsPluginsExecSandbox says "系统沙箱隔离"
-// in the language the app shows.
-func SettingsPluginsExecSandbox() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsPluginsExecSandbox() })
-}
-
-// SettingsPluginsExecSandbox says "系统沙箱隔离"
-// in the language of msgs.
-func (msgs Messages) SettingsPluginsExecSandbox() string {
-	return Catalog.Format(msgs.locale, "settingsPluginsExecSandbox", nil)
-}
-
-// SettingsPluginsDirectTrustApprove says "信任并允许直跑"
-// in the language the app shows.
-func SettingsPluginsDirectTrustApprove() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsPluginsDirectTrustApprove() })
-}
-
-// SettingsPluginsDirectTrustApprove says "信任并允许直跑"
-// in the language of msgs.
-func (msgs Messages) SettingsPluginsDirectTrustApprove() string {
-	return Catalog.Format(msgs.locale, "settingsPluginsDirectTrustApprove", nil)
-}
-
-// SettingsPluginsDirectTrustApproveHint says "绑定当前完整文件指纹，允许此本地插件在无 OS …"
-// in the language the app shows.
-func SettingsPluginsDirectTrustApproveHint() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsPluginsDirectTrustApproveHint() })
-}
-
-// SettingsPluginsDirectTrustApproveHint says "绑定当前完整文件指纹，允许此本地插件在无 OS …"
-// in the language of msgs.
-func (msgs Messages) SettingsPluginsDirectTrustApproveHint() string {
-	return Catalog.Format(msgs.locale, "settingsPluginsDirectTrustApproveHint", nil)
-}
-
-// SettingsPluginsDirectTrustRevoke says "撤销本地信任"
-// in the language the app shows.
-func SettingsPluginsDirectTrustRevoke() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsPluginsDirectTrustRevoke() })
-}
-
-// SettingsPluginsDirectTrustRevoke says "撤销本地信任"
-// in the language of msgs.
-func (msgs Messages) SettingsPluginsDirectTrustRevoke() string {
-	return Catalog.Format(msgs.locale, "settingsPluginsDirectTrustRevoke", nil)
-}
-
-// SettingsPluginsDirectTrustWarn says "此本地插件声明以直跑模式运行（无 OS …"
-// in the language the app shows.
-func SettingsPluginsDirectTrustWarn() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsPluginsDirectTrustWarn() })
-}
-
-// SettingsPluginsDirectTrustWarn says "此本地插件声明以直跑模式运行（无 OS …"
-// in the language of msgs.
-func (msgs Messages) SettingsPluginsDirectTrustWarn() string {
-	return Catalog.Format(msgs.locale, "settingsPluginsDirectTrustWarn", nil)
-}
-
 // ExtMarketDetailToggleLabel says "启用插件"
 // in the language the app shows.
 func ExtMarketDetailToggleLabel() string {
@@ -46945,13 +46825,13 @@ func (msgs Messages) SettingsStorageSubtitle() string {
 	return Catalog.Format(msgs.locale, "settingsStorageSubtitle", nil)
 }
 
-// SettingsAboutSubtitle says "查看应用版本、运行环境与更新渠道设置，保持 Plume 处于最新状态。"
+// SettingsAboutSubtitle says "查看应用版本与更新渠道设置，保持 Plume 处于最新状态。"
 // in the language the app shows.
 func SettingsAboutSubtitle() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsAboutSubtitle() })
 }
 
-// SettingsAboutSubtitle says "查看应用版本、运行环境与更新渠道设置，保持 Plume 处于最新状态。"
+// SettingsAboutSubtitle says "查看应用版本与更新渠道设置，保持 Plume 处于最新状态。"
 // in the language of msgs.
 func (msgs Messages) SettingsAboutSubtitle() string {
 	return Catalog.Format(msgs.locale, "settingsAboutSubtitle", nil)

@@ -482,7 +482,7 @@ func TestP0_5_TrustedStartWithRejectedCandidateAndSelfRevoke(t *testing.T) {
 		host := New(Config{
 			DataDir:    dataDir,
 			StagingDir: stagingDir,
-			Launcher:   DenySandboxLauncher{},
+			Launcher:   DenyProcessLauncher{},
 			TrustPolicy: TrustPolicy{
 				Keys: []TrustedKey{
 					{KeyID: "keyA", PublicKey: pubA, AllowedPrefixes: []string{"fixture."}, Revoked: false},

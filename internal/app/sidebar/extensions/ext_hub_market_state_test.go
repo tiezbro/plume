@@ -168,7 +168,7 @@ func TestMarketCatalogShowsInstalledStateForLocalPluginsAndSuppressesShadowedUpd
 	}
 }
 
-func TestMarketCatalogReflectsPluginRuntimeStatesDisabledPendingAndFailed(t *testing.T) {
+func TestMarketCatalogReflectsPluginRuntimeStatesDisabledAndFailed(t *testing.T) {
 	p := testPalette()
 	hub := &stateext.HubState{ActiveTab: stateext.TabPlugins}
 	hub.EnsureInit()
@@ -177,7 +177,6 @@ func TestMarketCatalogReflectsPluginRuntimeStatesDisabledPendingAndFailed(t *tes
 		Loaded: true,
 		Entries: []coremarket.Entry{
 			{ID: "vendor.disabled", Kind: coremarket.KindPlugin, Name: "Disabled Plugin", Description: "已停用插件", Version: "1.0.0", Category: "引擎"},
-			{ID: "vendor.pending", Kind: coremarket.KindPlugin, Name: "Pending Plugin", Description: "待授权本地插件", Version: "1.0.0", Category: "引擎"},
 			{ID: "vendor.failed", Kind: coremarket.KindPlugin, Name: "Broken Plugin", Description: "加载失败插件", Version: "1.0.0", Category: "引擎"},
 		},
 	}
@@ -187,14 +186,12 @@ func TestMarketCatalogReflectsPluginRuntimeStatesDisabledPendingAndFailed(t *tes
 		PluginSources: func() []coremarket.ResolvedPluginSource {
 			return []coremarket.ResolvedPluginSource{
 				{ID: "vendor.disabled", Origin: coremarket.OriginLocal, Dir: "/tmp/local-plugins/vendor.disabled"},
-				{ID: "vendor.pending", Origin: coremarket.OriginLocal, Dir: "/tmp/local-plugins/vendor.pending"},
 				{ID: "vendor.failed", Origin: coremarket.OriginLocal, Dir: "/tmp/local-plugins/vendor.failed"},
 			}
 		},
 		PluginMeta: func() map[string]stateext.InstalledPluginMeta {
 			return map[string]stateext.InstalledPluginMeta{
 				"vendor.disabled": {ID: "vendor.disabled", Origin: "local", Dir: "/tmp/local-plugins/vendor.disabled", Status: "disabled"},
-				"vendor.pending":  {ID: "vendor.pending", Origin: "local", Dir: "/tmp/local-plugins/vendor.pending", Status: "unavailable", LocalTrustPending: true},
 				"vendor.failed":   {ID: "vendor.failed", Origin: "local", Dir: "/tmp/local-plugins/vendor.failed", Status: "unavailable", Reason: "manifest_invalid"},
 			}
 		},
@@ -207,13 +204,13 @@ func TestMarketCatalogReflectsPluginRuntimeStatesDisabledPendingAndFailed(t *tes
 	tester.Frame()
 	tester.Frame()
 
-	for _, want := range []string{"已停用", "待授权", "加载失败"} {
+	for _, want := range []string{"已停用", "加载失败"} {
 		if _, ok := tester.Find(want); !ok {
 			t.Fatalf("目录卡片应反映运行态 %q，texts=%v", want, tester.Texts())
 		}
 	}
 	if _, ok := tester.Find("安装"); ok {
-		t.Fatalf("本机已存在的停用/待授权/失败插件不应再显示「安装」按钮，texts=%v", tester.Texts())
+		t.Fatalf("本机已存在的停用/失败插件不应再显示「安装」按钮，texts=%v", tester.Texts())
 	}
 }
 
@@ -279,13 +276,7 @@ func TestDetailCallbacksPluginEnabledUsesDesiredEnabledWhenFaulted(t *testing.T)
 		t.Fatalf("仅 Phase/DesiredEnabled 非空时仍应可切换且返回 (true, true)，got=(%v, %v)", on, canToggle)
 	}
 
-	curMeta.LocalTrustPending = true
-	if on, canToggle := cb.PluginEnabled(); on || canToggle {
-		t.Fatalf("LocalTrustPending=true 时必须禁止切换并返回 (false, false)，got=(%v, %v)", on, canToggle)
-	}
-
 	// 2. 渲染真实详情页并点击启停开关：DesiredEnabled=true 且 Phase=faulted 时开关默认开启，首次点击应触发 enabled=false。
-	curMeta.LocalTrustPending = false
 	curMeta.Status = "unavailable"
 	curMeta.Phase = "faulted"
 	curMeta.DesiredEnabled = true

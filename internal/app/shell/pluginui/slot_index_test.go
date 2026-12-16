@@ -394,7 +394,7 @@ func TestSlotCacheInvalidationPrecisionAndResizeOcclusionStability(t *testing.T)
 		t.Fatal(err)
 	}
 	verBeforeCleanup := mgr.SlotMetaVersion()
-	adapter.CleanupPlugin("com.acme.alpha")
+	adapter.CleanupPlugin("com.acme.alpha", UnmountAllMountSeq)
 	if _, ok := mgr.Instance("ext:com.acme.alpha:inspect"); ok {
 		t.Fatal("CleanupPlugin must unmount plugin surfaces")
 	}
@@ -403,7 +403,7 @@ func TestSlotCacheInvalidationPrecisionAndResizeOcclusionStability(t *testing.T)
 	}
 	// 无 slotMeta 残留时再次 UnmountPlugin 或 Close 不误增 SlotMetaVersion。
 	verAfterCleanup := mgr.SlotMetaVersion()
-	mgr.UnmountPlugin("com.acme.alpha")
+	mgr.UnmountPlugin("com.acme.alpha", UnmountAllMountSeq)
 	if mgr.SlotMetaVersion() != verAfterCleanup {
 		t.Fatalf("UnmountPlugin without slotMeta must not bump SlotMetaVersion: before=%d after=%d", verAfterCleanup, mgr.SlotMetaVersion())
 	}

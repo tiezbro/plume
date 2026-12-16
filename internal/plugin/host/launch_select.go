@@ -1,4 +1,4 @@
-// launch_select.go 承载外部插件单点启动器分流选择（系统沙箱 vs 受信任直跑）、运行目录准备与外部子进程拉起。
+// launch_select.go 承载外部插件启动器检查、运行目录准备与外部子进程拉起。
 package pluginhost
 
 import (
@@ -13,46 +13,19 @@ import (
 	"plume/internal/plugin/host/trust"
 )
 
-func effectiveCandidateExecution(cand *trust.DiscoveredPlugin) pluginapi.ExecutionMode {
-	if cand == nil {
-		return ""
-	}
-	if cand.Execution != "" {
-		return cand.Execution
-	}
-	return cand.Manifest.EffectiveExecution()
-}
-
-// selectLauncherFor 根据候选插件已核验的执行模式与直跑授权状态返回唯一合法启动器。
-// 内置契约插件在进程内运行（返回 nil, nil）；声明 ExecutionDirect 且 DirectAuthorized==true 时返回 directLauncher，
-// 声明 ExecutionDirect 但未获直跑授权时严格 fail-closed 返回 CodeUntrusted（绝不静默降级至沙箱）；
-// 沙箱模式返回 launcher；目标启动器缺失或不可用时返回 CodeIsolationUnavailable。
-func (h *Host) selectLauncherFor(cand *trust.DiscoveredPlugin) (SandboxLauncher, *pluginapi.Error) {
+// selectLauncherFor 返回候选插件对应的外部子进程启动器。
+// 内置契约插件在进程内运行（返回 nil, nil）；外部插件统一走 h.launcher，启动器缺失或不可用时返回 CodeIsolationUnavailable。
+func (h *Host) selectLauncherFor(cand *trust.DiscoveredPlugin) (ProcessLauncher, *pluginapi.Error) {
 	if h == nil || cand == nil {
 		return nil, pluginapi.NewError(pluginapi.CodeNotFound, "plugin candidate is unavailable")
 	}
 	if cand.Origin == OriginBuiltin {
 		return nil, nil
 	}
-	execMode := effectiveCandidateExecution(cand)
-	switch execMode {
-	case pluginapi.ExecutionDirect:
-		if !cand.DirectAuthorized {
-			// 因为声明直跑但未获官方签名或本地完整指纹批准的插件绝不可静默降级为沙箱，所以直接拒绝。
-			return nil, pluginapi.NewError(pluginapi.CodeUntrusted, "direct execution is not authorized")
-		}
-		if h.directLauncher == nil || !h.directLauncher.Available() {
-			return nil, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "trusted direct launcher is unavailable")
-		}
-		return h.directLauncher, nil
-	case pluginapi.ExecutionSandbox:
-		if h.launcher == nil || !h.launcher.Available() {
-			return nil, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "OS isolation backend is unavailable")
-		}
-		return h.launcher, nil
-	default:
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("unsupported execution mode %q", execMode))
+	if h.launcher == nil || !h.launcher.Available() {
+		return nil, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "plugin process launcher is unavailable")
 	}
+	return h.launcher, nil
 }
 
 // launcherAvailableFor 报告当前宿主是否具备运行候选插件 cand 所需的合法启动通道。
@@ -123,14 +96,6 @@ func (p *externalPlugin) launchExternalProcess(
 		p.finishOwnedStart(startDone, isProbe, "")
 		return nil, selErr
 	}
-	memMB := pluginapi.DefaultMemoryMB
-	if snap.Manifest.Limits != nil && snap.Manifest.Limits.MaxMemoryMB > 0 {
-		memMB = snap.Manifest.Limits.MaxMemoryMB
-		if memMB > pluginapi.MaxMemoryMB {
-			memMB = pluginapi.MaxMemoryMB
-		}
-	}
-
 	h.launchAttempts.Add(1)
 	child, err := launcher.Launch(startCtx, img, LaunchPolicy{
 		PluginID:       p.id,
@@ -140,10 +105,6 @@ func (p *externalPlugin) launchExternalProcess(
 		PluginDataDir:  pluginDataDir,
 		NodeBinaryPath: nodeBinPath,
 		Locale:         h.CurrentLocale(),
-		MaxMemoryBytes: int64(memMB) * 1024 * 1024,
-		MaxOpenFiles:   128,
-		AllowNetwork:   false,
-		AllowSubprocs:  false,
 	})
 	if err == nil {
 		return child, nil

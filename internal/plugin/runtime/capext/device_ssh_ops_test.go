@@ -548,7 +548,7 @@ func TestCapSSHCoreActionsTOFUApprovalEditAndSFTP(t *testing.T) {
 	r, svc, srv, audits := newCapSSHTestEnv(t)
 	caller := capgate.CallerIdentity{PluginID: "com.demo.ops", InstanceGen: 1}
 
-	// 1. save_host / toggle_favorite / list_hosts 分页与上限校验 / remove_host
+	// 1. save_host / list_hosts 分页与上限校验 / remove_host
 	raw, err := invokeSSH(t, r, caller, pluginapi.SSHActionSaveHost, pluginapi.SSHHostSaveRequest{
 		Name:     "prod-01",
 		Group:    "prod",
@@ -567,16 +567,6 @@ func TestCapSSHCoreActionsTOFUApprovalEditAndSFTP(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "s3cr3t-pass!") {
 		t.Fatalf("save_host response must never leak password: %s", raw)
-	}
-
-	raw, err = invokeSSH(t, r, caller, pluginapi.SSHActionToggleFavorite, pluginapi.SSHHostFavoriteRequest{HostID: hostView.ID})
-	if err != nil {
-		t.Fatalf("toggle_favorite failed: %v", err)
-	}
-	var favView pluginapi.SSHHostView
-	_ = json.Unmarshal(raw, &favView)
-	if !favView.Favorite {
-		t.Fatalf("expected Favorite=true after toggle")
 	}
 
 	// 新增 2 台辅助主机验证 list_hosts 分页
@@ -604,7 +594,7 @@ func TestCapSSHCoreActionsTOFUApprovalEditAndSFTP(t *testing.T) {
 	}
 	var hostList pluginapi.SSHHostListResponse
 	_ = json.Unmarshal(raw, &hostList)
-	if hostList.Total != 3 || len(hostList.Items) != 2 || !hostList.HasMore || hostList.Items[0].ID != hostView.ID {
+	if hostList.Total != 3 || len(hostList.Items) != 2 || !hostList.HasMore || hostList.Items[0].Name != "aux-0" {
 		t.Fatalf("unexpected paginated list_hosts: %+v", hostList)
 	}
 	_, err = invokeSSH(t, r, caller, pluginapi.SSHActionListHosts, pluginapi.SSHHostListRequest{Limit: pluginapi.MaxViewListLimit + 1})

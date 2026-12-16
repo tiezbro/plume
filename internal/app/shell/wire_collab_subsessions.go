@@ -631,10 +631,6 @@ func (a *app) setSideChatDefaultModel(modelID string) error {
 		return err
 	}
 }
-
-func parseHostBool(payload map[string]any, keys ...string) bool {
-	return slices.ContainsFunc(keys, func(k string) bool { return payload[k] == true })
-}
 func (a *app) handleSubagentPanelToggle(pluginID, slotID string, payload map[string]any) bool {
 	if pluginID != collabsubagents.PluginID || slotID != collabsubagents.PanelSlotID || !parseHostBool(payload, "togglePanel") {
 		return false
@@ -643,4 +639,13 @@ func (a *app) handleSubagentPanelToggle(pluginID, slotID string, payload map[str
 		a.toggleSubagentPanel()
 	}
 	return true
+}
+func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.PluginEntry, bool) {
+	if pluginRT != nil && pluginID != "" {
+		snap := pluginRT.CatalogSnapshot()
+		if idx := slices.IndexFunc(snap, func(e pluginruntime.PluginEntry) bool { return e.ID == pluginID }); idx >= 0 {
+			return snap[idx], true
+		}
+	}
+	return pluginruntime.PluginEntry{}, false
 }

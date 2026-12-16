@@ -202,56 +202,48 @@ func buildPluginLeadingIcon(icon *ui.SVG) {
 }
 
 type pluginTitleKey struct {
-	name              string
-	version           string
-	status            stateplugins.PluginStatus
-	desiredEnabled    bool
-	phase             string
-	localTrustPending bool
-	source            stateplugins.PluginSource
-	category          stateplugins.PluginCategory
-	runtime           string
-	execution         string
-	trustSource       string
-	origin            string
-	toolCount         int
+	name           string
+	version        string
+	status         stateplugins.PluginStatus
+	desiredEnabled bool
+	phase          string
+	source         stateplugins.PluginSource
+	category       stateplugins.PluginCategory
+	runtime        string
+	origin         string
+	toolCount      int
 }
 
 func makePluginTitleKey(item stateplugins.PluginOverview) pluginTitleKey {
 	return pluginTitleKey{
-		name:              item.Name,
-		version:           strings.TrimSpace(item.Version),
-		status:            item.Status,
-		desiredEnabled:    item.DesiredEnabled,
-		phase:             strings.ToLower(strings.TrimSpace(item.Phase)),
-		localTrustPending: item.LocalTrustPending,
-		source:            item.Source,
-		category:          item.Category,
-		runtime:           strings.TrimSpace(item.Runtime),
-		execution:         strings.ToLower(strings.TrimSpace(item.Execution)),
-		trustSource:       strings.ToLower(strings.TrimSpace(item.TrustSource)),
-		origin:            strings.TrimSpace(item.Origin),
-		toolCount:         item.ToolCount,
+		name:           item.Name,
+		version:        strings.TrimSpace(item.Version),
+		status:         item.Status,
+		desiredEnabled: item.DesiredEnabled,
+		phase:          strings.ToLower(strings.TrimSpace(item.Phase)),
+		source:         item.Source,
+		category:       item.Category,
+		runtime:        strings.TrimSpace(item.Runtime),
+		origin:         strings.TrimSpace(item.Origin),
+		toolCount:      item.ToolCount,
 	}
 }
 
 type pluginDiagKey struct {
-	present           bool
-	status            stateplugins.PluginStatus
-	desiredEnabled    bool
-	phase             string
-	reason            string
-	localTrustPending bool
+	present        bool
+	status         stateplugins.PluginStatus
+	desiredEnabled bool
+	phase          string
+	reason         string
 }
 
 func makePluginDiagKey(item stateplugins.PluginOverview) pluginDiagKey {
 	return pluginDiagKey{
-		present:           true,
-		status:            item.Status,
-		desiredEnabled:    item.DesiredEnabled,
-		phase:             strings.ToLower(strings.TrimSpace(item.Phase)),
-		reason:            strings.TrimSpace(item.Reason),
-		localTrustPending: item.LocalTrustPending,
+		present:        true,
+		status:         item.Status,
+		desiredEnabled: item.DesiredEnabled,
+		phase:          strings.ToLower(strings.TrimSpace(item.Phase)),
+		reason:         strings.TrimSpace(item.Reason),
 	}
 }
 
@@ -272,14 +264,6 @@ func buildPluginTitleLine(m locales.Messages, item stateplugins.PluginOverview) 
 				display.Badge(display.BadgeSpec{Text: func() string { return cat }, Tone: display.BadgeNeutral})
 			}
 		} else {
-			if execLabel, execTone := externalExecutionBadge(item, m); execLabel != "" {
-				display.Badge(display.BadgeSpec{
-					Key:      "plugin-exec-" + item.ID,
-					Text:     func() string { return execLabel },
-					Tone:     execTone,
-					Outlined: execTone == display.BadgeNeutral,
-				})
-			}
 			if rtLabel := externalRuntimeLabel(item.Runtime); rtLabel != "" {
 				display.Badge(display.BadgeSpec{
 					Key:  "plugin-runtime-" + item.ID,
@@ -344,10 +328,10 @@ func buildCapabilityBadges(pluginID string, caps []string, maxCount int) {
 
 func buildExternalDiagnosticLine(m locales.Messages, item stateplugins.PluginOverview) {
 	reason := strings.TrimSpace(item.Reason)
-	if reason == "" && !item.LocalTrustPending {
+	if reason == "" {
 		return
 	}
-	code, explanation := formatExternalReason(reason, item.LocalTrustPending, m)
+	code, explanation := formatExternalReason(reason, m)
 	if code == "" && explanation == "" {
 		return
 	}
@@ -370,28 +354,13 @@ func buildExternalDiagnosticLine(m locales.Messages, item stateplugins.PluginOve
 }
 
 func externalDiagnosticTone(item stateplugins.PluginOverview, code string) display.BadgeTone {
-	switch code {
-	case "local_approval_required", "local_digest_changed", "quota_exceeded":
+	if code == "quota_exceeded" {
 		return display.BadgeWarning
 	}
-	if (strings.EqualFold(strings.TrimSpace(item.Phase), "faulted") || item.Status == stateplugins.StatusUnavailable) && !item.LocalTrustPending {
+	if strings.EqualFold(strings.TrimSpace(item.Phase), "faulted") || item.Status == stateplugins.StatusUnavailable {
 		return display.BadgeDanger
 	}
 	return display.BadgeWarning
-}
-
-func externalExecutionBadge(item stateplugins.PluginOverview, m locales.Messages) (string, display.BadgeTone) {
-	if strings.EqualFold(strings.TrimSpace(item.Execution), "direct") {
-		switch strings.ToLower(strings.TrimSpace(item.TrustSource)) {
-		case "official_key":
-			return m.SettingsPluginsExecOfficialDirect(), display.BadgeInfo
-		case "local_fingerprint":
-			return m.SettingsPluginsExecLocalDirect(), display.BadgeWarning
-		default:
-			return m.SettingsPluginsExecDirectPending(), display.BadgeWarning
-		}
-	}
-	return m.SettingsPluginsExecSandbox(), display.BadgeNeutral
 }
 
 func externalRuntimeLabel(raw string) string {
@@ -427,9 +396,6 @@ func pluginPhaseBadge(item stateplugins.PluginOverview, m locales.Messages) (str
 	case "degraded":
 		return m.SettingsPluginsStatusUnavailable(), display.BadgeWarning
 	case "faulted":
-		if item.LocalTrustPending {
-			return m.ExtMarketStatusPendingTrust(), display.BadgeWarning
-		}
 		return m.ExtMarketStatusLoadFailed(), display.BadgeDanger
 	case "stopped":
 		if item.DesiredEnabled {
@@ -469,7 +435,7 @@ func pluginCategoryLabel(cat stateplugins.PluginCategory, m locales.Messages) st
 	}
 }
 
-func formatExternalReason(raw string, localTrustPending bool, m locales.Messages) (code, detail string) {
+func formatExternalReason(raw string, m locales.Messages) (code, detail string) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed != "" {
 		head, rest, hasColon := strings.Cut(trimmed, ":")
@@ -482,14 +448,6 @@ func formatExternalReason(raw string, localTrustPending bool, m locales.Messages
 		} else {
 			detail = trimmed
 		}
-	}
-	if code == "untrusted" && (detail == "local_approval_required" || detail == "local_digest_changed") {
-		code = detail
-		detail = ""
-	}
-	if (code == "" || code == "untrusted") && localTrustPending {
-		code = "local_approval_required"
-		detail = ""
 	}
 
 	en := m.SettingsPluginsStatusEnabled() == "Enabled"
@@ -506,14 +464,6 @@ func formatExternalReason(raw string, localTrustPending bool, m locales.Messages
 		return code, formatKnownReason(en,
 			"Plugin exceeded runtime quota or resident limit. Retry later or disable unused plugins.",
 			"插件超出运行配额或常驻实例上限，请稍后重试或停用空闲插件。", detail)
-	case "local_approval_required":
-		return code, formatKnownReason(en,
-			"Local or development plugin requires permission and fingerprint approval before enabling.",
-			"本地或开发插件需先通过权限与指纹审阅后才能启用。", detail)
-	case "local_digest_changed":
-		return code, formatKnownReason(en,
-			"Local plugin files changed since last approval and require re-approval.",
-			"检测到本地插件文件指纹已变更，已挂起等待重新审阅确认。", detail)
 	default:
 		return code, detail
 	}

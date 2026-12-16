@@ -282,9 +282,11 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 				ic, _ = filelink.FileKindSVGAndColor(ext, pal.Peek())
 			}
 		}
-		iconDim := max(float32(11), size*0.92)
+		iconDim := max(float32(10.5), size*0.84)
+		const leftGap float32 = 2
+		const rightGap float32 = 3.5
 		return markdown.InlineObject{
-			Width:  iconDim + 3,
+			Width:  leftGap + iconDim + rightGap,
 			Height: iconDim * 0.84,
 			Depth:  iconDim * 0.16,
 			Draw: func(painter *ui.Painter, r ui.Rect) {
@@ -295,7 +297,7 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 				} else {
 					_, col = filelink.FileKindSVGAndColor(ext, cur)
 				}
-				box := ui.Rect{X: r.X, Y: r.Y + (r.H-iconDim)/2, W: iconDim, H: iconDim}
+				box := ui.Rect{X: r.X + leftGap, Y: r.Y + (r.H-iconDim)/2, W: iconDim, H: iconDim}
 				painter.Icon(ic, box, col)
 			},
 		}, true

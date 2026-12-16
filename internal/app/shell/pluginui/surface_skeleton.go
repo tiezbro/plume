@@ -12,9 +12,11 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -24,6 +26,7 @@ const (
 	surfaceSkeletonFadeDur             = 180 * time.Millisecond
 	surfaceReadyFallbackDelay          = 900 * time.Millisecond
 	surfaceReadyHardTimeout            = 2500 * time.Millisecond
+	nativeSlotReadyGrace               = 1500 * time.Millisecond
 )
 
 // IsSurfaceReady 报告指定隔离 HTML 视图是否已完成首帧就绪上报（就绪前由原生统一骨架屏覆盖防白框）。
@@ -346,5 +349,121 @@ func renderUsageNativeSkeleton(r ui.Reader[theme.Palette], prefix string) {
 			feedback.Skeleton(feedback.SkeletonSpec{Key: prefix + "-ht", Shape: feedback.SkeletonText, Width: s.Px(160), Height: 14})
 			feedback.Skeleton(feedback.SkeletonSpec{Key: prefix + "-hg", Shape: feedback.SkeletonRect, Width: s.Fill, Height: 104, Radius: 8})
 		})
+	})
+}
+
+func (m *Manager) nativeSlotGrace() time.Duration {
+	if m != nil && m.nativeSlotGraceDur > 0 {
+		return m.nativeSlotGraceDur
+	}
+	return nativeSlotReadyGrace
+}
+
+// scheduleNativeSlotGrace 在 native_settings MountUI 成功后启动受 lifeCtx 绑定的首推宽限计时器，
+// 防止插件返回成功但从未推送文档时界面永久滞留骨架屏。
+func (m *Manager) scheduleNativeSlotGrace(surfaceID string, mountSeq uint64) {
+	if m == nil || m.lifeCtx == nil || surfaceID == "" || mountSeq == 0 {
+		return
+	}
+	dur := m.nativeSlotGrace()
+	go func() {
+		timer := time.NewTimer(dur)
+		defer timer.Stop()
+		select {
+		case <-m.lifeCtx.Done():
+			return
+		case <-timer.C:
+			m.expireNativeSlotGrace(surfaceID, mountSeq)
+		}
+	}()
+}
+
+func (m *Manager) expireNativeSlotGrace(surfaceID string, mountSeq uint64) {
+	if m == nil || m.st == nil {
+		return
+	}
+	expired := false
+	m.mu.Lock()
+	if !m.st.closed {
+		if cur, ok := m.st.nativeMounts[surfaceID]; ok && cur.mountSeq == mountSeq && !cur.pending && !cur.graceExpired {
+			cur.graceExpired = true
+			m.st.nativeMounts[surfaceID] = cur
+			expired = true
+		}
+	}
+	m.mu.Unlock()
+	if expired && m.lifeCtx.Err() == nil {
+		m.invalidate()
+	}
+}
+
+// IsNativeSlotLoading 报告指定原生轻槽位是否仍在等待首次 MountUI 返回或首推文档宽限期内。
+// 一旦挂载失败进入退避、被撤销，或宽限到期仍无文档，返回 false 以立即撤除加载骨架。
+func (m *Manager) IsNativeSlotLoading(surfaceID, generation string) bool {
+	surfaceID = strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || surfaceID == "" {
+		return false
+	}
+	genKey := firstNonEmptyStr(generation, "gen0")
+	m.mu.RLock()
+	if m.st.closed {
+		m.mu.RUnlock()
+		return false
+	}
+	rec, ok := m.st.nativeMounts[surfaceID]
+	m.mu.RUnlock()
+	return ok && rec.genKey == genKey && (rec.pending || !rec.graceExpired)
+}
+
+// IsNativeSlotUsable 报告指定声明式原生轻槽位当前是否仍可加载或已就绪；
+// 当同代际 MountUI 已失败进入退避，或挂载成功且首推宽限期已过仍无文档时返回 false，供详情页隐藏不可用配置区。
+func (m *Manager) IsNativeSlotUsable(surfaceID, generation string) bool {
+	surfaceID = strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || surfaceID == "" {
+		return true
+	}
+	genKey := firstNonEmptyStr(generation, "gen0")
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.st.closed {
+		return false
+	}
+	if rec, ok := m.st.nativeMounts[surfaceID]; ok && rec.genKey == genKey {
+		return rec.pending || !rec.graceExpired
+	}
+	if fb, ok := m.st.mountBackoffs[surfaceID]; ok && fb.genKey == genKey && fb.failures > 0 {
+		return false
+	}
+	return true
+}
+
+func (a *ExternalUIAdapter) renderNativeSettingsSkeleton(pluginID string, nativeSlots []ExternalSlotEntry) {
+	if a == nil || a.cfg.Surfaces == nil || a.cfg.Manager == nil || len(nativeSlots) == 0 {
+		return
+	}
+	mgr := a.cfg.Manager
+	ver := ui.NewSignal(mgr.UIVersion())
+	ui.OnCleanup(mgr.watchUI(ui.Current(), func() { ver.Set(mgr.UIVersion()) }))
+	slots := append([]ExternalSlotEntry(nil), nativeSlots...)
+	ui.Show(func() bool {
+		_ = a.cfg.Surfaces.Rev()
+		_ = ver.Get()
+		var docs []pluginsurface.Surface
+		if pluginID != "" {
+			docs = a.cfg.Surfaces.NativeSettingsFor(pluginID)
+		} else {
+			docs = a.cfg.Surfaces.SurfacesForSlot(uischema.SlotNativeSettings)
+		}
+		if len(a.filterDeclarativeSurfaces(pluginapi.UISlotNativeSettings, docs)) > 0 {
+			return false
+		}
+		for _, e := range slots {
+			if mgr.IsNativeSlotLoading(externalSlotKey(e.PluginID, e.Slot.ID), e.Generation) {
+				return true
+			}
+		}
+		return false
+	}, func() {
+		feedback.SkeletonCard("ext-native-settings-loading-"+pluginID, 2)
 	})
 }

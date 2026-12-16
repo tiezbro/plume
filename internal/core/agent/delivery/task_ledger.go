@@ -476,6 +476,26 @@ func (l *TaskLedger) ListForParent(parentID string) []TaskRecord {
 	return out
 }
 
+// ActiveManagedParentIDs 单次读锁返回存在活跃且非外部原生任务的父会话 ID 集合；无活跃项时返回 nil。
+func (l *TaskLedger) ActiveManagedParentIDs() map[string]struct{} {
+	if l == nil {
+		return nil
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	var parents map[string]struct{}
+	for _, rec := range l.tasks {
+		if rec.ParentSessionID == "" || !rec.State.IsActive() || rec.IsProviderNative() {
+			continue
+		}
+		if parents == nil {
+			parents = make(map[string]struct{})
+		}
+		parents[rec.ParentSessionID] = struct{}{}
+	}
+	return parents
+}
+
 // ListAll 按创建顺序返回全账本任务的不可变只读快照切片；无写入期间直接复用缓存切片。
 func (l *TaskLedger) ListAll() []TaskRecord {
 	if l == nil {

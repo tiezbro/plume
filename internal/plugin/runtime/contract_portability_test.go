@@ -1,5 +1,5 @@
-// contract_portability_test.go 通过仓库外独立 Go 模块零源码改写编译与真实 OS 沙箱子进程，
-// 验证 ops/sessioncards 与 ops/usage 在内置 InMemoryTransport 和外部 SandboxLauncher 双传输下的完全行为等价，
+// contract_portability_test.go 通过仓库外独立 Go 模块零源码改写编译与真实外部独立子进程，
+// 验证 ops/sessioncards 与 ops/usage 在内置 InMemoryTransport 和外部 ProcessLauncher 双传输下的完全行为等价，
 // 以及外置空入口大页与废弃 host_native/nativeView 清单的严格拒载。
 package pluginruntime
 
@@ -31,8 +31,8 @@ import (
 	"plume/internal/plugin/builtin/ops/sessioncards"
 	"plume/internal/plugin/builtin/ops/usage"
 	pluginhost "plume/internal/plugin/host"
+	pluginlauncher "plume/internal/plugin/launcher"
 	"plume/internal/plugin/runtime/capext"
-	pluginsandbox "plume/internal/plugin/sandbox"
 	"plume/internal/ui/engines/pluginsurface"
 )
 
@@ -235,16 +235,18 @@ func installForgedBuiltinNamespacePlugin(
 
 func newRealSandboxLauncher(t *testing.T) *e2eTrackedLauncher {
 	t.Helper()
-	var extraEnv []string
+	var base pluginhost.ProcessLauncher
 	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" {
-		extraEnv = append(extraEnv, "TZ="+tz)
-	}
-	base := pluginsandbox.NewLauncher(pluginsandbox.Options{ExtraEnv: extraEnv})
-	if !base.Available() {
-		if runtime.GOOS == "darwin" {
-			t.Fatal("macOS Seatbelt SandboxLauncher must be available")
+		base = &pluginlauncher.Launcher{
+			BaseEnv: func(context.Context) []string {
+				return append(os.Environ(), "TZ="+tz)
+			},
 		}
-		t.Skipf("OS SandboxLauncher unavailable on %s/%s", runtime.GOOS, runtime.GOARCH)
+	} else {
+		base = pluginlauncher.New()
+	}
+	if !base.Available() {
+		t.Fatalf("ProcessLauncher must be available on %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 	return &e2eTrackedLauncher{base: base}
 }
@@ -477,12 +479,12 @@ func main() {
 		sessionCardsMainSrc,
 	)
 
-	// 2. 运行内置 InMemoryTransport 路径（注入 DenySandboxLauncher 证明零外部子进程）。
+	// 2. 运行内置 InMemoryTransport 路径（注入 DenyProcessLauncher 证明零外部子进程）。
 	var builtinSurfMu sync.Mutex
 	builtinSurf := pluginsurface.NewState(nil)
 	builtinRT := NewWithConfig(pluginhost.Config{
 		DataDir:  e2eEvalDir(t.TempDir()),
-		Launcher: pluginhost.DenySandboxLauncher{},
+		Launcher: pluginhost.DenyProcessLauncher{},
 	}, func(fn func()) {
 		builtinSurfMu.Lock()
 		defer builtinSurfMu.Unlock()
@@ -1076,7 +1078,7 @@ func main() {
 	// 2. 构造共享账本与会话数据集。
 	store, records := buildUsagePortabilityDataset(t, ctx)
 
-	// 3. 运行内置 InMemoryTransport + fs.FS 路径（DenySandboxLauncher 证明零外部子进程）。
+	// 3. 运行内置 InMemoryTransport + fs.FS 路径（DenyProcessLauncher 证明零外部子进程）。
 	builtinAuthDir := e2eEvalDir(t.TempDir())
 	builtinUnauthDir := e2eEvalDir(t.TempDir())
 	builtinModelOps := &portabilityModelOps{records: records, pageSize: 2}
@@ -1086,7 +1088,7 @@ func main() {
 
 	builtinRT := NewWithConfig(pluginhost.Config{
 		DataDir:  e2eEvalDir(t.TempDir()),
-		Launcher: pluginhost.DenySandboxLauncher{},
+		Launcher: pluginhost.DenyProcessLauncher{},
 	}, func(fn func()) { fn() })
 	t.Cleanup(func() { _ = builtinRT.Close(context.Background()) })
 	builtinRT.BindExtendedCapabilities(capext.Deps{

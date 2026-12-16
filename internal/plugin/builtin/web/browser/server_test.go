@@ -27,6 +27,8 @@ import (
 func allBrowserCapabilities() []pluginapi.Capability {
 	return []pluginapi.Capability{
 		pluginapi.CapBrowser,
+		pluginapi.CapStoreRead,
+		pluginapi.CapStoreWrite,
 		pluginapi.CapApprovalRequest,
 		pluginapi.CapUIPublish,
 		pluginapi.CapUIHostAction,
@@ -390,22 +392,6 @@ func (b *fakeBrowserBackend) handleSettings(in pluginapi.WebBrowserSettingsReque
 			}
 			b.settings = next
 		}
-	case "add_bookmark":
-		if in.Bookmark != nil {
-			bm := *in.Bookmark
-			if bm.ID == "" {
-				bm.ID = fmt.Sprintf("bm_%d", len(b.settings.Bookmarks)+1)
-			}
-			b.settings.Bookmarks = append(b.settings.Bookmarks, bm)
-		}
-	case "remove_bookmark":
-		next := make([]pluginapi.BrowserBookmarkView, 0, len(b.settings.Bookmarks))
-		for _, bm := range b.settings.Bookmarks {
-			if bm.ID != in.BookmarkKey && bm.URL != in.BookmarkKey {
-				next = append(next, bm)
-			}
-		}
-		b.settings.Bookmarks = next
 	case "sync_chrome":
 		b.chromeSyncCount++
 		b.settings.ChromeSyncStatus = &pluginapi.BrowserChromeSyncStatusView{
@@ -637,8 +623,8 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 			t.Fatalf("forbidden capability declared: %s", grant.Name)
 		}
 	}
-	if len(m.Capabilities) != 4 {
-		t.Fatalf("want exactly 4 capabilities, got %v", m.Capabilities)
+	if len(m.Capabilities) != 6 {
+		t.Fatalf("want exactly 6 capabilities, got %v", m.Capabilities)
 	}
 
 	extID := pluginapi.Identity{

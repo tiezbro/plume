@@ -9,7 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
@@ -18,8 +18,10 @@ import (
 // Host 定义环形配额指示器与悬停浮层所需的最小跨大域回调。
 type Host struct {
 	HasModalBackdropOpen func() bool
+	IsBlocked            func() bool
+	ClosePopovers        func()
 	OpenPluginSettings   func(pluginID string)
-	RailMeters           func() []state.RailMeterItem
+	RailMeters           func() []stateplugins.RailMeterItem
 
 	openCancel  func()
 	closeCancel func()
@@ -52,23 +54,32 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	meter         *state.RailMeterPopoverState
+	meter         *kit.RailMeterPopoverState
 	signals       *kit.UISignals
 	host          *Host
-	items         func() []state.RailMeterItem
+	items         func() []stateplugins.RailMeterItem
 	blocked       func() bool
 	closePopovers func()
 }
 
-func newView(a *state.App, host *Host) *view {
+func newView(meter *kit.RailMeterPopoverState, signals *kit.UISignals, host *Host) *view {
 	host = host.orEmpty()
-	win := a.MainWindow()
+	if meter == nil {
+		meter = &kit.RailMeterPopoverState{}
+	}
+	if signals == nil {
+		signals = &kit.UISignals{}
+	}
 	return &view{
-		meter:         &a.SessionList.RailMeter,
-		signals:       &a.Signals,
-		host:          host,
-		closePopovers: win.CloseTransientPopovers,
-		items: func() []state.RailMeterItem {
+		meter:   meter,
+		signals: signals,
+		host:    host,
+		closePopovers: func() {
+			if host.ClosePopovers != nil {
+				host.ClosePopovers()
+			}
+		},
+		items: func() []stateplugins.RailMeterItem {
 			if host.RailMeters == nil {
 				return nil
 			}
@@ -78,13 +89,7 @@ func newView(a *state.App, host *Host) *view {
 			if host.HasModalBackdropOpen != nil && host.HasModalBackdropOpen() {
 				return true
 			}
-			if a.Host.IsWindowFocused != nil && !a.Host.IsWindowFocused() {
-				return true
-			}
-			return a.Settings.SettingsOpen || a.SkinStudio.DialogOpen || win.CmdK.Open ||
-				win.Lightbox.Active != nil || win.NotifyOpen || a.SessionList.Menu != nil ||
-				a.Workspace.ProjectMenu != nil || a.SessionList.ProjectSortMenuOpen ||
-				win.HasAnyPanePopoverOpen() || (a.Host.IsPanelAddMenuOpen != nil && a.Host.IsPanelAddMenuOpen())
+			return host.IsBlocked != nil && host.IsBlocked()
 		},
 	}
 }
@@ -110,28 +115,28 @@ const (
 )
 
 // BuildRailMeters 在兼容竖条活动栏底部垂直渲染插件环形配额指示器。
-func BuildRailMeters(a *state.App, h *Host) {
-	newView(a, h).buildRailMeters()
+func BuildRailMeters(meter *kit.RailMeterPopoverState, signals *kit.UISignals, h *Host) {
+	newView(meter, signals, h).buildRailMeters()
 }
 
 // TopRightReservedWidth 返回顶栏右上角用量环组（含可选分隔线）需要额外预留的横向宽度。
-func TopRightReservedWidth(a *state.App, h *Host, winW float32, withSeparator bool) float32 {
-	return newView(a, h).topRightMetersReservedWidth(winW, withSeparator)
+func TopRightReservedWidth(meter *kit.RailMeterPopoverState, signals *kit.UISignals, h *Host, winW float32, withSeparator bool) float32 {
+	return newView(meter, signals, h).topRightMetersReservedWidth(winW, withSeparator)
 }
 
 // BuildTopRight 在 macOS 浮动顶栏右上角（右侧面板切换钮左侧）渲染紧凑用量环组与溢出 `···` 按钮。
-func BuildTopRight(a *state.App, h *Host, topBarH, right, winW float32, withSeparator bool) {
-	newView(a, h).buildTopRightMeters(topBarH, right, winW, withSeparator)
+func BuildTopRight(meter *kit.RailMeterPopoverState, signals *kit.UISignals, h *Host, topBarH, right, winW float32, withSeparator bool) {
+	newView(meter, signals, h).buildTopRightMeters(topBarH, right, winW, withSeparator)
 }
 
 // BuildTopRightInline 在 Windows/Linux 顶带右侧内联渲染紧凑用量环组。
-func BuildTopRightInline(a *state.App, h *Host, winW float32, withSeparator bool) {
-	newView(a, h).buildTopRightMetersInline(winW, withSeparator)
+func BuildTopRightInline(meter *kit.RailMeterPopoverState, signals *kit.UISignals, h *Host, winW float32, withSeparator bool) {
+	newView(meter, signals, h).buildTopRightMetersInline(winW, withSeparator)
 }
 
 // BuildPopover 渲染环形配额指示器的悬停详情浮层（顶栏模式向下右对齐，兼容竖条模式向右弹出）。
-func BuildPopover(a *state.App, h *Host) {
-	newView(a, h).buildRailMeterPopover()
+func BuildPopover(meter *kit.RailMeterPopoverState, signals *kit.UISignals, h *Host) {
+	newView(meter, signals, h).buildRailMeterPopover()
 }
 
 func (a *view) resetRailMeterState() {
@@ -143,7 +148,7 @@ func (a *view) resetRailMeterState() {
 	rm.VisibleCount = 0
 }
 
-func (a *view) visibleRailMeters() []state.RailMeterItem {
+func (a *view) visibleRailMeters() []stateplugins.RailMeterItem {
 	items := a.items()
 	if len(items) > railMeterMaxVisible {
 		return items[:railMeterMaxVisible]
@@ -151,7 +156,7 @@ func (a *view) visibleRailMeters() []state.RailMeterItem {
 	return items
 }
 
-func meterItemsSnapshotSig(items []state.RailMeterItem, visibleCount int, hasOverflow, withSep bool) string {
+func meterItemsSnapshotSig(items []stateplugins.RailMeterItem, visibleCount int, hasOverflow, withSep bool) string {
 	if len(items) == 0 {
 		return ""
 	}
@@ -289,7 +294,7 @@ func (a *view) buildTopRightMetersInline(winW float32, withSeparator bool) {
 	})
 }
 
-func (a *view) buildTopRightMetersContent(r ui.Reader[theme.Palette], keyPrefix string, items []state.RailMeterItem, winW float32, withSeparator bool) {
+func (a *view) buildTopRightMetersContent(r ui.Reader[theme.Palette], keyPrefix string, items []stateplugins.RailMeterItem, winW float32, withSeparator bool) {
 	rm := a.meter
 	visibleCount, hasOverflow := computeTopRightMeterLayout(len(items), winW)
 	rm.TopRight = true
@@ -318,7 +323,7 @@ func (a *view) buildTopRightMetersContent(r ui.Reader[theme.Palette], keyPrefix 
 	})
 }
 
-func (a *view) buildRailMeterButton(r ui.Reader[theme.Palette], item state.RailMeterItem, compact bool) ui.Element {
+func (a *view) buildRailMeterButton(r ui.Reader[theme.Palette], item stateplugins.RailMeterItem, compact bool) ui.Element {
 	dual := !item.Disabled && len(item.Rings) >= 2
 	size, radius := float32(36), float32(18)
 	iconSize := float32(14)
@@ -384,7 +389,7 @@ func (a *view) buildRailMeterButton(r ui.Reader[theme.Palette], item state.RailM
 	return btn
 }
 
-func drawMeterRingGlyph(painter *ui.Painter, r ui.Rect, item state.RailMeterItem, trackCol s.Color, p theme.Palette, compact bool) {
+func drawMeterRingGlyph(painter *ui.Painter, r ui.Rect, item stateplugins.RailMeterItem, trackCol s.Color, p theme.Palette, compact bool) {
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	if compact {
 		if item.Disabled || len(item.Rings) == 0 {

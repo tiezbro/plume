@@ -20,20 +20,6 @@ const (
 // ValidRuntimeKind 报告 r 是否为合法的 v2 运行轨道。
 func ValidRuntimeKind(r RuntimeKind) bool { return r == RuntimeNativeBin || r == RuntimeNode }
 
-// ExecutionMode 表示外部插件声明的进程运行模式（系统硬沙箱隔离或受信任直跑）。
-type ExecutionMode string
-
-// ExecutionSandbox 与 ExecutionDirect 定义外部插件清单声明的进程执行模式枚举。
-const (
-	ExecutionSandbox ExecutionMode = "sandbox"
-	ExecutionDirect  ExecutionMode = "direct"
-)
-
-// ValidExecutionMode 报告 m 是否为合法的 v2 插件运行模式。
-func ValidExecutionMode(m ExecutionMode) bool {
-	return m == ExecutionSandbox || m == ExecutionDirect
-}
-
 // Artifact 描述单个执行产物（Node 单文件 ESM 或平台原生二进制）及其小写 SHA-256 摘要。
 type Artifact struct {
 	Path   string `json:"path"`
@@ -287,7 +273,6 @@ type Manifest struct {
 	Description     string               `json:"description,omitempty"`
 	API             VersionRange         `json:"api"`
 	Runtime         RuntimeKind          `json:"runtime"`
-	Execution       ExecutionMode        `json:"execution,omitempty"`
 	Artifacts       map[string]Artifact  `json:"artifacts"`
 	UIAssets        []AssetDigest        `json:"uiAssets,omitempty"`
 	Activation      ActivationSpec       `json:"activation,omitempty"`
@@ -305,14 +290,6 @@ type Manifest struct {
 	Capabilities    []CapabilityGrant    `json:"capabilities,omitempty"`
 	UISlots         []UISlotDecl         `json:"uiSlots,omitempty"`
 	Limits          *ResourceLimits      `json:"limits,omitempty"`
-}
-
-// EffectiveExecution 返回缺省补齐为 ExecutionSandbox 的生效进程运行模式。
-func (m Manifest) EffectiveExecution() ExecutionMode {
-	if m.Execution == "" {
-		return ExecutionSandbox
-	}
-	return m.Execution
 }
 
 // MarshalJSON 确保空映射输出为 {} 且零值 Activation 省略，支持与 ParseManifest 无损往返。
@@ -337,7 +314,7 @@ var (
 		"manifestVersion", "id", "version", "displayName", "api", "runtime", "artifacts",
 	}
 	manifestOptionalFields = []string{
-		"description", "execution", "uiAssets", "activation", "observe", "manage",
+		"description", "uiAssets", "activation", "observe", "manage",
 		"inject", "provides", "tools", "events", "interceptors",
 		"commands", "resources", "engines", "providers", "capabilities", "uiSlots", "limits",
 	}

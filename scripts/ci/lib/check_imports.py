@@ -205,12 +205,11 @@ ALLOWED_MATRIX = {
     },
     "plume/internal/plugin/host/trust": {
         f"{P}/pluginapi",
-        "plume/internal/infra/storage/atomicfile",
     },
     "plume/internal/plugin/host/uibatch": {
         f"{P}/uischema",
     },
-    "plume/internal/plugin/sandbox": {
+    "plume/internal/plugin/launcher": {
         f"{P}/pluginapi",
         "plume/internal/plugin/host",
     },
@@ -408,7 +407,7 @@ TIER_B_ALLOWED_TARGET_DOMAINS: dict[str, frozenset[str]] = {
         "pkg:pluginapi",
         "pkg:uischema",
         "plugin/host",
-        "plugin/sandbox",
+        "plugin/launcher",
     }) | CORE_DOMAINS,
     "app/state/*": frozenset({"infra", "ui", "pkg:pluginapi"}) | CORE_DOMAINS,
     "app/chat": frozenset({"infra", "ui", "app/state", "app/state/*"}) | CORE_DOMAINS,
@@ -526,7 +525,6 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
         }),
         "capext": frozenset({"capext/sshhost", "capimpl", "extproviders"}),
         "capext/sshhost": frozenset(),
-        "extproviders": frozenset({"procstdio"}),
         "mcpbridge": frozenset({"procstdio"}),
     },
     "app/state/*": {
@@ -608,8 +606,8 @@ def classify_package(pkg: str) -> tuple[str, str, str] | None:
         return ("A", "ui", pkg[len("plume/internal/ui/"):])
     if pkg == "plume/internal/plugin/host" or pkg.startswith("plume/internal/plugin/host/"):
         return ("A", "plugin/host", pkg[len("plume/internal/plugin/host"):].lstrip("/"))
-    if pkg == "plume/internal/plugin/sandbox" or pkg.startswith("plume/internal/plugin/sandbox/"):
-        return ("A", "plugin/sandbox", pkg[len("plume/internal/plugin/sandbox"):].lstrip("/"))
+    if pkg == "plume/internal/plugin/launcher" or pkg.startswith("plume/internal/plugin/launcher/"):
+        return ("A", "plugin/launcher", pkg[len("plume/internal/plugin/launcher"):].lstrip("/"))
 
     for sub in ("agent", "commands", "llm", "providers", "session", "skinstudio", "workspace"):
         base = f"plume/internal/core/{sub}"
@@ -667,8 +665,8 @@ def is_zero_gui_package(imp_path: str) -> bool:
         or imp_path.startswith("plume/internal/plugin/harness/")
         or imp_path == "plume/internal/plugin/host"
         or imp_path.startswith("plume/internal/plugin/host/")
-        or imp_path == "plume/internal/plugin/sandbox"
-        or imp_path.startswith("plume/internal/plugin/sandbox/")
+        or imp_path == "plume/internal/plugin/launcher"
+        or imp_path.startswith("plume/internal/plugin/launcher/")
         or imp_path.startswith("plume/internal/plugin/runtime/")
     )
 

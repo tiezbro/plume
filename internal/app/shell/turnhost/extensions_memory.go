@@ -28,9 +28,6 @@ import (
 // LocalInspectInfo 转发 marketops.LocalInspectInfo，供 shell 装配 InspectLocalDir 而不越界直引 marketops。
 type LocalInspectInfo = marketops.LocalInspectInfo
 
-// LocalTrustApproveOptions 转发 marketops.LocalTrustApproveOptions，供 shell 装配 ApproveLocalTrust 而不越界直引 marketops。
-type LocalTrustApproveOptions = marketops.LocalTrustApproveOptions
-
 // PluginDetailInfo 转发 sidebarext.PluginDetailInfo，供 shell 装配 PluginDetailMeta 而不越界直引 sidebar/extensions。
 type PluginDetailInfo = sidebarext.PluginDetailInfo
 
@@ -89,10 +86,8 @@ type WorkspaceOps struct {
 	OnWorkspaceMutated        func(cwd string, paths ...string)
 }
 
-// ExtensionOps 封装 turnhost 对外部插件信任、目录扫描、启停、元数据、卸载与槽位查询的回调（12 字段）。
+// ExtensionOps 封装 turnhost 对外部插件目录扫描、启停、元数据、卸载与槽位查询的回调（10 字段）。
 type ExtensionOps struct {
-	ApproveLocalTrust   func(ctx context.Context, pluginID string, opts LocalTrustApproveOptions) error
-	RevokeLocalTrust    func(ctx context.Context, pluginID string) error
 	RefreshPlugins      func(ctx context.Context) error
 	InspectLocalDir     func(dir string) (marketops.LocalInspectInfo, error)
 	PluginDetailMeta    func(pluginID string) (sidebarext.PluginDetailInfo, bool)

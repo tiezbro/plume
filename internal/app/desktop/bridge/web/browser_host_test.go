@@ -306,16 +306,13 @@ func TestBrowserSettingsAndChromeSyncPersistence(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Update settings failed: %v", err)
 	}
-	if _, err := stStore.AddBookmark("Docs", "https://docs.example.com"); err != nil {
-		t.Fatalf("AddBookmark failed: %v", err)
-	}
 	diskPath := filepath.Join(dataDir, "plugins-data", BrowserPluginID, "browser.json")
 	if _, err := os.Stat(diskPath); err != nil {
 		t.Fatalf("expected browser.json at %s: %v", diskPath, err)
 	}
 	reloaded := NewBrowserSettingsStore(dataDir)
 	got := reloaded.Get()
-	if got.SearchEngine != "google" || got.DefaultZoom != 1.25 || got.ChromeProfile != "Profile 1" || !reloaded.HasBookmark("https://docs.example.com") {
+	if got.SearchEngine != "google" || got.DefaultZoom != 1.25 || got.ChromeProfile != "Profile 1" {
 		t.Fatalf("lossy browser.json roundtrip: %+v", got)
 	}
 
@@ -552,26 +549,82 @@ func TestBrowserUserNavigateNonBlockingAndChromeSyncRecovery(t *testing.T) {
 	}
 }
 
-func TestBrowserSettingsAddBookmarkRejectsNonHTTP(t *testing.T) {
-	store := NewBrowserSettingsStore(t.TempDir())
-	for _, raw := range []string{
-		"javascript:void(0)",
-		"data:text/html,<script>alert(1)</script>",
-		"file:///etc/passwd",
-		"https://",
-		"https://:443/path",
+type selectiveCookieSink struct {
+	setFn func(SyncCookie) error
+	saved map[string]SyncCookie
+}
+
+func (s *selectiveCookieSink) SetCookie(c SyncCookie) error {
+	if s.setFn != nil {
+		if err := s.setFn(c); err != nil {
+			return err
+		}
+	}
+	if s.saved == nil {
+		s.saved = map[string]SyncCookie{}
+	}
+	s.saved[c.Key()] = c
+	return nil
+}
+
+func (s *selectiveCookieSink) DeleteCookie(c SyncCookie) error {
+	delete(s.saved, c.Key())
+	return nil
+}
+
+func TestChromeSyncSkipsIncompatibleCookieWithoutPausing(t *testing.T) {
+	for _, raw := range []error{
+		errors.New("mygo: cookies: invalid value"),
+		errors.New("mygo: cookies: invalid SameSite=None without Secure"),
+		errors.New("mygo: cookies: Set could not construct NSHTTPCookie"),
+		errors.New("mygo: cookies: Set made NSHTTPCookie {} of {}"),
 	} {
-		if _, err := store.AddBookmark("Bad", raw); err == nil {
-			t.Fatalf("AddBookmark(%q) should fail", raw)
-		}
-		if store.HasBookmark(raw) {
-			t.Fatalf("rejected bookmark %q must not be stored", raw)
+		if !errors.Is(normalizeSetCookieErr(raw), errSkipInvalidCookie) {
+			t.Fatalf("expected %q normalized to errSkipInvalidCookie", raw)
 		}
 	}
-	if _, err := store.AddBookmark("Example", "https://example.com"); err != nil {
-		t.Fatalf("AddBookmark valid https failed: %v", err)
+	for _, fatal := range []error{
+		ErrDriverUnavailable,
+		errors.New("mygo: cookies: requires macOS 10.15 or newer"),
+		errors.New("unexpected sink failure"),
+	} {
+		if errors.Is(normalizeSetCookieErr(fatal), errSkipInvalidCookie) {
+			t.Fatalf("fatal error %q must not be normalized to errSkipInvalidCookie", fatal)
+		}
 	}
-	if got := store.Get().Bookmarks; len(got) != 1 || got[0].URL != "https://example.com" {
-		t.Fatalf("unexpected bookmarks after valid add: %+v", got)
+
+	reader := &fakeChromeSyncReader{
+		cookies: []SyncCookie{
+			{Domain: ".good.example.com", Path: "/", Name: "sid", Value: "ok-token", Secure: true},
+			{Domain: ".bad.example.com", Path: "/", Name: "quirky", Value: "bad;val"},
+		},
+	}
+	sink := &selectiveCookieSink{
+		setFn: func(c SyncCookie) error {
+			if c.Name == "quirky" {
+				return normalizeSetCookieErr(errors.New("mygo: cookies: invalid value"))
+			}
+			return nil
+		},
+	}
+	syncer := NewChromeSyncer(reader, sink)
+	if err := syncer.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce should skip single incompatible cookie without error, got %v", err)
+	}
+	st := syncer.Status()
+	if st.Paused || st.SyncedCount != 1 {
+		t.Fatalf("expected Paused=false and SyncedCount=1, got %+v", st)
+	}
+
+	// 致命驱动错误仍必须触发暂停并暴露错误，绝不静默吞错。
+	fatalSink := &selectiveCookieSink{
+		setFn: func(SyncCookie) error { return ErrDriverUnavailable },
+	}
+	fatalSyncer := NewChromeSyncer(reader, fatalSink)
+	if err := fatalSyncer.SyncOnce(context.Background()); !errors.Is(err, ErrDriverUnavailable) {
+		t.Fatalf("expected ErrDriverUnavailable on fatal sink failure, got %v", err)
+	}
+	if !fatalSyncer.Status().Paused {
+		t.Fatalf("expected Paused=true on fatal sink failure, got %+v", fatalSyncer.Status())
 	}
 }

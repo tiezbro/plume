@@ -108,7 +108,6 @@ func TestWebOutboundDTOsStructurallyExcludeSecretsAndHandles(t *testing.T) {
 		reflect.TypeOf(BrowserWallInfo{}),
 		reflect.TypeOf(BrowserAgentLockView{}),
 		reflect.TypeOf(BrowserInspectCaptureView{}),
-		reflect.TypeOf(BrowserBookmarkView{}),
 		reflect.TypeOf(BrowserChromeProfileView{}),
 		reflect.TypeOf(BrowserChromeSyncStatusView{}),
 		reflect.TypeOf(BrowserSettingsView{}),
@@ -265,7 +264,6 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 		Selector: "main > h1", Tag: "h1", Text: "Hello", OuterHTML: "<h1>Hello</h1>",
 		Styles: map[string]string{"color": "#111"}, MediaRef: "media://sess-1/inspect.png",
 	}
-	bookmark := BrowserBookmarkView{ID: "bm-1", Title: "Example", URL: "https://example.com"}
 	profile := BrowserChromeProfileView{Dir: "Profile 1", DisplayName: "Work", Active: true, HasCookies: true}
 	syncStatus := BrowserChromeSyncStatusView{
 		Supported: true, Enabled: true, SyncedCount: 12, SkippedPart: 2,
@@ -274,7 +272,6 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 	settings := BrowserSettingsView{
 		DefaultOpenLinks: true, DefaultZoom: 1.0, SearchEngine: "custom",
 		CustomSearchURL:  "https://example.com/search?q=%s",
-		Bookmarks:        []BrowserBookmarkView{bookmark},
 		ChromeCookieSync: true, ChromeSyncConfirmed: true, ChromeProfile: "Profile 1",
 		ChromeProfiles: []BrowserChromeProfileView{profile}, ChromeSyncStatus: &syncStatus,
 	}
@@ -334,7 +331,6 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 	assertDTOValidRoundtrip(t, "BrowserWallInfo", wall, &BrowserWallInfo{}, "kind", "provider")
 	assertDTOValidRoundtrip(t, "BrowserAgentLockView", lock, &BrowserAgentLockView{}, "locked", "phase", "stepTotal")
 	assertDTOValidRoundtrip(t, "BrowserInspectCaptureView", inspect, &BrowserInspectCaptureView{}, "selector", "outerHtml", "styles")
-	assertDTOValidRoundtrip(t, "BrowserBookmarkView", bookmark, &BrowserBookmarkView{}, "title", "url")
 	assertDTOValidRoundtrip(t, "BrowserChromeProfileView", profile, &BrowserChromeProfileView{}, "dir", "displayName", "hasCookies")
 	assertDTOValidRoundtrip(t, "BrowserChromeSyncStatusView", syncStatus, &BrowserChromeSyncStatusView{}, "supported", "syncedCount")
 	assertDTOValidRoundtrip(t, "BrowserSettingsView", settings, &BrowserSettingsView{}, "searchEngine", "customSearchUrl", "chromeSyncStatus")
@@ -393,7 +389,7 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 		Mode: "browser", MountSeq: 4, ActiveID: "tab-1",
 		Artifacts: []PreviewArtifactView{artifact}, Tabs: []BrowserTabView{tab},
 		Approvals: []WebSurfaceApprovalView{approval}, AgentLock: &lock,
-		Inspect: &inspect, Settings: &settings, Wall: &wall,
+		Inspect: &inspect, Wall: &wall,
 		InspectActive: true, TweakOpen: true, TweakDirty: true, ReadOnly: true, Notice: "synced",
 	}, &WebSurfaceStateResponse{}, "mode", "mountSeq", "artifacts", "tabs", "approvals", "tweakDirty", "readOnly")
 	assertDTOValidRoundtrip(t, "WebSurfaceActionRequest", WebSurfaceActionRequest{
@@ -464,7 +460,6 @@ func TestWebValidationNegativeBounds(t *testing.T) {
 		{"wall invalid kind", BrowserWallInfo{Kind: "paywall"}},
 		{"lock invalid phase", BrowserAgentLockView{Locked: true, Phase: "idle"}},
 		{"inspect bad mediaRef", BrowserInspectCaptureView{Selector: "div", MediaRef: "file:///tmp/a.png"}},
-		{"bookmark non-http url", BrowserBookmarkView{Title: "Bad", URL: "javascript:void(0)"}},
 		{"chrome profile traversal", BrowserChromeProfileView{Dir: "../Default", DisplayName: "Bad"}},
 		{"sync status negative count", BrowserChromeSyncStatusView{SyncedCount: -1}},
 		{"settings zoom out of range", BrowserSettingsView{DefaultZoom: 3.5}},
@@ -487,8 +482,8 @@ func TestWebValidationNegativeBounds(t *testing.T) {
 		{"tabs resp maxTabs overflow", WebBrowserTabsResponse{MaxTabs: 21}},
 		{"screenshot resp bad mediaRef", WebBrowserScreenshotResponse{TabID: "t1", MediaRef: "https://example.com/a.png"}},
 		{"settings req update nil", WebBrowserSettingsRequest{Op: "update"}},
-		{"settings req add bookmark nil", WebBrowserSettingsRequest{Op: "add_bookmark"}},
-		{"settings req remove empty key", WebBrowserSettingsRequest{Op: "remove_bookmark"}},
+		{"settings req removed add_bookmark op", WebBrowserSettingsRequest{Op: "add_bookmark"}},
+		{"settings req removed remove_bookmark op", WebBrowserSettingsRequest{Op: "remove_bookmark"}},
 		{"link route empty url", WebBrowserLinkRouteRequest{}},
 		{"link route resp invalid route", WebBrowserLinkRouteResponse{Route: "redirect"}},
 		{"surface approval bad kind", WebSurfaceApprovalView{ApprovalID: "a1", Kind: "sudo", Title: "x"}},

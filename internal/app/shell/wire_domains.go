@@ -126,7 +126,7 @@ func (a *app) wireSettingsHosts() {
 		OpenFilePreviewAtLine: func(p string, line int) { panelpreview.OpenFilePreviewAtLine(s, &a.panels.preview, p, line) },
 		OpenHookRunsModal:     bind1(s, turnhost.OpenHookRunsModal),
 		OpenOnboarding: func() {
-			deskonboarding.Open(s, &a.onboarding, time.Now())
+			deskonboarding.Open(&a.desktop.onboarding, &a.onboarding, time.Now())
 			if a.screenHost != nil {
 				a.screenHost.SetShortcutsSuspended(true)
 			}
@@ -632,11 +632,12 @@ func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload,
 	return true, nil
 }
 
-func (a *app) approveLocalDirect(pluginID string) error {
-	if a != nil {
-		if rt := a.pluginRT.Load(); rt != nil {
-			return rt.ApproveLocalDirect(a.lifecycleCtx(), pluginID)
-		}
-	}
-	return errors.New("plugin runtime unavailable")
+func webPayloadStr(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return strings.TrimSpace(s)
+}
+
+func webPayloadBool(m map[string]any, key string) bool {
+	b, _ := m[key].(bool)
+	return b
 }

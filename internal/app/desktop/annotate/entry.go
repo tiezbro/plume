@@ -2,20 +2,26 @@
 package annotate
 
 import (
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 )
 
 // Host 定义看图器标注模态浮层所需的最小跨大域回调契约，并持有主线程独占的当前标注会话（零锁、零全局 map）。
 type Host struct {
+	Signals            *kit.UISignals
 	ApplyComposerDraft func(sessionID, text string, appendMode bool, attachPaths []string)
+	AttachFallbackPNG  func(sessionID, outName string, raw []byte) error
+	PushToast          func(ui.Toast)
+	CloseLightbox      func()
+	MediaDir           func() string
+	SaveFileDialog     func(mygo.SaveDialogOptions) (string, error)
+	PostUI             func(func())
 
 	session    *Session
 	sessionSig *ui.Signal[*Session]
-	signals    *kit.UISignals
 }
 
 func (h *Host) ensureSignal() *ui.Signal[*Session] {
@@ -25,20 +31,34 @@ func (h *Host) ensureSignal() *ui.Signal[*Session] {
 	return h.sessionSig
 }
 
-func (h *Host) setSession(a *state.App, sess *Session) {
+func (h *Host) setSession(sess *Session) {
 	if h == nil {
 		return
-	}
-	if a != nil {
-		h.signals = &a.Signals
 	}
 	h.session = sess
 	if h.sessionSig != nil {
 		h.sessionSig.Set(sess)
 	}
-	if h.signals != nil {
-		h.signals.Notify(kit.DomainOverlays)
+	if h.Signals != nil {
+		h.Signals.Notify(kit.DomainOverlays)
 	}
+}
+
+func (h *Host) pushToast(toast ui.Toast) {
+	if h != nil && h.PushToast != nil {
+		h.PushToast(toast)
+	}
+}
+
+func (h *Host) postUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	if h != nil && h.PostUI != nil {
+		h.PostUI(fn)
+		return
+	}
+	fn()
 }
 
 func (h *Host) orEmpty() *Host {
@@ -66,35 +86,35 @@ func Close(h *Host) {
 	if h == nil {
 		return
 	}
-	h.setSession(nil, nil)
+	h.setSession(nil)
 }
 
 // Open 读取目标图片并打开看图器标注模态浮层。
-func Open(a *state.App, h *Host, srcPath string, fromBubble bool, sessionID string) {
-	openAnnotate(a, h, srcPath, fromBubble, sessionID)
+func Open(h *Host, srcPath string, fromBubble bool, sessionID string) {
+	openAnnotate(h, srcPath, fromBubble, sessionID)
 }
 
 // OpenWithCallback 读取目标图片并打开标注模态浮层，完成时把合成 PNG 直接交回 onAttach 而非回填对话输入框。
-func OpenWithCallback(a *state.App, h *Host, srcPath, sessionID string, onAttach func(rawPNG []byte)) {
-	openAnnotateWithCallback(a, h, srcPath, sessionID, onAttach)
+func OpenWithCallback(h *Host, srcPath, sessionID string, onAttach func(rawPNG []byte)) {
+	openAnnotateWithCallback(h, srcPath, sessionID, onAttach)
 }
 
 // CommitInsertToComposer 将当前标注合成导出 PNG，并以「标注图.png」回填至输入框附件。
-func CommitInsertToComposer(a *state.App, h *Host, m locales.Messages) error {
-	return commitInsertToComposer(a, h, m)
+func CommitInsertToComposer(h *Host, m locales.Messages) error {
+	return commitInsertToComposer(h, m)
 }
 
 // CommitSaveOriginal 将标注合成 PNG 原子覆盖保存回原文件路径（仅气泡外本地文件）。
-func CommitSaveOriginal(a *state.App, h *Host, m locales.Messages) error {
-	return commitSaveOriginal(a, h, m)
+func CommitSaveOriginal(h *Host, m locales.Messages) error {
+	return commitSaveOriginal(h, m)
 }
 
 // CommitSaveAs 导出合成 PNG 并通过系统另存为对话框原子写盘。
-func CommitSaveAs(a *state.App, h *Host, m locales.Messages) error {
-	return commitSaveAs(a, h, m)
+func CommitSaveAs(h *Host, m locales.Messages) error {
+	return commitSaveAs(h, m)
 }
 
 // BuildOverlay 渲染全屏深色标注模态浮层（严禁同时检查 PressedOutside 与 backdrop.Pressed）。
-func BuildOverlay(a *state.App, h *Host) {
-	buildOverlay(a, h)
+func BuildOverlay(h *Host) {
+	buildOverlay(h)
 }

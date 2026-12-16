@@ -24,14 +24,26 @@ type fakeWakeupsBackend struct {
 	tasks           map[string]pluginapi.ScheduledTask
 	sessionStatuses map[string]pluginapi.ScheduledTaskSessionStatus
 	order           []string
+	dueTaskIDs      map[string]bool
+	validateSave    func(pluginapi.ScheduledTask) error
+	listCalls       int
+	failNextLists   int
+	skipNextRunFill bool
 	onCall          chan string
+}
+
+func (b *fakeWakeupsBackend) listCallCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.listCalls
 }
 
 func newFakeWakeupsBackend(now time.Time, initial ...pluginapi.ScheduledTask) *fakeWakeupsBackend {
 	b := &fakeWakeupsBackend{
-		now:    now,
-		tasks:  make(map[string]pluginapi.ScheduledTask, len(initial)),
-		onCall: make(chan string, 64),
+		now:        now,
+		tasks:      make(map[string]pluginapi.ScheduledTask, len(initial)),
+		dueTaskIDs: make(map[string]bool),
+		onCall:     make(chan string, 64),
 	}
 	for _, item := range initial {
 		b.tasks[item.ID] = item
@@ -49,6 +61,29 @@ func (b *fakeWakeupsBackend) setTask(task pluginapi.ScheduledTask) {
 	b.tasks[task.ID] = task
 }
 
+func (b *fakeWakeupsBackend) markDue(ids ...string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, id := range ids {
+		b.dueTaskIDs[id] = true
+	}
+}
+
+func (b *fakeWakeupsBackend) withHostNextRunLocked(item pluginapi.ScheduledTask) pluginapi.ScheduledTask {
+	if b.skipNextRunFill {
+		return item
+	}
+	if !item.Enabled {
+		item.NextRunAt = 0
+		return item
+	}
+	if item.NextRunAt <= 0 {
+		// 测试桩只回填固定未来时间戳，用于验证插件原样透传而非本地推算。
+		item.NextRunAt = b.now.Add(47 * time.Minute).UnixMilli()
+	}
+	return item
+}
+
 func (b *fakeWakeupsBackend) snapshotLocked() ([]pluginapi.ScheduledTask, int) {
 	out := make([]pluginapi.ScheduledTask, 0, len(b.order))
 	unseen := 0
@@ -60,7 +95,7 @@ func (b *fakeWakeupsBackend) snapshotLocked() ([]pluginapi.ScheduledTask, int) {
 		if item.UnseenFailure {
 			unseen++
 		}
-		out = append(out, item)
+		out = append(out, b.withHostNextRunLocked(item))
 	}
 	return out, unseen
 }
@@ -78,6 +113,11 @@ func (b *fakeWakeupsBackend) handle(_ context.Context, req pluginapi.CapabilityR
 
 	switch req.Action {
 	case pluginapi.WakeupActionList:
+		b.listCalls++
+		if b.failNextLists > 0 {
+			b.failNextLists--
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "injected startup list failure")
+		}
 		var in pluginapi.ScheduledTaskListRequest
 		if err := json.Unmarshal(req.Payload, &in); err != nil || in.Scope != pluginapi.WakeupScopeTasks {
 			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "list requires scope=tasks")
@@ -109,6 +149,7 @@ func (b *fakeWakeupsBackend) handle(_ context.Context, req pluginapi.CapabilityR
 			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeNotFound, "task not found")
 		}
 		delete(b.tasks, in.TaskID)
+		delete(b.dueTaskIDs, in.TaskID)
 		b.order = slices.DeleteFunc(b.order, func(id string) bool { return id == in.TaskID })
 		return encodeCapJSON(pluginapi.ScheduledTaskRemoveResponse{OK: true, TaskID: in.TaskID})
 
@@ -129,15 +170,19 @@ func (b *fakeWakeupsBackend) handle(_ context.Context, req pluginapi.CapabilityR
 		cur.LastError = ""
 		cur.UpdatedAt = b.now.UnixMilli()
 		b.tasks[cur.ID] = cur
-		return encodeCapJSON(pluginapi.ScheduledTaskRunNowResponse{Task: cur, SessionID: sid})
+		return encodeCapJSON(pluginapi.ScheduledTaskRunNowResponse{Task: b.withHostNextRunLocked(cur), SessionID: sid})
 
 	case pluginapi.WakeupActionCheckDue:
 		triggered := 0
 		for _, id := range b.order {
-			cur := b.tasks[id]
-			if !WasMissedSince(cur, b.now) {
+			if !b.dueTaskIDs[id] {
 				continue
 			}
+			cur, ok := b.tasks[id]
+			if !ok || !cur.Enabled {
+				continue
+			}
+			delete(b.dueTaskIDs, id)
 			b.sessSeq++
 			cur.LastRunAt = b.now.UnixMilli()
 			cur.LastSessionID = fmt.Sprintf("sess-due-%d", b.sessSeq)
@@ -187,7 +232,7 @@ func (b *fakeWakeupsBackend) handleSaveLocked(payload json.RawMessage) (pluginap
 			b.tasks[cur.ID] = cur
 			marked = 1
 		}
-		return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: cur, MarkedCount: marked})
+		return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: b.withHostNextRunLocked(cur), MarkedCount: marked})
 	}
 	if in.ToggleEnabled != nil {
 		cur, ok := b.tasks[in.Task.ID]
@@ -197,11 +242,13 @@ func (b *fakeWakeupsBackend) handleSaveLocked(payload json.RawMessage) (pluginap
 		cur.Enabled = *in.ToggleEnabled
 		cur.UpdatedAt = b.now.UnixMilli()
 		b.tasks[cur.ID] = cur
-		return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: cur})
+		return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: b.withHostNextRunLocked(cur)})
 	}
 	task := in.Task
-	if err := ValidateScheduledTask(&task); err != nil {
-		return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
+	if b.validateSave != nil {
+		if err := b.validateSave(task); err != nil {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
+		}
 	}
 	nowMs := b.now.UnixMilli()
 	if task.ID == "" {
@@ -211,7 +258,7 @@ func (b *fakeWakeupsBackend) handleSaveLocked(payload json.RawMessage) (pluginap
 		task.UpdatedAt = nowMs
 		b.tasks[task.ID] = task
 		b.order = append(b.order, task.ID)
-		return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: task})
+		return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: b.withHostNextRunLocked(task)})
 	}
 	prev, exists := b.tasks[task.ID]
 	if !exists {
@@ -219,7 +266,7 @@ func (b *fakeWakeupsBackend) handleSaveLocked(payload json.RawMessage) (pluginap
 		task.UpdatedAt = nowMs
 		b.tasks[task.ID] = task
 		b.order = append(b.order, task.ID)
-		return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: task})
+		return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: b.withHostNextRunLocked(task)})
 	}
 	prev.Name = task.Name
 	prev.Prompt = task.Prompt
@@ -231,7 +278,7 @@ func (b *fakeWakeupsBackend) handleSaveLocked(payload json.RawMessage) (pluginap
 	prev.IntervalMinutes = task.IntervalMinutes
 	prev.UpdatedAt = nowMs
 	b.tasks[prev.ID] = prev
-	return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: prev})
+	return encodeCapJSON(pluginapi.ScheduledTaskSaveResponse{Task: b.withHostNextRunLocked(prev)})
 }
 
 func encodeCapJSON(v any) (pluginapi.CapabilityResult, error) {
@@ -242,10 +289,9 @@ func encodeCapJSON(v any) (pluginapi.CapabilityResult, error) {
 	return pluginapi.CapabilityResult{Data: raw}, nil
 }
 
-func newTestHarness(t *testing.T, now time.Time, backend *fakeWakeupsBackend, extraOpts ...plugintest.Option) *plugintest.Harness {
+func newTestHarness(t *testing.T, _ time.Time, backend *fakeWakeupsBackend, extraOpts ...plugintest.Option) *plugintest.Harness {
 	t.Helper()
-	loc := now.Location()
-	srv, _ := newServerWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
+	srv, _ := NewServer(pluginapi.Identity{})
 	opts := []plugintest.Option{
 		plugintest.WithCapabilities(
 			pluginapi.CapWakeupsSchedule,

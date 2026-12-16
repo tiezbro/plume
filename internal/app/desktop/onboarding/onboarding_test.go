@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	"plume/internal/ui/engines/backdrop/liquidglass"
 )
 
@@ -14,43 +14,48 @@ func TestShouldAutoShowRules(t *testing.T) {
 	t.Setenv("PLUME_SHOW_ONBOARDING", "")
 	t.Setenv("PLUME_SKIP_ONBOARDING", "")
 
-	if !ShouldAutoShow(state.Preferences{OnboardingCompleted: false}) {
+	if !ShouldAutoShow(false) {
 		t.Fatal("首次未完成开始页时应自动显示")
 	}
-	if ShouldAutoShow(state.Preferences{OnboardingCompleted: true}) {
+	if ShouldAutoShow(true) {
 		t.Fatal("已完成开始页后默认不应再次显示")
 	}
 
 	t.Setenv("PLUME_SHOW_ONBOARDING", "1")
-	if !ShouldAutoShow(state.Preferences{OnboardingCompleted: true}) {
+	if !ShouldAutoShow(true) {
 		t.Fatal("设置 PLUME_SHOW_ONBOARDING=1 时应强制显示")
 	}
 
 	t.Setenv("PLUME_SHOW_ONBOARDING", "")
 	t.Setenv("PLUME_SKIP_ONBOARDING", "true")
-	if ShouldAutoShow(state.Preferences{OnboardingCompleted: false}) {
+	if ShouldAutoShow(false) {
 		t.Fatal("设置 PLUME_SKIP_ONBOARDING=true 时应跳过显示")
 	}
 }
 
 func TestPureLiquidGlassLaunchFlowAndShortcutsRestore(t *testing.T) {
 	now := time.Date(2026, 12, 6, 13, 0, 0, 0, time.UTC)
-	app := &state.App{Prefs: state.DefaultPreferences()}
-	var st State
-	Open(app, &st, now)
-	if !app.MainWindow().OnboardingOpen || st.Phase != PhaseLaunch {
-		t.Fatalf("Open 应直接进入 PhaseLaunch: open=%v phase=%v", app.MainWindow().OnboardingOpen, st.Phase)
-	}
-
+	var signals kit.UISignals
+	open := false
+	completed := false
 	shortcutsSuspended := true
 	host := &Host{
+		Signals:                     &signals,
 		SetGlobalShortcutsSuspended: func(s bool) { shortcutsSuspended = s },
+		IsOpen:                      func() bool { return open },
+		SetOpen:                     func(v bool) { open = v },
+		CompleteOnboarding:          func() { completed = true },
+	}
+	var st State
+	Open(host, &st, now)
+	if !open || st.Phase != PhaseLaunch {
+		t.Fatalf("Open 应直接进入 PhaseLaunch: open=%v phase=%v", open, st.Phase)
 	}
 
 	var ctx *ui.Context
 	tester := ui.NewTester(func() {
 		ctx = ui.Current()
-		BuildOnboardingLayer(app, host, &st)
+		BuildOnboardingLayer(host, &st)
 	}, 1160, 740)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
@@ -73,15 +78,15 @@ func TestPureLiquidGlassLaunchFlowAndShortcutsRestore(t *testing.T) {
 	for range 260 {
 		tester.Advance(25 * time.Millisecond)
 		tester.Frame()
-		if !IsActive(app, &st) {
+		if !IsActive(host, &st) {
 			break
 		}
 	}
-	if IsActive(app, &st) {
-		t.Fatalf("滑块确认与波面转场完成后开始页应退出: open=%v wave=%v slide=%v", app.MainWindow().OnboardingOpen, st.Wave.Active, st.Slide.Phase)
+	if IsActive(host, &st) {
+		t.Fatalf("滑块确认与波面转场完成后开始页应退出: open=%v wave=%v slide=%v", open, st.Wave.Active, st.Slide.Phase)
 	}
-	if !app.Prefs.OnboardingCompleted {
-		t.Fatal("完成开始页后应持久化 Prefs.OnboardingCompleted=true")
+	if !completed {
+		t.Fatal("完成开始页后应触发 CompleteOnboarding 回调")
 	}
 	if shortcutsSuspended {
 		t.Fatal("开始页关闭后应恢复全局热键挂起状态为 false")
@@ -96,13 +101,21 @@ func TestPureLiquidGlassLaunchFlowAndShortcutsRestore(t *testing.T) {
 }
 
 func TestReducedMotionAndNarrowViewportLaunch(t *testing.T) {
-	app := &state.App{Prefs: state.DefaultPreferences()}
-	app.Prefs.ReduceMotion = "on"
+	var signals kit.UISignals
+	open := false
+	completed := false
+	host := &Host{
+		Signals:            &signals,
+		WatchReduceMotion:  func() bool { return true },
+		IsOpen:             func() bool { return open },
+		SetOpen:            func(v bool) { open = v },
+		CompleteOnboarding: func() { completed = true },
+	}
 	var st State
-	Open(app, &st, time.Date(2026, 12, 6, 13, 0, 0, 0, time.UTC))
+	Open(host, &st, time.Date(2026, 12, 6, 13, 0, 0, 0, time.UTC))
 
 	tester := ui.NewTester(func() {
-		BuildOnboardingLayer(app, &Host{}, &st)
+		BuildOnboardingLayer(host, &st)
 	}, 760, 500)
 	tester.SetDark(true)
 	tester.SetLocale("en")
@@ -120,12 +133,12 @@ func TestReducedMotionAndNarrowViewportLaunch(t *testing.T) {
 	for range 40 {
 		tester.Advance(25 * time.Millisecond)
 		tester.Frame()
-		if !IsActive(app, &st) {
+		if !IsActive(host, &st) {
 			break
 		}
 	}
-	if IsActive(app, &st) || !app.Prefs.OnboardingCompleted {
-		t.Fatalf("减弱动效模式下自动滑入应快速完成进入主界面: active=%v completed=%v", IsActive(app, &st), app.Prefs.OnboardingCompleted)
+	if IsActive(host, &st) || !completed {
+		t.Fatalf("减弱动效模式下自动滑入应快速完成进入主界面: active=%v completed=%v", IsActive(host, &st), completed)
 	}
 	assertNoReactiveViolations(t, tester)
 }

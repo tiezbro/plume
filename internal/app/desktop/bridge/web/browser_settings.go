@@ -1,13 +1,11 @@
 // browser_settings.go 实现内置浏览器配置的零互斥锁原子存储 BrowserSettingsStore，
-// 保持与 plugins-data/plume.browser/browser.json 的无损兼容，并提供书签、起始页应用、自定义搜索引擎与 Chrome Profile 发现。
+// 持久化至 plugins-data/plume.browser/browser.json，并提供起始页应用、自定义搜索引擎与 Chrome Profile 发现。
 package web
 
 import (
 	"cmp"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,7 +18,6 @@ import (
 
 const (
 	browserSettingsFileName = "browser.json"
-	maxBookmarkCount        = 200
 	defaultSearchEngineID   = browserdata.DefaultSearchEngineID
 	customSearchEngineID    = browserdata.CustomSearchEngineID
 	defaultCustomSearchTmpl = browserdata.DefaultCustomSearchTmpl
@@ -39,14 +36,13 @@ func SearchEngineLabel(id string) string { return browserdata.SearchEngineLabel(
 // BuiltinZoomPresets 返回内置浏览器设置页可选的默认缩放比例挡位。
 func BuiltinZoomPresets() []float64 { return browserdata.BuiltinZoomPresets() }
 
-// BrowserSettings 是 plume.browser 的持久化配置结构（JSON 字段与历史 browser.json 完全兼容）。
+// BrowserSettings 是内置浏览器宿主级持久化配置结构（落盘至 browser.json）。
 type BrowserSettings struct {
 	DefaultOpenLinks    bool                 `json:"defaultOpenLinks"`
 	DefaultZoom         float64              `json:"defaultZoom,omitempty"`
 	SearchEngine        string               `json:"searchEngine"`
 	CustomSearchURL     string               `json:"customSearchUrl,omitempty"`
 	CustomSearchEngines []SearchEnginePreset `json:"customSearchEngines,omitempty"`
-	Bookmarks           []Bookmark           `json:"bookmarks,omitempty"`
 	StartPage           StartPageConfig      `json:"startPage,omitempty"`
 	ChromeCookieSync    bool                 `json:"chromeCookieSync"`
 	ChromeSyncConfirmed bool                 `json:"chromeSyncConfirmed,omitempty"`
@@ -66,9 +62,6 @@ func DefaultBrowserSettings() BrowserSettings {
 
 func cloneBrowserSettings(src BrowserSettings) BrowserSettings {
 	cp := src
-	if len(src.Bookmarks) > 0 {
-		cp.Bookmarks = append([]Bookmark(nil), src.Bookmarks...)
-	}
 	if len(src.CustomSearchEngines) > 0 {
 		cp.CustomSearchEngines = append([]SearchEnginePreset(nil), src.CustomSearchEngines...)
 	}
@@ -118,7 +111,6 @@ func (s BrowserSettings) Normalize() BrowserSettings {
 	if out.ChromeProfile != "" && !isSafeChromeProfileDir(out.ChromeProfile) {
 		out.ChromeProfile = ""
 	}
-	out.Bookmarks = browserdata.NormalizeBookmarks(out.Bookmarks, maxBookmarkCount)
 	out.StartPage = out.StartPage.Normalize()
 	return out
 }
@@ -252,80 +244,6 @@ func (s *BrowserSettingsStore) Update(fn func(*BrowserSettings)) (BrowserSetting
 		(*cbPtr)(next)
 	}
 	return next, nil
-}
-
-// AddBookmark 新增或更新一条书签（按 URL 忽略大小写去重，仅放行 http/https）。
-func (s *BrowserSettingsStore) AddBookmark(title, rawURL string) (BrowserSettings, error) {
-	u := strings.TrimSpace(rawURL)
-	if u == "" {
-		return s.Get(), errors.New("browser: empty bookmark url")
-	}
-	parsed, err := url.Parse(u)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Hostname() == "" {
-		return s.Get(), errors.New("browser: bookmark url must use http or https with non-empty host")
-	}
-	t := strings.TrimSpace(title)
-	return s.Update(func(st *BrowserSettings) {
-		for i := range st.Bookmarks {
-			if strings.EqualFold(st.Bookmarks[i].URL, u) {
-				if t != "" {
-					st.Bookmarks[i].Title = t
-				}
-				return
-			}
-		}
-		st.Bookmarks = append(st.Bookmarks, Bookmark{
-			ID: fmt.Sprintf("bm-%d", len(st.Bookmarks)+1), Title: cmp.Or(t, u), URL: u,
-		})
-	})
-}
-
-// RemoveBookmark 按 ID 或 URL 删除书签。
-func (s *BrowserSettingsStore) RemoveBookmark(idOrURL string) (BrowserSettings, error) {
-	key := strings.TrimSpace(idOrURL)
-	return s.Update(func(st *BrowserSettings) {
-		kept := st.Bookmarks[:0]
-		for _, bm := range st.Bookmarks {
-			if bm.ID == key || strings.EqualFold(bm.URL, key) {
-				continue
-			}
-			kept = append(kept, bm)
-		}
-		st.Bookmarks = kept
-	})
-}
-
-// HasBookmark 报告给定 URL 是否已收藏。
-func (s *BrowserSettingsStore) HasBookmark(rawURL string) bool {
-	u := strings.TrimSpace(rawURL)
-	if u == "" {
-		return false
-	}
-	for _, bm := range s.Get().Bookmarks {
-		if strings.EqualFold(bm.URL, u) {
-			return true
-		}
-	}
-	return false
-}
-
-// MatchBookmarks 按标题或 URL 子串检索书签。
-func (s *BrowserSettingsStore) MatchBookmarks(query string, limit int) []Bookmark {
-	if limit <= 0 {
-		limit = 6
-	}
-	q := strings.ToLower(strings.TrimSpace(query))
-	all := s.Get().Bookmarks
-	out := make([]Bookmark, 0, min(limit, len(all)))
-	for _, bm := range all {
-		if q == "" || strings.Contains(strings.ToLower(bm.Title), q) || strings.Contains(strings.ToLower(bm.URL), q) {
-			out = append(out, bm)
-			if len(out) >= limit {
-				break
-			}
-		}
-	}
-	return out
 }
 
 // SaveStartPageApp 新增或更新起始页快速导航应用并原子落盘。
@@ -630,4 +548,44 @@ func pickActiveChromeProfile(lastUsed string, lastActive []string, profiles []Ch
 		return lastUsed
 	}
 	return "Default"
+}
+
+func sameCookiePayload(a, b SyncCookie) bool {
+	return a.Value == b.Value &&
+		a.Secure == b.Secure &&
+		a.HTTPOnly == b.HTTPOnly &&
+		a.SameSite == b.SameSite &&
+		a.Expires.Unix() == b.Expires.Unix()
+}
+
+// errSkipInvalidCookie 标识单条 Chrome Cookie 因属性或格式不被目标 WebView 接受而跳过，不触发整条同步链路暂停。
+var errSkipInvalidCookie = errors.New("browser: skip incompatible cookie")
+
+func normalizeSetCookieErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.HasPrefix(msg, "mygo: cookies: invalid ") ||
+		strings.HasPrefix(msg, "mygo: cookies: Set could not construct NSHTTPCookie") ||
+		strings.HasPrefix(msg, "mygo: cookies: Set made NSHTTPCookie ") {
+		return errSkipInvalidCookie
+	}
+	return err
+}
+
+func redactSyncError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, ErrFDARequired) {
+		return ErrFDARequired.Error()
+	}
+	if errors.Is(err, ErrChromeSyncUnsupported) {
+		return ErrChromeSyncUnsupported.Error()
+	}
+	if errors.Is(err, ErrKeychainUnavailable) {
+		return ErrKeychainUnavailable.Error()
+	}
+	return "Chrome cookie sync failed"
 }

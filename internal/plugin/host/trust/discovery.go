@@ -189,8 +189,7 @@ func inspectPluginDir(
 	}
 
 	verified, verifyErr := verifier.verifyForOriginWithTarget(origin, dirPath, rawManifest, sigBytes, policy, target)
-	pendingTrust := verifyErr != nil && IsLocalTrustPendingErr(verifyErr)
-	if verifyErr != nil && !pendingTrust {
+	if verifyErr != nil {
 		cand.DisabledCode = CodeFromErr(verifyErr, pluginapi.CodeUntrusted)
 		cand.DisabledReason = verifyErr.Error()
 		return cand
@@ -229,18 +228,8 @@ func inspectPluginDir(
 	cand.KeyID = verified.KeyID
 	cand.Unsigned = verified.Unsigned
 	cand.LocalTrusted = verified.LocalTrusted
-	cand.LocalDevMode = verified.LocalDevMode
 	cand.ReservedPlumeAuthorized = verified.ReservedPlumeAuthorized
-	cand.Execution = verified.Execution
-	cand.TrustSource = verified.TrustSource
-	cand.DirectAuthorized = verified.DirectAuthorized
 	cand.Generation = buildGeneration(verified.ManifestSHA256, verified.ArtifactSHA256, verified.UIAssetsDigest)
-
-	if pendingTrust {
-		cand.LocalTrustPending = true
-		cand.DisabledCode = CodeFromErr(verifyErr, pluginapi.CodeUntrusted)
-		cand.DisabledReason = verifyErr.Error()
-	}
 	return cand
 }
 

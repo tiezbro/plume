@@ -433,7 +433,7 @@ func TestRailMetersDeduplicatedAutoMountAndRemount(t *testing.T) {
 	}
 
 	// 插件重启清理挂载态后，下次读取 RailMeters 应自动重挂。
-	mgr.ClearNativeMounts("com.plumeai.acp")
+	mgr.ClearNativeMounts("com.plumeai.acp", 0, 0)
 	_ = adapter.RailMeters()
 	select {
 	case req := <-rt.mountCh:

@@ -3,7 +3,6 @@ package extproviders
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"time"
 
@@ -26,37 +25,10 @@ type EngineInvoker interface {
 	CancelEngineTurn(pluginID string, body pluginapi.EngineTurnCancelBody) error
 }
 
-// EnginePluginMeta 描述外部引擎插件的版本、清单摘要与 process.stdio 可执行文件探测提示。
-// 用于计算 (pluginID, version, manifestSHA256, cliBinaryStatDigest) 磁盘缓存失效指纹。
+// EnginePluginMeta 描述外部引擎插件的版本与清单摘要，用于安装期磁盘缓存指纹比对。
 type EnginePluginMeta struct {
 	Version        string
 	ManifestSHA256 string
-	Binaries       []string
-	SearchHints    []pluginapi.BinarySearchHint
-}
-
-// EnginePluginMetaFromCapabilities 从插件清单版本、摘要及能力声明中提取 process.stdio 二进制与搜索提示元数据。
-func EnginePluginMetaFromCapabilities(version, manifestSHA256 string, caps []pluginapi.CapabilityGrant) EnginePluginMeta {
-	meta := EnginePluginMeta{
-		Version:        strings.TrimSpace(version),
-		ManifestSHA256: strings.TrimSpace(manifestSHA256),
-	}
-	for _, g := range caps {
-		if g.Name != pluginapi.CapProcessStdio {
-			continue
-		}
-		meta.Binaries = slices.Clone(g.Binaries)
-		meta.SearchHints = slices.Clone(g.SearchHints)
-		break
-	}
-	return normalizeEnginePluginMeta(meta)
-}
-
-func (m EnginePluginMeta) equal(o EnginePluginMeta) bool {
-	return m.Version == o.Version &&
-		m.ManifestSHA256 == o.ManifestSHA256 &&
-		slices.Equal(m.Binaries, o.Binaries) &&
-		slices.Equal(m.SearchHints, o.SearchHints)
 }
 
 // AgentStatus 描述已注册智能体引擎当前的目录就绪状态。

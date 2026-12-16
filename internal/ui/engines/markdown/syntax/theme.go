@@ -49,7 +49,7 @@ type Theme struct {
 	// their size in ems: 0.875.
 	Code, CodeBackground Color
 	CodeSize             float32
-	// CodePaddingX pads inline code backgrounds in DIPs. 默认 0：MyGo 绘制带 Radius 的 Span 背景已自带约 3px 胶囊留白，非零值会触发 O(lines^2) 逐行重排。
+	// CodePaddingX sets horizontal padding inside inline code backgrounds in DIPs (default 0 uses MyGo's small auto overhang).
 	CodePaddingX float32
 	// InlineCodeMargin 是行内代码底色与相邻正文的间距（em），零值沿用紧排。
 	InlineCodeMargin float32
@@ -154,8 +154,8 @@ func DefaultTheme(t *ui.Theme) *Theme {
 		Strong:              sp.Text,
 		StrongWeight:        600,
 		Code:                sp.Text,
-		CodeBackground:      sp.Text.Alpha(0.07),
-		CodeSize:            0.875,
+		CodeBackground:      sp.Text.Alpha(0.05),
+		CodeSize:            0.86,
 		CodePaddingX:        0,
 		BlockSpacing:        0.75,
 		ItemSpacing:         0.25,

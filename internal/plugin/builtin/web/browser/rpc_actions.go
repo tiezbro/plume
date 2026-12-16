@@ -1,5 +1,5 @@
 // rpc_actions.go 实现 web_surface.action 全量浏览器交互动作（Omnibox、跨源审批条、
-// 书签切换、视口、元素检视捕获与 Markdown 发送、DevTools、崩溃恢复、外部打开、停止接管与设置入口）。
+// 视口、元素检视捕获与 Markdown 发送、DevTools、崩溃恢复、外部打开、停止接管与设置入口）。
 package browser
 
 import (
@@ -83,9 +83,6 @@ func (p *browserPlugin) rpcAction(
 			"refresh":    true,
 		})
 		return pluginapi.WebSurfaceActionResponse{OK: true, Refresh: true}, nil
-
-	case "toggle_bookmark":
-		return p.handleToggleBookmarkAction(ctx, sessionID, req, host)
 
 	case "set_viewport":
 		width, _ := strconv.Atoi(strings.TrimSpace(req.Params["width"]))
@@ -309,55 +306,6 @@ func (p *browserPlugin) findPendingApprovalMeta(sessionID, approvalID string) (p
 		}
 	}
 	return pluginapi.WebSurfaceApprovalView{}, "", false
-}
-
-func (p *browserPlugin) handleToggleBookmarkAction(
-	ctx context.Context,
-	sessionID string,
-	req pluginapi.WebSurfaceActionRequest,
-	host *pluginsdk.Host,
-) (pluginapi.WebSurfaceActionResponse, error) {
-	targetURL := firstNonEmpty(req.Params["url"], p.resolveTabURL(ctx, host, sessionID, req.ResourceID))
-	if !pluginapi.IsSafeHTTPURL(targetURL) {
-		return pluginapi.WebSurfaceActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "bookmark requires valid http/https URL")
-	}
-	title := firstNonEmpty(req.Params["title"], targetURL)
-
-	curSettings := p.loadCachedSettings(ctx, host)
-	existingKey := ""
-	for _, bm := range curSettings.Bookmarks {
-		if strings.EqualFold(strings.TrimSpace(bm.URL), targetURL) {
-			existingKey = firstNonEmpty(bm.ID, bm.URL)
-			break
-		}
-	}
-
-	var (
-		resp pluginapi.WebBrowserSettingsResponse
-		err  error
-	)
-	if existingKey != "" {
-		resp, err = host.WebBrowser().Settings(ctx, pluginapi.WebBrowserSettingsRequest{
-			Op:           "remove_bookmark",
-			BookmarkKey:  existingKey,
-			GestureToken: strings.TrimSpace(req.GestureToken),
-		})
-	} else {
-		resp, err = host.WebBrowser().Settings(ctx, pluginapi.WebBrowserSettingsRequest{
-			Op: "add_bookmark",
-			Bookmark: &pluginapi.BrowserBookmarkView{
-				Title: sanitizeSingleLine(title, pluginapi.MaxViewShortTextRunes),
-				URL:   targetURL,
-			},
-			GestureToken: strings.TrimSpace(req.GestureToken),
-		})
-	}
-	if err != nil {
-		return pluginapi.WebSurfaceActionResponse{}, err
-	}
-	p.cacheSettings(resp.Settings)
-	_ = p.publishPanelEvent(ctx, host, eventSurfaceSettingsUpdated, map[string]any{"refresh": true})
-	return pluginapi.WebSurfaceActionResponse{OK: true, Refresh: true}, nil
 }
 
 func (p *browserPlugin) handleInspectSendAction(

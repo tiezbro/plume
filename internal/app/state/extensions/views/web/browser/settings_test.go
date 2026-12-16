@@ -19,6 +19,7 @@ import (
 
 type settingsTestHarness struct {
 	state            pluginapi.BrowserSettingsView
+	bookmarks        []browserBookmark
 	settingsCalls    []pluginapi.WebBrowserSettingsRequest
 	linkOpenCalls    []map[string]any
 	gestureCalls     [][2]string
@@ -36,11 +37,11 @@ type settingsTestHarness struct {
 
 func newSettingsTestHarness() *settingsTestHarness {
 	return &settingsTestHarness{
+		bookmarks: []browserBookmark{},
 		state: pluginapi.BrowserSettingsView{
 			DefaultOpenLinks: true,
 			DefaultZoom:      1.0,
 			SearchEngine:     "bing",
-			Bookmarks:        []pluginapi.BrowserBookmarkView{},
 			ChromeProfiles: []pluginapi.BrowserChromeProfileView{
 				{Dir: "Default", DisplayName: "Personal", Active: true, HasCookies: true},
 				{Dir: "Profile 1", DisplayName: "Work", HasCookies: true},
@@ -72,6 +73,8 @@ func (h *settingsTestHarness) makeView(t *testing.T) pluginsurface.View {
 				}
 				h.settingsCalls = append(h.settingsCalls, req)
 				h.handleSettingsCall(t, req, done)
+			case panelRPCBookmarks:
+				h.handleBookmarksCall(t, args, done)
 			case browserSettingsLinkOpenMethod:
 				var body map[string]any
 				_ = json.Unmarshal(args, &body)
@@ -122,7 +125,6 @@ func (h *settingsTestHarness) handleSettingsCall(
 		}
 		if req.Settings != nil {
 			next := *req.Settings
-			next.Bookmarks = append([]pluginapi.BrowserBookmarkView(nil), h.state.Bookmarks...)
 			if len(next.ChromeProfiles) == 0 {
 				next.ChromeProfiles = append([]pluginapi.BrowserChromeProfileView(nil), h.state.ChromeProfiles...)
 			}
@@ -147,24 +149,6 @@ func (h *settingsTestHarness) handleSettingsCall(
 			next.ChromeSyncStatus = status
 			h.state = next
 		}
-		done(settingsTestMustJSON(t, pluginapi.WebBrowserSettingsResponse{Settings: h.state}), nil)
-	case "add_bookmark":
-		if req.Bookmark != nil {
-			bm := *req.Bookmark
-			if bm.ID == "" {
-				bm.ID = fmt.Sprintf("bm-%d", len(h.state.Bookmarks)+1)
-			}
-			h.state.Bookmarks = append(h.state.Bookmarks, bm)
-		}
-		done(settingsTestMustJSON(t, pluginapi.WebBrowserSettingsResponse{Settings: h.state}), nil)
-	case "remove_bookmark":
-		kept := make([]pluginapi.BrowserBookmarkView, 0, len(h.state.Bookmarks))
-		for _, bm := range h.state.Bookmarks {
-			if bm.ID != req.BookmarkKey && bm.URL != req.BookmarkKey {
-				kept = append(kept, bm)
-			}
-		}
-		h.state.Bookmarks = kept
 		done(settingsTestMustJSON(t, pluginapi.WebBrowserSettingsResponse{Settings: h.state}), nil)
 	case "sync_chrome":
 		if h.nextSyncErr != nil {
@@ -195,6 +179,46 @@ func (h *settingsTestHarness) handleSettingsCall(
 	default:
 		done(nil, fmt.Errorf("unsupported op %q", req.Op))
 	}
+}
+
+func (h *settingsTestHarness) handleBookmarksCall(
+	t *testing.T,
+	args json.RawMessage,
+	done func(json.RawMessage, error),
+) {
+	t.Helper()
+	var req struct {
+		Op          string           `json:"op"`
+		Bookmark    *browserBookmark `json:"bookmark,omitempty"`
+		BookmarkKey string           `json:"bookmarkKey,omitempty"`
+	}
+	if err := json.Unmarshal(args, &req); err != nil {
+		done(nil, err)
+		return
+	}
+	switch req.Op {
+	case "list":
+	case "add":
+		if req.Bookmark != nil {
+			bm := *req.Bookmark
+			if bm.ID == "" {
+				bm.ID = fmt.Sprintf("bm-%d", len(h.bookmarks)+1)
+			}
+			h.bookmarks = append(h.bookmarks, bm)
+		}
+	case "remove":
+		kept := make([]browserBookmark, 0, len(h.bookmarks))
+		for _, bm := range h.bookmarks {
+			if bm.ID != req.BookmarkKey && bm.URL != req.BookmarkKey {
+				kept = append(kept, bm)
+			}
+		}
+		h.bookmarks = kept
+	default:
+		done(nil, fmt.Errorf("unsupported bookmarks op %q", req.Op))
+		return
+	}
+	done(settingsTestMustJSON(t, map[string]any{"bookmarks": h.bookmarks}), nil)
 }
 
 func (h *settingsTestHarness) emitUpdated() {
@@ -358,8 +382,8 @@ func TestBrowserSettingsBookmarksAddValidateJumpRemoveAndDraftProtection(t *test
 		t.Fatalf("click add bookmark failed: %v", err)
 	}
 	tt.Frame()
-	if len(h.state.Bookmarks) != 0 {
-		t.Fatalf("unsafe bookmark URL must be rejected, got %+v", h.state.Bookmarks)
+	if len(h.bookmarks) != 0 {
+		t.Fatalf("unsafe bookmark URL must be rejected, got %+v", h.bookmarks)
 	}
 
 	// 2. 修正为合法网址后添加成功并清空输入草稿。
@@ -370,8 +394,8 @@ func TestBrowserSettingsBookmarksAddValidateJumpRemoveAndDraftProtection(t *test
 	tt.Type("https://go.dev/doc/")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if len(h.state.Bookmarks) != 1 || h.state.Bookmarks[0].Title != "Go Docs" {
-		t.Fatalf("expected bookmark added, got %+v", h.state.Bookmarks)
+	if len(h.bookmarks) != 1 || h.bookmarks[0].Title != "Go Docs" {
+		t.Fatalf("expected bookmark added, got %+v", h.bookmarks)
 	}
 
 	// 3. 点击书签行触发带手势令牌的 link.open 跳转，且 link.open 返回 Error 字段时在通知条显式反馈。
@@ -417,8 +441,8 @@ func TestBrowserSettingsBookmarksAddValidateJumpRemoveAndDraftProtection(t *test
 	// 5. 删除书签后恢复空态文案。
 	settingsTestClickByName(t, tt, mZH.BrowserBookmarkRemove(), ui.RoleButton)
 	tt.Frame()
-	if len(h.state.Bookmarks) != 0 || !tt.HasText(mZH.BrowserBookmarkEmpty()) {
-		t.Fatalf("expected bookmark removed and empty hint shown, bookmarks=%+v texts=%v", h.state.Bookmarks, tt.Texts())
+	if len(h.bookmarks) != 0 || !tt.HasText(mZH.BrowserBookmarkEmpty()) {
+		t.Fatalf("expected bookmark removed and empty hint shown, bookmarks=%+v texts=%v", h.bookmarks, tt.Texts())
 	}
 	assertCleanSettingsSignals(t, tt)
 }
@@ -662,4 +686,116 @@ func TestBrowserSettingsReactiveThemeLocaleUnsupportedAndCleanup(t *testing.T) {
 	if !h.unsubscribed {
 		t.Fatal("expected view cleanup to invoke Subscribe unsubscribe function")
 	}
+}
+
+func TestBrowserSettingsBookmarksAsyncOrderingAndConcurrentAdd(t *testing.T) {
+	h := newSettingsTestHarness()
+	view := h.makeView(t)
+	mZH := locales.In("zh-Hans")
+
+	var deferredList func()
+	var deferredAdd func()
+	baseCall := view.Call
+	view.Call = func(method string, args json.RawMessage, done func(json.RawMessage, error)) {
+		if method == panelRPCBookmarks {
+			var req struct {
+				Op       string           `json:"op"`
+				Bookmark *browserBookmark `json:"bookmark,omitempty"`
+			}
+			if json.Unmarshal(args, &req) == nil {
+				switch req.Op {
+				case "list":
+					if deferredList == nil {
+						deferredList = func() {
+							done(settingsTestMustJSON(t, map[string]any{
+								"version":   1,
+								"bookmarks": []browserBookmark{},
+							}), nil)
+						}
+						return
+					}
+				case "add":
+					if deferredAdd == nil && req.Bookmark != nil {
+						added := *req.Bookmark
+						added.ID = "bm-added"
+						deferredAdd = func() {
+							h.bookmarks = append(h.bookmarks, added)
+							done(settingsTestMustJSON(t, map[string]any{
+								"version":   3,
+								"bookmarks": h.bookmarks,
+							}), nil)
+						}
+						return
+					}
+				}
+			}
+		}
+		baseCall(method, args, done)
+	}
+
+	pal := settingsTestLightPalette()
+	tt := ui.NewTester(func() { theme.With(pal, func() { BuildSettings(view) }) }, 760, 860)
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+	if deferredList == nil {
+		t.Fatal("设置页挂载应发出初始 browser.bookmarks list 请求")
+	}
+
+	// 新版本书签事件先到，随后延迟返回旧 list，不得回退列表。
+	synced := []browserBookmark{{ID: "bm-evt", Title: "Synced Bookmark", URL: "https://synced.example"}}
+	h.bookmarks = append([]browserBookmark(nil), synced...)
+	for _, fn := range h.subs {
+		fn(panelTopicBookmarksUpdated, settingsTestMustJSON(t, map[string]any{
+			"version":   2,
+			"bookmarks": synced,
+		}))
+	}
+	tt.Frame()
+	deferredList()
+	tt.Frame()
+	if !tt.HasText("Synced Bookmark") {
+		t.Fatalf("过期 list 响应不应覆盖事件推送的新书签，texts=%v", tt.Texts())
+	}
+
+	// 发起 add 写操作期间若收到并发事件，不得打断写操作回调与草稿清空。
+	if err := tt.Click(mZH.BrowserBookmarkTitlePlaceholder()); err != nil {
+		t.Fatalf("focus bookmark title failed: %v", err)
+	}
+	tt.Type("My Doc")
+	if err := tt.Click(mZH.BrowserBookmarkUrlPlaceholder()); err != nil {
+		t.Fatalf("focus bookmark url failed: %v", err)
+	}
+	tt.Type("https://doc.example")
+	tt.Frame()
+	if err := tt.Click(mZH.BrowserBookmarkAdd()); err != nil {
+		t.Fatalf("click add bookmark failed: %v", err)
+	}
+	tt.Frame()
+	if deferredAdd == nil {
+		t.Fatal("点击添加按钮应发出 browser.bookmarks add 请求")
+	}
+
+	for _, fn := range h.subs {
+		fn(panelTopicBookmarksUpdated, settingsTestMustJSON(t, map[string]any{
+			"version":   2,
+			"bookmarks": synced,
+		}))
+	}
+	tt.Frame()
+	deferredAdd()
+	tt.Frame()
+
+	if !tt.HasText("My Doc") || !tt.HasText("Synced Bookmark") {
+		t.Fatalf("并发事件不应打断在途 add 写操作回写，texts=%v", tt.Texts())
+	}
+	// add 回调完成后再次点添加应因草稿已清空而触发 URL 校验错误，不会重复提交。
+	if err := tt.Click(mZH.BrowserBookmarkAdd()); err != nil {
+		t.Fatalf("click add bookmark after clear failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(mZH.BrowserSettingsInvalidBookmarkUrl()) {
+		t.Fatalf("add 成功后应已清空输入框草稿，texts=%v", tt.Texts())
+	}
+	assertCleanSettingsSignals(t, tt)
 }

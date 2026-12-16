@@ -79,7 +79,7 @@ func TestEnsureNativeSlotMountedExponentialBackoffAndReset(t *testing.T) {
 	}
 
 	// 3. 换代或 ClearNativeMounts 必须立即清零冷却，允许即刻重新挂载。
-	mgr.ClearNativeMounts("com.demo.quote")
+	mgr.ClearNativeMounts("com.demo.quote", 0, 0)
 	mountErrMu.Lock()
 	mountErr = nil
 	mountErrMu.Unlock()

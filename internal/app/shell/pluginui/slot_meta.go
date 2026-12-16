@@ -189,10 +189,16 @@ func (m *Manager) updateSlotMeta(pluginID, target string, panelOnly bool, update
 			if trimmedPID != "" {
 				cur.PluginID = trimmedPID
 			}
+			cur.mountSeq = m.st.mountSeq
 			m.st.slotMeta[key] = cur
 			changed = true
 			// 因为读路径会在检测到新版本号后再读 slotMeta，所以在持写锁状态下递增版本号以保证可见性顺序。
 			m.slotMetaVer.Add(1)
+		} else if m.st.mountSeq > cur.mountSeq {
+			if _, exists := m.st.slotMeta[key]; exists {
+				cur.mountSeq = m.st.mountSeq
+				m.st.slotMeta[key] = cur
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -345,6 +351,18 @@ func clearPluginSlotMetaLocked(next *managerState, pluginID string) bool {
 	deleted := false
 	for k, meta := range next.slotMeta {
 		if meta.PluginID == pluginID || strings.HasPrefix(k, externalSlotPrefix+pluginID+":") {
+			delete(next.slotMeta, k)
+			deleted = true
+		}
+	}
+	return deleted
+}
+
+func clearPluginSlotMetaBeforeLocked(next *managerState, pluginID string, maxMountSeq uint64) bool {
+	deleted := false
+	prefix := externalSlotPrefix + pluginID + ":"
+	for k, meta := range next.slotMeta {
+		if (meta.PluginID == pluginID || strings.HasPrefix(k, prefix)) && meta.mountSeq <= maxMountSeq {
 			delete(next.slotMeta, k)
 			deleted = true
 		}

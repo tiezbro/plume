@@ -139,6 +139,7 @@ type app struct {
 	extUI                  *pluginui.ExternalUIAdapter
 	cmdBridge              *externalCommandMentionBridge
 	pluginPersistReady     atomic.Bool
+	closing                atomic.Bool
 	screenHost             *screenhost.Service
 	sshHost                atomic.Pointer[sshhost.Service]
 	webHost                atomic.Pointer[deskweb.Service]
@@ -331,16 +332,27 @@ func (a *app) close() {
 		a.AgentRuntime.ExtensionsHub.CancelAllOAuth()
 		a.SessionList.HoverCard.CancelLoad()
 	}, func() {
-		if a.screenHost != nil {
-			a.screenHost.CloseAll()
-		}
-		a.closeCollabWorktreeServices()
-		if svc := a.sshHost.Load(); svc != nil {
-			svc.Close()
-		}
-		a.closeWebHost()
 		deskwin.CloseAllSessionTerminals(&a.App, &a.desktop.windows)
 	})
+	// 兜底幂等回收设备宿主服务：RT.Close 内已按「插件运行时 → UI 管理器 → 设备服务」顺序执行 ShutdownPlugins，
+	// 此处放在 RT.Close 之后保证未装配 ShutdownPlugins 的精简单测路径也能干净收尾且绝不倒置停机顺序。
+	a.closeDeviceServices()
+}
+
+// closeDeviceServices 幂等回收全部桌面设备宿主服务（全局热键/采集/贴图、协作定时服务、SSH 与 WebView 宿主）。
+func (a *app) closeDeviceServices() {
+	if a == nil {
+		return
+	}
+	a.closing.Store(true)
+	if a.screenHost != nil {
+		a.screenHost.CloseAll()
+	}
+	a.closeCollabWorktreeServices()
+	if svc := a.sshHost.Swap(nil); svc != nil {
+		svc.Close()
+	}
+	a.closeWebHost()
 }
 
 func anthropicModel(gateway magpie.Gateway, modelID string) agent.Model {
@@ -476,48 +488,82 @@ func (a *app) collectSessionStatusSnaps() map[string]pluginruntime.SessionStatus
 }
 
 type webInspectPollerEntry struct {
-	pluginID string
-	cancel   context.CancelFunc
-	done     chan struct{}
-}
-
-func cancelWebInspectEntry(raw any) {
-	if entry, ok := raw.(*webInspectPollerEntry); ok && entry != nil && entry.cancel != nil {
-		entry.cancel()
-	}
+	pluginID    string
+	instanceGen uint64
+	surfaceID   string
+	mountSeq    uint64
+	tabID       string
+	cancel      context.CancelFunc
+	done        chan struct{}
 }
 
 func (a *app) cancelWebInspectPoller(sid string) {
 	if a != nil {
 		if prev, loaded := a.webInspectCancels.LoadAndDelete(sid); loaded {
-			cancelWebInspectEntry(prev)
-		}
-	}
-}
-
-func (a *app) cancelWebInspectPollersByPlugin(pluginID string) {
-	pid := strings.TrimSpace(pluginID)
-	if a == nil || pid == "" {
-		return
-	}
-	a.webInspectCancels.Range(func(k, v any) bool {
-		if entry, ok := v.(*webInspectPollerEntry); ok && entry != nil && entry.pluginID == pid {
-			if a.webInspectCancels.CompareAndDelete(k, v) {
-				cancelWebInspectEntry(v)
+			if cur, ok := webInspectEntryMeta(prev); ok && cur.Cancel != nil {
+				cur.Cancel()
 			}
 		}
-		return true
-	})
+	}
 }
 
-func (a *app) cancelAllWebInspectPollers() {
+func (a *app) cancelWebInspectPollersMatching(match func(turnhost.WebInspectPollerMeta) bool) {
 	if a != nil {
-		a.webInspectCancels.Range(func(k, v any) bool {
-			a.webInspectCancels.Delete(k)
-			cancelWebInspectEntry(v)
-			return true
+		turnhost.CancelWebInspectPollersMatching(&a.webInspectCancels, match, webInspectEntryMeta)
+	}
+}
+
+func webInspectEntryMeta(raw any) (turnhost.WebInspectPollerMeta, bool) {
+	e, ok := raw.(*webInspectPollerEntry)
+	if !ok || e == nil {
+		return turnhost.WebInspectPollerMeta{}, false
+	}
+	return turnhost.WebInspectPollerMeta{
+		PluginID: e.pluginID, InstanceGen: e.instanceGen, SurfaceID: e.surfaceID, MountSeq: e.mountSeq, Cancel: e.cancel,
+	}, true
+}
+func (a *app) cancelWebInspectPollerIfMatching(sid, pluginID string, instanceGen, mountSeq uint64) {
+	if a != nil {
+		turnhost.CancelWebInspectPollerIfMatching(&a.webInspectCancels, sid, pluginID, instanceGen, mountSeq, webInspectEntryMeta)
+	}
+}
+func (a *app) cancelWebInspectPollersByPluginBefore(pluginID string, maxInstanceGen uint64) {
+	if pid := strings.TrimSpace(pluginID); pid != "" {
+		a.cancelWebInspectPollersMatching(func(e turnhost.WebInspectPollerMeta) bool {
+			return e.PluginID == pid && e.InstanceGen <= maxInstanceGen
 		})
 	}
+}
+func (a *app) cancelWebInspectPollersByInstance(pluginID string, instanceGen uint64) {
+	if pid := strings.TrimSpace(pluginID); pid != "" && instanceGen > 0 {
+		a.cancelWebInspectPollersMatching(func(e turnhost.WebInspectPollerMeta) bool { return e.PluginID == pid && e.InstanceGen == instanceGen })
+	}
+}
+func (a *app) bindWebInspectPoller(sid string, entry *webInspectPollerEntry) bool {
+	rt := a.pluginRT.Load()
+	reg := func() bool {
+		return rt == nil || (entry.instanceGen > 0 &&
+			rt.RegisterInstanceCleanup(entry.pluginID, entry.instanceGen, "web.inspect:"+sid, func() {
+				a.cancelWebInspectPollersByInstance(entry.pluginID, entry.instanceGen)
+			}))
+	}
+	if !reg() {
+		return abortWebInspectEntry(entry)
+	}
+	if !turnhost.CompareAndInstallWebInspectPoller(&a.webInspectCancels, sid, entry, webInspectEntryMeta) {
+		return abortWebInspectEntry(entry)
+	}
+	if !reg() {
+		a.webInspectCancels.CompareAndDelete(sid, entry)
+		return abortWebInspectEntry(entry)
+	}
+	return true
+}
+func (a *app) cancelWebInspectPollersBySurface(surfaceIDs ...string) {
+	a.cancelWebInspectPollersMatching(func(e turnhost.WebInspectPollerMeta) bool { return slices.Contains(surfaceIDs, e.SurfaceID) })
+}
+func (a *app) cancelAllWebInspectPollers() {
+	a.cancelWebInspectPollersMatching(func(turnhost.WebInspectPollerMeta) bool { return true })
 }
 
 func (a *app) pushErrorToast(msg string) {
@@ -560,76 +606,28 @@ func (a *app) pickUsageExportDir(done func(string, error)) {
 	}
 }
 
-func (a *app) scheduledSessionLiveStateOnUI(sid string) (running, waiting bool) {
+func (a *app) isScheduledSessionTracked(sid string) bool {
 	if a == nil || sid == "" {
+		return false
+	}
+	_, tracked := a.scheduledRunning.Load(sid)
+	return tracked
+}
+
+func (a *app) scheduledSessionLiveStateOnUI(sid string) (running, waiting bool) {
+	if a == nil {
 		return false, false
 	}
-	hasApproval := func(target string) bool {
-		return chattools.HasPendingApprovalForSession(&a.App, target) || slices.ContainsFunc(a.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool {
-			return pa != nil && (pa.Req.SessionID == target || (pa.HumanReq != nil && pa.HumanReq.SessionID == target))
-		})
-	}
-	waiting, running = hasApproval(sid), a.IsRunning(sid)
-	for _, s := range a.Sessions {
-		if s.ParentSessionID == sid && strings.TrimSpace(s.Owner) == "plume.subagents" {
-			_, tracked := a.scheduledRunning.Load(s.ID)
-			waiting, running = waiting || hasApproval(s.ID), running || a.IsRunning(s.ID) || tracked
-		}
-	}
-	if running || waiting {
-		return running, waiting
-	}
-	if a.RT != nil && a.RT.Collab != nil {
-		if ct := a.RT.Collab.ChildTasks(); ct != nil {
-			if cnt, _ := ct.PendingSummary(sid); cnt > 0 {
-				return true, false
-			}
-		}
-		if a.RT.Collab.Waiters != nil {
-			if cnt, _ := a.RT.Collab.Waiters.PendingSummary(sid); cnt > 0 {
-				return true, false
-			}
-		}
-	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil {
-		for _, job := range a.RT.Ext.BgJobs.List(sid) {
-			st := strings.ToLower(strings.TrimSpace(string(job.Status)))
-			if job.FinishedAt == nil && (st == "running" || st == "stopping") &&
-				!job.Standing && !strings.EqualFold(strings.TrimSpace(string(job.Kind)), "monitor") &&
-				len(job.Advertised) == 0 && !strings.Contains(strings.ToLower(job.Command), "schedule_wakeup") {
-				return true, false
-			}
-		}
-	}
-	return false, false
+	return sessionctl.ScheduledSessionLiveStateOnUI(&a.App, a.isScheduledSessionTracked, sid)
 }
 
 func (a *app) inspectScheduledTaskSessions(ctx context.Context, sessionIDs []string) map[string]pluginapi.ScheduledTaskSessionStatus {
-	if a == nil || a.RT == nil || len(sessionIDs) == 0 {
+	if a == nil {
 		return nil
 	}
-	out := make(map[string]pluginapi.ScheduledTaskSessionStatus, len(sessionIDs))
-	for _, sid := range sessionIDs {
-		_, tracked := a.scheduledRunning.Load(sid)
-		exists := false
-		if a.RT.Data != nil && a.RT.Data.Store != nil {
-			_, err := a.RT.Data.Store.Get(ctx, sid)
-			exists = err == nil
-		}
-		out[sid] = pluginapi.ScheduledTaskSessionStatus{Exists: exists, Running: tracked}
-	}
-	_ = a.RT.CallUI(ctx, func() {
-		for _, sid := range sessionIDs {
-			st := out[sid]
-			_, found := a.FindSession(sid)
-			running, waiting := a.scheduledSessionLiveStateOnUI(sid)
-			st.Exists = st.Exists || found || (a.Views != nil && a.Views[sid] != nil)
-			st.Running = st.Running || running
-			st.WaitingApproval = waiting
-			out[sid] = st
-		}
+	return sessionctl.InspectScheduledSessions(ctx, &a.App, a.isScheduledSessionTracked, sessionIDs, func(err error) {
+		logCollabErr("scheduled inspect sessions", "", err)
 	})
-	return out
 }
 
 func (a *app) runAsyncUI(bg func() func()) bool {

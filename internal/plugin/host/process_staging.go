@@ -1,4 +1,4 @@
-// 外部插件双轨产物与 UIAssets 私有不可变 staging、隔离启动器契约与生命周期常量定义。
+// 外部插件产物与 UIAssets 私有不可变 staging、子进程启动器契约与生命周期常量定义。
 package pluginhost
 
 import (
@@ -86,7 +86,7 @@ type VerifiedImage struct {
 	Size           int64
 }
 
-// LaunchPolicy 描述外部子进程必须满足的最低 OS 隔离策略。
+// LaunchPolicy 描述拉起外部插件独立子进程所需的目录、运行时路径与界面语言。
 type LaunchPolicy struct {
 	PluginID       string
 	Generation     string
@@ -95,30 +95,26 @@ type LaunchPolicy struct {
 	PluginDataDir  string
 	NodeBinaryPath string
 	Locale         string
-	MaxMemoryBytes int64
-	MaxOpenFiles   int
-	AllowNetwork   bool
-	AllowSubprocs  bool
 }
 
-// Child 复用 transport.Child，抽象隔离启动器返回的外部进程及其 stdio 管道与进程树回收接口。
+// Child 复用 transport.Child，抽象启动器返回的外部进程及其 stdio 管道与进程树回收接口。
 type Child = transport.Child
 
-// SandboxLauncher 是宿主启动任何外部插件后端进程的唯一入口。
-type SandboxLauncher interface {
+// ProcessLauncher 是宿主启动任何外部插件后端子进程的唯一入口。
+type ProcessLauncher interface {
 	Available() bool
 	Launch(ctx context.Context, image VerifiedImage, policy LaunchPolicy) (Child, error)
 }
 
-// DenySandboxLauncher 是无可用 OS 隔离后端时的默认拒绝型启动器：一律在启动前拒绝，零 PID。
-type DenySandboxLauncher struct{}
+// DenyProcessLauncher 是未配置可用外部启动器时的默认拒绝型启动器：一律在启动前拒绝，零 PID。
+type DenyProcessLauncher struct{}
 
 // Available 恒返回 false。
-func (DenySandboxLauncher) Available() bool { return false }
+func (DenyProcessLauncher) Available() bool { return false }
 
 // Launch 在执行任何外部指令前返回 isolation_unavailable。
-func (DenySandboxLauncher) Launch(_ context.Context, _ VerifiedImage, _ LaunchPolicy) (Child, error) {
-	return nil, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "OS isolation backend is unavailable")
+func (DenyProcessLauncher) Launch(_ context.Context, _ VerifiedImage, _ LaunchPolicy) (Child, error) {
+	return nil, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "plugin process launcher is unavailable")
 }
 
 // verifyStagedImage 校验私有 staging 中的不可变后端产物与前端 UIAssets 是否仍完好且与预期 SHA-256 一致。
@@ -196,11 +192,13 @@ func stageBackendArtifact(genDir string, runtimeKind pluginapi.RuntimeKind, cand
 		return "", 0, "", pluginapi.NewError(pluginapi.CodeInvalidManifest, "plugin artifact path or sha256 missing")
 	}
 
-	stagedName, maxSize, stagedMode := "plugin", int64(pluginapi.MaxBinaryBytes), os.FileMode(0o500)
+	stagedName := stagedNativeBinaryName(cand.ID, art.Path)
+	maxSize := int64(pluginapi.MaxBinaryBytes)
+	stagedMode := os.FileMode(0o500)
 	if runtimeKind == pluginapi.RuntimeNode {
-		stagedName, maxSize, stagedMode = "index.mjs", int64(pluginapi.MaxNodeBundleBytes), 0o400
-	} else if strings.HasSuffix(art.Path, ".exe") {
-		stagedName = "plugin.exe"
+		stagedName = "index.mjs"
+		maxSize = int64(pluginapi.MaxNodeBundleBytes)
+		stagedMode = 0o400
 	}
 
 	finalPath := filepath.Join(genDir, stagedName)
@@ -214,7 +212,71 @@ func stageBackendArtifact(genDir string, runtimeKind pluginapi.RuntimeKind, cand
 	if err != nil {
 		return "", 0, "", err
 	}
+	if runtimeKind == pluginapi.RuntimeNativeBin {
+		cleanupLegacyStagedBinaries(genDir, stagedName)
+	}
 	return finalPath, written, art.SHA256, nil
+}
+
+const maxStagedShortNameLen = 48
+
+// stagedNativeBinaryName 从插件 ID 的末段生成稳定的 staging 可执行文件名（如 plume-plugin-antigravity），
+// 既便于在系统进程监视器中区分不同外部插件，也通过固定前缀规避系统命令撞名与 Windows 保留设备名。
+func stagedNativeBinaryName(pluginID, artifactPath string) string {
+	short := strings.TrimSpace(pluginID)
+	if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+		short = short[idx+1:]
+	}
+
+	var b strings.Builder
+	prevDash := false
+	for i := 0; i < len(short); i++ {
+		c := short[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if isAlphaNum {
+			b.WriteByte(c)
+			prevDash = false
+			continue
+		}
+		if b.Len() > 0 && !prevDash {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+
+	slug := strings.Trim(b.String(), "-")
+	if len(slug) > maxStagedShortNameLen {
+		slug = strings.TrimRight(slug[:maxStagedShortNameLen], "-")
+	}
+
+	name := "plume-plugin"
+	if slug != "" {
+		name = "plume-plugin-" + slug
+	}
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(artifactPath)), ".exe") {
+		name += ".exe"
+	}
+	return name
+}
+
+// cleanupLegacyStagedBinaries 在新命名二进制发布成功后清理同代际目录内升级遗留的旧 plugin / plugin.exe 副本。
+func cleanupLegacyStagedBinaries(genDir, activeName string) {
+	for _, legacy := range []string{"plugin", "plugin.exe"} {
+		if legacy == activeName {
+			continue
+		}
+		legacyPath := filepath.Join(genDir, legacy)
+		info, err := os.Lstat(legacyPath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		// 因为 staging 二进制原为 0500 只读且 Windows 下旧进程可能仍短暂占用句柄，所以降权后尽力清理、失败不影响已发布的新产物。
+		_ = os.Chmod(legacyPath, 0o600)
+		_ = os.Remove(legacyPath)
+	}
 }
 
 func stageUIAssets(genDir string, cand *trust.DiscoveredPlugin) (string, []pluginapi.AssetDigest, string, error) {

@@ -11,17 +11,34 @@ import (
 )
 
 func (m *BrowserManager) revokeLease(lease Lease) {
+	_ = m.revokeMatching(func(target Lease) bool { return target == lease })
+}
+
+func (m *BrowserManager) revokePluginBefore(pluginID string, maxInstanceGen uint64) []Lease {
+	if pluginID == "" {
+		return nil
+	}
+	return m.revokeMatching(func(target Lease) bool {
+		return target.PluginID == pluginID && target.InstanceGen <= maxInstanceGen
+	})
+}
+
+func (m *BrowserManager) revokeMatching(match func(Lease) bool) []Lease {
 	var toClose []BrowserPageHandle
 	var syncs []tabLockSyncItem
+	var detachedLeases []Lease
 	m.mutate(func(next *browserManagerState) bool {
-		toClose, syncs = toClose[:0], syncs[:0]
+		toClose, syncs, detachedLeases = toClose[:0], syncs[:0], detachedLeases[:0]
 		changed := false
 		for sid, pool := range next.sessions {
 			kept := pool.tabs[:0]
 			removedAny := false
 			for _, t := range pool.tabs {
-				if t.lease == lease {
+				if match(t.lease) {
 					removedAny = true
+					if t.lease.InstanceGen > 0 {
+						detachedLeases = append(detachedLeases, t.lease)
+					}
 					t.gen++
 					if len(t.leases) > 0 {
 						clear(t.leases)
@@ -63,6 +80,7 @@ func (m *BrowserManager) revokeLease(lease Lease) {
 	if len(toClose) > 0 || len(syncs) > 0 {
 		m.notifyChange()
 	}
+	return detachedLeases
 }
 
 // OnTurnFinished 在轮次结束后仅释放对应会话/子 Agent 自身租约（绝不误伤同池其他并发 Agent），

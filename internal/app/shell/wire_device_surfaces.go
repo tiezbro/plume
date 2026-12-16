@@ -51,13 +51,13 @@ const (
 )
 
 // registerDeviceSurfaceContractPlugins 将 plume.pull-requests、plume.image、plume.ssh、plume.preview 与 plume.browser 纯契约内置插件注册进微内核。
-func registerDeviceSurfaceContractPlugins(a *state.App, rt *pluginruntime.Runtime) error {
+func registerDeviceSurfaceContractPlugins(dataDir string, rt *pluginruntime.Runtime) error {
 	if rt == nil {
 		return nil
 	}
 	prManifest, prRun := vcspr.ContractSpec(pluginapi.Identity{ID: vcspr.PluginID, Version: "1.0.0"})
 	var legacySeed []opsimage.Record
-	if dir := resolveAppDataDir(a); dir != "" {
+	if dir := strings.TrimSpace(dataDir); dir != "" {
 		if raw, err := os.ReadFile(filepath.Join(dir, "image-gallery", "index.json")); err == nil {
 			legacySeed = opsimage.ParseLegacyGallerySeed(raw)
 		}
@@ -266,7 +266,7 @@ func (a *app) imageNativeDeps(v pluginsurface.View, isGallery bool) viewsimage.D
 			if absPath := resolveMedia(mediaRef); absPath != "" {
 				sid := cmp.Or(strings.TrimSpace(v.SessionID), a.ActiveSessionID())
 				saveSID := cmp.Or(sid, sessionops.ImageGenMediaSessionID)
-				deskannotate.OpenWithCallback(&a.App, &a.desktop.annotate, absPath, sid, func(rawPNG []byte) {
+				deskannotate.OpenWithCallback(&a.desktop.annotate, absPath, sid, func(rawPNG []byte) {
 					if len(rawPNG) > 0 && saved != nil {
 						if derivedRef, err := store.Save(context.Background(), saveSID, "image/png", rawPNG); err == nil {
 							saved(derivedRef)

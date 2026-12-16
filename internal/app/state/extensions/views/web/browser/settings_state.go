@@ -53,10 +53,13 @@ type browserSettingsState struct {
 	// 主线程独占状态（严禁加锁）。
 	disposed        bool
 	reqGen          uint64
+	bookmarksGen    uint64
+	bookmarksVer    uint64
 	profilesChecked bool
 	customFocused   bool
 	customDirty     bool
 	settings        pluginapi.BrowserSettingsView
+	bookmarks       []browserBookmark
 	engineAnchor    ui.Element
 	zoomAnchor      ui.Element
 	profileAnchor   ui.Element
@@ -84,6 +87,7 @@ type browserSettingsState struct {
 
 func newBrowserSettingsState(v pluginsurface.View, uiCtx *ui.Context) *browserSettingsState {
 	initSt := decodeInitialBrowserSettings(v.InitialContext)
+	initBMs := decodeInitialBrowserBookmarks(v.InitialContext)
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	return &browserSettingsState{
 		view:                v,
@@ -91,6 +95,7 @@ func newBrowserSettingsState(v pluginsurface.View, uiCtx *ui.Context) *browserSe
 		lifeCtx:             lifeCtx,
 		lifeCancel:          lifeCancel,
 		settings:            initSt,
+		bookmarks:           initBMs,
 		revSig:              ui.NewSignal[uint64](0),
 		defaultOpenSig:      ui.NewSignal(initSt.DefaultOpenLinks),
 		defaultZoomSig:      ui.NewSignal(initSt.DefaultZoom),
@@ -118,7 +123,6 @@ func defaultBrowserSettingsSnapshot() pluginapi.BrowserSettingsView {
 		DefaultOpenLinks: true,
 		DefaultZoom:      browserSettingsDefaultZoom,
 		SearchEngine:     browserSettingsDefaultEngineID,
-		Bookmarks:        []pluginapi.BrowserBookmarkView{},
 		ChromeProfiles:   []pluginapi.BrowserChromeProfileView{},
 	}
 }
@@ -146,9 +150,6 @@ func normalizeBrowserSettingsSnapshot(st pluginapi.BrowserSettingsView) pluginap
 	out.SearchEngine = eng
 	out.CustomSearchURL = strings.TrimSpace(out.CustomSearchURL)
 	out.ChromeProfile = strings.TrimSpace(out.ChromeProfile)
-	if out.Bookmarks == nil {
-		out.Bookmarks = []pluginapi.BrowserBookmarkView{}
-	}
 	if out.ChromeProfiles == nil {
 		out.ChromeProfiles = []pluginapi.BrowserChromeProfileView{}
 	}
@@ -162,17 +163,47 @@ func decodeInitialBrowserSettings(raw json.RawMessage) pluginapi.BrowserSettings
 	}
 	var wrapped pluginapi.WebBrowserSettingsResponse
 	if json.Unmarshal(trimmed, &wrapped) == nil &&
-		(wrapped.Settings.SearchEngine != "" || wrapped.Settings.DefaultZoom > 0 ||
-			len(wrapped.Settings.Bookmarks) > 0 || wrapped.Settings.ChromeSyncStatus != nil) {
+		(wrapped.Settings.SearchEngine != "" || wrapped.Settings.DefaultZoom > 0 || wrapped.Settings.ChromeSyncStatus != nil) {
 		return normalizeBrowserSettingsSnapshot(wrapped.Settings)
 	}
 	var direct pluginapi.BrowserSettingsView
 	if json.Unmarshal(trimmed, &direct) == nil &&
-		(direct.SearchEngine != "" || direct.DefaultZoom > 0 ||
-			len(direct.Bookmarks) > 0 || direct.ChromeSyncStatus != nil) {
+		(direct.SearchEngine != "" || direct.DefaultZoom > 0 || direct.ChromeSyncStatus != nil) {
 		return normalizeBrowserSettingsSnapshot(direct)
 	}
 	return defaultBrowserSettingsSnapshot()
+}
+
+func decodeInitialBrowserBookmarks(raw json.RawMessage) []browserBookmark {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return []browserBookmark{}
+	}
+	var env struct {
+		Bookmarks []browserBookmark `json:"bookmarks,omitempty"`
+	}
+	if json.Unmarshal(trimmed, &env) == nil && len(env.Bookmarks) > 0 {
+		return append([]browserBookmark(nil), env.Bookmarks...)
+	}
+	return []browserBookmark{}
+}
+
+func (st *browserSettingsState) applyBookmarks(next []browserBookmark, version uint64, invalidateReads bool) {
+	if version > 0 {
+		if version < st.bookmarksVer {
+			return
+		}
+		st.bookmarksVer = version
+	}
+	// 收到事件或写操作结果时使早先在途的只读 list 失效，但不打断正在进行的写操作回调。
+	if invalidateReads {
+		st.bookmarksGen++
+	}
+	if next == nil {
+		next = []browserBookmark{}
+	}
+	st.bookmarks = append([]browserBookmark(nil), next...)
+	st.bumpRev()
 }
 
 func (st *browserSettingsState) bumpRev() {
@@ -314,7 +345,7 @@ func (st *browserSettingsState) selectedProfileDisplayLabel() string {
 	return dir
 }
 
-func settingsBookmarkKey(b pluginapi.BrowserBookmarkView) string {
+func settingsBookmarkKey(b browserBookmark) string {
 	if id := strings.TrimSpace(b.ID); id != "" {
 		return id
 	}

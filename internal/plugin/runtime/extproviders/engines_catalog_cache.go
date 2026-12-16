@@ -1,5 +1,6 @@
 // engines_catalog_cache.go 实现 <DataDir>/plugin-data/_engine-catalog-cache.json 原子磁盘缓存。
-// 以 (pluginID, version, manifestSHA256, cliBinaryStatDigest) 作为失效指纹，严禁将空模型列表或报错写入正缓存。
+// 仅以 (pluginID, version, manifestSHA256) 作为安装期指纹：首次安装（或插件升级、卸载重装）拉取一次并持久化，
+// 后续启动不按时间或宿主机 CLI 变更自动重拉，仅用户手动刷新或插件主动通知时更新；严禁将空模型列表或报错写入正缓存。
 package extproviders
 
 import (
@@ -18,22 +19,16 @@ import (
 )
 
 const (
-	engineCatalogCacheSchemaVersion = 1
+	engineCatalogCacheSchemaVersion = 2
 	engineCatalogCacheDirName       = "plugin-data"
 	engineCatalogCacheFileName      = "_engine-catalog-cache.json"
 	engineCatalogCacheMaxBytes      = 4 * 1024 * 1024
-
-	// engineCatalogNoBinaryDigest 标识未声明 process.stdio 二进制指纹的直跑引擎插件。
-	engineCatalogNoBinaryDigest = "none"
-	// defaultNoBinaryCacheTTL 限制无二进制指纹插件磁盘缓存的最长有效时长，防止宿主机 CLI 变更后永久陈旧。
-	defaultNoBinaryCacheTTL = 5 * time.Minute
 )
 
 type engineCatalogFingerprint struct {
-	PluginID            string
-	Version             string
-	ManifestSHA256      string
-	CLIBinaryStatDigest string
+	PluginID       string
+	Version        string
+	ManifestSHA256 string
 }
 
 type engineCatalogDiskFile struct {
@@ -42,20 +37,18 @@ type engineCatalogDiskFile struct {
 }
 
 type engineCatalogCacheEntry struct {
-	PluginID            string                                    `json:"pluginId"`
-	Version             string                                    `json:"version"`
-	ManifestSHA256      string                                    `json:"manifestSha256"`
-	CLIBinaryStatDigest string                                    `json:"cliBinaryStatDigest"`
-	UpdatedAtUnix       int64                                     `json:"updatedAtUnix"`
-	ModelsByEngine      map[string][]pluginapi.EngineModel        `json:"modelsByEngine"`
-	CommandsByEngine    map[string][]pluginapi.EngineSlashCommand `json:"commandsByEngine,omitempty"`
+	PluginID         string                                    `json:"pluginId"`
+	Version          string                                    `json:"version"`
+	ManifestSHA256   string                                    `json:"manifestSha256"`
+	UpdatedAtUnix    int64                                     `json:"updatedAtUnix"`
+	ModelsByEngine   map[string][]pluginapi.EngineModel        `json:"modelsByEngine"`
+	CommandsByEngine map[string][]pluginapi.EngineSlashCommand `json:"commandsByEngine,omitempty"`
 }
 
 func (e engineCatalogCacheEntry) matchesFingerprint(fp engineCatalogFingerprint) bool {
 	return e.PluginID == fp.PluginID &&
 		e.Version == fp.Version &&
-		e.ManifestSHA256 == fp.ManifestSHA256 &&
-		e.CLIBinaryStatDigest == fp.CLIBinaryStatDigest
+		e.ManifestSHA256 == fp.ManifestSHA256
 }
 
 func (e engineCatalogCacheEntry) totalModelCount() int {
@@ -73,8 +66,6 @@ func (e engineCatalogCacheEntry) totalModelCount() int {
 type catalogDiskStore struct {
 	mu            sync.Mutex
 	dataDir       string
-	nowFn         func() time.Time
-	noBinTTL      time.Duration
 	rev           atomic.Uint64
 	cachedPath    string
 	cachedModUnix int64
@@ -92,35 +83,8 @@ func (s *catalogDiskStore) revision() uint64 {
 
 func newCatalogDiskStore(dataDir string) *catalogDiskStore {
 	return &catalogDiskStore{
-		dataDir:  strings.TrimSpace(dataDir),
-		nowFn:    time.Now,
-		noBinTTL: defaultNoBinaryCacheTTL,
+		dataDir: strings.TrimSpace(dataDir),
 	}
-}
-
-func (s *catalogDiskStore) nowLocked() time.Time {
-	if s != nil && s.nowFn != nil {
-		return s.nowFn()
-	}
-	return time.Now()
-}
-
-func (s *catalogDiskStore) isNoBinaryEntryExpiredLocked(entry engineCatalogCacheEntry) bool {
-	if entry.UpdatedAtUnix <= 0 {
-		return true
-	}
-	ttl := s.noBinTTL
-	if ttl <= 0 {
-		ttl = defaultNoBinaryCacheTTL
-	}
-	now := s.nowLocked()
-	updatedAt := time.Unix(entry.UpdatedAtUnix, 0)
-	// 因为无二进制指纹的直跑插件无法靠本地 stat 感知宿主机 CLI 变更，
-	// 所以命中时间窗超限或时钟回拨时一律按过期处理，交由单飞探测刷新目录。
-	if now.Before(updatedAt) {
-		return true
-	}
-	return now.Sub(updatedAt) >= ttl
 }
 
 func (s *catalogDiskStore) SetDataDir(dataDir string) {
@@ -170,9 +134,6 @@ func (s *catalogDiskStore) Load(fp engineCatalogFingerprint) (engineCatalogCache
 	if !exists || !entry.matchesFingerprint(fp) || entry.totalModelCount() == 0 {
 		return engineCatalogCacheEntry{}, false
 	}
-	if fp.CLIBinaryStatDigest == engineCatalogNoBinaryDigest && s.isNoBinaryEntryExpiredLocked(entry) {
-		return engineCatalogCacheEntry{}, false
-	}
 	return cloneCatalogCacheEntry(entry), true
 }
 
@@ -188,12 +149,11 @@ func (s *catalogDiskStore) Save(
 	cleanModels := cloneModelsMap(modelsByEngine)
 	cleanCmds := cloneCommandsMap(commandsByEngine)
 	entry := engineCatalogCacheEntry{
-		PluginID:            fp.PluginID,
-		Version:             fp.Version,
-		ManifestSHA256:      fp.ManifestSHA256,
-		CLIBinaryStatDigest: fp.CLIBinaryStatDigest,
-		ModelsByEngine:      cleanModels,
-		CommandsByEngine:    cleanCmds,
+		PluginID:         fp.PluginID,
+		Version:          fp.Version,
+		ManifestSHA256:   fp.ManifestSHA256,
+		ModelsByEngine:   cleanModels,
+		CommandsByEngine: cleanCmds,
 	}
 	// 硬约束：空模型列表严禁写入正缓存。
 	if entry.totalModelCount() == 0 {
@@ -202,7 +162,7 @@ func (s *catalogDiskStore) Save(
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry.UpdatedAtUnix = s.nowLocked().Unix()
+	entry.UpdatedAtUnix = time.Now().Unix()
 	path := s.cachePathLocked()
 	if path == "" {
 		return nil

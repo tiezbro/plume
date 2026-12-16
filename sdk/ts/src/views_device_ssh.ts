@@ -21,7 +21,6 @@ export const CAP_SSH = "ops.ssh" as const;
 export const SSH_ACTION_LIST_HOSTS = "list_hosts" as const;
 export const SSH_ACTION_SAVE_HOST = "save_host" as const;
 export const SSH_ACTION_REMOVE_HOST = "remove_host" as const;
-export const SSH_ACTION_TOGGLE_FAVORITE = "toggle_favorite" as const;
 export const SSH_ACTION_IMPORT_HOSTS = "import_hosts" as const;
 export const SSH_ACTION_TRUST_HOST_KEY = "trust_host_key" as const;
 export const SSH_ACTION_CONNECT = "connect" as const;
@@ -44,7 +43,6 @@ export const TERMINAL_SESSION_RPC_CONNECT = "terminal_session.connect" as const;
 export const TERMINAL_SESSION_RPC_DISCONNECT = "terminal_session.disconnect" as const;
 export const TERMINAL_SESSION_RPC_SAVE_HOST = "terminal_session.save_host" as const;
 export const TERMINAL_SESSION_RPC_REMOVE_HOST = "terminal_session.remove_host" as const;
-export const TERMINAL_SESSION_RPC_TOGGLE_FAVORITE = "terminal_session.toggle_favorite" as const;
 export const TERMINAL_SESSION_RPC_TRUST_HOST_KEY = "terminal_session.trust_host_key" as const;
 export const TERMINAL_SESSION_RPC_IMPORT_HOSTS = "terminal_session.import_hosts" as const;
 export const TERMINAL_SESSION_RPC_RESOLVE_APPROVAL = "terminal_session.resolve_approval" as const;
@@ -102,7 +100,6 @@ export interface SSHHostView {
   user: string;
   hasPassword: boolean;
   tags?: string[];
-  favorite?: boolean;
   notes?: string;
   lastConnectedAt?: number;
   fingerprint?: string;
@@ -117,7 +114,6 @@ export interface SSHHostSaveRequest {
   user: string;
   password?: string;
   tags?: string[];
-  favorite?: boolean;
   notes?: string;
 }
 
@@ -139,10 +135,6 @@ export interface SSHHostListResponse {
 }
 
 export interface SSHHostRemoveRequest {
-  hostId: string;
-}
-
-export interface SSHHostFavoriteRequest {
   hostId: string;
 }
 
@@ -380,7 +372,6 @@ export interface TerminalSessionStateRequest {
 
 export interface TerminalSessionStateResponse {
   hosts: SSHHostView[];
-  groups?: string[];
   totalHosts: number;
   sessions: SSHConnectionRef[];
   approvals: SSHApprovalView[];
@@ -550,10 +541,6 @@ export function validateSSHHostListResponse(resp: SSHHostListResponse): void {
 }
 
 export function validateSSHHostRemoveRequest(req: SSHHostRemoveRequest): void {
-  ok(isObj(req) && isOpaqueId(req.hostId), "invalid hostId");
-}
-
-export function validateSSHHostFavoriteRequest(req: SSHHostFavoriteRequest): void {
   ok(isObj(req) && isOpaqueId(req.hostId), "invalid hostId");
 }
 
@@ -894,7 +881,6 @@ export function validateTerminalSessionStateResponse(resp: TerminalSessionStateR
       isOptDisp(resp.recoveredNotice, MAX_VIEW_SHORT_TEXT_RUNES),
     "invalid terminal session state response",
   );
-  checkStrs(resp.groups, MAX_VIEW_LIST_LIMIT, MAX_VIEW_SHORT_TEXT_RUNES, "invalid groups");
   ok(Array.isArray(resp.hosts) && resp.hosts.length <= MAX_VIEW_LIST_LIMIT, "invalid hosts");
   for (const h of resp.hosts) validateSSHHostView(h);
   ok(Array.isArray(resp.sessions) && resp.sessions.length <= MAX_VIEW_LIST_LIMIT, "invalid sessions");
@@ -935,12 +921,11 @@ export function validateTerminalSessionActionResponse(resp: TerminalSessionActio
   );
 }
 
-/** 封装 ops.ssh 全部 20 项受控能力动作的强类型客户端接口（对齐 Go pluginsdk.SSHClient）。 */
+/** 封装 ops.ssh 全部 19 项受控能力动作的强类型客户端接口（对齐 Go pluginsdk.SSHClient）。 */
 export interface SSHClient {
   listHosts(req?: SSHHostListRequest): Promise<SSHHostListResponse>;
   saveHost(req: SSHHostSaveRequest): Promise<SSHHostView>;
   removeHost(req: SSHHostRemoveRequest): Promise<void>;
-  toggleFavorite(req: SSHHostFavoriteRequest): Promise<SSHHostView>;
   importHosts(req: SSHHostImportRequest): Promise<SSHHostImportResponse>;
   trustHostKey(req: SSHTrustHostKeyRequest): Promise<void>;
   connect(req: SSHConnectRequest): Promise<SSHConnectResponse>;
@@ -999,11 +984,6 @@ export function createSSHClient(callCapability: CapabilityCaller): SSHClient {
     removeHost: async (req: SSHHostRemoveRequest): Promise<void> => {
       validateSSHHostRemoveRequest(req);
       await callData(SSH_ACTION_REMOVE_HOST, req);
-    },
-    toggleFavorite: async (req: SSHHostFavoriteRequest): Promise<SSHHostView> => {
-      validateSSHHostFavoriteRequest(req);
-      const raw = (await callData(SSH_ACTION_TOGGLE_FAVORITE, req)) as unknown as SSHHostView;
-      return validateResult(raw, validateSSHHostView);
     },
     importHosts: async (req: SSHHostImportRequest): Promise<SSHHostImportResponse> => {
       validateSSHHostImportRequest(req);
@@ -1120,14 +1100,13 @@ type TerminalRPCHandler<TReq, TResp> = (
   signal?: AbortSignal,
 ) => TResp | Promise<TResp>;
 
-/** 汇总 terminal_session 原生视图全部 17 类强类型 ui.rpc 处理器（对齐 Go TerminalSessionRPCHandlers）。 */
+/** 汇总 terminal_session 原生视图全部 16 类强类型 ui.rpc 处理器（对齐 Go TerminalSessionRPCHandlers）。 */
 export interface TerminalSessionRPCHandlers {
   state?: TerminalRPCHandler<TerminalSessionStateRequest, TerminalSessionStateResponse>;
   connect?: TerminalRPCHandler<SSHConnectRequest, SSHConnectResponse>;
   disconnect?: TerminalRPCHandler<SSHDisconnectRequest, TerminalSessionActionResponse>;
   saveHost?: TerminalRPCHandler<SSHHostSaveRequest, SSHHostView>;
   removeHost?: TerminalRPCHandler<SSHHostRemoveRequest, TerminalSessionActionResponse>;
-  toggleFavorite?: TerminalRPCHandler<SSHHostFavoriteRequest, SSHHostView>;
   trustHostKey?: TerminalRPCHandler<SSHTrustHostKeyRequest, TerminalSessionActionResponse>;
   importHosts?: TerminalRPCHandler<SSHHostImportRequest, SSHHostImportResponse>;
   resolveApproval?: TerminalRPCHandler<SSHApprovalResolveRequest, TerminalSessionActionResponse>;
@@ -1144,7 +1123,7 @@ export interface TerminalSessionRPCHandlers {
 const TS_STATE_KEYS = new Set(["group", "query", "connectionId", "sftpPath", "offset", "limit"]);
 const TS_CONNECT_KEYS = new Set(["hostId", "cols", "rows"]);
 const TS_DISCONNECT_KEYS = new Set(["connectionId"]);
-const TS_SAVE_HOST_KEYS = new Set(["id", "name", "group", "address", "port", "user", "password", "tags", "favorite", "notes"]);
+const TS_SAVE_HOST_KEYS = new Set(["id", "name", "group", "address", "port", "user", "password", "tags", "notes"]);
 const TS_HOST_ID_KEYS = new Set(["hostId"]);
 const TS_TRUST_KEY_KEYS = new Set(["hostId", "addr", "keyType", "fingerprint"]);
 const TS_IMPORT_KEYS = new Set(["filePath", "gestureToken", "rows", "commit"]);
@@ -1200,7 +1179,6 @@ export async function dispatchTerminalSessionRPC(
         (r) => ({
           ...r,
           hosts: r.hosts ?? [],
-          groups: r.groups ?? [],
           sessions: r.sessions ?? [],
           approvals: r.approvals ?? [],
           transfers: r.transfers ?? [],
@@ -1215,8 +1193,6 @@ export async function dispatchTerminalSessionRPC(
       return runTerminalRPC(req, handlers.saveHost, TS_SAVE_HOST_KEYS, validateSSHHostSaveRequest, validateSSHHostView, undefined, signal);
     case TERMINAL_SESSION_RPC_REMOVE_HOST:
       return runTerminalRPC(req, handlers.removeHost, TS_HOST_ID_KEYS, validateSSHHostRemoveRequest, validateTerminalSessionActionResponse, undefined, signal);
-    case TERMINAL_SESSION_RPC_TOGGLE_FAVORITE:
-      return runTerminalRPC(req, handlers.toggleFavorite, TS_HOST_ID_KEYS, validateSSHHostFavoriteRequest, validateSSHHostView, undefined, signal);
     case TERMINAL_SESSION_RPC_TRUST_HOST_KEY:
       return runTerminalRPC(req, handlers.trustHostKey, TS_TRUST_KEY_KEYS, validateSSHTrustHostKeyRequest, validateTerminalSessionActionResponse, undefined, signal);
     case TERMINAL_SESSION_RPC_IMPORT_HOSTS:

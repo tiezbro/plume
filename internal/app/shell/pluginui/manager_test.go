@@ -627,7 +627,7 @@ func TestHandleBridgeCallRoutingGestureAndUnmountPlugin(t *testing.T) {
 		t.Fatal("DispatchHTMLEvent did not eval script")
 	}
 
-	mgr.UnmountPlugin("com.demo.rpc")
+	mgr.UnmountPlugin("com.demo.rpc", UnmountAllMountSeq)
 	if !(*created)[0].IsDestroyed() || mgr.AuthorizeCallerPage("com.demo.rpc", "s-a", instA.Page()) {
 		t.Fatal("UnmountPlugin must destroy handles and unbind pages")
 	}

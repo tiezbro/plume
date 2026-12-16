@@ -185,17 +185,11 @@ func (st *pageState) commitCardDraft(taskID string, d *taskCardDraft, after func
 				trimmedName = string([]rune(trimmedName)[:maxTaskNameRunes])
 			}
 			trimmedPrompt := strings.TrimSpace(rawPrompt)
-			kind := cur.Kind
-			if kind == "" {
-				kind = pluginapi.ScheduledTaskKindDaily
+			if trimmedName == "" {
+				return cur, false, cp.ErrNameRequired
 			}
-			intervalMins := clampIntervalMinutes(cur.IntervalMinutes)
-			dailyTime := cur.DailyTime
-			if strings.TrimSpace(dailyTime) == "" {
-				dailyTime = defaultDailyTime
-			}
-			if errMsg := validateTaskFields(trimmedName, trimmedPrompt, kind, dailyTime, intervalMins, cp); errMsg != "" {
-				return cur, false, errMsg
+			if trimmedPrompt == "" {
+				return cur, false, cp.ErrPromptRequired
 			}
 			if trimmedName == strings.TrimSpace(cur.Name) && trimmedPrompt == strings.TrimSpace(cur.Prompt) {
 				if d.nameSig.Peek() == rawName {
@@ -206,12 +200,10 @@ func (st *pageState) commitCardDraft(taskID string, d *taskCardDraft, after func
 				}
 				return cur, false, ""
 			}
+			// 仅更新文本字段，原样保留既有调度配置（避免改名/改提示词意外篡改长间隔等宿主合法计划）。
 			next := cur
 			next.Name = trimmedName
 			next.Prompt = trimmedPrompt
-			next.Kind = kind
-			next.DailyTime = dailyTime
-			next.IntervalMinutes = intervalMins
 			return next, true, ""
 		},
 		done: func(saved pluginapi.ScheduledTask, ok bool) {
@@ -253,7 +245,10 @@ func (st *pageState) updateCardSchedule(taskID string, d *taskCardDraft, kind, d
 				}
 			}
 			if kind == pluginapi.ScheduledTaskKindDaily && effInterval <= 0 {
-				effInterval = clampIntervalMinutes(cur.IntervalMinutes)
+				effInterval = cur.IntervalMinutes
+				if effInterval < 1 {
+					effInterval = defaultIntervalMinutes
+				}
 			}
 			// 仅基于最新已落盘的任务名称与提示词校验并合并调度字段，防止失焦文本提交与调度切换并发覆盖。
 			if errMsg := validateTaskFields(strings.TrimSpace(cur.Name), strings.TrimSpace(cur.Prompt), kind, effDaily, effInterval, cp); errMsg != "" {
@@ -436,8 +431,13 @@ func (st *pageState) openTaskSession(taskID, sessionID string) {
 			st.errorBannerSig.Set(err.Error())
 			return
 		}
-		if cur, ok := st.taskByID(taskID); ok && cur.UnseenFailure {
-			st.loadTasks(false)
+		for i := range st.tasks {
+			if st.tasks[i].ID == taskID && st.tasks[i].UnseenFailure {
+				st.tasks[i].UnseenFailure = false
+				st.saveCacheSnapshot()
+				st.dataRevSig.Set(st.dataRevSig.Peek() + 1)
+				break
+			}
 		}
 	})
 }

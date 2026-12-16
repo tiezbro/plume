@@ -21,7 +21,6 @@ import (
 
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/infra/locales"
-	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/theme"
 )
@@ -451,25 +450,41 @@ func (a *ExternalUIAdapter) buildDeclarativeSlotExcludingNative(
 func (a *ExternalUIAdapter) renderNativeSettingsSection(
 	pluginID string, nativeSlots []ExternalSlotEntry, nativeDocs []pluginsurface.Surface,
 ) {
-	if len(nativeDocs) > 0 && a.cfg.Surfaces != nil {
-		if pluginID != "" {
-			a.cfg.Surfaces.BuildNativeSettings(pluginID)
-		} else {
-			seen := make(map[string]struct{}, len(nativeDocs))
-			for _, doc := range nativeDocs {
-				if _, dup := seen[doc.Owner]; dup {
-					continue
-				}
-				seen[doc.Owner] = struct{}{}
-				a.cfg.Surfaces.BuildNativeSettings(doc.Owner)
-			}
+	if a.cfg.Surfaces == nil {
+		return
+	}
+	if pluginID != "" {
+		if len(nativeSlots) == 0 && len(nativeDocs) == 0 {
+			return
 		}
+		// 始终挂载响应式的 BuildNativeSettings；仅在首次 MountUI 仍在进行或首推宽限期内展示骨架，
+		// 挂载失败或超时无文档时自动撤除骨架，文档到达后由 Surfaces.Rev 原地切出表单。
+		a.cfg.Surfaces.BuildNativeSettings(pluginID)
+		a.renderNativeSettingsSkeleton(pluginID, nativeSlots)
 		return
 	}
-	if len(nativeSlots) == 0 {
-		return
+	seen := make(map[string]struct{}, len(nativeSlots)+len(nativeDocs))
+	for _, slot := range nativeSlots {
+		if slot.PluginID == "" {
+			continue
+		}
+		if _, dup := seen[slot.PluginID]; dup {
+			continue
+		}
+		seen[slot.PluginID] = struct{}{}
+		a.cfg.Surfaces.BuildNativeSettings(slot.PluginID)
 	}
-	feedback.SkeletonCard("ext-native-settings-loading-"+pluginID, 2)
+	for _, doc := range nativeDocs {
+		if doc.Owner == "" {
+			continue
+		}
+		if _, dup := seen[doc.Owner]; dup {
+			continue
+		}
+		seen[doc.Owner] = struct{}{}
+		a.cfg.Surfaces.BuildNativeSettings(doc.Owner)
+	}
+	a.renderNativeSettingsSkeleton("", nativeSlots)
 }
 
 // SettingsNavEntries 返回预编译只读的已启用外部插件设置左侧导航条目（已排序去重）；调用方不得修改返回切片。

@@ -86,7 +86,8 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 		} else if ep.startingImage != nil {
 			oldStagedToVerify[cand.ID] = *ep.startingImage
 		}
-		if hasLiveOrStaged && oldCand != nil && !oldCand.Disabled() && !cand.Disabled() && candidateChanged(oldCand, cand) {
+		needQuarantineRecheck := ep.state == StateQuarantined && !cand.Disabled() && cand.Origin != OriginBuiltin
+		if needQuarantineRecheck || (hasLiveOrStaged && oldCand != nil && !oldCand.Disabled() && !cand.Disabled() && candidateChanged(oldCand, cand)) {
 			toPreStage = append(toPreStage, preCheckItem{cand: cand})
 		}
 		ep.mu.Unlock()
@@ -172,6 +173,7 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 			continue
 		}
 		ep.mu.Lock()
+		ep.stopCooldownTimerLocked()
 		collectAndClearRunningLocked(ep, &toCancels, &toForceKill)
 		ep.stagedImage = nil
 		ep.mu.Unlock()
@@ -217,11 +219,7 @@ func candidateChanged(oldCand, cand *trust.DiscoveredPlugin) bool {
 		oldCand.KeyID != cand.KeyID ||
 		oldCand.Unsigned != cand.Unsigned ||
 		oldCand.LocalTrusted != cand.LocalTrusted ||
-		oldCand.LocalDevMode != cand.LocalDevMode ||
-		oldCand.ReservedPlumeAuthorized != cand.ReservedPlumeAuthorized ||
-		effectiveCandidateExecution(oldCand) != effectiveCandidateExecution(cand) ||
-		oldCand.TrustSource != cand.TrustSource ||
-		oldCand.DirectAuthorized != cand.DirectAuthorized
+		oldCand.ReservedPlumeAuthorized != cand.ReservedPlumeAuthorized
 }
 
 // compareSemverRelease 严格比较两个三段正式 SemVer 版本号（a < b 返 -1，a == b 返 0，a > b 返 1）。
@@ -389,20 +387,18 @@ func (h *Host) reconcileExistingPluginLocked(
 		existing.isStartingStillTrustedLocked(h)
 	oldUsable := oldTrustOK && (existing.activeInst != nil || oldStagedValid[cand.ID] || inFlightVerified)
 
-	// 2. 独立评估磁盘新候选 cand：本地信任内容被改、直跑失信/降级待审或签名被篡改验签失败时立即隔离并强杀全代际实例。
+	// 2. 独立评估磁盘新候选 cand：本地信任目录资产异常或签名被篡改验签失败时立即隔离并强杀全代际实例。
 	if cand.Disabled() {
 		localCompromised := oldCand != nil && oldCand.LocalTrusted && oldCand.DirPath == cand.DirPath
-		directCompromised := oldCand != nil && oldCand.DirectAuthorized &&
-			(cand.LocalTrustPending || cand.DisabledCode == pluginapi.CodeUntrusted)
 		sigTampered := cand.DisabledCode == pluginapi.CodeUntrusted && isSignatureTamperReason(cand.DisabledReason)
-		if !oldUsable || localCompromised || directCompromised || sigTampered {
+		if !oldUsable || localCompromised || sigTampered {
 			quarantineExistingLocked(existing, cand, toForceKill, toCancels)
 		}
 		return
 	}
 
-	// 3. 新候选清单与双轨信任均合法。
-	if oldCand == nil || oldCand.Disabled() || !oldTrustOK || candidateChanged(oldCand, cand) {
+	// 3. 新候选清单与信任均合法。
+	if oldCand == nil || oldCand.Disabled() || !oldTrustOK || existing.state == StateQuarantined || candidateChanged(oldCand, cand) {
 		if cand.Origin == OriginBuiltin {
 			// 内置契约插件在进程内运行，不经磁盘 staging。
 			existing.stagedImage = nil
@@ -459,6 +455,7 @@ func (h *Host) reconcileExistingPluginLocked(
 		}
 		if cand.Origin == OriginBuiltin && oldCand != nil && oldCand.Origin != OriginBuiltin {
 			// 因为外部市场包已卸载、损坏或吊销并回落至内置契约插件，所以重置熔断状态避免外部故障残留阻塞内置运行。
+			existing.stopCooldownTimerLocked()
 			existing.breaker = newCircuitBreaker(h.cfg.CircuitWindow, h.cfg.CircuitOpenDuration, h.cfg.CircuitThreshold)
 			if existing.state == StateOpenCircuit {
 				existing.state = existing.idleFallbackStateLocked()
@@ -494,6 +491,7 @@ func quarantineExistingLocked(
 	toCancels *[]context.CancelFunc,
 ) {
 	collectAndClearRunningLocked(existing, toCancels, toForceKill)
+	existing.stopCooldownTimerLocked()
 	existing.current = cand
 	existing.stagedImage = nil
 	existing.hasDynamicTools = false

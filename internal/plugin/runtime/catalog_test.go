@@ -263,10 +263,10 @@ func TestCatalogSnapshotMapsStatusAndReasonCodes(t *testing.T) {
 	writeSignedExternalManifest(t, pluginsDir, "vendor.signed", "Signed Ext", priv)
 	writeSignedExternalManifest(t, pluginsDir, "vendor.unsigned", "Unsigned Ext", nil)
 
-	// 1. 生产默认 DenySandboxLauncher：签名合法但无隔离后端 -> unavailable + isolation_unavailable；未签 -> unavailable + untrusted。
+	// 1. 生产默认 DenyProcessLauncher：签名合法但无可用启动器 -> unavailable + isolation_unavailable；未签 -> unavailable + untrusted。
 	prodRT := NewWithConfig(pluginhost.Config{
 		DataDir:  dataDir,
-		Launcher: pluginhost.DenySandboxLauncher{},
+		Launcher: pluginhost.DenyProcessLauncher{},
 		TrustPolicy: pluginhost.TrustPolicy{
 			Keys: []pluginhost.TrustedKey{{KeyID: "k1", PublicKey: pub, AllowedPrefixes: []string{"vendor."}}},
 		},

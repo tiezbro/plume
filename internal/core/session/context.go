@@ -24,10 +24,11 @@ const (
 	StopReasonInterrupted TurnStopReason = "interrupted" // 进程意外中断后恢复
 )
 
-// TurnStop 持久化最近一轮对话的停下原因与可选错误说明。
+// TurnStop 持久化最近一轮对话的停下原因与可选错误说明；PreStart 标记错误发生在引擎尚未受理产出之前。
 type TurnStop struct {
-	Reason TurnStopReason `json:"reason"`
-	Error  string         `json:"error,omitempty"`
+	Reason   TurnStopReason `json:"reason"`
+	Error    string         `json:"error,omitempty"`
+	PreStart bool           `json:"preStart,omitempty"`
 }
 
 // RecoveredStopFailure 保存进程重启后需要派发一次的中断回合元数据。

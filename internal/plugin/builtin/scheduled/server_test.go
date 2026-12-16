@@ -141,7 +141,13 @@ func TestUIRPCFullCRUDRunCheckAndMarkSeenLifecycle(t *testing.T) {
 		t.Fatalf("初始列表快照异常: %+v", listData)
 	}
 
-	// 2. 非法参数在插件边界即被拦截
+	// 2. 非法参数由宿主最终裁决并经插件透传错误
+	backend.validateSave = func(task pluginapi.ScheduledTask) error {
+		if task.DailyTime == "99:00" {
+			return fmt.Errorf("invalid daily time: %q", task.DailyTime)
+		}
+		return nil
+	}
 	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: RailPageID,
 		Method:    rpcMethodSave,
@@ -149,6 +155,7 @@ func TestUIRPCFullCRUDRunCheckAndMarkSeenLifecycle(t *testing.T) {
 	}); err == nil {
 		t.Fatal("非法 dailyTime 必须返回错误")
 	}
+	backend.validateSave = nil
 
 	// 3. 创建每日任务并验证 SlotNativeSettings 统计更新
 	saveResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
@@ -167,8 +174,9 @@ func TestUIRPCFullCRUDRunCheckAndMarkSeenLifecycle(t *testing.T) {
 		t.Fatalf("创建响应异常: err=%v data=%+v", err, saveData)
 	}
 	taskID := saveData.Task.ID
-	if saveData.Tasks[0].NextRunAt <= now.UnixMilli() {
-		t.Fatalf("启用任务应计算未来 NextRunAt，got=%d now=%d", saveData.Tasks[0].NextRunAt, now.UnixMilli())
+	if saveData.Task.NextRunAt <= now.UnixMilli() || saveData.Tasks[0].NextRunAt != saveData.Task.NextRunAt {
+		t.Fatalf("启用任务应透传宿主未来 NextRunAt 且 task/tasks 一致，task=%d list=%d now=%d",
+			saveData.Task.NextRunAt, saveData.Tasks[0].NextRunAt, now.UnixMilli())
 	}
 	settingsDoc, ok := latestDocBySlot(t, h, uischema.SlotNativeSettings)
 	if !ok || !docContainsText(settingsDoc, "任务总数 1") || !docContainsText(settingsDoc, "已启用 1") {
@@ -222,6 +230,7 @@ func TestUIRPCFullCRUDRunCheckAndMarkSeenLifecycle(t *testing.T) {
 		LastStatus:      pluginapi.ScheduledTaskStatusIdle,
 		IntervalMinutes: 60,
 	})
+	backend.markDue("sched-due")
 	checkResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: RailPageID,
 		Method:    rpcMethodCheckDue,

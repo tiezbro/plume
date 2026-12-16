@@ -1,24 +1,21 @@
-// 宿主级回调注册、用户启停（SetUserEnabled）、依赖门控（SetWaitingDeps）、服务冲突诊断、本地信任审批与动态工具同步。
+// 宿主级回调注册、用户启停（SetUserEnabled）、依赖门控（SetWaitingDeps）、服务冲突诊断与动态工具同步。
 package pluginhost
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/plugin/host/capgate"
-	"plume/internal/plugin/host/trust"
 )
 
 // SetCapabilityRouter 动态绑定或替换受控能力下游路由器（经宿主 capgate 统一鉴权与限流）。
 func (h *Host) SetCapabilityRouter(r capgate.Router) { storeCallback(h, &h.capRouter, r) }
 
-// SetToolsSyncCallback 注册插件运行期 tools.sync 动态工具变更回调（显式携带触发实例代际 instanceGen）。
-func (h *Host) SetToolsSyncCallback(fn func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef)) {
+// SetToolsSyncCallback 注册插件运行期 tools.sync 动态工具变更回调（显式携带触发实例代际 instanceGen 与单调同步序号 syncSeq）。
+func (h *Host) SetToolsSyncCallback(fn func(pluginID string, instanceGen, syncSeq uint64, tools []pluginapi.ToolDef)) {
 	storeCallback(h, &h.onToolsSync, fn)
 }
 
@@ -47,7 +44,7 @@ func (h *Host) SetStateSyncCallback(fn func(pluginID string, body pluginapi.Stat
 	storeCallback(h, &h.onStateSync, fn)
 }
 
-// SetDiagnosticCallback 注册宿主后台诊断告警回调（用于本地信任库异常、常驻自启失败与服务冲突诊断）。
+// SetDiagnosticCallback 注册宿主后台诊断告警回调（用于常驻自启失败与服务冲突诊断）。
 func (h *Host) SetDiagnosticCallback(fn func(op, pluginID string, err error)) {
 	storeCallback(h, &h.onDiagnostic, fn)
 }
@@ -121,15 +118,21 @@ func (h *Host) SetUserEnabled(_ context.Context, pluginID string, enabled bool) 
 	ep.lastStartErr = nil
 	if !enabled {
 		ep.userDisabled = true
+		ep.stopCooldownTimerLocked()
 		collectAndClearRunningLocked(ep, &toCancels, &toStop)
 		ep.resetDynamicToolsLocked()
-		if ep.current != nil && !ep.current.Disabled() {
+		if ep.current != nil && !ep.current.Disabled() && ep.state != StateQuarantined {
 			ep.state = StateDisabledByUser
 		}
 	} else {
 		ep.userDisabled = false
 		if ep.state == StateDisabledByUser {
-			ep.state = ep.idleFallbackStateLocked()
+			now := h.clock.Now()
+			if open, _ := ep.breaker.isOpen(now); open {
+				ep.openCircuitLocked(now)
+			} else {
+				ep.state = ep.idleFallbackStateLocked()
+			}
 		}
 	}
 	ep.mu.Unlock()
@@ -148,14 +151,30 @@ func (h *Host) SetUserEnabled(_ context.Context, pluginID string, enabled bool) 
 	return nil
 }
 
-// SetWaitingDeps 设置或解除插件的跨插件命名服务依赖等待状态（StateWaitingDeps）。
+// SetWaitingDeps 设置或解除插件的跨插件命名服务依赖等待状态（StateWaitingDeps），状态变化时通知目录订阅方。
 func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
+	diagReason, stopFn := h.setWaitingDeps(pluginID, waiting, reason, true)
+	if stopFn != nil {
+		stopFn()
+	}
+	if diagReason != "" {
+		h.reportDiagnostic("waiting_deps", strings.TrimSpace(pluginID), errors.New(diagReason))
+	}
+}
+
+// SetWaitingDepsQuiet 设置或解除跨插件命名服务依赖等待状态但不向外触发 OnCatalogChanged 或同步诊断/停机回调；
+// 返回的新增诊断说明与待执行的实例停止闭包供 Runtime 在释放 syncMu 后统一派发，杜绝持锁重入死锁。
+func (h *Host) SetWaitingDepsQuiet(pluginID string, waiting bool, reason string) (diagReason string, stopFn func()) {
+	return h.setWaitingDeps(pluginID, waiting, reason, false)
+}
+
+func (h *Host) setWaitingDeps(pluginID string, waiting bool, reason string, notify bool) (diagReason string, stopFn func()) {
 	if h == nil || h.closed.Load() {
-		return
+		return "", nil
 	}
 	id := strings.TrimSpace(pluginID)
 	if id == "" {
-		return
+		return "", nil
 	}
 
 	var (
@@ -166,12 +185,12 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 	h.mu.Lock()
 	if h.closed.Load() {
 		h.mu.Unlock()
-		return
+		return "", nil
 	}
 	ep := h.externals[id]
 	if ep == nil {
 		h.mu.Unlock()
-		return
+		return "", nil
 	}
 
 	trimmedReason := strings.TrimSpace(reason)
@@ -185,7 +204,7 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 		ep.lastStartErr = nil
 		collectAndClearRunningLocked(ep, &toCancels, &toStop)
 		ep.resetDynamicToolsLocked()
-		if ep.current != nil && !ep.current.Disabled() && !ep.userDisabled {
+		if ep.current != nil && !ep.current.Disabled() && !ep.userDisabled && ep.state != StateQuarantined {
 			ep.state = StateWaitingDeps
 		}
 	} else if ep.state == StateWaitingDeps {
@@ -201,19 +220,30 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 	// 因为依赖等待状态与实例均未变化，所以跳过无意义的目录重建与全量通知，避免 reconcileServices 循环放大回调风暴。
 	if !changed {
 		h.mu.Unlock()
-		return
+		return "", nil
 	}
 	h.rebuildCatalogLocked()
 	h.mu.Unlock()
 
 	if waiting {
-		h.stopInstances(toCancels, toStop, nil)
-		h.reconcileStewardAfterRefresh()
+		if len(toCancels) > 0 || len(toStop) > 0 {
+			stopFn = func() {
+				h.stopInstances(toCancels, toStop, nil)
+				h.reconcileStewardAfterRefresh()
+			}
+		} else {
+			stopFn = func() {
+				h.reconcileStewardAfterRefresh()
+			}
+		}
 		if trimmedReason != "" && trimmedReason != prevReason {
-			h.reportDiagnostic("waiting_deps", id, errors.New(trimmedReason))
+			diagReason = trimmedReason
 		}
 	}
-	h.notifyCatalogChanged()
+	if notify {
+		h.notifyCatalogChanged()
+	}
+	return diagReason, stopFn
 }
 
 // SetServiceConflict 记录或清除跨插件命名服务冲突诊断（diagnostic 为空时清除该服务的历史冲突记录），并上报宿主诊断告警。
@@ -261,157 +291,13 @@ func (h *Host) ServiceConflicts() map[string]string {
 	return out
 }
 
-// LocalTrustApproveOptions 描述用户批准本地或开发路径插件指纹信任时的模式选项与防 TOCTOU 快照。
-// AllowDirect 与 DevMode 互斥；Expected* 非空字段须与当前候选目录及三份摘要严格一致，防止审阅后被掉包。
-type LocalTrustApproveOptions struct {
-	DevMode          bool
-	AllowDirect      bool
-	ExpectedDir      string
-	ExpectedManifest string
-	ExpectedArtifact string
-	ExpectedUIAssets string
-}
-
-// ApproveLocalTrust 在用户显式审阅权限与指纹后将本地/开发插件写入 trusted-local.json 并刷新目录使其就绪。
-func (h *Host) ApproveLocalTrust(ctx context.Context, pluginID string, opts LocalTrustApproveOptions) error {
-	if h == nil || h.closed.Load() {
-		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
-	}
-	if h.localTrust == nil {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "local trust store is not configured")
-	}
-	if opts.AllowDirect && opts.DevMode {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "direct execution cannot be combined with devMode")
-	}
-	id := strings.TrimSpace(pluginID)
-	if id == "" {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "plugin id is required")
-	}
-
-	h.mu.RLock()
-	ep := h.externals[id]
-	h.mu.RUnlock()
-	if ep == nil {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin not found")
-	}
-
-	ep.mu.Lock()
-	cand := ep.current
-	if cand == nil {
-		ep.mu.Unlock()
-		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin candidate not found")
-	}
-	snap := *cand
-	ep.mu.Unlock()
-
-	if snap.Origin != OriginLocal && snap.Origin != OriginEnvPath {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "local trust approval only applies to local or env plugins")
-	}
-	if snap.Manifest.ID == "" || snap.ManifestSHA256 == "" {
-		code := snap.DisabledCode
-		if code == "" {
-			code = pluginapi.CodeUntrusted
-		}
-		return pluginapi.NewError(code, "plugin manifest failed validation and cannot be approved")
-	}
-	if snap.Manifest.EffectiveExecution() == pluginapi.ExecutionDirect && !opts.AllowDirect {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "direct execution plugin requires explicit AllowDirect approval")
-	}
-
-	artifactSHA := snap.ArtifactSHA256
-	if artifactSHA == "" {
-		_, sha, err := trust.VerifyArtifactFile(snap.DirPath, snap.Manifest)
-		if err != nil {
-			return err
-		}
-		artifactSHA = sha
-	}
-	uiDigest := snap.UIAssetsDigest
-	if uiDigest == "" && len(snap.Manifest.UIAssets) > 0 {
-		d, err := trust.VerifyUIAssets(snap.DirPath, snap.Manifest.UIAssets)
-		if err != nil {
-			return err
-		}
-		uiDigest = d
-	}
-	if err := verifyLocalApproveSnapshot(snap.DirPath, snap.ManifestSHA256, artifactSHA, uiDigest, opts); err != nil {
-		return err
-	}
-
-	granted := make([]string, 0, len(snap.Manifest.Capabilities))
-	for _, cg := range snap.Manifest.Capabilities {
-		granted = append(granted, string(cg.Name))
-	}
-	rec := trust.LocalTrustRecord{
-		PluginID:       snap.ID,
-		OriginDir:      snap.DirPath,
-		ManifestSHA256: snap.ManifestSHA256,
-		ArtifactSHA256: artifactSHA,
-		UIAssetsDigest: uiDigest,
-		DevMode:        opts.DevMode,
-		AllowDirect:    opts.AllowDirect,
-		GrantedCaps:    granted,
-		ApprovedAt:     h.clock.Now().UTC().Format(time.RFC3339),
-	}
-	if err := h.localTrust.Approve(rec); err != nil {
-		return err
-	}
-	_, err := h.Refresh(ctx)
-	return err
-}
-
-func verifyLocalApproveSnapshot(dirPath, manifestSHA, artifactSHA, uiDigest string, opts LocalTrustApproveOptions) error {
-	if wantDir := strings.TrimSpace(opts.ExpectedDir); wantDir != "" && !sameLocalApproveDir(wantDir, dirPath) {
-		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
-	}
-	if wantMan := strings.TrimSpace(opts.ExpectedManifest); wantMan != "" && !strings.EqualFold(wantMan, manifestSHA) {
-		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
-	}
-	if wantArt := strings.TrimSpace(opts.ExpectedArtifact); wantArt != "" && !strings.EqualFold(wantArt, artifactSHA) {
-		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
-	}
-	if wantUI := strings.TrimSpace(opts.ExpectedUIAssets); wantUI != "" && !strings.EqualFold(wantUI, uiDigest) {
-		return pluginapi.NewError(pluginapi.CodeUntrusted, trust.LocalTrustReasonDigestChanged)
-	}
-	return nil
-}
-
-func sameLocalApproveDir(want, got string) bool {
-	cleanWant := filepath.Clean(strings.TrimSpace(want))
-	cleanGot := filepath.Clean(strings.TrimSpace(got))
-	if cleanWant == cleanGot {
-		return true
-	}
-	realWant, err1 := filepath.EvalSymlinks(cleanWant)
-	realGot, err2 := filepath.EvalSymlinks(cleanGot)
-	return err1 == nil && err2 == nil && filepath.Clean(realWant) == filepath.Clean(realGot)
-}
-
-// RevokeLocalTrust 撤销指定本地/开发插件的指纹信任并立即刷新宿主回收其运行实例。
-func (h *Host) RevokeLocalTrust(ctx context.Context, pluginID string) error {
-	if h == nil || h.closed.Load() {
-		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
-	}
-	if h.localTrust == nil {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "local trust store is not configured")
-	}
-	id := strings.TrimSpace(pluginID)
-	if id == "" {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "plugin id is required")
-	}
-	if err := h.localTrust.Revoke(id); err != nil {
-		return err
-	}
-	_, err := h.Refresh(ctx)
-	return err
-}
-
 func (h *Host) applyToolsSync(pluginID string, inst *runningInstance, tools []pluginapi.ToolDef) {
 	if h == nil || h.closed.Load() || inst == nil {
 		return
 	}
 	cloned := cloneToolDefs(tools)
 	instanceGen := inst.instanceGen
+	var syncSeq uint64
 	updated := false
 
 	h.mu.Lock()
@@ -422,6 +308,8 @@ func (h *Host) applyToolsSync(pluginID string, inst *runningInstance, tools []pl
 				ep.dynamicTools = cloned
 				ep.hasDynamicTools = true
 				ep.tools, ep.toolAliases = buildToolMaps(cloned)
+				ep.toolsSyncSeq++
+				syncSeq = ep.toolsSyncSeq
 				updated = true
 			}
 			ep.mu.Unlock()
@@ -435,13 +323,14 @@ func (h *Host) applyToolsSync(pluginID string, inst *runningInstance, tools []pl
 	if !updated {
 		return
 	}
-	h.notifyCatalogChanged()
+	// 先完成带代际与单调序号校验的 Agent 工具桥接同步，再对外发布目录变化，避免目录回调观测到新 ToolCount 但工具注册表滞后。
 	h.cbMu.RLock()
 	cb := h.onToolsSync
 	h.cbMu.RUnlock()
 	if cb != nil {
-		cb(pluginID, instanceGen, cloneToolDefs(cloned))
+		cb(pluginID, instanceGen, syncSeq, cloneToolDefs(cloned))
 	}
+	h.notifyCatalogChanged()
 }
 
 // SendProcessStdioEvent 向当前活跃插件实例推送受控子进程 stdio 流式事件，未运行时返回 process_exited。

@@ -307,13 +307,9 @@ func newView(a *state.App, h *Host) *view {
 	v.isCompactWindow = a.IsCompactWindow
 	v.commitActiveSession = a.CommitActiveSession
 	v.savePaneDraft = a.SavePaneDraft
-	v.buildAnnotateOverlay = func(ah *deskannotate.Host) { deskannotate.BuildOverlay(a, ah) }
-	v.openAnnotate = func(ah *deskannotate.Host, src string, fromBubble bool, sid string) {
-		deskannotate.Open(a, ah, src, fromBubble, sid)
-	}
-	v.openAnnotateWithCallback = func(ah *deskannotate.Host, src, sid string, onAttach func([]byte)) {
-		deskannotate.OpenWithCallback(a, ah, src, sid, onAttach)
-	}
+	v.buildAnnotateOverlay = deskannotate.BuildOverlay
+	v.openAnnotate = deskannotate.Open
+	v.openAnnotateWithCallback = deskannotate.OpenWithCallback
 	v.mediaThumbBitmapState = func(p string, maxSide int) (*ui.Bitmap, bool) {
 		return media.MediaThumbBitmapState(a, p, maxSide)
 	}

@@ -18,7 +18,7 @@ func TestSSHCapabilityAndConstants(t *testing.T) {
 
 	actions := map[string]string{
 		"list_hosts": SSHActionListHosts, "save_host": SSHActionSaveHost,
-		"remove_host": SSHActionRemoveHost, "toggle_favorite": SSHActionToggleFavorite,
+		"remove_host":  SSHActionRemoveHost,
 		"import_hosts": SSHActionImportHosts, "trust_host_key": SSHActionTrustHostKey,
 		"connect": SSHActionConnect, "disconnect": SSHActionDisconnect,
 		"list_sessions": SSHActionListSessions, "run": SSHActionRun,
@@ -40,7 +40,6 @@ func TestSSHCapabilityAndConstants(t *testing.T) {
 		"terminal_session.disconnect":       TerminalSessionRPCDisconnect,
 		"terminal_session.save_host":        TerminalSessionRPCSaveHost,
 		"terminal_session.remove_host":      TerminalSessionRPCRemoveHost,
-		"terminal_session.toggle_favorite":  TerminalSessionRPCToggleFavorite,
 		"terminal_session.trust_host_key":   TerminalSessionRPCTrustHostKey,
 		"terminal_session.import_hosts":     TerminalSessionRPCImportHosts,
 		"terminal_session.resolve_approval": TerminalSessionRPCResolveApproval,
@@ -178,7 +177,6 @@ func TestSSHDTORoundtrip(t *testing.T) {
 		User:            "ops",
 		HasPassword:     true,
 		Tags:            []string{"api", "linux"},
-		Favorite:        true,
 		Notes:           "Primary API node\nLine 2",
 		LastConnectedAt: 1700000000000,
 		Fingerprint:     "SHA256:abcdef123456",
@@ -232,14 +230,13 @@ func TestSSHDTORoundtrip(t *testing.T) {
 	assertDTOValidRoundtrip(t, "SSHHostView", host, &SSHHostView{}, "hasPassword", "lastConnectedAt", "fingerprint")
 	assertDTOValidRoundtrip(t, "SSHHostSaveRequest", SSHHostSaveRequest{
 		ID: "host-1", Name: "prod-api-1", Group: "prod", Address: "198.51.100.10",
-		Port: 2222, User: "ops", Password: "placeholder-secret", Tags: []string{"api"}, Favorite: true, Notes: "note",
-	}, &SSHHostSaveRequest{}, "password", "favorite")
+		Port: 2222, User: "ops", Password: "placeholder-secret", Tags: []string{"api"}, Notes: "note",
+	}, &SSHHostSaveRequest{}, "password", "tags")
 	assertDTOValidRoundtrip(t, "SSHHostListRequest", SSHHostListRequest{Group: "prod", Query: "api", Offset: 0, Limit: 50}, &SSHHostListRequest{}, "group", "limit")
 	assertDTOValidRoundtrip(t, "SSHHostListResponse", SSHHostListResponse{
 		Items: []SSHHostView{host}, Groups: []string{"prod"}, Total: 1, Offset: 0, Limit: 50, HasMore: false, RecoveredNotice: "ssh-hosts.vault.bad-1",
 	}, &SSHHostListResponse{}, "items", "groups", "hasMore", "recoveredNotice")
 	assertDTOValidRoundtrip(t, "SSHHostRemoveRequest", SSHHostRemoveRequest{HostID: "host-1"}, &SSHHostRemoveRequest{}, "hostId")
-	assertDTOValidRoundtrip(t, "SSHHostFavoriteRequest", SSHHostFavoriteRequest{HostID: "host-1"}, &SSHHostFavoriteRequest{}, "hostId")
 	assertDTOValidRoundtrip(t, "SSHHostImportRow", SSHHostImportRow{
 		Name: "web-1", Address: "example.com", Port: 22, User: "deploy", Password: "placeholder-value", Group: "web", Tags: []string{"prod"},
 	}, &SSHHostImportRow{}, "address", "user")
@@ -302,7 +299,7 @@ func TestSSHDTORoundtrip(t *testing.T) {
 		Group: "prod", Query: "api", ConnectionID: "conn-1", SFTPPath: "/home/ops", Offset: 0, Limit: 50,
 	}, &TerminalSessionStateRequest{}, "sftpPath", "connectionId")
 	assertDTOValidRoundtrip(t, "TerminalSessionStateResponse", TerminalSessionStateResponse{
-		Hosts: []SSHHostView{host}, Groups: []string{"prod"}, TotalHosts: 1,
+		Hosts: []SSHHostView{host}, TotalHosts: 1,
 		Sessions: []SSHConnectionRef{conn}, Approvals: []SSHApprovalView{approval},
 		Transfers: []SSHTransferView{transfer}, ActiveConnectionID: "conn-1",
 		MetricsPaused: true, RecoveredNotice: "vault recovered",
@@ -336,7 +333,6 @@ func TestSSHValidationNegativeBounds(t *testing.T) {
 		{"host list limit overflow", SSHHostListRequest{Limit: MaxViewListLimit + 1}},
 		{"host list negative offset", SSHHostListRequest{Offset: -1}},
 		{"host remove empty id", SSHHostRemoveRequest{}},
-		{"host favorite control id", SSHHostFavoriteRequest{HostID: "h\n1"}},
 		{"import empty request", SSHHostImportRequest{}},
 		{"import local traversal", SSHHostImportRequest{FilePath: "/tmp/../etc/passwd"}},
 		{"import windows traversal", SSHHostImportRequest{FilePath: `C:\tmp\..\secret.xlsx`}},

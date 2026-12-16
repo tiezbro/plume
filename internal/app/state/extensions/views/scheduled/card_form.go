@@ -4,6 +4,7 @@ package scheduled
 
 import (
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -176,8 +177,7 @@ func buildCardRunsRow(
 	runsMemo := ui.NewMemo(func() runsSnapshot {
 		cp := st.readCopy()
 		cur := latestTask()
-		now := st.now()
-		nextStr, hasNext := describeNextRun(cur, now, cp)
+		nextStr, hasNext := describeNextRun(cur, time.Local, cp)
 		sid := strings.TrimSpace(cur.LastSessionID)
 		hasLastSess := sid != ""
 		if hasLastSess && st.sessionStatus != nil {
@@ -187,7 +187,7 @@ func buildCardRunsRow(
 		}
 		errStr := strings.TrimSpace(cur.LastError)
 		return runsSnapshot{
-			lastText:    cp.lastRunText(formatTimestampLocale(cur.LastRunAt, now, cp)),
+			lastText:    cp.lastRunText(formatTimestampLocale(cur.LastRunAt, time.Local, cp)),
 			nextText:    cp.nextRunText(nextStr),
 			hasNext:     hasNext,
 			lastSessID:  sid,

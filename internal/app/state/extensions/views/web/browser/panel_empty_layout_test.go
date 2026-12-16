@@ -17,9 +17,9 @@ import (
 // renderEmptyStart 无头渲染空态面板并返回空态搜索框 bounds 与 tester 供进一步核验工具栏与书签布局。
 func renderEmptyStart(t *testing.T, panelW, panelH float32, bookmarkCount int) (*ui.Tester, ui.Rect) {
 	t.Helper()
-	bookmarks := make([]pluginapi.BrowserBookmarkView, 0, bookmarkCount)
+	bookmarks := make([]browserBookmark, 0, bookmarkCount)
 	for i := range bookmarkCount {
-		bookmarks = append(bookmarks, pluginapi.BrowserBookmarkView{
+		bookmarks = append(bookmarks, browserBookmark{
 			ID:    fmt.Sprintf("bm-layout-%d", i+1),
 			Title: fmt.Sprintf("书签项目 %d", i+1),
 			URL:   fmt.Sprintf("https://example.com/%d", i+1),
@@ -27,13 +27,8 @@ func renderEmptyStart(t *testing.T, panelW, panelH float32, bookmarkCount int) (
 	}
 	h := newPanelTestHarness(pluginapi.WebSurfaceStateResponse{
 		Mode: "browser",
-		Settings: &pluginapi.BrowserSettingsView{
-			DefaultOpenLinks: true,
-			DefaultZoom:      1.0,
-			SearchEngine:     "bing",
-			Bookmarks:        bookmarks,
-		},
 	})
+	h.bookmarks = bookmarks
 	v, deps := h.buildView("ext:plume.browser:browser-panel", "sess-empty-layout", "main", 1, false, nil, nil)
 	v.Width = ui.NewSignal(panelW)
 	v.Height = ui.NewSignal(panelH)

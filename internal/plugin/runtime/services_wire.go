@@ -81,12 +81,7 @@ func (rt *Runtime) wireHostCallbacks() {
 		}
 	})
 	rt.host.SetStateSyncCallback(rt.handlePluginStateSync)
-	rt.host.SetCatalogChangedCallback(func() {
-		if rt.baseCtx != nil && rt.baseCtx.Err() != nil {
-			return
-		}
-		rt.notifyCatalogChanged()
-	})
+	rt.host.SetCatalogChangedCallback(rt.handleHostCatalogChanged)
 	rt.host.SetDiagnosticCallback(func(op, pluginID string, err error) {
 		if op == "service_conflict" {
 			return // reconcileServices 已统一经 reportError("service-conflict", ...) 上报，避免重复触发。
@@ -100,6 +95,26 @@ func (rt *Runtime) wireHostCallbacks() {
 		}
 		rt.reportError(label, err)
 	})
+}
+
+func (rt *Runtime) handleHostCatalogChanged() {
+	if rt == nil || (rt.baseCtx != nil && rt.baseCtx.Err() != nil) {
+		return
+	}
+	rt.suppressMu.Lock()
+	if rt.suppressHostCatalog > 0 {
+		rt.suppressedCatalogDirty = true
+		rt.suppressMu.Unlock()
+		return
+	}
+	rt.suppressMu.Unlock()
+	// 因为宿主侧异步状态跃迁（如启动失败熔断/隔离、冷却恢复、依赖缺失或外部启停）不经过 SetPluginEnabled，
+	// 所以检测到活跃集漂移时立即走统一子系统对账，确保目录、设置页与对话工具完全一致。
+	if rt.hasActiveCatalogDrift() {
+		rt.syncSubsystems()
+		return
+	}
+	rt.notifyCatalogChanged()
 }
 
 func (rt *Runtime) pluginInjectList(pluginID string) []string {
@@ -528,15 +543,16 @@ func (rt *Runtime) DynamicMCPServers() []mcpstore.ServerConfig {
 	return out
 }
 
-func (rt *Runtime) clearDynamicMCP(pluginID string) {
+func (rt *Runtime) clearDynamicMCP(pluginID string) func() {
 	rt.mu.Lock()
 	had := len(rt.dynamicMCP[pluginID]) > 0
 	delete(rt.dynamicMCP, pluginID)
 	changed := rt.hostServices.Changed
 	rt.mu.Unlock()
-	if had && changed != nil {
-		changed()
+	if had {
+		return changed
 	}
+	return nil
 }
 
 func (rt *Runtime) clearDynamicMCPForInstanceEntry(pluginID string, instanceGen uint64, name string) {
@@ -585,4 +601,11 @@ func (rt *Runtime) clearDynamicMCPForInstance(pluginID string, instanceGen uint6
 }
 
 // ClearPluginServiceResources 回收指定插件动态登记的全部连接器。
-func (rt *Runtime) ClearPluginServiceResources(pluginID string) { rt.clearDynamicMCP(pluginID) }
+func (rt *Runtime) ClearPluginServiceResources(pluginID string) {
+	if rt == nil {
+		return
+	}
+	if cb := rt.clearDynamicMCP(pluginID); cb != nil {
+		cb()
+	}
+}

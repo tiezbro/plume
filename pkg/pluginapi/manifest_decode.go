@@ -23,7 +23,6 @@ func decodeManifestBody(root *strictjson.Node, m *Manifest) error {
 		m.Artifacts[af.Key] = art
 	}
 	r := strictjson.FieldReader{Node: root}
-	m.Execution = ExecutionMode(r.OptStr("execution"))
 	m.Observe = StewardObserveScope(r.OptStr("observe"))
 	m.Manage = StewardManageScope(r.OptStr("manage"))
 	m.Inject = r.OptStrs("inject")
@@ -31,9 +30,6 @@ func decodeManifestBody(root *strictjson.Node, m *Manifest) error {
 	evs := r.OptStrs("events")
 	if r.Err != nil {
 		return r.Err
-	}
-	if root.Get("execution") != nil && m.Execution == "" {
-		return fmt.Errorf("manifest execution must not be empty when present")
 	}
 	if evs != nil {
 		m.Events = make([]EventHook, len(evs))
