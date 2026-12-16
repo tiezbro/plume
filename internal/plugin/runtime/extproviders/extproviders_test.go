@@ -421,6 +421,64 @@ func TestProviderHubMultiPluginIsolation(t *testing.T) {
 	}
 }
 
+func TestPluginProviderCatalogEnrichmentPreservesExplicitSpecs(t *testing.T) {
+	inv := newFakeProviderInvoker()
+	const pluginID = "com.plumeai.chatgpt"
+	inv.providers[pluginID] = []pluginapi.ProviderInfo{{
+		ID:      "chatgpt",
+		Name:    "ChatGPT",
+		Kind:    string(llm.APIOpenAIResponses),
+		BaseURL: providers.ChatGPTBaseURL,
+		Models:  []string{"gpt-6-astra", "gpt-4.1", "gpt-5.4", "future-unlisted-model", "gpt-5.3-codex"},
+		Config: json.RawMessage(`{
+			"api": "openai-responses",
+			"route": "chatgpt-plan",
+			"enabled": true,
+			"hasKey": true,
+			"models": [
+				{"modelId": "gpt-6-astra", "name": "GPT-6 Astra"},
+				{"modelId": "gpt-4.1", "name": "GPT-4.1"},
+				{"modelId": "gpt-5.4", "name": "GPT-5.4 Custom", "contextWindow": 500000, "maxOutputTokens": 64000, "supportsThinking": false},
+				{"modelId": "future-unlisted-model", "name": "Future Model"}
+			]
+		}`),
+	}}
+
+	reg := providers.NewRegistry(nil)
+	hub := NewProviderHub(reg, inv)
+	if _, err := hub.RegisterPlugin(pluginID); err != nil {
+		t.Fatalf("RegisterPlugin failed: %v", err)
+	}
+	cfg, ok := reg.Provider("chatgpt")
+	if !ok {
+		t.Fatal("expected chatgpt provider registered")
+	}
+	byID := make(map[string]llm.ProviderModel, len(cfg.Models))
+	for _, m := range cfg.Models {
+		byID[m.ModelID] = m
+	}
+
+	// 1. 插件未提供上下文时，按宿主模型目录补齐真实上下文、最大输出、能力位与思考档位，并保持订阅全 0 定价。
+	if m := byID["gpt-6-astra"]; m.ContextWindow != 272000 || m.MaxOutputTokens != 128000 || !m.SupportsThinking || !m.SupportsTools || m.Name != "GPT-6 Astra" || m.Pricing == nil || m.Pricing.Input != 0 {
+		t.Fatalf("gpt-6-astra should inherit catalog specs with zero pricing: %+v", m)
+	}
+	if m := byID["gpt-4.1"]; m.ContextWindow != 1047576 || m.MaxOutputTokens != 32768 || m.SupportsThinking || !m.SupportsTools {
+		t.Fatalf("gpt-4.1 should inherit 1M context window from catalog: %+v", m)
+	}
+	// 2. 仅出现在 ProviderInfo.Models 裸 ID 列表里的模型同样走目录补齐。
+	if m := byID["gpt-5.3-codex"]; m.ContextWindow != 400000 || m.MaxOutputTokens != 128000 || !m.SupportsThinking {
+		t.Fatalf("gpt-5.3-codex from bare ids should inherit 400k context from catalog: %+v", m)
+	}
+	// 3. 目录未收录的新模型回退 DefaultModelLimits（200k/32k），而非 128k。
+	if m := byID["future-unlisted-model"]; m.ContextWindow != llm.DefaultModelLimits.ContextWindow || m.MaxOutputTokens != llm.DefaultModelLimits.MaxOutputTokens || !m.SupportsTools {
+		t.Fatalf("unlisted model should fall back to DefaultModelLimits (200k): %+v", m)
+	}
+	// 4. 插件显式传回完整上限（上游明确值或用户手工保存）必须原样尊重，绝不被目录覆盖。
+	if m := byID["gpt-5.4"]; m.ContextWindow != 500000 || m.MaxOutputTokens != 64000 || m.SupportsThinking || m.Name != "GPT-5.4 Custom" {
+		t.Fatalf("explicit plugin/user model specs must be preserved: %+v", m)
+	}
+}
+
 type fakeCommandMentionInvoker struct {
 	mu           sync.Mutex
 	cmdListFn    func(ctx context.Context, pluginID string) (pluginapi.CommandListResponse, error)

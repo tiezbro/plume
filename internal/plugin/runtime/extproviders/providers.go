@@ -16,6 +16,7 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/core/llm"
+	"plume/internal/core/llm/catalog"
 	"plume/internal/core/providers"
 )
 
@@ -405,10 +406,11 @@ func providerInfoToConfig(pluginID string, info pluginapi.ProviderInfo) llm.Prov
 		route = llm.ProviderRouteChatGPTPlan
 	}
 	isPlan := route == llm.ProviderRouteChatGPTPlan
+	baseURL := strings.TrimSpace(info.BaseURL)
 	return llm.ProviderConfig{
 		ID: id, Name: cmp.Or(strings.TrimSpace(info.Name), id), API: resolveAPIFormat(meta.API, info.Kind, isPlan),
-		BaseURL: strings.TrimSpace(info.BaseURL), APIKey: "", Enabled: meta.Enabled == nil || *meta.Enabled,
-		Models: mergeProviderModels(meta.Models, info.Models, isPlan), Route: route,
+		BaseURL: baseURL, APIKey: "", Enabled: meta.Enabled == nil || *meta.Enabled,
+		Models: mergeProviderModels(baseURL, meta.Models, info.Models, isPlan), Route: route,
 		ManagedBy: pluginID, ReadOnlyConnection: meta.ReadOnlyConnection || isPlan, HasKey: meta.HasKey,
 	}
 }
@@ -455,14 +457,17 @@ func resolveAPIFormat(metaAPI, kind string, isPlan bool) llm.APIFormat {
 	return llm.APIFormat(raw)
 }
 
-func mergeProviderModels(detailed []llm.ProviderModel, ids []string, zeroPricing bool) []llm.ProviderModel {
+func mergeProviderModels(baseURL string, detailed []llm.ProviderModel, ids []string, zeroPricing bool) []llm.ProviderModel {
 	out, seen := make([]llm.ProviderModel, 0, len(detailed)+len(ids)), make(map[string]struct{}, len(detailed)+len(ids))
 	add := func(m llm.ProviderModel) {
 		mid := strings.TrimSpace(m.ModelID)
 		if _, dup := seen[mid]; mid == "" || dup {
 			return
 		}
-		seen[mid], m.ModelID, m.Name = struct{}{}, mid, cmp.Or(strings.TrimSpace(m.Name), mid)
+		seen[mid] = struct{}{}
+		m.ModelID = mid
+		m.Name = cmp.Or(strings.TrimSpace(m.Name), mid)
+		m = enrichProviderModelFromCatalog(baseURL, m)
 		if zeroPricing {
 			m.Pricing = llm.ZeroPricing()
 		}
@@ -472,11 +477,41 @@ func mergeProviderModels(detailed []llm.ProviderModel, ids []string, zeroPricing
 		add(m)
 	}
 	for _, rawID := range ids {
-		base := llm.DefaultModelLimits
-		base.ModelID = rawID
+		base := catalog.DefaultProviderModel(baseURL, rawID)
 		add(base)
 	}
 	return out
+}
+
+// enrichProviderModelFromCatalog 对插件未声明上下文窗口或输出上限的模型，从宿主模型目录一次性补齐参考规格；
+// 已具备完整正数上限的条目（含用户在设置页手工保存的配置）直接原样保留，不覆盖上游返回值或用户自定义值。
+func enrichProviderModelFromCatalog(baseURL string, m llm.ProviderModel) llm.ProviderModel {
+	if m.ContextWindow > 0 && m.MaxOutputTokens > 0 {
+		return m
+	}
+	ref := catalog.DefaultProviderModel(baseURL, m.ModelID)
+	if m.ContextWindow <= 0 {
+		m.ContextWindow = ref.ContextWindow
+		if !m.SupportsTools {
+			m.SupportsTools = ref.SupportsTools
+		}
+		if !m.SupportsImages {
+			m.SupportsImages = ref.SupportsImages
+		}
+	}
+	if !m.SupportsThinking && len(m.ThinkingOptions) == 0 {
+		m.SupportsThinking = ref.SupportsThinking
+		m.ThinkingOptions = ref.ThinkingOptions
+	} else if m.SupportsThinking && len(m.ThinkingOptions) == 0 && len(ref.ThinkingOptions) > 0 {
+		m.ThinkingOptions = ref.ThinkingOptions
+	}
+	if m.MaxOutputTokens <= 0 {
+		m.MaxOutputTokens = min(ref.MaxOutputTokens, m.ContextWindow)
+	}
+	if m.ContextWindow > 0 && m.MaxOutputTokens > m.ContextWindow {
+		m.MaxOutputTokens = m.ContextWindow
+	}
+	return m
 }
 
 func sanitizeReason(candidates ...string) string {
