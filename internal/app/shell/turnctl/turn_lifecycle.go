@@ -3,6 +3,7 @@ package turnctl
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
@@ -71,6 +72,86 @@ func (t *Controller) AdoptDraft(view *state.SessionView, summary session.Summary
 	return t.adoptDraft(view, summary, false)
 }
 
+// adoptDraftForTurn 在 UI 主线程同步完成首轮草稿转正与面板过继，并按会话实际归属决定删库与唯一一次 FinishReply。
+// 返回 true 表示正式会话与页面归属已就绪且本轮未取消，可安全进入工作区准备与模型工具调用。
+func (t *Controller) adoptDraftForTurn(
+	ctx context.Context,
+	snap *turnLaunchSnapshot,
+	summary session.Summary,
+	curReply *state.ChatMessage,
+) bool {
+	rt := snap.rt
+	store := rt.Data.Store
+	wait := snap.draftAdoptTimeout
+	if wait <= 0 {
+		wait = defaultDraftAdoptTimeout
+	}
+
+	adoptCtx, cancelAdopt := context.WithTimeout(ctx, wait)
+	adopted := false
+	// 因为首轮工具调用必须命中过继后的正式会话面板与浏览器会话池，
+	// 所以经 Runtime.CallUI 同步等待主线程完成 adoptDraft，并借其取消/超时原子守卫阻止失效闭包迟发。
+	ranOnUI := rt.CallUI(adoptCtx, func() {
+		adopted = t.adoptDraft(snap.view, summary, snap.planModeSnap)
+		if adopted {
+			if t.NotifyPopoutWindows != nil {
+				t.NotifyPopoutWindows()
+			} else {
+				deskwin.NotifyPopoutWindows(t.App)
+			}
+		}
+	})
+	adoptErr := adoptCtx.Err()
+	cancelAdopt()
+
+	if !ranOnUI {
+		// 因为 CallUI 拦截了接管闭包且永不迟发，新建会话尚未归属 UI，须回收孤儿空会话并由本分支完成唯一一次收尾。
+		// 删库属最佳努力清理，失败不阻断回复收尾与侧栏刷新。
+		_ = store.Delete(context.WithoutCancel(ctx), summary.ID)
+		if ctx.Err() != nil {
+			snap.UpdateAndNotify(func() {
+				t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
+				if t.Sessions != nil {
+					t.Sessions.ReloadSessions()
+				}
+			})
+			return false
+		}
+		if adoptErr == nil {
+			adoptErr = context.Canceled
+		}
+		err := fmt.Errorf("bind draft session %s: %w", summary.ID, adoptErr)
+		snap.UpdateAndNotify(func() {
+			t.FinishReply(snap.view, curReply, agent.TurnResult{}, err)
+			if t.Sessions != nil {
+				t.Sessions.ReloadSessions()
+			}
+		})
+		return false
+	}
+
+	if !adopted {
+		// 因为草稿已弃置且 adoptDraft 内部已发起删库回收，此处仅补唯一一次回复收尾并中止本轮。
+		snap.UpdateAndNotify(func() {
+			t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
+		})
+		return false
+	}
+
+	if ctx.Err() != nil {
+		// 因为停止发生在接管执行期间或刚接管完成后，会话、面板与队列已归属 UI，不得删库，仅做唯一一次取消收尾。
+		snap.UpdateAndNotify(func() {
+			t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
+			if t.Sessions != nil {
+				t.Sessions.ReloadSessions()
+			}
+		})
+		return false
+	}
+
+	return true
+}
+
 func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary, planMode bool) bool {
 	a := t.App
 	if view == nil || view.Disposed {
@@ -81,7 +162,11 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 				defer doneTurn()
 				_ = store.Delete(context.Background(), sid)
 				if update != nil {
-					update(func() { t.Sessions.ReloadSessions() })
+					update(func() {
+						if t.Sessions != nil {
+							t.Sessions.ReloadSessions()
+						}
+					})
 				}
 			}()
 		}

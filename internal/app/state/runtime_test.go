@@ -215,6 +215,79 @@ func TestRuntimeCallUICancelPreventsLateExecution(t *testing.T) {
 	}
 }
 
+func TestRuntimeCallUICancelBeforeWorkerWakePreventsLateExecution(t *testing.T) {
+	ch := make(chan func(), 4)
+	rt := NewRuntime(RuntimeOptions{
+		DataDir:  t.TempDir(),
+		Dispatch: func(fn func()) { ch <- fn },
+	})
+	defer rt.Close(time.Second, nil, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ran := false
+	resCh := make(chan bool, 1)
+	go func() {
+		resCh <- rt.CallUI(ctx, func() { ran = true })
+	}()
+
+	var queued func()
+	select {
+	case queued = <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("CallUI 未将回调投递至调度队列")
+	}
+	// 主线程取消后不等待后台协程唤醒，立刻消费队列中的回调，仍不得执行 fn。
+	cancel()
+	queued()
+	if ran {
+		t.Fatal("ctx 已取消时主线程先于后台唤醒消费回调，CallUI 仍误执行了闭包")
+	}
+	select {
+	case ok := <-resCh:
+		if ok {
+			t.Fatal("ctx 已取消且闭包未执行时 CallUI 应返回 false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ctx 取消后 CallUI 未及时返回")
+	}
+}
+
+func TestRuntimeCallUICloseBeforeWorkerWakePreventsLateExecution(t *testing.T) {
+	ch := make(chan func(), 4)
+	rt := NewRuntime(RuntimeOptions{
+		DataDir:  t.TempDir(),
+		Dispatch: func(fn func()) { ch <- fn },
+	})
+	defer rt.Close(time.Second, nil, nil)
+
+	ran := false
+	resCh := make(chan bool, 1)
+	go func() {
+		resCh <- rt.CallUI(context.Background(), func() { ran = true })
+	}()
+
+	var queued func()
+	select {
+	case queued = <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("CallUI 未将回调投递至调度队列")
+	}
+	// 仅关闭 UIDispatcher（模拟 Runtime.Close Step 1 尚未取消 LifeCtx 的窗口）后立刻消费队列回调，仍不得执行 fn。
+	rt.UI.Close()
+	queued()
+	if ran {
+		t.Fatal("UIDispatcher 已关闭但 LifeCtx 尚未取消时，主线程先于后台唤醒消费回调仍误执行了闭包")
+	}
+	select {
+	case ok := <-resCh:
+		if ok {
+			t.Fatal("UIDispatcher 已关闭且闭包未执行时 CallUI 应返回 false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("UIDispatcher 关闭后 CallUI 未及时返回")
+	}
+}
+
 func TestRuntimeExpectAsyncDispatchBuffersStartupAndDropsAfterClose(t *testing.T) {
 	rt := NewRuntime(RuntimeOptions{DataDir: t.TempDir()})
 	rt.ExpectAsyncDispatch()

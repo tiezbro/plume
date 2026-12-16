@@ -36,6 +36,9 @@ import (
 // DefaultApprovalTimeout 是审批卡默认超时自动拒绝时长。
 const DefaultApprovalTimeout = 5 * time.Minute
 
+// defaultDraftAdoptTimeout 是首轮建库后等待主线程接管草稿会话与面板归属的默认超时上限。
+const defaultDraftAdoptTimeout = 2 * time.Second
+
 // Controller 封装无窗口依赖的轮次与发送队列核心状态机。
 type Controller struct {
 	App                         *state.App
@@ -59,6 +62,7 @@ type Controller struct {
 	OnTurnStarted               func(sessionID, parentID, cwd string)
 	OnTurnFinished              func(sessionID, outcome string)
 	ApprovalTimeout             time.Duration
+	draftAdoptTimeout           time.Duration
 	EngineRunner                turnengine.Runner
 	activeEngines               sync.Map
 
@@ -82,6 +86,13 @@ func (t *Controller) approvalTimeout() time.Duration {
 		return t.ApprovalTimeout
 	}
 	return DefaultApprovalTimeout
+}
+
+func (t *Controller) draftAdoptWait() time.Duration {
+	if t.draftAdoptTimeout > 0 {
+		return t.draftAdoptTimeout
+	}
+	return defaultDraftAdoptTimeout
 }
 
 // NewMessage 在主线程分配单调递增的消息 ID 并构造初始气泡状态。

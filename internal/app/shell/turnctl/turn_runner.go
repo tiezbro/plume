@@ -3,6 +3,7 @@ package turnctl
 
 import (
 	"context"
+	"errors"
 	"log"
 	"path/filepath"
 	"strings"
@@ -100,6 +101,7 @@ type turnLaunchSnapshot struct {
 	planModeSnap        bool
 	panelContextSnap    string
 	timeout             time.Duration
+	draftAdoptTimeout   time.Duration
 	worktreeCoord       *wt.Coordinator
 	runWorktreeInit     func(ctx context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
 	onWorktreeCWDChange func(sessionID, projectID, newCWD string)
@@ -322,6 +324,7 @@ func (t *Controller) captureTurnLaunchSnapshot(
 		planModeSnap:        turnhost.IsSessionPlanMode(a, sessionID),
 		panelContextSnap:    t.captureWorkspacePanelContextOnUI(a, sessionID),
 		timeout:             t.approvalTimeout(),
+		draftAdoptTimeout:   t.draftAdoptWait(),
 		worktreeCoord:       t.Worktree,
 		runWorktreeInit:     t.RunWorktreeInit,
 		onWorktreeCWDChange: t.OnWorktreeCWDChanged,
@@ -363,14 +366,23 @@ func (t *Controller) ensureTurnSessionAndWorktree(
 			ThinkingEffort: snap.chosenEffortSnap,
 		})
 		if err != nil {
-			snap.UpdateAndNotify(func() { t.FinishReply(snap.view, curReply, agent.TurnResult{}, err) })
+			snap.UpdateAndNotify(func() {
+				if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+					t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
+					return
+				}
+				t.FinishReply(snap.view, curReply, agent.TurnResult{}, err)
+			})
 			return "", false
 		}
 		if ctx.Err() != nil {
+			// 因为新会话尚未交接给 UI，取消后最佳努力回收孤儿空会话，失败不阻断取消收尾。
 			_ = store.Delete(context.WithoutCancel(ctx), summary.ID)
 			snap.UpdateAndNotify(func() {
 				t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
-				t.Sessions.ReloadSessions()
+				if t.Sessions != nil {
+					t.Sessions.ReloadSessions()
+				}
 			})
 			return "", false
 		}
@@ -380,24 +392,8 @@ func (t *Controller) ensureTurnSessionAndWorktree(
 				cur.PlanMode = true
 			})
 		}
-		// 草稿转正须先完成主线程面板与浏览器会话池过继（MigrateDraftPanelState + MigrateDraftSession），
-		// 确保首轮模型工具调用命中新正式会话池而非停留在旧 "_default" 草稿池。
-		if snap.rt.HasDispatch() {
-			adopted := make(chan struct{})
-			snap.UpdateAndNotify(func() {
-				defer close(adopted)
-				t.adoptDraft(snap.view, summary, snap.planModeSnap)
-			})
-			select {
-			case <-adopted:
-			case <-ctx.Done():
-				return "", false
-			case <-time.After(2 * time.Second):
-			}
-		} else {
-			snap.UpdateAndNotify(func() {
-				t.adoptDraft(snap.view, summary, snap.planModeSnap)
-			})
+		if !t.adoptDraftForTurn(ctx, snap, summary, curReply) {
+			return "", false
 		}
 	}
 	// 先让草稿绑定新会话，等待条和「查看终端」才能命中正在初始化的会话。
@@ -478,7 +474,9 @@ func (t *Controller) runTurnInBackground(ctx context.Context, snap turnLaunchSna
 		t.FinishReply(snap.view, curReply, res, err)
 		turnhost.RecoverReviewingOnTurnEnd(a, sessionID)
 		setproviders.HandleTurnProviderFailure(a, snap.modelSnap.ProviderID, err)
-		t.Sessions.ReloadSessions()
+		if t.Sessions != nil {
+			t.Sessions.ReloadSessions()
+		}
 	})
 }
 
