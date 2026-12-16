@@ -632,13 +632,11 @@ func (a *app) setSideChatDefaultModel(modelID string) error {
 	}
 }
 func (a *app) handleSubagentPanelToggle(pluginID, slotID string, payload map[string]any) bool {
-	if pluginID != collabsubagents.PluginID || slotID != collabsubagents.PanelSlotID || !parseHostBool(payload, "togglePanel") {
-		return false
-	}
-	if sid, _ := payload["sessionId"].(string); sid == a.ActiveSessionID() && a.isPluginEnabled(pluginID) {
+	ok := pluginID == collabsubagents.PluginID && slotID == collabsubagents.PanelSlotID && parseHostBool(payload, "togglePanel")
+	if sid, _ := payload["sessionId"].(string); ok && sid == a.ActiveSessionID() && a.isPluginEnabled(pluginID) {
 		a.toggleSubagentPanel()
 	}
-	return true
+	return ok
 }
 func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.PluginEntry, bool) {
 	if pluginRT != nil && pluginID != "" {
