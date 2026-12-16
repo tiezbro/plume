@@ -192,11 +192,13 @@ func stageBackendArtifact(genDir string, runtimeKind pluginapi.RuntimeKind, cand
 		return "", 0, "", pluginapi.NewError(pluginapi.CodeInvalidManifest, "plugin artifact path or sha256 missing")
 	}
 
-	stagedName, maxSize, stagedMode := "plugin", int64(pluginapi.MaxBinaryBytes), os.FileMode(0o500)
+	stagedName := stagedNativeBinaryName(cand.ID, art.Path)
+	maxSize := int64(pluginapi.MaxBinaryBytes)
+	stagedMode := os.FileMode(0o500)
 	if runtimeKind == pluginapi.RuntimeNode {
-		stagedName, maxSize, stagedMode = "index.mjs", int64(pluginapi.MaxNodeBundleBytes), 0o400
-	} else if strings.HasSuffix(art.Path, ".exe") {
-		stagedName = "plugin.exe"
+		stagedName = "index.mjs"
+		maxSize = int64(pluginapi.MaxNodeBundleBytes)
+		stagedMode = 0o400
 	}
 
 	finalPath := filepath.Join(genDir, stagedName)
@@ -210,7 +212,71 @@ func stageBackendArtifact(genDir string, runtimeKind pluginapi.RuntimeKind, cand
 	if err != nil {
 		return "", 0, "", err
 	}
+	if runtimeKind == pluginapi.RuntimeNativeBin {
+		cleanupLegacyStagedBinaries(genDir, stagedName)
+	}
 	return finalPath, written, art.SHA256, nil
+}
+
+const maxStagedShortNameLen = 48
+
+// stagedNativeBinaryName 从插件 ID 的末段生成稳定的 staging 可执行文件名（如 plume-plugin-antigravity），
+// 既便于在系统进程监视器中区分不同外部插件，也通过固定前缀规避系统命令撞名与 Windows 保留设备名。
+func stagedNativeBinaryName(pluginID, artifactPath string) string {
+	short := strings.TrimSpace(pluginID)
+	if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+		short = short[idx+1:]
+	}
+
+	var b strings.Builder
+	prevDash := false
+	for i := 0; i < len(short); i++ {
+		c := short[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if isAlphaNum {
+			b.WriteByte(c)
+			prevDash = false
+			continue
+		}
+		if b.Len() > 0 && !prevDash {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+
+	slug := strings.Trim(b.String(), "-")
+	if len(slug) > maxStagedShortNameLen {
+		slug = strings.TrimRight(slug[:maxStagedShortNameLen], "-")
+	}
+
+	name := "plume-plugin"
+	if slug != "" {
+		name = "plume-plugin-" + slug
+	}
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(artifactPath)), ".exe") {
+		name += ".exe"
+	}
+	return name
+}
+
+// cleanupLegacyStagedBinaries 在新命名二进制发布成功后清理同代际目录内升级遗留的旧 plugin / plugin.exe 副本。
+func cleanupLegacyStagedBinaries(genDir, activeName string) {
+	for _, legacy := range []string{"plugin", "plugin.exe"} {
+		if legacy == activeName {
+			continue
+		}
+		legacyPath := filepath.Join(genDir, legacy)
+		info, err := os.Lstat(legacyPath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		// 因为 staging 二进制原为 0500 只读且 Windows 下旧进程可能仍短暂占用句柄，所以降权后尽力清理、失败不影响已发布的新产物。
+		_ = os.Chmod(legacyPath, 0o600)
+		_ = os.Remove(legacyPath)
+	}
 }
 
 func stageUIAssets(genDir string, cand *trust.DiscoveredPlugin) (string, []pluginapi.AssetDigest, string, error) {
