@@ -233,6 +233,7 @@ type RecordPeerMeta struct {
 // Record 是会话里带数据库序号的一条消息，用于流式更新、撤回、编辑、分叉定位及可选协作元数据恢复。
 type Record struct {
 	Seq        int
+	ClientID   string `json:"clientId,omitempty"`
 	Message    llm.Message
 	Origin     string              `json:"origin,omitempty"`
 	FromPlugin string              `json:"fromPlugin,omitempty"`

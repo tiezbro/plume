@@ -276,10 +276,10 @@ func CleanSessionTitle(raw string) string {
 	return line
 }
 
-// PersistSteeredUserMessage 将运行中受理的外部引擎插话写入 SQLite 并返回序号。
-func PersistSteeredUserMessage(ctx context.Context, store *session.Store, sessionID string, item session.QueueItem) int {
+// PersistSteeredUserMessage 将运行中受理的外部引擎插话写入 SQLite（保留原 QueueItem.ID 作为 ClientID 供幂等对账），并返回序号与写入错误。
+func PersistSteeredUserMessage(ctx context.Context, store *session.Store, sessionID string, item session.QueueItem) (int, error) {
 	if store == nil || sessionID == "" {
-		return -1
+		return -1, errors.New("session store unavailable")
 	}
 	msg := llm.Message{
 		Role:        llm.RoleUser,
@@ -288,12 +288,17 @@ func PersistSteeredUserMessage(ctx context.Context, store *session.Store, sessio
 		Timestamp:   time.Now().UnixMilli(),
 		Steered:     true,
 	}
-	seq, err := store.AppendReturningSeq(context.WithoutCancel(ctx), sessionID, msg)
+	seq, err := store.AppendRecord(context.WithoutCancel(ctx), sessionID, session.Record{
+		ClientID:   item.ID,
+		Origin:     item.Origin,
+		FromPlugin: item.FromPlugin,
+		Message:    msg,
+	})
 	if err != nil {
 		log.Printf("plume: persist steered engine message for %q failed: %v", sessionID, err)
-		return -1
+		return -1, err
 	}
-	return seq
+	return seq, nil
 }
 
 // PersistMidTurnDeliveryMessage 将运行中受理的协作回报作为合成用户消息写入 SQLite。

@@ -313,6 +313,7 @@ func (h *DefaultHarness) consumeSteeredBoundary(ctx context.Context, req agent.T
 		Steered:     true,
 	}
 	seq, err := store.AppendRecord(context.WithoutCancel(ctx), req.SessionID, session.Record{
+		ClientID:   item.ID,
 		Origin:     item.Origin,
 		FromPlugin: item.FromPlugin,
 		Message:    msg,

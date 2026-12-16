@@ -5,6 +5,8 @@ import (
 	"context"
 	"log"
 
+	"github.com/egoist/mygo/ui"
+
 	chattools "plume/internal/app/chat/tools"
 	deskwin "plume/internal/app/desktop/windows"
 	"plume/internal/app/shell/turnhost/sessionops"
@@ -15,6 +17,7 @@ import (
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 )
 
 // PrepareSessionSwitch 在切换会话前清理跨会话瞬态弹窗与审批上下文。
@@ -278,6 +281,11 @@ func (s *Controller) ShowSession(sessionID string) {
 	startPlanRev := a.AgentRuntime.Workflow.PlanModeRev[sessionID]
 	rt, store := a.RT, a.RT.Data.Store
 	rt.Spawn(func() {
+		// 重开会话前先执行幂等对账：清理已落盘的残留队列项，并将引擎已受理但未落盘的插话按原锚点补存回 records。
+		reconcileRes, recErr := store.ReconcileAcceptedQueue(context.Background(), sessionID)
+		if recErr != nil {
+			log.Printf("plume: 对账恢复会话 %s 已受理插话失败: %v", sessionID, recErr)
+		}
 		records, err := store.Records(context.Background(), sessionID)
 		var queue []session.QueueItem
 		var ctxRec session.ContextRecord
@@ -287,12 +295,16 @@ func (s *Controller) ShowSession(sessionID string) {
 			if qErr != nil {
 				log.Printf("plume: 读取会话 %s 排队记录失败: %v", sessionID, qErr)
 			}
+			queue = filterPersistedQueueItems(records, queue)
 			ctxRec, cErr = store.Context(context.Background(), sessionID)
 			if cErr != nil {
 				log.Printf("plume: 读取会话 %s 上下文记录失败: %v", sessionID, cErr)
 			}
 		}
 		rt.Dispatch(func() {
+			if recErr != nil && reconcileRes.Pending > 0 {
+				a.PushToast(ui.Toast{Title: locales.AppSteerPersistFailedToast(recErr.Error()), Type: "error"})
+			}
 			s.applyLoadedSession(sessionID, view, startPlanRev, records, queue, ctxRec, err)
 		})
 	})
@@ -404,6 +416,30 @@ func (s *Controller) applyLoadedSession(
 	if s.OnSessionLoaded != nil {
 		s.OnSessionLoaded(sessionID)
 	}
+}
+
+// filterPersistedQueueItems 过滤已落盘到 records 的残留队列项，防止删队列持续失败时在重开会话后复活重发。
+func filterPersistedQueueItems(records []session.Record, queue []session.QueueItem) []session.QueueItem {
+	if len(records) == 0 || len(queue) == 0 {
+		return queue
+	}
+	persistedIDs := make(map[string]bool, len(records))
+	for _, r := range records {
+		if r.ClientID != "" {
+			persistedIDs[r.ClientID] = true
+		}
+	}
+	if len(persistedIDs) == 0 {
+		return queue
+	}
+	out := make([]session.QueueItem, 0, len(queue))
+	for _, it := range queue {
+		if it.ID != "" && persistedIDs[it.ID] {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 // mergeLoadedQueue 合并磁盘队列快照与加载期间主线程新追加的队列项（按 ID 去重保序），避免旧快照擦掉或重复并发入队项。

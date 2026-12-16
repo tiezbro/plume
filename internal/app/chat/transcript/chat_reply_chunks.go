@@ -48,9 +48,9 @@ func transcriptItemsSignature(v *state.SessionView, running, showThinking bool, 
 	h = kit.FnvMixUint64(h, uint64(len(messages)))
 	for _, m := range messages {
 		h = kit.FnvMixString(kit.FnvMixUint64(kit.FnvMixUint64(h, uint64(m.Id)), uint64(m.Seq)), m.ModelID)
-		for _, bv := range [10]bool{
+		for _, bv := range [11]bool{
 			m.Mine, m.Steered, m.Delivery != nil, m.Done, m.ReplyChunkReady(),
-			m.Stopped, m.Failed != "", strings.TrimSpace(m.Text) != "", m.Thinking != "", hasVisibleRetryRows(m),
+			m.Stopped, m.Failed != "", m.PersistError != "", strings.TrimSpace(m.Text) != "", m.Thinking != "", hasVisibleRetryRows(m),
 		} {
 			h = kit.FnvMixBool(h, bv)
 		}

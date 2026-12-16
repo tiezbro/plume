@@ -1441,6 +1441,15 @@
       }
     }
   },
+  "appSteerPersistFailedToast": "插话已发送给引擎，但本地保存失败（恢复后重开会话将自动补存）：{reason}",
+  "@appSteerPersistFailedToast": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "chatSteerPersistPendingNote": "引擎已受理，但本地记录未保存，恢复后重开会话将自动补存",
   "appHistoryUpdateFailedToast": "更新历史失败：{reason}",
   "@appHistoryUpdateFailedToast": {
     "placeholders": {

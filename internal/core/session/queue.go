@@ -12,29 +12,47 @@ import (
 	"plume/internal/infra/storage/sqlitedb"
 )
 
-// QueueItem 是某个会话待发送队列里的一条消息（同时承载普通排队与步骤边界插话元数据）。
+// QueueItem 是某个会话待发送队列里的一条消息（同时承载普通排队、步骤边界插话与已受理待补存恢复元数据）。
 type QueueItem struct {
-	ID          string               `json:"id"`
-	Text        string               `json:"text"`
-	Preview     string               `json:"preview,omitempty"`
-	DisplayText string               `json:"displayText,omitempty"`
-	Steered     bool                 `json:"steered,omitempty"`
-	Origin      string               `json:"origin,omitempty"` // ""|"user"|"background"|"subagent"
-	ChildID     string               `json:"childId,omitempty"`
-	FromPlugin  string               `json:"fromPlugin,omitempty"`
-	Delivery    *RecordDeliveryMeta  `json:"delivery,omitempty"`
-	Attachments []llm.Content        `json:"attachments,omitempty"`
-	FileRefs    []llm.FileAttachment `json:"fileRefs,omitempty"`
-	CreatedAt   int64                `json:"createdAt"`
+	ID                     string               `json:"id"`
+	Text                   string               `json:"text"`
+	Preview                string               `json:"preview,omitempty"`
+	DisplayText            string               `json:"displayText,omitempty"`
+	Steered                bool                 `json:"steered,omitempty"`
+	AcceptedPendingPersist bool                 `json:"acceptedPendingPersist,omitempty"`
+	AcceptedAnchorSeq      int                  `json:"acceptedAnchorSeq,omitempty"`
+	AcceptedAt             int64                `json:"acceptedAt,omitempty"`
+	Origin                 string               `json:"origin,omitempty"` // ""|"user"|"background"|"subagent"
+	ChildID                string               `json:"childId,omitempty"`
+	FromPlugin             string               `json:"fromPlugin,omitempty"`
+	Delivery               *RecordDeliveryMeta  `json:"delivery,omitempty"`
+	Attachments            []llm.Content        `json:"attachments,omitempty"`
+	FileRefs               []llm.FileAttachment `json:"fileRefs,omitempty"`
+	CreatedAt              int64                `json:"createdAt"`
 }
 
-// ListQueue 经无锁只读 WAL 句柄返回会话的待发送排队消息（按 seq 升序），并在锁外解码 JSON。
+// ListQueue 经无锁只读 WAL 句柄返回会话的待发送排队消息（按 seq 升序，排除已由外部引擎受理待补存的恢复项），并在锁外解码 JSON。
 func (s *Store) ListQueue(ctx context.Context, sessionID string) ([]QueueItem, error) {
 	rows, err := s.eng.QueryRowsRO(ctx, "SELECT body FROM queue WHERE session_id = ? ORDER BY seq", sessionID)
 	if err != nil {
 		return nil, locales.Wrap(locales.SessionErrReadQueue(sessionID, err.Error()), err)
 	}
-	return decodeQueueRows(rows.Values)
+	all, err := decodeQueueRows(rows.Values)
+	if err != nil {
+		return nil, err
+	}
+	return filterPendingQueueItems(all), nil
+}
+
+func filterPendingQueueItems(items []QueueItem) []QueueItem {
+	out := make([]QueueItem, 0, len(items))
+	for _, it := range items {
+		if it.AcceptedPendingPersist {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 func listQueueOn(ctx context.Context, db *sqlitedb.DB, sessionID string) ([]QueueItem, error) {
@@ -89,35 +107,38 @@ func (s *Store) Enqueue(ctx context.Context, sessionID string, item QueueItem) (
 	return item, nil
 }
 
-// Dequeue 弹出队首消息；队列为空时 ok 为 false。
+// Dequeue 弹出队首可执行待发消息（自动跳过已受理待补存的恢复项）；队列为空时 ok 为 false。
 func (s *Store) Dequeue(ctx context.Context, sessionID string) (QueueItem, bool, error) {
 	var (
 		out QueueItem
 		ok  bool
 	)
 	err := s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
-		rows, err := rw.Query(ctx, "SELECT id, body FROM queue WHERE session_id = ? ORDER BY seq LIMIT 1", sessionID)
+		rows, err := rw.Query(ctx, "SELECT id, body FROM queue WHERE session_id = ? ORDER BY seq", sessionID)
 		if err != nil {
 			return locales.Wrap(locales.SessionErrReadQueueHead(err.Error()), err)
 		}
-		if len(rows.Values) == 0 {
+		for _, rawRow := range rows.Values {
+			row := sqlitedb.RowOf(rawRow)
+			id, okID := row.Raw(0).(string)
+			body, okBody := row.Raw(1).(string)
+			if !okID || !okBody {
+				return errors.New(locales.SessionErrParseQueueHead("invalid queue row"))
+			}
+			var item QueueItem
+			if err := json.Unmarshal([]byte(body), &item); err != nil {
+				return locales.Wrap(locales.SessionErrParseQueueHead(err.Error()), err)
+			}
+			if item.AcceptedPendingPersist {
+				continue
+			}
+			if _, err := rw.Execute(ctx, "DELETE FROM queue WHERE id = ? AND session_id = ?", id, sessionID); err != nil {
+				return locales.Wrap(locales.SessionErrRemoveQueueHead(err.Error()), err)
+			}
+			out = item
+			ok = true
 			return nil
 		}
-		row := sqlitedb.RowOf(rows.Values[0])
-		id, okID := row.Raw(0).(string)
-		body, okBody := row.Raw(1).(string)
-		if !okID || !okBody {
-			return errors.New(locales.SessionErrParseQueueHead("invalid queue row"))
-		}
-		var item QueueItem
-		if err := json.Unmarshal([]byte(body), &item); err != nil {
-			return locales.Wrap(locales.SessionErrParseQueueHead(err.Error()), err)
-		}
-		if _, err := rw.Execute(ctx, "DELETE FROM queue WHERE id = ? AND session_id = ?", id, sessionID); err != nil {
-			return locales.Wrap(locales.SessionErrRemoveQueueHead(err.Error()), err)
-		}
-		out = item
-		ok = true
 		return nil
 	})
 	return out, ok, err
@@ -148,10 +169,11 @@ func (s *Store) MoveQueueItem(ctx context.Context, sessionID, itemID string, del
 			id      string
 			seq     int
 			steered bool
+			locked  bool
 		}
 		entries := make([]entry, 0, len(rows.Values))
 		idx := -1
-		steeredCount := 0
+		pinnedCount := 0
 		for _, r := range rows.Values {
 			row := sqlitedb.RowOf(r)
 			id := row.String(0)
@@ -163,19 +185,22 @@ func (s *Store) MoveQueueItem(ctx context.Context, sessionID, itemID string, del
 				// 历史坏载荷按非插话项保底参与排序，避免单条损坏锁死整条队列重排。
 				_ = json.Unmarshal([]byte(raw), &item)
 			}
-			e := entry{id: id, seq: row.Int(1), steered: item.Steered}
-			if e.steered {
-				steeredCount++
+			if item.AcceptedPendingPersist {
+				continue
+			}
+			e := entry{id: id, seq: row.Int(1), steered: item.Steered, locked: item.Steered}
+			if e.locked {
+				pinnedCount++
 			}
 			if e.id == itemID {
 				idx = len(entries)
 			}
 			entries = append(entries, e)
 		}
-		if idx < 0 || entries[idx].steered {
+		if idx < 0 || entries[idx].locked {
 			return nil
 		}
-		target := min(max(idx+delta, steeredCount), len(entries)-1)
+		target := min(max(idx+delta, pinnedCount), len(entries)-1)
 		if target == idx {
 			return nil
 		}
@@ -253,6 +278,9 @@ func (s *Store) PromoteQueueItem(ctx context.Context, sessionID, itemID string, 
 			if err := json.Unmarshal([]byte(row.String(2)), &it); err != nil {
 				continue
 			}
+			if it.AcceptedPendingPersist {
+				continue
+			}
 			if id == itemID {
 				idx = len(list)
 			}
@@ -320,6 +348,10 @@ func (s *Store) DemoteSteered(ctx context.Context, sessionID string, moveToTail 
 			if err := json.Unmarshal([]byte(row.String(2)), &it); err != nil {
 				continue
 			}
+			// 已由外部引擎受理待补存的恢复项严禁在轮末被洗白为普通排队项。
+			if it.AcceptedPendingPersist {
+				continue
+			}
 			e := rowItem{id: id, seq: row.Int(1), item: it}
 			seqs = append(seqs, e.seq)
 			if e.item.Steered {
@@ -354,9 +386,11 @@ func (s *Store) DemoteSteered(ctx context.Context, sessionID string, moveToTail 
 	})
 }
 
-// UnsteerAll 在冷启动时洗白所有残留的 Steered 插话标记为普通排队消息，避免崩溃重开后误触发插话状态。
+// UnsteerAll 在冷启动时先对账清理已落盘残留并补存引擎已受理但未落盘的插话，
+// 再将剩余真正未受理的 Steered 插话标记洗白为普通排队消息，避免崩溃重开后误触发插话状态或重复发送。
 func (s *Store) UnsteerAll(ctx context.Context) error {
 	return s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
+		reconcileErr := reconcileAllAcceptedQueuesOn(ctx, rw)
 		rows, err := rw.Query(ctx, "SELECT id, session_id, body FROM queue")
 		if err != nil {
 			return err
@@ -370,7 +404,7 @@ func (s *Store) UnsteerAll(ctx context.Context) error {
 			id := row.String(0)
 			sid := row.String(1)
 			var it QueueItem
-			if err := json.Unmarshal([]byte(row.String(2)), &it); err != nil || !it.Steered {
+			if err := json.Unmarshal([]byte(row.String(2)), &it); err != nil || !it.Steered || it.AcceptedPendingPersist {
 				continue
 			}
 			it.Steered = false
@@ -383,10 +417,11 @@ func (s *Store) UnsteerAll(ctx context.Context) error {
 				Args: []any{string(body), id, sid},
 			})
 		}
-		if len(stmts) == 0 {
-			return nil
+		if len(stmts) > 0 {
+			if _, err = rw.Transaction(ctx, stmts); err != nil {
+				return err
+			}
 		}
-		_, err = rw.Transaction(ctx, stmts)
-		return err
+		return reconcileErr
 	})
 }

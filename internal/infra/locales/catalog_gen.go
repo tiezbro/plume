@@ -6761,6 +6761,30 @@ func (msgs Messages) AppQueueWriteFailedToast(reason string) string {
 	return Catalog.Format(msgs.locale, "appQueueWriteFailedToast", map[string]any{"reason": reason})
 }
 
+// AppSteerPersistFailedToast says "插话已发送给引擎，但本地保存失败（恢复后重开会话将自动补存）：{reason}"
+// in the language the app shows.
+func AppSteerPersistFailedToast(reason string) string {
+	return i18n.Say(func(l string) string { return In(l).AppSteerPersistFailedToast(reason) })
+}
+
+// AppSteerPersistFailedToast says "插话已发送给引擎，但本地保存失败（恢复后重开会话将自动补存）：{reason}"
+// in the language of msgs.
+func (msgs Messages) AppSteerPersistFailedToast(reason string) string {
+	return Catalog.Format(msgs.locale, "appSteerPersistFailedToast", map[string]any{"reason": reason})
+}
+
+// ChatSteerPersistPendingNote says "引擎已受理，但本地记录未保存，恢复后重开会话将自动补存"
+// in the language the app shows.
+func ChatSteerPersistPendingNote() string {
+	return i18n.Say(func(l string) string { return In(l).ChatSteerPersistPendingNote() })
+}
+
+// ChatSteerPersistPendingNote says "引擎已受理，但本地记录未保存，恢复后重开会话将自动补存"
+// in the language of msgs.
+func (msgs Messages) ChatSteerPersistPendingNote() string {
+	return Catalog.Format(msgs.locale, "chatSteerPersistPendingNote", nil)
+}
+
 // AppHistoryUpdateFailedToast says "更新历史失败：{reason}"
 // in the language the app shows.
 func AppHistoryUpdateFailedToast(reason string) string {

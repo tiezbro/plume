@@ -554,6 +554,8 @@
   "gitDiffPreviewTooltip": "Open in file preview",
   "gitDiffLoading": "Loading diff…",
   "appQueueWriteFailedToast": "Failed to queue message: {reason}",
+  "appSteerPersistFailedToast": "Steering message was accepted by the engine, but failed to save locally (will auto-recover on reopen): {reason}",
+  "chatSteerPersistPendingNote": "Accepted by engine, not saved locally yet; will auto-recover on reopen",
   "appHistoryUpdateFailedToast": "Failed to update history: {reason}",
   "appRevertFailedToast": "Failed to undo message: {reason}",
   "appForkFailedToast": "Failed to fork chat: {reason}",

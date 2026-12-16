@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskmedia "plume/internal/app/desktop/media"
@@ -19,6 +20,7 @@ import (
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 	turnengine "plume/internal/plugin/engine"
 )
 
@@ -374,29 +376,90 @@ func (t *Controller) applyAcceptedEngineSteer(parentCtx context.Context, view *s
 	rt := t.App.RT
 	sessionops.MarkHumanSteer(rt, run.SessionID)
 	if run.Acc != nil {
-		if handled, userSeq, postFn := run.Acc.AcceptSteer(parentCtx, rt.Data.Store, run.SessionID, item); handled {
+		res := run.Acc.AcceptSteer(parentCtx, rt.Data.Store, run.SessionID, item)
+		if res.Handled {
 			if rt.Agent != nil && run.SessionID != "" && item.ID != "" {
 				rt.Agent.DeliveryBus().RemoveSteered(run.SessionID, item.ID)
 			}
+			if res.PersistErr == nil && res.UserSeq >= 0 {
+				if run.SessionID != "" && item.ID != "" {
+					t.RemoveQueueItemDB(run.SessionID, item.ID)
+				}
+				if res.PostFn != nil {
+					res.PostFn()
+				}
+				rt.Dispatch(func() { t.NotifyQueueChanged() })
+				return
+			}
+			// 因为外部引擎已受理但本地写消息失败，所以不得删除 queue 备份，改为标记待补存并保留精确插入锚点。
 			if run.SessionID != "" && item.ID != "" {
-				t.RemoveQueueItemDB(run.SessionID, item.ID)
+				t.MarkQueueItemAcceptedDB(run.SessionID, item, res.AnchorAfterSeq)
 			}
-			if postFn != nil {
-				postFn()
+			if res.PostFn != nil {
+				res.PostFn()
 			}
-			rt.Dispatch(func() { t.NotifyQueueChanged() })
+			errMsg := steerPersistErrMessage(res.PersistErr)
+			rt.Dispatch(func() {
+				t.markSteeredBubblePersistError(view, item.ID, errMsg)
+				t.App.PushToast(ui.Toast{Title: locales.AppSteerPersistFailedToast(errMsg), Type: "error"})
+				t.NotifyQueueChanged()
+			})
 			return
-		} else {
-			t.dispatchSteeredBubbleToView(view, item, userSeq)
+		}
+		if res.PersistErr != nil || res.UserSeq < 0 {
+			if run.SessionID != "" && item.ID != "" {
+				t.MarkQueueItemAcceptedDB(run.SessionID, item, res.AnchorAfterSeq)
+			}
+		}
+		t.dispatchSteeredBubbleWithResult(view, item, res.UserSeq, res.PersistErr)
+		return
+	}
+	anchorSeq := -1
+	if rt.Data != nil && rt.Data.Store != nil && run.SessionID != "" {
+		if latest, lErr := rt.Data.Store.LatestRecordSeq(context.WithoutCancel(parentCtx), run.SessionID); lErr == nil {
+			anchorSeq = latest
+		}
+	}
+	userSeq, persistErr := turnengine.PersistSteeredUserMessage(parentCtx, rt.Data.Store, run.SessionID, item)
+	if persistErr != nil || userSeq < 0 {
+		if run.SessionID != "" && item.ID != "" {
+			t.MarkQueueItemAcceptedDB(run.SessionID, item, anchorSeq)
+		}
+	}
+	t.dispatchSteeredBubbleWithResult(view, item, userSeq, persistErr)
+}
+
+func steerPersistErrMessage(err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return "persist failed"
+}
+
+func (t *Controller) markSteeredBubblePersistError(view *state.SessionView, itemID, errMsg string) {
+	if view == nil || view.Disposed {
+		return
+	}
+	for i := len(view.Messages) - 1; i >= 0; i-- {
+		m := view.Messages[i]
+		if m != nil && m.Mine && m.Steered && m.Seq < 0 && (itemID == "" || m.ClientID == itemID) {
+			m.PersistError = errMsg
 			return
 		}
 	}
-	userSeq := turnengine.PersistSteeredUserMessage(parentCtx, rt.Data.Store, run.SessionID, item)
-	t.dispatchSteeredBubbleToView(view, item, userSeq)
 }
 
 func (t *Controller) dispatchSteeredBubbleToView(view *state.SessionView, item session.QueueItem, seq int) {
+	t.dispatchSteeredBubbleWithResult(view, item, seq, nil)
+}
+
+func (t *Controller) dispatchSteeredBubbleWithResult(view *state.SessionView, item session.QueueItem, seq int, persistErr error) {
 	rt := t.App.RT
+	persistFailed := persistErr != nil || seq < 0
+	errMsg := ""
+	if persistFailed {
+		errMsg = steerPersistErrMessage(persistErr)
+	}
 	rt.Dispatch(func() {
 		if view == nil {
 			return
@@ -409,19 +472,29 @@ func (t *Controller) dispatchSteeredBubbleToView(view *state.SessionView, item s
 					bus.RemoveSteered(view.Id, item.ID)
 				}
 			}
-			t.RemoveQueueItemDB(view.Id, item.ID)
+			// 仅当本地记录确认保存成功后才删除 SQLite queue 项；写败时保留已标记的待补存恢复依据。
+			if !persistFailed {
+				t.RemoveQueueItemDB(view.Id, item.ID)
+			}
 			t.NotifyQueueChanged()
+		}
+		if persistFailed {
+			t.App.PushToast(ui.Toast{Title: locales.AppSteerPersistFailedToast(errMsg), Type: "error"})
 		}
 		if view.Disposed {
 			return
 		}
 		now := time.Now()
 		user := t.NewMessage(true, item.Text, now)
+		user.ClientID = item.ID
 		user.DisplayText = item.DisplayText
 		user.Seq = seq
 		user.Steered = true
 		user.Done = true
 		user.SentAt = now
+		if persistFailed {
+			user.PersistError = errMsg
+		}
 		n := len(view.Messages)
 		if n > 0 && isEmptyStreamingAssistant(view.Messages[n-1]) {
 			tail := view.Messages[n-1]

@@ -363,20 +363,28 @@ func (e *PluginTurnEngine) runSingleTurnRound(
 	})
 	defer watcher.Close()
 
+	initialLastSeq, hasInitialLastSeq := result.UserSeq, result.UserSeq >= 0
+	if !hasInitialLastSeq && store != nil && req.SessionID != "" {
+		if latest, lErr := store.LatestRecordSeq(ctx, req.SessionID); lErr == nil {
+			initialLastSeq, hasInitialLastSeq = latest, true
+		}
+	}
 	acc := NewTurnAcc(TurnAccConfig{
-		Deps:         e.cfg.Deps,
-		Kernel:       k,
-		Store:        store,
-		TurnID:       turnID,
-		SessionID:    req.SessionID,
-		AgentID:      e.cfg.AgentID,
-		HasMCPBridge: len(mcpServers) > 0,
-		Model:        e.cfg.Model,
-		Pricing:      req.Pricing,
-		Callbacks:    cb,
-		FileObs:      fileObs,
-		Budget:       watcher,
-		OnTitle:      e.cfg.OnTitle,
+		Deps:              e.cfg.Deps,
+		Kernel:            k,
+		Store:             store,
+		TurnID:            turnID,
+		SessionID:         req.SessionID,
+		AgentID:           e.cfg.AgentID,
+		HasMCPBridge:      len(mcpServers) > 0,
+		Model:             e.cfg.Model,
+		Pricing:           req.Pricing,
+		Callbacks:         cb,
+		FileObs:           fileObs,
+		Budget:            watcher,
+		OnTitle:           e.cfg.OnTitle,
+		InitialLastSeq:    initialLastSeq,
+		HasInitialLastSeq: hasInitialLastSeq,
 	})
 	permMode := string(effPerm)
 	activeRun := ActiveRun{

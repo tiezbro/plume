@@ -277,6 +277,7 @@ func (acc *TurnAcc) persistStepSnapLocked(
 			return msg, -1, err
 		}
 		acc.lastReplySeq = seq
+		acc.lastCommittedSeq = seq
 		return msg, seq, nil
 	}
 	toolRec := session.Record{
@@ -288,6 +289,8 @@ func (acc *TurnAcc) persistStepSnapLocked(
 		return msg, -1, err
 	}
 	acc.lastReplySeq = seq
+	// 因为 AppendRecords 原子写入了 assistant 与 tool_result 两条记录，所以最新落盘锚点位于 tool_result（seq+1），避免补存拆散工具配对。
+	acc.lastCommittedSeq = seq + 1
 	return msg, seq, nil
 }
 
@@ -304,8 +307,34 @@ func combinePostFns(first, second func()) func() {
 	}
 }
 
-// AcceptSteer 在持有 acc.sem 期间顺序落盘已受理的外部引擎插话消息，返回是否已拆分步、新消息序号与 UI 回调闭包。
-func (acc *TurnAcc) AcceptSteer(ctx context.Context, store *session.Store, sessionID string, item session.QueueItem) (handled bool, userSeq int, postFn func()) {
+// AcceptSteerResult 区分外部引擎插话的步骤拆分、本地落盘序号、补存锚点与写入错误。
+type AcceptSteerResult struct {
+	Handled        bool
+	UserSeq        int
+	AnchorAfterSeq int
+	PersistErr     error
+	PostFn         func()
+}
+
+func (acc *TurnAcc) resolveAnchorSeqLocked(ctx context.Context, store *session.Store, sessionID string) int {
+	if acc.lastCommittedSeq >= 0 {
+		return acc.lastCommittedSeq
+	}
+	targetStore := store
+	if targetStore == nil {
+		targetStore = acc.store
+	}
+	targetSID := cmp.Or(sessionID, acc.sessionID)
+	if targetStore != nil && targetSID != "" {
+		if latest, err := targetStore.LatestRecordSeq(context.WithoutCancel(ctx), targetSID); err == nil {
+			return latest
+		}
+	}
+	return -1
+}
+
+// AcceptSteer 在持有 acc.sem 期间顺序落盘已受理的外部引擎插话消息，分别报告步骤拆分、本地保存结果与原位补存锚点。
+func (acc *TurnAcc) AcceptSteer(ctx context.Context, store *session.Store, sessionID string, item session.QueueItem) AcceptSteerResult {
 	acc.sem <- struct{}{}
 	if !acc.finished && acc.hasContentLocked() && acc.cb.OnSteered != nil {
 		snap := acc.takeStepSnapLocked()
@@ -318,20 +347,39 @@ func (acc *TurnAcc) AcceptSteer(ctx context.Context, store *session.Store, sessi
 		} else {
 			acc.pendingSteps = append(acc.pendingSteps, snap)
 		}
-		userSeq = PersistSteeredUserMessage(ctx, store, sessionID, item)
+		anchorSeq := acc.resolveAnchorSeqLocked(ctx, store, sessionID)
+		userSeq, persistErr := PersistSteeredUserMessage(ctx, store, sessionID, item)
+		if persistErr == nil && userSeq >= 0 {
+			acc.lastCommittedSeq = userSeq
+		}
 		<-acc.sem
 		onStepSaved, onSteered, onStepStart := acc.cb.OnStepSaved, acc.cb.OnSteered, acc.cb.OnStepStart
-		return true, userSeq, func() {
-			if savedSeq >= 0 {
-				callIf2(onStepSaved, snap.stepIdx, savedSeq)
-			}
-			onSteered(item, userSeq)
-			callIf2(onStepStart, nextStep, -1)
+		return AcceptSteerResult{
+			Handled:        true,
+			UserSeq:        userSeq,
+			AnchorAfterSeq: anchorSeq,
+			PersistErr:     persistErr,
+			PostFn: func() {
+				if savedSeq >= 0 {
+					callIf2(onStepSaved, snap.stepIdx, savedSeq)
+				}
+				onSteered(item, userSeq)
+				callIf2(onStepStart, nextStep, -1)
+			},
 		}
 	}
-	userSeq = PersistSteeredUserMessage(ctx, store, sessionID, item)
+	anchorSeq := acc.resolveAnchorSeqLocked(ctx, store, sessionID)
+	userSeq, persistErr := PersistSteeredUserMessage(ctx, store, sessionID, item)
+	if persistErr == nil && userSeq >= 0 {
+		acc.lastCommittedSeq = userSeq
+	}
 	<-acc.sem
-	return false, userSeq, nil
+	return AcceptSteerResult{
+		Handled:        false,
+		UserSeq:        userSeq,
+		AnchorAfterSeq: anchorSeq,
+		PersistErr:     persistErr,
+	}
 }
 
 // AcceptMidTurnDelivery 在持有 acc.sem 期间顺序落盘已受理的协作回报消息。

@@ -18,19 +18,21 @@ import (
 
 // TurnAccConfig 描述构造外部执行引擎回合聚合器所需的纯后端依赖、模型规格与回调。
 type TurnAccConfig struct {
-	Deps         Deps
-	Kernel       *agent.Kernel
-	Store        *session.Store
-	TurnID       string
-	SessionID    string
-	AgentID      string
-	HasMCPBridge bool
-	Model        ModelSpec
-	Pricing      *llm.ModelPricing
-	Callbacks    agent.TurnCallbacks
-	FileObs      *FileObserver
-	Budget       *BudgetWatcher
-	OnTitle      func(ctx context.Context, store *session.Store, sid, title string)
+	Deps              Deps
+	Kernel            *agent.Kernel
+	Store             *session.Store
+	TurnID            string
+	SessionID         string
+	AgentID           string
+	HasMCPBridge      bool
+	Model             ModelSpec
+	Pricing           *llm.ModelPricing
+	Callbacks         agent.TurnCallbacks
+	FileObs           *FileObserver
+	Budget            *BudgetWatcher
+	OnTitle           func(ctx context.Context, store *session.Store, sid, title string)
+	InitialLastSeq    int
+	HasInitialLastSeq bool
 }
 
 // TurnAcc 串行聚合外部执行引擎单回合内的思考、正文、工具、文件变更与上下文估算事件，并负责终态收口与单次计费。
@@ -49,7 +51,7 @@ type TurnAcc struct {
 	onTitle                                 func(ctx context.Context, store *session.Store, sid, title string)
 	turnStartedAt, startedAt, firstWordAt   int64
 	turnFirstWordAt                         int64
-	stepIdx, lastReplySeq                   int
+	stepIdx, lastReplySeq, lastCommittedSeq int
 	totalTools, toolErrors                  int
 	toolMS                                  int64
 	thinking, text                          strings.Builder
@@ -67,24 +69,29 @@ func NewTurnAcc(cfg TurnAccConfig) *TurnAcc {
 	if store == nil {
 		store = cfg.Deps.Store
 	}
+	initialCommitted := -1
+	if cfg.HasInitialLastSeq {
+		initialCommitted = cfg.InitialLastSeq
+	}
 	return &TurnAcc{
-		sem:           make(chan struct{}, 1),
-		deps:          cfg.Deps,
-		kernel:        cfg.Kernel,
-		store:         store,
-		turnID:        cfg.TurnID,
-		sessionID:     cfg.SessionID,
-		agentID:       cmp.Or(strings.TrimSpace(cfg.AgentID), strings.TrimSpace(cfg.Model.AgentID), strings.TrimSpace(cfg.Model.ProviderID)),
-		hasMCPBridge:  cfg.HasMCPBridge,
-		model:         cfg.Model,
-		pricing:       cfg.Pricing,
-		cb:            cfg.Callbacks,
-		fileObs:       cfg.FileObs,
-		budget:        cfg.Budget,
-		onTitle:       cfg.OnTitle,
-		turnStartedAt: nowMs,
-		startedAt:     nowMs,
-		lastReplySeq:  -1,
+		sem:              make(chan struct{}, 1),
+		deps:             cfg.Deps,
+		kernel:           cfg.Kernel,
+		store:            store,
+		turnID:           cfg.TurnID,
+		sessionID:        cfg.SessionID,
+		agentID:          cmp.Or(strings.TrimSpace(cfg.AgentID), strings.TrimSpace(cfg.Model.AgentID), strings.TrimSpace(cfg.Model.ProviderID)),
+		hasMCPBridge:     cfg.HasMCPBridge,
+		model:            cfg.Model,
+		pricing:          cfg.Pricing,
+		cb:               cfg.Callbacks,
+		fileObs:          cfg.FileObs,
+		budget:           cfg.Budget,
+		onTitle:          cfg.OnTitle,
+		turnStartedAt:    nowMs,
+		startedAt:        nowMs,
+		lastReplySeq:     -1,
+		lastCommittedSeq: initialCommitted,
 	}
 }
 

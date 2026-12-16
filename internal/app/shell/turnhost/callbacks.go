@@ -138,11 +138,15 @@ func attachStreamCallbacks(cb *agent.TurnCallbacks, d CallbackDeps) {
 			finishCurrentReply(d, now)
 
 			user := d.NewMessage(true, copied.Text, now)
+			user.ClientID = copied.ID
 			user.DisplayText, user.Seq = copied.DisplayText, seq
 			user.Origin, user.FromPlugin = copied.Origin, copied.FromPlugin
 			user.Images = append([]llm.Content(nil), copied.Attachments...)
 			user.FileRefs = append([]llm.FileAttachment(nil), copied.FileRefs...)
 			user.Steered, user.Done, user.SentAt = true, true, now
+			if seq < 0 {
+				user.PersistError = locales.ChatSteerPersistPendingNote()
+			}
 			d.View.Messages = append(d.View.Messages, user)
 			if d.App != nil {
 				d.App.ResetTranscriptToLatestForSession(d.View)

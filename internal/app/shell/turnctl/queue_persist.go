@@ -62,6 +62,24 @@ func (t *Controller) RemoveQueueItemDB(sid, itemID string) {
 	}
 }
 
+// MarkQueueItemAcceptedDB 将外部引擎已受理但本地写消息失败的插话经 FIFO DBWriter 落盘为待补存恢复依据。
+// 故意不回写权威待发队列快照（hasOpGen=false），避免恢复项被当作普通待发消息复活或重发。
+// 本入口可由后台协程调用，因此严禁接收或读取 *state.SessionView。
+func (t *Controller) MarkQueueItemAcceptedDB(sid string, item session.QueueItem, anchorAfterSeq int) {
+	a := t.App
+	if sid == "" || item.ID == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+		return
+	}
+	rt, store, copied := a.RT, a.RT.Data.Store, item
+	if !t.SubmitQueueDB(func() {
+		if err := store.MarkQueueItemAccepted(context.Background(), sid, copied, anchorAfterSeq); err != nil {
+			t.recoverQueueWriteFailure(rt, store, nil, sid, "MarkQueueItemAccepted", 0, false, err)
+		}
+	}) {
+		log.Printf("turnctl: drop MarkQueueItemAcceptedDB session=%s item=%s: queue db writer closed", sid, item.ID)
+	}
+}
+
 func (t *Controller) removeQueueItemForViewDB(view *state.SessionView, itemID string, opGen uint64) {
 	a := t.App
 	if view == nil || view.Id == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {

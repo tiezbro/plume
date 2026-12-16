@@ -115,8 +115,7 @@ type ChatMessage struct {
 	Stream *StreamSignals
 	// pace 是这条回复每个字的放出时间线（对齐旧 Plume stream-pace.ts），换会话、重挂后接着原时间线演。
 	Pace *anim.StreamPace
-	// streamed 标记回复经历过流式输出；replyRevealedOnce 在末尾完全淡入后置真，
-	// 随后长回复自动切为块级虚拟化行，不影响流式释字与追高动效。
+	// streamed 标记流式输出；replyRevealedOnce 淡入完成后切为块级虚拟化行。
 	Streamed          bool
 	RevealedPrefix    int
 	ReplyRevealedOnce bool
@@ -127,10 +126,11 @@ type ChatMessage struct {
 	Failed         string
 	FailedHint     string
 	FailedExpanded bool
-	// Steered 标记用户消息为运行中步骤边界插话（不切新回合、不进问题导航）。
-	Steered bool
-	// ModelID 记录产生该助手回复的模型标识，供跨模型切换分隔线展示。
-	ModelID string
+	// Steered 标记运行中步骤边界插话；PersistError 标记引擎已受理但本地落盘失败；ClientID 保存原队列项 ID。
+	Steered      bool
+	PersistError string
+	ClientID     string
+	ModelID      string
 	// retry 在请求重试等待期间非空，retries 保留本步完整重试留痕（对齐旧 Plume HiccupRow）。
 	Retry         *llm.RetryNotice
 	RetryExpanded bool

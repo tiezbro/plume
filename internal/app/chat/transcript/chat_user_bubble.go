@@ -104,13 +104,14 @@ func (a *view) buildUserBubbleFor(
 
 	type bubbleKey struct {
 		editing    bool
+		persistErr bool
 		locale     string
 		fromPlugin string
 	}
 	row.Children(func() {
 		ui.DynamicOn(func() bubbleKey {
 			a.watchDomains(kit.DomainChat)
-			key := bubbleKey{editing: m.InlineEditing, fromPlugin: m.FromPlugin}
+			key := bubbleKey{editing: m.InlineEditing, persistErr: m.PersistError != "", fromPlugin: m.FromPlugin}
 			if !key.editing && (len(m.Images) > 0 || len(m.FileRefs) > 0) {
 				key.locale = c.Locale()
 			}
@@ -137,6 +138,14 @@ func (a *view) buildUserBubbleFor(
 			}
 			a.buildUserBubbleImagesFor(cp, m, bubble.Files, lbImages, readMsgs, pal)
 			a.buildUserBubbleBodyFor(view, cp, m, bubble, lbImages, cwd, readColW, readMsgs, readRed, pal, chipCopyMap)
+			if key.persistErr {
+				ui.Row().Style(s.Padding(4, 4, 0, 0), s.Align(s.Center), s.Gap(4)).Children(func() {
+					ui.Text(func() string { return readMsgs().ChatSteerPersistPendingNote() }).Style(
+						s.FontSize(theme.FontCaption),
+						s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger })),
+					)
+				})
+			}
 			ui.Box().Style(s.Padding(4, 4, 0, 0)).Children(func() {
 				a.buildUserMessageActionsFor(view, cp, m, row, rowHovered.Get, readLastUser, readRunning)
 			})

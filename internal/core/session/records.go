@@ -15,6 +15,7 @@ import (
 // storedRecordBody 将 llm.Message 与可选协作扩展元数据拍平写入 records.body，确保与既有 JSON 100% 兼容。
 type storedRecordBody struct {
 	llm.Message
+	ClientID   string              `json:"clientId,omitempty"`
 	Origin     string              `json:"origin,omitempty"`
 	FromPlugin string              `json:"fromPlugin,omitempty"`
 	AnsweredBy string              `json:"answeredBy,omitempty"`
@@ -25,6 +26,7 @@ type storedRecordBody struct {
 func marshalRecordBody(rec Record) ([]byte, error) {
 	return json.Marshal(storedRecordBody{
 		Message:    rec.Message,
+		ClientID:   rec.ClientID,
 		Origin:     rec.Origin,
 		FromPlugin: rec.FromPlugin,
 		AnsweredBy: rec.AnsweredBy,
@@ -63,6 +65,7 @@ func decodeRecordRows(values [][]any) []Record {
 		}
 		records = append(records, Record{
 			Seq:        row.Int(0),
+			ClientID:   stored.ClientID,
 			Message:    stored.Message,
 			Origin:     stored.Origin,
 			FromPlugin: stored.FromPlugin,
@@ -187,6 +190,7 @@ func (s *Store) UpdateRecord(ctx context.Context, sessionID string, seq int, mes
 			if raw := sqlitedb.RowOf(rows.Values[0]).String(0); raw != "" {
 				var prev storedRecordBody
 				if json.Unmarshal([]byte(raw), &prev) == nil {
+					rec.ClientID = prev.ClientID
 					rec.Origin = prev.Origin
 					rec.FromPlugin = prev.FromPlugin
 					rec.AnsweredBy = prev.AnsweredBy

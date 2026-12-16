@@ -241,6 +241,7 @@ func StoredMessage(a *state.App, rec session.Record) *state.ChatMessage {
 	m := &state.ChatMessage{
 		Id:             a.NextMsgID,
 		Seq:            rec.Seq,
+		ClientID:       rec.ClientID,
 		Mine:           msg.Role == llm.RoleUser,
 		Text:           msg.Text(),
 		DisplayText:    msg.DisplayText,
