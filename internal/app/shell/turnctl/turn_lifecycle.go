@@ -147,10 +147,12 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 	if planMode {
 		a.AgentRuntime.Workflow.PlanDraftMode = false
 	}
+	// 因为当前草稿面板与浏览器草稿池归属正在转正的 view，即便建库期间主窗已切去其他会话也须同步过继，
+	// 且下层 panelCtrl.AdoptDraft 与 MigrateDraftBrowserSession 不会抢夺非空主窗焦点。
+	if t.AdoptDraftPanel != nil {
+		t.AdoptDraftPanel(summary.ID)
+	}
 	if a.CurrentID == "" {
-		if t.AdoptDraftPanel != nil {
-			t.AdoptDraftPanel(summary.ID)
-		}
 		a.ActivePane().SessionID = summary.ID
 		a.CommitActiveSession(summary.ID)
 		a.History[a.HistoryIdx] = summary.ID

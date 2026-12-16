@@ -48,7 +48,7 @@ func isSensitiveQueryKey(k string) bool {
 	return false
 }
 
-// sanitizePanelURL 清除 URL 中的凭据 userinfo、屏蔽敏感 query 参数值并裁切超长路径，防止向模型泄漏令牌。
+// sanitizePanelURL 清除 URL 中的凭据 userinfo、屏蔽敏感 query/fragment 参数并遮盖本地私有协议，防止向模型泄漏令牌或本机路径。
 func sanitizePanelURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -58,9 +58,16 @@ func sanitizePanelURL(raw string) string {
 	if err != nil {
 		return truncateSingleLine(trimmed, maxPanelContextURLLen)
 	}
-	// 严禁把 plume-local 随机令牌协议暴露给模型。
+	// 因为 plume-local 含随机访问令牌、file:// 暴露本机目录路径，所以严禁把原始地址传给模型。
 	if strings.EqualFold(u.Scheme, "plume-local") {
 		return "[local-html]"
+	}
+	if strings.EqualFold(u.Scheme, "file") {
+		base := strings.TrimSpace(filepath.Base(u.Path))
+		if base == "" || base == "." || base == "/" || base == string(filepath.Separator) {
+			return "[local-file]"
+		}
+		return "local:" + truncateSingleLine(base, maxPanelContextTitleLen)
 	}
 	u.User = nil
 	if u.RawQuery != "" {
@@ -82,7 +89,43 @@ func sanitizePanelURL(raw string) string {
 		}
 		u.RawQuery = strings.Join(parts, "&")
 	}
-	return truncateSingleLine(u.String(), maxPanelContextURLLen)
+	sanitizedFrag := ""
+	if u.Fragment != "" && strings.Contains(u.Fragment, "=") {
+		if masked, changed := sanitizeFragmentParams(u.Fragment); changed {
+			// 因为 url.URL.String 会把 Fragment 里的 `[` / `]` 百分号转义，所以脱敏后单独拼接以与 query 的 [REDACTED] 保持一致。
+			u.Fragment = ""
+			u.RawFragment = ""
+			sanitizedFrag = masked
+		}
+	}
+	res := u.String()
+	if sanitizedFrag != "" {
+		res += "#" + sanitizedFrag
+	}
+	return truncateSingleLine(res, maxPanelContextURLLen)
+}
+
+func sanitizeFragmentParams(frag string) (string, bool) {
+	segs := strings.Split(frag, "&")
+	changed := false
+	for i, seg := range segs {
+		k, _, ok := strings.Cut(seg, "=")
+		if !ok {
+			continue
+		}
+		decodedKey, err := url.QueryUnescape(k)
+		if err != nil {
+			decodedKey = k
+		}
+		if isSensitiveQueryKey(decodedKey) {
+			segs[i] = k + "=[REDACTED]"
+			changed = true
+		}
+	}
+	if !changed {
+		return frag, false
+	}
+	return strings.Join(segs, "&"), true
 }
 
 func truncateSingleLine(s string, maxRunes int) string {

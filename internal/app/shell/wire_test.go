@@ -149,8 +149,13 @@ func TestWiringCompleteOnNewApp(t *testing.T) {
 
 	if a.sessions.PublishSessionLifecycle == nil || a.turns.OnTurnStarted == nil ||
 		a.turns.OnTurnFinished == nil || a.turns.OnSessionOpened == nil ||
-		a.turns.ExecutePluginSlashCommand == nil || a.turns.ExecutePluginDollarCommand == nil {
-		t.Fatal("newApp 必须装配 sessions/turns 的插件生命周期与命令回调")
+		a.turns.HasPluginSlashCommand == nil || a.turns.ExecutePluginSlashCommand == nil ||
+		a.turns.HasPluginDollarCommand == nil || a.turns.ExecutePluginDollarCommand == nil ||
+		a.turns.AdoptDraftPanel == nil || a.turns.SnapshotWorkspacePanelState == nil ||
+		a.turns.SnapshotBrowserPanelContext == nil || a.turns.NotifyPopoutWindows == nil {
+		t.Fatalf("newApp 必须装配 sessions/turns 全部生命周期、命令与面板上下文回调: adoptDraft=%v panelSnap=%v browserSnap=%v popout=%v",
+			a.turns.AdoptDraftPanel != nil, a.turns.SnapshotWorkspacePanelState != nil,
+			a.turns.SnapshotBrowserPanelContext != nil, a.turns.NotifyPopoutWindows != nil)
 	}
 
 	if a.Host.ReadClipboardImage == nil || a.Host.ReadClipboardFiles == nil ||
