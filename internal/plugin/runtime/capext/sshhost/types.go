@@ -190,7 +190,6 @@ type Host struct {
 	Passphrase      string   `json:"passphrase,omitempty"`
 	ProxyJump       string   `json:"proxyJump,omitempty"`
 	Tags            []string `json:"tags,omitempty"`
-	Favorite        bool     `json:"favorite,omitempty"`
 	Notes           string   `json:"notes,omitempty"`
 	LastConnectedAt int64    `json:"lastConnectedAt,omitempty"`
 	CreatedAt       int64    `json:"createdAt"`
@@ -229,7 +228,6 @@ type PublicHost struct {
 	ProxyJump       string   `json:"proxyJump,omitempty"`
 	HasPassword     bool     `json:"hasPassword"`
 	Tags            []string `json:"tags,omitempty"`
-	Favorite        bool     `json:"favorite,omitempty"`
 	Notes           string   `json:"notes,omitempty"`
 	LastConnectedAt int64    `json:"lastConnectedAt,omitempty"`
 	Fingerprint     string   `json:"fingerprint,omitempty"`
@@ -262,7 +260,6 @@ type HostInput struct {
 	Passphrase string   `json:"passphrase,omitempty"`
 	ProxyJump  string   `json:"proxyJump,omitempty"`
 	Tags       []string `json:"tags,omitempty"`
-	Favorite   bool     `json:"favorite,omitempty"`
 	Notes      string   `json:"notes,omitempty"`
 }
 

@@ -42,8 +42,6 @@ import (
 const scheduledRailPageKey = "ext:" + scheduledplugin.PluginID + ":" + scheduledplugin.RailPageID
 const worktreeProbeRefreshTTL = 10 * time.Second
 
-var errScheduledBoundEngineMissing = errors.New("scheduled: bound engine/model unavailable; refusing silent fallback")
-
 func logCollabErr(op, id string, err error) {
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("%s %s warning: %v", op, id, err)
@@ -96,7 +94,7 @@ func (a *app) captureScheduledNewTaskEnv() (projectID, cwd, agentID string) {
 			cwd = strings.TrimSpace(a.SessionCWD(sid))
 		}
 		if active, ok := a.ActiveModel(); ok {
-			agentID = scheduledModelHarnessID(active)
+			agentID = active.EngineMeta().HarnessID()
 		}
 	})
 	return projectID, cwd, agentID
@@ -324,7 +322,7 @@ func (a *app) applyScheduledEnabledState(enabled bool) {
 	}
 	if a.RT != nil {
 		a.RT.Dispatch(func() {
-			if !enabled && a.MainWindow().ActivePluginRailPage == scheduledRailPageKey {
+			if !a.scheduledEnabled.Load() && a.MainWindow().ActivePluginRailPage == scheduledRailPageKey {
 				a.LeavePluginRailPage()
 			}
 			a.Signals.Notify(kit.DomainPlugins, kit.DomainSidebar, kit.DomainOverlays)
@@ -521,15 +519,11 @@ type shellScheduledTurnHost struct{ app *app }
 var _ capext.ScheduledTurnHost = (*shellScheduledTurnHost)(nil)
 
 func (h *shellScheduledTurnHost) IsSessionBusy(ctx context.Context, sessionID string) bool {
-	sid := strings.TrimSpace(sessionID)
-	if h == nil || h.app == nil || h.app.RT == nil || sid == "" {
+	if h == nil || h.app == nil {
 		return false
 	}
-	if _, tracked := h.app.scheduledRunning.Load(sid); tracked {
-		return true
-	}
-	var running, waiting bool
-	return h.app.RT.CallUI(ctx, func() { running, waiting = h.app.scheduledSessionLiveStateOnUI(sid) }) && (running || waiting)
+	running, waiting := h.app.evalScheduledSessionLive(ctx, sessionID)
+	return running || waiting
 }
 
 func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task pluginapi.ScheduledTask) (string, string, error) {
@@ -538,26 +532,37 @@ func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task p
 	}
 	a, store, ctx := h.app, h.app.RT.Data.Store, cmp.Or(ctx, context.Background())
 	lastSum, hasLastSum, hasTurnFn := session.Summary{}, false, false
-	projectID, cwd, model, modelErr := "", "", state.ComposerModel{}, error(nil)
 	if lastSID := strings.TrimSpace(task.LastSessionID); lastSID != "" {
 		if got, err := store.Get(ctx, lastSID); err == nil {
 			lastSum, hasLastSum = got, true
 		}
 	}
+	var projectID, cwd string
+	var model state.ComposerModel
+	var modelErr error
 	if !a.RT.CallUI(ctx, func() {
-		projectID, cwd = resolveScheduledTaskWorkspace(&a.App, task.ProjectID, task.CWD)
+		projectID, cwd = state.ResolveScheduledWorkspace(a.Projects, task.ProjectID, task.CWD)
 		if !hasLastSum && strings.TrimSpace(task.LastSessionID) != "" {
 			lastSum, hasLastSum = a.FindSession(task.LastSessionID)
 		}
-		model, modelErr = resolveScheduledModelForTask(&a.App, task, lastSum, hasLastSum)
+		modelIn := state.ScheduledModelInput{
+			TaskAgentID:      task.AgentID,
+			PreferredModelID: a.Prefs.Model,
+			ActiveModelIndex: a.ModelIdx,
+		}
+		if hasLastSum {
+			modelIn.LastHarnessID = lastSum.HarnessID
+			modelIn.LastModelID = lastSum.Model
+		}
+		model, modelErr = state.ResolveScheduledModel(a.Models, modelIn)
 		hasTurnFn = a.startTurnFn != nil || a.turns != nil
 	}) {
 		return "", "", cmp.Or(ctx.Err(), capext.ErrScheduledHostUnavailable)
 	}
-	if modelErr != nil && (hasTurnFn || errors.Is(modelErr, errScheduledBoundEngineMissing)) {
+	if modelErr != nil && (hasTurnFn || errors.Is(modelErr, state.ErrScheduledBoundEngineMissing)) {
 		return "", "", modelErr
 	}
-	harnessID := scheduledModelHarnessID(model)
+	harnessID := model.EngineMeta().HarnessID()
 	sum, err := store.CreateWithOptions(ctx, session.CreateOptions{ProjectID: projectID, CWD: cwd, Title: task.Name, TitleEdited: true, Model: model.Id, HarnessID: harnessID})
 	if err != nil {
 		return "", "", fmt.Errorf("create scheduled session: %w", err)
@@ -636,14 +641,4 @@ func (a *app) scheduledNotificationItems(m locales.Messages) []stateplugins.Noti
 		})
 	}
 	return items
-}
-
-func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.PluginEntry, bool) {
-	if pluginRT != nil && pluginID != "" {
-		snap := pluginRT.CatalogSnapshot()
-		if idx := slices.IndexFunc(snap, func(e pluginruntime.PluginEntry) bool { return e.ID == pluginID }); idx >= 0 {
-			return snap[idx], true
-		}
-	}
-	return pluginruntime.PluginEntry{}, false
 }

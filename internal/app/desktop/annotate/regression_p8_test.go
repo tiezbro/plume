@@ -13,7 +13,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/infra/locales"
 	eng "plume/internal/ui/engines/annotate"
 	"plume/internal/ui/tokens/theme"
@@ -41,15 +40,14 @@ func TestP8AnnotateShortcutsUnmountedWhileTextFocused(t *testing.T) {
 	imgPath := filepath.Join(dir, "sample.png")
 	writeLargeSamplePNGFile(t, imgPath, 240, 160)
 
-	app := &state.App{DataDir: dir, CurrentID: "sess-1"}
-	h := &Host{}
-	Open(app, h, imgPath, true, "sess-1")
+	h := &Host{MediaDir: func() string { return dir }}
+	Open(h, imgPath, true, "sess-1")
 	sess := Active(h)
 
 	palSig := ui.NewSignal(theme.Compute(false, s.RGB(59, 130, 246), 0.6))
 	tester := ui.NewTester(func() {
 		theme.Bind(palSig)
-		BuildOverlay(app, h)
+		BuildOverlay(h)
 	}, 900, 640)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()

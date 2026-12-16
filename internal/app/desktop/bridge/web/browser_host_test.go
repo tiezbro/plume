@@ -306,16 +306,13 @@ func TestBrowserSettingsAndChromeSyncPersistence(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Update settings failed: %v", err)
 	}
-	if _, err := stStore.AddBookmark("Docs", "https://docs.example.com"); err != nil {
-		t.Fatalf("AddBookmark failed: %v", err)
-	}
 	diskPath := filepath.Join(dataDir, "plugins-data", BrowserPluginID, "browser.json")
 	if _, err := os.Stat(diskPath); err != nil {
 		t.Fatalf("expected browser.json at %s: %v", diskPath, err)
 	}
 	reloaded := NewBrowserSettingsStore(dataDir)
 	got := reloaded.Get()
-	if got.SearchEngine != "google" || got.DefaultZoom != 1.25 || got.ChromeProfile != "Profile 1" || !reloaded.HasBookmark("https://docs.example.com") {
+	if got.SearchEngine != "google" || got.DefaultZoom != 1.25 || got.ChromeProfile != "Profile 1" {
 		t.Fatalf("lossy browser.json roundtrip: %+v", got)
 	}
 
@@ -549,29 +546,5 @@ func TestBrowserUserNavigateNonBlockingAndChromeSyncRecovery(t *testing.T) {
 	}
 	if svc.ChromeSyncer().Status().Paused || !svc.ChromeSyncer().IsPolling() {
 		t.Fatalf("expected RetryOrSync to clear Paused and restart polling, status=%+v polling=%v", svc.ChromeSyncer().Status(), svc.ChromeSyncer().IsPolling())
-	}
-}
-
-func TestBrowserSettingsAddBookmarkRejectsNonHTTP(t *testing.T) {
-	store := NewBrowserSettingsStore(t.TempDir())
-	for _, raw := range []string{
-		"javascript:void(0)",
-		"data:text/html,<script>alert(1)</script>",
-		"file:///etc/passwd",
-		"https://",
-		"https://:443/path",
-	} {
-		if _, err := store.AddBookmark("Bad", raw); err == nil {
-			t.Fatalf("AddBookmark(%q) should fail", raw)
-		}
-		if store.HasBookmark(raw) {
-			t.Fatalf("rejected bookmark %q must not be stored", raw)
-		}
-	}
-	if _, err := store.AddBookmark("Example", "https://example.com"); err != nil {
-		t.Fatalf("AddBookmark valid https failed: %v", err)
-	}
-	if got := store.Get().Bookmarks; len(got) != 1 || got[0].URL != "https://example.com" {
-		t.Fatalf("unexpected bookmarks after valid add: %+v", got)
 	}
 }

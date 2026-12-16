@@ -19,7 +19,6 @@ import (
 	_ "golang.org/x/image/webp"
 
 	"plume/internal/app/desktop/media"
-	"plume/internal/app/state"
 	"plume/internal/infra/locales"
 	"plume/internal/infra/storage/atomicfile"
 	"plume/internal/ui/atoms/action"
@@ -43,32 +42,32 @@ type Session struct {
 	Canvas   eng.CanvasState
 }
 
-func openAnnotate(a *state.App, h *Host, srcPath string, fromBubble bool, sessionID string) {
-	openAnnotateSession(a, h, srcPath, fromBubble, sessionID, nil)
+func openAnnotate(h *Host, srcPath string, fromBubble bool, sessionID string) {
+	openAnnotateSession(h, srcPath, fromBubble, sessionID, nil)
 }
 
-func openAnnotateWithCallback(a *state.App, h *Host, srcPath, sessionID string, onAttach func(rawPNG []byte)) {
-	openAnnotateSession(a, h, srcPath, false, sessionID, onAttach)
+func openAnnotateWithCallback(h *Host, srcPath, sessionID string, onAttach func(rawPNG []byte)) {
+	openAnnotateSession(h, srcPath, false, sessionID, onAttach)
 }
 
-func openAnnotateSession(a *state.App, h *Host, srcPath string, fromBubble bool, sessionID string, onAttach func(rawPNG []byte)) {
-	if a == nil || h == nil || strings.TrimSpace(srcPath) == "" {
+func openAnnotateSession(h *Host, srcPath string, fromBubble bool, sessionID string, onAttach func(rawPNG []byte)) {
+	if h == nil || strings.TrimSpace(srcPath) == "" {
 		return
 	}
-	raw, resolvedPath, err := readSourceImage(a, srcPath)
+	raw, resolvedPath, err := readSourceImage(h, srcPath)
 	if err != nil {
-		a.PushToast(ui.Toast{Title: locales.AnnotateFailedToast(err.Error()), Type: "error"})
+		h.pushToast(ui.Toast{Title: locales.AnnotateFailedToast(err.Error()), Type: "error"})
 		return
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		a.PushToast(ui.Toast{Title: locales.AnnotateFailedToast(err.Error()), Type: "error"})
+		h.pushToast(ui.Toast{Title: locales.AnnotateFailedToast(err.Error()), Type: "error"})
 		return
 	}
 	nrgba := toNRGBAImage(img)
 	bmp := ui.NewBitmap(nrgba)
 	b := nrgba.Bounds()
-	h.setSession(a, &Session{
+	h.setSession(&Session{
 		SrcPath:    resolvedPath,
 		FromBubble: fromBubble,
 		SessionID:  strings.TrimSpace(sessionID),
@@ -78,18 +77,20 @@ func openAnnotateSession(a *state.App, h *Host, srcPath string, fromBubble bool,
 		SrcBmp:     bmp,
 		Doc:        eng.NewDocument(b.Dx(), b.Dy()),
 	})
-	a.CloseImageLightbox()
-	a.RT.Dispatch(func() {})
+	if h.CloseLightbox != nil {
+		h.CloseLightbox()
+	}
+	h.postUI(func() {})
 }
 
-func commitInsertToComposer(a *state.App, h *Host, m locales.Messages) error {
+func commitInsertToComposer(h *Host, m locales.Messages) error {
 	sess := Active(h)
 	if sess == nil {
 		return nil
 	}
 	raw, err := eng.ExportPNG(sess.SrcImg, sess.Doc)
 	if err != nil {
-		a.PushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
+		h.pushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
 		return err
 	}
 	if sess.OnAttach != nil {
@@ -101,51 +102,60 @@ func commitInsertToComposer(a *state.App, h *Host, m locales.Messages) error {
 	if strings.TrimSpace(outName) == "" {
 		outName = "标注图.png"
 	}
-	if err := attachAnnotatedPNGToTarget(a, h, sess.SessionID, outName, raw); err != nil {
-		a.PushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
+	if err := attachAnnotatedPNGToTarget(h, sess.SessionID, outName, raw); err != nil {
+		h.pushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
 		return err
 	}
 	Close(h)
-	a.PushToast(ui.Toast{Title: m.AnnotateInsertedToast(), Type: "success"})
+	h.pushToast(ui.Toast{Title: m.AnnotateInsertedToast(), Type: "success"})
 	return nil
 }
 
-func commitSaveOriginal(a *state.App, h *Host, m locales.Messages) error {
+func commitSaveOriginal(h *Host, m locales.Messages) error {
 	sess := Active(h)
 	if sess == nil {
 		return nil
 	}
 	raw, err := eng.ExportPNG(sess.SrcImg, sess.Doc)
 	if err != nil {
-		a.PushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
+		h.pushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
 		return err
 	}
 	dst := sess.SrcPath
 	if !filepath.IsAbs(dst) {
-		return commitSaveAs(a, h, m)
+		return commitSaveAs(h, m)
 	}
 	if err := media.WriteFileAtomic(dst, raw, 0o644); err != nil {
-		a.PushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
+		h.pushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
 		return err
 	}
 	Close(h)
-	a.PushToast(ui.Toast{Title: m.AnnotateSavedToast(filepath.Base(dst)), Type: "success"})
+	h.pushToast(ui.Toast{Title: m.AnnotateSavedToast(filepath.Base(dst)), Type: "success"})
 	return nil
 }
 
-func commitSaveAs(a *state.App, h *Host, m locales.Messages) error {
+func commitSaveAs(h *Host, m locales.Messages) error {
 	sess := Active(h)
 	if sess == nil {
 		return nil
 	}
 	raw, err := eng.ExportPNG(sess.SrcImg, sess.Doc)
 	if err != nil {
-		a.PushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
+		h.pushToast(ui.Toast{Title: m.AnnotateFailedToast(err.Error()), Type: "error"})
 		return err
 	}
-	saveDlg := a.Host.SaveFileDialog
+	// 在主线程进入后台协程前预先捕获对话框与回主线程派发函数，避免后台协程读取可变的 Host 字段。
+	saveDlg := h.orEmpty().SaveFileDialog
 	if saveDlg == nil {
 		saveDlg = mygo.Dialog.Save
+	}
+	postUI := h.orEmpty().PostUI
+	dispatchUI := func(fn func()) {
+		if postUI != nil {
+			postUI(fn)
+			return
+		}
+		fn()
 	}
 	defName := m.AnnotateOutputName()
 	if sess.SrcPath != "" && filepath.IsAbs(sess.SrcPath) {
@@ -154,7 +164,6 @@ func commitSaveAs(a *state.App, h *Host, m locales.Messages) error {
 			defName = base + "-annotated.png"
 		}
 	}
-	rt := a.RT
 	go func() {
 		dst, dlgErr := saveDlg(mygo.SaveDialogOptions{
 			Title:       m.AnnotateSaveAs(),
@@ -165,28 +174,25 @@ func commitSaveAs(a *state.App, h *Host, m locales.Messages) error {
 		}
 		if wErr := media.WriteFileAtomic(dst, raw, 0o644); wErr != nil {
 			errMsg := m.AnnotateFailedToast(wErr.Error())
-			rt.PostUI(func() {
-				a.PushToast(ui.Toast{Title: errMsg, Type: "error"})
+			dispatchUI(func() {
+				h.pushToast(ui.Toast{Title: errMsg, Type: "error"})
 			})
 			return
 		}
 		savedMsg := m.AnnotateSavedToast(filepath.Base(dst))
-		rt.PostUI(func() {
+		dispatchUI(func() {
 			if Active(h) == sess {
 				Close(h)
 			}
-			a.PushToast(ui.Toast{Title: savedMsg, Type: "success"})
+			h.pushToast(ui.Toast{Title: savedMsg, Type: "success"})
 		})
 	}()
 	return nil
 }
 
-func buildOverlay(a *state.App, h *Host) {
+func buildOverlay(h *Host) {
 	if h == nil {
 		return
-	}
-	if a != nil {
-		h.signals = &a.Signals
 	}
 	r := theme.Reader()
 	sig := h.ensureSignal()
@@ -283,7 +289,7 @@ func buildOverlay(a *state.App, h *Host) {
 							Size:  action.SizeSM,
 							OnClick: func() {
 								sess.Canvas.FlushText(sess.Doc)
-								_ = commitInsertToComposer(a, h, curMessages())
+								_ = commitInsertToComposer(h, curMessages())
 							},
 						})
 					} else {
@@ -295,7 +301,7 @@ func buildOverlay(a *state.App, h *Host) {
 								Size:  action.SizeSM,
 								OnClick: func() {
 									sess.Canvas.FlushText(sess.Doc)
-									_ = commitSaveOriginal(a, h, curMessages())
+									_ = commitSaveOriginal(h, curMessages())
 								},
 							})
 						}
@@ -306,7 +312,7 @@ func buildOverlay(a *state.App, h *Host) {
 							Size:  action.SizeSM,
 							OnClick: func() {
 								sess.Canvas.FlushText(sess.Doc)
-								_ = commitSaveAs(a, h, curMessages())
+								_ = commitSaveAs(h, curMessages())
 							},
 						})
 					}
@@ -318,7 +324,7 @@ func buildOverlay(a *state.App, h *Host) {
 	})
 }
 
-func readSourceImage(a *state.App, srcPath string) ([]byte, string, error) {
+func readSourceImage(h *Host, srcPath string) ([]byte, string, error) {
 	s := strings.TrimSpace(srcPath)
 	if strings.HasPrefix(s, "data:") {
 		idx := strings.IndexByte(s, ',')
@@ -332,15 +338,16 @@ func readSourceImage(a *state.App, srcPath string) ([]byte, string, error) {
 		raw, err := os.ReadFile(s)
 		return raw, s, err
 	}
-	full := filepath.Join(media.MediaDir(a), filepath.Base(s))
+	mediaDir := ""
+	if h != nil && h.MediaDir != nil {
+		mediaDir = h.MediaDir()
+	}
+	full := filepath.Join(mediaDir, filepath.Base(s))
 	raw, err := os.ReadFile(full)
 	return raw, full, err
 }
 
-func attachAnnotatedPNGToTarget(a *state.App, h *Host, sessionID, outName string, raw []byte) error {
-	if a == nil {
-		return nil
-	}
+func attachAnnotatedPNGToTarget(h *Host, sessionID, outName string, raw []byte) error {
 	host := h.orEmpty()
 	if host.ApplyComposerDraft != nil {
 		tmpDir, err := os.MkdirTemp("", "plume-annotate-*")
@@ -353,23 +360,8 @@ func attachAnnotatedPNGToTarget(a *state.App, h *Host, sessionID, outName string
 			}
 		}
 	}
-	att, err := media.SaveImageAttachment(a, outName, raw, "image/png")
-	if err != nil {
-		return err
+	if host.AttachFallbackPNG != nil {
+		return host.AttachFallbackPNG(sessionID, outName, raw)
 	}
-	attachToTargetSession(a, sessionID, att)
 	return nil
-}
-
-func attachToTargetSession(a *state.App, sessionID string, att state.PendingAttachment) {
-	if a == nil {
-		return
-	}
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" {
-		sid = a.ActiveSessionID()
-	}
-	draft := a.SnapshotSessionDraft(sid)
-	draft.Attachments = append(draft.Attachments, att)
-	a.UpdateSessionDraft(sid, draft)
 }

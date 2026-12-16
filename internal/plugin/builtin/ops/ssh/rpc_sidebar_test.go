@@ -66,7 +66,7 @@ func (f *fakeSSHHostEngine) handleCap(t *testing.T) func(context.Context, plugin
 			}
 			view := pluginapi.SSHHostView{
 				ID: id, Name: in.Name, Group: in.Group, Address: in.Address, Port: port,
-				User: in.User, HasPassword: in.Password != "", Tags: in.Tags, Favorite: in.Favorite, Notes: in.Notes,
+				User: in.User, HasPassword: in.Password != "", Tags: in.Tags, Notes: in.Notes,
 			}
 			replaced := false
 			for i := range f.hosts {
@@ -92,17 +92,6 @@ func (f *fakeSSHHostEngine) handleCap(t *testing.T) func(context.Context, plugin
 			}
 			f.hosts = kept
 			return pluginapi.CapabilityResult{Data: json.RawMessage(`{}`)}, nil
-
-		case pluginapi.SSHActionToggleFavorite:
-			var in pluginapi.SSHHostFavoriteRequest
-			_ = json.Unmarshal(req.Payload, &in)
-			for i := range f.hosts {
-				if f.hosts[i].ID == in.HostID {
-					f.hosts[i].Favorite = !f.hosts[i].Favorite
-					return marshalCapData(t, f.hosts[i]), nil
-				}
-			}
-			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeNotFound, "host not found")
 
 		case pluginapi.SSHActionTrustHostKey:
 			return pluginapi.CapabilityResult{Data: json.RawMessage(`{}`)}, nil
@@ -342,7 +331,7 @@ func TestAll17TerminalSessionRPCsAndMetricsVisibilityLifecycle(t *testing.T) {
 		t.Fatalf("MountUI page failed: %v", err)
 	}
 
-	// 2. 依次调用全部 17 类 terminal_session.* RPC。
+	// 2. 依次调用全部 16 类 terminal_session.* RPC 及私有 ssh.ui_prefs。
 	callRPC := func(method string, payload any) pluginapi.UIRPCResponse {
 		t.Helper()
 		var args json.RawMessage
@@ -380,12 +369,18 @@ func TestAll17TerminalSessionRPCsAndMetricsVisibilityLifecycle(t *testing.T) {
 	}
 	assertEventMapKeys(t, evSaved, map[string]any{"refresh": true}, "addr", "fingerprint", "hostId")
 
-	// (2) toggle_favorite
-	callRPC(pluginapi.TerminalSessionRPCToggleFavorite, pluginapi.SSHHostFavoriteRequest{HostID: savedHost.ID})
-	evUpdated := waitForPublishedEvent(t, h, "host_updated event", func(pub pluginapi.UIPublishBody) bool {
-		return pub.SurfaceID == "page-ssh-1" && pub.Event == eventHostUpdated
+	// (2) ssh.ui_prefs（收藏置顶与分组折叠态写入插件私有 KV，零 ops.ssh 调用）
+	pinResp := callRPC(rpcMethodSSHUIPrefs, map[string]any{"op": "toggle_pin", "hostId": savedHost.ID})
+	var prefsOut sshUIPrefsResponse
+	if err := json.Unmarshal(pinResp.Result, &prefsOut); err != nil || len(prefsOut.PinnedHostIDs) != 1 || prefsOut.PinnedHostIDs[0] != savedHost.ID {
+		t.Fatalf("unexpected ssh.ui_prefs toggle_pin result: %s err=%v", string(pinResp.Result), err)
+	}
+	evPrefs := waitForPublishedEvent(t, h, "ui_prefs_updated event", func(pub pluginapi.UIPublishBody) bool {
+		return pub.SurfaceID == "page-ssh-1" && pub.Event == eventUIPrefsUpdated
 	})
-	assertEventMapKeys(t, evUpdated, map[string]any{"refresh": true}, "addr", "fingerprint", "hostId")
+	if !strings.Contains(string(evPrefs.Payload), savedHost.ID) {
+		t.Fatalf("ui_prefs_updated event must carry pinnedHostIds: %s", string(evPrefs.Payload))
+	}
 
 	// (3) import_hosts（提交模式）
 	impResp := callRPC(pluginapi.TerminalSessionRPCImportHosts, pluginapi.SSHHostImportRequest{
@@ -620,7 +615,6 @@ func TestNativePageAndSidebarMountSeqEventDeliveryAndZeroLegacySidebarDoc(t *tes
 			Port:        22,
 			User:        "opsadmin",
 			HasPassword: true,
-			Favorite:    i < 3,
 			Fingerprint: "SHA256:hostfp",
 		}
 	}
@@ -692,13 +686,13 @@ func TestNativePageAndSidebarMountSeqEventDeliveryAndZeroLegacySidebarDoc(t *tes
 	}
 	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: "sidebar-ssh-1k",
-		Method:    pluginapi.TerminalSessionRPCToggleFavorite,
-		Args:      json.RawMessage(`{"hostId":"host-0555"}`),
+		Method:    rpcMethodSSHUIPrefs,
+		Args:      json.RawMessage(`{"op":"toggle_pin","hostId":"host-0555"}`),
 	}); err != nil {
-		t.Fatalf("toggle_favorite after stale unmount failed: %v", err)
+		t.Fatalf("ssh.ui_prefs toggle_pin after stale unmount failed: %v", err)
 	}
-	waitForPublishedEvent(t, h, "sidebar host_updated after stale unmount", func(pub pluginapi.UIPublishBody) bool {
-		return pub.SurfaceID == "sidebar-ssh-1k" && pub.MountSeq == 22 && pub.Event == eventHostUpdated
+	waitForPublishedEvent(t, h, "sidebar ui_prefs_updated after stale unmount", func(pub pluginapi.UIPublishBody) bool {
+		return pub.SurfaceID == "sidebar-ssh-1k" && pub.MountSeq == 22 && pub.Event == eventUIPrefsUpdated
 	})
 
 	if err := h.UnmountUI(pluginapi.UIUnmountBody{SurfaceID: "sidebar-ssh-1k", MountSeq: 22, Reason: "closed"}); err != nil {
@@ -799,3 +793,202 @@ func assertTransferEventPayload(t *testing.T, pub pluginapi.UIPublishBody, trans
 		t.Fatalf("unexpected transfer payload: %+v", decoded.Transfer)
 	}
 }
+
+func TestSSHUIPrefsPersistenceAndPruneOnRemove(t *testing.T) {
+	eng := newFakeSSHHostEngine([]pluginapi.SSHHostView{
+		{ID: "h-1", Name: "prod-1", Group: "prod", Address: "198.51.100.1", Port: 22, User: "ops"},
+		{ID: "h-2", Name: "prod-2", Group: "prod", Address: "198.51.100.2", Port: 22, User: "ops"},
+	})
+	var sshCalls int
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv,
+		plugintest.WithCapabilities(allSSHCapabilities()...),
+		plugintest.WithCapabilityHandler(pluginapi.CapSSH, func(ctx context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			sshCalls++
+			return eng.handleCap(t)(ctx, req)
+		}),
+	)
+
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: "sidebar-prefs", SlotID: SidebarSlotID, Kind: pluginapi.UISlotPageSidebar, MountSeq: 1,
+	}); err != nil {
+		t.Fatalf("MountUI sidebar: %v", err)
+	}
+
+	// 1. toggle_pin / set_pin / set_group_collapsed 全部只走插件 KV，零 ops.ssh 调用。
+	beforeCalls := sshCalls
+	raw, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(`{"op":"toggle_pin","hostId":"h-1"}`),
+	})
+	if err != nil {
+		t.Fatalf("toggle_pin h-1 failed: %v", err)
+	}
+	var got sshUIPrefsResponse
+	if err := json.Unmarshal(raw.Result, &got); err != nil || len(got.PinnedHostIDs) != 1 || got.PinnedHostIDs[0] != "h-1" {
+		t.Fatalf("unexpected toggle_pin result: %s err=%v", string(raw.Result), err)
+	}
+
+	raw, err = h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(`{"op":"set_group_collapsed","groupKey":"grp-prod","collapsed":true}`),
+	})
+	if err != nil {
+		t.Fatalf("set_group_collapsed failed: %v", err)
+	}
+	if err := json.Unmarshal(raw.Result, &got); err != nil || len(got.CollapsedGroups) != 1 || got.CollapsedGroups[0] != "grp-prod" {
+		t.Fatalf("unexpected set_group_collapsed result: %s err=%v", string(raw.Result), err)
+	}
+	if sshCalls != beforeCalls {
+		t.Fatalf("ssh.ui_prefs mutations must not invoke ops.ssh, calls delta=%d", sshCalls-beforeCalls)
+	}
+
+	// 2. 反例校验：未知字段、非法 op、缺失参数均拒绝。
+	for _, bad := range []string{
+		`{"op":"get","unknown":1}`,
+		`{"op":"bad_op"}`,
+		`{"op":"toggle_pin"}`,
+		`{"op":"set_pin","hostId":"h-1"}`,
+		`{"op":"set_group_collapsed","groupKey":"grp-prod"}`,
+	} {
+		if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+			SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(bad),
+		}); err == nil {
+			t.Fatalf("expected invalid ssh.ui_prefs rejected: %s", bad)
+		}
+	}
+
+	// 3. 核验写入插件 KV 后，重启新实例可完整读回置顶与分组折叠态。
+	rawKV, ok := h.StoreValue(uiPrefsKVKey)
+	if !ok {
+		t.Fatal("expected ssh.ui_prefs persisted in plugin KV")
+	}
+	var stored sshUIPrefs
+	if err := json.Unmarshal(rawKV, &stored); err != nil {
+		t.Fatalf("unmarshal stored ui prefs: %v", err)
+	}
+	srv2, _ := NewServer(pluginapi.Identity{})
+	h2 := plugintest.New(t, srv2,
+		plugintest.WithCapabilities(allSSHCapabilities()...),
+		plugintest.WithStore(map[string]any{uiPrefsKVKey: stored}),
+		plugintest.WithCapabilityHandler(pluginapi.CapSSH, eng.handleCap(t)),
+	)
+	raw2, err := h2.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(`{"op":"get"}`),
+	})
+	if err != nil {
+		t.Fatalf("reload ssh.ui_prefs get failed: %v", err)
+	}
+	var reloaded sshUIPrefsResponse
+	if err := json.Unmarshal(raw2.Result, &reloaded); err != nil ||
+		len(reloaded.PinnedHostIDs) != 1 || reloaded.PinnedHostIDs[0] != "h-1" ||
+		len(reloaded.CollapsedGroups) != 1 || reloaded.CollapsedGroups[0] != "grp-prod" {
+		t.Fatalf("reloaded ui prefs mismatch: %+v err=%v", reloaded, err)
+	}
+
+	// 4. 删除已置顶主机 h-1 时自动从 KV 清理置顶记录，但保留分组折叠态。
+	if _, err := h2.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: pluginapi.TerminalSessionRPCRemoveHost, Args: json.RawMessage(`{"hostId":"h-1"}`),
+	}); err != nil {
+		t.Fatalf("remove_host h-1 failed: %v", err)
+	}
+	rawAfter, err := h2.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(`{"op":"get"}`),
+	})
+	if err != nil {
+		t.Fatalf("get ui prefs after remove failed: %v", err)
+	}
+	var after sshUIPrefsResponse
+	if err := json.Unmarshal(rawAfter.Result, &after); err != nil || len(after.PinnedHostIDs) != 0 || len(after.CollapsedGroups) != 1 {
+		t.Fatalf("remove_host must prune pinned hostId while preserving collapsed groups: %+v err=%v", after, err)
+	}
+}
+
+func TestSSHUIPrefsSetPinVersioningChineseGroupAndReadErrorGuard(t *testing.T) {
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv, plugintest.WithCapabilities(allSSHCapabilities()...))
+
+	// 1. set_pin 幂等写入与单调版本号验证。
+	rawPin, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(`{"op":"set_pin","hostId":"h-1","pinned":true}`),
+	})
+	if err != nil {
+		t.Fatalf("set_pin true failed: %v", err)
+	}
+	var r1 sshUIPrefsResponse
+	if err := json.Unmarshal(rawPin.Result, &r1); err != nil || len(r1.PinnedHostIDs) != 1 || r1.PinnedHostIDs[0] != "h-1" || r1.Version != 1 {
+		t.Fatalf("unexpected set_pin true response: %+v err=%v", r1, err)
+	}
+
+	rawSame, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(`{"op":"set_pin","hostId":"h-1","pinned":true}`),
+	})
+	if err != nil {
+		t.Fatalf("idempotent set_pin failed: %v", err)
+	}
+	var rSame sshUIPrefsResponse
+	if err := json.Unmarshal(rawSame.Result, &rSame); err != nil || rSame.Version != r1.Version {
+		t.Fatalf("idempotent set_pin must keep version=%d, got=%+v err=%v", r1.Version, rSame, err)
+	}
+
+	rawUnpin, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(`{"op":"set_pin","hostId":"h-1","pinned":false}`),
+	})
+	if err != nil {
+		t.Fatalf("set_pin false failed: %v", err)
+	}
+	var r2 sshUIPrefsResponse
+	if err := json.Unmarshal(rawUnpin.Result, &r2); err != nil || len(r2.PinnedHostIDs) != 0 || r2.Version <= r1.Version {
+		t.Fatalf("set_pin false must clear pin and increment version, got=%+v err=%v", r2, err)
+	}
+
+	// 2. 超过 256 字节但在 260 字符内的中文分组名折叠键应正常持久化。
+	longCNGroup := "grp-" + strings.Repeat("生产环境", 25)
+	argsBytes, err := json.Marshal(sshUIPrefsRequest{
+		Op:        "set_group_collapsed",
+		GroupKey:  longCNGroup,
+		Collapsed: boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("marshal longCNGroup args: %v", err)
+	}
+	rawCN, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: argsBytes,
+	})
+	if err != nil {
+		t.Fatalf("long Chinese groupKey (>256 bytes, <=260 runes) must succeed: %v", err)
+	}
+	var rCN sshUIPrefsResponse
+	if err := json.Unmarshal(rawCN.Result, &rCN); err != nil || len(rCN.CollapsedGroups) != 1 || rCN.CollapsedGroups[0] != longCNGroup || rCN.Version <= r2.Version {
+		t.Fatalf("unexpected Chinese group collapse response: %+v err=%v", rCN, err)
+	}
+
+	// 3. KV 读取失败时，get 与写入都必须报错，绝不得以空快照覆盖既有 KV。
+	existing := sshUIPrefs{PinnedHostIDs: []string{"h-keep"}, CollapsedGroups: []string{"grp-keep"}}
+	srvErr, _ := NewServer(pluginapi.Identity{})
+	hErr := plugintest.New(t, srvErr,
+		plugintest.WithCapabilities(allSSHCapabilities()...),
+		plugintest.WithStore(map[string]any{uiPrefsKVKey: existing}),
+		plugintest.WithCapabilityHandler(pluginapi.CapStoreRead, func(context.Context, pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			return pluginapi.CapabilityResult{}, fmt.Errorf("simulated kv read error")
+		}),
+	)
+	if _, err := hErr.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(`{"op":"get"}`),
+	}); err == nil {
+		t.Fatal("KV read error must propagate from ssh.ui_prefs get")
+	}
+	if _, err := hErr.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-prefs", Method: rpcMethodSSHUIPrefs, Args: json.RawMessage(`{"op":"toggle_pin","hostId":"h-new"}`),
+	}); err == nil {
+		t.Fatal("KV read error must block ssh.ui_prefs mutation instead of overwriting with empty state")
+	}
+	rawKV, ok := hErr.StoreValue(uiPrefsKVKey)
+	if !ok {
+		t.Fatal("existing KV entry must remain present after read error")
+	}
+	var still sshUIPrefs
+	if err := json.Unmarshal(rawKV, &still); err != nil || len(still.PinnedHostIDs) != 1 || still.PinnedHostIDs[0] != "h-keep" {
+		t.Fatalf("existing KV data must not be clobbered on read error, got=%+v err=%v", still, err)
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }

@@ -156,7 +156,7 @@ func (s *Store) persistLocked() error {
 	return atomicfile.WritePrivate(s.filePath, []byte(sealed+"\n"))
 }
 
-// ListPublic 返回按「收藏优先 → 最近连接时间降序 → 名称升序」排序的脱敏主机列表（严禁含密码）。
+// ListPublic 返回按「最近连接时间降序 → 名称升序」排序的脱敏主机列表（严禁含密码）。
 func (s *Store) ListPublic(groupFilter, query string) []PublicHost {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -289,7 +289,6 @@ func (s *Store) Upsert(in HostInput) (PublicHost, error) {
 					Passphrase:      pass,
 					ProxyJump:       proxyJump,
 					Tags:            tags,
-					Favorite:        in.Favorite || prev.Favorite,
 					Notes:           strings.TrimSpace(in.Notes),
 					LastConnectedAt: prev.LastConnectedAt,
 					CreatedAt:       prev.CreatedAt,
@@ -324,7 +323,6 @@ func (s *Store) Upsert(in HostInput) (PublicHost, error) {
 		Passphrase: in.Passphrase,
 		ProxyJump:  proxyJump,
 		Tags:       tags,
-		Favorite:   in.Favorite,
 		Notes:      strings.TrimSpace(in.Notes),
 		CreatedAt:  nowMs,
 		UpdatedAt:  nowMs,
@@ -358,24 +356,6 @@ func (s *Store) Delete(id string) error {
 		return err
 	}
 	return nil
-}
-
-// ToggleFavorite 切换指定主机的收藏状态并加密落盘。
-func (s *Store) ToggleFavorite(id string) (PublicHost, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.hosts {
-		if s.hosts[i].ID == id {
-			s.hosts[i].Favorite = !s.hosts[i].Favorite
-			s.hosts[i].UpdatedAt = s.nowFn().UnixMilli()
-			if err := s.persistLocked(); err != nil {
-				s.hosts[i].Favorite = !s.hosts[i].Favorite
-				return PublicHost{}, err
-			}
-			return s.toPublicLocked(s.hosts[i]), nil
-		}
-	}
-	return PublicHost{}, ErrHostNotFound
 }
 
 // TouchConnected 记录主机的最近连接时间戳。
@@ -545,7 +525,6 @@ func (s *Store) toPublicLocked(h Host) PublicHost {
 		ProxyJump:       h.ProxyJump,
 		HasPassword:     h.Password != "",
 		Tags:            slices.Clone(h.Tags),
-		Favorite:        h.Favorite,
 		Notes:           h.Notes,
 		LastConnectedAt: h.LastConnectedAt,
 		Fingerprint:     fp,
@@ -574,12 +553,6 @@ func matchHostQuery(h Host, q string) bool {
 
 func sortPublicHosts(list []PublicHost) {
 	slices.SortStableFunc(list, func(a, b PublicHost) int {
-		if a.Favorite != b.Favorite {
-			if a.Favorite {
-				return -1
-			}
-			return 1
-		}
 		if a.LastConnectedAt != b.LastConnectedAt {
 			if a.LastConnectedAt > b.LastConnectedAt {
 				return -1

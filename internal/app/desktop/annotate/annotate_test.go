@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/infra/locales"
 	eng "plume/internal/ui/engines/annotate"
 )
@@ -40,9 +39,17 @@ func TestBubbleImageAnnotateInsertsIntoComposer(t *testing.T) {
 	imgPath := filepath.Join(dir, "bubble.png")
 	writeSamplePNGFile(t, imgPath)
 
-	app := &state.App{DataDir: dir, CurrentID: "sess-1"}
-	h := &Host{}
-	Open(app, h, imgPath, true, "sess-1")
+	var fallbackSID, fallbackName string
+	var fallbackRaw []byte
+	h := &Host{
+		MediaDir: func() string { return dir },
+		AttachFallbackPNG: func(sessionID, outName string, raw []byte) error {
+			fallbackSID, fallbackName = sessionID, outName
+			fallbackRaw = append([]byte(nil), raw...)
+			return nil
+		},
+	}
+	Open(h, imgPath, true, "sess-1")
 	if !HasOpen(h) {
 		t.Fatal("expected annotate modal open")
 	}
@@ -51,7 +58,7 @@ func TestBubbleImageAnnotateInsertsIntoComposer(t *testing.T) {
 
 	// 验证真渲染不 panic
 	tester := ui.NewTester(func() {
-		BuildOverlay(app, h)
+		BuildOverlay(h)
 	}, 900, 640)
 	tester.Frame()
 	if u := tester.Untracked(); len(u) > 0 {
@@ -66,14 +73,14 @@ func TestBubbleImageAnnotateInsertsIntoComposer(t *testing.T) {
 
 	// 提交气泡内标注 -> 必须以「标注图.png」回填至输入框附件
 	m := locales.In("zh-Hans")
-	if err := CommitInsertToComposer(app, h, m); err != nil {
+	if err := CommitInsertToComposer(h, m); err != nil {
 		t.Fatalf("commit insert failed: %v", err)
 	}
 	if HasOpen(h) {
 		t.Fatal("expected annotate modal closed after commit")
 	}
-	if len(app.Composer.Attachments) != 1 || app.Composer.Attachments[0].Name != "标注图.png" || !app.Composer.Attachments[0].IsImage {
-		t.Fatalf("expected 标注图.png attachment in composer, got %+v", app.Composer.Attachments)
+	if fallbackSID != "sess-1" || fallbackName != "标注图.png" || len(fallbackRaw) == 0 {
+		t.Fatalf("expected 标注图.png fallback attachment for sess-1, got sid=%q name=%q bytes=%d", fallbackSID, fallbackName, len(fallbackRaw))
 	}
 }
 
@@ -83,13 +90,12 @@ func TestExternalImageAnnotateSavesOriginal(t *testing.T) {
 	writeSamplePNGFile(t, imgPath)
 	before, _ := os.ReadFile(imgPath)
 
-	app := &state.App{DataDir: dir}
-	h := &Host{}
-	Open(app, h, imgPath, false, "")
+	h := &Host{MediaDir: func() string { return dir }}
+	Open(h, imgPath, false, "")
 	sess := Active(h)
 	sess.Doc.AddItem(eng.Item{Kind: eng.ToolLine, Color: eng.PresetColors[0], StrokeWidth: 4, Start: eng.Point{X: 2, Y: 2}, End: eng.Point{X: 60, Y: 40}})
 
-	if err := CommitSaveOriginal(app, h, locales.In("zh-Hans")); err != nil {
+	if err := CommitSaveOriginal(h, locales.In("zh-Hans")); err != nil {
 		t.Fatalf("commit save original failed: %v", err)
 	}
 	after, err := os.ReadFile(imgPath)
@@ -108,21 +114,18 @@ func TestAnnotateSaveAsCancelKeepsModalAndSuccessCloses(t *testing.T) {
 
 	// 1. 系统保存框点取消：不得关闭标注弹窗，保留标注内容。
 	canceled := make(chan struct{})
-	app := &state.App{
-		DataDir: dir,
-		Host: state.HostBridgeState{
-			SaveFileDialog: func(mygo.SaveDialogOptions) (string, error) {
-				close(canceled)
-				return "", nil
-			},
+	h := &Host{
+		MediaDir: func() string { return dir },
+		SaveFileDialog: func(mygo.SaveDialogOptions) (string, error) {
+			close(canceled)
+			return "", nil
 		},
 	}
-	h := &Host{}
-	Open(app, h, imgPath, false, "")
+	Open(h, imgPath, false, "")
 	sess := Active(h)
 	sess.Doc.AddItem(eng.Item{Kind: eng.ToolRect, Start: eng.Point{X: 2, Y: 2}, End: eng.Point{X: 30, Y: 20}})
 
-	if err := CommitSaveAs(app, h, locales.In("zh-Hans")); err != nil {
+	if err := CommitSaveAs(h, locales.In("zh-Hans")); err != nil {
 		t.Fatalf("CommitSaveAs cancel err: %v", err)
 	}
 	select {
@@ -137,18 +140,14 @@ func TestAnnotateSaveAsCancelKeepsModalAndSuccessCloses(t *testing.T) {
 	// 2. 系统保存框确认且写盘成功：写入文件并关闭弹窗。
 	outPath := filepath.Join(dir, "out.png")
 	done := make(chan struct{})
-	app.Host.SaveFileDialog = func(mygo.SaveDialogOptions) (string, error) {
+	h.SaveFileDialog = func(mygo.SaveDialogOptions) (string, error) {
 		return outPath, nil
 	}
-	app.RT = state.NewRuntime(state.RuntimeOptions{
-		DataDir: dir,
-		Dispatch: func(fn func()) {
-			fn()
-			close(done)
-		},
-	})
-	t.Cleanup(func() { app.RT.Close(time.Second, nil, nil) })
-	if err := CommitSaveAs(app, h, locales.In("zh-Hans")); err != nil {
+	h.PostUI = func(fn func()) {
+		fn()
+		close(done)
+	}
+	if err := CommitSaveAs(h, locales.In("zh-Hans")); err != nil {
 		t.Fatalf("CommitSaveAs confirm err: %v", err)
 	}
 	select {
@@ -171,11 +170,8 @@ func TestAnnotateTextBoxDeleteCmdZAndApplyComposerDraft(t *testing.T) {
 
 	var draftSID string
 	var draftAttachName string
-	app := &state.App{
-		DataDir:   dir,
-		CurrentID: "sess-left",
-	}
 	h := &Host{
+		MediaDir: func() string { return dir },
 		ApplyComposerDraft: func(sid, _ string, _ bool, attachPaths []string) {
 			draftSID = sid
 			if len(attachPaths) > 0 {
@@ -183,13 +179,13 @@ func TestAnnotateTextBoxDeleteCmdZAndApplyComposerDraft(t *testing.T) {
 			}
 		},
 	}
-	Open(app, h, imgPath, true, "sess-right")
+	Open(h, imgPath, true, "sess-right")
 	sess := Active(h)
 	added := sess.Doc.AddItem(eng.Item{Kind: eng.ToolText, Text: "标注文字", TextWidth: 120, Start: eng.Point{X: 10, Y: 10}})
 	sess.Doc.SelectedID = added.ID
 
 	tester := ui.NewTester(func() {
-		BuildOverlay(app, h)
+		BuildOverlay(h)
 	}, 900, 640)
 	tester.Frame()
 
@@ -214,7 +210,7 @@ func TestAnnotateTextBoxDeleteCmdZAndApplyComposerDraft(t *testing.T) {
 	}
 
 	// 3. 提交回填应走 Host.ApplyComposerDraft 并携带目标分屏会话 ID 与「标注图.png」。
-	if err := CommitInsertToComposer(app, h, locales.In("zh-Hans")); err != nil {
+	if err := CommitInsertToComposer(h, locales.In("zh-Hans")); err != nil {
 		t.Fatalf("CommitInsertToComposer failed: %v", err)
 	}
 	if draftSID != "sess-right" || draftAttachName != "标注图.png" {
@@ -234,14 +230,23 @@ func TestOpenWithCallbackDeliversPNGWithoutTouchingComposer(t *testing.T) {
 	var gotPNG []byte
 	callbackCalls := 0
 	draftCalls := 0
-	app := &state.App{DataDir: dir, CurrentID: "sess-1"}
+	fallbackCalls := 0
+	var toasts []ui.Toast
 	h := &Host{
+		MediaDir: func() string { return dir },
 		ApplyComposerDraft: func(string, string, bool, []string) {
 			draftCalls++
 		},
+		AttachFallbackPNG: func(string, string, []byte) error {
+			fallbackCalls++
+			return nil
+		},
+		PushToast: func(toast ui.Toast) {
+			toasts = append(toasts, toast)
+		},
 	}
 
-	OpenWithCallback(app, h, imgPath, "sess-1", func(raw []byte) {
+	OpenWithCallback(h, imgPath, "sess-1", func(raw []byte) {
 		callbackCalls++
 		gotPNG = append([]byte(nil), raw...)
 	})
@@ -253,7 +258,7 @@ func TestOpenWithCallbackDeliversPNGWithoutTouchingComposer(t *testing.T) {
 
 	m := locales.In("zh-Hans")
 	tester := ui.NewTester(func() {
-		BuildOverlay(app, h)
+		BuildOverlay(h)
 	}, 900, 640)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
@@ -279,10 +284,10 @@ func TestOpenWithCallbackDeliversPNGWithoutTouchingComposer(t *testing.T) {
 	if HasOpen(h) {
 		t.Fatal("expected annotate modal closed after callback commit")
 	}
-	if draftCalls != 0 || len(app.Composer.Attachments) != 0 || app.SavedDraftCount() != 0 {
-		t.Fatalf("expected composer attachments untouched, draftCalls=%d attachments=%d drafts=%d", draftCalls, len(app.Composer.Attachments), app.SavedDraftCount())
+	if draftCalls != 0 || fallbackCalls != 0 {
+		t.Fatalf("expected composer attachments untouched, draftCalls=%d fallbackCalls=%d", draftCalls, fallbackCalls)
 	}
-	if len(app.PendingToasts) != 0 {
-		t.Fatalf("expected no composer-insert toast pushed, got %+v", app.PendingToasts)
+	if len(toasts) != 0 {
+		t.Fatalf("expected no composer-insert toast pushed, got %+v", toasts)
 	}
 }

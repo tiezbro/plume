@@ -631,3 +631,13 @@ func (a *app) setSideChatDefaultModel(modelID string) error {
 		return err
 	}
 }
+
+func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.PluginEntry, bool) {
+	if pluginRT != nil && pluginID != "" {
+		snap := pluginRT.CatalogSnapshot()
+		if idx := slices.IndexFunc(snap, func(e pluginruntime.PluginEntry) bool { return e.ID == pluginID }); idx >= 0 {
+			return snap[idx], true
+		}
+	}
+	return pluginruntime.PluginEntry{}, false
+}

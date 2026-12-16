@@ -17,15 +17,17 @@ import (
 )
 
 const (
-	// web_surface 通用受控 RPC 方法名常量。
+	// web_surface 通用受控 RPC 方法名与插件私有书签 RPC 常量。
 	panelRPCState     = pluginapi.WebSurfaceRPCState
 	panelRPCSyncMount = pluginapi.WebSurfaceRPCSyncMount
 	panelRPCNavigate  = pluginapi.WebSurfaceRPCNavigate
 	panelRPCAction    = pluginapi.WebSurfaceRPCAction
+	panelRPCBookmarks = "browser.bookmarks"
 
-	// web_surface 面板订阅主题常量。
+	// web_surface 与插件私有书签面板订阅主题常量。
 	panelTopicUpdated          = "web_surface.updated"
 	panelTopicSettingsUpdated  = "web_surface.settings_updated"
+	panelTopicBookmarksUpdated = "browser.bookmarks_updated"
 	panelTopicApprovalPending  = "web_surface.approval_pending"
 	panelTopicApprovalResolved = "web_surface.approval_resolved"
 	panelTopicInspectChanged   = "web_surface.inspect_changed"
@@ -130,7 +132,12 @@ type StartPageSnapshot struct {
 	CustomSearchEngines []StartPageEngineItem
 	Background          StartPageBgSpec
 	Apps                []StartPageAppItem
-	Bookmarks           []pluginapi.BrowserBookmarkView
+}
+
+type browserBookmark struct {
+	ID    string `json:"id,omitempty"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
 }
 
 // StartPageDeps 封装宿主向起始页原生视图注入的持久化、图片选择、图标抓取与壁纸烘焙回调。
@@ -239,7 +246,7 @@ type panelInitialCtx struct {
 	Approvals     []pluginapi.WebSurfaceApprovalView   `json:"approvals,omitempty"`
 	AgentLock     *pluginapi.BrowserAgentLockView      `json:"agentLock,omitempty"`
 	Inspect       *pluginapi.BrowserInspectCaptureView `json:"inspect,omitempty"`
-	Settings      *pluginapi.BrowserSettingsView       `json:"settings,omitempty"`
+	Bookmarks     []browserBookmark                    `json:"bookmarks,omitempty"`
 	Wall          *pluginapi.BrowserWallInfo           `json:"wall,omitempty"`
 	InspectActive bool                                 `json:"inspectActive,omitempty"`
 	Notice        string                               `json:"notice,omitempty"`
@@ -413,15 +420,12 @@ func panelNormalizeViewport(vp pluginapi.BrowserViewportSpec) pluginapi.BrowserV
 	return out
 }
 
-func panelHasBookmark(settings *pluginapi.BrowserSettingsView, rawURL string) bool {
-	if settings == nil {
-		return false
-	}
+func panelHasBookmark(bookmarks []browserBookmark, rawURL string) bool {
 	target := strings.TrimSpace(rawURL)
-	if target == "" {
+	if target == "" || len(bookmarks) == 0 {
 		return false
 	}
-	for _, bm := range settings.Bookmarks {
+	for _, bm := range bookmarks {
 		if strings.EqualFold(strings.TrimSpace(bm.URL), target) {
 			return true
 		}
@@ -429,16 +433,16 @@ func panelHasBookmark(settings *pluginapi.BrowserSettingsView, rawURL string) bo
 	return false
 }
 
-func panelMatchBookmarks(settings *pluginapi.BrowserSettingsView, query string, limit int) []pluginapi.BrowserBookmarkView {
-	if settings == nil || len(settings.Bookmarks) == 0 {
+func panelMatchBookmarks(bookmarks []browserBookmark, query string, limit int) []browserBookmark {
+	if len(bookmarks) == 0 {
 		return nil
 	}
 	if limit <= 0 {
 		limit = 6
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	out := make([]pluginapi.BrowserBookmarkView, 0, min(limit, len(settings.Bookmarks)))
-	for _, bm := range settings.Bookmarks {
+	out := make([]browserBookmark, 0, min(limit, len(bookmarks)))
+	for _, bm := range bookmarks {
 		if q == "" ||
 			strings.Contains(strings.ToLower(bm.Title), q) ||
 			strings.Contains(strings.ToLower(bm.URL), q) {
@@ -451,7 +455,7 @@ func panelMatchBookmarks(settings *pluginapi.BrowserSettingsView, query string, 
 	return out
 }
 
-func panelBookmarkKey(bm pluginapi.BrowserBookmarkView, idx int) string {
+func panelBookmarkKey(bm browserBookmark, idx int) string {
 	if id := strings.TrimSpace(bm.ID); id != "" {
 		return panelSanitizeKey(id)
 	}

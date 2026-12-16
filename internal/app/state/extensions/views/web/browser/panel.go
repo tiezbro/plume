@@ -10,7 +10,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -114,6 +113,7 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 		if st.view.Call != nil {
 			st.syncMount(vis, vis && st.isFocused())
 			st.loadState()
+			st.loadBookmarks()
 		}
 		st.ensureDormantActiveTabWakeup()
 	})
@@ -315,17 +315,8 @@ func (st *browserPanelState) buildEmptyStartView() {
 		PanelKey:    st.kp,
 		InitPanelH:  float32(panelPeekFloat(st.view.Height)),
 		BookmarkRev: st.bookmarkRev,
-		MatchBookmarks: func(query string, limit int) []pluginapi.BrowserBookmarkView {
-			if st.surfaceState.Settings != nil && len(st.surfaceState.Settings.Bookmarks) > 0 {
-				return panelMatchBookmarks(st.surfaceState.Settings, query, limit)
-			}
-			if st.deps.StartPage != nil && st.deps.StartPage.Snapshot != nil {
-				bms := st.deps.StartPage.Snapshot().Bookmarks
-				if len(bms) > 0 {
-					return panelMatchBookmarks(&pluginapi.BrowserSettingsView{Bookmarks: bms}, query, limit)
-				}
-			}
-			return nil
+		MatchBookmarks: func(query string, limit int) []browserBookmark {
+			return panelMatchBookmarks(st.bookmarks, query, limit)
 		},
 		InputEl:   st.emptyAddrEl,
 		AutoFocus: autoFocus,

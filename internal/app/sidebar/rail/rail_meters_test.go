@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/sidebar/rail/meters"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 )
 
@@ -20,7 +21,7 @@ func TestRailMetersHiddenWhenEmpty(t *testing.T) {
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 
-	countButtons := func(readMeters func() []state.RailMeterItem) int {
+	countButtons := func(readMeters func() []stateplugins.RailMeterItem) int {
 		a := &state.App{}
 		h := &Host{
 			PluginSlotsHost:         PluginSlotsHost{RailMeters: readMeters},
@@ -48,7 +49,7 @@ func TestRailMetersHiddenWhenEmpty(t *testing.T) {
 		return n
 	}
 
-	if got, want := countButtons(func() []state.RailMeterItem { return nil }), countButtons(nil); got != want {
+	if got, want := countButtons(func() []stateplugins.RailMeterItem { return nil }), countButtons(nil); got != want {
 		t.Fatalf("无可见 rail_meter 时左侧栏按钮数应保持零变化：got=%d want=%d", got, want)
 	}
 }
@@ -57,7 +58,7 @@ func TestRailMetersDualRingHoverRefreshAndClickSettings(t *testing.T) {
 	refreshed := 0
 	openedSettingsID := ""
 
-	items := []state.RailMeterItem{
+	items := []stateplugins.RailMeterItem{
 		{
 			ID:       "ext:com.plumeai.codex:codex-quota",
 			PluginID: "com.plumeai.codex",
@@ -65,11 +66,11 @@ func TestRailMetersDualRingHoverRefreshAndClickSettings(t *testing.T) {
 			Title:    "Codex CLI",
 			Subtitle: "Pro",
 			IconName: "openai",
-			Rings: []state.RailMeterRing{
+			Rings: []stateplugins.RailMeterRing{
 				{Label: "每周配额", RemainingPercent: 78, ResetText: "3 天后重置"},
 				{Label: "5 小时配额", RemainingPercent: 8, ResetText: "45 分钟后重置"},
 			},
-			Details: []state.RailMeterKV{
+			Details: []stateplugins.RailMeterKV{
 				{Key: "积分余额", Value: "$18.40", Mono: true},
 			},
 			Order: 10,
@@ -81,7 +82,7 @@ func TestRailMetersDualRingHoverRefreshAndClickSettings(t *testing.T) {
 
 	a := &state.App{}
 	h := &Host{
-		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items }},
+		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []stateplugins.RailMeterItem { return items }},
 		ToggleCmdK:              func() {},
 		UnreadNotificationCount: func() int { return 0 },
 		HasUpdateIndicator:      func() bool { return false },
@@ -164,21 +165,21 @@ func TestRailMetersDualRingHoverRefreshAndClickSettings(t *testing.T) {
 }
 
 func TestRailMetersCapAtFour(t *testing.T) {
-	var items []state.RailMeterItem
+	var items []stateplugins.RailMeterItem
 	titles := []string{"Meter 1", "Meter 2", "Meter 3", "Meter 4", "Meter 5"}
 	for i, title := range titles {
-		items = append(items, state.RailMeterItem{
+		items = append(items, stateplugins.RailMeterItem{
 			ID:       title,
 			PluginID: "com.acme." + title,
 			Title:    title,
-			Rings:    []state.RailMeterRing{{Label: "Quota", RemainingPercent: 60}},
+			Rings:    []stateplugins.RailMeterRing{{Label: "Quota", RemainingPercent: 60}},
 			Order:    i,
 		})
 	}
 
 	a := &state.App{}
 	h := &Host{
-		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items }},
+		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []stateplugins.RailMeterItem { return items }},
 		ToggleCmdK:              func() {},
 		UnreadNotificationCount: func() int { return 0 },
 		HasUpdateIndicator:      func() bool { return false },
@@ -211,20 +212,20 @@ func TestTopRightMetersPlacementOverflowAndPopoverDownward(t *testing.T) {
 	p.Reduced = true
 
 	// 场景 1：1000px 宽窗下 2 个插件应渲染在顶部右上角，且左侧栏底栏「设置」行保持纯净（不出现用量环）。
-	items2 := []state.RailMeterItem{
+	items2 := []stateplugins.RailMeterItem{
 		{
 			ID: "ext:codex:q", PluginID: "com.plumeai.codex", Title: "Codex CLI", IconName: "openai", Order: 10,
-			Rings: []state.RailMeterRing{{Label: "每周配额", RemainingPercent: 80}, {Label: "5 小时配额", RemainingPercent: 60}},
+			Rings: []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 80}, {Label: "5 小时配额", RemainingPercent: 60}},
 		},
 		{
 			ID: "ext:agy:q", PluginID: "com.plumeai.acp", Title: "Antigravity", IconName: "gemini", Order: 20,
-			Rings: []state.RailMeterRing{{Label: "每周配额", RemainingPercent: 90}},
+			Rings: []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 90}},
 		},
 	}
 	a2 := &state.App{SidebarOpen: true}
 	h2 := &Host{
 		Sessions:                &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
-		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items2 }},
+		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []stateplugins.RailMeterItem { return items2 }},
 		UnreadNotificationCount: func() int { return 0 },
 		HasUpdateIndicator:      func() bool { return false },
 		OpenSkinStudio:          func() {},
@@ -268,20 +269,20 @@ func TestTopRightMetersPlacementOverflowAndPopoverDownward(t *testing.T) {
 	// 场景 2：4 个插件在 640px 会话窗宽下自动省略为 1 环 + `···`（更多状态 (3)），悬停 120ms 向下弹出聚合浮层。
 	var refreshed3 int
 	var openedPlugin string
-	items4 := []state.RailMeterItem{
-		{ID: "m1", PluginID: "p1", Title: "Meter 1", IconName: "openai", Order: 10, Rings: []state.RailMeterRing{{Label: "每周配额", RemainingPercent: 85}}},
-		{ID: "m2", PluginID: "p2", Title: "Meter 2", IconName: "gemini", Order: 20, Rings: []state.RailMeterRing{{Label: "每周配额", RemainingPercent: 70}}},
+	items4 := []stateplugins.RailMeterItem{
+		{ID: "m1", PluginID: "p1", Title: "Meter 1", IconName: "openai", Order: 10, Rings: []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 85}}},
+		{ID: "m2", PluginID: "p2", Title: "Meter 2", IconName: "gemini", Order: 20, Rings: []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 70}}},
 		{
 			ID: "m3", PluginID: "p3", Title: "Meter 3", Subtitle: "Pro", IconName: "claude", Order: 30,
-			Rings:     []state.RailMeterRing{{Label: "每周配额", RemainingPercent: 12}, {Label: "5 小时配额", RemainingPercent: 50}},
+			Rings:     []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 12}, {Label: "5 小时配额", RemainingPercent: 50}},
 			OnRefresh: func() { refreshed3++ },
 		},
-		{ID: "m4", PluginID: "p4", Title: "Meter 4", IconName: "openai", Order: 40, Rings: []state.RailMeterRing{{Label: "每周配额", RemainingPercent: 95}}},
+		{ID: "m4", PluginID: "p4", Title: "Meter 4", IconName: "openai", Order: 40, Rings: []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 95}}},
 	}
 	a4 := &state.App{SidebarOpen: true}
 	h4 := &Host{
 		Sessions:                &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
-		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items4 }},
+		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []stateplugins.RailMeterItem { return items4 }},
 		UnreadNotificationCount: func() int { return 0 },
 		HasUpdateIndicator:      func() bool { return false },
 		OpenSkinStudio:          func() {},
@@ -340,7 +341,7 @@ func TestTopRightMetersPlacementOverflowAndPopoverDownward(t *testing.T) {
 
 func TestRailMeterPopoverDelegatesToRenderPopover(t *testing.T) {
 	customClicked := 0
-	items := []state.RailMeterItem{
+	items := []stateplugins.RailMeterItem{
 		{
 			ID:        "ext:com.acme.tunnel:status",
 			PluginID:  "com.acme.tunnel",
@@ -364,7 +365,7 @@ func TestRailMeterPopoverDelegatesToRenderPopover(t *testing.T) {
 
 	a := &state.App{}
 	h := &Host{
-		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []state.RailMeterItem { return items }},
+		PluginSlotsHost:         PluginSlotsHost{RailMeters: func() []stateplugins.RailMeterItem { return items }},
 		UnreadNotificationCount: func() int { return 0 },
 		HasUpdateIndicator:      func() bool { return false },
 		OpenSkinStudio:          func() {},

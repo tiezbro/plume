@@ -1,4 +1,4 @@
-// settings_rpc_test.go 验证 browser.settings 私有 RPC（I26）的 7 项受控操作、
+// settings_rpc_test.go 验证 browser.settings 私有 RPC（I26）的 5 项受控操作与 browser.bookmarks 私有 KV 书签 RPC、
 // 参数与自定义搜索模板合法性校验、敏感操作确认与手势授权边界，以及设置槽位 OnUIMount/OnUIUnmount 精确跟踪。
 package browser
 
@@ -35,6 +35,32 @@ func callBrowserSettingsRPC(
 	var out pluginapi.WebBrowserSettingsResponse
 	if decErr := json.Unmarshal(rpcResp.Result, &out); decErr != nil {
 		t.Fatalf("decode browser.settings resp: %v", decErr)
+	}
+	return out, nil
+}
+
+func callBrowserBookmarksRPC(
+	t *testing.T,
+	h *plugintest.Harness,
+	surfaceID string,
+	req browserBookmarksRequest,
+) (browserBookmarksResponse, error) {
+	t.Helper()
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal browser.bookmarks req: %v", err)
+	}
+	rpcResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID,
+		Method:    rpcMethodBrowserBookmarks,
+		Args:      raw,
+	})
+	if err != nil {
+		return browserBookmarksResponse{}, err
+	}
+	var out browserBookmarksResponse
+	if decErr := json.Unmarshal(rpcResp.Result, &out); decErr != nil {
+		t.Fatalf("decode browser.bookmarks resp: %v", decErr)
 	}
 	return out, nil
 }
@@ -123,34 +149,57 @@ func TestBrowserSettingsRPCAllOpsAndSyncNotifications(t *testing.T) {
 			pub.SlotID == SettingsSlotID && pub.MountSeq == 7 && pub.Revision >= 1
 	})
 
-	// 3. add_bookmark（空标题自动回退 URL）与 remove_bookmark。
-	added, err := callBrowserSettingsRPC(t, h, settingsSurface, pluginapi.WebBrowserSettingsRequest{
-		Op: "add_bookmark",
-		Bookmark: &pluginapi.BrowserBookmarkView{
+	// 3. browser.bookmarks 私有 KV 读写：add（空标题回退 URL）、广播 panel+settings 与 remove。
+	added, err := callBrowserBookmarksRPC(t, h, settingsSurface, browserBookmarksRequest{
+		Op: "add",
+		Bookmark: &browserBookmark{
 			Title: "",
 			URL:   "https://go.dev/doc/",
 		},
 	})
 	if err != nil {
-		t.Fatalf("browser.settings add_bookmark failed: %v", err)
+		t.Fatalf("browser.bookmarks add failed: %v", err)
 	}
-	if len(added.Settings.Bookmarks) != 1 || added.Settings.Bookmarks[0].Title != "https://go.dev/doc/" {
-		t.Fatalf("unexpected added bookmarks: %+v", added.Settings.Bookmarks)
+	if len(added.Bookmarks) != 1 || added.Bookmarks[0].Title != "https://go.dev/doc/" {
+		t.Fatalf("unexpected added bookmarks: %+v", added.Bookmarks)
 	}
+	// 更新标题后再以空标题重复添加同一 URL，必须保留原自定义标题而非被 URL 覆写。
+	renamed, err := callBrowserBookmarksRPC(t, h, settingsSurface, browserBookmarksRequest{
+		Op:       "add",
+		Bookmark: &browserBookmark{Title: "Go 官方文档", URL: "https://go.dev/doc/"},
+	})
+	if err != nil || len(renamed.Bookmarks) != 1 || renamed.Bookmarks[0].Title != "Go 官方文档" {
+		t.Fatalf("expected bookmark title updated to custom title, got %+v err=%v", renamed.Bookmarks, err)
+	}
+	keptTitle, err := callBrowserBookmarksRPC(t, h, settingsSurface, browserBookmarksRequest{
+		Op:       "add",
+		Bookmark: &browserBookmark{Title: "", URL: "https://go.dev/doc/"},
+	})
+	if err != nil || len(keptTitle.Bookmarks) != 1 || keptTitle.Bookmarks[0].Title != "Go 官方文档" {
+		t.Fatalf("re-adding existing URL with empty title must keep custom title, got %+v err=%v", keptTitle.Bookmarks, err)
+	}
+	waitForPublishedEvent(t, h, "panel bookmarks_updated with mountSeq", func(pub pluginapi.UIPublishBody) bool {
+		return pub.Event == eventSurfaceBookmarksUpdated && pub.SurfaceID == panelSurface &&
+			pub.SlotID == PanelSlotID && pub.MountSeq == 4
+	})
+	waitForPublishedEvent(t, h, "settings bookmarks_updated with mountSeq", func(pub pluginapi.UIPublishBody) bool {
+		return pub.Event == eventSurfaceBookmarksUpdated && pub.SurfaceID == settingsSurface &&
+			pub.SlotID == SettingsSlotID && pub.MountSeq == 7
+	})
 
-	removed, err := callBrowserSettingsRPC(t, h, settingsSurface, pluginapi.WebBrowserSettingsRequest{
-		Op:          "remove_bookmark",
-		BookmarkKey: added.Settings.Bookmarks[0].ID,
+	removed, err := callBrowserBookmarksRPC(t, h, settingsSurface, browserBookmarksRequest{
+		Op:          "remove",
+		BookmarkKey: added.Bookmarks[0].ID,
 	})
 	if err != nil {
-		t.Fatalf("browser.settings remove_bookmark failed: %v", err)
+		t.Fatalf("browser.bookmarks remove failed: %v", err)
 	}
-	if len(removed.Settings.Bookmarks) != 0 {
-		t.Fatalf("expected bookmark removed, got %+v", removed.Settings.Bookmarks)
+	if len(removed.Bookmarks) != 0 {
+		t.Fatalf("expected bookmark removed, got %+v", removed.Bookmarks)
 	}
 
 	// 4. 开启 Chrome 同步须带确认与手势；已开启后切换 Profile 无需重复手势；立即同步与清理站点数据均须带手势。
-	enableCfg := removed.Settings
+	enableCfg := updated.Settings
 	enableCfg.ChromeCookieSync = true
 	enableCfg.ChromeSyncConfirmed = true
 	enabledResp, err := callBrowserSettingsRPC(t, h, settingsSurface, pluginapi.WebBrowserSettingsRequest{
@@ -281,14 +330,14 @@ func TestBrowserSettingsRPCValidationAndSecurityGuards(t *testing.T) {
 	})
 	assertAPIErrorCode(t, err, pluginapi.CodeInvalidArgument, "out of range zoom")
 
-	_, err = callBrowserSettingsRPC(t, h, SettingsSlotID, pluginapi.WebBrowserSettingsRequest{
-		Op:       "add_bookmark",
-		Bookmark: &pluginapi.BrowserBookmarkView{Title: "Bad", URL: "javascript:void(0)"},
+	_, err = callBrowserBookmarksRPC(t, h, SettingsSlotID, browserBookmarksRequest{
+		Op:       "add",
+		Bookmark: &browserBookmark{Title: "Bad", URL: "javascript:void(0)"},
 	})
 	assertAPIErrorCode(t, err, pluginapi.CodeInvalidArgument, "unsafe bookmark url")
 
-	_, err = callBrowserSettingsRPC(t, h, SettingsSlotID, pluginapi.WebBrowserSettingsRequest{
-		Op:          "remove_bookmark",
+	_, err = callBrowserBookmarksRPC(t, h, SettingsSlotID, browserBookmarksRequest{
+		Op:          "remove",
 		BookmarkKey: "",
 	})
 	assertAPIErrorCode(t, err, pluginapi.CodeInvalidArgument, "empty bookmarkKey")
@@ -407,14 +456,13 @@ func TestBrowserSettingsSurfaceMountUnmountAndSyncFailurePropagation(t *testing.
 		t.Fatalf("UnmountUI seq=2: %v", err)
 	}
 	beforeCount := len(h.PublishedUIs())
+	afterUnmountCfg := defaultSettingsView()
+	afterUnmountCfg.DefaultZoom = 1.5
 	if _, err := callBrowserSettingsRPC(t, h, settingsSurface, pluginapi.WebBrowserSettingsRequest{
-		Op: "add_bookmark",
-		Bookmark: &pluginapi.BrowserBookmarkView{
-			Title: "After Unmount",
-			URL:   "https://example.com/after-unmount",
-		},
+		Op:       "update",
+		Settings: &afterUnmountCfg,
 	}); err != nil {
-		t.Fatalf("add_bookmark after unmount: %v", err)
+		t.Fatalf("update after unmount: %v", err)
 	}
 	waitForPublishedEvent(t, h, "default panel event after settings unmount", func(pub pluginapi.UIPublishBody) bool {
 		return pub.Event == eventSurfaceSettingsUpdated && pub.SlotID == PanelSlotID

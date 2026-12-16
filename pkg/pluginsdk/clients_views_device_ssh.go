@@ -16,7 +16,7 @@ func (r ToolRun) SSH() *SSHClient {
 	return &SSHClient{host: r.Host, callID: r.Call.CallID, sessionID: r.Call.SessionID}
 }
 
-// SSHClient 封装 ops.ssh 全部 20 项受控能力动作的强类型脱敏调用，并在收发两端校验契约边界。
+// SSHClient 封装 ops.ssh 受控能力动作的强类型脱敏调用，并在收发两端校验契约边界。
 type SSHClient struct {
 	host      *Host
 	callID    string
@@ -126,9 +126,6 @@ func normalizeTerminalSessionState(out *pluginapi.TerminalSessionStateResponse) 
 	if out.Hosts == nil {
 		out.Hosts = []pluginapi.SSHHostView{}
 	}
-	if out.Groups == nil {
-		out.Groups = []string{}
-	}
 	if out.Sessions == nil {
 		out.Sessions = []pluginapi.SSHConnectionRef{}
 	}
@@ -159,11 +156,6 @@ func (c *SSHClient) SaveHost(ctx context.Context, req pluginapi.SSHHostSaveReque
 // RemoveHost 从主机库中删除指定主机（ops.ssh/remove_host）。
 func (c *SSHClient) RemoveHost(ctx context.Context, req pluginapi.SSHHostRemoveRequest) error {
 	return callSSHVoid(ctx, c, pluginapi.SSHActionRemoveHost, req)
-}
-
-// ToggleFavorite 切换指定主机收藏状态并返回最新脱敏视图（ops.ssh/toggle_favorite）。
-func (c *SSHClient) ToggleFavorite(ctx context.Context, req pluginapi.SSHHostFavoriteRequest) (pluginapi.SSHHostView, error) {
-	return callSSH[pluginapi.SSHHostFavoriteRequest, pluginapi.SSHHostView](ctx, c, pluginapi.SSHActionToggleFavorite, req, nil)
 }
 
 // ImportHosts 通过受控本地文件或结构化行预览/落盘批量导入主机（ops.ssh/import_hosts）。
@@ -264,14 +256,13 @@ func (c *SSHClient) SetMetricsActive(ctx context.Context, req pluginapi.SSHMetri
 	return callSSHVoid(ctx, c, pluginapi.SSHActionSetMetricsActive, req)
 }
 
-// TerminalSessionRPCHandlers 汇总 terminal_session 原生视图的全部 17 类强类型 ui.rpc 处理器。
+// TerminalSessionRPCHandlers 汇总 terminal_session 原生视图的全部 16 类强类型 ui.rpc 处理器。
 type TerminalSessionRPCHandlers struct {
 	State           func(context.Context, pluginapi.TerminalSessionStateRequest, *Host) (pluginapi.TerminalSessionStateResponse, error)
 	Connect         func(context.Context, pluginapi.SSHConnectRequest, *Host) (pluginapi.SSHConnectResponse, error)
 	Disconnect      func(context.Context, pluginapi.SSHDisconnectRequest, *Host) (pluginapi.TerminalSessionActionResponse, error)
 	SaveHost        func(context.Context, pluginapi.SSHHostSaveRequest, *Host) (pluginapi.SSHHostView, error)
 	RemoveHost      func(context.Context, pluginapi.SSHHostRemoveRequest, *Host) (pluginapi.TerminalSessionActionResponse, error)
-	ToggleFavorite  func(context.Context, pluginapi.SSHHostFavoriteRequest, *Host) (pluginapi.SSHHostView, error)
 	TrustHostKey    func(context.Context, pluginapi.SSHTrustHostKeyRequest, *Host) (pluginapi.TerminalSessionActionResponse, error)
 	ImportHosts     func(context.Context, pluginapi.SSHHostImportRequest, *Host) (pluginapi.SSHHostImportResponse, error)
 	ResolveApproval func(context.Context, pluginapi.SSHApprovalResolveRequest, *Host) (pluginapi.TerminalSessionActionResponse, error)
@@ -286,7 +277,7 @@ type TerminalSessionRPCHandlers struct {
 }
 
 // DispatchTerminalSessionRPC 按 method 分发 terminal_session.* ui.rpc 请求并校验请求与响应边界。
-// 命中 17 类标准方法时返回 handled=true；未命中时返回 handled=false 供调用方继续路由其余方法。
+// 命中 16 类标准方法时返回 handled=true；未命中时返回 handled=false 供调用方继续路由其余方法。
 func DispatchTerminalSessionRPC(
 	ctx context.Context,
 	req pluginapi.UIRPCRequest,
@@ -304,8 +295,6 @@ func DispatchTerminalSessionRPC(
 		return dispatchTypedViewRPC(ctx, req, host, h.SaveHost, nil)
 	case pluginapi.TerminalSessionRPCRemoveHost:
 		return dispatchTypedViewRPC(ctx, req, host, h.RemoveHost, nil)
-	case pluginapi.TerminalSessionRPCToggleFavorite:
-		return dispatchTypedViewRPC(ctx, req, host, h.ToggleFavorite, nil)
 	case pluginapi.TerminalSessionRPCTrustHostKey:
 		return dispatchTypedViewRPC(ctx, req, host, h.TrustHostKey, nil)
 	case pluginapi.TerminalSessionRPCImportHosts:

@@ -197,15 +197,10 @@ func TestToolbarViewportCustomSizeZoomAndSuggestions(t *testing.T) {
 				Loaded: true,
 			},
 		},
-		Settings: &pluginapi.BrowserSettingsView{
-			DefaultOpenLinks: true,
-			DefaultZoom:      1.0,
-			SearchEngine:     "bing",
-			Bookmarks: []pluginapi.BrowserBookmarkView{
-				{ID: "bm-guide", Title: "Plume Guide", URL: "https://guide.example.com"},
-			},
-		},
 	})
+	h.bookmarks = []browserBookmark{
+		{ID: "bm-guide", Title: "Plume Guide", URL: "https://guide.example.com"},
+	}
 	v, deps := h.buildView("ext:plume.browser:browser-panel", "sess-vp", "main", 1, false, nil, nil)
 
 	pal := theme.Compute(false, theme.AccentBlue, 0.5)

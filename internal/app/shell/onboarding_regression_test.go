@@ -57,11 +57,11 @@ func TestShellOnboardingReplayAndModalGuard(t *testing.T) {
 	for range 260 {
 		h.tester.Advance(25 * time.Millisecond)
 		h.tester.Frame()
-		if !deskonboarding.IsActive(&h.app.App, &h.app.onboarding) {
+		if !deskonboarding.IsActive(&h.app.desktop.onboarding, &h.app.onboarding) {
 			break
 		}
 	}
-	if deskonboarding.IsActive(&h.app.App, &h.app.onboarding) {
+	if deskonboarding.IsActive(&h.app.desktop.onboarding, &h.app.onboarding) {
 		t.Fatal("全屏液态玻璃波面转场结束后应完整关闭开始页并露出主工作台")
 	}
 	if !h.app.Prefs.OnboardingCompleted {
@@ -91,7 +91,7 @@ func TestGenerateOnboardingVisualSheet(t *testing.T) {
 		h.app.setGateway(testGateway)
 		h.tester.SetLocale("zh-Hans")
 		h.tester.Frame()
-		deskonboarding.Open(&h.app.App, &h.app.onboarding, h.now())
+		deskonboarding.Open(&h.app.desktop.onboarding, &h.app.onboarding, h.now())
 		setup(h)
 		for range frames {
 			h.tester.Advance(45 * time.Millisecond)

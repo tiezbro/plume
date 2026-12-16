@@ -3,6 +3,7 @@ package ssh
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -125,12 +126,31 @@ func TestSidebarSingleColumnTreeSectionsCollapseAndNoDuplicateColumn(t *testing.
 
 	hosts := []pluginapi.SSHHostView{}
 	sessions := []pluginapi.SSHConnectionRef{}
-	stateHandler := func(method string, _ json.RawMessage) (json.RawMessage, error) {
-		if method == pluginapi.TerminalSessionRPCState {
+	pinnedSet := map[string]bool{"h-pin": true}
+	collapsedSet := map[string]bool{}
+	var collapsedCalls []string
+	stateHandler := func(method string, args json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case pluginapi.TerminalSessionRPCState:
 			return marshalJSON(pluginapi.TerminalSessionStateResponse{
 				Hosts:      hosts,
 				TotalHosts: len(hosts),
 				Sessions:   sessions,
+			}), nil
+		case rpcMethodSSHUIPrefs:
+			var req sshUIPrefsRequest
+			_ = json.Unmarshal(args, &req)
+			if req.Op == "set_group_collapsed" && req.Collapsed != nil {
+				collapsedCalls = append(collapsedCalls, req.GroupKey)
+				if *req.Collapsed {
+					collapsedSet[req.GroupKey] = true
+				} else {
+					delete(collapsedSet, req.GroupKey)
+				}
+			}
+			return marshalJSON(sshUIPrefsResponse{
+				PinnedHostIDs:   setToSlice(pinnedSet),
+				CollapsedGroups: setToSlice(collapsedSet),
 			}), nil
 		}
 		return marshalJSON(pluginapi.TerminalSessionActionResponse{OK: true}), nil
@@ -184,7 +204,7 @@ func TestSidebarSingleColumnTreeSectionsCollapseAndNoDuplicateColumn(t *testing.
 
 	// 3. 推送收藏、分组与未分组主机及一条活跃连接，验证分组展示、在线统计 1/1、折叠与展开。
 	hosts = []pluginapi.SSHHostView{
-		{ID: "h-pin", Name: "prod-web-01", Group: "生产", Address: "10.0.1.11", Port: 22, User: "ops", HasPassword: true, Tags: []string{"nginx"}, Favorite: true},
+		{ID: "h-pin", Name: "prod-web-01", Group: "生产", Address: "10.0.1.11", Port: 22, User: "ops", HasPassword: true, Tags: []string{"nginx"}},
 		{ID: "h-grp", Name: "prod-db-01", Group: "生产", Address: "10.0.1.12", Port: 22, User: "dba", HasPassword: true},
 		{ID: "h-ung", Name: "dev-box", Address: "192.168.1.9", Port: 2222, User: "dev", HasPassword: true},
 	}
@@ -223,6 +243,9 @@ func TestSidebarSingleColumnTreeSectionsCollapseAndNoDuplicateColumn(t *testing.
 	tt.Frame()
 	if !tt.HasText("prod-db-01") {
 		t.Fatalf("重新展开「生产」分组后 prod-db-01 应恢复可见，texts=%v", tt.Texts())
+	}
+	if len(collapsedCalls) != 2 || collapsedCalls[0] != "grp-生产" || collapsedCalls[1] != "grp-生产" {
+		t.Fatalf("折叠/展开分组应通过 ssh.ui_prefs 持久化 grp-生产，实际=%v", collapsedCalls)
 	}
 
 	// 点击工具条「导入 Excel」通过 workspace_state 触发主舞台打开导入弹窗。
@@ -390,6 +413,8 @@ func TestSidebarKeyboardNavWorkspaceSyncContextMenuAndDeleteConfirm(t *testing.T
 	var removedIDs []string
 	var toggledIDs []string
 	var connectedHostIDs []string
+	pinnedHosts := map[string]bool{}
+	collapsedGroups := map[string]bool{}
 
 	handler := func(method string, args json.RawMessage) (json.RawMessage, error) {
 		switch method {
@@ -414,16 +439,30 @@ func TestSidebarKeyboardNavWorkspaceSyncContextMenuAndDeleteConfirm(t *testing.T
 			}
 			sessions = append(sessions, newSess)
 			return marshalJSON(pluginapi.SSHConnectResponse{Session: newSess}), nil
-		case pluginapi.TerminalSessionRPCToggleFavorite:
-			var req pluginapi.SSHHostFavoriteRequest
+		case rpcMethodSSHUIPrefs:
+			var req sshUIPrefsRequest
 			_ = json.Unmarshal(args, &req)
-			toggledIDs = append(toggledIDs, req.HostID)
-			for i := range hosts {
-				if hosts[i].ID == req.HostID {
-					hosts[i].Favorite = !hosts[i].Favorite
-					return marshalJSON(hosts[i]), nil
+			switch req.Op {
+			case "toggle_pin":
+				toggledIDs = append(toggledIDs, req.HostID)
+				if pinnedHosts[req.HostID] {
+					delete(pinnedHosts, req.HostID)
+				} else {
+					pinnedHosts[req.HostID] = true
+				}
+			case "set_group_collapsed":
+				if req.Collapsed != nil {
+					if *req.Collapsed {
+						collapsedGroups[req.GroupKey] = true
+					} else {
+						delete(collapsedGroups, req.GroupKey)
+					}
 				}
 			}
+			return marshalJSON(sshUIPrefsResponse{
+				PinnedHostIDs:   setToSlice(pinnedHosts),
+				CollapsedGroups: setToSlice(collapsedGroups),
+			}), nil
 		case pluginapi.TerminalSessionRPCRemoveHost:
 			var req pluginapi.SSHHostRemoveRequest
 			_ = json.Unmarshal(args, &req)
@@ -523,7 +562,7 @@ func TestSidebarKeyboardNavWorkspaceSyncContextMenuAndDeleteConfirm(t *testing.T
 	}
 	tt.Frame()
 	if len(toggledIDs) != 1 || toggledIDs[0] != "h-b" {
-		t.Fatalf("行内收藏应调用 toggle_favorite(h-b)，实际=%v", toggledIDs)
+		t.Fatalf("行内收藏应调用 ssh.ui_prefs toggle_pin(h-b)，实际=%v", toggledIDs)
 	}
 	if !tt.HasText(mZH.SidebarSectionPinned()) {
 		t.Fatalf("收藏后应出现置顶/收藏分组，texts=%v", tt.Texts())
@@ -632,6 +671,97 @@ func TestSidebarPaginatesAllHostsWithoutTruncatingOver200(t *testing.T) {
 	}
 	if len(offsets) < 2 || offsets[0] != 0 || offsets[1] != pluginapi.MaxViewListLimit {
 		t.Fatalf("应发起两页分页请求 offset=[0,%d]，实际=%v", pluginapi.MaxViewListLimit, offsets)
+	}
+	assertSidebarCleanSignals(t, tt)
+}
+
+func TestSidebarUIPrefsAsyncOrderingAndCollapseRollback(t *testing.T) {
+	winID := "win-sidebar-uiprefs-guard"
+	sideH := newFakeSidebarHarness(winID)
+	sideH.initCtx = marshalJSON(sidebarInitContext{ReducedMotion: true})
+	hosts := []pluginapi.SSHHostView{
+		{ID: "h-1", Name: "prod-1", Group: "prod", Address: "10.0.0.1", Port: 22, User: "ops", HasPassword: true},
+		{ID: "h-2", Name: "ops-1", Group: "ops", Address: "10.0.0.2", Port: 22, User: "ops", HasPassword: true},
+	}
+
+	var deferredGet func()
+	var failCollapse bool
+	v := sideH.view()
+	baseCall := v.Call
+	sideH.rpcHandler = func(method string, args json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case pluginapi.TerminalSessionRPCState:
+			return marshalJSON(pluginapi.TerminalSessionStateResponse{Hosts: hosts, TotalHosts: len(hosts)}), nil
+		case rpcMethodSSHUIPrefs:
+			var req sshUIPrefsRequest
+			_ = json.Unmarshal(args, &req)
+			if req.Op == "set_group_collapsed" && failCollapse {
+				return nil, errors.New("kv write failed")
+			}
+			return marshalJSON(sshUIPrefsResponse{Version: 1}), nil
+		default:
+			return marshalJSON(pluginapi.TerminalSessionActionResponse{OK: true}), nil
+		}
+	}
+	v.Call = func(method string, args json.RawMessage, done func(json.RawMessage, error)) {
+		if method == rpcMethodSSHUIPrefs {
+			var req sshUIPrefsRequest
+			if json.Unmarshal(args, &req) == nil && req.Op == "get" && deferredGet == nil {
+				deferredGet = func() {
+					done(marshalJSON(sshUIPrefsResponse{Version: 1}), nil)
+				}
+				return
+			}
+		}
+		baseCall(method, args, done)
+	}
+
+	darkSig := ui.NewSignal(false)
+	tt, unmount := mountSidebarTestView(320, 760, func() {
+		bindSidebarTestTheme(darkSig, true)
+		BuildSidebar(v)
+	})
+	defer unmount()
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+	if deferredGet == nil {
+		t.Fatal("挂载侧栏应发出初始 ssh.ui_prefs get 请求")
+	}
+
+	ws := sshWorkspaces["win:"+winID]
+	if ws == nil {
+		t.Fatal("共享工作区未创建")
+	}
+
+	// 1. 高版本偏好事件先到达，随后过期 get 与低版本事件均不得回写覆盖置顶态。
+	sideH.emit(topicUIPrefsUpdated, marshalJSON(sshUIPrefsResponse{
+		Version:       2,
+		PinnedHostIDs: []string{"h-1"},
+	}))
+	tt.Frame()
+	deferredGet()
+	tt.Frame()
+	sideH.emit(topicUIPrefsUpdated, marshalJSON(sshUIPrefsResponse{
+		Version:       1,
+		PinnedHostIDs: []string{},
+	}))
+	tt.Frame()
+	if !ws.pinnedHosts["h-1"] {
+		t.Fatalf("过期 get 或低版本事件不应覆盖已同步的置顶主机，pinned=%v", ws.pinnedHosts)
+	}
+
+	// 2. 分组折叠写 RPC 失败时必须回滚本地乐观折叠态并上报错误。
+	failCollapse = true
+	if err := tt.Click("ops"); err != nil {
+		t.Fatalf("点击 ops 分组标题失败: %v", err)
+	}
+	tt.Frame()
+	if ws.collapsedGroups["grp-ops"] {
+		t.Fatalf("set_group_collapsed 失败后必须回滚乐观折叠态，collapsed=%v", ws.collapsedGroups)
+	}
+	if !strings.Contains(ws.errorSig.Peek(), "kv write failed") {
+		t.Fatalf("set_group_collapsed 失败应通过 errorSig 提示错误，got=%q", ws.errorSig.Peek())
 	}
 	assertSidebarCleanSignals(t, tt)
 }

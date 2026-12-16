@@ -279,7 +279,7 @@ func normalizeIdentity(id pluginapi.Identity) pluginapi.Identity {
 }
 
 // Manifest 返回按传入发行身份参数化的 plume.browser v2.2 插件清单。
-// 清单仅申请 CapBrowser、CapApprovalRequest、CapUIPublish 与 CapUIHostAction，绝不申请联网或进程执行能力。
+// 清单仅申请 CapBrowser、CapStoreRead、CapStoreWrite、CapApprovalRequest、CapUIPublish 与 CapUIHostAction，绝不申请联网或进程执行能力。
 func Manifest(id pluginapi.Identity) pluginapi.Manifest {
 	norm := normalizeIdentity(id)
 	return pluginapi.Manifest{
@@ -298,6 +298,14 @@ func Manifest(id pluginapi.Identity) pluginapi.Manifest {
 			{
 				Name:   pluginapi.CapBrowser,
 				Reason: "Delegate controlled browser tabs, automation, screenshots, link routing, and sanitized settings to host",
+			},
+			{
+				Name:   pluginapi.CapStoreRead,
+				Reason: "Read plugin-owned browser bookmarks from isolated plugin KV store",
+			},
+			{
+				Name:   pluginapi.CapStoreWrite,
+				Reason: "Persist plugin-owned browser bookmarks in isolated plugin KV store",
 			},
 			{
 				Name:   pluginapi.CapApprovalRequest,

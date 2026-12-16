@@ -106,17 +106,52 @@ func (st *browserPanelState) loadState() {
 	})
 }
 
+func (st *browserPanelState) loadBookmarks() {
+	if st.disposed || st.view.Call == nil {
+		return
+	}
+	st.bookmarksGen++
+	gen := st.bookmarksGen
+	st.callRPC(panelRPCBookmarks, map[string]string{"op": "list"}, func(raw json.RawMessage, err error) {
+		if err != nil || gen != st.bookmarksGen {
+			return
+		}
+		var resp struct {
+			Version   uint64            `json:"version,omitempty"`
+			Bookmarks []browserBookmark `json:"bookmarks"`
+		}
+		if !panelDecodeJSON(raw, &resp) {
+			return
+		}
+		st.applyBookmarks(resp.Bookmarks, resp.Version, false)
+	})
+}
+
+func (st *browserPanelState) applyBookmarks(next []browserBookmark, version uint64, invalidateReads bool) {
+	if version > 0 {
+		if version < st.bookmarksVer {
+			return
+		}
+		st.bookmarksVer = version
+	}
+	// 收到事件或写操作结果时递增读世代，阻止早先在途的 list 响应回写旧快照。
+	if invalidateReads {
+		st.bookmarksGen++
+	}
+	if slices.Equal(st.bookmarks, next) {
+		return
+	}
+	st.bookmarks = append([]browserBookmark(nil), next...)
+	st.bumpBookmark()
+}
+
 func (st *browserPanelState) applyStateSnapshot(next pluginapi.WebSurfaceStateResponse) {
-	prevSettings := st.surfaceState.Settings
 	prevInspectActive := st.surfaceState.InspectActive
 	prevInspect := st.surfaceState.Inspect
 	prevLocked := st.isLocked()
 
 	if next.Mode == "" {
 		next.Mode = "browser"
-	}
-	if next.Settings == nil && prevSettings != nil {
-		next.Settings = prevSettings
 	}
 	st.lastErr = ""
 	st.surfaceState = next
@@ -154,9 +189,6 @@ func (st *browserPanelState) applyStateSnapshot(next pluginapi.WebSurfaceStateRe
 		st.bumpOverlay()
 	}
 
-	if !panelSettingsBookmarksEqual(prevSettings, next.Settings) {
-		st.bumpBookmark()
-	}
 	if prevInspectActive != next.InspectActive || !panelInspectEqual(prevInspect, next.Inspect) {
 		st.bumpInspect()
 	}
@@ -198,16 +230,6 @@ func (st *browserPanelState) ensureDormantActiveTabWakeup() {
 			st.loadState()
 		}
 	})
-}
-
-func panelSettingsBookmarksEqual(a, b *pluginapi.BrowserSettingsView) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return slices.Equal(a.Bookmarks, b.Bookmarks)
 }
 
 func panelInspectEqual(a, b *pluginapi.BrowserInspectCaptureView) bool {

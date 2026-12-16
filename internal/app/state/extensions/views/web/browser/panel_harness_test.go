@@ -21,6 +21,7 @@ type panelTestRPCCall struct {
 
 type panelTestHarness struct {
 	state            pluginapi.WebSurfaceStateResponse
+	bookmarks        []browserBookmark
 	calls            []panelTestRPCCall
 	gestures         []string
 	gestureErr       error
@@ -35,13 +36,6 @@ type panelTestHarness struct {
 func newPanelTestHarness(initState pluginapi.WebSurfaceStateResponse) *panelTestHarness {
 	if initState.Mode == "" {
 		initState.Mode = "browser"
-	}
-	if initState.Settings == nil {
-		initState.Settings = &pluginapi.BrowserSettingsView{
-			DefaultOpenLinks: true,
-			DefaultZoom:      1.0,
-			SearchEngine:     "bing",
-		}
 	}
 	return &panelTestHarness{
 		state:   initState,
@@ -107,6 +101,34 @@ func (h *panelTestHarness) handleCall(method string, args json.RawMessage, done 
 		if done != nil {
 			done(panelMarshalJSON(h.state), nil)
 		}
+	case panelRPCBookmarks:
+		var req struct {
+			Op       string           `json:"op"`
+			Bookmark *browserBookmark `json:"bookmark,omitempty"`
+		}
+		_ = panelDecodeJSON(args, &req)
+		if req.Op == "toggle" && req.Bookmark != nil {
+			u := req.Bookmark.URL
+			found := -1
+			for i, bm := range h.bookmarks {
+				if strings.EqualFold(bm.URL, u) {
+					found = i
+					break
+				}
+			}
+			if found >= 0 {
+				h.bookmarks = append(h.bookmarks[:found], h.bookmarks[found+1:]...)
+			} else {
+				h.bookmarks = append(h.bookmarks, browserBookmark{
+					ID:    fmt.Sprintf("bm-%d", len(h.bookmarks)+1),
+					Title: panelFirstNonEmpty(req.Bookmark.Title, u),
+					URL:   u,
+				})
+			}
+		}
+		if done != nil {
+			done(panelMarshalJSON(map[string]any{"bookmarks": h.bookmarks}), nil)
+		}
 	case panelRPCSyncMount:
 		var req pluginapi.WebSurfaceSyncMountRequest
 		_ = panelDecodeJSON(args, &req)
@@ -171,24 +193,6 @@ func (h *panelTestHarness) handleCall(method string, args json.RawMessage, done 
 
 func (h *panelTestHarness) applyActionMutation(req pluginapi.WebSurfaceActionRequest) {
 	switch req.ActionID {
-	case "toggle_bookmark":
-		u := req.Params["url"]
-		found := -1
-		for i, bm := range h.state.Settings.Bookmarks {
-			if strings.EqualFold(bm.URL, u) {
-				found = i
-				break
-			}
-		}
-		if found >= 0 {
-			h.state.Settings.Bookmarks = append(h.state.Settings.Bookmarks[:found], h.state.Settings.Bookmarks[found+1:]...)
-		} else {
-			h.state.Settings.Bookmarks = append(h.state.Settings.Bookmarks, pluginapi.BrowserBookmarkView{
-				ID:    fmt.Sprintf("bm-%d", len(h.state.Settings.Bookmarks)+1),
-				Title: panelFirstNonEmpty(req.Params["title"], u),
-				URL:   u,
-			})
-		}
 	case "set_viewport":
 		targetIdx := -1
 		for i, tab := range h.state.Tabs {

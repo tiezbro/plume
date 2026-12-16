@@ -458,9 +458,6 @@ func normalizeBrowserActResp(out *pluginapi.WebBrowserActResponse) {
 }
 
 func normalizeBrowserSettingsResp(out *pluginapi.WebBrowserSettingsResponse) {
-	if out.Settings.Bookmarks == nil {
-		out.Settings.Bookmarks = []pluginapi.BrowserBookmarkView{}
-	}
 	if out.Settings.ChromeProfiles == nil {
 		out.Settings.ChromeProfiles = []pluginapi.BrowserChromeProfileView{}
 	}

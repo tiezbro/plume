@@ -1107,14 +1107,20 @@ func TestBuiltinViewRoundTrip(t *testing.T) {
 		if err := json.Unmarshal(saveRaw, &savedHost); err != nil || savedHost.ID == "" {
 			t.Fatalf("W25 解码保存后的 SSHHostView 失败: %s err=%v", saveRaw, err)
 		}
-		favArgs, _ := json.Marshal(pluginapi.SSHHostFavoriteRequest{HostID: savedHost.ID})
-		if _, err := env.invokeMountedRPC("plume.ssh", gen, seq, pluginapi.UIRPCRequest{
-			SurfaceID: "ext:plume.ssh:ssh", Method: pluginapi.TerminalSessionRPCToggleFavorite, Args: favArgs,
-		}); err != nil {
-			t.Fatalf("W26 toggle_favorite 失败: %v", err)
+		pinArgs, _ := json.Marshal(map[string]any{"op": "toggle_pin", "hostId": savedHost.ID})
+		if pinRaw, err := env.invokeMountedRPC("plume.ssh", gen, seq, pluginapi.UIRPCRequest{
+			SurfaceID: "ext:plume.ssh:ssh", Method: "ssh.ui_prefs", Args: pinArgs,
+		}); err != nil || !strings.Contains(string(pinRaw), savedHost.ID) {
+			t.Fatalf("W26 ssh.ui_prefs toggle_pin 失败: %s err=%v", pinRaw, err)
+		}
+		if colRaw, err := env.invokeMountedRPC("plume.ssh", gen, seq, pluginapi.UIRPCRequest{
+			SurfaceID: "ext:plume.ssh:ssh", Method: "ssh.ui_prefs",
+			Args: json.RawMessage(`{"op":"set_group_collapsed","groupKey":"grp-staging","collapsed":true}`),
+		}); err != nil || !strings.Contains(string(colRaw), "grp-staging") {
+			t.Fatalf("W26 ssh.ui_prefs set_group_collapsed 失败: %s err=%v", colRaw, err)
 		}
 
-		// 重启 Runtime 验证 ssh-hosts.vault 持久化与 terminal_session.state 读回一致且零密码泄漏。
+		// 重启 Runtime 验证 ssh-hosts.vault 与插件私有 KV 界面偏好持久化一致且零密码泄漏。
 		env.restartRuntime()
 		gen2, seq2 := env.mountNativeViaManager(pluginui.NativeViewContext{
 			PluginID: "plume.ssh", Slot: pluginapi.UISlotPageSidebar, SlotID: "ssh-hosts",
@@ -1126,11 +1132,23 @@ func TestBuiltinViewRoundTrip(t *testing.T) {
 		if err != nil || !strings.Contains(string(stateRaw), savedHost.ID) || strings.Contains(string(stateRaw), "placeholder-secret-value") {
 			t.Fatalf("W26 重启后 terminal_session.state 异常或泄密: %s err=%v", stateRaw, err)
 		}
+		prefsRaw, err := env.invokeMountedRPC("plume.ssh", gen2, seq2, pluginapi.UIRPCRequest{
+			SurfaceID: "ext:plume.ssh:ssh-hosts", Method: "ssh.ui_prefs", Args: json.RawMessage(`{"op":"get"}`),
+		})
+		if err != nil || !strings.Contains(string(prefsRaw), savedHost.ID) || !strings.Contains(string(prefsRaw), "grp-staging") {
+			t.Fatalf("W26 重启后 ssh.ui_prefs 未持久恢复收藏与折叠态: %s err=%v", prefsRaw, err)
+		}
 		rmArgs, _ := json.Marshal(pluginapi.SSHHostRemoveRequest{HostID: savedHost.ID})
 		if _, err := env.invokeMountedRPC("plume.ssh", gen2, seq2, pluginapi.UIRPCRequest{
 			SurfaceID: "ext:plume.ssh:ssh-hosts", Method: pluginapi.TerminalSessionRPCRemoveHost, Args: rmArgs,
 		}); err != nil {
 			t.Fatalf("W25 remove_host 失败: %v", err)
+		}
+		prefsAfterRm, err := env.invokeMountedRPC("plume.ssh", gen2, seq2, pluginapi.UIRPCRequest{
+			SurfaceID: "ext:plume.ssh:ssh-hosts", Method: "ssh.ui_prefs", Args: json.RawMessage(`{"op":"get"}`),
+		})
+		if err != nil || strings.Contains(string(prefsAfterRm), savedHost.ID) || !strings.Contains(string(prefsAfterRm), "grp-staging") {
+			t.Fatalf("W26 删除主机后应自动清理置顶且保留分组折叠态: %s err=%v", prefsAfterRm, err)
 		}
 	})
 
@@ -1189,10 +1207,10 @@ func TestBuiltinViewRoundTrip(t *testing.T) {
 			t.Fatalf("W30 隔离 PLUME_CHROME_USER_DATA_DIR 下 list_profiles 必须返回 0 条宿主机配置: raw=%s err=%v", rawProfiles, err)
 		}
 		if _, err := env.invokeMountedRPC("plume.browser", setGen, setSeq, pluginapi.UIRPCRequest{
-			SurfaceID: "ext:plume.browser:browser-settings", Method: "browser.settings",
-			Args: json.RawMessage(`{"op":"add_bookmark","bookmark":{"title":"Example Docs","url":"https://example.com/docs"}}`),
+			SurfaceID: "ext:plume.browser:browser-settings", Method: "browser.bookmarks",
+			Args: json.RawMessage(`{"op":"add","bookmark":{"title":"Example Docs","url":"https://example.com/docs"}}`),
 		}); err != nil {
-			t.Fatalf("W30 browser.settings add_bookmark 失败: %v", err)
+			t.Fatalf("W30 browser.bookmarks add 失败: %v", err)
 		}
 
 		env.restartRuntime()
@@ -1200,12 +1218,12 @@ func TestBuiltinViewRoundTrip(t *testing.T) {
 			PluginID: "plume.browser", Slot: pluginapi.UISlotNativeSettings, SlotID: "browser-settings",
 			SurfaceID: "ext:plume.browser:browser-settings", Shown: true,
 		})
-		rawBrSet, err := env.invokeMountedRPC("plume.browser", setGen2, setSeq2, pluginapi.UIRPCRequest{
-			SurfaceID: "ext:plume.browser:browser-settings", Method: "browser.settings",
-			Args: json.RawMessage(`{"op":"get"}`),
+		rawBrBM, err := env.invokeMountedRPC("plume.browser", setGen2, setSeq2, pluginapi.UIRPCRequest{
+			SurfaceID: "ext:plume.browser:browser-settings", Method: "browser.bookmarks",
+			Args: json.RawMessage(`{"op":"list"}`),
 		})
-		if err != nil || !strings.Contains(string(rawBrSet), "https://example.com/docs") {
-			t.Fatalf("W30 重启后 browser.settings 未持久化书签: %s err=%v", rawBrSet, err)
+		if err != nil || !strings.Contains(string(rawBrBM), "https://example.com/docs") {
+			t.Fatalf("W30 重启后 browser.bookmarks 未持久化书签: %s err=%v", rawBrBM, err)
 		}
 	})
 

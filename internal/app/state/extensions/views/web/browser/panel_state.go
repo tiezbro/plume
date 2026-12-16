@@ -85,8 +85,11 @@ type browserPanelState struct {
 	lastErr          string
 	mountSeq         uint64
 	stateGen         uint64
+	bookmarksGen     uint64
+	bookmarksVer     uint64
 	reloadingTabs    map[string]bool
 	history          []panelHistoryEntry
+	bookmarks        []browserBookmark
 	surfaceState     pluginapi.WebSurfaceStateResponse
 }
 
@@ -124,6 +127,7 @@ func newBrowserPanelState(v pluginsurface.View, deps Deps, ctx *ui.Context, r ui
 		pendingNewTab: initCtx.PendingNewTab,
 		mountSeq:      mountSeq,
 		reloadingTabs: make(map[string]bool),
+		bookmarks:     append([]browserBookmark(nil), initCtx.Bookmarks...),
 		surfaceState:  initState,
 	}
 	st.startPage = newStartPageController(deps.StartPage, func(raw string) {
@@ -175,7 +179,6 @@ func (ic panelInitialCtx) buildInitialState() pluginapi.WebSurfaceStateResponse 
 		Approvals:     ic.Approvals,
 		AgentLock:     ic.AgentLock,
 		Inspect:       ic.Inspect,
-		Settings:      ic.Settings,
 		Wall:          ic.Wall,
 		InspectActive: ic.InspectActive,
 		Notice:        ic.Notice,

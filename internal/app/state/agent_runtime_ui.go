@@ -417,22 +417,8 @@ func ResolveSessionWebViewTarget(a *App, cp *ChatPane) (popout bool, windowID st
 	return false, windowID, newWV
 }
 
-// RailMeterPopoverState 记录侧栏环形配额指示器的悬停详情卡状态（主线程独占，零锁）。
-type RailMeterPopoverState struct {
-	HoveredID, ShownID, Suppressed string
-	HoverSince, LeaveSince         time.Time
-	Handles                        map[string]ui.Element
-	TopRight                       bool
-	VisibleCount                   int
-}
-
-// 侧栏环形指标与自定义页侧栏纯值类型别名，供 sidebar/rail 域直接消费而无需引用插件扩展 DTO 包。
-type (
-	RailMeterRing  = stateplugins.RailMeterRing
-	RailMeterKV    = stateplugins.RailMeterKV
-	RailMeterItem  = stateplugins.RailMeterItem
-	PageSidebarReq = stateplugins.PageSidebarReq
-)
+// PageSidebarReq 为自定义页侧栏纯值类型别名，供 sidebar/rail 域直接消费。
+type PageSidebarReq = stateplugins.PageSidebarReq
 
 // UpdateStatus 标识应用自动更新状态机的顶层生命周期状态。
 type UpdateStatus uint8

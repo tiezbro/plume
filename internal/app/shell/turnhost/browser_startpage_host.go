@@ -15,7 +15,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/wJiaaa/plume/pkg/pluginapi"
 	_ "golang.org/x/image/webp"
 
 	deskweb "plume/internal/app/desktop/bridge/web"
@@ -50,10 +49,6 @@ func NewBrowserStartPageDeps(
 					IconMode: a.IconMode, IconText: a.IconText, IconColor: a.IconColor, IconFile: a.IconFile,
 				})
 			}
-			bms := make([]pluginapi.BrowserBookmarkView, 0, len(cur.Bookmarks))
-			for _, bm := range cur.Bookmarks {
-				bms = append(bms, pluginapi.BrowserBookmarkView{ID: bm.ID, Title: bm.Title, URL: bm.URL})
-			}
 			return viewsbrowser.StartPageSnapshot{
 				SearchEngine:        cur.SearchEngine,
 				CustomSearchEngines: engines,
@@ -61,8 +56,7 @@ func NewBrowserStartPageDeps(
 					Mode: bg.Mode, Preset: bg.Preset, CustomFile: bg.CustomFile,
 					Blur: bg.BlurEnabled(), BlurLevel: bg.EffectiveBlurLevel(),
 				},
-				Apps:      apps,
-				Bookmarks: bms,
+				Apps: apps,
 			}
 		},
 		SaveApp: func(item viewsbrowser.StartPageAppItem) error {

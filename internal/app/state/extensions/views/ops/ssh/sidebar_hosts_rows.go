@@ -23,7 +23,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func filterAndSortHosts(hosts []pluginapi.SSHHostView, query string) []pluginapi.SSHHostView {
+func filterAndSortHosts(hosts []pluginapi.SSHHostView, pinned map[string]bool, query string) []pluginapi.SSHHostView {
 	q := strings.ToLower(strings.TrimSpace(query))
 	out := make([]pluginapi.SSHHostView, 0, len(hosts))
 	for _, h := range hosts {
@@ -33,8 +33,8 @@ func filterAndSortHosts(hosts []pluginapi.SSHHostView, query string) []pluginapi
 		out = append(out, h)
 	}
 	slices.SortStableFunc(out, func(a, b pluginapi.SSHHostView) int {
-		if a.Favorite != b.Favorite {
-			if a.Favorite {
+		if aFav, bFav := pinned[a.ID], pinned[b.ID]; aFav != bFav {
+			if aFav {
 				return -1
 			}
 			return 1
@@ -63,7 +63,7 @@ func matchHostQuery(h pluginapi.SSHHostView, q string) bool {
 	return false
 }
 
-func groupHostsForSidebar(hosts []pluginapi.SSHHostView, query, loc string) []hostSection {
+func groupHostsForSidebar(hosts []pluginapi.SSHHostView, pinnedSet map[string]bool, query, loc string) []hostSection {
 	m := locales.In(loc)
 	if strings.TrimSpace(query) != "" {
 		return []hostSection{{
@@ -78,7 +78,7 @@ func groupHostsForSidebar(hosts []pluginapi.SSHHostView, query, loc string) []ho
 	byGroup := map[string][]pluginapi.SSHHostView{}
 	var groupOrder []string
 	for _, h := range hosts {
-		if h.Favorite {
+		if pinnedSet[h.ID] {
 			pinned = append(pinned, h)
 			continue
 		}
@@ -131,7 +131,6 @@ func (st *sidebarState) buildHostSectionGroup(
 ) {
 	kp := st.keyPrefix
 	openFn := func() bool {
-		_ = st.collapseRevSig.Get()
 		sec, ok := snapMemo.Get().ByKey[secKey]
 		return !ok || !sec.Collapsible || !st.isSectionCollapsed(secKey)
 	}
@@ -402,7 +401,7 @@ func (st *sidebarState) buildHostRow(hostID string, snapMemo *ui.Memo[*sidebarHo
 									return s.Of(s.FontWeight(w), s.TextColor(cur.Ink))
 								}),
 							)
-							ui.Show(func() bool { return readHost().Favorite && !revealMemo.Get() }, func() {
+							ui.Show(func() bool { return st.ws.IsHostPinned(hostID) && !revealMemo.Get() }, func() {
 								ui.Icon(icons.StarFilled).Style(
 									s.Width(10.5), s.Height(10.5), s.NoShrink(true),
 									s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning.Alpha(0.85) })),
@@ -471,7 +470,7 @@ func (st *sidebarState) buildHostRow(hostID string, snapMemo *ui.Memo[*sidebarHo
 					IconSize: 13,
 					OnClick:  func() { st.connectOrFocusHost(hostID, true) },
 				})
-				st.buildFavoriteToggleButton(kp+"ssh-star-"+hostID, hostID, readHost)
+				st.buildFavoriteToggleButton(kp+"ssh-star-"+hostID, hostID)
 				editLbl := func() string { return sidebarMessages(st.ctx).SshHostEditTitle() }
 				action.IconButton(action.IconSpec{
 					Key:      kp + "ssh-edit-" + hostID,
@@ -488,8 +487,8 @@ func (st *sidebarState) buildHostRow(hostID string, snapMemo *ui.Memo[*sidebarHo
 }
 
 // buildFavoriteToggleButton 以稳定节点承载收藏开关与 Tooltip，避免点击切换图标时重建按钮触发 Tooltip 失效。
-func (st *sidebarState) buildFavoriteToggleButton(key, hostID string, readHost func() pluginapi.SSHHostView) {
-	isFav := func() bool { return readHost().Favorite }
+func (st *sidebarState) buildFavoriteToggleButton(key, hostID string) {
+	isFav := func() bool { return st.ws.IsHostPinned(hostID) }
 	starLbl := func() string { return favoriteActionLabel(sidebarMessages(st.ctx), isFav()) }
 	primitive.ClickableBox(primitive.ClickableBoxSpec{
 		Key:     key,
@@ -561,8 +560,9 @@ func (st *sidebarState) buildHostContextMenu(snapMemo *ui.Memo[*sidebarHostsSnap
 		if connected {
 			connTitle = "新建连接"
 		}
+		pinned := st.ws.pinnedHosts[host.ID]
 		favIcon := icons.Star
-		if host.Favorite {
+		if pinned {
 			favIcon = icons.StarFilled
 		}
 		overlay.Popover(overlay.PopoverSpec{
@@ -596,7 +596,7 @@ func (st *sidebarState) buildHostContextMenu(snapMemo *ui.Memo[*sidebarHostsSnap
 				})
 				overlay.MenuItem(overlay.MenuItemSpec{
 					Key:   kp + "ssh-ctx-fav",
-					Title: favoriteActionLabel(m, host.Favorite),
+					Title: favoriteActionLabel(m, pinned),
 					Icon:  favIcon,
 					OnClick: func() {
 						st.closeContextMenu()

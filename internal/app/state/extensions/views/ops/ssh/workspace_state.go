@@ -25,6 +25,8 @@ type sshWorkspace struct {
 	sidebarMounted bool
 
 	stateGen           uint64
+	uiPrefsGen         uint64
+	uiPrefsVer         uint64
 	initialLoaded      bool
 	loadingState       bool
 	stateReloadPending bool
@@ -32,8 +34,9 @@ type sshWorkspace struct {
 	stateDoneCbs       []func(error)
 
 	hosts                []pluginapi.SSHHostView
-	groups               []string
 	totalHosts           int
+	pinnedHosts          map[string]bool
+	collapsedGroups      map[string]bool
 	sessions             []pluginapi.SSHConnectionRef
 	disconnected         map[string]pluginapi.SSHConnectionRef
 	disconnectedExitCode map[string]int
@@ -54,6 +57,7 @@ type sshWorkspace struct {
 	connectReq          *connectHostRequest
 
 	hostsRev        *ui.Signal[uint64]
+	uiPrefsRev      *ui.Signal[uint64]
 	sessionsRev     *ui.Signal[uint64]
 	metricsRev      *ui.Signal[uint64]
 	approvalsRev    *ui.Signal[uint64]
@@ -73,22 +77,26 @@ type sshWorkspace struct {
 const sshWorkspaceCacheKey = "ssh-ws"
 
 type sshWorkspaceSnapshot struct {
-	initialLoaded  bool
-	hosts          []pluginapi.SSHHostView
-	groups         []string
-	totalHosts     int
-	sessions       []pluginapi.SSHConnectionRef
-	activeConnID   string
-	selectedHostID string
+	initialLoaded   bool
+	hosts           []pluginapi.SSHHostView
+	pinnedHosts     []string
+	collapsedGroups []string
+	totalHosts      int
+	sessions        []pluginapi.SSHConnectionRef
+	activeConnID    string
+	selectedHostID  string
 }
 
 func newSSHWorkspace(key string) *sshWorkspace {
 	return &sshWorkspace{
 		key:                  key,
+		pinnedHosts:          map[string]bool{},
+		collapsedGroups:      map[string]bool{},
 		disconnected:         map[string]pluginapi.SSHConnectionRef{},
 		disconnectedExitCode: map[string]int{},
 		terminalXferSt:       map[string]string{},
 		hostsRev:             ui.NewSignal(uint64(0)),
+		uiPrefsRev:           ui.NewSignal(uint64(0)),
 		sessionsRev:          ui.NewSignal(uint64(0)),
 		metricsRev:           ui.NewSignal(uint64(0)),
 		approvalsRev:         ui.NewSignal(uint64(0)),
@@ -123,7 +131,8 @@ func (ws *sshWorkspace) hydrateCache(cache *pluginsurface.ViewCache) {
 	}
 	ws.initialLoaded = true
 	ws.hosts = slices.Clone(snap.hosts)
-	ws.groups = slices.Clone(snap.groups)
+	ws.pinnedHosts = sliceToSet(snap.pinnedHosts)
+	ws.collapsedGroups = sliceToSet(snap.collapsedGroups)
 	ws.totalHosts = snap.totalHosts
 	ws.sessions = slices.Clone(snap.sessions)
 	ws.activeConnID = snap.activeConnID
@@ -135,13 +144,14 @@ func (ws *sshWorkspace) saveCacheSnapshot() {
 		return
 	}
 	ws.cache.Save(sshWorkspaceCacheKey, sshWorkspaceSnapshot{
-		initialLoaded:  true,
-		hosts:          slices.Clone(ws.hosts),
-		groups:         slices.Clone(ws.groups),
-		totalHosts:     ws.totalHosts,
-		sessions:       slices.Clone(ws.sessions),
-		activeConnID:   ws.activeConnID,
-		selectedHostID: ws.selectedHostID,
+		initialLoaded:   true,
+		hosts:           slices.Clone(ws.hosts),
+		pinnedHosts:     setToSlice(ws.pinnedHosts),
+		collapsedGroups: setToSlice(ws.collapsedGroups),
+		totalHosts:      ws.totalHosts,
+		sessions:        slices.Clone(ws.sessions),
+		activeConnID:    ws.activeConnID,
+		selectedHostID:  ws.selectedHostID,
 	})
 }
 
@@ -165,6 +175,7 @@ func acquireWorkspace(v pluginsurface.View) (*sshWorkspace, func()) {
 		if ws.refs <= 0 {
 			ws.saveCacheSnapshot()
 			ws.stateGen++
+			ws.uiPrefsGen++
 			ws.loadingState = false
 			ws.stateReloadPending = false
 			ws.stateReloadView = pluginsurface.View{}
@@ -370,7 +381,6 @@ func (ws *sshWorkspace) loadAllState(v pluginsurface.View, onDone ...func(error)
 func (ws *sshWorkspace) ApplyState(resp pluginapi.TerminalSessionStateResponse) {
 	ws.initialLoaded = true
 	ws.hosts = slices.Clone(resp.Hosts)
-	ws.groups = slices.Clone(resp.Groups)
 	ws.totalHosts = max(resp.TotalHosts, len(resp.Hosts))
 	ws.recoveredNotice = strings.TrimSpace(resp.RecoveredNotice)
 	ws.metricsPaused = resp.MetricsPaused
@@ -426,6 +436,11 @@ func (ws *sshWorkspace) ApplyHostRemoved(hostID string) {
 	if len(ws.hosts) != prevLen {
 		ws.totalHosts = max(0, ws.totalHosts-1)
 		bumpRev(ws.hostsRev)
+	}
+	if ws.pinnedHosts[hid] {
+		delete(ws.pinnedHosts, hid)
+		ws.saveCacheSnapshot()
+		bumpRev(ws.uiPrefsRev)
 	}
 	if ws.selectedHostID == hid {
 		ws.selectedHostID = ""

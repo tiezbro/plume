@@ -21,7 +21,6 @@ const (
 	MaxWebBrowserElements                 = 120
 	MaxWebBrowserSteps                    = 20
 	MaxWebBrowserTabs                     = 20
-	MaxWebBrowserBookmarks                = 200
 	MaxWebBrowserDialogs                  = 32
 )
 
@@ -125,12 +124,6 @@ type (
 		Styles    map[string]string `json:"styles,omitempty"`
 		MediaRef  string            `json:"mediaRef,omitempty"`
 	}
-	// BrowserBookmarkView 描述单条浏览器收藏书签的脱敏视图。
-	BrowserBookmarkView struct {
-		ID    string `json:"id,omitempty"`
-		Title string `json:"title"`
-		URL   string `json:"url"`
-	}
 	// BrowserChromeProfileView 描述可选同步的 Chrome 配置目录脱敏元数据（不含 Cookie 值或本机路径）。
 	BrowserChromeProfileView struct {
 		Dir         string `json:"dir"`
@@ -156,7 +149,6 @@ type (
 		DefaultZoom         float64                      `json:"defaultZoom,omitempty"`
 		SearchEngine        string                       `json:"searchEngine"`
 		CustomSearchURL     string                       `json:"customSearchUrl,omitempty"`
-		Bookmarks           []BrowserBookmarkView        `json:"bookmarks,omitempty"`
 		ChromeCookieSync    bool                         `json:"chromeCookieSync,omitempty"`
 		ChromeSyncConfirmed bool                         `json:"chromeSyncConfirmed,omitempty"`
 		ChromeProfile       string                       `json:"chromeProfile,omitempty"`
@@ -282,12 +274,10 @@ type (
 		Height    int    `json:"height"`
 		Bytes     int64  `json:"bytes,omitempty"`
 	}
-	// WebBrowserSettingsRequest 描述读写浏览器配置、管理书签与触发 Chrome 同步的请求载荷。
+	// WebBrowserSettingsRequest 描述读写浏览器配置与触发 Chrome 同步的请求载荷。
 	WebBrowserSettingsRequest struct {
 		Op           string               `json:"op"`
 		Settings     *BrowserSettingsView `json:"settings,omitempty"`
-		Bookmark     *BrowserBookmarkView `json:"bookmark,omitempty"`
-		BookmarkKey  string               `json:"bookmarkKey,omitempty"`
 		GestureToken string               `json:"gestureToken,omitempty"`
 	}
 	// WebBrowserSettingsResponse 描述浏览器配置与同步脱敏状态响应载荷。
@@ -407,11 +397,6 @@ func (c BrowserInspectCaptureView) Validate() error {
 	return v.err
 }
 
-// Validate 校验浏览器书签条目的标识、标题与 http(s) 安全链接。
-func (b BrowserBookmarkView) Validate() error {
-	return sshOK(isOptID(b.ID) && isDisp(b.Title, MaxViewShortTextRunes) && IsSafeHTTPURL(b.URL), "bad bookmark")
-}
-
 // Validate 校验 Chrome 配置目录脱敏视图防路径穿越与名称长度边界。
 func (p BrowserChromeProfileView) Validate() error {
 	return sshOK(isWebProfile(p.Dir) && isDisp(p.DisplayName, 256), "bad chrome profile")
@@ -424,7 +409,7 @@ func (s BrowserChromeSyncStatusView) Validate() error {
 	return sshOK(okCounts && okMeta, "bad chrome sync status")
 }
 
-// Validate 校验浏览器完整配置视图的缩放、搜索引擎、书签与 Chrome 同步子结构。
+// Validate 校验浏览器完整配置视图的缩放、搜索引擎与 Chrome 同步子结构。
 func (s BrowserSettingsView) Validate() error {
 	okEng := slices.Contains([]string{"", "bing", "google", "duckduckgo", "baidu", "custom"}, s.SearchEngine) ||
 		(strings.HasPrefix(s.SearchEngine, "eng-") && isOptID(s.SearchEngine))
@@ -432,7 +417,6 @@ func (s BrowserSettingsView) Validate() error {
 	v := noSSHV.
 		ok(isWebZoom(s.DefaultZoom, 0.5, 2.0) && okEng && isWebSearchURL(s.CustomSearchURL) && okProf, "bad settings").
 		sub(s.ChromeSyncStatus != nil, s.ChromeSyncStatus)
-	v = checkSSHSlice(v, s.Bookmarks, MaxWebBrowserBookmarks)
 	return checkSSHSlice(v, s.ChromeProfiles, 64).err
 }
 
@@ -533,15 +517,12 @@ func (r WebBrowserScreenshotResponse) Validate() error {
 // Validate 校验浏览器配置请求的操作枚举与子载荷边界。
 func (r WebBrowserSettingsRequest) Validate() error {
 	okOp := slices.Contains([]string{
-		"get", "update", "add_bookmark", "remove_bookmark", "sync_chrome", "clear_site_data", "list_profiles",
+		"get", "update", "sync_chrome", "clear_site_data", "list_profiles",
 	}, r.Op)
-	okReq := (r.Op != "update" || r.Settings != nil) &&
-		(r.Op != "add_bookmark" || r.Bookmark != nil) &&
-		(r.Op != "remove_bookmark" || r.BookmarkKey != "")
-	okMeta := isOptDisp(r.BookmarkKey, MaxViewURLLen) && isOptID(r.GestureToken)
+	okReq := r.Op != "update" || r.Settings != nil
+	okMeta := isOptID(r.GestureToken)
 	return noSSHV.ok(okOp && okReq && okMeta, "bad settings request").
-		sub(r.Settings != nil, r.Settings).
-		sub(r.Bookmark != nil, r.Bookmark).err
+		sub(r.Settings != nil, r.Settings).err
 }
 
 // Validate 校验浏览器配置响应的配置视图边界。

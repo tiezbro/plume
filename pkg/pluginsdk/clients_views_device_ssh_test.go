@@ -1,5 +1,5 @@
-// clients_views_device_ssh_test.go 验证 SSHClient 全部 20 项 ops.ssh 受控动作、长超时预算、
-// 空切片归一化、收发双向校验以及 DispatchTerminalSessionRPC 全部 17 类 ui.rpc 分发路径。
+// clients_views_device_ssh_test.go 验证 SSHClient 全部 ops.ssh 受控动作、长超时预算、
+// 空切片归一化、收发双向校验以及 DispatchTerminalSessionRPC 全部 16 类 ui.rpc 分发路径。
 package pluginsdk_test
 
 import (
@@ -17,7 +17,7 @@ import (
 func sampleSSHHost() pluginapi.SSHHostView {
 	return pluginapi.SSHHostView{
 		ID: "host-1", Name: "prod-1", Group: "prod", Address: "198.51.100.10",
-		Port: 22, User: "ops", HasPassword: true, Favorite: true, Fingerprint: "SHA256:abc",
+		Port: 22, User: "ops", HasPassword: true, Fingerprint: "SHA256:abc",
 	}
 }
 
@@ -69,9 +69,6 @@ func TestSSHClientAllActionsAndValidation(t *testing.T) {
 			return pluginapi.ToolResult{}, err
 		}
 		if err := sshCli.RemoveHost(ctx, pluginapi.SSHHostRemoveRequest{HostID: "host-1"}); err != nil {
-			return pluginapi.ToolResult{}, err
-		}
-		if _, err := sshCli.ToggleFavorite(ctx, pluginapi.SSHHostFavoriteRequest{HostID: "host-1"}); err != nil {
 			return pluginapi.ToolResult{}, err
 		}
 		impResp, err := sshCli.ImportHosts(ctx, pluginapi.SSHHostImportRequest{
@@ -160,7 +157,7 @@ func TestSSHClientAllActionsAndValidation(t *testing.T) {
 				pluginapi.SSHActionListTransfers:
 				// 返回空对象以验证 SDK 自动将所有 nil 切片归一化为 []。
 				return pluginapi.CapabilityResult{Data: json.RawMessage(`{}`)}, nil
-			case pluginapi.SSHActionSaveHost, pluginapi.SSHActionToggleFavorite:
+			case pluginapi.SSHActionSaveHost:
 				b, _ := json.Marshal(sampleSSHHost())
 				return pluginapi.CapabilityResult{Data: b}, nil
 			case pluginapi.SSHActionConnect:
@@ -191,8 +188,8 @@ func TestSSHClientAllActionsAndValidation(t *testing.T) {
 	if _, err := h.CallTool("probe_ssh", json.RawMessage(`{}`)); err != nil {
 		t.Fatalf("CallTool probe_ssh failed: %v", err)
 	}
-	if len(seenActions) != 21 {
-		t.Fatalf("expected 21 ops.ssh capability calls (20 actions + 1 bad response), got %d: %v", len(seenActions), seenActions)
+	if len(seenActions) != 20 {
+		t.Fatalf("expected 20 ops.ssh capability calls (19 actions + 1 bad response), got %d: %v", len(seenActions), seenActions)
 	}
 	if seenRunCallID == "" {
 		t.Fatal("expected ToolRun.SSH().Run to auto-populate CallID")
@@ -325,9 +322,6 @@ func TestDispatchTerminalSessionRPCAllMethods(t *testing.T) {
 		RemoveHost: func(ctx context.Context, _ pluginapi.SSHHostRemoveRequest, _ *pluginsdk.Host) (pluginapi.TerminalSessionActionResponse, error) {
 			return ack(ctx, "removed")
 		},
-		ToggleFavorite: func(_ context.Context, _ pluginapi.SSHHostFavoriteRequest, _ *pluginsdk.Host) (pluginapi.SSHHostView, error) {
-			return sampleSSHHost(), nil
-		},
 		TrustHostKey: func(ctx context.Context, _ pluginapi.SSHTrustHostKeyRequest, _ *pluginsdk.Host) (pluginapi.TerminalSessionActionResponse, error) {
 			return ack(ctx, "trusted")
 		},
@@ -385,7 +379,7 @@ func TestDispatchTerminalSessionRPCAllMethods(t *testing.T) {
 		t.Fatalf("expected non-nil empty slices in state, raw=%s err=%v", string(stateResp.Result), err)
 	}
 
-	// 2. 其余已注册的 15 个方法全往返。
+	// 2. 其余已注册的 14 个方法全往返。
 	calls := []struct {
 		method string
 		args   string
@@ -394,7 +388,6 @@ func TestDispatchTerminalSessionRPCAllMethods(t *testing.T) {
 		{pluginapi.TerminalSessionRPCDisconnect, `{"connectionId":"conn-1"}`},
 		{pluginapi.TerminalSessionRPCSaveHost, `{"name":"prod-1","address":"198.51.100.10","user":"ops"}`},
 		{pluginapi.TerminalSessionRPCRemoveHost, `{"hostId":"host-1"}`},
-		{pluginapi.TerminalSessionRPCToggleFavorite, `{"hostId":"host-1"}`},
 		{pluginapi.TerminalSessionRPCTrustHostKey, `{"addr":"198.51.100.10:22","keyType":"ssh-ed25519","fingerprint":"SHA256:abc"}`},
 		{pluginapi.TerminalSessionRPCImportHosts, `{"rows":[{"name":"n1","address":"example.com","user":"ops"}]}`},
 		{pluginapi.TerminalSessionRPCResolveApproval, `{"approvalId":"appr-1","approved":true}`},

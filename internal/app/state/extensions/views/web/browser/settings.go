@@ -1,6 +1,6 @@
 // settings.go 实现 V24 内置浏览器原生设置页 BuildSettings：
 // 严格 1:1 还原 c9e681b7 布局与交互（默认打开链接开关、搜索引擎与自定义模板、默认缩放、
-// 书签增删跳转、macOS Chrome 登录态同步与 Profile 选择、清理站点数据），全部经 browser.settings RPC 通信。
+// 书签增删跳转、macOS Chrome 登录态同步与 Profile 选择、清理站点数据），配置走 browser.settings、书签走 browser.bookmarks RPC。
 package browser
 
 import (
@@ -10,7 +10,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -33,7 +32,8 @@ type settingsChromeViewKey struct {
 }
 
 // BuildSettings 渲染「设置 › 浏览器」原生设置视图（V24，无 Deps 依赖）。
-// 全部配置读取与写入均经 v.Call("browser.settings", ...) 与 web_surface.settings_updated 订阅同步，
+// 宿主级配置经 v.Call("browser.settings", ...) 与 web_surface.settings_updated 同步，
+// 书签经插件私有 v.Call("browser.bookmarks", ...) 与 browser.bookmarks_updated 同步，
 // 保护正在编辑的输入框草稿并在明暗主题与中英文热切时零重建。
 func BuildSettings(v pluginsurface.View) {
 	c := ui.Current()
@@ -42,11 +42,24 @@ func BuildSettings(v pluginsurface.View) {
 
 	var unsub func()
 	if v.Subscribe != nil {
-		unsub = v.Subscribe(func(topic string, _ json.RawMessage) {
-			if st.disposed || strings.TrimSpace(topic) != browserSettingsUpdatedTopic {
+		unsub = v.Subscribe(func(topic string, payload json.RawMessage) {
+			if st.disposed {
 				return
 			}
-			st.loadSettings(false)
+			switch strings.TrimSpace(topic) {
+			case browserSettingsUpdatedTopic:
+				st.loadSettings(false)
+			case panelTopicBookmarksUpdated:
+				var env struct {
+					Version   uint64            `json:"version,omitempty"`
+					Bookmarks []browserBookmark `json:"bookmarks,omitempty"`
+				}
+				if panelDecodeJSON(payload, &env) && env.Bookmarks != nil {
+					st.applyBookmarks(env.Bookmarks, env.Version, true)
+					return
+				}
+				st.loadBookmarks()
+			}
 		})
 	}
 	ui.OnCleanup(func() {
@@ -59,11 +72,12 @@ func BuildSettings(v pluginsurface.View) {
 		}
 	})
 
-	// 延后到构建体之外拉取权威配置与 Chrome Profile，防止同步测试替身触发 OwnedWrites。
+	// 延后到构建体之外拉取权威配置、书签与 Chrome Profile，防止同步测试替身触发 OwnedWrites。
 	if c != nil {
 		c.Post(func() {
 			if !st.disposed {
 				st.loadSettings(true)
+				st.loadBookmarks()
 			}
 		})
 	}
@@ -283,15 +297,15 @@ func (st *browserSettingsState) buildBookmarksCard(r ui.Reader[theme.Palette]) {
 			ui.Text(st.bookmarkErrSig.Get).Style(s.FontSize(theme.FontCaption), s.TextColor(danger))
 		})
 
-		bmListMemo := ui.NewMemoFunc(func() []pluginapi.BrowserBookmarkView {
+		bmListMemo := ui.NewMemoFunc(func() []browserBookmark {
 			_ = st.revSig.Get()
-			return append([]pluginapi.BrowserBookmarkView(nil), st.settings.Bookmarks...)
+			return append([]browserBookmark(nil), st.bookmarks...)
 		}, slices.Equal)
 
 		ui.Show(func() bool { return len(bmListMemo.Get()) == 0 }, func() {
 			ui.Text(locales.BrowserBookmarkEmpty).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
 		})
-		ui.For(bmListMemo, settingsBookmarkKey, func(b pluginapi.BrowserBookmarkView) {
+		ui.For(bmListMemo, settingsBookmarkKey, func(b browserBookmark) {
 			bmKey := settingsBookmarkKey(b)
 			bmTitle := strings.TrimSpace(b.Title)
 			if bmTitle == "" {

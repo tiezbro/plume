@@ -94,7 +94,7 @@ func TestIsSessionRunningAsync_FailClosedOnTimeoutOrCancel(t *testing.T) {
 	}
 }
 
-// #22: 直测 scheduledSessionLiveStateOnUI 与 shellScheduledTurnHost.IsSessionBusy：
+// #22: 通过 evalScheduledSessionLive、shellScheduledTurnHost.IsSessionBusy 与 inspectScheduledTaskSessions 校验：
 // 子智能体（ChildTasks/子会话）、一次性后台命令（KindCommand）与待审批阻塞叠跑，
 // 而 schedule_wakeup 与 monitor（KindMonitor）常驻任务不阻塞。
 func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
@@ -102,29 +102,36 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	h.app.RT.BindDispatch(func(fn func()) { fn() })
 	t.Cleanup(func() { h.app.RT.BindDispatch(func(fn func()) { h.updates <- fn }) })
 
-	sess, err := h.store.Create(context.Background())
+	ctx := context.Background()
+	sess, err := h.store.Create(ctx)
 	if err != nil {
 		t.Fatalf("Create session: %v", err)
 	}
 	sid := sess.ID
 	turnHost := &shellScheduledTurnHost{app: h.app}
 
-	if running, waiting := h.app.scheduledSessionLiveStateOnUI(sid); running || waiting {
+	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || waiting {
 		t.Fatalf("idle session should not be running/waiting: running=%v waiting=%v", running, waiting)
 	}
-	if turnHost.IsSessionBusy(context.Background(), sid) {
+	if turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("idle session should not be considered busy")
+	}
+	if st := h.app.inspectScheduledTaskSessions(ctx, []string{sid})[sid]; !st.Exists || st.Running || st.WaitingApproval {
+		t.Fatalf("idle session inspect mismatch: %+v", st)
 	}
 
 	// 1. 未结束的子智能体（ChildTasks running）阻塞叠跑，完成后放行。
 	h.app.RT.Collab.ChildTasks().Enqueue(delivery.ChildTask{
 		ID: "ct-sub-1", ParentID: sid, ChildID: "sub-child-1", Title: "后台审阅", Status: delivery.ChildTaskRunning,
 	})
-	if running, _ := h.app.scheduledSessionLiveStateOnUI(sid); !running || !turnHost.IsSessionBusy(context.Background(), sid) {
+	if running, _ := h.app.evalScheduledSessionLive(ctx, sid); !running || !turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("active subagent task must mark parent session running for overlap guard")
 	}
+	if st := h.app.inspectScheduledTaskSessions(ctx, []string{sid})[sid]; !st.Running {
+		t.Fatalf("inspectScheduledTaskSessions must report running for active subagent: %+v", st)
+	}
 	h.app.RT.Collab.ChildTasks().Complete("ct-sub-1")
-	if running, waiting := h.app.scheduledSessionLiveStateOnUI(sid); running || waiting || turnHost.IsSessionBusy(context.Background(), sid) {
+	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || waiting || turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("completed subagent task should release overlap guard")
 	}
 
@@ -136,8 +143,11 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{SessionID: childSID, ToolName: "bash", Title: "子智能体命令审批"},
 	})
-	if running, waiting := h.app.scheduledSessionLiveStateOnUI(sid); running || !waiting || !turnHost.IsSessionBusy(context.Background(), sid) {
+	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || !waiting || !turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatalf("subagent pending approval must mark waiting=true and busy: running=%v waiting=%v", running, waiting)
+	}
+	if st := h.app.inspectScheduledTaskSessions(ctx, []string{sid})[sid]; st.Running || !st.WaitingApproval {
+		t.Fatalf("inspectScheduledTaskSessions must report waiting=true for subagent approval: %+v", st)
 	}
 	h.app.AgentRuntime.Approvals = nil
 
@@ -146,7 +156,7 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	t.Cleanup(func() { wMgr.Close() })
 	h.app.RT.Ext.Wakeups = wMgr
 	_, _, _ = wMgr.ScheduleWakeup(sid, "wc-1", 3600, "check status", "poll")
-	if running, waiting := h.app.scheduledSessionLiveStateOnUI(sid); running || waiting || turnHost.IsSessionBusy(context.Background(), sid) {
+	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || waiting || turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("schedule_wakeup must NOT block scheduled overlap guard")
 	}
 
@@ -162,7 +172,7 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("launch monitor job: %v", err)
 	}
-	if running, waiting := h.app.scheduledSessionLiveStateOnUI(sid); running || waiting || turnHost.IsSessionBusy(context.Background(), sid) {
+	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || waiting || turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("monitor background job must NOT block scheduled overlap guard")
 	}
 	_ = bgMgr.Kill(monJob.ID, true)
@@ -174,14 +184,14 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("launch one-shot command job: %v", err)
 	}
-	if running, _ := h.app.scheduledSessionLiveStateOnUI(sid); !running || !turnHost.IsSessionBusy(context.Background(), sid) {
+	if running, _ := h.app.evalScheduledSessionLive(ctx, sid); !running || !turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("running one-shot background command must block scheduled overlap guard")
 	}
 	_ = bgMgr.Kill(cmdJob.ID, true)
 	deadline := time.After(3 * time.Second)
 	tick := time.NewTicker(15 * time.Millisecond)
 	defer tick.Stop()
-	for turnHost.IsSessionBusy(context.Background(), sid) {
+	for turnHost.IsSessionBusy(ctx, sid) {
 		select {
 		case <-tick.C:
 		case <-deadline:
@@ -194,8 +204,11 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 		Req:      agent.ApprovalRequest{SessionID: sid, ToolName: "ask_user", Title: "请确认发布环境"},
 		HumanReq: &workflow.HumanRequest{SessionID: sid},
 	})
-	if _, waiting := h.app.scheduledSessionLiveStateOnUI(sid); !waiting || !turnHost.IsSessionBusy(context.Background(), sid) {
+	if _, waiting := h.app.evalScheduledSessionLive(ctx, sid); !waiting || !turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("pending ask_user approval on parent session must mark waiting=true and block overlap")
+	}
+	if st := h.app.inspectScheduledTaskSessions(ctx, []string{sid})[sid]; !st.WaitingApproval {
+		t.Fatalf("inspectScheduledTaskSessions must report waiting=true for ask_user: %+v", st)
 	}
 }
 

@@ -191,13 +191,26 @@ func (st *browserPanelState) toggleBookmark() {
 	if active == nil || strings.TrimSpace(active.URL) == "" {
 		return
 	}
-	params := map[string]string{
-		"url":   active.URL,
-		"title": active.Title,
-	}
-	st.sendAction("toggle_bookmark", active.ID, active.URL, params, false, func(resp pluginapi.WebSurfaceActionResponse) {
-		if resp.OK {
-			st.bumpBookmark()
+	st.bookmarksGen++
+	st.lastErr = ""
+	st.callRPC(panelRPCBookmarks, map[string]any{
+		"op": "toggle",
+		"bookmark": browserBookmark{
+			Title: active.Title,
+			URL:   active.URL,
+		},
+	}, func(raw json.RawMessage, err error) {
+		if err != nil {
+			st.lastErr = err.Error()
+			st.bumpPanel()
+			return
+		}
+		var resp struct {
+			Version   uint64            `json:"version,omitempty"`
+			Bookmarks []browserBookmark `json:"bookmarks"`
+		}
+		if panelDecodeJSON(raw, &resp) {
+			st.applyBookmarks(resp.Bookmarks, resp.Version, true)
 		}
 	})
 }
@@ -369,7 +382,8 @@ func (st *browserPanelState) handleEvent(topic string, payload json.RawMessage) 
 		Inspect          *pluginapi.BrowserInspectCaptureView `json:"inspect,omitempty"`
 		Approval         *pluginapi.WebSurfaceApprovalView    `json:"approval,omitempty"`
 		ApprovalID       string                               `json:"approvalId,omitempty"`
-		Settings         *pluginapi.BrowserSettingsView       `json:"settings,omitempty"`
+		Version          uint64                               `json:"version,omitempty"`
+		Bookmarks        []browserBookmark                    `json:"bookmarks,omitempty"`
 		Wall             *pluginapi.BrowserWallInfo           `json:"wall,omitempty"`
 		WallCleared      bool                                 `json:"wallCleared,omitempty"`
 		ReleaseAgentLock bool                                 `json:"releaseAgentLock,omitempty"`
@@ -410,12 +424,14 @@ func (st *browserPanelState) handleEvent(topic string, payload json.RawMessage) 
 			st.loadState()
 		}
 
-	case panelTopicSettingsUpdated:
-		if env.Settings != nil {
-			st.surfaceState.Settings = env.Settings
-			st.bumpBookmark()
+	case panelTopicBookmarksUpdated:
+		if env.Bookmarks != nil {
+			st.applyBookmarks(env.Bookmarks, env.Version, true)
 			return
 		}
+		st.loadBookmarks()
+
+	case panelTopicSettingsUpdated:
 		st.loadState()
 
 	case panelTopicApprovalPending:
@@ -464,8 +480,7 @@ func (st *browserPanelState) handleEvent(topic string, payload json.RawMessage) 
 
 	case panelTopicSessionDeleted:
 		st.surfaceState = pluginapi.WebSurfaceStateResponse{
-			Mode:     "browser",
-			Settings: st.surfaceState.Settings,
+			Mode: "browser",
 		}
 		st.crashed = false
 		st.lastErr = ""

@@ -8,7 +8,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -23,7 +22,7 @@ type startPageBuildParams struct {
 	PanelKey       string
 	InitPanelH     float32
 	BookmarkRev    *ui.Signal[uint64]
-	MatchBookmarks func(query string, limit int) []pluginapi.BrowserBookmarkView
+	MatchBookmarks func(query string, limit int) []browserBookmark
 	InputEl        *ui.Element
 	AutoFocus      bool
 	OnSubmit       func(query string)

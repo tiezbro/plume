@@ -89,6 +89,12 @@ type browserPlugin struct {
 	// pubMu 串行化单调递增 revision 与 ui.publish 发送，避免与 mu 嵌套持锁。
 	pubMu sync.Mutex
 	revs  map[string]uint64
+
+	// bookmarksMu 串行化书签私有 KV 读写与缓存更新，避免与 mu/pubMu 嵌套持锁。
+	bookmarksMu     sync.Mutex
+	bookmarks       []browserBookmark
+	bookmarksLoaded bool
+	bookmarksVer    uint64
 }
 
 // NewServer 构造发行身份参数化的内置浏览器纯契约插件服务端与对应 v2.2 清单。
@@ -156,8 +162,9 @@ func (p *browserPlugin) handleStarted(ctx context.Context, host *pluginsdk.Host)
 		}
 		p.mu.Unlock()
 
-		// 启动期尽力预热持久化浏览器设置缓存；若宿主尚未就绪则在 ui.mount / browser.settings 重试。
+		// 启动期尽力预热持久化浏览器设置与插件私有书签缓存；若宿主尚未就绪则在后续 RPC 重试。
 		p.refreshSettingsCache(ctx, host, false)
+		p.preloadBookmarks(ctx, host)
 	})
 	p.runPanelTitleLoop(ctx, host)
 }

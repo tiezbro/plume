@@ -8,7 +8,6 @@ const (
 	SSHActionListHosts                           = "list_hosts"
 	SSHActionSaveHost                            = "save_host"
 	SSHActionRemoveHost                          = "remove_host"
-	SSHActionToggleFavorite                      = "toggle_favorite"
 	SSHActionImportHosts                         = "import_hosts"
 	SSHActionTrustHostKey                        = "trust_host_key"
 	SSHActionConnect                             = "connect"
@@ -33,7 +32,6 @@ const (
 	TerminalSessionRPCDisconnect                 = "terminal_session.disconnect"
 	TerminalSessionRPCSaveHost                   = "terminal_session.save_host"
 	TerminalSessionRPCRemoveHost                 = "terminal_session.remove_host"
-	TerminalSessionRPCToggleFavorite             = "terminal_session.toggle_favorite"
 	TerminalSessionRPCTrustHostKey               = "terminal_session.trust_host_key"
 	TerminalSessionRPCImportHosts                = "terminal_session.import_hosts"
 	TerminalSessionRPCResolveApproval            = "terminal_session.resolve_approval"
@@ -74,7 +72,6 @@ type (
 		ProxyJump       string   `json:"proxyJump,omitempty"`
 		HasPassword     bool     `json:"hasPassword"`
 		Tags            []string `json:"tags,omitempty"`
-		Favorite        bool     `json:"favorite,omitempty"`
 		Notes           string   `json:"notes,omitempty"`
 		LastConnectedAt int64    `json:"lastConnectedAt,omitempty"`
 		Fingerprint     string   `json:"fingerprint,omitempty"`
@@ -93,7 +90,6 @@ type (
 		Passphrase string   `json:"passphrase,omitempty"`
 		ProxyJump  string   `json:"proxyJump,omitempty"`
 		Tags       []string `json:"tags,omitempty"`
-		Favorite   bool     `json:"favorite,omitempty"`
 		Notes      string   `json:"notes,omitempty"`
 	}
 	// SSHHostListRequest 描述分页检索脱敏主机列表的请求载荷。
@@ -115,10 +111,6 @@ type (
 	}
 	// SSHHostRemoveRequest 描述删除指定主机的请求载荷。
 	SSHHostRemoveRequest struct {
-		HostID string `json:"hostId"`
-	}
-	// SSHHostFavoriteRequest 描述切换指定主机收藏状态的请求载荷。
-	SSHHostFavoriteRequest struct {
 		HostID string `json:"hostId"`
 	}
 	// SSHHostImportRow 描述批量导入主机时的单条写入行（仅作写入入参）。
@@ -404,7 +396,6 @@ type (
 	// TerminalSessionStateResponse 描述 terminal_session.state 返回的主机、会话、审批与传输汇总状态。
 	TerminalSessionStateResponse struct {
 		Hosts              []SSHHostView      `json:"hosts"`
-		Groups             []string           `json:"groups,omitempty"`
 		TotalHosts         int                `json:"totalHosts"`
 		Sessions           []SSHConnectionRef `json:"sessions"`
 		Approvals          []SSHApprovalView  `json:"approvals"`

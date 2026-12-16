@@ -1,4 +1,4 @@
-// device_ssh_ops.go 实现 ops.ssh（CapSSH）受控能力网关、全部 20 项脱敏动作分发、租约准入/回滚与错误码映射。
+// device_ssh_ops.go 实现 ops.ssh（CapSSH）受控能力网关、脱敏动作分发、租约准入/回滚与错误码映射。
 // 核心入口为 registerSSHHandlers。
 package capext
 
@@ -81,7 +81,7 @@ func (h *sshCapHandler) handle(ctx context.Context, req capgate.Request) (json.R
 			pub, err := h.svc.Store().Upsert(sshhost.HostInput{
 				ID: in.ID, Name: in.Name, Group: in.Group, Address: in.Address, Port: in.Port, User: in.User,
 				AuthType: in.AuthType, Password: in.Password, KeyPath: in.KeyPath, Passphrase: in.Passphrase,
-				ProxyJump: in.ProxyJump, Tags: in.Tags, Favorite: in.Favorite, Notes: in.Notes,
+				ProxyJump: in.ProxyJump, Tags: in.Tags, Notes: in.Notes,
 			})
 			return publicHostToView(pub), err
 		})
@@ -89,11 +89,6 @@ func (h *sshCapHandler) handle(ctx context.Context, req capgate.Request) (json.R
 		return runSSHOK(ctx, h, req.Payload, func(in pluginapi.SSHHostRemoveRequest) error {
 			h.svc.DisconnectByHostID(lease, in.HostID)
 			return h.svc.Store().Delete(in.HostID)
-		})
-	case pluginapi.SSHActionToggleFavorite:
-		return runSSHResp(ctx, h, req.Payload, func(in pluginapi.SSHHostFavoriteRequest) (pluginapi.SSHHostView, error) {
-			pub, err := h.svc.Store().ToggleFavorite(in.HostID)
-			return publicHostToView(pub), err
 		})
 	case pluginapi.SSHActionImportHosts:
 		return h.importHosts(ctx, lease, req.Payload)
@@ -557,7 +552,7 @@ func publicHostToView(pub sshhost.PublicHost) pluginapi.SSHHostView {
 	return pluginapi.SSHHostView{
 		ID: pub.ID, Name: pub.Name, Group: pub.Group, Address: pub.Address, Port: pub.Port, User: pub.User,
 		AuthType: pub.AuthType, KeyPath: pub.KeyPath, HasPassphrase: pub.HasPassphrase, ProxyJump: pub.ProxyJump,
-		HasPassword: pub.HasPassword, Tags: pub.Tags, Favorite: pub.Favorite,
+		HasPassword: pub.HasPassword, Tags: pub.Tags,
 		Notes: pub.Notes, LastConnectedAt: max(0, pub.LastConnectedAt), Fingerprint: pub.Fingerprint,
 	}
 }

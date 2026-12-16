@@ -307,7 +307,6 @@ type (
 	SessionPoolResolver = browserdata.SessionPoolResolver
 	QuickProbe          = browserdata.QuickProbe
 	SearchEnginePreset  = browserdata.SearchEnginePreset
-	Bookmark            = browserdata.Bookmark
 	StartPageApp        = browserdata.StartPageApp
 	StartPageBackground = browserdata.StartPageBackground
 	StartPageConfig     = browserdata.StartPageConfig

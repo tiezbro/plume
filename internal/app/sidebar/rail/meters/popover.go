@@ -11,7 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/primitive"
@@ -128,7 +128,7 @@ func (a *view) buildRailMeterPopover() {
 			return
 		}
 
-		var active state.RailMeterItem
+		var active stateplugins.RailMeterItem
 		found := false
 		for _, it := range items {
 			if it.ID == shownID {
@@ -180,7 +180,7 @@ func (a *view) buildRailMeterPopover() {
 	})
 }
 
-func (a *view) buildRailMeterPopoverHeader(r ui.Reader[theme.Palette], item state.RailMeterItem) {
+func (a *view) buildRailMeterPopoverHeader(r ui.Reader[theme.Palette], item stateplugins.RailMeterItem) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	ui.Row().Key("rail-meter-pop-hdr").Style(
@@ -238,7 +238,7 @@ func (a *view) buildRailMeterHeaderIconBtn(_ ui.Reader[theme.Palette], key strin
 	})
 }
 
-func buildRailMeterPopoverBody(r ui.Reader[theme.Palette], item state.RailMeterItem) {
+func buildRailMeterPopoverBody(r ui.Reader[theme.Palette], item stateplugins.RailMeterItem) {
 	if item.RenderPopover != nil {
 		item.RenderPopover()
 		return
@@ -263,7 +263,7 @@ func buildRailMeterPopoverBody(r ui.Reader[theme.Palette], item state.RailMeterI
 	})
 }
 
-func buildRailMeterRingRow(r ui.Reader[theme.Palette], key string, ring state.RailMeterRing) {
+func buildRailMeterRingRow(r ui.Reader[theme.Palette], key string, ring stateplugins.RailMeterRing) {
 	pct := int(math.Round(math.Min(100, math.Max(0, ring.RemainingPercent))))
 	ratio := float32(math.Min(1, math.Max(0, ring.RemainingPercent/100)))
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -327,7 +327,7 @@ func buildRailMeterNotice(r ui.Reader[theme.Palette], text, tone string) {
 	})
 }
 
-func buildRailMeterKVRow(r ui.Reader[theme.Palette], kv state.RailMeterKV) {
+func buildRailMeterKVRow(r ui.Reader[theme.Palette], kv stateplugins.RailMeterKV) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {

@@ -127,7 +127,7 @@ func TestWebPreviewAndBrowserClientsAllActionsAndValidation(t *testing.T) {
 			return pluginapi.ToolResult{}, err
 		}
 		stResp, err := br.Settings(ctx, pluginapi.WebBrowserSettingsRequest{Op: "get"})
-		if err != nil || stResp.Settings.Bookmarks == nil || stResp.Settings.ChromeProfiles == nil {
+		if err != nil || stResp.Settings.ChromeProfiles == nil {
 			t.Fatalf("Settings failed or nil slices: %+v err=%v", stResp, err)
 		}
 		if _, err := run.Host.WebBrowser().WithSession("sess-2").LinkRoute(ctx, pluginapi.WebBrowserLinkRouteRequest{
@@ -358,11 +358,10 @@ func TestDispatchWebSurfaceRPCAllMethods(t *testing.T) {
 			if req.ResourceID == "bad-resp" {
 				return pluginapi.WebSurfaceStateResponse{Mode: "invalid-mode"}, nil
 			}
-			// 刻意返回 nil 切片与 Settings 嵌套 nil 切片，验证分发器统一归一化。
+			// 刻意返回 nil 切片，验证分发器统一归一化。
 			return pluginapi.WebSurfaceStateResponse{
 				Mode:     "browser",
 				MountSeq: req.MountSeq,
-				Settings: &pluginapi.BrowserSettingsView{DefaultOpenLinks: true, SearchEngine: "bing"},
 			}, nil
 		},
 		Action: func(_ context.Context, req pluginapi.WebSurfaceActionRequest, _ *pluginsdk.Host) (pluginapi.WebSurfaceActionResponse, error) {
@@ -396,7 +395,7 @@ func TestDispatchWebSurfaceRPCAllMethods(t *testing.T) {
 	}
 	var gotState pluginapi.WebSurfaceStateResponse
 	if err := json.Unmarshal(stateResp.Result, &gotState); err != nil ||
-		gotState.Artifacts == nil || gotState.Tabs == nil || gotState.Approvals == nil || gotState.Settings == nil {
+		gotState.Artifacts == nil || gotState.Tabs == nil || gotState.Approvals == nil {
 		t.Fatalf("expected non-nil normalized slices in state, raw=%s err=%v", string(stateResp.Result), err)
 	}
 

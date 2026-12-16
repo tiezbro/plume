@@ -150,7 +150,9 @@ func (st *sidebarState) toggleFavorite(hostID string) {
 	if hid == "" || st.disposed {
 		return
 	}
-	callRPC(st.view, pluginapi.TerminalSessionRPCToggleFavorite, pluginapi.SSHHostFavoriteRequest{
+	st.ws.uiPrefsGen++
+	callRPC(st.view, rpcMethodSSHUIPrefs, sshUIPrefsRequest{
+		Op:     "toggle_pin",
 		HostID: hid,
 	}, func(raw json.RawMessage, err error) {
 		if st.disposed {
@@ -160,9 +162,9 @@ func (st *sidebarState) toggleFavorite(hostID string) {
 			st.ws.ReportError(err.Error())
 			return
 		}
-		var updated pluginapi.SSHHostView
-		if decodeJSON(raw, &updated) && updated.ID != "" {
-			st.ws.ApplyHostSaved(updated)
+		var resp sshUIPrefsResponse
+		if decodeJSON(raw, &resp) {
+			st.ws.ApplyUIPrefs(resp.PinnedHostIDs, resp.CollapsedGroups, resp.Version, true)
 		}
 	})
 }
@@ -215,7 +217,6 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 	initGroup := req.GroupHint
 	initAuth := sshAuthAuto
 	var initName, initAddr, initUser, initKeyPath, initProxyJump, initTags, initNotes string
-	initFav := false
 	if isEdit {
 		initName = req.Initial.Name
 		initGroup = req.Initial.Group
@@ -229,7 +230,6 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 		initProxyJump = req.Initial.ProxyJump
 		initTags = strings.Join(req.Initial.Tags, ", ")
 		initNotes = req.Initial.Notes
-		initFav = req.Initial.Favorite
 	}
 
 	nameSig := ui.NewSignal(initName)
@@ -333,7 +333,6 @@ func buildHostFormModal(st *sidebarState, req hostFormRequest) {
 			Passphrase: passphraseSig.Peek(),
 			ProxyJump:  strings.TrimSpace(proxyJumpSig.Peek()),
 			Tags:       normalizeHostTags(tagsSig.Peek()),
-			Favorite:   initFav,
 			Notes:      strings.TrimSpace(notesSig.Peek()),
 		}
 		callRPC(st.view, pluginapi.TerminalSessionRPCSaveHost, saveReq, func(raw json.RawMessage, callErr error) {

@@ -204,7 +204,6 @@ type (
 		Approvals     []WebSurfaceApprovalView   `json:"approvals"`
 		AgentLock     *BrowserAgentLockView      `json:"agentLock,omitempty"`
 		Inspect       *BrowserInspectCaptureView `json:"inspect,omitempty"`
-		Settings      *BrowserSettingsView       `json:"settings,omitempty"`
 		Wall          *BrowserWallInfo           `json:"wall,omitempty"`
 		InspectActive bool                       `json:"inspectActive,omitempty"`
 		TweakOpen     bool                       `json:"tweakOpen,omitempty"`
@@ -546,7 +545,6 @@ func (r WebSurfaceStateResponse) Validate() error {
 		ok(okMode && isSafeUint(r.MountSeq) && isOptID(r.ActiveID) && isOptDisp(r.Notice, 256), "bad surface resp").
 		sub(r.AgentLock != nil, r.AgentLock).
 		sub(r.Inspect != nil, r.Inspect).
-		sub(r.Settings != nil, r.Settings).
 		sub(r.Wall != nil, r.Wall)
 	v = checkSSHSlice(v, r.Artifacts, MaxViewListLimit)
 	v = checkSSHSlice(v, r.Tabs, MaxWebBrowserTabs)

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+
+	"plume/internal/ui/engines/pluginsurface"
 )
 
 // ApplyEvent 统一消费 terminal_session.* 与宿主推送事件，返回是否需拉取权威快照及需刷新的 SFTP 连接 ID。
@@ -66,6 +68,9 @@ func (ws *sshWorkspace) ApplyEvent(topic string, payload json.RawMessage) (needS
 	}
 	if ev.MetricsPaused != nil {
 		ws.SetMetricsPaused(*ev.MetricsPaused)
+	}
+	if ev.PinnedHostIDs != nil || ev.CollapsedGroups != nil {
+		ws.ApplyUIPrefsEvent(ev.PinnedHostIDs, ev.CollapsedGroups, ev.UIPrefsVersion)
 	}
 	if ev.SFTPRefresh {
 		sftpRefreshConnID = firstNonEmpty(ev.ConnectionID, ws.activeConnID)
@@ -195,4 +200,80 @@ func (ws *sshWorkspace) ReportError(msg string) {
 	if trimmed := strings.TrimSpace(msg); ws.errorSig.Peek() != trimmed {
 		ws.errorSig.Set(trimmed)
 	}
+}
+
+func (ws *sshWorkspace) IsHostPinned(hostID string) bool {
+	_ = ws.uiPrefsRev.Get()
+	return ws.pinnedHosts[strings.TrimSpace(hostID)]
+}
+
+func (ws *sshWorkspace) IsGroupCollapsed(key string) bool {
+	_ = ws.uiPrefsRev.Get()
+	return ws.collapsedGroups[key]
+}
+
+func (ws *sshWorkspace) SetGroupCollapsedLocal(key string, collapsed bool) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return
+	}
+	if collapsed {
+		ws.collapsedGroups[k] = true
+	} else {
+		delete(ws.collapsedGroups, k)
+	}
+	ws.saveCacheSnapshot()
+	bumpRev(ws.uiPrefsRev)
+}
+
+func (ws *sshWorkspace) ApplyUIPrefs(pinned, collapsed []string, version uint64, invalidateReads bool) {
+	if version > 0 {
+		if version < ws.uiPrefsVer {
+			return
+		}
+		ws.uiPrefsVer = version
+	}
+	// 收到事件或写操作权威结果时递增读世代，丢弃早先在途的只读 get 响应。
+	if invalidateReads {
+		ws.uiPrefsGen++
+	}
+	ws.pinnedHosts = sliceToSet(pinned)
+	ws.collapsedGroups = sliceToSet(collapsed)
+	ws.saveCacheSnapshot()
+	bumpRev(ws.uiPrefsRev)
+}
+
+func (ws *sshWorkspace) ApplyUIPrefsEvent(pinned, collapsed *[]string, version uint64) {
+	if version > 0 {
+		if version < ws.uiPrefsVer {
+			return
+		}
+		ws.uiPrefsVer = version
+	}
+	ws.uiPrefsGen++
+	if pinned != nil {
+		ws.pinnedHosts = sliceToSet(*pinned)
+	}
+	if collapsed != nil {
+		ws.collapsedGroups = sliceToSet(*collapsed)
+	}
+	ws.saveCacheSnapshot()
+	bumpRev(ws.uiPrefsRev)
+}
+
+func (ws *sshWorkspace) loadUIPrefs(v pluginsurface.View) {
+	if ws.refs <= 0 || v.Call == nil {
+		return
+	}
+	ws.uiPrefsGen++
+	gen := ws.uiPrefsGen
+	callRPC(v, rpcMethodSSHUIPrefs, sshUIPrefsRequest{Op: "get"}, func(raw json.RawMessage, err error) {
+		if ws.refs <= 0 || ws.uiPrefsGen != gen || err != nil {
+			return
+		}
+		var resp sshUIPrefsResponse
+		if decodeJSON(raw, &resp) {
+			ws.ApplyUIPrefs(resp.PinnedHostIDs, resp.CollapsedGroups, resp.Version, false)
+		}
+	})
 }

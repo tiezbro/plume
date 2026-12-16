@@ -387,7 +387,7 @@ func TestStartupNoNetworkAndToolsAndModelContext(t *testing.T) {
 						{
 							ID: "host-1", Name: "prod-web-01", Group: "prod",
 							Address: "198.51.100.10", Port: 22, User: "ops",
-							HasPassword: true, Favorite: true, Fingerprint: "SHA256:prodkey01",
+							HasPassword: true, Fingerprint: "SHA256:prodkey01",
 						},
 					},
 					Groups: []string{"prod"},

@@ -50,6 +50,12 @@ type sshPlugin struct {
 	// pubMu 串行化 revision 单调递增与 ui.publish 发送，避免与 mu 嵌套持锁。
 	pubMu sync.Mutex
 	revs  map[string]uint64
+
+	// uiPrefsMu 串行化插件私有 KV（ssh.ui_prefs.v1）的读写，绝不与 mu 或 pubMu 嵌套持锁。
+	uiPrefsMu     sync.Mutex
+	uiPrefs       sshUIPrefs
+	uiPrefsLoaded bool
+	uiPrefsVer    uint64
 }
 
 // NewServer 构造发行身份参数化的 SSH 运维台纯契约插件服务端与对应 v2.2 清单。
@@ -96,8 +102,9 @@ func (p *sshPlugin) handleStarted(ctx context.Context, host *pluginsdk.Host) {
 	p.readyOnce.Do(func() {
 		defer close(p.readyCh)
 
-		// 启动期仅从插件 KV 恢复轻量偏好设置，绝不触发任何 SSH 网络连接或主机扫描。
+		// 启动期仅从插件 KV 恢复轻量偏好设置与界面偏好，绝不触发任何 SSH 网络连接或主机扫描。
 		cfg := loadSettings(ctx, host)
+		p.preloadUIPrefs(ctx, host)
 
 		p.mu.Lock()
 		p.host = host

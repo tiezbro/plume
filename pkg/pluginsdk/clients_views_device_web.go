@@ -162,9 +162,6 @@ func normalizeWebBrowserTabs(out *pluginapi.WebBrowserTabsResponse) {
 }
 
 func normalizeWebBrowserSettings(out *pluginapi.WebBrowserSettingsResponse) {
-	if out.Settings.Bookmarks == nil {
-		out.Settings.Bookmarks = []pluginapi.BrowserBookmarkView{}
-	}
 	if out.Settings.ChromeProfiles == nil {
 		out.Settings.ChromeProfiles = []pluginapi.BrowserChromeProfileView{}
 	}
@@ -179,14 +176,6 @@ func normalizeWebSurfaceState(out *pluginapi.WebSurfaceStateResponse) {
 	}
 	if out.Approvals == nil {
 		out.Approvals = []pluginapi.WebSurfaceApprovalView{}
-	}
-	if out.Settings != nil {
-		if out.Settings.Bookmarks == nil {
-			out.Settings.Bookmarks = []pluginapi.BrowserBookmarkView{}
-		}
-		if out.Settings.ChromeProfiles == nil {
-			out.Settings.ChromeProfiles = []pluginapi.BrowserChromeProfileView{}
-		}
 	}
 }
 
@@ -334,7 +323,7 @@ func (c *WebBrowserClient) Screenshot(
 	)
 }
 
-// Settings 读写受控浏览器配置、管理书签与触发脱敏 Chrome Cookie 同步（web.browser/settings）。
+// Settings 读写受控浏览器配置与触发脱敏 Chrome Cookie 同步（web.browser/settings）。
 func (c *WebBrowserClient) Settings(
 	ctx context.Context,
 	req pluginapi.WebBrowserSettingsRequest,

@@ -27,6 +27,7 @@ import (
 	viewspreview "plume/internal/app/state/extensions/views/web/preview"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
+	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	opsusage "plume/internal/plugin/builtin/ops/usage"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
@@ -132,7 +133,11 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 		return a.webHost.Load()
 	}
 	svc.BrowserManager().SetSessionPoolResolver(func(sid string) (string, deskweb.AgentActor) {
-		return turnhost.ResolveBrowserWorkspacePool(&a.App, sid)
+		var store *session.Store
+		if a.RT != nil && a.RT.Data != nil {
+			store = a.RT.Data.Store
+		}
+		return turnhost.ResolveBrowserWorkspacePool(store, sid)
 	})
 	svc.BrowserManager().SetOnActivityChange(a.panels.browserCtrl.NotifyLocal)
 	deskweb.BindActiveService(svc)
@@ -148,7 +153,7 @@ func (a *app) onBrowserPageMeta(sessionID, tabID string) {
 	if a.RT != nil {
 		a.RT.PostUI(func() {
 			if a.isPluginEnabled(webbrowser.PluginID) && turnhost.ShouldNotifyBrowserPanelMeta(
-				&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(),
+				a.ActiveSessionID(), a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(),
 				a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID), sessionID, tabID,
 			) {
 				a.Signals.Notify(kit.DomainPanel)
@@ -558,7 +563,7 @@ func (a *app) revealBrowserPanelPolite(sessionID string) {
 	if a == nil || !a.isPluginEnabled(webbrowser.PluginID) {
 		return
 	}
-	turnhost.RevealBrowserPanelForAgent(&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(),
+	turnhost.RevealBrowserPanelForAgent(a.ActiveSessionID(), func() { a.Signals.Notify(kit.DomainPanel) }, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(),
 		a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID), sessionID, a.openBrowserPanel)
 }
 
@@ -641,7 +646,7 @@ func (a *app) cleanupPanelTab(tabID int, kind string) {
 		turnhost.CleanupSubagentPanelTab(&a.App, a.panelCtrl, a.panels.subagentTabs, tabID)
 	}
 	if kind == a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID) {
-		turnhost.CleanupBrowserPanelTab(&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(), kind, tabID)
+		turnhost.CleanupBrowserPanelTab(a.ActiveSessionID(), a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(), kind, tabID)
 	}
 	if a.extUI != nil {
 		a.extUI.CleanupPanelTab(tabID, kind)

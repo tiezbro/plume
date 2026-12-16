@@ -262,7 +262,7 @@ func (h *capextWebHost) BrowserTabs(ctx context.Context, lease capext.WebLease, 
 		active = &cp
 	}
 	return pluginapi.WebBrowserTabsResponse{
-		Tabs: tabs, ActiveTab: active, ClosedID: closedID, MaxTabs: deskweb.MaxTabsPerSession, AgentLock: toAPIAgentLock(mgr.AgentLock(poolSID)),
+		Tabs: tabs, ActiveTab: active, ClosedID: closedID, MaxTabs: deskweb.MaxTabsPerSession, AgentLock: turnhost.ToAPIAgentLock(mgr.AgentLock(poolSID)),
 	}, nil
 }
 
@@ -337,7 +337,7 @@ func (h *capextWebHost) BrowserSettings(ctx context.Context, _ capext.WebLease, 
 	if svc == nil {
 		return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebHostClosed
 	}
-	if (req.Op == "update" && req.Settings == nil) || (req.Op == "add_bookmark" && req.Bookmark == nil) {
+	if req.Op == "update" && req.Settings == nil {
 		return pluginapi.WebBrowserSettingsResponse{}, capext.ErrWebInvalidArgument
 	}
 	var spawn func(func())

@@ -88,7 +88,6 @@ const (
 	topicDisconnected     = "terminal_session.disconnected"
 	topicHostSaved        = "terminal_session.host_saved"
 	topicHostRemoved      = "terminal_session.host_removed"
-	topicHostUpdated      = "terminal_session.host_updated"
 	topicHostKeyUnknown   = "terminal_session.host_key_unknown"
 	topicHostKeyTrusted   = "terminal_session.host_key_trusted"
 	topicHostsImported    = "terminal_session.hosts_imported"
@@ -99,10 +98,13 @@ const (
 	topicVisibility       = "terminal_session.visibility"
 	topicFocusSession     = "terminal_session.focus_session"
 	topicRefresh          = "terminal_session.refresh"
+	topicUIPrefsUpdated   = "ssh.ui_prefs_updated"
 	topicHostApprovals    = "approvals"
 	topicHostMetrics      = "metrics"
 	topicHostTransfer     = "transfer"
 	topicHostDisconnected = "disconnected"
+
+	rpcMethodSSHUIPrefs = "ssh.ui_prefs"
 
 	actionSelectSession = "select_session"
 	actionFocusSession  = "focus_session"
@@ -140,6 +142,44 @@ type sshPublishEvent struct {
 	MetricsPaused            *bool                             `json:"metricsPaused,omitempty"`
 	SFTPRefresh              bool                              `json:"sftpRefresh,omitempty"`
 	Refresh                  bool                              `json:"refresh,omitempty"`
+	UIPrefsVersion           uint64                            `json:"version,omitempty"`
+	PinnedHostIDs            *[]string                         `json:"pinnedHostIds,omitempty"`
+	CollapsedGroups          *[]string                         `json:"collapsedGroups,omitempty"`
+}
+
+type sshUIPrefsRequest struct {
+	Op        string `json:"op"`
+	HostID    string `json:"hostId,omitempty"`
+	Pinned    *bool  `json:"pinned,omitempty"`
+	GroupKey  string `json:"groupKey,omitempty"`
+	Collapsed *bool  `json:"collapsed,omitempty"`
+}
+
+type sshUIPrefsResponse struct {
+	Version         uint64   `json:"version,omitempty"`
+	PinnedHostIDs   []string `json:"pinnedHostIds"`
+	CollapsedGroups []string `json:"collapsedGroups"`
+}
+
+func sliceToSet(vals []string) map[string]bool {
+	out := make(map[string]bool, len(vals))
+	for _, raw := range vals {
+		if k := strings.TrimSpace(raw); k != "" {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func setToSlice(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for k, ok := range set {
+		if ok && strings.TrimSpace(k) != "" {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func decodeJSON(raw json.RawMessage, out any) bool {

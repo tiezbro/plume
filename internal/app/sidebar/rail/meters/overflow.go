@@ -10,7 +10,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/primitive"
@@ -19,7 +19,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func (a *view) buildTopRightMeterOverflowButton(r ui.Reader[theme.Palette], keyPrefix string, hidden []state.RailMeterItem) ui.Element {
+func (a *view) buildTopRightMeterOverflowButton(r ui.Reader[theme.Palette], keyPrefix string, hidden []stateplugins.RailMeterItem) ui.Element {
 	rm := a.meter
 	hiddenLen := len(hidden)
 	isActive := func() bool {
@@ -94,7 +94,7 @@ func (a *view) buildTopRightMeterOverflowButton(r ui.Reader[theme.Palette], keyP
 }
 
 // overflowMeterAlertColor 检查被折叠的用量环是否存在低余量预警（<=25%）或降级告警，用于 `···` 右上角微状态点提示。
-func overflowMeterAlertColor(items []state.RailMeterItem, p theme.Palette) (s.Color, bool) {
+func overflowMeterAlertColor(items []stateplugins.RailMeterItem, p theme.Palette) (s.Color, bool) {
 	lowest := 101.0
 	hasWarningNotice := false
 	for _, it := range items {
@@ -121,7 +121,7 @@ func overflowMeterAlertColor(items []state.RailMeterItem, p theme.Palette) (s.Co
 
 func (a *view) buildRailMeterOverflowPopover(
 	r ui.Reader[theme.Palette],
-	items []state.RailMeterItem,
+	items []stateplugins.RailMeterItem,
 	placement overlay.PopoverPlacement,
 	align overlay.PopoverAlign,
 ) {
@@ -173,7 +173,7 @@ func (a *view) buildRailMeterOverflowPopover(
 	})
 }
 
-func (a *view) buildOverflowMeterHeader(r ui.Reader[theme.Palette], hidden []state.RailMeterItem) {
+func (a *view) buildOverflowMeterHeader(r ui.Reader[theme.Palette], hidden []stateplugins.RailMeterItem) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	hasAnyRefresh := false
@@ -212,7 +212,7 @@ func (a *view) buildOverflowMeterHeader(r ui.Reader[theme.Palette], hidden []sta
 	})
 }
 
-func (a *view) buildOverflowMeterBody(r ui.Reader[theme.Palette], hidden []state.RailMeterItem) {
+func (a *view) buildOverflowMeterBody(r ui.Reader[theme.Palette], hidden []stateplugins.RailMeterItem) {
 	ui.Column().Key("rail-meter-ovf-body").Style(
 		s.Width(s.Fill), s.Padding(6, 6, 8, 6), s.Gap(4),
 	).Children(func() {
@@ -222,7 +222,7 @@ func (a *view) buildOverflowMeterBody(r ui.Reader[theme.Palette], hidden []state
 	})
 }
 
-func (a *view) buildOverflowMeterRow(r ui.Reader[theme.Palette], item state.RailMeterItem) {
+func (a *view) buildOverflowMeterRow(r ui.Reader[theme.Palette], item stateplugins.RailMeterItem) {
 	key := "rail-meter-ovf-row-" + item.ID
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -325,7 +325,7 @@ func (a *view) buildOverflowMeterRow(r ui.Reader[theme.Palette], item state.Rail
 	})
 }
 
-func buildOverflowMeterSummaryLine(r ui.Reader[theme.Palette], item state.RailMeterItem) {
+func buildOverflowMeterSummaryLine(r ui.Reader[theme.Palette], item stateplugins.RailMeterItem) {
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	if len(item.Rings) > 0 {

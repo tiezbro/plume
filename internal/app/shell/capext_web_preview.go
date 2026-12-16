@@ -18,6 +18,7 @@ import (
 	"plume/internal/app/shell/turnctl"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
@@ -421,9 +422,6 @@ func fromAPITweakSchema(s pluginapi.PreviewTweakSchema) deskweb.TweakSchema {
 func toAPIBrowserTab(info deskweb.TabInfo, h deskweb.BrowserPageHandle) pluginapi.BrowserTabView {
 	return turnhost.ToAPIBrowserTab(info, h)
 }
-func toAPIAgentLock(st deskweb.AgentLockState) *pluginapi.BrowserAgentLockView {
-	return turnhost.ToAPIAgentLock(st)
-}
 
 func toAPIBrowserOpenResp(info deskweb.TabInfo, h deskweb.BrowserPageHandle, snap deskweb.PageSnapshot) pluginapi.WebBrowserOpenResponse {
 	tv := turnhost.ToAPIBrowserTab(info, h)
@@ -478,10 +476,6 @@ func buildActFailResp(
 }
 
 func toAPIBrowserSettings(st deskweb.BrowserSettings, syncSt deskweb.ChromeSyncStatus, profiles []deskweb.ChromeProfileInfo) pluginapi.BrowserSettingsView {
-	bms := make([]pluginapi.BrowserBookmarkView, 0, len(st.Bookmarks))
-	for _, b := range st.Bookmarks {
-		bms = append(bms, pluginapi.BrowserBookmarkView{ID: b.ID, Title: b.Title, URL: b.URL})
-	}
 	profs := make([]pluginapi.BrowserChromeProfileView, 0, len(profiles))
 	for _, p := range profiles {
 		profs = append(profs, pluginapi.BrowserChromeProfileView{Dir: p.Dir, DisplayName: p.DisplayName, Active: p.Active, HasCookies: p.CookiesPath != ""})
@@ -492,7 +486,7 @@ func toAPIBrowserSettings(st deskweb.BrowserSettings, syncSt deskweb.ChromeSyncS
 	}
 	return pluginapi.BrowserSettingsView{
 		DefaultOpenLinks: st.DefaultOpenLinks, DefaultZoom: st.DefaultZoom, SearchEngine: st.SearchEngine,
-		CustomSearchURL: st.CustomSearchURL, Bookmarks: bms, ChromeCookieSync: st.ChromeCookieSync,
+		CustomSearchURL: st.CustomSearchURL, ChromeCookieSync: st.ChromeCookieSync,
 		ChromeSyncConfirmed: st.ChromeSyncConfirmed, ChromeProfile: st.ChromeProfile, ChromeProfiles: profs,
 		ChromeSyncStatus: &pluginapi.BrowserChromeSyncStatusView{
 			Supported: syncSt.Supported, Enabled: syncSt.Enabled, NeedsFDA: syncSt.NeedsFDA,
@@ -529,7 +523,7 @@ func (a *app) isWebSessionReadOnly(sessionID string) bool {
 	defer cancel()
 	if a.RT.Data != nil && a.RT.Data.Store != nil {
 		sess, err := a.RT.Data.Store.Get(ctx, sid)
-		if err != nil || sess.Archived || sess.IsChild() || sess.IsSubsession() {
+		if err != nil || isWebSessionSummaryReadOnly(sess) {
 			return true
 		}
 		rec, cErr := a.RT.Data.Store.Context(ctx, sid)
@@ -548,9 +542,13 @@ func (a *app) isWebSessionReadOnly(sessionID string) bool {
 	return readOnly
 }
 
+func isWebSessionSummaryReadOnly(sum session.Summary) bool {
+	return sum.Archived || sum.IsChild() || sum.IsSubsession()
+}
+
 func (a *app) isSessionReadOnlyOnUI(sessionID string) bool {
 	return slices.ContainsFunc(a.Sessions, func(sum session.Summary) bool {
-		return sum.ID == sessionID && (sum.Archived || sum.IsChild() || sum.IsSubsession())
+		return sum.ID == sessionID && isWebSessionSummaryReadOnly(sum)
 	})
 }
 
@@ -560,7 +558,7 @@ func (a *app) sendWebPreviewMessage(ctx context.Context, sessionID, text string)
 		return deskweb.ErrSendReadOnly
 	}
 	if a.RT.Data != nil && a.RT.Data.Store != nil {
-		if sess, err := a.RT.Data.Store.Get(ctx, sid); err == nil && (sess.Archived || sess.IsChild() || sess.IsSubsession()) {
+		if sess, err := a.RT.Data.Store.Get(ctx, sid); err == nil && isWebSessionSummaryReadOnly(sess) {
 			return deskweb.ErrSendReadOnly
 		}
 	}
@@ -613,7 +611,7 @@ func (a *app) callWebUISync(fn func()) {
 
 func (a *app) adoptDraftPanel(newSID string) {
 	a.panelCtrl.AdoptDraft(newSID)
-	turnhost.MigrateDraftBrowserSession(&a.App, a.panels.browserCtrl, a.webHost.Load(), "", newSID)
+	turnhost.MigrateDraftBrowserSession(func() { a.Signals.Notify(kit.DomainPanel) }, a.panels.browserCtrl, a.webHost.Load(), "", newSID)
 }
 
 func (a *app) snapshotBrowserPanelContext(sessionID string) []turnctl.BrowserPanelTabSnapshot {

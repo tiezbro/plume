@@ -1498,12 +1498,20 @@ func main() {
 				User:     "ops",
 				Password: portabilityTestSSHPassword,
 				Tags:     []string{"loopback", "portability"},
-				Favorite: true,
 				Notes:    "Loopback SSH fixture (doc ref 198.51.100.10)",
 			},
 		)
 		if savedHost.ID == "" || !savedHost.HasPassword {
 			t.Fatalf("unexpected saved loopback host: %+v", savedHost)
+		}
+		// 通过 plume.ssh 私有 KV RPC 置顶主机，验证零公共协议依赖。
+		pinArgs, _ := json.Marshal(map[string]any{"op": "toggle_pin", "hostId": savedHost.ID})
+		pinResp, pinErr := rt.InvokeUIRPC(ctx, opsssh.PluginID, pageGen, 1, pluginapi.UIRPCRequest{
+			SurfaceID: opsssh.RailPageID, SessionID: testSessID, Method: "ssh.ui_prefs", Args: pinArgs,
+		})
+		e2eMust(t, pinErr, "ssh.ui_prefs toggle_pin")
+		if !strings.Contains(string(pinResp.Result), savedHost.ID) {
+			t.Fatalf("expected pinned hostId %s in ssh.ui_prefs result, got %s", savedHost.ID, string(pinResp.Result))
 		}
 		rawSaved, err := json.Marshal(savedHost)
 		e2eMust(t, err, "marshal saved host view")
