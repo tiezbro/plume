@@ -16,6 +16,23 @@ import (
 )
 
 var aboutEmbeddedNotes = map[string]string{
+	"0.3.4": `<!-- lang:zh-Hans -->
+### 更新胶囊与顶栏布局优化
+- **自然宽度与紧凑文案**：取消顶栏更新胶囊的固定底宽，改为由图标与文字自然撑开并保持右缘贴齐；下载态文案升级为「下载中 65%」，搭配等宽数字彻底消除左右大片空白与刷新抖动。
+- **右侧面板展开跟随主区**：macOS 下展开或拖拽右侧面板时，更新胶囊平滑跟随主对话区顶行最右端并停在竖直分隔线紧左侧，完整释放面板标签栏空间；面板最大化时自动回落至右上角开关紧左侧，布局变化时自动收起已展开浮层且不再误触发重开冷却。
+
+### SSH 主机导入修复
+- **修复导入本机 ~/.ssh/config 无反应**：修复结构化导入误跳过无明文密码主机（auto / key / agent）与漏传认证方式、私钥路径、口令及跳板机字段的问题，并补齐公式注入校验。
+- **完善反馈与清理重复按钮**：接通宿主 Toast 提示与防连点状态，导入成功、无新主机、跳过或报错均给出清晰反馈（同步修复工作区错误未渲染的问题）；移除 SSH 侧栏空状态中多余的第二个「导入本机 ~/.ssh/config」按钮。
+
+<!-- lang:en -->
+### Update Pill & Top-Bar Polish
+- **Natural width & compact copy**: Removed the fixed minimum width on the header update pill so it hugs its icon and text cleanly while staying right-aligned. Downloading now reads **Updating 65%** with tabular numerals, eliminating excess blank padding and jitter.
+- **Follows main stage when panel opens**: On macOS, opening or resizing the right panel keeps the pill anchored to the trailing edge of the main chat top bar right beside the vertical divider, freeing panel tab space. Maximizing moves it back beside the toggle button, and open popovers dismiss without reopen cooldown.
+
+### SSH Config Import Fixes
+- **Fixed silent ~/.ssh/config import**: Stopped skipping passwordless hosts (auto / key / agent) during structured import, preserved auth type, key path, passphrase, and jump host fields, and extended formula-injection checks.
+- **Clear feedback & cleaner empty state**: Wired toast feedback and double-click guards for import success, empty/skipped results, and errors (surfacing previously hidden workspace errors), and removed the duplicate **Import local ~/.ssh/config** button from the empty sidebar state.`,
 	"0.3.3": `<!-- lang:zh-Hans -->
 ### 更新交互与视觉精简
 - **唯一更新入口**：移除侧栏左下角重复的「应用更新」圆钮，统一收敛至顶栏右上角更新胶囊与「设置 › 关于」。
@@ -131,7 +148,7 @@ func CurrentVersionAboutNotes(version, locale string) string {
 	clean := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	raw := aboutEmbeddedNotes[clean]
 	if raw == "" {
-		raw = aboutEmbeddedNotes["0.3.3"]
+		raw = aboutEmbeddedNotes["0.3.4"]
 	}
 	return SelectAboutReleaseNotes(raw, locale)
 }

@@ -22,11 +22,17 @@ func (st *sidebarState) buildOpsBar() {
 
 	ui.Column().Key(kp+"ssh-left-actions").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		ui.Row().Key(kp+"ssh-left-actions-row1").Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
-			st.buildOpsButton(kp+"ssh-batch-open-btn", batchLbl, icons.Terminal, func() { st.ws.RequestBatchModal() })
-			st.buildOpsButton(kp+"ssh-import-xlsx-btn", importLbl, icons.FileSpreadsheet, func() { st.ws.RequestImportModal() })
+			st.buildOpsButton(kp+"ssh-batch-open-btn", batchLbl, icons.Terminal, nil, func() { st.ws.RequestBatchModal() })
+			st.buildOpsButton(kp+"ssh-import-xlsx-btn", importLbl, icons.FileSpreadsheet, nil, func() { st.ws.RequestImportModal() })
 		})
 		ui.Row().Key(kp+"ssh-left-actions-row2").Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
-			st.buildOpsButton(kp+"ssh-import-config-btn", cfgLbl, icons.FileCode, func() { st.importLocalSSHConfig() })
+			st.buildOpsButton(
+				kp+"ssh-import-config-btn",
+				cfgLbl,
+				icons.FileCode,
+				st.importingConfigSig.Get,
+				st.importLocalSSHConfig,
+			)
 			action.IconButton(action.IconSpec{
 				Key:              kp + "ssh-export-tpl-btn",
 				Icon:             icons.Download,
@@ -53,7 +59,7 @@ func (st *sidebarState) buildOpsBar() {
 	})
 }
 
-func (st *sidebarState) buildOpsButton(key string, labelFn func() string, icon *ui.SVG, onClick func()) {
+func (st *sidebarState) buildOpsButton(key string, labelFn func() string, icon *ui.SVG, disabled func() bool, onClick func()) {
 	r := theme.Reader()
 	primitive.ClickableBox(primitive.ClickableBoxSpec{
 		Key:              key,
@@ -64,6 +70,7 @@ func (st *sidebarState) buildOpsButton(key string, labelFn func() string, icon *
 		Radius:           primitive.RadiusBtn,
 		Height:           28,
 		Padding:          s.Padding(0, 6),
+		Disabled:         disabled,
 		ExtraStyle: []s.Attr{
 			s.Grow(1), s.MinWidth(0),
 			s.Dynamic(func() s.Attr {

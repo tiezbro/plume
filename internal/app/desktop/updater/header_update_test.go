@@ -55,13 +55,15 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 
-	if w := HeaderUpdatePillReservedWidth(a); w != 0 {
-		t.Fatalf("无更新时顶栏预留宽度必须为 0，got=%v", w)
+	if HasHeaderUpdatePill(a) {
+		t.Fatal("无更新时顶栏更新胶囊应保持隐藏")
 	}
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		BuildHeaderUpdatePillAt(a, nil, 8, 46)
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(8, 46, 0, 0)).Children(func() {
+			BuildHeaderUpdatePill(a, nil, 0)
+		})
 		ui.Show(func() bool {
 			a.Signals.Watch(kit.DomainOverlays)
 			return IsHeaderUpdatePopoverOpen(a)
@@ -91,8 +93,8 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	}
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	if w := HeaderUpdatePillReservedWidth(a); w <= 0 {
-		t.Fatalf("Available 态应预留正向避让宽度，got=%v", w)
+	if !HasHeaderUpdatePill(a) {
+		t.Fatal("Available 态应允许渲染顶栏更新胶囊")
 	}
 	availRect, okAvail := tester.Find("更新 v0.4.0")
 	if !okAvail {
@@ -153,16 +155,21 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	drainUI()
 	tester.Frame()
 
-	// 2. 五态切换及极限百分比：胶囊宽度保持严格恒定（零伸缩抖动），且极限长数字进度严格单行不折行。
-	assertSamePillWidth := func(stage string, label string) {
+	// 2. 五态切换及百分比变化：胶囊由内容自然撑开（无硬锁宽导致大片空白）、右缘贴齐不漂移，两位数字等宽零抖动。
+	anchorRight := availRect.X + availRect.W
+	assertNaturalPill := func(stage, label string, minW, maxW float32) ui.Rect {
 		t.Helper()
 		if !tester.HasText(label) {
 			t.Fatalf("%s 态未渲染胶囊文案 %q，texts=%q", stage, label, tester.Texts())
 		}
 		r := a.Host.Upd.HeaderBtnHandle.Bounds()
-		if math.Abs(float64(r.W-availRect.W)) > 0.5 || math.Abs(float64(r.X-availRect.X)) > 0.5 || math.Abs(float64(r.H-availRect.H)) > 0.5 {
-			t.Fatalf("%s 态胶囊宽度/位置发生伸缩抖动：avail=%+v got=%+v", stage, availRect, r)
+		if r.W < minW || r.W > maxW || math.Abs(float64(r.H-availRect.H)) > 0.5 {
+			t.Fatalf("%s 态胶囊自然宽度/高度异常：got=%+v wantW=[%.0f,%.0f]", stage, r, minW, maxW)
 		}
+		if math.Abs(float64((r.X+r.W)-anchorRight)) > 0.5 {
+			t.Fatalf("%s 态胶囊右缘应贴齐不晃动：wantRight=%.1f got=%+v", stage, anchorRight, r)
+		}
+		return r
 	}
 	a.Host.Upd.Status = state.UpdateDownloading
 	a.Host.Upd.Downloaded = 2 * 1024 * 1024
@@ -171,9 +178,15 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	a.Host.Upd.HeaderPopoverOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	assertSamePillWidth("Downloading-50%", "50%")
+	r50 := assertNaturalPill("Downloading-50%", "下载中 50%", 68, 120)
 	if !tester.HasText("暂停") || !tester.HasText("50% · 2.0/4.0 MB · 1.2 MB/s") {
 		t.Fatalf("Downloading 态浮层应显示紧凑单行进度和暂停按钮，texts=%q", tester.Texts())
+	}
+	a.Host.Upd.Downloaded = 356 * 1024 * 1024 / 100
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	if r89 := assertNaturalPill("Downloading-89%", "下载中 89%", 68, 120); math.Abs(float64(r89.W-r50.W)) > 0.5 {
+		t.Fatalf("等宽数字下 50%% 与 89%% 宽度不得抖动：r50=%+v r89=%+v", r50, r89)
 	}
 
 	// 极限长数字：中/英双语下均严格单行（高度 <= 22px）且不与右侧按钮重叠。
@@ -207,7 +220,7 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	a.Host.Upd.Total = 4 * 1024 * 1024
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	assertSamePillWidth("Paused-50%", "已暂停 50%")
+	assertNaturalPill("Paused-50%", "已暂停 50%", 68, 120)
 	if !tester.HasText("已暂停 · 50%") || !tester.HasText("继续") {
 		t.Fatalf("Paused 态浮层应显示紧凑已暂停文案与继续按钮，texts=%q", tester.Texts())
 	}
@@ -215,13 +228,13 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	a.Host.Upd.Status = state.UpdateReady
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	assertSamePillWidth("Ready", "重启后更新")
+	assertNaturalPill("Ready", "重启后更新", 68, 120)
 
 	a.Host.Upd.Status = state.UpdateError
 	a.Host.Upd.ErrText = "网络超时"
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	assertSamePillWidth("Error", "更新失败")
+	assertNaturalPill("Error", "更新失败", 58, 108)
 	assertNoReactiveViolations(t, tester)
 }
 
@@ -362,7 +375,9 @@ func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
 	tester := ui.NewTester(func() {
 		theme.Bind(ui.NewSignal(p))
 		ui.Current().Root().Style(s.Background(p.Shell))
-		BuildHeaderUpdatePillAt(a, nil, 8, 46)
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Padding(8, 46, 0, 0)).Children(func() {
+			BuildHeaderUpdatePill(a, nil, 0)
+		})
 		ui.Show(func() bool {
 			a.Signals.Watch(kit.DomainOverlays)
 			return IsHeaderUpdatePopoverOpen(a)
@@ -380,8 +395,8 @@ func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
 	}
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	if w := HeaderUpdatePillReservedWidth(a); w != 0 {
-		t.Fatalf("无已知新版本的静默检查失败不应占位，got=%v", w)
+	if HasHeaderUpdatePill(a) {
+		t.Fatal("无已知新版本的静默检查失败不应展示顶栏胶囊")
 	}
 	if tester.HasText("更新失败") {
 		t.Fatalf("无已知新版本的静默检查失败不应渲染顶栏胶囊，texts=%q", tester.Texts())
@@ -449,8 +464,8 @@ func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 
-	if w := HeaderUpdatePillReservedWidth(a); w <= 0 {
-		t.Fatalf("已发现新版本进入 UpdateError 时应保留正向占位宽，got=%v", w)
+	if !HasHeaderUpdatePill(a) {
+		t.Fatal("已发现新版本进入 UpdateError 时应展示错误胶囊")
 	}
 	if !tester.HasText("更新失败") || !tester.HasText("unexpected EOF while downloading patch") || !tester.HasText("重试") {
 		t.Fatalf("UpdateError 态应渲染错误胶囊、错误框与重试按钮，texts=%q", tester.Texts())

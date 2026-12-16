@@ -171,15 +171,21 @@ func TestSidebarSingleColumnTreeSectionsCollapseAndNoDuplicateColumn(t *testing.
 	if !tt.HasText(mZH.SshHostsEmpty()) {
 		t.Fatalf("空主机库应展示空态提示，texts=%v", tt.Texts())
 	}
-	// 确认顶部「新建主机」胶囊仅出现一次（单列主机树）。
-	addCount := 0
+	// 确认顶部「新建主机」与「导入本机 ~/.ssh/config」均仅出现一次（空态不得重复渲染导入按钮）。
+	addCount, importCfgCount := 0, 0
 	for _, txt := range tt.Texts() {
 		if txt == mZH.SshHostsAdd() {
 			addCount++
 		}
+		if txt == mZH.SshHostImportLocalConfig() {
+			importCfgCount++
+		}
 	}
 	if addCount != 1 {
 		t.Fatalf("单列主机树应仅渲染 1 份「新建主机」入口，实际=%d texts=%v", addCount, tt.Texts())
+	}
+	if importCfgCount != 1 {
+		t.Fatalf("空状态下「导入本机 ~/.ssh/config」仅应保留顶部操作栏 1 份，实际=%d texts=%v", importCfgCount, tt.Texts())
 	}
 
 	// 3. 推送收藏、分组与未分组主机及一条活跃连接，验证分组展示、在线统计 1/1、折叠与展开。

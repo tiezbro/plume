@@ -28,6 +28,7 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 	r := theme.Reader()
 	ws, releaseWS := acquireWorkspace(v)
 	ws.pageMounted = true
+	ws.notifyToast = deps.NotifyToast
 
 	ctrl := newPageCtrl(v, deps, c, ws)
 
@@ -40,6 +41,7 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 			unsub()
 		}
 		ctrl.dispose()
+		ws.notifyToast = nil
 		releaseWS()
 	})
 

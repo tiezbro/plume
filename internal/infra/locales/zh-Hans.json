@@ -9343,7 +9343,7 @@
       }
     }
   },
-  "updaterHeaderDownloading": "{percent}%",
+  "updaterHeaderDownloading": "下载中 {percent}%",
   "@updaterHeaderDownloading": {
     "placeholders": {
       "percent": {

@@ -171,24 +171,19 @@ func BuildUpdateDialog(a *state.App, h *Host) {
 	newView(a, h).buildUpdateDialog()
 }
 
-// HeaderUpdatePillReservedWidth 返回顶栏更新提示胶囊在顶行右侧需要预留的精确稳定宽度（无更新时为 0）。
-func HeaderUpdatePillReservedWidth(a *state.App) float32 {
-	return newView(a, nil).headerUpdatePillReservedWidth()
+// HasHeaderUpdatePill 报告当前是否应在顶栏渲染更新提示胶囊（含已发现新版本后的下载失败重试态）。
+func HasHeaderUpdatePill(a *state.App) bool {
+	return newView(a, nil).hasHeaderUpdatePill()
 }
 
-// HeaderUpdatePillReservedWidthFor 按显式界面语言返回顶栏更新提示胶囊的精确稳定宽度（供响应式布局在切换语言时零误差联动）。
-func HeaderUpdatePillReservedWidthFor(a *state.App, locale string) float32 {
-	return newView(a, nil).headerUpdatePillReservedWidthFor(locale)
-}
-
-// BuildHeaderUpdatePill 在 Windows/Linux 顶栏流式行内渲染克制主题色更新提示胶囊（无更新时零渲染）。
+// BuildHeaderUpdatePill 在顶栏流式行内渲染自然宽度、主题色更新提示胶囊（无更新时零渲染）。
 func BuildHeaderUpdatePill(a *state.App, h *Host, rightMargin float32) {
 	newView(a, h).buildHeaderUpdatePillInline(rightMargin)
 }
 
-// BuildHeaderUpdatePillAt 在 macOS 顶行右上角绝对定位渲染克制主题色更新提示胶囊（无更新时零渲染）。
-func BuildHeaderUpdatePillAt(a *state.App, h *Host, top, right float32) {
-	newView(a, h).buildHeaderUpdatePillAt(top, right)
+// CloseHeaderUpdatePopover 关闭顶栏更新轻盈进度浮层（供面板开关、最大化或拖拽改宽时避免浮层悬空错位，不触发防重开冷却）。
+func CloseHeaderUpdatePopover(a *state.App) {
+	newView(a, nil).closeHeaderUpdatePopoverWithGuard(false)
 }
 
 // IsHeaderUpdatePopoverOpen 报告顶栏更新轻盈进度浮层当前是否处于打开状态。

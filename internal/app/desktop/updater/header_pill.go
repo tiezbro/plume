@@ -1,4 +1,4 @@
-// header_pill.go 渲染主窗口顶栏克制主题色更新提示胶囊（稳定宽度零按压缩放、纯点击展开浮层、悬停仅做色彩与 Tooltip 反馈）。
+// header_pill.go 渲染主窗口顶栏自然宽度、克制主题色更新提示胶囊（零按压缩放、纯点击展开浮层、悬停仅做色彩与 Tooltip 反馈）。
 package updater
 
 import (
@@ -19,45 +19,9 @@ import (
 
 const (
 	headerUpdatePillHeight   float32 = 24
-	headerUpdatePillGap      float32 = 8
 	headerPopoverReopenGuard         = 150 * time.Millisecond
-	headerPillBaseWidthZh    float32 = 112
-	headerPillBaseWidthEn    float32 = 144
-	headerPillMaxWidth       float32 = 160
+	headerPillMaxWidth       float32 = 180
 )
-
-// headerUpdatePillWidth 作为顶栏更新胶囊与顶栏避让留白的唯一宽度事实源：
-// 同一语言与目标版本下五态（发现/下载 0-100%/暂停/就绪/失败）保持恒定宽度，彻底消除状态切换与数字刷新时的伸缩抖动。
-func headerUpdatePillWidth(locale, version string) float32 {
-	verLen := len(strings.TrimPrefix(strings.TrimSpace(version), "v"))
-	if NormalizeReleaseLocale(locale) == LocaleZhHans {
-		verW := float32(verLen)*7 + 76
-		return min(max(headerPillBaseWidthZh, verW), headerPillMaxWidth)
-	}
-	verW := float32(verLen)*7 + 88
-	return min(max(headerPillBaseWidthEn, verW), headerPillMaxWidth)
-}
-
-func (a *view) activeLocaleTag() string {
-	if a.appHost != nil && a.appHost.ChosenLocale != nil {
-		return strings.TrimSpace(a.appHost.ChosenLocale())
-	}
-	return ""
-}
-
-func (a *view) headerUpdatePillReservedWidth() float32 {
-	return a.headerUpdatePillReservedWidthFor(a.activeLocaleTag())
-}
-
-func (a *view) headerUpdatePillReservedWidthFor(locale string) float32 {
-	if a.appHost == nil || !a.hasHeaderUpdatePill() {
-		return 0
-	}
-	if strings.TrimSpace(locale) == "" {
-		locale = a.activeLocaleTag()
-	}
-	return headerUpdatePillWidth(locale, a.appHost.Upd.Version) + headerUpdatePillGap
-}
 
 func (a *view) onHeaderUpdatePillClick() {
 	if a.appHost == nil {
@@ -96,18 +60,6 @@ func (a *view) buildHeaderUpdatePillInline(rightMargin float32) {
 			extra = append(extra, s.Margin(0, rightMargin, 0, 0))
 		}
 		a.buildHeaderUpdatePillCore(extra...)
-	})
-}
-
-func (a *view) buildHeaderUpdatePillAt(top, right float32) {
-	if a.appHost == nil {
-		return
-	}
-	ui.Show(func() bool {
-		a.signals.Watch(kit.DomainOverlays)
-		return a.hasHeaderUpdatePill()
-	}, func() {
-		a.buildHeaderUpdatePillCore(s.Position(s.Absolute), s.Top(top), s.Right(right), s.ZIndex(30))
 	})
 }
 
@@ -213,10 +165,7 @@ func (a *view) buildHeaderUpdatePillCore(hostAttrs ...s.Attr) {
 	}
 
 	styleAttrs := append([]s.Attr{
-		s.Width(func() s.Length {
-			a.signals.Watch(kit.DomainOverlays)
-			return s.Px(headerUpdatePillWidth(localeFn(), a.appHost.Upd.Version))
-		}),
+		s.MaxWidth(headerPillMaxWidth),
 		s.Overflow(s.Clip),
 		s.BorderWidth(1),
 		s.Gap(5),

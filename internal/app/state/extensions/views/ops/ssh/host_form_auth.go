@@ -202,22 +202,52 @@ func (st *sidebarState) runHostFormTest(
 }
 
 func (st *sidebarState) importLocalSSHConfig() {
-	if st.disposed {
+	if st.disposed || st.importingConfigSig.Peek() {
 		return
 	}
+	isEn := st.ctx != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(st.ctx.Locale())), "en")
+	if st.view.Call == nil {
+		msg := "SSH 服务尚未就绪，请稍后重试"
+		if isEn {
+			msg = "SSH service is not ready yet"
+		}
+		st.ws.ReportError(msg)
+		return
+	}
+	st.importingConfigSig.Set(true)
 	callRPC(st.view, pluginapi.TerminalSessionRPCAction, pluginapi.TerminalSessionActionRequest{
 		ActionID: actionImportLocalConfig,
 	}, func(raw json.RawMessage, err error) {
 		if st.disposed {
 			return
 		}
+		st.importingConfigSig.Set(false)
 		if err != nil {
 			st.ws.ReportError(err.Error())
 			return
 		}
 		var resp pluginapi.TerminalSessionActionResponse
-		if decodeJSON(raw, &resp) && resp.Refresh {
+		if !decodeJSON(raw, &resp) {
+			msg := "导入 ~/.ssh/config 返回结果异常"
+			if isEn {
+				msg = "Invalid response while importing ~/.ssh/config"
+			}
+			st.ws.ReportError(msg)
+			return
+		}
+		if !resp.OK {
+			fallback := "导入 ~/.ssh/config 失败"
+			if isEn {
+				fallback = "Failed to import ~/.ssh/config"
+			}
+			st.ws.ReportError(firstNonEmpty(resp.Message, fallback))
+			return
+		}
+		if resp.Refresh {
 			st.loadState()
+		}
+		if msg := strings.TrimSpace(resp.Message); msg != "" {
+			st.ws.NotifyToast(msg, false)
 		}
 	})
 }

@@ -282,14 +282,24 @@ func TestXLSXTemplatePublicPreviewFormulaZipBombAndAuthorizedImport(t *testing.T
 		t.Fatalf("ImportXLSXFromFile 期望导入 1 跳过 3: res=%+v err=%v", commitRes, err)
 	}
 
-	// 结构化行导入：合法行入库、重复与公式行跳过。
+	// 结构化行导入：合法行（含无密码 auto/key/agent）入库且保留 AuthType/KeyPath/Passphrase/ProxyJump，重复、显式 password 缺密码与公式行跳过。
 	structRes, err := svc.ImportStructuredRows(lease, []HostInput{
 		{Name: "struct-ok", Address: "198.51.100.31", Port: 22, User: "ops", Password: "pw1"},
 		{Name: "struct-dup", Address: "198.51.100.31", Port: 22, User: "ops", Password: "pw2"},
 		{Name: "=evil", Address: "198.51.100.32", Port: 22, User: "ops", Password: "pw3"},
+		{Name: "cfg-auto", Address: "198.51.100.33", Port: 2222, User: "ubuntu", AuthType: AuthTypeAuto, KeyPath: "~/.ssh/id_ed25519", Passphrase: "pph", ProxyJump: "bastion", Group: "SSH Config"},
+		{Name: "cfg-key", Address: "198.51.100.34", Port: 22, User: "root", AuthType: AuthTypeKey, KeyPath: "~/.ssh/prod.pem"},
+		{Name: "cfg-agent", Address: "198.51.100.35", Port: 22, User: "deploy", AuthType: AuthTypeAgent},
+		{Name: "pwd-missing", Address: "198.51.100.36", Port: 22, User: "ops", AuthType: AuthTypePassword},
+		{Name: "key-formula", Address: "198.51.100.37", Port: 22, User: "ops", AuthType: AuthTypeKey, KeyPath: "=cmd|calc"},
+		{Name: "jump-formula", Address: "198.51.100.38", Port: 22, User: "ops", AuthType: AuthTypeAuto, ProxyJump: "@evil"},
 	})
-	if err != nil || structRes.Imported != 1 || structRes.Skipped != 2 {
+	if err != nil || structRes.Imported != 4 || structRes.Skipped != 5 {
 		t.Fatalf("ImportStructuredRows 异常: res=%+v err=%v", structRes, err)
+	}
+	autoHost, foundAuto := svc.Store().findSecretHostByNameOrID("cfg-auto")
+	if !foundAuto || autoHost.AuthType != AuthTypeAuto || autoHost.KeyPath != "~/.ssh/id_ed25519" || autoHost.Passphrase != "pph" || autoHost.ProxyJump != "bastion" {
+		t.Fatalf("无密码 ssh config 主机字段未完整落库: found=%v host=%+v", foundAuto, autoHost)
 	}
 
 	// ZIP Bomb（> 16 MiB）拦截验证。

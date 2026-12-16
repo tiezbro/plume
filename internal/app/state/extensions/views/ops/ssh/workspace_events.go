@@ -191,8 +191,28 @@ func (ws *sshWorkspace) RequestRefresh() {
 	bumpRev(ws.refreshReqRev)
 }
 
-func (ws *sshWorkspace) ReportError(msg string) {
+// NotifyToast 通过主页面绑定的宿主轻提示回调向用户展示结果或错误反馈。
+func (ws *sshWorkspace) NotifyToast(msg string, isError bool) {
+	if ws == nil || ws.notifyToast == nil {
+		return
+	}
+	if trimmed := strings.TrimSpace(msg); trimmed != "" {
+		ws.notifyToast(trimmed, isError)
+	}
+}
+
+func (ws *sshWorkspace) setErrorOnly(msg string) {
 	if trimmed := strings.TrimSpace(msg); ws.errorSig.Peek() != trimmed {
 		ws.errorSig.Set(trimmed)
+	}
+}
+
+func (ws *sshWorkspace) ReportError(msg string) {
+	trimmed := strings.TrimSpace(msg)
+	if ws.errorSig.Peek() != trimmed {
+		ws.errorSig.Set(trimmed)
+	}
+	if trimmed != "" {
+		ws.NotifyToast(trimmed, true)
 	}
 }

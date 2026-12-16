@@ -27,11 +27,23 @@ func (a *view) isHeaderUpdatePopoverOpen() bool {
 }
 
 func (a *view) closeHeaderUpdatePopover() {
-	if a.appHost == nil || !a.appHost.Upd.HeaderPopoverOpen {
+	a.closeHeaderUpdatePopoverWithGuard(true)
+}
+
+func (a *view) closeHeaderUpdatePopoverWithGuard(recordClosedAt bool) {
+	if a.appHost == nil {
+		return
+	}
+	if !recordClosedAt {
+		a.appHost.Upd.HeaderPopoverClosedAt = time.Time{}
+	}
+	if !a.appHost.Upd.HeaderPopoverOpen {
 		return
 	}
 	a.appHost.Upd.HeaderPopoverOpen = false
-	a.appHost.Upd.HeaderPopoverClosedAt = time.Now()
+	if recordClosedAt {
+		a.appHost.Upd.HeaderPopoverClosedAt = time.Now()
+	}
 	a.signals.Notify(kit.DomainOverlays)
 }
 

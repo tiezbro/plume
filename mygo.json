@@ -1,7 +1,7 @@
 {
   "name": "Plume",
   "identifier": "ai.plume.app",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "urlSchemes": ["plume"],
   "out": "build",
   "i18n": {

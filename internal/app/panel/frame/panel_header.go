@@ -107,6 +107,7 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 		pal := theme.Reader()
 		topRow := ui.Row().Key("panel-top-row").Style(
 			s.Width(func() s.Length { return s.Px(1 + metricsMemo.Get().innerW) }),
+			s.Padding(func() s.Edges { return s.Pad(0, metricsMemo.Get().rightPad, 0, 0) }),
 			s.NoShrink(true), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
 		)
 		topRow.DrawOver(func(painter *ui.Painter, r ui.Rect) {
@@ -125,8 +126,7 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 		theme.RepaintOn(topRow, pal)
 		topRow.Children(func() {
 			clip := ui.Row().Key("panel-top-clip").Style(
-				s.Width(func() s.Length { return s.Px(metricsMemo.Get().clipW) }),
-				s.NoShrink(true), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
+				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
 				ui.LiveOpacity(func() float32 {
 					m := metricsMemo.Get()
 					if m.panelProgress >= 0.999 {
@@ -142,8 +142,14 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 			)
 			clip.Children(func() {
 				ui.Row().Key("panel-top-inner").Style(
-					s.Width(func() s.Length { return s.Px(metricsMemo.Get().fullClipW) }),
-					s.NoShrink(true), s.Height(s.Fill), s.Align(s.Center),
+					s.Height(s.Fill), s.Align(s.Center),
+					s.Dynamic(func() s.Attr {
+						m := metricsMemo.Get()
+						if live.Trailing != nil && m.panelProgress >= 0.999 {
+							return s.Of(s.Grow(1), s.MinWidth(0))
+						}
+						return s.Of(s.Width(m.fullClipW), s.NoShrink(true))
+					}),
 					s.Padding(func() s.Edges { return s.Pad(0, 0, 0, metricsMemo.Get().leftPad) }),
 				).IgnoreInput(func() bool {
 					_ = c.signals.Watch(kit.DomainPanel)
@@ -152,6 +158,9 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 					c.buildPanelHeaderControls(mode.compact, false, animatingFn)
 				})
 			})
+			if live.Trailing != nil {
+				ui.Row().Key("panel-top-trailing").Style(s.NoShrink(true), s.Height(s.Fill), s.Align(s.Center)).Children(live.Trailing)
+			}
 		})
 	})
 }

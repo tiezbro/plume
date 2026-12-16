@@ -133,7 +133,7 @@ func (ctrl *pageCtrl) setConnectError(hostID, msg string) {
 	if ctrl.connectErrSig.Peek() != trimmed {
 		ctrl.connectErrSig.Set(trimmed)
 	}
-	ctrl.ws.ReportError(trimmed)
+	ctrl.ws.setErrorOnly(trimmed)
 }
 
 func (ctrl *pageCtrl) clearConnectError() {

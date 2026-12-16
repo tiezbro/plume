@@ -66,6 +66,7 @@ type sshWorkspace struct {
 	exportTplReqRev *ui.Signal[uint64]
 	connectReqRev   *ui.Signal[uint64]
 	errorSig        *ui.Signal[string]
+	notifyToast     func(text string, isError bool)
 	cache           *pluginsurface.ViewCache
 	cacheHydrated   bool
 }

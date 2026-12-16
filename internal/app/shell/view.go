@@ -79,6 +79,10 @@ func (vs *shellViewState) stageVeilProgress() float32 {
 }
 func (vs *shellViewState) singleStacked() bool { return vs.geomMemo.Get().slide.SingleStacked }
 func (vs *shellViewState) narrowDrawer() bool  { return vs.layoutMemo.Get().narrowDrawer }
+func (vs *shellViewState) pillInCorner() bool {
+	ls, g := vs.layoutMemo.Get(), vs.geomMemo.Get()
+	return !ls.inStandalonePage && !g.slide.SingleStacked && ls.panelOpen && (g.slide.WantMax || g.slide.MaxProgress > 0.01)
+}
 
 func (a *app) view() {
 	c := ui.Current()
@@ -159,16 +163,12 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		if bar.Left > 0 {
 			navStartX = bar.Left + 10
 		}
-		var updPad float32
-		if !hasHeaderBar {
-			updPad = deskupdater.HeaderUpdatePillReservedWidthFor(&a.App, c.Locale())
-		}
 		return shellLayoutSnap{
 			winW: winW, winH: winH, bar: bar, narrowDrawer: narrowDrawer, inlineSidebarOpen: inlineOpen,
 			sidebarW: sidebarW, maxSidebarW: maxSidebarW, panelW: panelW, minPanelW: minPanelW, maxPanelW: maxPanelW,
 			panelOpen: a.panelCtrl.IsPanelOpen(), wantPanelMax: a.panelCtrl.IsPanelOpen() && a.panelCtrl.IsMaximized(),
 			inExtensions: inExtensions, railPageID: railPageID, sessionID: a.CurrentID, inStandalonePage: inExtensions || railPageID != "",
-			panelToggleRight: max(kit.CardInset+8, bar.Right+8), panelTogglePad: max(kit.PanelToggleRoom, bar.Right+8+28+6-kit.CardInset) + updPad,
+			panelToggleRight: max(kit.CardInset+8, bar.Right+8), panelTogglePad: max(kit.PanelToggleRoom, bar.Right+8+28+6-kit.CardInset),
 			topInsetH: max(bar.Height, topBase), headerStart: max(bar.Left, float32(12)), headerEnd: bar.Right,
 			navStartX: navStartX, collapsedPad: max(float32(10), navStartX+sidebarrail.TopToolbarWidth+10),
 		}
@@ -502,15 +502,16 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 	})
 }
 
-func (a *app) buildMacTopTrailingSlot(vs *shellViewState) {
-	ui.Row().Key("shell-top-trailing").Style(
-		s.NoShrink(true), s.Height(s.Fill), s.Align(s.Center), s.Gap(6),
-		s.Padding(func() s.Edges { return s.Pad(0, vs.layoutMemo.Get().panelToggleRight, 0, 0) }),
-	).DragWindow().Children(func() {
-		deskupdater.BuildHeaderUpdatePill(&a.App, &a.desktop.updater, 0)
-		ui.Show(func() bool { return !vs.layoutMemo.Get().inStandalonePage }, func() {
-			ui.Box().Key("panel-toggle-spacer").Style(s.Width(28), s.Height(28), s.NoShrink(true)).IgnoreInput(true)
-		})
+func (a *app) watchHeaderUpdatePopoverAnchor(vs *shellViewState) {
+	first := true
+	ui.Watch(func() [5]float32 {
+		ls, g := vs.layoutMemo.Get(), vs.geomMemo.Get()
+		return [5]float32{boolToFloat32(ls.panelOpen), boolToFloat32(ls.wantPanelMax), ls.panelW, boolToFloat32(g.slide.SingleStacked), boolToFloat32(ls.inStandalonePage)}
+	}, func(_, _ [5]float32) {
+		if !first {
+			deskupdater.CloseHeaderUpdatePopover(&a.App)
+		}
+		first = false
 	})
 }
 

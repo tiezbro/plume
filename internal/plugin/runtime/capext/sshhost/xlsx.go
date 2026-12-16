@@ -297,11 +297,12 @@ func CommitStructuredImport(store *Store, rows []HostInput) (ImportCommitResult,
 		user := strings.TrimSpace(in.User)
 		group := strings.TrimSpace(in.Group)
 		notes := strings.TrimSpace(in.Notes)
-		if name == "" || addr == "" || user == "" || strings.TrimSpace(in.Password) == "" || port < 1 || port > 65535 {
+		needPwd := strings.EqualFold(strings.TrimSpace(in.AuthType), AuthTypePassword)
+		if name == "" || addr == "" || user == "" || (needPwd && strings.TrimSpace(in.Password) == "") || port < 1 || port > 65535 {
 			res.Skipped++
 			continue
 		}
-		if hasStructuredFormulaRisk(name, addr, user, in.Password, group, notes, in.Tags) {
+		if hasStructuredFormulaRisk(name, addr, user, in.Password, group, notes, in.KeyPath, in.ProxyJump, in.Tags) {
 			res.Skipped++
 			continue
 		}
@@ -311,15 +312,19 @@ func CommitStructuredImport(store *Store, rows []HostInput) (ImportCommitResult,
 			continue
 		}
 		pub, err := store.Upsert(HostInput{
-			Name:     name,
-			Address:  addr,
-			Port:     port,
-			User:     user,
-			Password: in.Password,
-			Group:    group,
-			Tags:     in.Tags,
-			Favorite: in.Favorite,
-			Notes:    notes,
+			Name:       name,
+			Address:    addr,
+			Port:       port,
+			User:       user,
+			AuthType:   in.AuthType,
+			Password:   in.Password,
+			KeyPath:    in.KeyPath,
+			Passphrase: in.Passphrase,
+			ProxyJump:  in.ProxyJump,
+			Group:      group,
+			Tags:       in.Tags,
+			Favorite:   in.Favorite,
+			Notes:      notes,
 		})
 		if err != nil {
 			return res, err
@@ -331,8 +336,8 @@ func CommitStructuredImport(store *Store, rows []HostInput) (ImportCommitResult,
 	return res, nil
 }
 
-func hasStructuredFormulaRisk(name, addr, user, pwd, group, notes string, tags []string) bool {
-	for _, v := range []string{name, addr, user, pwd, group, notes} {
+func hasStructuredFormulaRisk(name, addr, user, pwd, group, notes, keyPath, proxyJump string, tags []string) bool {
+	for _, v := range []string{name, addr, user, pwd, group, notes, keyPath, proxyJump} {
 		if isFormulaRiskCell(v) {
 			return true
 		}

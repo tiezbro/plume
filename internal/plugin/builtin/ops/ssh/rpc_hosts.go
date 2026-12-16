@@ -125,9 +125,28 @@ func (p *sshPlugin) handleImportLocalConfigAction(
 		})
 	}
 	txt := textsForLocale(p.currentLocale(host))
-	msg := fmt.Sprintf("已从 ~/.ssh/config 导入 %d 台主机", impResp.Imported)
-	if txt.english {
-		msg = fmt.Sprintf("Imported %d host(s) from ~/.ssh/config", impResp.Imported)
+	var msg string
+	switch {
+	case impResp.Imported == 0 && impResp.Skipped > 0:
+		msg = fmt.Sprintf("未导入新主机（%d 台已存在或被跳过）", impResp.Skipped)
+		if txt.english {
+			msg = fmt.Sprintf("No new hosts imported (%d already existed or skipped)", impResp.Skipped)
+		}
+	case impResp.Imported == 0:
+		msg = "未在 ~/.ssh/config 中发现新的可导入主机"
+		if txt.english {
+			msg = "No new hosts found in ~/.ssh/config"
+		}
+	case impResp.Skipped > 0:
+		msg = fmt.Sprintf("已从 ~/.ssh/config 导入 %d 台主机，跳过 %d 台", impResp.Imported, impResp.Skipped)
+		if txt.english {
+			msg = fmt.Sprintf("Imported %d host(s) from ~/.ssh/config (%d skipped)", impResp.Imported, impResp.Skipped)
+		}
+	default:
+		msg = fmt.Sprintf("已从 ~/.ssh/config 导入 %d 台主机", impResp.Imported)
+		if txt.english {
+			msg = fmt.Sprintf("Imported %d host(s) from ~/.ssh/config", impResp.Imported)
+		}
 	}
 	return pluginapi.TerminalSessionActionResponse{OK: true, Message: msg, Refresh: impResp.Imported > 0}, nil
 }

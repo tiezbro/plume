@@ -13,6 +13,7 @@ import (
 
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskupdater "plume/internal/app/desktop/updater"
+	panelframe "plume/internal/app/panel/frame"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
@@ -183,35 +184,63 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 	h.app.Signals.Notify(kit.DomainLayout, kit.DomainPlugins)
 	h.settle()
 
-	// 3. 展开右侧面板时胶囊仍保持可见且零重叠。
+	// 3. 展开右侧面板前先打开 Popover，确认展开面板后 Popover 自动收起；且胶囊跟随主对话区左移至竖直分隔线紧左侧（不再留在右上角）。
+	h.app.Host.Upd.HeaderPopoverOpen = true
+	h.app.Signals.Notify(kit.DomainOverlays)
+	h.settle()
 	if err := h.tester.Click(toggleLabel); err != nil {
 		t.Fatalf("点击面板切换按钮失败：%v", err)
 	}
 	h.settle()
+	if deskupdater.IsHeaderUpdatePopoverOpen(&h.app.App) {
+		t.Fatal("展开右侧面板导致药丸左移时，已展开的更新浮层应自动收起")
+	}
 	pillPanelOpen, okPanelPill := h.tester.Find("更新 v0.4.2")
 	if !okPanelPill {
 		t.Fatal("右侧面板展开时顶栏更新胶囊应保持可见")
 	}
+	if pillPanelOpen.X >= pillRect.X-120 {
+		t.Fatalf("右侧面板展开时药丸应随主对话区左移至分隔线左侧，而非留在右上角：closed=%+v open=%+v", pillRect, pillPanelOpen)
+	}
+	if startRect, okStart := h.tester.Find("开始"); okStart && pillPanelOpen.X+pillPanelOpen.W >= startRect.X {
+		t.Fatalf("右侧面板展开时药丸应位于右侧面板标签左侧：pill=%+v start=%+v", pillPanelOpen, startRect)
+	}
+	t.Logf("h02 pill closed.X=%.1f open.X=%.1f open.W=%.1f", pillRect.X, pillPanelOpen.X, pillPanelOpen.W)
 	dumpHeaderUpdateShot(t, h, "h02_available_panel_open_light")
+
+	// 3b. 面板展开态下载中 65%（直接对照用户截图 2：紧凑药丸停在主对话区顶行最右端、分隔线紧左侧）。
+	h.app.Host.Upd.Status = state.UpdateDownloading
+	h.app.Host.Upd.Total = 100 * 1024 * 1024
+	h.app.Host.Upd.Downloaded = 65 * 1024 * 1024
+	h.app.Signals.Notify(kit.DomainOverlays)
+	h.settle()
+	if p65, ok := h.tester.Find("下载中 65%"); !ok {
+		t.Fatalf("面板展开下载态应显示「下载中 65%%」，texts=%q", h.tester.Texts())
+	} else {
+		t.Logf("h02b panel open downloading 65%% rect=%+v", p65)
+	}
+	dumpHeaderUpdateShot(t, h, "h02b_panel_open_downloading_65_light")
+
+	// 3c. 右侧面板最大化时，药丸自动回落至右上角 ◧ 紧左侧且不与还原按钮重叠。
+	h.app.Host.Upd.Status = state.UpdateAvailable
+	panelframe.SetPanelMaximized(&h.app.App, &h.app.panels.frame, true)
+	h.app.Signals.Notify(kit.DomainLayout, kit.DomainPanel, kit.DomainOverlays)
+	h.settle()
+	pillMax, okMax := h.tester.Find("更新 v0.4.2")
+	if !okMax {
+		t.Fatal("右侧面板最大化时顶栏更新胶囊应自动回落至右上角保持可见")
+	}
 	if toggleRect, okToggle := h.tester.Find(locales.In("zh-Hans").PanelToggleClose()); okToggle {
-		if pillPanelOpen.X+pillPanelOpen.W > toggleRect.X+1 {
-			t.Fatalf("右侧面板展开时胶囊不得与面板关闭钮重叠：pill=%+v toggle=%+v", pillPanelOpen, toggleRect)
+		gap := toggleRect.X - (pillMax.X + pillMax.W)
+		if gap < 4 || gap > 14 {
+			t.Fatalf("面板最大化时药丸应紧贴面板关闭钮左侧 8px：gap=%.1f pill=%+v toggle=%+v", gap, pillMax, toggleRect)
 		}
+		t.Logf("h02c panel max pill->toggle gap=%.1fpx pill=%+v", gap, pillMax)
 	}
-	var rightmostPanelBtn ui.Rect
-	for _, info := range h.tester.AccessAll() {
-		b := info.Bounds
-		if info.Role == ui.RoleButton && b.W > 0 && b.Y < kit.MainToolbarHeight && b.X+b.W <= pillPanelOpen.X+1 && b.X >= rightmostPanelBtn.X {
-			rightmostPanelBtn = b
-		}
-	}
-	if rightmostPanelBtn.W > 0 {
-		gap := pillPanelOpen.X - (rightmostPanelBtn.X + rightmostPanelBtn.W)
-		if gap < 4 || gap > 20 {
-			t.Fatalf("右侧面板展开时顶栏最右操作钮与更新胶囊间距异常（不得出现双倍留白）：gap=%.1f btn=%+v pill=%+v", gap, rightmostPanelBtn, pillPanelOpen)
-		}
-		t.Logf("h02 panel btn->pill gap=%.1fpx", gap)
-	}
+	dumpHeaderUpdateShot(t, h, "h02c_panel_maximized_light")
+	panelframe.SetPanelMaximized(&h.app.App, &h.app.panels.frame, false)
+	h.app.Signals.Notify(kit.DomainLayout, kit.DomainPanel)
+	h.settle()
 
 	// 4. 切至独立页（插件市场）：点击胶囊展开精简浮层，确认无重复标题与冗长灰条，且 Hover 胶囊不再叠出 Tooltip。
 	h.app.AgentRuntime.SidebarNav.SwitchTo("extensions")
@@ -243,27 +272,27 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 	dumpHeaderUpdateShot(t, h, "h03b_available_full_popover_light")
 	h.app.Host.Upd.IsDelta = true
 
-	// 4b. 模拟下载中 4% -> 86% -> 极限长数字(中/英) -> Paused -> Error(浅/深) -> Ready(深色) 全状态推进。
+	// 4b. 模拟下载中 8% -> 86% -> 极限长数字(中/英) -> Paused -> Error(浅/深) -> Ready(深色) 全状态推进。
 	h.app.Host.Upd.Status = state.UpdateDownloading
 	h.app.Host.Upd.Total = 337 * 1024 * 1024 / 10
-	h.app.Host.Upd.Downloaded = 14 * 1024 * 1024 / 10 // ~4%
+	h.app.Host.Upd.Downloaded = 27 * 1024 * 1024 / 10 // ~8%
 	h.app.Host.Upd.SpeedBytesPerSec = 871.9 * 1024
 	h.app.Signals.Notify(kit.DomainOverlays)
 	h.settle()
-	if !h.tester.HasText("4%") {
-		t.Fatalf("Downloading 4%% 态胶囊应显示 4%%，texts=%q", h.tester.Texts())
+	if !h.tester.HasText("下载中 8%") {
+		t.Fatalf("Downloading 8%% 态胶囊应显示「下载中 8%%」，texts=%q", h.tester.Texts())
 	}
-	dumpHeaderUpdateShot(t, h, "h04_downloading_4_popover_light")
+	dumpHeaderUpdateShot(t, h, "h04_downloading_8_popover_light")
 
 	h.app.Host.Upd.Downloaded = 29 * 1024 * 1024 // ~86%
 	h.app.Host.Upd.SpeedBytesPerSec = 1.2 * 1024 * 1024
 	h.app.Signals.Notify(kit.DomainOverlays)
 	h.settle()
-	if !h.tester.HasText("86%") {
-		t.Fatalf("Downloading 86%% 态胶囊应显示 86%%，texts=%q", h.tester.Texts())
+	if !h.tester.HasText("下载中 86%") {
+		t.Fatalf("Downloading 86%% 态胶囊应显示「下载中 86%%」，texts=%q", h.tester.Texts())
 	}
-	if p86, ok := h.tester.Find("86%"); !ok || math.Abs(float64(p86.W-extPill.W)) > 0.5 {
-		t.Fatalf("86%% 下载态胶囊宽度应与 Available 态保持恒定：avail=%+v dl=%+v", extPill, p86)
+	if p86 := h.app.Host.Upd.HeaderBtnHandle.Bounds(); math.Abs(float64((p86.X+p86.W)-(extPill.X+extPill.W))) > 0.5 {
+		t.Fatalf("86%% 下载态胶囊右缘应与 Available 态保持贴齐：avail=%+v dl=%+v", extPill, p86)
 	}
 	dumpHeaderUpdateShot(t, h, "h04b_downloading_86_popover_light")
 

@@ -17,6 +17,7 @@ import (
 	chattranscript "plume/internal/app/chat/transcript"
 	deskoverlays "plume/internal/app/desktop/overlays"
 	deskstage "plume/internal/app/desktop/stage"
+	deskupdater "plume/internal/app/desktop/updater"
 	panelframe "plume/internal/app/panel/frame"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/turnhost"
@@ -221,9 +222,21 @@ func (a *app) buildChatStageContent(palRes ui.Reader[theme.Palette], inCardChatT
 }
 
 func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState) {
+	a.watchHeaderUpdatePopoverAnchor(vs)
+	pillSlot := func(key string, show func() bool, padFn func() s.Edges) {
+		ui.Show(func() bool {
+			a.watchDomains(kit.DomainOverlays)
+			return show() && deskupdater.HasHeaderUpdatePill(&a.App)
+		}, func() {
+			ui.Row().Key(key).Style(s.NoShrink(true), s.Height(s.Fill), s.Align(s.Center), s.Padding(padFn)).DragWindow().Children(func() {
+				deskupdater.BuildHeaderUpdatePill(&a.App, &a.desktop.updater, 0)
+			})
+		})
+	}
+	notCorner := func() bool { return !vs.pillInCorner() }
 	ui.Row().Key("shell-top-row").Style(
 		s.Height(func() s.Length { return s.Px(vs.layoutMemo.Get().topInsetH) }), s.NoShrink(true), s.Width(s.Fill),
-		s.Align(s.Stretch), s.Overflow(s.Clip),
+		s.Padding(0, kit.CardInset, 0, 0), s.Align(s.Stretch), s.Overflow(s.Clip),
 	).Children(func() {
 		type topKey struct {
 			standalone, singleStacked, splitTop bool
@@ -235,72 +248,78 @@ func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState
 			if ls.inStandalonePage {
 				return topKey{standalone: true, railID: ls.railPageID}
 			}
-			splitTop := a.stage != nil && a.stage.IsSplitRendered(ls.winW, g.stageW)
-			return topKey{singleStacked: g.slide.SingleStacked, splitTop: splitTop}
+			return topKey{singleStacked: g.slide.SingleStacked, splitTop: a.stage != nil && a.stage.IsSplitRendered(ls.winW, g.stageW)}
 		})
-		ui.Row().Key("shell-top-dynamic").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip)).Children(func() {
-			ui.DynamicOn(topMemo.Get, func(tk topKey) {
-				if tk.standalone {
-					pageToolbarFn := a.resolvePageToolbarFn(palRes)
-					ui.Row().Key("ext-top-drag").Style(
-						s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Overflow(s.Clip),
-						s.Padding(func() s.Edges { return s.Pad(0, 8, 0, vs.geomMemo.Get().titlePadLeft) }),
-					).DragWindow().Children(func() {
-						if pageToolbarFn != nil {
-							ui.Row().Key("page-toolbar-slot").Style(s.Height(28), s.Align(s.Center), s.Gap(4)).Children(pageToolbarFn)
-						}
-						ui.Spacer()
-						sidebarrail.BuildTopRightMetersInline(&a.App, &a.sidebar.rail, vs.layoutMemo.Peek().winW, false)
-					})
-					return
-				}
-				// 非独立页保持 winW-curSidebarW-CardInset 全宽以对齐 main-frame 分割线并避免重复扣宽，由外层 shell-top-dynamic 硬裁剪防遮挡。
-				ui.Row().Key("shell-top-canvas").Style(s.Height(s.Fill), s.Align(s.Stretch), s.Dynamic(func() s.Attr {
-					if ls, g := vs.layoutMemo.Get(), vs.geomMemo.Get(); ls.winW > 0 {
-						return s.Of(s.Width(max(float32(0), ls.winW-g.curSidebarW-kit.CardInset)), s.NoShrink(true))
+		ui.DynamicOn(topMemo.Get, func(tk topKey) {
+			if tk.standalone {
+				pageToolbarFn := a.resolvePageToolbarFn(palRes)
+				ui.Row().Key("ext-top-drag").Style(
+					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Overflow(s.Clip),
+					s.Padding(func() s.Edges { return s.Pad(0, 8, 0, vs.geomMemo.Get().titlePadLeft) }),
+				).DragWindow().Children(func() {
+					if pageToolbarFn != nil {
+						ui.Row().Key("page-toolbar-slot").Style(s.Height(28), s.Align(s.Center), s.Gap(4)).Children(pageToolbarFn)
 					}
-					return s.Of(s.Grow(1), s.MinWidth(0))
-				})).Children(func() {
-					baseTopW := func() float32 {
-						g := vs.geomMemo.Get()
-						if g.curSidebarW < 0.5 {
-							return g.stageW + 1
-						}
-						return g.stageW
-					}
-					a.buildStageTopSlot(palRes, baseTopW, vs.stageFrozen, vs.stageVeilProgress, vs.vibrancy, func() {
-						if tk.splitTop {
-							ui.DynamicOn(func() [4]float32 {
-								g := vs.geomMemo.Get()
-								return [4]float32{g.stageW, g.stageH, g.titlePadLeft, g.chatPadRight}
-							}, func(dims [4]float32) {
-								if a.stage != nil {
-									a.stage.BuildStageTopRow(dims[0], dims[1], dims[2], dims[3], a.makeStageTitleRenderer(palRes))
-								}
-							})
-							return
-						}
-						ui.Row().Key("chat-top-row").Style(
-							s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip),
-							s.Padding(func() s.Edges { return s.Pad(0, vs.geomMemo.Get().chatPadRight, 0, vs.geomMemo.Get().titlePadLeft) }),
-						).DragWindow().Children(func() {
-							ui.DynamicOn(a.topTitleKey, func(tk topTitleKey) {
-								g := vs.geomMemo.Peek()
-								a.buildTopTitleContent(palRes, tk, g.stageW, g.targetStageW)
-							})
-						})
-					})
-					if !tk.singleStacked {
-						panelframe.BuildPanelTopRowLive(&a.App, &a.panels.frame, panelframe.PanelTopRowLiveLayout{
-							PanelW: func() float32 { return 1 + vs.geomMemo.Get().geom.TargetInnerW }, PanelProgress: vs.panelProgress,
-							MaxProgress: vs.maxProgress, LeftPad: func() float32 { return vs.geomMemo.Get().panelTopLeftPad },
-							RightPad: func() float32 { return vs.layoutMemo.Get().panelTogglePad }, Compact: vs.narrowDrawer,
-						})
-					}
+					ui.Spacer()
+					sidebarrail.BuildTopRightMetersInline(&a.App, &a.sidebar.rail, vs.layoutMemo.Peek().winW, false)
 				})
+				pillSlot("ext-top-pill", func() bool { return true }, func() s.Edges {
+					return s.Pad(0, max(float32(0), vs.layoutMemo.Get().panelToggleRight-kit.CardInset), 0, 0)
+				})
+				return
+			}
+			baseTopW := func() float32 { return vs.geomMemo.Get().stageW + boolToFloat32(vs.geomMemo.Get().curSidebarW < 0.5) }
+			ui.Row().Key("stage-top-host").Style(
+				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
+				s.Padding(func() s.Edges {
+					ls, g := vs.layoutMemo.Get(), vs.geomMemo.Get()
+					if g.slide.MaxProgress > 0 {
+						return s.Edges{}
+					}
+					room, pw := max(ls.panelTogglePad, ls.panelToggleRight-kit.CardInset+36), float32(0)
+					if iw := kit.SplitShellWidth(max(float32(0), g.geom.TargetInnerW), g.slide.PanelProgress); !g.slide.SingleStacked && (ls.panelOpen || iw >= 0.5) {
+						pw = 1 + iw
+					}
+					return s.Pad(0, max(float32(10), room-pw), 0, 0)
+				}),
+			).Hidden(func() bool { return vs.maxProgress() >= 1 }).Children(func() {
+				a.buildStageTopSlot(palRes, baseTopW, vs.stageFrozen, vs.stageVeilProgress, vs.vibrancy, func() {
+					if tk.splitTop {
+						ui.DynamicOn(func() [3]float32 {
+							g := vs.geomMemo.Get()
+							return [3]float32{g.stageW, g.stageH, g.titlePadLeft}
+						}, func(d [3]float32) {
+							if a.stage != nil {
+								a.stage.BuildStageTopRow(d[0], d[1], d[2], 0, a.makeStageTitleRenderer(palRes))
+							}
+						})
+						return
+					}
+					ui.Row().Key("chat-top-row").Style(
+						s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip),
+						s.Padding(func() s.Edges { return s.Pad(0, 0, 0, vs.geomMemo.Get().titlePadLeft) }),
+					).DragWindow().Children(func() {
+						ui.DynamicOn(a.topTitleKey, func(tk topTitleKey) {
+							a.buildTopTitleContent(palRes, tk, vs.geomMemo.Peek().stageW, vs.geomMemo.Peek().targetStageW)
+						})
+					})
+				})
+				pillSlot("stage-top-pill", notCorner, func() s.Edges { return s.Pad(0, 0, 0, 8) })
 			})
+			if !tk.singleStacked {
+				panelframe.BuildPanelTopRowLive(&a.App, &a.panels.frame, panelframe.PanelTopRowLiveLayout{
+					PanelW: func() float32 { return 1 + vs.geomMemo.Get().geom.TargetInnerW }, PanelProgress: vs.panelProgress,
+					MaxProgress: vs.maxProgress, LeftPad: func() float32 { return vs.geomMemo.Get().panelTopLeftPad },
+					RightPad: func() float32 { return vs.layoutMemo.Get().panelTogglePad }, Compact: vs.narrowDrawer,
+					Trailing: func() {
+						pillSlot("panel-corner-pill", vs.pillInCorner, func() s.Edges {
+							ls := vs.layoutMemo.Get()
+							return s.Pad(0, max(float32(0), ls.panelToggleRight-kit.CardInset+36-ls.panelTogglePad), 0, 8)
+						})
+					},
+				})
+			}
 		})
-		a.buildMacTopTrailingSlot(vs)
 	})
 }
 
@@ -603,31 +622,12 @@ func collabModelHarnessID(m state.ComposerModel) string {
 	return cmp.Or(strings.TrimSpace(m.AgentID), strings.TrimSpace(m.PluginID), strings.TrimSpace(m.ProviderID))
 }
 
-func parseHostBool(payload map[string]any, keys ...string) bool {
-	return slices.ContainsFunc(keys, func(k string) bool {
-		v, _ := payload[k].(bool)
-		return v
-	})
-}
-
 func (a *app) toggleSubagentPanel() {
 	turnhost.ToggleSubagentPanel(
 		&a.App, a.panelCtrl, a.panels.subagentTabs,
 		func(k state.PanelTabKind) { panelframe.TogglePanelKindShortcut(&a.App, &a.panels.frame, k) },
 		a.openSubagentTask,
 	)
-}
-
-func (a *app) handleSubagentPanelToggle(pluginID, slotID string, payload map[string]any) bool {
-	if pluginID != collabsubagents.PluginID || slotID != collabsubagents.PanelSlotID || !parseHostBool(payload, "togglePanel") {
-		return false
-	}
-	// 命令异步返回时，用户可能已经切到另一个会话。
-	sid, _ := payload["sessionId"].(string)
-	if sid == a.ActiveSessionID() && a.isPluginEnabled(pluginID) {
-		a.toggleSubagentPanel()
-	}
-	return true
 }
 
 func (a *app) handleCollabPanelShortcuts(_ string) bool {

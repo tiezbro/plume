@@ -47701,13 +47701,13 @@ func (msgs Messages) UpdaterHeaderAvailable(version string) string {
 	return Catalog.Format(msgs.locale, "updaterHeaderAvailable", map[string]any{"version": version})
 }
 
-// UpdaterHeaderDownloading says "{percent}%"
+// UpdaterHeaderDownloading says "下载中 {percent}%"
 // in the language the app shows.
 func UpdaterHeaderDownloading(percent int) string {
 	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderDownloading(percent) })
 }
 
-// UpdaterHeaderDownloading says "{percent}%"
+// UpdaterHeaderDownloading says "下载中 {percent}%"
 // in the language of msgs.
 func (msgs Messages) UpdaterHeaderDownloading(percent int) string {
 	return Catalog.Format(msgs.locale, "updaterHeaderDownloading", map[string]any{"percent": percent})

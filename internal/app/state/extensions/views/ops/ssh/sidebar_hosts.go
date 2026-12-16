@@ -78,6 +78,7 @@ type sidebarState struct {
 	deleteTargetIDSig  *ui.Signal[string]
 	deleteErrSig       *ui.Signal[string]
 	deletingSig        *ui.Signal[bool]
+	importingConfigSig *ui.Signal[bool]
 	remoteHosts        []pluginapi.SSHHostView
 	remoteHostsRevSig  *ui.Signal[uint64]
 	remoteQuery        string
@@ -89,21 +90,22 @@ func newSidebarState(v pluginsurface.View, c *ui.Context, ws *sshWorkspace) *sid
 	var initCtx sidebarInitContext
 	_ = decodeJSON(v.InitialContext, &initCtx)
 	return &sidebarState{
-		view:              v,
-		ctx:               c,
-		ws:                ws,
-		keyPrefix:         initCtx.KeyPrefix,
-		forcedReduced:     initCtx.ReducedMotion,
-		vibrantOuter:      initCtx.VibrantOuter,
-		collapsedGroups:   map[string]bool{},
-		scroll:            ui.NewScrollState(),
-		searchSig:         ui.NewSignal(initCtx.Query),
-		collapseRevSig:    ui.NewSignal(uint64(0)),
-		ctxMenuSig:        ui.NewSignal(hostContextMenu{}),
-		deleteTargetIDSig: ui.NewSignal(""),
-		deleteErrSig:      ui.NewSignal(""),
-		deletingSig:       ui.NewSignal(false),
-		remoteHostsRevSig: ui.NewSignal(uint64(0)),
+		view:               v,
+		ctx:                c,
+		ws:                 ws,
+		keyPrefix:          initCtx.KeyPrefix,
+		forcedReduced:      initCtx.ReducedMotion,
+		vibrantOuter:       initCtx.VibrantOuter,
+		collapsedGroups:    map[string]bool{},
+		scroll:             ui.NewScrollState(),
+		searchSig:          ui.NewSignal(initCtx.Query),
+		collapseRevSig:     ui.NewSignal(uint64(0)),
+		ctxMenuSig:         ui.NewSignal(hostContextMenu{}),
+		deleteTargetIDSig:  ui.NewSignal(""),
+		deleteErrSig:       ui.NewSignal(""),
+		deletingSig:        ui.NewSignal(false),
+		importingConfigSig: ui.NewSignal(false),
+		remoteHostsRevSig:  ui.NewSignal(uint64(0)),
 	}
 }
 
@@ -319,16 +321,6 @@ func BuildSidebar(v pluginsurface.View) {
 									s.FontSize(13), s.LineHeight(1.625),
 									s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
 								)
-								ui.Show(func() bool { return strings.TrimSpace(snapMemo.Get().Query) == "" }, func() {
-									action.Button(action.ButtonSpec{
-										Key:     kp + "ssh-empty-import-config-btn",
-										Label:   func() string { return sidebarMessages(c).SshHostImportLocalConfig() },
-										Icon:    icons.FileCode,
-										Tone:    action.ToneOutline,
-										Size:    action.SizeSM,
-										OnClick: func() { st.importLocalSSHConfig() },
-									})
-								})
 							})
 						})
 						ui.Show(func() bool { return len(snapMemo.Get().ByID) > 0 }, func() {

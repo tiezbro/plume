@@ -4033,7 +4033,7 @@
   "browserStartBgReset": "Reset default",
   "browserStartImagePickFailed": "Failed to read image: {reason}",
   "updaterHeaderAvailable": "Update v{version}",
-  "updaterHeaderDownloading": "{percent}%",
+  "updaterHeaderDownloading": "Updating {percent}%",
   "updaterHeaderPaused": "Paused {percent}%",
   "updaterHeaderReady": "Restart to Update",
   "updaterHeaderError": "Update failed",
