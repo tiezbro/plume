@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -15,10 +16,45 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/core/llm"
+	"plume/internal/core/llm/catalog"
 	"plume/internal/core/providers"
 )
 
-const defaultProviderRPCTimeout = 5 * time.Second
+const (
+	defaultProviderRPCTimeout       = 5 * time.Second
+	defaultProviderRemoveRPCTimeout = 25 * time.Second
+	defaultProviderTokenRPCTimeout  = 30 * time.Second
+)
+
+// transientTokenError 将跨进程插件返回的可重试错误映射为带 HTTP 瞬态状态码的错误，
+// 使下游 core/llm 在不引入 pluginapi 依赖的前提下正确识别可重试故障而非误判 401 终局失效。
+type transientTokenError struct {
+	status int
+	err    error
+}
+
+func (e *transientTokenError) Error() string       { return e.err.Error() }
+func (e *transientTokenError) Unwrap() error       { return e.err }
+func (e *transientTokenError) HTTPStatusCode() int { return e.status }
+
+func wrapTransientTokenError(ctx context.Context, err error) error {
+	if err == nil || (ctx != nil && ctx.Err() != nil) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &transientTokenError{status: http.StatusGatewayTimeout, err: err}
+	}
+	var perr *pluginapi.Error
+	if errors.As(err, &perr) {
+		switch {
+		case perr.Code == pluginapi.CodeDeadlineExceeded:
+			return &transientTokenError{status: http.StatusGatewayTimeout, err: err}
+		case perr.Retryable || perr.Code == pluginapi.CodeBusy || perr.Code == pluginapi.CodeCircuitOpen:
+			return &transientTokenError{status: http.StatusServiceUnavailable, err: err}
+		}
+	}
+	return err
+}
 
 // ProviderInvoker 是外部插件模型供应商源 RPC 的解耦执行后端（与 pluginhost.Host 签名精确对齐）。
 type ProviderInvoker interface {
@@ -26,6 +62,7 @@ type ProviderInvoker interface {
 	SaveProvider(ctx context.Context, pluginID string, req pluginapi.ProviderSaveRequest) (json.RawMessage, error)
 	RemoveProvider(ctx context.Context, pluginID string, req pluginapi.ProviderRemoveRequest) error
 	NotifyProviderFailed(ctx context.Context, pluginID string, req pluginapi.ProviderFailedRequest) error
+	FetchProviderToken(ctx context.Context, pluginID string, req pluginapi.ProviderTokenRequest) (pluginapi.ProviderTokenResponse, error)
 }
 
 // 编译期断言 PluginProviderSource 实现本体托管供应商源及终局暂停回调契约。
@@ -103,9 +140,38 @@ func (s *PluginProviderSource) list(ctx context.Context) ([]llm.ProviderConfig, 
 	}
 	out := make([]llm.ProviderConfig, len(resp.Providers))
 	for i, info := range resp.Providers {
-		out[i] = providerInfoToConfig(s.pluginID, info)
+		cfg := providerInfoToConfig(s.pluginID, info)
+		if cfg.ID != "" && (cfg.HasKey || cfg.Route == llm.ProviderRouteChatGPTPlan) {
+			pid := cfg.ID
+			cfg.TokenSource = func(c context.Context) (string, error) {
+				return s.FetchToken(c, pid)
+			}
+		}
+		out[i] = cfg
 	}
 	return out, nil
+}
+
+// FetchToken 经 provider.token 向外部插件按需拉取运行期有效认证令牌（不缓存、不落盘）。
+func (s *PluginProviderSource) FetchToken(ctx context.Context, providerID string) (string, error) {
+	id := strings.TrimSpace(providerID)
+	if id == "" {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "providerId is required")
+	}
+	var resp pluginapi.ProviderTokenResponse
+	err := s.withCallTimeout(ctx, defaultProviderTokenRPCTimeout, func(c context.Context) error {
+		var callErr error
+		resp, callErr = s.invoker.FetchProviderToken(c, s.pluginID, pluginapi.ProviderTokenRequest{ProviderID: id})
+		return callErr
+	})
+	if err != nil {
+		return "", wrapTransientTokenError(ctx, err)
+	}
+	tok := strings.TrimSpace(resp.Token)
+	if tok == "" {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidResult, "provider.token returned empty token")
+	}
+	return tok, nil
 }
 
 // Save 实现 providers.ProviderSource，将宿主侧配置修改脱敏后转发给插件后端持久化。
@@ -126,7 +192,7 @@ func (s *PluginProviderSource) Remove(providerID string) error {
 	if id == "" {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "providerId is required")
 	}
-	return s.withCall(context.Background(), func(c context.Context) error {
+	return s.withCallTimeout(context.Background(), defaultProviderRemoveRPCTimeout, func(c context.Context) error {
 		return s.invoker.RemoveProvider(c, s.pluginID, pluginapi.ProviderRemoveRequest{ProviderID: id})
 	})
 }
@@ -142,28 +208,58 @@ func (s *PluginProviderSource) NotifyFailed(ctx context.Context, providerID, mod
 }
 
 // OnFailure 实现 providers.ProviderSource，将不可恢复终局故障经 provider.failed 投递给插件执行暂停。
+// 仅当目标供应商在回调后确实从启用转为停用或下线时才返回 handled=true，避免插件忽略非额度类错误时误报「已自动暂停」。
 func (s *PluginProviderSource) OnFailure(providerID string, failure llm.Failure) (bool, error) {
 	id := strings.TrimSpace(providerID)
 	if id == "" || (failure.Kind != llm.FailureFatal && failure.Code != llm.FailureCodeProviderUsageLimit && failure.Code != llm.FailureCodeProviderNotEligible) {
 		return false, nil
 	}
+	beforeEnabled, beforeKnown := s.lookupProviderEnabled(context.Background(), id)
 	req := pluginapi.ProviderFailedRequest{ProviderID: id, Code: strings.TrimSpace(failure.Code), Message: sanitizeReason(failure.Detail, failure.Summary, failure.Code)}
 	err := s.withCall(context.Background(), func(c context.Context) error { return s.invoker.NotifyProviderFailed(c, s.pluginID, req) })
 	var perr *pluginapi.Error
 	if errors.As(err, &perr) && perr.Code == pluginapi.CodeUnsupported {
 		return false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	afterEnabled, afterKnown := s.lookupProviderEnabled(context.Background(), id)
+	if !afterKnown {
+		return false, nil
+	}
+	if beforeKnown && !beforeEnabled {
+		return false, nil
+	}
+	return !afterEnabled, nil
+}
+
+func (s *PluginProviderSource) lookupProviderEnabled(ctx context.Context, providerID string) (enabled bool, known bool) {
+	items, err := s.list(ctx)
+	if err != nil {
+		return false, false
+	}
+	for _, item := range items {
+		if item.ID == providerID {
+			return item.Enabled, true
+		}
+	}
+	// 插件已将目标供应商从列表下线时按未启用（已生效）处理。
+	return false, true
 }
 
 func (s *PluginProviderSource) withCall(ctx context.Context, fn func(context.Context) error) error {
+	return s.withCallTimeout(ctx, defaultProviderRPCTimeout, fn)
+}
+
+func (s *PluginProviderSource) withCallTimeout(ctx context.Context, timeout time.Duration, fn func(context.Context) error) error {
 	if s == nil || s.invoker == nil || s.pluginID == "" {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "provider invoker unavailable")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	callCtx, cancel := context.WithTimeout(ctx, defaultProviderRPCTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return fn(callCtx)
 }
@@ -310,10 +406,11 @@ func providerInfoToConfig(pluginID string, info pluginapi.ProviderInfo) llm.Prov
 		route = llm.ProviderRouteChatGPTPlan
 	}
 	isPlan := route == llm.ProviderRouteChatGPTPlan
+	baseURL := strings.TrimSpace(info.BaseURL)
 	return llm.ProviderConfig{
 		ID: id, Name: cmp.Or(strings.TrimSpace(info.Name), id), API: resolveAPIFormat(meta.API, info.Kind, isPlan),
-		BaseURL: strings.TrimSpace(info.BaseURL), APIKey: "", Enabled: meta.Enabled == nil || *meta.Enabled,
-		Models: mergeProviderModels(meta.Models, info.Models, isPlan), Route: route,
+		BaseURL: baseURL, APIKey: "", Enabled: meta.Enabled == nil || *meta.Enabled,
+		Models: mergeProviderModels(baseURL, meta.Models, info.Models, isPlan), Route: route,
 		ManagedBy: pluginID, ReadOnlyConnection: meta.ReadOnlyConnection || isPlan, HasKey: meta.HasKey,
 	}
 }
@@ -360,14 +457,17 @@ func resolveAPIFormat(metaAPI, kind string, isPlan bool) llm.APIFormat {
 	return llm.APIFormat(raw)
 }
 
-func mergeProviderModels(detailed []llm.ProviderModel, ids []string, zeroPricing bool) []llm.ProviderModel {
+func mergeProviderModels(baseURL string, detailed []llm.ProviderModel, ids []string, zeroPricing bool) []llm.ProviderModel {
 	out, seen := make([]llm.ProviderModel, 0, len(detailed)+len(ids)), make(map[string]struct{}, len(detailed)+len(ids))
 	add := func(m llm.ProviderModel) {
 		mid := strings.TrimSpace(m.ModelID)
 		if _, dup := seen[mid]; mid == "" || dup {
 			return
 		}
-		seen[mid], m.ModelID, m.Name = struct{}{}, mid, cmp.Or(strings.TrimSpace(m.Name), mid)
+		seen[mid] = struct{}{}
+		m.ModelID = mid
+		m.Name = cmp.Or(strings.TrimSpace(m.Name), mid)
+		m = enrichProviderModelFromCatalog(baseURL, m)
 		if zeroPricing {
 			m.Pricing = llm.ZeroPricing()
 		}
@@ -377,11 +477,41 @@ func mergeProviderModels(detailed []llm.ProviderModel, ids []string, zeroPricing
 		add(m)
 	}
 	for _, rawID := range ids {
-		base := llm.DefaultModelLimits
-		base.ModelID = rawID
+		base := catalog.DefaultProviderModel(baseURL, rawID)
 		add(base)
 	}
 	return out
+}
+
+// enrichProviderModelFromCatalog 对插件未声明上下文窗口或输出上限的模型，从宿主模型目录一次性补齐参考规格；
+// 已具备完整正数上限的条目（含用户在设置页手工保存的配置）直接原样保留，不覆盖上游返回值或用户自定义值。
+func enrichProviderModelFromCatalog(baseURL string, m llm.ProviderModel) llm.ProviderModel {
+	if m.ContextWindow > 0 && m.MaxOutputTokens > 0 {
+		return m
+	}
+	ref := catalog.DefaultProviderModel(baseURL, m.ModelID)
+	if m.ContextWindow <= 0 {
+		m.ContextWindow = ref.ContextWindow
+		if !m.SupportsTools {
+			m.SupportsTools = ref.SupportsTools
+		}
+		if !m.SupportsImages {
+			m.SupportsImages = ref.SupportsImages
+		}
+	}
+	if !m.SupportsThinking && len(m.ThinkingOptions) == 0 {
+		m.SupportsThinking = ref.SupportsThinking
+		m.ThinkingOptions = ref.ThinkingOptions
+	} else if m.SupportsThinking && len(m.ThinkingOptions) == 0 && len(ref.ThinkingOptions) > 0 {
+		m.ThinkingOptions = ref.ThinkingOptions
+	}
+	if m.MaxOutputTokens <= 0 {
+		m.MaxOutputTokens = min(ref.MaxOutputTokens, m.ContextWindow)
+	}
+	if m.ContextWindow > 0 && m.MaxOutputTokens > m.ContextWindow {
+		m.MaxOutputTokens = m.ContextWindow
+	}
+	return m
 }
 
 func sanitizeReason(candidates ...string) string {

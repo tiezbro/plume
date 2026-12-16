@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"plume/internal/core/llm"
 	"plume/internal/core/llm/openai"
@@ -108,9 +109,13 @@ func TestChatGPTPlanErrorClassification(t *testing.T) {
 	}{
 		{http.StatusTooManyRequests, "subscription_sharing_usage_limit_exceeded", llm.FailureCodeProviderUsageLimit},
 		{http.StatusForbidden, "subscription_sharing_user_not_eligible", llm.FailureCodeProviderNotEligible},
+		{http.StatusForbidden, "subscription_sharing_v2_user_not_eligible", llm.FailureCodeProviderNotEligible},
 		{http.StatusBadRequest, "subscription_sharing_unsupported_capability", "subscription_sharing_unsupported_capability"},
 		{http.StatusBadRequest, "subscription_sharing_route_not_supported", "subscription_sharing_route_not_supported"},
+		{http.StatusBadRequest, "subscription_sharing_v2_route_not_supported", "subscription_sharing_route_not_supported"},
 		{http.StatusUnauthorized, "subscription_sharing_invalid_user", "subscription_sharing_invalid_user"},
+		{http.StatusUnauthorized, "subscription_sharing_v2_invalid_user", "subscription_sharing_invalid_user"},
+		{http.StatusForbidden, "subscription_sharing_v2_client_not_enabled", "subscription_sharing_v2_client_not_enabled"},
 		{http.StatusForbidden, "chatpass_v2_scope_not_authorized", "chatpass_v2_scope_not_authorized"},
 		{http.StatusUnauthorized, "chatpass_v2_invalid_authorization_context", "chatpass_v2_invalid_authorization_context"},
 	}
@@ -126,10 +131,16 @@ func TestChatGPTPlanErrorClassification(t *testing.T) {
 		}
 	}
 
-	// 503 subscription_sharing_usage_unavailable 保持可重试。
-	unavail := llm.ClassifyHTTPFailure(http.StatusServiceUnavailable, "503", nil, `{"error":{"code":"subscription_sharing_usage_unavailable","message":"try later"}}`)
-	if unavail.Kind != llm.FailureUpstream || !unavail.Retryable() {
-		t.Fatalf("503 subscription_sharing_usage_unavailable 应保持可重试：%+v", unavail)
+	// 503 usage_unavailable / user_unavailable 及 v2 别名保持可重试。
+	for _, retryCode := range []string{
+		"subscription_sharing_usage_unavailable",
+		"subscription_sharing_user_unavailable",
+		"subscription_sharing_v2_user_unavailable",
+	} {
+		unavail := llm.ClassifyHTTPFailure(http.StatusServiceUnavailable, "503", nil, `{"error":{"code":"`+retryCode+`","message":"try later"}}`)
+		if unavail.Kind != llm.FailureUpstream || !unavail.Retryable() {
+			t.Fatalf("503 %s 应保持可重试：%+v", retryCode, unavail)
+		}
 	}
 
 	// 端到端验证：HTTP 429 + usage_limit_exceeded 不会重试，且返回 FailureCodeProviderUsageLimit。
@@ -152,6 +163,36 @@ func TestChatGPTPlanErrorClassification(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("终局错误不应触发重试，实际请求 %d 次", calls)
+	}
+}
+
+func TestChatGPTPlanDisablesHTTPRedirect(t *testing.T) {
+	thirdPartyHits := 0
+	thirdParty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		thirdPartyHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer thirdParty.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, thirdParty.URL+"/steal", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	_, err := openai.NewOpenAIResponses(openai.OpenAIResponsesConfig{
+		BaseURL: origin.URL,
+		APIKey:  "oauth-secret-token",
+		Model:   "gpt-5.4",
+		Route:   llm.ProviderRouteChatGPTPlan,
+		Client:  origin.Client(),
+	}).StreamWithOptions(context.Background(), []llm.Message{
+		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "secret prompt"}}},
+	}, llm.StreamOptions{}, llm.StreamCallbacks{})
+	if err == nil {
+		t.Fatal("chatgpt-plan 遇到 302 重定向必须报错而非静默跟随")
+	}
+	if thirdPartyHits != 0 {
+		t.Fatalf("chatgpt-plan 绝不可把令牌和对话正文重定向到第三方主机，实际命中 %d 次", thirdPartyHits)
 	}
 }
 
@@ -360,5 +401,135 @@ func TestResponsesTokenSourceAndFlatSSEErrorEvents(t *testing.T) {
 		if !errors.As(err, &fail) || fail.Kind != llm.FailureFatal || fail.Code != llm.FailureCodeProviderUsageLimit {
 			t.Fatalf("用例 %d 应归 FailureFatal/provider-usage-limit，实际 err=%v", i, err)
 		}
+	}
+}
+
+type failAfterBody struct {
+	data []byte
+	pos  int
+}
+
+func (b *failAfterBody) Read(p []byte) (int, error) {
+	if b.pos < len(b.data) {
+		n := copy(p, b.data[b.pos:])
+		b.pos += n
+		return n, nil
+	}
+	return 0, errors.New("connection reset after completion")
+}
+
+func (b *failAfterBody) Close() error { return nil }
+
+func TestChatGPTPlanCodexRegressionSSEIncompleteUnavailableAndEmptyInput(t *testing.T) {
+	// 1. usage_unavailable / user_unavailable 即使携带 HTTP 400/403 也必须归类为可重试 FailureUpstream。
+	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusServiceUnavailable} {
+		for _, code := range []string{
+			"subscription_sharing_usage_unavailable",
+			"subscription_sharing_user_unavailable",
+			"subscription_sharing_v2_user_unavailable",
+		} {
+			f := llm.ClassifyHTTPFailure(status, "err", http.Header{"Retry-After": []string{"3"}}, `{"error":{"code":"`+code+`","message":"temporarily unavailable"}}`)
+			if f.Kind != llm.FailureUpstream || !f.Retryable() || f.Code != code || f.RetryAfter == 0 {
+				t.Fatalf("HTTP %d %s 应归 FailureUpstream 且保留 Retry-After：%+v", status, code, f)
+			}
+		}
+	}
+
+	// 2. 空历史必须编码为 input:[] 而非 input:null。
+	var rawReq string
+	emptyHistClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		rawReq = string(b)
+		return fakeResponse(http.StatusOK, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"), nil
+	})}
+	if _, err := openai.NewOpenAIResponses(openai.OpenAIResponsesConfig{
+		BaseURL: "https://api.openai.com/v1", APIKey: "tok", Model: "gpt-5.4", Route: llm.ProviderRouteChatGPTPlan, Client: emptyHistClient,
+	}).StreamWithOptions(context.Background(), nil, llm.StreamOptions{}, llm.StreamCallbacks{}); err != nil {
+		t.Fatalf("empty history request failed: %v", err)
+	}
+	if !strings.Contains(rawReq, `"input":[]`) {
+		t.Fatalf("empty history must serialize input as [], got: %s", rawReq)
+	}
+
+	noRetry := &llm.RetryPolicy{
+		Network:  llm.RetryRule{Retries: llm.RetryInt(0)},
+		Upstream: llm.RetryRule{Retries: llm.RetryInt(0)},
+	}
+
+	// 3. HTTP 200 但显式返回非 text/event-stream 的 Content-Type 必须判上游错误。
+	badCTClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_1"}`)),
+		}, nil
+	})}
+	if _, err := openai.NewOpenAIResponses(openai.OpenAIResponsesConfig{
+		BaseURL: "https://api.openai.com/v1", APIKey: "tok", Model: "gpt-5.4", Route: llm.ProviderRouteChatGPTPlan, Client: badCTClient,
+		Retry: noRetry,
+	}).StreamWithOptions(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "hi"}}}}, llm.StreamOptions{}, llm.StreamCallbacks{}); err == nil {
+		t.Fatal("HTTP 200 application/json 必须被拒绝而非当成 SSE")
+	}
+
+	// 4. 非法 JSON SSE 事件必须报错而非静默丢弃。
+	badJSONClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return fakeResponse(http.StatusOK, "event: response.output_text.delta\ndata: {broken-json\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"), nil
+	})}
+	if _, err := openai.NewOpenAIResponses(openai.OpenAIResponsesConfig{
+		BaseURL: "https://api.openai.com/v1", APIKey: "tok", Model: "gpt-5.4", Route: llm.ProviderRouteChatGPTPlan, Client: badJSONClient,
+		Retry: noRetry,
+	}).StreamWithOptions(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "hi"}}}}, llm.StreamOptions{}, llm.StreamCallbacks{}); err == nil {
+		t.Fatal("畸形 JSON SSE 事件必须返回失败")
+	}
+
+	// 5. response.incomplete 未给原因或给未知原因时，必须报错并保留已输出的半截文本，绝不判 StopDone。
+	incompleteClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		sse := strings.Join([]string{
+			`event: response.output_text.delta`,
+			`data: {"type":"response.output_text.delta","delta":"partial text"}`,
+			``,
+			`event: response.incomplete`,
+			`data: {"type":"response.incomplete","response":{"status":"incomplete"}}`,
+			``,
+		}, "\n")
+		return fakeResponse(http.StatusOK, sse), nil
+	})}
+	incMsg, err := openai.NewOpenAIResponses(openai.OpenAIResponsesConfig{
+		BaseURL: "https://api.openai.com/v1", APIKey: "tok", Model: "gpt-5.4", Route: llm.ProviderRouteChatGPTPlan, Client: incompleteClient,
+		Retry: noRetry,
+	}).StreamWithOptions(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "hi"}}}}, llm.StreamOptions{}, llm.StreamCallbacks{})
+	var incFail llm.Failure
+	if !errors.As(err, &incFail) || incFail.Kind != llm.FailureUpstream || incFail.Code != "response_incomplete" {
+		t.Fatalf("无原因 response.incomplete 应归可重试 FailureUpstream(response_incomplete)，实际 err=%v", err)
+	}
+	if incMsg.StopReason != llm.StopError || incMsg.Text() != "partial text" {
+		t.Fatalf("response.incomplete 应保留半截文本并标 StopError，实际 msg=%+v", incMsg)
+	}
+
+	// 6. 收到 response.completed 后立即停止读流，后续底层连接重置不得把成功回复翻转为失败。
+	resetAfterDoneClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		sse := strings.Join([]string{
+			`event: response.output_text.delta`,
+			`data: {"type":"response.output_text.delta","delta":"all done"}`,
+			``,
+			`event: response.completed`,
+			`data: {"type":"response.completed","response":{"status":"completed"}}`,
+			``,
+			``,
+		}, "\n")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &failAfterBody{data: []byte(sse)},
+		}, nil
+	})}
+	doneMsg, err := openai.NewOpenAIResponses(openai.OpenAIResponsesConfig{
+		BaseURL: "https://api.openai.com/v1", APIKey: "tok", Model: "gpt-5.4", Route: llm.ProviderRouteChatGPTPlan, Client: resetAfterDoneClient,
+		Retry: noRetry,
+	}).StreamWithOptions(context.Background(), []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "hi"}}}}, llm.StreamOptions{}, llm.StreamCallbacks{})
+	if err != nil || doneMsg.StopReason != llm.StopDone || doneMsg.Text() != "all done" {
+		t.Fatalf("response.completed 后连接重置不应翻转成功态：msg=%+v err=%v", doneMsg, err)
 	}
 }

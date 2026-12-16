@@ -33,7 +33,16 @@ func TestResolveResponsesBearerClassifiesTransientHTTPAsRetryable(t *testing.T) 
 		}
 	}
 
+	// 令牌源内部超时（调用方 ctx 未取消）应归类为可重试 FailureNetwork 而非 401 FailureFatal。
 	_, err := resolveResponsesBearer(context.Background(), "", func(context.Context) (string, error) {
+		return "", context.DeadlineExceeded
+	})
+	var dlFail llm.Failure
+	if !errors.As(err, &dlFail) || dlFail.Kind != llm.FailureNetwork || !dlFail.Retryable() {
+		t.Fatalf("token source DeadlineExceeded 应归可重试 FailureNetwork：%+v (err=%v)", dlFail, err)
+	}
+
+	_, err = resolveResponsesBearer(context.Background(), "", func(context.Context) (string, error) {
 		return "", fakeHTTPStatusErr{code: http.StatusUnauthorized, msg: "invalid_grant"}
 	})
 	var f llm.Failure
@@ -53,6 +62,10 @@ func TestEncodeOpenAIResponsesInputPreservesAssistantBlockOrder(t *testing.T) {
 	encoded, err := encodeOpenAIResponsesInput(history, "", true, "", "")
 	if err != nil || len(encoded) != 3 || encoded[0]["type"] != "message" || encoded[1]["type"] != "function_call" || encoded[2]["type"] != "function_call_output" {
 		t.Fatalf("P1-6 回归：Responses 助手块序不应倒置：%#v err=%v", encoded, err)
+	}
+	emptyEncoded, err := encodeOpenAIResponsesInput(nil, "", true, "", "")
+	if err != nil || emptyEncoded == nil || len(emptyEncoded) != 0 {
+		t.Fatalf("空历史必须编码为非 nil 空切片以便 JSON 序列化为 []：%#v err=%v", emptyEncoded, err)
 	}
 }
 

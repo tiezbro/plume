@@ -171,6 +171,17 @@ func (r *Registry) Providers() []llm.ProviderConfig {
 	return cloneProviders(r.merged)
 }
 
+// Provider 按供应商 ID 返回单条只读深拷贝快照（保留运行期 TokenSource 回调）。
+func (r *Registry) Provider(providerID string) (llm.ProviderConfig, bool) {
+	id := strings.TrimSpace(providerID)
+	if r == nil || id == "" {
+		return llm.ProviderConfig{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return findProviderByID(r.merged, id)
+}
+
 // Warnings 返回最近一次 Reload 中被拒接或异常的托管源诊断信息。
 func (r *Registry) Warnings() []string {
 	r.mu.RLock()
@@ -194,7 +205,6 @@ func (r *Registry) saveProviderLocked(p llm.ProviderConfig) error {
 	src := r.sources[ownerID]
 	existingManaged, hasManaged := findProviderByID(r.merged, p.ID)
 	own := cloneProviders(r.user)
-	hasChatGPTSrc := r.sources[ChatGPTPluginID] != nil
 	hasMagpieSrc := r.sources[MagpieSourceID] != nil
 	r.mu.RUnlock()
 
@@ -219,7 +229,7 @@ func (r *Registry) saveProviderLocked(p llm.ProviderConfig) error {
 	if strings.TrimSpace(p.Route) == llm.ProviderRouteChatGPTPlan {
 		return ErrInvalidChatGPTPlan
 	}
-	if (p.ID == ChatGPTProviderID && hasChatGPTSrc) || (p.ID == MagpieProviderID && hasMagpieSrc) {
+	if p.ID == MagpieProviderID && hasMagpieSrc {
 		return fmt.Errorf("provider id %q is reserved by a managed source", p.ID)
 	}
 

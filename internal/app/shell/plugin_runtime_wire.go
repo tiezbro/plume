@@ -319,16 +319,16 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 			}
 		})
 		pluginRT.Attach(func(surfaces []pluginsurface.Surface) {
-			prevStartFP := a.PluginSurfaces.StartPaneFingerprint()
-			markChanged := a.PluginSurfaces.SetSurfacesDetectSessionMarkChange(surfaces)
-			startChanged := a.PluginSurfaces.StartPaneFingerprint() != prevStartFP
+			ch := a.PluginSurfaces.SetSurfacesWithChange(surfaces)
 			switch {
-			case markChanged && startChanged:
+			case ch.SessionMarkChanged && ch.StartPaneChanged:
 				a.Signals.Notify(kit.DomainSidebar, kit.DomainPanel, kit.DomainPlugins)
-			case markChanged:
+			case ch.SessionMarkChanged:
 				a.Signals.Notify(kit.DomainSidebar, kit.DomainPlugins)
-			case startChanged:
+			case ch.StartPaneChanged:
 				a.Signals.Notify(kit.DomainPanel, kit.DomainPlugins)
+			case ch.AnySurfaceChanged:
+				a.Signals.Notify(kit.DomainPlugins)
 			}
 		})
 	}

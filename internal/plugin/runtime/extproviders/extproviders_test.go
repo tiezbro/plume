@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,9 @@ type fakeProviderInvoker struct {
 	removedIDs   []string
 	failedReqs   []pluginapi.ProviderFailedRequest
 	failErr      map[string]error
+	tokens       map[string]string
+	tokenErr     map[string]error
+	tokenReqs    []pluginapi.ProviderTokenRequest
 	disableOnErr bool
 }
 
@@ -32,6 +36,8 @@ func newFakeProviderInvoker() *fakeProviderInvoker {
 		providers: make(map[string][]pluginapi.ProviderInfo),
 		listErr:   make(map[string]error),
 		failErr:   make(map[string]error),
+		tokens:    make(map[string]string),
+		tokenErr:  make(map[string]error),
 	}
 }
 
@@ -106,6 +112,19 @@ func (f *fakeProviderInvoker) NotifyProviderFailed(_ context.Context, pluginID s
 	return nil
 }
 
+func (f *fakeProviderInvoker) FetchProviderToken(_ context.Context, pluginID string, req pluginapi.ProviderTokenRequest) (pluginapi.ProviderTokenResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokenReqs = append(f.tokenReqs, req)
+	if err := f.tokenErr[req.ProviderID]; err != nil {
+		return pluginapi.ProviderTokenResponse{}, err
+	}
+	if err := f.tokenErr[pluginID]; err != nil {
+		return pluginapi.ProviderTokenResponse{}, err
+	}
+	return pluginapi.ProviderTokenResponse{Token: f.tokens[req.ProviderID]}, nil
+}
+
 func TestPluginProviderSourceLifecycleAndRegistryValidation(t *testing.T) {
 	inv := newFakeProviderInvoker()
 	inv.disableOnErr = true
@@ -176,6 +195,26 @@ func TestPluginProviderSourceLifecycleAndRegistryValidation(t *testing.T) {
 	}
 	if planCfg.Route != llm.ProviderRouteChatGPTPlan || !planCfg.ReadOnlyConnection {
 		t.Fatalf("expected read-only chatgpt-plan route, got %+v", planCfg)
+	}
+	if !planCfg.HasKey || planCfg.TokenSource == nil {
+		t.Fatalf("expected chatgpt-plan provider to retain HasKey and TokenSource: %+v", planCfg)
+	}
+	if !normalCfg.HasKey || normalCfg.TokenSource == nil {
+		t.Fatalf("expected hasKey plugin provider to retain HasKey and TokenSource: %+v", normalCfg)
+	}
+	inv.mu.Lock()
+	inv.tokens["ext-plan"] = "oauth-bearer-1"
+	inv.mu.Unlock()
+	lookedUp, ok := reg.Provider("ext-plan")
+	if !ok || lookedUp.TokenSource == nil {
+		t.Fatalf("Registry.Provider(ext-plan) missing TokenSource: ok=%v cfg=%+v", ok, lookedUp)
+	}
+	tok, err := lookedUp.TokenSource(context.Background())
+	if err != nil || tok != "oauth-bearer-1" {
+		t.Fatalf("TokenSource failed: tok=%q err=%v", tok, err)
+	}
+	if _, err := normalCfg.TokenSource(context.Background()); err == nil {
+		t.Fatal("expected empty token response from provider.token to fail")
 	}
 	if len(planCfg.Models) != 1 || planCfg.Models[0].Pricing == nil || planCfg.Models[0].Pricing.Input != 0 {
 		t.Fatalf("expected zero pricing for chatgpt-plan model, got %+v", planCfg.Models)
@@ -278,6 +317,81 @@ func TestPluginProviderSourceLifecycleAndRegistryValidation(t *testing.T) {
 	}
 }
 
+func TestPluginProviderSourceTransientTokenErrorAndOnFailurePauseAccuracy(t *testing.T) {
+	inv := newFakeProviderInvoker()
+	const pluginID = "com.example.chatgpt"
+	inv.providers[pluginID] = []pluginapi.ProviderInfo{{
+		ID:      "chatgpt",
+		Name:    "ChatGPT",
+		Kind:    string(llm.APIOpenAIResponses),
+		BaseURL: providers.ChatGPTBaseURL,
+		Models:  []string{"gpt-5.4"},
+		Config:  json.RawMessage(`{"route":"chatgpt-plan","enabled":true,"hasKey":true}`),
+	}}
+
+	src := NewPluginProviderSource(pluginID, inv)
+
+	// 1. 插件返回 CodeBusy（可重试）或 CodeDeadlineExceeded 时，FetchToken 必须包装出 HTTP 5xx 接口供下游识别可重试，而非被误判为 401。
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{"busy", pluginapi.NewError(pluginapi.CodeBusy, "jwks temporarily unavailable"), http.StatusServiceUnavailable},
+		{"deadline", pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "rpc deadline"), http.StatusGatewayTimeout},
+		{"ctx-deadline", context.DeadlineExceeded, http.StatusGatewayTimeout},
+	} {
+		inv.mu.Lock()
+		inv.tokenErr["chatgpt"] = tc.err
+		inv.mu.Unlock()
+		_, err := src.FetchToken(context.Background(), "chatgpt")
+		var statusErr interface{ HTTPStatusCode() int }
+		if !errors.As(err, &statusErr) || statusErr.HTTPStatusCode() != tc.wantCode {
+			t.Fatalf("%s: expected HTTPStatusCode()==%d, got %T (%v)", tc.name, tc.wantCode, err, err)
+		}
+	}
+
+	// CodePermissionDenied 不可重试，不得包装为 5xx。
+	inv.mu.Lock()
+	inv.tokenErr["chatgpt"] = pluginapi.NewError(pluginapi.CodePermissionDenied, "reauth required")
+	inv.mu.Unlock()
+	_, err := src.FetchToken(context.Background(), "chatgpt")
+	var statusErr interface{ HTTPStatusCode() int }
+	if errors.As(err, &statusErr) {
+		t.Fatalf("permission_denied must not wrap transient HTTPStatusCode: %v", err)
+	}
+
+	// 2. 插件忽略 provider.failed（保持 enabled=true）时，OnFailure 必须返回 handled=false，绝不误报已自动暂停。
+	inv.disableOnErr = false
+	handled, err := src.OnFailure("chatgpt", llm.Failure{
+		Kind:   llm.FailureFatal,
+		Code:   "subscription_sharing_unsupported_capability",
+		Detail: "unsupported tool",
+	})
+	if err != nil || handled {
+		t.Fatalf("ignored provider.failed must return handled=false, got handled=%v err=%v", handled, err)
+	}
+
+	// 仅当插件实际将供应商暂停（enabled=false）后，OnFailure 才返回 handled=true；再次触发已暂停供应商返回 false。
+	inv.disableOnErr = true
+	handled, err = src.OnFailure("chatgpt", llm.Failure{
+		Kind:   llm.FailureFatal,
+		Code:   llm.FailureCodeProviderUsageLimit,
+		Detail: "usage limit exceeded",
+	})
+	if err != nil || !handled {
+		t.Fatalf("paused provider.failed must return handled=true, got handled=%v err=%v", handled, err)
+	}
+	handled, err = src.OnFailure("chatgpt", llm.Failure{
+		Kind:   llm.FailureFatal,
+		Code:   llm.FailureCodeProviderUsageLimit,
+		Detail: "already paused",
+	})
+	if err != nil || handled {
+		t.Fatalf("already-paused provider must not report newly handled pause, got handled=%v err=%v", handled, err)
+	}
+}
+
 func TestProviderHubMultiPluginIsolation(t *testing.T) {
 	inv := newFakeProviderInvoker()
 	inv.providers["com.good.prov"] = []pluginapi.ProviderInfo{{
@@ -304,6 +418,64 @@ func TestProviderHubMultiPluginIsolation(t *testing.T) {
 	all := hub.ListAll(context.Background())
 	if len(all) != 1 || all[0].ID != "good-gw" || all[0].API != llm.APIOpenAIChat {
 		t.Fatalf("expected healthy plugin isolated from failing plugin, got %+v", all)
+	}
+}
+
+func TestPluginProviderCatalogEnrichmentPreservesExplicitSpecs(t *testing.T) {
+	inv := newFakeProviderInvoker()
+	const pluginID = "com.plumeai.chatgpt"
+	inv.providers[pluginID] = []pluginapi.ProviderInfo{{
+		ID:      "chatgpt",
+		Name:    "ChatGPT",
+		Kind:    string(llm.APIOpenAIResponses),
+		BaseURL: providers.ChatGPTBaseURL,
+		Models:  []string{"gpt-6-astra", "gpt-4.1", "gpt-5.4", "future-unlisted-model", "gpt-5.3-codex"},
+		Config: json.RawMessage(`{
+			"api": "openai-responses",
+			"route": "chatgpt-plan",
+			"enabled": true,
+			"hasKey": true,
+			"models": [
+				{"modelId": "gpt-6-astra", "name": "GPT-6 Astra"},
+				{"modelId": "gpt-4.1", "name": "GPT-4.1"},
+				{"modelId": "gpt-5.4", "name": "GPT-5.4 Custom", "contextWindow": 500000, "maxOutputTokens": 64000, "supportsThinking": false},
+				{"modelId": "future-unlisted-model", "name": "Future Model"}
+			]
+		}`),
+	}}
+
+	reg := providers.NewRegistry(nil)
+	hub := NewProviderHub(reg, inv)
+	if _, err := hub.RegisterPlugin(pluginID); err != nil {
+		t.Fatalf("RegisterPlugin failed: %v", err)
+	}
+	cfg, ok := reg.Provider("chatgpt")
+	if !ok {
+		t.Fatal("expected chatgpt provider registered")
+	}
+	byID := make(map[string]llm.ProviderModel, len(cfg.Models))
+	for _, m := range cfg.Models {
+		byID[m.ModelID] = m
+	}
+
+	// 1. 插件未提供上下文时，按宿主模型目录补齐真实上下文、最大输出、能力位与思考档位，并保持订阅全 0 定价。
+	if m := byID["gpt-6-astra"]; m.ContextWindow != 272000 || m.MaxOutputTokens != 128000 || !m.SupportsThinking || !m.SupportsTools || m.Name != "GPT-6 Astra" || m.Pricing == nil || m.Pricing.Input != 0 {
+		t.Fatalf("gpt-6-astra should inherit catalog specs with zero pricing: %+v", m)
+	}
+	if m := byID["gpt-4.1"]; m.ContextWindow != 1047576 || m.MaxOutputTokens != 32768 || m.SupportsThinking || !m.SupportsTools {
+		t.Fatalf("gpt-4.1 should inherit 1M context window from catalog: %+v", m)
+	}
+	// 2. 仅出现在 ProviderInfo.Models 裸 ID 列表里的模型同样走目录补齐。
+	if m := byID["gpt-5.3-codex"]; m.ContextWindow != 400000 || m.MaxOutputTokens != 128000 || !m.SupportsThinking {
+		t.Fatalf("gpt-5.3-codex from bare ids should inherit 400k context from catalog: %+v", m)
+	}
+	// 3. 目录未收录的新模型回退 DefaultModelLimits（200k/32k），而非 128k。
+	if m := byID["future-unlisted-model"]; m.ContextWindow != llm.DefaultModelLimits.ContextWindow || m.MaxOutputTokens != llm.DefaultModelLimits.MaxOutputTokens || !m.SupportsTools {
+		t.Fatalf("unlisted model should fall back to DefaultModelLimits (200k): %+v", m)
+	}
+	// 4. 插件显式传回完整上限（上游明确值或用户手工保存）必须原样尊重，绝不被目录覆盖。
+	if m := byID["gpt-5.4"]; m.ContextWindow != 500000 || m.MaxOutputTokens != 64000 || m.SupportsThinking || m.Name != "GPT-5.4 Custom" {
+		t.Fatalf("explicit plugin/user model specs must be preserved: %+v", m)
 	}
 }
 

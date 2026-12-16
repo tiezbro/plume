@@ -50,23 +50,37 @@ func PlumeReadoutSeparator() func() {
 // 文字仅在自然全宽下以透明度 + 轻滑浮现/淡出，彻底消除首现逐字符硬裁切与残缺字形，零 el.Mask）；
 // 收起完毕后自动卸载内部内容，避免看不见的心电图/扫光继续每帧重绘。
 func PlumeReadout[O, S ui.BoolValue](key string, open O, separated S, sep func(), reduced bool, content func()) {
+	plumeReadoutCore(key, open, separated, sep, 8, reduced, content)
+}
 
+// PlumeReadoutFlush 与 PlumeReadout 节奏一致，但不附加外层左留白与分隔点，
+// 供内部自带分隔点或承载互斥子态原地切换的复合尾部槽复用，避免双层 8px 留白。
+func PlumeReadoutFlush[O ui.BoolValue](key string, open O, reduced bool, content func()) {
+	plumeReadoutCore(key, open, false, nil, 0, reduced, content)
+}
+
+func plumeReadoutCore[O, S ui.BoolValue](key string, open O, separated S, sep func(), padLeft float32, reduced bool, content func()) {
 	readOpen, staticOpen, openStatic := motion.BoolValueReader(open)
 	readSep, _, _ := motion.BoolValueReader(separated)
 
 	renderInner := func(onInner func(ui.Element)) {
-		inner := ui.Row().Key(key+"-in").Style(
-			s.NoShrink(true), s.Gap(8), s.Padding(0, 0, 0, 8), s.Align(s.Center),
-		)
+		innerAttrs := []s.Attr{s.NoShrink(true), s.Align(s.Center)}
+		if padLeft > 0 || sep != nil {
+			innerAttrs = append(innerAttrs, s.Gap(8))
+		}
+		if padLeft > 0 {
+			innerAttrs = append(innerAttrs, s.Padding(0, 0, 0, padLeft))
+		}
+		inner := ui.Row().Key(key + "-in").Style(innerAttrs...)
 		if onInner != nil {
 			onInner(inner)
 		}
 		inner.Children(func() {
-			ui.Show(readSep, func() {
-				if sep != nil {
+			if sep != nil {
+				ui.Show(readSep, func() {
 					sep()
-				}
-			})
+				})
+			}
 			if content != nil {
 				content()
 			}

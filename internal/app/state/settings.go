@@ -129,6 +129,7 @@ type ProviderAddModalState struct {
 // 价格框与 pricesAtStore 不再一致时它作废，保存时按表单数字存成手动价格。
 type ModelEditorModalState struct {
 	ProviderID       string
+	Route            string
 	BaseURL          string
 	OrigModelID      string // 空表示新建
 	Base             llm.ProviderModel
@@ -216,8 +217,7 @@ type SettingsModelsState struct {
 
 	TransferMenuOpen   bool
 	TransferBtnH       ui.Element
-	ChatgptAuthorizing bool
-	ChatgptDeleting    bool
+	ManagedBusy        map[string]bool
 	RowMenuModelID     string
 	RowMenuProviderID  string
 	RowMenuHandles     map[string]*ui.Element
@@ -262,6 +262,7 @@ func (s *SettingsModelsState) OpenModelModal(provider llm.ProviderConfig, m *llm
 	}
 	d := &ModelEditorModalState{
 		ProviderID:       provider.ID,
+		Route:            provider.Route,
 		BaseURL:          provider.BaseURL,
 		Base:             base,
 		ModelID:          base.ModelID,

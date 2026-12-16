@@ -174,9 +174,9 @@ func (h *Host) SaveProvider(ctx context.Context, pluginID string, req pluginapi.
 	})
 }
 
-// RemoveProvider 在同步钩子通道请求指定插件移除模型供应商（provider.remove）。
+// RemoveProvider 在同步钩子通道请求指定插件移除模型供应商（provider.remove，含远端令牌吊销重试预算）。
 func (h *Host) RemoveProvider(ctx context.Context, pluginID string, req pluginapi.ProviderRemoveRequest) error {
-	_, err := dispatchChannelRPC(h, ctx, pluginID, slotHook, defaultProviderTimeoutMs, "prvr", func(c context.Context, inst *runningInstance) (struct{}, error) {
+	_, err := dispatchChannelRPC(h, ctx, pluginID, slotHook, defaultProviderRemoveTimeoutMs, "prvr", func(c context.Context, inst *runningInstance) (struct{}, error) {
 		return struct{}{}, inst.transport.RemoveProvider(c, req)
 	})
 	return err
@@ -188,6 +188,16 @@ func (h *Host) NotifyProviderFailed(ctx context.Context, pluginID string, req pl
 		return struct{}{}, inst.transport.NotifyProviderFailed(c, req)
 	})
 	return err
+}
+
+// FetchProviderToken 在工具通道向指定插件按需获取模型供应商的运行期认证令牌（provider.token）。
+func (h *Host) FetchProviderToken(ctx context.Context, pluginID string, req pluginapi.ProviderTokenRequest) (pluginapi.ProviderTokenResponse, error) {
+	return dispatchChannelRPC(
+		h, ctx, pluginID, slotTool, defaultProviderTokenTimeoutMs, "prvt",
+		func(c context.Context, inst *runningInstance) (pluginapi.ProviderTokenResponse, error) {
+			return inst.transport.FetchProviderToken(c, req)
+		},
+	)
 }
 
 // ListResources 在界面与事件通道枚举指定插件暴露的只读自定义资源（resource.list）。

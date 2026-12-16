@@ -514,6 +514,9 @@ func BuildSettings(v pluginsurface.View, deps Deps) {
 			}
 			if !st.hasLoadedSig.Peek() && !st.loadingSig.Peek() {
 				st.loadReport()
+			} else if st.hasLoadedSig.Peek() && !st.inFlight && !st.loadingSig.Peek() {
+				// 因为设置页关闭后会保活隐藏态，重新切回时须在后台静默重拉最新账本，避免停留在首次打开时的旧快照。
+				st.loadReportWithOpts(true)
 			}
 			st.scheduleAutoRefresh()
 		})

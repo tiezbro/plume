@@ -56,7 +56,7 @@ func (c channelKind) busyMessage() string {
 
 func requestChannel(op pluginapi.Op) (channelKind, bool) {
 	switch op {
-	case pluginapi.OpToolCall, pluginapi.OpCommandExec, pluginapi.OpEngineTurnStart:
+	case pluginapi.OpToolCall, pluginapi.OpCommandExec, pluginapi.OpEngineTurnStart, pluginapi.OpProviderToken:
 		return channelTool, true
 	case pluginapi.OpHookIntercept, pluginapi.OpMentionQuery, pluginapi.OpCommandList,
 		pluginapi.OpProviderList, pluginapi.OpProviderSave, pluginapi.OpProviderRemove, pluginapi.OpProviderFailed,

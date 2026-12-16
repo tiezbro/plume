@@ -70,14 +70,30 @@ func (st *State) SessionRowDecoration(sessionID string) (SessionRowDecoration, b
 	return SessionRowDecoration{}, false
 }
 
-// SetSurfacesDetectSessionMarkChange 替换快照并返回本次更新是否改变了任意 session_mark 侧栏行装饰。
-func (st *State) SetSurfacesDetectSessionMarkChange(surfaces []Surface) bool {
+// SurfaceChange 描述一次 SetSurfaces 替换后各关注槽位的变化标记，供宿主按需通知 UI 域。
+type SurfaceChange struct {
+	SessionMarkChanged bool
+	StartPaneChanged   bool
+	AnySurfaceChanged  bool
+}
+
+// SetSurfacesWithChange 替换快照并返回 session_mark、start_pane 与非空轻槽位变更标记。
+// 因为 rail_meter、env_section、session_badge、composer_* 与 native_settings 等槽位
+// 经 ExternalUIAdapter.surfaceSnapshot(RevPeek) 缓存并由 DomainPlugins 驱动重绘，
+// 所以非空快照更新或清空后须把 AnySurfaceChanged 置为 true，避免宿主漏发刷新信号。
+func (st *State) SetSurfacesWithChange(surfaces []Surface) SurfaceChange {
 	if st == nil {
-		return false
+		return SurfaceChange{}
 	}
-	prevFP := st.SessionMarkFingerprint()
+	hadAny := len(st.surfaces) > 0
+	prevMarkFP := st.SessionMarkFingerprint()
+	prevStartFP := st.StartPaneFingerprint()
 	st.SetSurfaces(surfaces)
-	return st.SessionMarkFingerprint() != prevFP
+	return SurfaceChange{
+		SessionMarkChanged: st.SessionMarkFingerprint() != prevMarkFP,
+		StartPaneChanged:   st.StartPaneFingerprint() != prevStartFP,
+		AnySurfaceChanged:  hadAny || len(surfaces) > 0,
+	}
 }
 
 // SessionMarkFingerprint 返回当前全部 session_mark 快照的确定性内容指纹，

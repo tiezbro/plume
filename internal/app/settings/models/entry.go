@@ -40,27 +40,24 @@ func (h *Host) catalogHost() *setcatalog.Host {
 }
 
 type view struct {
-	rt                  *state.Runtime
-	signals             *kit.UISignals
-	prefs               *state.Preferences
-	settings            *state.SettingsUIState
-	gateway             *magpie.Gateway
-	gatewayError        *string
-	dataDir             string
-	chatgptAccountLabel func() string
-	providersSlice      func() []llm.ProviderConfig
-	chatgptProviders    func() []llm.ProviderConfig
-	providerHTTPClient  func() *http.Client
-	activeModel         func() (state.ComposerModel, bool)
-	isModelStarred      func(string) bool
-	savePreferences     func()
-	pushToast           func(ui.Toast)
+	rt                 *state.Runtime
+	signals            *kit.UISignals
+	prefs              *state.Preferences
+	settings           *state.SettingsUIState
+	gateway            *magpie.Gateway
+	gatewayError       *string
+	dataDir            string
+	providersSlice     func() []llm.ProviderConfig
+	providerHTTPClient func() *http.Client
+	activeModel        func() (state.ComposerModel, bool)
+	isModelStarred     func(string) bool
+	savePreferences    func()
+	pushToast          func(ui.Toast)
 
 	allDisplayProviders                 func() []llm.ProviderConfig
 	ensureProviderStore                 func() *providers.Store
 	selectSettingsProvider              func(id string)
-	chatGPTBusy                         func() bool
-	startChatGPTOAuth                   func()
+	managedProviderBusy                 func(providerID string) bool
 	updateModelCatalogNow               func()
 	findDisplayProvider                 func(id string) *llm.ProviderConfig
 	effectiveImageModelID               func() string
@@ -94,27 +91,24 @@ func newView(a *state.App, h *Host) *view {
 	provHost := host.Providers
 	catHost := host.catalogHost()
 	return &view{
-		rt:                  a.RT,
-		signals:             &a.Signals,
-		prefs:               &a.Prefs,
-		settings:            &a.Settings,
-		gateway:             &a.Gateway,
-		gatewayError:        &a.GatewayError,
-		dataDir:             a.DataDir,
-		chatgptAccountLabel: func() string { return a.ChatgptAccountLabel },
-		providersSlice:      func() []llm.ProviderConfig { return a.Providers },
-		chatgptProviders:    func() []llm.ProviderConfig { return a.ChatgptProviders },
-		providerHTTPClient:  func() *http.Client { return a.ProviderHTTPClient },
-		activeModel:         a.ActiveModel,
-		isModelStarred:      a.IsModelStarred,
-		savePreferences:     a.SavePreferences,
-		pushToast:           a.PushToast,
+		rt:                 a.RT,
+		signals:            &a.Signals,
+		prefs:              &a.Prefs,
+		settings:           &a.Settings,
+		gateway:            &a.Gateway,
+		gatewayError:       &a.GatewayError,
+		dataDir:            a.DataDir,
+		providersSlice:     func() []llm.ProviderConfig { return a.Providers },
+		providerHTTPClient: func() *http.Client { return a.ProviderHTTPClient },
+		activeModel:        a.ActiveModel,
+		isModelStarred:     a.IsModelStarred,
+		savePreferences:    a.SavePreferences,
+		pushToast:          a.PushToast,
 
 		allDisplayProviders:    func() []llm.ProviderConfig { return setproviders.AllDisplayProviders(a) },
 		ensureProviderStore:    func() *providers.Store { return setproviders.EnsureProviderStore(a) },
 		selectSettingsProvider: func(id string) { setproviders.SelectSettingsProvider(a, id) },
-		chatGPTBusy:            func() bool { return setproviders.ChatGPTBusy(a) },
-		startChatGPTOAuth:      func() { setproviders.StartChatGPTOAuth(a, provHost) },
+		managedProviderBusy:    func(providerID string) bool { return setproviders.ManagedProviderBusy(a, providerID) },
 		updateModelCatalogNow:  func() { setproviders.UpdateModelCatalogNow(a, provHost) },
 		findDisplayProvider:    func(id string) *llm.ProviderConfig { return setproviders.FindDisplayProvider(a, id) },
 		effectiveImageModelID:  func() string { return setproviders.EffectiveImageModelID(a, provHost) },

@@ -155,9 +155,9 @@ func (s *Server) OnMention(fn MentionHandler) error {
 	})
 }
 
-// OnProvider 注册模型供应商源处理函数组（provider.list/save/remove/failed）。
+// OnProvider 注册模型供应商源处理函数组（provider.list/save/remove/failed/token）。
 func (s *Server) OnProvider(h ProviderHandlers) error {
-	if h.List == nil && h.Save == nil && h.Remove == nil && h.Failed == nil {
+	if h.List == nil && h.Save == nil && h.Remove == nil && h.Failed == nil && h.Token == nil {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "provider handlers must provide at least one callback")
 	}
 	s.mu.Lock()

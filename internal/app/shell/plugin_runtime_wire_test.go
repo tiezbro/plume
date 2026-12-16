@@ -1273,3 +1273,115 @@ func TestCrossPluginPageAndPanelHijackRejected(t *testing.T) {
 		t.Fatal("HostActionOpenPanel 越权打开核心 terminal 面板必须返回错误")
 	}
 }
+
+func TestRailMeterPublishNotifiesDomainPluginsAndUpdatesMeters(t *testing.T) {
+	h := newHarness(t)
+	pluginRT := pluginruntime.New(h.app.DataDir, h.app.RT.Dispatch)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginRT.Close(ctx)
+	})
+	h.app.pluginRT.Store(pluginRT)
+	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
+	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
+		t.Fatalf("initPluginUIManager failed: %v", err)
+	}
+
+	hostCh := make(chan *pluginsdk.Host, 1)
+	if err := pluginRT.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
+		Manifest: pluginapi.Manifest{
+			ManifestVersion: pluginapi.ManifestVersion,
+			ID:              "plume.rail-meter-probe",
+			Version:         "1.0.0",
+			DisplayName:     "Rail Meter Probe",
+			API:             pluginapi.V2_2Range,
+			Runtime:         pluginapi.RuntimeNativeBin,
+			Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnStartup},
+			Capabilities:    []pluginapi.CapabilityGrant{{Name: pluginapi.CapUIPublish}},
+			UISlots: []pluginapi.UISlotDecl{{
+				Kind:  pluginapi.UISlotRailMeter,
+				ID:    "probe-quota",
+				Title: "Probe Quota",
+				Icon:  "openai",
+				Order: 10,
+			}},
+		},
+		RunStream: func(ctx context.Context, r io.Reader, w io.Writer) error {
+			srv := pluginsdk.New(pluginapi.Identity{ID: "plume.rail-meter-probe", Version: "1.0.0"})
+			_ = srv.OnUIMount(func(_ context.Context, _ pluginapi.UIMountRequest, host *pluginsdk.Host) error {
+				select {
+				case hostCh <- host:
+				default:
+				}
+				return nil
+			})
+			return srv.RunStream(ctx, r, w)
+		},
+	}); err != nil {
+		t.Fatalf("RegisterBuiltinContractPlugin failed: %v", err)
+	}
+	unreg := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	t.Cleanup(unreg)
+
+	h.applyUntil("rail_meter 探针插件就绪", func() bool {
+		for _, e := range pluginRT.CatalogSnapshot() {
+			if e.ID == "plume.rail-meter-probe" && e.Phase == "ready" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 触发按需挂载 rail_meter 并拿到插件宿主句柄。
+	_ = h.app.extUI.RailMeters()
+	var plugHost *pluginsdk.Host
+	h.applyUntil("等待 rail_meter ui.mount", func() bool {
+		select {
+		case plugHost = <-hostCh:
+			return plugHost != nil
+		default:
+			return false
+		}
+	})
+
+	publishQuota := func(rev uint64, remain float64) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		err := plugHost.PublishDocument(ctx, rev, uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotRailMeter,
+			ID:            "probe-quota",
+			Title:         "Probe Quota",
+			Icon:          "openai",
+			Nodes:         []uischema.Node{{Kind: uischema.NodeProgress, Label: "5h", Value: remain, Max: 100}},
+		})
+		if err != nil {
+			t.Fatalf("PublishDocument rev=%d failed: %v", rev, err)
+		}
+	}
+
+	// 1. 首次发布 82%：应仅推进 DomainPlugins（不扰动 DomainSidebar / DomainPanel）并更新 RailMeters。
+	pluginsBefore := h.app.Signals.Signal(kit.DomainPlugins).Peek()
+	sidebarBefore := h.app.Signals.Signal(kit.DomainSidebar).Peek()
+	panelBefore := h.app.Signals.Signal(kit.DomainPanel).Peek()
+	publishQuota(1, 82)
+	h.applyUntil("首次发布 rail_meter 应推进 DomainPlugins 并更新快照", func() bool {
+		items := h.app.extUI.RailMeters()
+		return h.app.Signals.Signal(kit.DomainPlugins).Peek() > pluginsBefore &&
+			len(items) == 1 && len(items[0].Rings) == 1 && items[0].Rings[0].RemainingPercent == 82
+	})
+	if h.app.Signals.Signal(kit.DomainSidebar).Peek() != sidebarBefore || h.app.Signals.Signal(kit.DomainPanel).Peek() != panelBefore {
+		t.Fatal("仅 rail_meter 更新不得误触发 DomainSidebar 或 DomainPanel")
+	}
+
+	// 2. 再次更新到 47%：DomainPlugins 必须再次推进，RailMeters 立即反映最新剩余额度。
+	pluginsBefore2 := h.app.Signals.Signal(kit.DomainPlugins).Peek()
+	publishQuota(2, 47)
+	h.applyUntil("更新 rail_meter 应再次推进 DomainPlugins 并刷新剩余额度", func() bool {
+		items := h.app.extUI.RailMeters()
+		return h.app.Signals.Signal(kit.DomainPlugins).Peek() > pluginsBefore2 &&
+			len(items) == 1 && len(items[0].Rings) == 1 && items[0].Rings[0].RemainingPercent == 47
+	})
+}

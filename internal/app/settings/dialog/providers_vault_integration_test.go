@@ -1,8 +1,10 @@
 package dialog_test
 
 import (
+	"context"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,24 +87,83 @@ func TestRootProvidersVaultZeroPlaintextAndModelEditorImageOutputLabel(t *testin
 	assertCleanDialogTestSignals(t, h.tester)
 }
 
-func TestRootChatGPTPlanReadOnlyUsageLinkAndAutoPause(t *testing.T) {
+type stubManagedChatGPTSource struct {
+	mu      sync.Mutex
+	enabled bool
+	models  []llm.ProviderModel
+}
+
+func (s *stubManagedChatGPTSource) ID() string                    { return "com.plumeai.chatgpt" }
+func (s *stubManagedChatGPTSource) SupportsFailureCallback() bool { return true }
+
+func (s *stubManagedChatGPTSource) List() ([]llm.ProviderConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return []llm.ProviderConfig{{
+		ID:                 providers.ChatGPTProviderID,
+		Name:               "ChatGPT",
+		API:                llm.APIOpenAIResponses,
+		BaseURL:            providers.ChatGPTBaseURL,
+		Enabled:            s.enabled,
+		Models:             append([]llm.ProviderModel(nil), s.models...),
+		Route:              llm.ProviderRouteChatGPTPlan,
+		ManagedBy:          s.ID(),
+		ReadOnlyConnection: true,
+		HasKey:             true,
+		TokenSource:        func(context.Context) (string, error) { return "access-tok", nil },
+	}}, nil
+}
+
+func (s *stubManagedChatGPTSource) Save(p llm.ProviderConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.enabled = p.Enabled
+	s.models = append([]llm.ProviderModel(nil), p.Models...)
+	return nil
+}
+
+func (s *stubManagedChatGPTSource) Remove(string) error { return nil }
+
+func (s *stubManagedChatGPTSource) OnFailure(providerID string, failure llm.Failure) (bool, error) {
+	if providerID != providers.ChatGPTProviderID {
+		return false, nil
+	}
+	if failure.Code != llm.FailureCodeProviderUsageLimit && failure.Code != llm.FailureCodeProviderNotEligible {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.enabled = false
+	return true, nil
+}
+
+func drainNextUpdate(t *testing.T, h *settingsHarness) {
+	t.Helper()
+	select {
+	case fn := <-h.updates:
+		fn()
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待后台托管供应商操作回主线程超时")
+	}
+}
+
+func TestRootManagedChatGPTPlanReadOnlyAndAutoPause(t *testing.T) {
 	h := newSettingsHarness(t)
-	src := setproviders.EnsureChatGPTSource(&h.app.App)
-	if err := src.OAuth().SaveState(providers.ChatGPTAuthState{
-		ClientID:     "issued-cid",
-		AccessToken:  "access-tok",
-		RefreshToken: "refresh-tok",
-		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		Name:         "ChatGPT",
-		Enabled:      true,
-		Models:       providers.DefaultChatGPTPlanModels(),
-	}); err != nil {
+	baseModel := catalog.DefaultProviderModel(providers.ChatGPTBaseURL, "gpt-5.4")
+	baseModel.Name = "GPT-5.4"
+	baseModel.Pricing = llm.ZeroPricing()
+	src := &stubManagedChatGPTSource{
+		enabled: true,
+		models:  []llm.ProviderModel{baseModel},
+	}
+	reg := providers.NewRegistry(setproviders.EnsureProviderStore(&h.app.App))
+	if err := reg.RegisterSource(src); err != nil {
 		t.Fatal(err)
 	}
-	setproviders.RefreshChatGPTProviders(&h.app.App, &h.app.providersHost)
-	setproviders.RebuildModels(&h.app.App, &h.app.providersHost)
+	h.app.ProviderRegistry = reg
+	setproviders.SyncPluginProviders(&h.app.App, &h.app.providersHost)
 
-	// 验证 chatgpt-plan 模型进入全局列表且携带 route，并支持新增/编辑模型落盘到 ChatGPTSource 且强制全 0 定价。
+	// 验证外部插件 chatgpt-plan 模型进入全局列表且携带 route，增删模型写回插件源并强制全 0 定价。
 	idx := h.app.ModelIndexByID("chatgpt/gpt-5.4")
 	if idx < 0 || h.app.Models[idx].Route != llm.ProviderRouteChatGPTPlan {
 		t.Fatalf("ChatGPT 订阅模型未携带 chatgpt-plan route：%+v", h.app.Models)
@@ -110,48 +171,45 @@ func TestRootChatGPTPlanReadOnlyUsageLinkAndAutoPause(t *testing.T) {
 	added := catalog.DefaultProviderModel(providers.ChatGPTBaseURL, "gpt-5.4-mini")
 	added.Pricing = &llm.ModelPricing{Input: 99, Output: 199}
 	if errMsg := setproviders.SaveProviderModel(&h.app.App, &h.app.providersHost, providers.ChatGPTProviderID, added, ""); errMsg != "" {
-		t.Fatalf("为 ChatGPT 订阅通道添加模型失败：%s", errMsg)
+		t.Fatalf("为托管 ChatGPT 订阅通道添加模型失败：%s", errMsg)
 	}
+	drainNextUpdate(t, h)
 	if h.app.ModelIndexByID("chatgpt/gpt-5.4-mini") < 0 {
 		t.Fatal("添加的 ChatGPT 模型应进入全局模型列表")
 	}
-	if got := setproviders.ChatgptDisplayProviders(&h.app.App)[0].Models[1].Pricing; got == nil || got.Input != 0 {
+	if got := h.app.PluginProviders[0].Models[1].Pricing; got == nil || got.Input != 0 {
 		t.Fatalf("ChatGPT 订阅模型必须强制全 0 定价：%+v", got)
 	}
 	setproviders.DeleteProviderModels(&h.app.App, &h.app.providersHost, providers.ChatGPTProviderID, []string{"gpt-5.4-mini"})
+	drainNextUpdate(t, h)
 	if h.app.ModelIndexByID("chatgpt/gpt-5.4-mini") >= 0 {
 		t.Fatal("删除后 chatgpt/gpt-5.4-mini 应从列表移除")
 	}
 
-	// 验证设置页展示只读锁定提示与「查看订阅用量」外链。
+	// 验证设置页展示通用托管只读提示与托管插件 ID，不再渲染内置 ChatGPT 专属外链按钮。
 	h.app.Settings.SettingsSection = state.SecModels
 	h.app.Settings.SettingsOpen = true
 	setproviders.SelectSettingsProvider(&h.app.App, providers.ChatGPTProviderID)
 	h.tester.Frame()
 	h.settle()
-	if !h.tester.HasText("查看订阅用量") {
-		t.Fatal("ChatGPT 订阅供应商设置页应显示「查看订阅用量」按钮")
-	}
-	if err := h.tester.Click("查看订阅用量"); err != nil {
-		t.Fatalf("点击查看订阅用量失败：%v", err)
-	}
-	h.tester.Frame()
-	h.settle()
-	if opened := h.tester.OpenedURLs(); len(opened) == 0 || opened[len(opened)-1] != providers.ChatGPTUsageURL {
-		t.Fatalf("点击查看订阅用量应打开 %s，实际 %v", providers.ChatGPTUsageURL, opened)
+	if !h.tester.HasText("com.plumeai.chatgpt") {
+		t.Fatalf("托管供应商设置页应显示托管插件 ID，texts=%v", h.tester.Texts())
 	}
 
-	// 验证运行期配额用尽错误自动持久化暂停 ChatGPT 供应商。
+	// 验证运行期配额用尽错误经 Registry.NotifyFailure 自动暂停托管供应商并下线模型。
 	setproviders.HandleTurnProviderFailure(&h.app.App, providers.ChatGPTProviderID, llm.Failure{
 		Kind: llm.FailureFatal,
 		Code: llm.FailureCodeProviderUsageLimit,
 	})
+	drainNextUpdate(t, h)
 	if h.app.ModelIndexByID("chatgpt/gpt-5.4") >= 0 {
 		t.Fatal("配额耗尽自动暂停后 chatgpt/gpt-5.4 应立即退出可用模型列表")
 	}
-	st, connected, err := src.OAuth().Load()
-	if err != nil || !connected || st.Enabled {
-		t.Fatalf("暂停状态应持久化落盘：st=%+v connected=%v err=%v", st, connected, err)
+	src.mu.Lock()
+	stillEnabled := src.enabled
+	src.mu.Unlock()
+	if stillEnabled {
+		t.Fatal("暂停状态应已写回托管插件源")
 	}
 	assertCleanDialogTestSignals(t, h.tester)
 }

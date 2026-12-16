@@ -37,68 +37,60 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                  *state.Runtime
-	signals             *kit.UISignals
-	prefs               *state.Preferences
-	settings            *state.SettingsUIState
-	appHost             *state.HostBridgeState
-	magpieFallback      *providers.MagpieFallbackTracker
-	dataDir             *string
-	gateway             *magpie.Gateway
-	gatewayError        *string
-	providers           *[]llm.ProviderConfig
-	chatgptProviders    *[]llm.ProviderConfig
-	pluginProviders     *[]llm.ProviderConfig
-	chatgptAccountLabel *string
-	providerStore       **providers.Store
-	chatgptSource       **providers.ChatGPTSource
-	providerRegistry    func() *providers.Registry
-	providerHTTPClient  func() *http.Client
-	openExternalURL     func() func(string) error
-	models              *[]state.ComposerModel
-	modelIdx            *int
-	modelCatalogGen     *uint64
-	newModel            func() state.ModelFactory
-	newProviderModel    func() func(state.ComposerModel) agent.Model
-	currentSessionCWD   func() string
-	modelIndexByID      func(string) int
-	savePreferences     func()
-	pushToast           func(ui.Toast)
-	drawActionSpinner   func(float32, s.Color)
-	host                *Host
+	rt                 *state.Runtime
+	signals            *kit.UISignals
+	prefs              *state.Preferences
+	settings           *state.SettingsUIState
+	appHost            *state.HostBridgeState
+	magpieFallback     *providers.MagpieFallbackTracker
+	dataDir            *string
+	gateway            *magpie.Gateway
+	gatewayError       *string
+	providers          *[]llm.ProviderConfig
+	pluginProviders    *[]llm.ProviderConfig
+	providerStore      **providers.Store
+	providerRegistry   func() *providers.Registry
+	providerHTTPClient func() *http.Client
+	models             *[]state.ComposerModel
+	modelIdx           *int
+	modelCatalogGen    *uint64
+	newModel           func() state.ModelFactory
+	newProviderModel   func() func(state.ComposerModel) agent.Model
+	currentSessionCWD  func() string
+	modelIndexByID     func(string) int
+	savePreferences    func()
+	pushToast          func(ui.Toast)
+	drawActionSpinner  func(float32, s.Color)
+	host               *Host
 }
 
 func newView(a *state.App, h *Host) *view {
 	return &view{
-		rt:                  a.RT,
-		signals:             &a.Signals,
-		prefs:               &a.Prefs,
-		settings:            &a.Settings,
-		appHost:             &a.Host,
-		magpieFallback:      &a.MagpieFallback,
-		dataDir:             &a.DataDir,
-		gateway:             &a.Gateway,
-		gatewayError:        &a.GatewayError,
-		providers:           &a.Providers,
-		chatgptProviders:    &a.ChatgptProviders,
-		pluginProviders:     &a.PluginProviders,
-		chatgptAccountLabel: &a.ChatgptAccountLabel,
-		providerStore:       &a.ProviderStore,
-		chatgptSource:       &a.ChatgptSource,
-		providerRegistry:    func() *providers.Registry { return a.ProviderRegistry },
-		providerHTTPClient:  func() *http.Client { return a.ProviderHTTPClient },
-		openExternalURL:     func() func(string) error { return a.OpenExternalURL },
-		models:              &a.Models,
-		modelIdx:            &a.ModelIdx,
-		modelCatalogGen:     &a.ModelCatalogGen,
-		newModel:            func() state.ModelFactory { return a.NewModel },
-		newProviderModel:    func() func(state.ComposerModel) agent.Model { return a.NewProviderModel },
-		currentSessionCWD:   a.CurrentSessionCWD,
-		modelIndexByID:      a.ModelIndexByID,
-		savePreferences:     a.SavePreferences,
-		pushToast:           a.PushToast,
-		drawActionSpinner:   a.DrawActionSpinner,
-		host:                h.orEmpty(),
+		rt:                 a.RT,
+		signals:            &a.Signals,
+		prefs:              &a.Prefs,
+		settings:           &a.Settings,
+		appHost:            &a.Host,
+		magpieFallback:     &a.MagpieFallback,
+		dataDir:            &a.DataDir,
+		gateway:            &a.Gateway,
+		gatewayError:       &a.GatewayError,
+		providers:          &a.Providers,
+		pluginProviders:    &a.PluginProviders,
+		providerStore:      &a.ProviderStore,
+		providerRegistry:   func() *providers.Registry { return a.ProviderRegistry },
+		providerHTTPClient: func() *http.Client { return a.ProviderHTTPClient },
+		models:             &a.Models,
+		modelIdx:           &a.ModelIdx,
+		modelCatalogGen:    &a.ModelCatalogGen,
+		newModel:           func() state.ModelFactory { return a.NewModel },
+		newProviderModel:   func() func(state.ComposerModel) agent.Model { return a.NewProviderModel },
+		currentSessionCWD:  a.CurrentSessionCWD,
+		modelIndexByID:     a.ModelIndexByID,
+		savePreferences:    a.SavePreferences,
+		pushToast:          a.PushToast,
+		drawActionSpinner:  a.DrawActionSpinner,
+		host:               h.orEmpty(),
 	}
 }
 
@@ -130,7 +122,7 @@ func BootstrapProvidersAndGateway(a *state.App, h *Host) error {
 	return newView(a, h).bootstrapProvidersAndGateway()
 }
 
-// BuildProviderTestButton 渲染供应商连通性测试按钮，并透传 Host 以便 ChatGPT 失效重建后通知独立窗刷新。
+// BuildProviderTestButton 渲染供应商连通性测试按钮，并透传 Host 以便托管供应商状态重建后通知独立窗刷新。
 func BuildProviderTestButton(a *state.App, h *Host, providerID string, testing, hasRes bool, res llm.ProviderTestResult, m locales.Messages, beforeTest func()) {
 	newView(a, h).buildProviderTestButton(providerID, testing, hasRes, res, m, beforeTest)
 }
@@ -162,14 +154,6 @@ func ClearProviderTestResult(a *state.App, h *Host, providerID string) {
 	newView(a, h).clearProviderTestResult(providerID)
 }
 
-func ChatGPTBusy(a *state.App) bool {
-	return newView(a, nil).chatGPTBusy()
-}
-
-func ChatgptDisplayProviders(a *state.App) []llm.ProviderConfig {
-	return newView(a, nil).chatgptDisplayProviders()
-}
-
 func ClearProviderAPIKey(a *state.App, h *Host, providerID string) {
 	newView(a, h).clearProviderAPIKey(providerID)
 }
@@ -198,10 +182,6 @@ func EffectiveImageModelID(a *state.App, h *Host) string {
 	return newView(a, h).effectiveImageModelID()
 }
 
-func EnsureChatGPTSource(a *state.App) *providers.ChatGPTSource {
-	return newView(a, nil).ensureChatGPTSource()
-}
-
 func EnsureProviderStore(a *state.App) *providers.Store {
 	return newView(a, nil).ensureProviderStore()
 }
@@ -226,16 +206,17 @@ func LoadProviders(a *state.App, h *Host) error {
 	return newView(a, h).loadProviders()
 }
 
+// ManagedProviderBusy 报告指定外部插件托管供应商是否正在执行异步保存或移除操作。
+func ManagedProviderBusy(a *state.App, providerID string) bool {
+	return newView(a, nil).managedProviderBusy(providerID)
+}
+
 func OpenProviderImportPicker(a *state.App) {
 	newView(a, nil).openProviderImportPicker()
 }
 
 func RebuildModels(a *state.App, h *Host) {
 	newView(a, h).rebuildModels()
-}
-
-func RefreshChatGPTProviders(a *state.App, h *Host) {
-	newView(a, h).refreshChatGPTProviders()
 }
 
 func RestorePreMagpieModel(a *state.App, h *Host) {
@@ -265,10 +246,6 @@ func SetDefaultModelID(a *state.App, h *Host, fullID string) {
 
 func SetImageModelID(a *state.App, id string) {
 	newView(a, nil).setImageModelID(id)
-}
-
-func StartChatGPTOAuth(a *state.App, h *Host) {
-	newView(a, h).startChatGPTOAuth()
 }
 
 func StartModelCatalogSync(a *state.App, h *Host, ctx context.Context) {

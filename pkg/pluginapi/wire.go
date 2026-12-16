@@ -23,7 +23,7 @@ const (
 	KindNotify   FrameKind = "notify"
 )
 
-// Op 表示 Plume v2 线协议定义的全部 35 个操作名（含 v2.1 引擎与受控子进程流操作）。
+// Op 表示 Plume v2 线协议定义的全部 36 个操作名（含 v2.1 引擎、受控子进程流与 v2.4 供应商取令牌操作）。
 type Op string
 
 // OpHello 等常量定义宿主与插件进程间全部双向线协议操作码（Op）。
@@ -47,6 +47,7 @@ const (
 	OpProviderRemove    Op = "provider.remove"
 	OpProviderFailed    Op = "provider.failed"
 	OpProviderChanged   Op = "provider.changed"
+	OpProviderToken     Op = "provider.token"
 	OpResourceList      Op = "resource.list"
 	OpResourceRead      Op = "resource.read"
 	OpServiceCall       Op = "service.call"
@@ -77,14 +78,14 @@ func IsNotifyOp(op Op) bool {
 	}
 }
 
-// ValidOp 报告 op 是否属于 v2 线协议冻结的 35 个操作之一。
+// ValidOp 报告 op 是否属于 v2 线协议冻结的 36 个操作之一。
 func ValidOp(op Op) bool {
 	switch op {
 	case OpHello, OpPing, OpShutdown, OpCancel, OpStateSync,
 		OpToolCall, OpToolProgress, OpToolsSync,
 		OpHookEvent, OpHookIntercept, OpCapabilityRequest,
 		OpCommandList, OpCommandExec, OpMentionQuery,
-		OpProviderList, OpProviderSave, OpProviderRemove, OpProviderFailed, OpProviderChanged,
+		OpProviderList, OpProviderSave, OpProviderRemove, OpProviderFailed, OpProviderChanged, OpProviderToken,
 		OpResourceList, OpResourceRead, OpServiceCall, OpSessionEvent,
 		OpUIMount, OpUIUnmount, OpUIRPC, OpUIPublish, OpUIAction, OpUIHostAction,
 		OpEngineModels, OpEngineTurnStart, OpEngineTurnSteer,

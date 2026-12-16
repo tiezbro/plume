@@ -178,7 +178,7 @@ func (t *HostTransport) RemoveProvider(ctx context.Context, req pluginapi.Provid
 	if err != nil {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "failed to encode provider.remove")
 	}
-	budget := EffectiveBudgetMs(ctx, defaultProviderBudgetMs)
+	budget := EffectiveBudgetMs(ctx, defaultProviderRemoveBudgetMs)
 	if budget <= 0 {
 		return pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "provider.remove deadline exceeded")
 	}
@@ -207,6 +207,33 @@ func (t *HostTransport) NotifyProviderFailed(ctx context.Context, req pluginapi.
 		return err
 	}
 	return pluginapi.DecodeEmptyObject(respBody)
+}
+
+// FetchProviderToken 在工具通道按需向插件请求指定模型供应商的有效认证令牌（provider.token）。
+func (t *HostTransport) FetchProviderToken(ctx context.Context, req pluginapi.ProviderTokenRequest) (pluginapi.ProviderTokenResponse, error) {
+	if req.ProviderID == "" {
+		return pluginapi.ProviderTokenResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "providerId is required")
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return pluginapi.ProviderTokenResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "failed to encode provider.token")
+	}
+	budget := EffectiveBudgetMs(ctx, defaultProviderTokenBudgetMs)
+	if budget <= 0 {
+		return pluginapi.ProviderTokenResponse{}, pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "provider.token deadline exceeded")
+	}
+	respBody, _, err := t.Request(ctx, pluginapi.OpProviderToken, raw, budget, false, nil, nil)
+	if err != nil {
+		return pluginapi.ProviderTokenResponse{}, err
+	}
+	var resp pluginapi.ProviderTokenResponse
+	if err := decodeStrictBody(respBody, &resp, pluginapi.CodeInvalidResult); err != nil {
+		return pluginapi.ProviderTokenResponse{}, err
+	}
+	if resp.Token == "" {
+		return pluginapi.ProviderTokenResponse{}, pluginapi.NewError(pluginapi.CodeInvalidResult, "provider.token returned empty token")
+	}
+	return resp, nil
 }
 
 // ListResources 在界面与事件通道枚举插件注册的只读自定义 scheme:// 资源。

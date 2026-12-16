@@ -1,4 +1,4 @@
-// settings_models_popovers.go 渲染模型设置页的两个锚点浮层菜单（顶栏导入导出/ChatGPT 菜单与单模型行更多菜单）。
+// settings_models_popovers.go 渲染模型设置页的两个锚点浮层菜单（顶栏导入导出菜单与单模型行更多菜单）。
 package models
 
 import (
@@ -34,24 +34,6 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 			Label:     func() string { return m.CommonMore() },
 			OnClose:   closeTransfer,
 			Body: func(_ ui.Element) {
-				chatGPTTitle := m.ProviderChatGPTConnect()
-				if len(a.chatgptProviders()) > 0 {
-					chatGPTTitle = m.ProviderChatGPTSwitchAccount()
-				}
-				if st.ChatgptAuthorizing {
-					chatGPTTitle = m.ProviderChatGPTConnecting()
-				}
-				overlay.MenuItem(overlay.MenuItemSpec{
-					Key:      "models-connect-chatgpt",
-					Icon:     icons.Sparkles,
-					Title:    chatGPTTitle,
-					Disabled: a.chatGPTBusy(),
-					OnClick: func() {
-						closeTransfer()
-						a.startChatGPTOAuth()
-					},
-				})
-				overlay.MenuSeparator()
 				overlay.MenuItem(overlay.MenuItemSpec{
 					Key:   "models-import",
 					Icon:  icons.Download,

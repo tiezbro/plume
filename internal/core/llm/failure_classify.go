@@ -127,6 +127,9 @@ func ClassifyHTTPFailure(statusCode int, statusText string, header http.Header, 
 	}
 
 	if f, ok := classifyChatGPTPlanFailure(errCode, checkText, detail, statusCode); ok {
+		if f.Retryable() && f.RetryAfter == 0 {
+			f.RetryAfter = parseServerRetryDelay(header, body, time.Now())
+		}
 		return f
 	}
 	if IsContextOverflowMessage(statusCode, checkText) {

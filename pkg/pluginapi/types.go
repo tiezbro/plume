@@ -77,8 +77,11 @@ var V2_1Range = VersionRange{Major: 2, MinMinor: 0, MaxMinor: 1}
 // V2_3Range 是 Plume v2.3 协议版本区间 [2.0, 2.3]（向后兼容 v2.0/v2.1/v2.2 插件）。
 var V2_3Range = VersionRange{Major: 2, MinMinor: 0, MaxMinor: 3}
 
+// V2_4Range 是 Plume v2.4 协议版本区间 [2.0, 2.4]（向后兼容 v2.0 至 v2.3 插件，新增 provider.token 按需取令牌）。
+var V2_4Range = VersionRange{Major: 2, MinMinor: 0, MaxMinor: 4}
+
 // HostAPIRange 是当前宿主支持的 v2 API 版本区间。
-var HostAPIRange = V2_3Range
+var HostAPIRange = V2_4Range
 
 // Version 表示协商后的主次协议版本。
 type Version struct {

@@ -1,5 +1,5 @@
 // providers_bridge.go 衔接桌面应用状态内核与 internal/core/providers：提供 Vault 加密存储懒初始化、
-// ChatGPT 订阅通道接入/故障暂停、Magpie 双向启停/断开以及旧版 ~/.plume 只读重加密导入。
+// 外部插件托管供应商同步与故障暂停、以及 Magpie 双向启停与断开流程。
 package providers
 
 import (
@@ -16,7 +16,6 @@ import (
 	"plume/internal/core/llm/catalog"
 	"plume/internal/core/providers"
 	"plume/internal/core/providers/magpie"
-	"plume/internal/infra/locales"
 )
 
 func (a *view) ensureProviderStore() *providers.Store {
@@ -26,66 +25,22 @@ func (a *view) ensureProviderStore() *providers.Store {
 	}
 	if *a.providerStore == nil || (*a.providerStore).DataDir() != dataDir {
 		*a.providerStore = providers.NewStore(dataDir)
-		*a.chatgptSource = nil
-		*a.chatgptProviders = nil
 	}
 	return *a.providerStore
-}
-
-func (a *view) ensureChatGPTSource() *providers.ChatGPTSource {
-	st := a.ensureProviderStore()
-	if st == nil {
-		return nil
-	}
-	if *a.chatgptSource == nil {
-		mgr := providers.NewChatGPTOAuthManager(providers.ChatGPTOAuthConfig{
-			DataDir:     *a.dataDir,
-			Vault:       st.Vault(),
-			HTTPClient:  a.providerHTTPClient(),
-			OpenBrowser: a.openOAuthBrowserURL,
-		})
-		*a.chatgptSource = providers.NewChatGPTSource(mgr)
-	}
-	return *a.chatgptSource
-}
-
-// refreshChatGPTProviders 从加密盘面刷新内存态 ChatGPT 订阅供应商快照，避免 UI 每帧同步读盘解密。
-func (a *view) refreshChatGPTProviders() {
-	src := a.ensureChatGPTSource()
-	if src == nil {
-		*a.chatgptProviders = nil
-		*a.chatgptAccountLabel = ""
-		return
-	}
-	list, err := src.List()
-	if err != nil || len(list) == 0 {
-		*a.chatgptProviders = nil
-		*a.chatgptAccountLabel = ""
-		return
-	}
-	*a.chatgptProviders = list
-	a.refreshChatGPTAccountLabel()
-}
-
-func (a *view) chatgptDisplayProviders() []llm.ProviderConfig {
-	return *a.chatgptProviders
 }
 
 func (a *view) pluginDisplayProviders() []llm.ProviderConfig {
 	return *a.pluginProviders
 }
 
-func (a *view) uniquePluginProviders(chatgptList []llm.ProviderConfig) []llm.ProviderConfig {
+func (a *view) uniquePluginProviders() []llm.ProviderConfig {
 	plugs := a.pluginDisplayProviders()
 	if len(plugs) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool, len(*a.providers)+len(chatgptList)+1)
+	seen := make(map[string]bool, len(*a.providers)+1)
 	seen[MagpieVirtualProviderID] = true
 	for _, p := range *a.providers {
-		seen[p.ID] = true
-	}
-	for _, p := range chatgptList {
 		seen[p.ID] = true
 	}
 	var out []llm.ProviderConfig
@@ -110,7 +65,7 @@ func (a *view) syncPluginProvidersFromRegistry() {
 		if strings.TrimSpace(p.ManagedBy) == "" {
 			continue
 		}
-		if p.ID == MagpieVirtualProviderID || p.ID == providers.ChatGPTProviderID {
+		if p.ID == MagpieVirtualProviderID {
 			continue
 		}
 		out = append(out, p)
@@ -204,44 +159,11 @@ func (a *view) handleTurnProviderFailure(providerID string, err error) {
 	if err == nil {
 		return
 	}
-	if providerID != providers.ChatGPTProviderID {
-		reg := a.providerRegistry()
-		if reg == nil || providerID == "" || providerID == MagpieVirtualProviderID {
-			return
-		}
-		var fail llm.Failure
-		if !errors.As(err, &fail) {
-			return
-		}
-		if handled, nErr := reg.NotifyFailure(providerID, fail); nErr == nil && handled {
-			a.syncPluginProvidersFromRegistry()
-		}
-		return
-	}
-	src := a.ensureChatGPTSource()
-	if src == nil {
-		return
-	}
 	var fail llm.Failure
-	handled := false
-	if errors.As(err, &fail) {
-		var herr error
-		handled, herr = src.OnFailure(providerID, fail)
-		if herr != nil {
-			handled = false
-		}
+	if !errors.As(err, &fail) {
+		return
 	}
-	// 无论是否由 OnFailure 暂停，还是由 EnsureAccessToken 遇到 invalid_grant/401 在盘面自动停用，均同步刷新内存快照与可用模型。
-	prevEnabled := len(*a.chatgptProviders) > 0 && (*a.chatgptProviders)[0].Enabled
-	prevLen := len(*a.chatgptProviders)
-	a.refreshChatGPTProviders()
-	nowEnabled := len(*a.chatgptProviders) > 0 && (*a.chatgptProviders)[0].Enabled
-	if handled || prevLen != len(*a.chatgptProviders) || prevEnabled != nowEnabled {
-		a.rebuildModels()
-		if (prevEnabled && !nowEnabled) || handled {
-			a.pushToast(ui.Toast{Title: locales.ProviderChatGPTPausedToast(), Type: "warning"})
-		}
-	}
+	a.handleManagedTurnFailure(providerID, fail)
 }
 
 // bootstrapProvidersAndGateway 按安全启动顺序先同步预读本地 Magpie 网关，再加载供应商并重建模型列表。

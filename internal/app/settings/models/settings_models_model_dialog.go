@@ -12,7 +12,6 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
-	"plume/internal/core/providers"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
@@ -117,7 +116,7 @@ func (a *view) buildModelEditorDialogBody(d *state.ModelEditorModalState, m loca
 	if d.OrigModelID != "" {
 		title = m.ModelEditorEditTitle()
 	}
-	isChatGPT := d.ProviderID == providers.ChatGPTProviderID
+	isZeroPricedPlan := d.Route == llm.ProviderRouteChatGPTPlan
 	scrollSt := kit.EnsureScroll(&d.BodyScroll)
 	winSize := ui.Current().Size()
 	winH := ui.Untrack(func() float32 { return winSize.Get().Height })
@@ -192,12 +191,12 @@ func (a *view) buildModelEditorDialogBody(d *state.ModelEditorModalState, m loca
 									})
 								})
 							})
-							if isChatGPT {
+							if isZeroPricedPlan {
 								feedback.Banner(feedback.BannerSpec{
-									Key:    "medit-chatgpt-pricing-lock",
+									Key:    "medit-subscription-pricing-lock",
 									Tone:   feedback.BannerInfo,
 									Icon:   icons.Info,
-									Detail: func() string { return m.ProviderChatGPTPricingLocked() },
+									Detail: func() string { return m.ProviderSubscriptionPricingLocked() },
 								})
 							} else {
 								buildModelEditorPrices(d, ms, valMemo, m)

@@ -3426,8 +3426,7 @@
   "modelCapImages": "视觉输入",
   "modelCapImageOutput": "图像生成",
   "modelCapTools": "工具调用",
-  "providerReadOnlyHint": "连接由订阅 OAuth 托管，地址与协议已锁定。",
-  "providerUsageLink": "查看订阅用量",
+  "providerReadOnlyHint": "连接由插件托管，地址与协议已锁定。",
   "providerClearKey": "清除已保存密钥",
   "providerMagpieDisconnect": "断开 Magpie",
   "providerLegacyImport": "从旧版 Plume（~/.plume）导入…",
@@ -3447,13 +3446,8 @@
   "providerLegacyImportSkipped": "旧版供应商均已存在，未重复导入",
   "providerTransferKeyKeptHostChanged": "端点域名已变更：导入将把本机 API Key 发往新地址，请确认可信后再覆盖",
   "providerNotFound": "未找到该供应商",
-  "providerChatGPTConnect": "连接 ChatGPT 订阅",
-  "providerChatGPTConnecting": "正在浏览器授权…",
-  "providerChatGPTSwitchAccount": "切换账号",
-  "providerChatGPTAccountLabel": "当前账号",
-  "providerChatGPTConnectedToast": "ChatGPT 订阅已连接",
-  "providerChatGPTPausedToast": "ChatGPT 订阅通道已自动暂停，请检查套餐额度或重新授权",
-  "providerChatGPTPricingLocked": "订阅套餐模型固定零费用计价，无需手动设置单价。",
+  "providerManagedPausedToast": "托管供应商通道已自动暂停，请检查配额或前往插件设置重新授权",
+  "providerSubscriptionPricingLocked": "订阅套餐模型固定零费用计价，无需手动设置单价。",
   "providerVaultUnreadableBanner": "密钥库无法读取，已暂停保存以防覆写现有密钥：{reason}",
   "@providerVaultUnreadableBanner": {
     "description": "Warning banner when vault/credentials file cannot be read.",
@@ -9053,8 +9047,6 @@
       }
     }
   },
-  "providerChatGPTSwitchWorkspace": "切换工作区",
-  "providerChatGPTSwitchWorkspaceTooltip": "生成全新客户端注册身份重新授权，用于切换到其他 ChatGPT 工作区",
   "resumeIncompleteTodos": "计划还有 {count} 项未完成",
   "@resumeIncompleteTodos": {
     "placeholders": {

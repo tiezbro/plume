@@ -18,7 +18,6 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/llm/ops"
 	"plume/internal/core/llm/transfer"
-	"plume/internal/core/providers"
 	"plume/internal/infra/locales"
 )
 
@@ -157,7 +156,7 @@ func formatProviderTestToast(m locales.Messages, providerName, target string, re
 }
 
 func (a *view) runProviderTest(providerID, targetModelID string) {
-	if providerID == providers.ChatGPTProviderID && a.settings.SettingsModels.ChatgptDeleting {
+	if a.managedProviderBusy(providerID) {
 		return
 	}
 	p := a.findDisplayProvider(providerID)
@@ -185,12 +184,7 @@ func (a *view) runProviderTest(providerID, targetModelID string) {
 	}
 
 	snap := *p
-	if snap.ID == providers.ChatGPTProviderID && snap.ManagedBy == providers.ChatGPTPluginID &&
-		snap.Route == llm.ProviderRouteChatGPTPlan && strings.TrimRight(strings.TrimSpace(snap.BaseURL), "/") == providers.ChatGPTBaseURL {
-		if src := a.ensureChatGPTSource(); src != nil {
-			snap.TokenSource = src.OAuth().EnsureAccessToken
-		}
-	}
+	a.attachManagedTokenSource(&snap, snap.ManagedBy)
 	client := a.providerHTTPClient()
 	if client == nil {
 		client = llm.DefaultStreamHTTPClient
@@ -219,9 +213,8 @@ func (a *view) runProviderTest(providerID, targetModelID string) {
 				return
 			}
 			delete(store.runs, key)
-			if providerID == providers.ChatGPTProviderID {
-				a.refreshChatGPTProviders()
-				a.rebuildModels()
+			if snap.ManagedBy != "" && snap.ManagedBy != "Magpie" {
+				a.syncPluginProvidersFromRegistry()
 			}
 			if targetModelID == "" {
 				delete(a.settings.SettingsModels.TestingProviders, providerID)

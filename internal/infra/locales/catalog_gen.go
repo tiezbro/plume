@@ -13397,28 +13397,16 @@ func (msgs Messages) ModelCapTools() string {
 	return Catalog.Format(msgs.locale, "modelCapTools", nil)
 }
 
-// ProviderReadOnlyHint says "连接由订阅 OAuth 托管，地址与协议已锁定。"
+// ProviderReadOnlyHint says "连接由插件托管，地址与协议已锁定。"
 // in the language the app shows.
 func ProviderReadOnlyHint() string {
 	return i18n.Say(func(l string) string { return In(l).ProviderReadOnlyHint() })
 }
 
-// ProviderReadOnlyHint says "连接由订阅 OAuth 托管，地址与协议已锁定。"
+// ProviderReadOnlyHint says "连接由插件托管，地址与协议已锁定。"
 // in the language of msgs.
 func (msgs Messages) ProviderReadOnlyHint() string {
 	return Catalog.Format(msgs.locale, "providerReadOnlyHint", nil)
-}
-
-// ProviderUsageLink says "查看订阅用量"
-// in the language the app shows.
-func ProviderUsageLink() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderUsageLink() })
-}
-
-// ProviderUsageLink says "查看订阅用量"
-// in the language of msgs.
-func (msgs Messages) ProviderUsageLink() string {
-	return Catalog.Format(msgs.locale, "providerUsageLink", nil)
 }
 
 // ProviderClearKey says "清除已保存密钥"
@@ -13521,88 +13509,28 @@ func (msgs Messages) ProviderNotFound() string {
 	return Catalog.Format(msgs.locale, "providerNotFound", nil)
 }
 
-// ProviderChatGPTConnect says "连接 ChatGPT 订阅"
+// ProviderManagedPausedToast says "托管供应商通道已自动暂停，请检查配额或前往插件设置重新授权"
 // in the language the app shows.
-func ProviderChatGPTConnect() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTConnect() })
+func ProviderManagedPausedToast() string {
+	return i18n.Say(func(l string) string { return In(l).ProviderManagedPausedToast() })
 }
 
-// ProviderChatGPTConnect says "连接 ChatGPT 订阅"
+// ProviderManagedPausedToast says "托管供应商通道已自动暂停，请检查配额或前往插件设置重新授权"
 // in the language of msgs.
-func (msgs Messages) ProviderChatGPTConnect() string {
-	return Catalog.Format(msgs.locale, "providerChatGPTConnect", nil)
+func (msgs Messages) ProviderManagedPausedToast() string {
+	return Catalog.Format(msgs.locale, "providerManagedPausedToast", nil)
 }
 
-// ProviderChatGPTConnecting says "正在浏览器授权…"
+// ProviderSubscriptionPricingLocked says "订阅套餐模型固定零费用计价，无需手动设置单价。"
 // in the language the app shows.
-func ProviderChatGPTConnecting() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTConnecting() })
+func ProviderSubscriptionPricingLocked() string {
+	return i18n.Say(func(l string) string { return In(l).ProviderSubscriptionPricingLocked() })
 }
 
-// ProviderChatGPTConnecting says "正在浏览器授权…"
+// ProviderSubscriptionPricingLocked says "订阅套餐模型固定零费用计价，无需手动设置单价。"
 // in the language of msgs.
-func (msgs Messages) ProviderChatGPTConnecting() string {
-	return Catalog.Format(msgs.locale, "providerChatGPTConnecting", nil)
-}
-
-// ProviderChatGPTSwitchAccount says "切换账号"
-// in the language the app shows.
-func ProviderChatGPTSwitchAccount() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTSwitchAccount() })
-}
-
-// ProviderChatGPTSwitchAccount says "切换账号"
-// in the language of msgs.
-func (msgs Messages) ProviderChatGPTSwitchAccount() string {
-	return Catalog.Format(msgs.locale, "providerChatGPTSwitchAccount", nil)
-}
-
-// ProviderChatGPTAccountLabel says "当前账号"
-// in the language the app shows.
-func ProviderChatGPTAccountLabel() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTAccountLabel() })
-}
-
-// ProviderChatGPTAccountLabel says "当前账号"
-// in the language of msgs.
-func (msgs Messages) ProviderChatGPTAccountLabel() string {
-	return Catalog.Format(msgs.locale, "providerChatGPTAccountLabel", nil)
-}
-
-// ProviderChatGPTConnectedToast says "ChatGPT 订阅已连接"
-// in the language the app shows.
-func ProviderChatGPTConnectedToast() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTConnectedToast() })
-}
-
-// ProviderChatGPTConnectedToast says "ChatGPT 订阅已连接"
-// in the language of msgs.
-func (msgs Messages) ProviderChatGPTConnectedToast() string {
-	return Catalog.Format(msgs.locale, "providerChatGPTConnectedToast", nil)
-}
-
-// ProviderChatGPTPausedToast says "ChatGPT 订阅通道已自动暂停，请检查套餐额度或重新授权"
-// in the language the app shows.
-func ProviderChatGPTPausedToast() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTPausedToast() })
-}
-
-// ProviderChatGPTPausedToast says "ChatGPT 订阅通道已自动暂停，请检查套餐额度或重新授权"
-// in the language of msgs.
-func (msgs Messages) ProviderChatGPTPausedToast() string {
-	return Catalog.Format(msgs.locale, "providerChatGPTPausedToast", nil)
-}
-
-// ProviderChatGPTPricingLocked says "订阅套餐模型固定零费用计价，无需手动设置单价。"
-// in the language the app shows.
-func ProviderChatGPTPricingLocked() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTPricingLocked() })
-}
-
-// ProviderChatGPTPricingLocked says "订阅套餐模型固定零费用计价，无需手动设置单价。"
-// in the language of msgs.
-func (msgs Messages) ProviderChatGPTPricingLocked() string {
-	return Catalog.Format(msgs.locale, "providerChatGPTPricingLocked", nil)
+func (msgs Messages) ProviderSubscriptionPricingLocked() string {
+	return Catalog.Format(msgs.locale, "providerSubscriptionPricingLocked", nil)
 }
 
 // ProviderVaultUnreadableBanner says "密钥库无法读取，已暂停保存以防覆写现有密钥：{reason}"
@@ -44915,30 +44843,6 @@ func SettingsStoragePurgePreviewFailed(reason string) string {
 // in the language of msgs.
 func (msgs Messages) SettingsStoragePurgePreviewFailed(reason string) string {
 	return Catalog.Format(msgs.locale, "settingsStoragePurgePreviewFailed", map[string]any{"reason": reason})
-}
-
-// ProviderChatGPTSwitchWorkspace says "切换工作区"
-// in the language the app shows.
-func ProviderChatGPTSwitchWorkspace() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTSwitchWorkspace() })
-}
-
-// ProviderChatGPTSwitchWorkspace says "切换工作区"
-// in the language of msgs.
-func (msgs Messages) ProviderChatGPTSwitchWorkspace() string {
-	return Catalog.Format(msgs.locale, "providerChatGPTSwitchWorkspace", nil)
-}
-
-// ProviderChatGPTSwitchWorkspaceTooltip says "生成全新客户端注册身份重新授权，用于切换到其他 ChatGPT 工作区"
-// in the language the app shows.
-func ProviderChatGPTSwitchWorkspaceTooltip() string {
-	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTSwitchWorkspaceTooltip() })
-}
-
-// ProviderChatGPTSwitchWorkspaceTooltip says "生成全新客户端注册身份重新授权，用于切换到其他 ChatGPT 工作区"
-// in the language of msgs.
-func (msgs Messages) ProviderChatGPTSwitchWorkspaceTooltip() string {
-	return Catalog.Format(msgs.locale, "providerChatGPTSwitchWorkspaceTooltip", nil)
 }
 
 // ResumeIncompleteTodos says "计划还有 {count} 项未完成"

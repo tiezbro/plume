@@ -402,6 +402,8 @@ func TestInboundNotifiesBidirectionalOpsAndLifecycle(t *testing.T) {
 				body = json.RawMessage(`{"providers":[{"id":"p1","name":"Prov"}]}`)
 			case pluginapi.OpProviderSave:
 				body = json.RawMessage(`{"saved":true}`)
+			case pluginapi.OpProviderToken:
+				body = json.RawMessage(`{"token":"tok-live","expiresAt":1800000000}`)
 			case pluginapi.OpResourceList:
 				body = json.RawMessage(`{"resources":[{"uri":"demo://a"}]}`)
 			case pluginapi.OpResourceRead:
@@ -447,6 +449,9 @@ func TestInboundNotifiesBidirectionalOpsAndLifecycle(t *testing.T) {
 	}
 	if err := h.tr.NotifyProviderFailed(ctx, pluginapi.ProviderFailedRequest{ProviderID: "p1", Message: "401"}); err != nil {
 		t.Fatalf("NotifyProviderFailed failed: %v", err)
+	}
+	if tr, err := h.tr.FetchProviderToken(ctx, pluginapi.ProviderTokenRequest{ProviderID: "p1"}); err != nil || tr.Token != "tok-live" || tr.ExpiresAt != 1800000000 {
+		t.Fatalf("FetchProviderToken failed: %+v %v", tr, err)
 	}
 	if rl, err := h.tr.ListResources(ctx, pluginapi.ResourceListRequest{Scheme: "demo"}); err != nil || len(rl.Resources) != 1 {
 		t.Fatalf("ListResources failed: %+v %v", rl, err)
