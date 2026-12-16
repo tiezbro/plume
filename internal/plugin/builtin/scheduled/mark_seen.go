@@ -28,7 +28,7 @@ func (s *scheduledService) markTaskSeenAndSync(
 	}
 	tasks, changed, matched := s.applyMarkedSeenTasksLocally([]pluginapi.ScheduledTask{res.Task})
 	if !matched {
-		tasks, changed, err = s.refreshAndSync(ctx, host, false)
+		tasks, _, changed, err = s.refreshAndSync(ctx, host, false)
 		if err != nil {
 			return pluginapi.ScheduledTaskSaveResponse{}, nil, err
 		}
@@ -58,7 +58,7 @@ func (s *scheduledService) markAllSeenAndSync(
 	}
 	tasks, changed, needRefresh := s.applyMarkAllSeenLocally(res.MarkedCount)
 	if needRefresh {
-		tasks, changed, err = s.refreshAndSync(ctx, host, false)
+		tasks, _, changed, err = s.refreshAndSync(ctx, host, false)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -146,9 +146,8 @@ func (s *scheduledService) applyMarkedSeenTasksLocally(updated []pluginapi.Sched
 		s.mu.Unlock()
 		return cp, false, false
 	}
-	enriched := enrichTasksNextRun(updated, s.now())
-	byID := make(map[string]pluginapi.ScheduledTask, len(enriched))
-	for _, item := range enriched {
+	byID := make(map[string]pluginapi.ScheduledTask, len(updated))
+	for _, item := range updated {
 		if item.ID != "" {
 			byID[item.ID] = item
 		}
@@ -183,7 +182,6 @@ func (s *scheduledService) applyMarkedSeenTasksLocally(updated []pluginapi.Sched
 }
 
 func (s *scheduledService) applyMarkAllSeenLocally(markedCount int) (tasks []pluginapi.ScheduledTask, changed bool, needRefresh bool) {
-	nowMs := s.now().UnixMilli()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -204,7 +202,6 @@ func (s *scheduledService) applyMarkAllSeenLocally(markedCount int) (tasks []plu
 	for i := range s.tasks {
 		if s.tasks[i].UnseenFailure {
 			s.tasks[i].UnseenFailure = false
-			s.tasks[i].UpdatedAt = nowMs
 			changed = true
 		}
 	}

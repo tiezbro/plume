@@ -162,6 +162,7 @@ func TestCmdKCommandsHookEventsAndLocaleSwitch(t *testing.T) {
 		CreatedAt: time.Date(2026, 6, 10, 8, 0, 0, 0, loc).UnixMilli(),
 	}
 	backend := newFakeWakeupsBackend(now, dueTask)
+	backend.markDue("t-due")
 	h := newTestHarness(t, now, backend)
 
 	// 1. Cmd+K 命令列举（中文）

@@ -198,8 +198,8 @@ func TestScheduledPageCreateInlineEditToggleRunAndDelete(t *testing.T) {
 		t.Fatalf("再次开启开关失败: %v", err)
 	}
 	tt.Frame()
-	if !b.tasks[0].Enabled || tt.HasText("下次运行：已停用") {
-		t.Fatalf("启用任务应持久化并展示具体下次运行时间: enabled=%v texts=%q", b.tasks[0].Enabled, tt.Texts())
+	if !b.tasks[0].Enabled || tt.HasText("下次运行：已停用") || !tt.HasText("下次运行："+formatLocaleTime(time.UnixMilli(b.tasks[0].NextRunAt).In(time.Local), zhCopy)) {
+		t.Fatalf("启用任务应持久化并展示宿主确认的下次运行时间: enabled=%v next=%d texts=%q", b.tasks[0].Enabled, b.tasks[0].NextRunAt, tt.Texts())
 	}
 
 	// 7. 立即运行：1500ms 防连点、展示「正在执行」与「打开上次会话」，完成后隐藏状态标（不显示多余「已完成」）。
@@ -507,5 +507,57 @@ func TestScheduledPageSerialEditsLocalizedRunNowErrorAndChangedFocus(t *testing.
 	// 3. 已挂载独立页收到 scheduled.changed{focusTaskId:"t-focus"} 时立即设置待高亮聚焦目标。
 	b.emitChangedPayload(json.RawMessage(`{"focusTaskId":"t-focus"}`))
 	tt.Frame()
+	assertReactiveClean(t, tt)
+}
+
+func TestScheduledPageDisplaysConfirmedNextRunWithoutLocalFallback(t *testing.T) {
+	now := time.Date(2026, 6, 10, 9, 30, 0, 0, time.Local)
+	confirmedNext := time.Date(2026, 6, 11, 14, 15, 0, 0, time.Local)
+
+	b := newFakeBridge(now,
+		pluginapi.ScheduledTask{
+			ID: "t-confirmed", Name: "已确认任务", Prompt: "巡检", Enabled: true,
+			Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 15,
+			NextRunAt: confirmedNext.UnixMilli(),
+		},
+		pluginapi.ScheduledTask{
+			ID: "t-missing-next", Name: "缺失时间任务", Prompt: "巡检", Enabled: true,
+			Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "09:00",
+			NextRunAt: 0,
+		},
+		pluginapi.ScheduledTask{
+			ID: "t-paused", Name: "停用任务", Prompt: "巡检", Enabled: false,
+			Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "09:00",
+		},
+	)
+	tt := newTestPageTester(t, b.view(nil, nil, nil), nil, nil)
+
+	wantConfirmed := "下次运行：" + formatLocaleTime(confirmedNext, zhCopy)
+	if !tt.HasText(wantConfirmed) {
+		t.Fatalf("视图必须精确展示宿主确认的 NextRunAt=%q，texts=%q", wantConfirmed, tt.Texts())
+	}
+	if !tt.HasText("下次运行：已停用") {
+		t.Fatalf("停用任务应展示下次运行：已停用，texts=%q", tt.Texts())
+	}
+	// 缺失 NextRunAt 的启用任务严禁按本地时钟兜底推算为 次日 09:00 或 now+15m。
+	guessedDaily := "下次运行：" + formatLocaleTime(time.Date(2026, 6, 11, 9, 0, 0, 0, time.Local), zhCopy)
+	if tt.HasText(guessedDaily) {
+		t.Fatalf("宿主未给 NextRunAt 时视图严禁本地兜底推算 %q，texts=%q", guessedDaily, tt.Texts())
+	}
+
+	// 既有长周期任务（IntervalMinutes > 1440）仅改名/改提示词时，原样保留调度字段不被静默截断。
+	bLong := newFakeBridge(now, pluginapi.ScheduledTask{
+		ID: "t-long", Name: "两日归档", Prompt: "整理日志", Enabled: true,
+		Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 2880,
+		NextRunAt: confirmedNext.UnixMilli(),
+	})
+	stLong := newPageState(bLong.view(nil, nil, nil), nil)
+	stLong.tasks = append([]pluginapi.ScheduledTask(nil), bLong.tasks...)
+	dLong := stLong.ensureDraft(stLong.tasks[0])
+	dLong.nameSig.Set("两日归档·更新")
+	stLong.commitCardDraft("t-long", dLong, nil)
+	if bLong.tasks[0].Name != "两日归档·更新" || bLong.tasks[0].IntervalMinutes != 2880 {
+		t.Fatalf("改名不得篡改既有长间隔配置: got name=%q interval=%d", bLong.tasks[0].Name, bLong.tasks[0].IntervalMinutes)
+	}
 	assertReactiveClean(t, tt)
 }

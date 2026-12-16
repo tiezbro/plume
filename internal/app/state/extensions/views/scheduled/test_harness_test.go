@@ -159,6 +159,16 @@ func (b *fakeScheduledBridge) call(method string, args json.RawMessage, done fun
 	exec()
 }
 
+func (b *fakeScheduledBridge) stampNextRun(task pluginapi.ScheduledTask) pluginapi.ScheduledTask {
+	if !task.Enabled {
+		task.NextRunAt = 0
+		return task
+	}
+	// 纯测试桩返回固定非平凡时间戳，反证视图直接展示宿主结果而不做本地算法推算。
+	task.NextRunAt = b.now.Add(47 * time.Minute).UnixMilli()
+	return task
+}
+
 func (b *fakeScheduledBridge) dispatch(method string, raw json.RawMessage) (json.RawMessage, error) {
 	if err := b.errByMethod[method]; err != nil {
 		return nil, err
@@ -171,7 +181,6 @@ func (b *fakeScheduledBridge) dispatch(method string, raw json.RawMessage) (json
 			"locale":             b.locale,
 			"tasks":              b.tasks,
 			"unseenFailureCount": b.unseenCount(),
-			"serverNowUnixMs":    b.now.UnixMilli(),
 			"focusTaskId":        fid,
 			"sessionStatus":      b.sessionStatus,
 		})
@@ -186,6 +195,7 @@ func (b *fakeScheduledBridge) dispatch(method string, raw json.RawMessage) (json
 				if b.tasks[i].ID == req.Task.ID {
 					b.tasks[i].Enabled = *req.ToggleEnabled
 					b.tasks[i].UpdatedAt = b.now.UnixMilli()
+					b.tasks[i] = b.stampNextRun(b.tasks[i])
 					return b.encodeMutation(map[string]any{"task": b.tasks[i]})
 				}
 			}
@@ -201,6 +211,7 @@ func (b *fakeScheduledBridge) dispatch(method string, raw json.RawMessage) (json
 			task.CreatedAt = b.now.UnixMilli()
 			task.UpdatedAt = b.now.UnixMilli()
 			task.LastStatus = pluginapi.ScheduledTaskStatusIdle
+			task = b.stampNextRun(task)
 			b.tasks = append(b.tasks, task)
 			return b.encodeMutation(map[string]any{"task": task})
 		}
@@ -214,6 +225,7 @@ func (b *fakeScheduledBridge) dispatch(method string, raw json.RawMessage) (json
 				task.LastError = prev.LastError
 				task.UnseenFailure = prev.UnseenFailure
 				task.UpdatedAt = b.now.UnixMilli()
+				task = b.stampNextRun(task)
 				b.tasks[i] = task
 				return b.encodeMutation(map[string]any{"task": task})
 			}
@@ -245,6 +257,7 @@ func (b *fakeScheduledBridge) dispatch(method string, raw json.RawMessage) (json
 				b.tasks[i].LastSessionID = sid
 				b.tasks[i].LastStatus = pluginapi.ScheduledTaskStatusRunning
 				b.tasks[i].LastError = ""
+				b.tasks[i] = b.stampNextRun(b.tasks[i])
 				b.sessionStatus[sid] = sessionStatusItem{Exists: true, Status: "running"}
 				return b.encodeMutation(map[string]any{"task": b.tasks[i], "sessionId": sid})
 			}
@@ -281,7 +294,6 @@ func (b *fakeScheduledBridge) dispatch(method string, raw json.RawMessage) (json
 func (b *fakeScheduledBridge) encodeMutation(extra map[string]any) (json.RawMessage, error) {
 	extra["tasks"] = b.tasks
 	extra["unseenFailureCount"] = b.unseenCount()
-	extra["serverNowUnixMs"] = b.now.UnixMilli()
 	extra["locale"] = b.locale
 	return json.Marshal(extra)
 }

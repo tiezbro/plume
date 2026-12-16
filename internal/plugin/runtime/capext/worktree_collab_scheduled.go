@@ -26,7 +26,7 @@ type ScheduledTaskStore struct {
 	mu    sync.RWMutex
 	path  string
 	clock func() time.Time
-	tasks map[string]pluginapi.ScheduledTask
+	tasks map[string]storedScheduledTask
 }
 
 // NewScheduledTaskStore 打开或初始化 <dataDir>/plugins/plume.scheduled/tasks.json（空目录为纯内存，忽略损坏条目）。
@@ -34,7 +34,7 @@ func NewScheduledTaskStore(dataDir string, clock func() time.Time) (*ScheduledTa
 	if clock == nil {
 		clock = time.Now
 	}
-	s := &ScheduledTaskStore{path: ScheduledTasksStorePath(dataDir), clock: clock, tasks: map[string]pluginapi.ScheduledTask{}}
+	s := &ScheduledTaskStore{path: ScheduledTasksStorePath(dataDir), clock: clock, tasks: map[string]storedScheduledTask{}}
 	if s.path != "" {
 		if err := s.loadLocked(); err != nil {
 			return nil, err
@@ -66,23 +66,41 @@ func (s *ScheduledTaskStore) ListTasks() []pluginapi.ScheduledTask {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	now, raw := s.clock(), s.orderedLocked()
-	for i := range raw {
-		raw[i] = withScheduledNextRunAt(raw[i], now)
+	now, entries := s.clock(), s.orderedLocked()
+	out := make([]pluginapi.ScheduledTask, len(entries))
+	for i, e := range entries {
+		out[i] = withScheduledNextRunAt(e, now)
 	}
-	return raw
+	return out
 }
 
-// Get 按 ID 查询单个持久化任务快照。
-func (s *ScheduledTaskStore) Get(id string) (pluginapi.ScheduledTask, bool) {
-	key := strings.TrimSpace(id)
-	if s == nil || key == "" {
-		return pluginapi.ScheduledTask{}, false
+func (s *ScheduledTaskStore) listEntries() []storedScheduledTask {
+	if s == nil {
+		return nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	t, ok := s.tasks[key]
-	return t, ok
+	return s.orderedLocked()
+}
+
+func (s *ScheduledTaskStore) getEntry(id string) (storedScheduledTask, bool) {
+	key := strings.TrimSpace(id)
+	if s == nil || key == "" {
+		return storedScheduledTask{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e, ok := s.tasks[key]
+	return e, ok
+}
+
+// Get 按 ID 查询单个持久化任务快照（附带当前时钟计算出的 NextRunAt）。
+func (s *ScheduledTaskStore) Get(id string) (pluginapi.ScheduledTask, bool) {
+	e, ok := s.getEntry(id)
+	if !ok {
+		return pluginapi.ScheduledTask{}, false
+	}
+	return withScheduledNextRunAt(e, s.Now()), true
 }
 
 // UnseenFailures 返回所有存在未查看失败的任务（按最近运行时间倒序、ID 升序排列）。
@@ -116,7 +134,7 @@ func (s *ScheduledTaskStore) Save(task pluginapi.ScheduledTask) (pluginapi.Sched
 // Delete 删除指定 ID 的定时任务并原子落盘，写盘失败自动回滚内存。
 func (s *ScheduledTaskStore) Delete(id string) error {
 	key := strings.TrimSpace(id)
-	return s.transact(time.Time{}, func(tasks map[string]pluginapi.ScheduledTask, _ int64) (bool, error) {
+	return s.transact(time.Time{}, func(tasks map[string]storedScheduledTask, _ int64) (bool, error) {
 		if _, exists := tasks[key]; key == "" || !exists {
 			return false, fmt.Errorf("%w: %s", ErrScheduledTaskNotFound, key)
 		}
@@ -127,22 +145,28 @@ func (s *ScheduledTaskStore) Delete(id string) error {
 
 func (s *ScheduledTaskStore) applySaveRequest(req pluginapi.ScheduledTaskSaveRequest, now time.Time) (pluginapi.ScheduledTaskSaveResponse, bool, error) {
 	if req.MarkAllSeen {
-		_, marked, err := s.mutateMatching(now, false, func(t *pluginapi.ScheduledTask) bool {
-			changed := t.UnseenFailure
-			t.UnseenFailure = false
+		_, marked, err := s.mutateMatching(now, false, func(e *storedScheduledTask) bool {
+			changed := e.UnseenFailure
+			e.UnseenFailure = false
 			return changed
 		})
 		return pluginapi.ScheduledTaskSaveResponse{MarkedCount: marked}, marked > 0, err
 	}
 	if req.MarkSeen || req.ToggleEnabled != nil {
 		marked := 0
-		updated, changed, err := s.updateOne(req.Task.ID, now, func(t *pluginapi.ScheduledTask, _ int64) bool {
+		updated, changed, err := s.updateOne(req.Task.ID, now, func(e *storedScheduledTask, ts int64) bool {
 			dirty := false
-			if req.MarkSeen && t.UnseenFailure {
-				t.UnseenFailure, marked, dirty = false, 1, true
+			if req.MarkSeen && e.UnseenFailure {
+				e.UnseenFailure, marked, dirty = false, 1, true
 			}
-			if req.ToggleEnabled != nil && t.Enabled != *req.ToggleEnabled {
-				t.Enabled, dirty = *req.ToggleEnabled, true
+			if req.ToggleEnabled != nil && e.Enabled != *req.ToggleEnabled {
+				e.Enabled, dirty = *req.ToggleEnabled, true
+				if e.Enabled {
+					// 停用期间不积累错过周期，重新启用从当前时刻重新起算下一周期。
+					e.AnchorAt = ts
+				} else {
+					e.AnchorAt = 0
+				}
 			}
 			return dirty
 		})
@@ -155,29 +179,21 @@ func (s *ScheduledTaskStore) applySaveRequest(req pluginapi.ScheduledTaskSaveReq
 	if err := ValidateScheduledTask(&task); err != nil {
 		return pluginapi.ScheduledTaskSaveResponse{}, false, err
 	}
-	if err := s.transact(now, func(tasks map[string]pluginapi.ScheduledTask, nowMs int64) (bool, error) {
-		if prev, exists := tasks[task.ID]; task.ID != "" && exists {
-			task.CreatedAt, task.LastRunAt, task.LastSessionID = prev.CreatedAt, prev.LastRunAt, prev.LastSessionID
-			task.LastStatus, task.LastError, task.UnseenFailure = prev.LastStatus, prev.LastError, prev.UnseenFailure
-			task.AgentID = cmp.Or(task.AgentID, prev.AgentID)
-			if task.ProjectID == "" && task.CWD == prev.CWD {
-				task.ProjectID = prev.ProjectID
-			}
-		} else if task.ID == "" {
-			task.ID = s.newUniqueIDLocked()
-		}
-		task.CreatedAt, task.UpdatedAt, task.NextRunAt = cmp.Or(task.CreatedAt, nowMs), nowMs, 0
-		tasks[task.ID] = task
+	var entry storedScheduledTask
+	if err := s.transact(now, func(tasks map[string]storedScheduledTask, nowMs int64) (bool, error) {
+		prev, exists := tasks[task.ID]
+		entry = mergeSavedScheduledEntry(prev, exists, task, s.newUniqueIDLocked, nowMs)
+		tasks[entry.ID] = entry
 		return true, nil
 	}); err != nil {
 		return pluginapi.ScheduledTaskSaveResponse{}, false, err
 	}
-	return pluginapi.ScheduledTaskSaveResponse{Task: withScheduledNextRunAt(task, now)}, true, nil
+	return pluginapi.ScheduledTaskSaveResponse{Task: withScheduledNextRunAt(entry, now)}, true, nil
 }
 
-func (s *ScheduledTaskStore) updateOne(id string, at time.Time, fn func(*pluginapi.ScheduledTask, int64) bool) (pluginapi.ScheduledTask, bool, error) {
-	key, changed, res := strings.TrimSpace(id), false, pluginapi.ScheduledTask{}
-	err := s.transact(at, func(tasks map[string]pluginapi.ScheduledTask, ts int64) (bool, error) {
+func (s *ScheduledTaskStore) updateOne(id string, at time.Time, fn func(*storedScheduledTask, int64) bool) (storedScheduledTask, bool, error) {
+	key, changed, res := strings.TrimSpace(id), false, storedScheduledTask{}
+	err := s.transact(at, func(tasks map[string]storedScheduledTask, ts int64) (bool, error) {
 		cur, ok := tasks[key]
 		if key == "" || !ok {
 			return false, fmt.Errorf("%w: %s", ErrScheduledTaskNotFound, key)
@@ -192,15 +208,15 @@ func (s *ScheduledTaskStore) updateOne(id string, at time.Time, fn func(*plugina
 	return res, changed, err
 }
 
-func (s *ScheduledTaskStore) mutateMatching(at time.Time, firstOnly bool, fn func(*pluginapi.ScheduledTask) bool) (pluginapi.ScheduledTask, int, error) {
-	last, count := pluginapi.ScheduledTask{}, 0
-	err := s.transact(at, func(tasks map[string]pluginapi.ScheduledTask, ts int64) (bool, error) {
-		for id, t := range tasks {
-			if !fn(&t) {
+func (s *ScheduledTaskStore) mutateMatching(at time.Time, firstOnly bool, fn func(*storedScheduledTask) bool) (storedScheduledTask, int, error) {
+	last, count := storedScheduledTask{}, 0
+	err := s.transact(at, func(tasks map[string]storedScheduledTask, ts int64) (bool, error) {
+		for id, e := range tasks {
+			if !fn(&e) {
 				continue
 			}
-			t.UpdatedAt, t.NextRunAt = ts, 0
-			tasks[id], last, count = t, t, count+1
+			e.UpdatedAt, e.NextRunAt = ts, 0
+			tasks[id], last, count = e, e, count+1
 			if firstOnly {
 				break
 			}
@@ -210,7 +226,7 @@ func (s *ScheduledTaskStore) mutateMatching(at time.Time, firstOnly bool, fn fun
 	return last, count, err
 }
 
-func (s *ScheduledTaskStore) transact(at time.Time, fn func(map[string]pluginapi.ScheduledTask, int64) (bool, error)) error {
+func (s *ScheduledTaskStore) transact(at time.Time, fn func(map[string]storedScheduledTask, int64) (bool, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	backup := maps.Clone(s.tasks)
@@ -227,13 +243,13 @@ func (s *ScheduledTaskStore) transact(at time.Time, fn func(map[string]pluginapi
 	return err
 }
 
-func (s *ScheduledTaskStore) orderedLocked() []pluginapi.ScheduledTask {
-	out := make([]pluginapi.ScheduledTask, 0, len(s.tasks))
-	for _, t := range s.tasks {
-		t.NextRunAt = 0
-		out = append(out, t)
+func (s *ScheduledTaskStore) orderedLocked() []storedScheduledTask {
+	out := make([]storedScheduledTask, 0, len(s.tasks))
+	for _, e := range s.tasks {
+		e.NextRunAt = 0
+		out = append(out, e)
 	}
-	slices.SortStableFunc(out, func(a, b pluginapi.ScheduledTask) int {
+	slices.SortStableFunc(out, func(a, b storedScheduledTask) int {
 		return cmp.Or(cmp.Compare(a.CreatedAt, b.CreatedAt), cmp.Compare(a.ID, b.ID))
 	})
 	return out
@@ -253,13 +269,16 @@ func (s *ScheduledTaskStore) loadLocked() error {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return fmt.Errorf("scheduled: decode tasks store: %w", err)
 	}
-	loaded := make(map[string]pluginapi.ScheduledTask, len(payload.Tasks))
+	loaded := make(map[string]storedScheduledTask, len(payload.Tasks))
 	for _, rawTask := range payload.Tasks {
-		var t pluginapi.ScheduledTask
+		var e storedScheduledTask
 		// 逐条宽容解码与校验，确保单条损坏记录不影响其余任务加载。
-		if json.Unmarshal(rawTask, &t) == nil && ValidateScheduledTask(&t) == nil && t.ID != "" {
-			t.NextRunAt = 0
-			loaded[t.ID] = t
+		if json.Unmarshal(rawTask, &e) == nil && ValidateScheduledTask(&e.ScheduledTask) == nil && e.ID != "" {
+			e.NextRunAt = 0
+			if !e.Enabled {
+				e.AnchorAt = 0
+			}
+			loaded[e.ID] = e
 		}
 	}
 	s.tasks = loaded
@@ -271,8 +290,8 @@ func (s *ScheduledTaskStore) saveLocked() error {
 		return nil
 	}
 	type diskPayload struct {
-		Version int                       `json:"version"`
-		Tasks   []pluginapi.ScheduledTask `json:"tasks"`
+		Version int                   `json:"version"`
+		Tasks   []storedScheduledTask `json:"tasks"`
 	}
 	if err := jsonstore.New(jsonstore.Options[diskPayload]{Path: s.path, Indent: true}).Save(diskPayload{Version: 1, Tasks: s.orderedLocked()}); err != nil {
 		return fmt.Errorf("scheduled: save tasks store: %w", err)
@@ -471,12 +490,12 @@ func (s *ScheduledTaskScheduler) CheckDue(ctx context.Context) int {
 		return 0
 	}
 	ctx, now, triggered := cmp.Or(ctx, context.Background()), s.Now(), 0
-	for _, task := range s.ListTasks() {
+	for _, entry := range s.listEntries() {
 		if ctx.Err() != nil {
 			break
 		}
-		if ScheduledWasMissedSince(task, now) {
-			if _, err := s.triggerTask(ctx, task.ID, now, true); err == nil {
+		if scheduledWasMissedWithAnchor(entry.ScheduledTask, entry.AnchorAt, now) {
+			if _, err := s.triggerTask(ctx, entry.ID, now, true); err == nil {
 				triggered++
 			}
 		}
@@ -507,13 +526,13 @@ func (s *ScheduledTaskScheduler) OnTurnFinished(sessionID string, failed bool, e
 		return pluginapi.ScheduledTask{}, false, nil
 	}
 	now := s.Now()
-	updated, count, err := s.mutateMatching(now, true, func(t *pluginapi.ScheduledTask) bool {
-		if t.LastSessionID != sid {
+	updated, count, err := s.mutateMatching(now, true, func(e *storedScheduledTask) bool {
+		if e.LastSessionID != sid {
 			return false
 		}
-		t.LastStatus, t.LastError, t.UnseenFailure = pluginapi.ScheduledTaskStatusDone, "", failed
+		e.LastStatus, e.LastError, e.UnseenFailure = pluginapi.ScheduledTaskStatusDone, "", failed
 		if failed {
-			t.LastStatus, t.LastError = pluginapi.ScheduledTaskStatusFailed, strings.TrimSpace(errMsg)
+			e.LastStatus, e.LastError = pluginapi.ScheduledTaskStatusFailed, strings.TrimSpace(errMsg)
 		}
 		return true
 	})
@@ -530,13 +549,13 @@ func (s *ScheduledTaskScheduler) OnSessionDeleted(sessionID string) (int, error)
 	if s == nil || s.ScheduledTaskStore == nil || sid == "" {
 		return 0, nil
 	}
-	_, count, err := s.mutateMatching(s.Now(), false, func(t *pluginapi.ScheduledTask) bool {
-		if t.LastSessionID != sid {
+	_, count, err := s.mutateMatching(s.Now(), false, func(e *storedScheduledTask) bool {
+		if e.LastSessionID != sid {
 			return false
 		}
-		t.LastSessionID = ""
-		if t.LastStatus == pluginapi.ScheduledTaskStatusRunning {
-			t.LastStatus = pluginapi.ScheduledTaskStatusIdle
+		e.LastSessionID = ""
+		if e.LastStatus == pluginapi.ScheduledTaskStatusRunning {
+			e.LastStatus = pluginapi.ScheduledTaskStatusIdle
 		}
 		return true
 	})
@@ -548,18 +567,18 @@ func (s *ScheduledTaskScheduler) OnSessionDeleted(sessionID string) (int, error)
 
 func (s *ScheduledTaskScheduler) commitRunStarted(taskID, sessionID, agentID string, keepPreRecorded bool, at time.Time) (pluginapi.ScheduledTask, error) {
 	sid, aid := strings.TrimSpace(sessionID), strings.TrimSpace(agentID)
-	updated, _, err := s.updateOne(taskID, at, func(t *pluginapi.ScheduledTask, ts int64) bool {
+	updated, _, err := s.updateOne(taskID, at, func(e *storedScheduledTask, ts int64) bool {
 		// 若宿主已在启动 Turn 前预登记本轮新会话，避免覆写快失败已结算的状态，仅补齐新增 AgentID。
-		if keepPreRecorded && sid != "" && t.LastSessionID == sid {
-			changed := aid != "" && t.AgentID != aid
+		if keepPreRecorded && sid != "" && e.LastSessionID == sid {
+			changed := aid != "" && e.AgentID != aid
 			if changed {
-				t.AgentID = aid
+				e.AgentID = aid
 			}
 			return changed
 		}
-		t.LastRunAt, t.LastSessionID = ts, sid
-		t.LastStatus, t.LastError = pluginapi.ScheduledTaskStatusRunning, ""
-		t.AgentID = cmp.Or(aid, t.AgentID)
+		e.LastRunAt, e.AnchorAt, e.LastSessionID = ts, ts, sid
+		e.LastStatus, e.LastError = pluginapi.ScheduledTaskStatusRunning, ""
+		e.AgentID = cmp.Or(aid, e.AgentID)
 		return true
 	})
 	if err != nil {
@@ -586,26 +605,26 @@ func (s *ScheduledTaskScheduler) triggerTask(ctx context.Context, id string, now
 		s.mu.Unlock()
 	}()
 
-	task, ok := s.Get(taskID)
+	entry, ok := s.getEntry(taskID)
 	if !ok {
 		return pluginapi.ScheduledTask{}, fmt.Errorf("%w: %s", ErrScheduledTaskNotFound, taskID)
 	}
-	// 单飞锁内按最新持久化状态复核到期与启用态，防止并发 CheckDue/RunNow 或中途停用引发 TOCTOU 误触发。
-	if requireDue && !ScheduledWasMissedSince(task, now) {
+	// 单飞锁内按最新持久化状态与周期锚点复核到期与启用态，防止 TOCTOU 误触发。
+	if requireDue && !scheduledWasMissedWithAnchor(entry.ScheduledTask, entry.AnchorAt, now) {
 		return pluginapi.ScheduledTask{}, errors.New("scheduled: task not due")
 	}
 	// 上次触发会话仍在运行或等待审批时严格拒绝叠跑。
-	if task.LastSessionID != "" && s.host.IsSessionBusy(ctx, task.LastSessionID) {
+	if entry.LastSessionID != "" && s.host.IsSessionBusy(ctx, entry.LastSessionID) {
 		return pluginapi.ScheduledTask{}, ErrScheduledTaskAlreadyRunning
 	}
-	sessionID, agentID, err := s.host.LaunchScheduledTask(ctx, withScheduledNextRunAt(task, now))
+	sessionID, agentID, err := s.host.LaunchScheduledTask(ctx, withScheduledNextRunAt(entry, now))
 	if err != nil {
 		if ctx.Err() != nil {
 			return pluginapi.ScheduledTask{}, err
 		}
-		failedSnap, _, recErr := s.updateOne(task.ID, now, func(t *pluginapi.ScheduledTask, ts int64) bool {
-			t.LastRunAt, t.LastStatus = ts, pluginapi.ScheduledTaskStatusFailed
-			t.LastError, t.UnseenFailure = strings.TrimSpace(err.Error()), true
+		failedSnap, _, recErr := s.updateOne(entry.ID, now, func(e *storedScheduledTask, ts int64) bool {
+			e.LastRunAt, e.AnchorAt, e.LastStatus = ts, ts, pluginapi.ScheduledTaskStatusFailed
+			e.LastError, e.UnseenFailure = strings.TrimSpace(err.Error()), true
 			return true
 		})
 		if recErr == nil {
@@ -613,7 +632,7 @@ func (s *ScheduledTaskScheduler) triggerTask(ctx context.Context, id string, now
 		}
 		return withScheduledNextRunAt(failedSnap, now), err
 	}
-	updated, recErr := s.commitRunStarted(task.ID, sessionID, agentID, strings.TrimSpace(sessionID) != task.LastSessionID, now)
+	updated, recErr := s.commitRunStarted(entry.ID, sessionID, agentID, strings.TrimSpace(sessionID) != entry.LastSessionID, now)
 	if recErr == nil {
 		s.notifyChanged()
 	}

@@ -1,4 +1,4 @@
-// helpers.go 统一 capext 包内请求载荷编解码、错误映射、标识符安全校验、软链拒绝、通用分页及 sessions.peer 同步扩展辅助。
+// helpers.go 统一 capext 包内请求载荷编解码、错误映射、标识符安全校验、软链拒绝、通用分页、sessions.peer 扩展及定时任务唯一调度规则辅助。
 package capext
 
 import (
@@ -479,4 +479,113 @@ func ScheduledTasksStorePath(dataDir string) string {
 		return filepath.Join(filepath.Clean(dir), "plugins", ScheduledPluginID, "tasks.json")
 	}
 	return ""
+}
+
+// storedScheduledTask 在持久化任务配置上附带宿主私有周期起算锚点 AnchorAt，
+// 使停用再启用、修改调度计划与应用重启后的下次展示时间与到期触发始终依据同一锚点。
+type storedScheduledTask struct {
+	pluginapi.ScheduledTask
+	AnchorAt int64 `json:"anchorAt,omitempty"`
+}
+
+func mergeSavedScheduledEntry(
+	prev storedScheduledTask,
+	exists bool,
+	task pluginapi.ScheduledTask,
+	newID func() string,
+	nowMs int64,
+) storedScheduledTask {
+	entry := storedScheduledTask{ScheduledTask: task}
+	if entry.ID != "" && exists {
+		scheduleChanged := prev.Kind != entry.Kind || prev.DailyTime != entry.DailyTime || prev.IntervalMinutes != entry.IntervalMinutes
+		entry.CreatedAt, entry.LastRunAt, entry.LastSessionID = prev.CreatedAt, prev.LastRunAt, prev.LastSessionID
+		entry.LastStatus, entry.LastError, entry.UnseenFailure = prev.LastStatus, prev.LastError, prev.UnseenFailure
+		entry.AgentID = cmp.Or(entry.AgentID, prev.AgentID)
+		if entry.ProjectID == "" && entry.CWD == prev.CWD {
+			entry.ProjectID = prev.ProjectID
+		}
+		switch {
+		case !entry.Enabled:
+			entry.AnchorAt = 0
+		case !prev.Enabled || scheduleChanged:
+			// 停用转启用或修改调度周期后从当前时刻重新起算下一周期，消除展示与执行分裂。
+			entry.AnchorAt = nowMs
+		default:
+			entry.AnchorAt = prev.AnchorAt
+		}
+	} else {
+		if entry.ID == "" {
+			entry.ID = newID()
+		}
+		entry.CreatedAt = cmp.Or(entry.CreatedAt, nowMs)
+		if entry.Enabled {
+			entry.AnchorAt = cmp.Or(entry.LastRunAt, entry.CreatedAt)
+		}
+	}
+	entry.CreatedAt, entry.UpdatedAt, entry.NextRunAt = cmp.Or(entry.CreatedAt, nowMs), nowMs, 0
+	return entry
+}
+
+func scheduledWasMissedWithAnchor(task pluginapi.ScheduledTask, anchorMs int64, now time.Time) bool {
+	if !task.Enabled || now.IsZero() {
+		return false
+	}
+	anchor, ok := scheduledTaskAnchor(task, anchorMs, now.Location())
+	if !ok {
+		return false
+	}
+	due, ok := ScheduledNextRunAt(task, anchor)
+	return ok && !now.Before(due)
+}
+
+func computeScheduledNextRunWithAnchor(task pluginapi.ScheduledTask, anchorMs int64, now time.Time) (time.Time, bool) {
+	if !task.Enabled || now.IsZero() {
+		return time.Time{}, false
+	}
+	if anchor, ok := scheduledTaskAnchor(task, anchorMs, now.Location()); ok {
+		if due, ok := ScheduledNextRunAt(task, anchor); ok && due.After(now) {
+			return due, true
+		}
+	}
+	return ScheduledNextRunAt(task, now)
+}
+
+func scheduledTaskAnchor(task pluginapi.ScheduledTask, anchorMs int64, loc *time.Location) (time.Time, bool) {
+	ts := anchorMs
+	if ts <= 0 {
+		ts = cmp.Or(task.LastRunAt, task.CreatedAt)
+	}
+	if ts <= 0 {
+		return time.Time{}, false
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	return time.UnixMilli(ts).In(loc), true
+}
+
+func withScheduledNextRunAt(entry storedScheduledTask, now time.Time) pluginapi.ScheduledTask {
+	task := entry.ScheduledTask
+	task.NextRunAt = 0
+	if next, ok := computeScheduledNextRunWithAnchor(task, entry.AnchorAt, now); ok {
+		task.NextRunAt = next.UnixMilli()
+	}
+	return task
+}
+
+func nonNilScheduledTasks(tasks []pluginapi.ScheduledTask) []pluginapi.ScheduledTask {
+	if tasks == nil {
+		return []pluginapi.ScheduledTask{}
+	}
+	return tasks
+}
+
+func countScheduledUnseenFailures(tasks []pluginapi.ScheduledTask) int {
+	unseen := 0
+	for _, t := range tasks {
+		if t.UnseenFailure {
+			unseen++
+		}
+	}
+	return unseen
 }
