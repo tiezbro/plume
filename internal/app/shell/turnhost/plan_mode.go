@@ -18,7 +18,6 @@ import (
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent/workflow"
-	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 )
@@ -147,7 +146,7 @@ func ExecuteSlashPlanFor(
 func BuildPlanSessionLauncher(
 	a *state.App,
 	h *Host,
-	startTurn func(view *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment),
+	startTurn sessionops.StartTurnFn,
 ) workflow.PlanSessionLauncher {
 	return func(ctx context.Context, req workflow.PlanHandoffRequest) (string, error) {
 		if a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil || !a.RT.HasDispatch() || startTurn == nil {
@@ -258,7 +257,16 @@ func BuildPlanSessionLauncher(
 			}
 			view.Loading = false
 			a.RT.Collab.SpawnedReports().RegisterSibling(src.ID, created.ID, created.Title)
-			startTurn(view, req.Prompt, nil, false, model)
+			if !startTurn(view, req.Prompt, nil, false, model) {
+				view.Disposed = true
+				delete(a.Views, created.ID)
+				if len(a.Sessions) > 0 && a.Sessions[0].ID == created.ID {
+					a.Sessions = a.Sessions[1:]
+				}
+				notifyDomains(a, kit.DomainSidebar, kit.DomainChat, kit.DomainComposer)
+				doneCh <- fmt.Errorf("plan handoff start turn rejected")
+				return
+			}
 			notifyDomains(a, kit.DomainSidebar, kit.DomainChat, kit.DomainComposer)
 			deskwin.NotifyPopoutWindows(a)
 			doneCh <- nil

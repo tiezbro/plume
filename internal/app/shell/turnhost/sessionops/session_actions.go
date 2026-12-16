@@ -15,8 +15,8 @@ import (
 	"plume/internal/infra/locales"
 )
 
-// StartTurnFn 定义启动目标会话单轮对话的壳层回调函数签名。
-type StartTurnFn = func(view *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment)
+// StartTurnFn 定义启动目标会话单轮对话的壳层回调函数签名，返回 true 表示本轮已进入执行。
+type StartTurnFn = func(view *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment) bool
 
 // TruncateAndRunFn 定义截断目标会话并重发单轮对话的壳层回调函数签名。
 type TruncateAndRunFn = func(view *state.SessionView, fromSeq int, text string, images []llm.Content, model state.ComposerModel, fileRefs ...llm.FileAttachment)

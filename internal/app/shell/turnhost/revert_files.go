@@ -251,7 +251,7 @@ func ExecuteRevertWithFiles(
 	a *state.App,
 	h *Host,
 	undoFiles bool,
-	startTurn func(view *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment),
+	startTurn sessionops.StartTurnFn,
 ) {
 	st := a.AgentRuntime.Workflow.RevertModal
 	if st == nil || st.Checking || st.Submitting {

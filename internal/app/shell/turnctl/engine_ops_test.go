@@ -759,8 +759,9 @@ func TestRetryAndContinueRejectRemovedEngineBeforeTruncation(t *testing.T) {
 	sessionops.RetryLastTurnFor(a, "bound", func(_ *state.SessionView, _ int, _ string, _ []llm.Content, _ state.ComposerModel, _ ...llm.FileAttachment) {
 		t.Error("引擎已移除，仍触发截断")
 	})
-	sessionops.ContinueSession(a, "bound", func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	sessionops.ContinueSession(a, "bound", func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		t.Error("引擎已移除，仍触发继续执行")
+		return false
 	})
 }
 

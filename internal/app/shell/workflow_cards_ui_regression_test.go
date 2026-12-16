@@ -247,9 +247,10 @@ func TestWave4PlanAutoOpenHandoffModelAndCleanup(t *testing.T) {
 	// 2. 新会话交接应精准命中指定的 HandoffModel（company/a，区别于默认 company/b）。
 	var launchedModelID string
 	var launchedSessionID string
-	launcher := turnhost.BuildPlanSessionLauncher(&h.app.App, &h.app.turnHost, func(v *state.SessionView, text string, _ []llm.Content, _ bool, model state.ComposerModel, _ ...llm.FileAttachment) {
+	launcher := turnhost.BuildPlanSessionLauncher(&h.app.App, &h.app.turnHost, func(v *state.SessionView, text string, _ []llm.Content, _ bool, model state.ComposerModel, _ ...llm.FileAttachment) bool {
 		launchedSessionID = v.Id
 		launchedModelID = model.ModelID
+		return true
 	})
 	handoffDone := make(chan string, 1)
 	handoffErr := make(chan error, 1)

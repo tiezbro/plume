@@ -83,8 +83,13 @@ func (a *view) finishAsyncComposerSend(
 	if a.host.SendMessageToViewWithDelivery == nil || !a.canSubmitToSession(curID) {
 		return
 	}
-	a.clearComposerDraft(nil)
-	a.host.SendMessageToViewWithDelivery(targetView, true, res.Text, atts, qs, res.Deliver, later)
+	// 因为目标会话可能在撤销锁定中拒绝启动，所以必须确认受理成功后再清空原草稿，保留未展开原稿且不覆盖新输入。
+	if !a.host.SendMessageToViewWithDelivery(targetView, true, res.Text, atts, qs, res.Deliver, later) {
+		return
+	}
+	if composerDraftMatches(pc.draft, initialInput, atts, qs) {
+		a.clearComposerDraft(nil)
+	}
 }
 
 func (a *view) captureComposerExpandSnapshotForSession(sessionID, raw string) (ComposerExpandSnapshot, bool) {

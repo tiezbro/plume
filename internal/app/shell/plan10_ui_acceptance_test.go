@@ -133,12 +133,13 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 		failInit    atomic.Bool
 		rolledBack  struct{ sid, wtPath string }
 	)
-	h.app.startTurnFn = func(v *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	h.app.startTurnFn = func(v *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		if v != nil {
 			mu.Lock()
 			startedSIDs = append(startedSIDs, v.Id)
 			mu.Unlock()
 		}
+		return true
 	}
 	h.app.turns.RunWorktreeInit = func(_ context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error) {
 		if failInit.Load() {

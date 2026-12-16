@@ -4,16 +4,73 @@ package sessionctl
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/agent/runtime/bgjobs"
+	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace/filechanges"
 )
 
 const scheduledSubagentOwner = "plume.subagents"
+
+// StartScheduledSessionOnUI 在 UI 主线程挂载定时任务新建会话并启动首轮执行；
+// 若启动被前置守卫拒绝（如文件撤销锁定中），同步清理新建视图与侧边栏列表项并返回拒绝原因。
+func StartScheduledSessionOnUI(
+	a *state.App,
+	sum session.Summary,
+	prompt string,
+	model state.ComposerModel,
+	startTurn func(view *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment) bool,
+) error {
+	if a == nil || startTurn == nil {
+		return errors.New("scheduled: turn starter unavailable")
+	}
+	if a.Views == nil {
+		a.Views = map[string]*state.SessionView{}
+	}
+	createdView := a.Views[sum.ID] == nil
+	view := a.Views[sum.ID]
+	if createdView {
+		view = &state.SessionView{Id: sum.ID, GroupExpanded: map[string]bool{}, QnavHovered: -1}
+		a.Views[sum.ID] = view
+	}
+	prevIdx := slices.IndexFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID })
+	var prevSum session.Summary
+	if prevIdx >= 0 {
+		prevSum = a.Sessions[prevIdx]
+		a.Sessions[prevIdx] = sum
+	} else {
+		a.Sessions = append([]session.Summary{sum}, a.Sessions...)
+	}
+	if startTurn(view, prompt, nil, false, model) {
+		a.Signals.Notify(kit.DomainSidebar)
+		return nil
+	}
+	// 因为首轮被拒绝启动，所以同步撤回本次新建的视图与列表项，防止在主线程残留 0 消息空会话。
+	if createdView {
+		view.Disposed = true
+		delete(a.Views, sum.ID)
+	}
+	if prevIdx >= 0 {
+		if curIdx := slices.IndexFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID }); curIdx >= 0 {
+			a.Sessions[curIdx] = prevSum
+		}
+	} else {
+		a.Sessions = slices.DeleteFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID })
+	}
+	a.Signals.Notify(kit.DomainSidebar, kit.DomainChat)
+	if fc := a.AgentRuntime.Workflow.FileChanges; fc != nil && fc.Lock.IsUndoing() {
+		return filechanges.ErrUndoBusy
+	}
+	return errors.New("scheduled: failed to start turn")
+}
 
 // InspectScheduledSessions 批量探测定时任务最近运行会话的存在性、实时忙碌态与待审批状态。
 // SQLite 主键存在性核验、协作子任务与一次性后台命令在 CallUI 之外一次性聚合，

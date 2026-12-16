@@ -69,7 +69,7 @@ type TurnOps struct {
 		qs []state.DraftQuote,
 		deliver commands.Delivery,
 		later bool,
-	)
+	) bool
 	OnAssistantDelta func(sessionID, delta string)
 	ClaimSteward     func(pluginID string) error
 	StopSteward      func()

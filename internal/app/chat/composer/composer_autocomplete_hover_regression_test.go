@@ -344,8 +344,9 @@ func TestComposerIMECompositionSlashFilterKeyYieldAndCleanInput(t *testing.T) {
 			OpenSession: func(string) { sendCalls++ },
 		},
 		TurnQueueHost: TurnQueueHost{
-			SendMessageToViewWithDelivery: func(_ *state.SessionView, _ bool, _ string, _ []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) {
+			SendMessageToViewWithDelivery: func(_ *state.SessionView, _ bool, _ string, _ []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) bool {
 				sendCalls++
+				return true
 			},
 		},
 	}

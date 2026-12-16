@@ -40,8 +40,22 @@ type turnLaunchMeta struct {
 }
 
 // StartTurn 拍齐主线程不可变快照并在 Runtime.Spawn 中启动单轮 Agent 执行，结果仅经 rt.Dispatch 回流主线程。
-func (t *Controller) StartTurn(view *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment) {
-	t.startTurnCore(view, text, images, isContinue, model, nil, turnLaunchMeta{}, fileRefs...)
+// 返回 true 表示本轮已通过启动守卫并进入执行；返回 false 表示被前置守卫拒绝（如文件撤销锁定中）。
+func (t *Controller) StartTurn(view *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment) bool {
+	return t.startTurnCore(view, text, images, isContinue, model, nil, turnLaunchMeta{}, fileRefs...)
+}
+
+func (t *Controller) rejectIfUndoing() bool {
+	a := t.App
+	if fc := a.AgentRuntime.Workflow.FileChanges; fc != nil && fc.Lock.IsUndoing() {
+		reason := "正在退回文件变更，请稍候完成后再试"
+		if strings.HasPrefix(strings.ToLower(locales.AppToastJump()), "jump") {
+			reason = "Reverting file changes, please wait and try again"
+		}
+		a.PushToast(ui.Toast{Title: locales.FileUndoFailedToast(reason), Type: "error"})
+		return true
+	}
+	return false
 }
 
 // turnLaunchSnapshot 聚合主线程发轮前一次性拍齐的不可变状态快照，供后台协程零竞态执行。
@@ -104,15 +118,10 @@ func (t *Controller) startTurnCore(
 	deliveryMeta *session.RecordDeliveryMeta,
 	launchMeta turnLaunchMeta,
 	fileRefs ...llm.FileAttachment,
-) {
+) bool {
 	a := t.App
-	if fc := a.AgentRuntime.Workflow.FileChanges; fc != nil && fc.Lock.IsUndoing() {
-		reason := "正在退回文件变更，请稍候完成后再试"
-		if strings.HasPrefix(strings.ToLower(locales.AppToastJump()), "jump") {
-			reason = "Reverting file changes, please wait and try again"
-		}
-		a.PushToast(ui.Toast{Title: locales.FileUndoFailedToast(reason), Type: "error"})
-		return
+	if t.rejectIfUndoing() {
+		return false
 	}
 	if view != nil && view.Id != "" && a.RT != nil && a.RT.Agent != nil {
 		// 主线程入口即刻抢占取消在途空闲压缩，封死创建后台协程前的竞态窗口。
@@ -136,6 +145,7 @@ func (t *Controller) startTurnCore(
 	snap.rt.Spawn(func() {
 		t.runTurnInBackground(ctx, snap)
 	})
+	return true
 }
 
 func (t *Controller) appendTurnMessagesOnUI(

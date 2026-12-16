@@ -285,11 +285,12 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		t.UnsteerSessionQueue(view, false)
 		if model, ok := a.ModelForSession(view.Id); ok {
 			meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin, interruptedPrev: true}
-			t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...)
-			if view.Cancel != nil {
+			if t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...) && view.Cancel != nil {
 				return
 			}
 		}
+		// 因为旧轮已结束，拒启退回的 PendingSendNow 项应作为普通队首保留在首位，避免后续降级逻辑误挪至队尾。
+		next.Steered = false
 		t.PrependToQueue(view, *next)
 	} else if !reply.Stopped && err == nil && len(view.Queue) > 0 {
 		if _, started := t.PumpIdleQueueHead(view); started {

@@ -19,8 +19,9 @@ func TestAsyncExpansionKeepsInputWhenBoundEngineDisappears(t *testing.T) {
 	a.Composer.Input = "/cmd"
 	a.Composer.Ac.Expanding = true
 	h := &Host{TurnQueueHost: TurnQueueHost{
-		SendMessageToViewWithDelivery: func(*state.SessionView, bool, string, []state.PendingAttachment, []state.DraftQuote, commands.Delivery, bool) {
+		SendMessageToViewWithDelivery: func(*state.SessionView, bool, string, []state.PendingAttachment, []state.DraftQuote, commands.Delivery, bool) bool {
 			t.Error("展开结束时引擎已卸载，仍发出了消息")
+			return true
 		},
 	}}
 	FinishAsyncComposerSend(a, h, &a.Composer.Ac, "k", "s1", a.Views["s1"], "/cmd", nil, nil, false, ComposerExpandResult{Text: "expanded"})
@@ -55,8 +56,9 @@ func TestFinishAsyncComposerSendSingleToSplitToSingleUnlocksOriginAc(t *testing.
 	var sent []string
 	h := &Host{
 		TurnQueueHost: TurnQueueHost{
-			SendMessageToViewWithDelivery: func(_ *state.SessionView, _ bool, rawText string, _ []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) {
+			SendMessageToViewWithDelivery: func(_ *state.SessionView, _ bool, rawText string, _ []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) bool {
 				sent = append(sent, rawText)
+				return true
 			},
 		},
 	}
@@ -95,8 +97,9 @@ func TestFinishAsyncComposerSendAbortsWhenAttachmentsOrQuotesChanged(t *testing.
 		a.Composer.Quotes = []state.DraftQuote{{Id: "q1", Text: "quote 1", From: "assistant"}}
 		h := &Host{
 			TurnQueueHost: TurnQueueHost{
-				SendMessageToViewWithDelivery: func(_ *state.SessionView, _ bool, rawText string, _ []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) {
+				SendMessageToViewWithDelivery: func(_ *state.SessionView, _ bool, rawText string, _ []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) bool {
 					sent = append(sent, rawText)
+					return true
 				},
 			},
 		}
@@ -124,7 +127,23 @@ func TestFinishAsyncComposerSendAbortsWhenAttachmentsOrQuotesChanged(t *testing.
 		t.Fatalf("引用变更后应中止自动发送并保留新引用：expanding=%v sent=%v quotes=%+v", a2.Composer.Ac.Expanding, *sent2, a2.Composer.Quotes)
 	}
 
-	// 3. 正文、附件与引用均未变化 -> 正常清空草稿并发送。
+	// 3. 正文、附件与引用均未变化但发送端拒绝启动 -> 保留原始未展开草稿、附件与引用不清空。
+	aRej, _, _ := newApp()
+	aRej.Composer.Ac.Expanding = true
+	hRej := &Host{
+		TurnQueueHost: TurnQueueHost{
+			SendMessageToViewWithDelivery: func(_ *state.SessionView, _ bool, _ string, _ []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) bool {
+				return false
+			},
+		},
+	}
+	FinishAsyncComposerSend(aRej, hRej, &aRej.Composer.Ac, "k", "s1", aRej.Views["s1"], "/cmd", initAtts, initQuotes, false, ComposerExpandResult{Text: "exp"})
+	if aRej.Composer.Ac.Expanding || aRej.Composer.Input != "/cmd" || len(aRej.Composer.Attachments) != 1 || len(aRej.Composer.Quotes) != 1 {
+		t.Fatalf("异步展开后被拒启必须保留未展开原稿与附件引用：expanding=%v input=%q atts=%d quotes=%d",
+			aRej.Composer.Ac.Expanding, aRej.Composer.Input, len(aRej.Composer.Attachments), len(aRej.Composer.Quotes))
+	}
+
+	// 4. 正文、附件与引用均未变化 -> 正常清空草稿并发送。
 	a3, h3, sent3 := newApp()
 	a3.Composer.Ac.Expanding = true
 	FinishAsyncComposerSend(a3, h3, &a3.Composer.Ac, "k", "s1", a3.Views["s1"], "/cmd", initAtts, initQuotes, false, ComposerExpandResult{Text: "exp"})

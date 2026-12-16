@@ -307,7 +307,10 @@ func SendChoiceCardMessageFor(a *state.App, h *Host, sessionID, cardKey, text st
 	pick.SettleAt = 0
 	a.AgentRuntime.Workflow.ChoicePicking[cardKey] = pick
 	notifyDomains(a, kit.DomainChat)
-	h.SendMessageToViewWithDelivery(view, false, text, nil, nil, commands.DeliveryDefault, false)
+	if !h.SendMessageToViewWithDelivery(view, false, text, nil, nil, commands.DeliveryDefault, false) {
+		delete(a.AgentRuntime.Workflow.ChoicePicking, cardKey)
+		notifyDomains(a, kit.DomainChat)
+	}
 }
 
 // DismissChoiceCard 持久隐藏当前会话中的指定选择卡（支持多卡集合并经串行落盘通道写入 sessions.context）。
@@ -367,8 +370,7 @@ func SendNativeUIMessage(a *state.App, h *Host, sessionID, _ string, displayText
 		a.PushToast(ui.Toast{Title: locales.ChoiceCardNoModel(), Type: "warning"})
 		return false
 	}
-	host.SendMessageToViewWithDelivery(view, false, payload, nil, nil, commands.DeliveryDefault, false)
-	return true
+	return host.SendMessageToViewWithDelivery(view, false, payload, nil, nil, commands.DeliveryDefault, false)
 }
 
 // SaveNativeUIState 经 Runtime.DBWriter 串行队列单调落盘 ```ui 交互状态，

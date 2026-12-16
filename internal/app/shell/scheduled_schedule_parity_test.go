@@ -57,10 +57,11 @@ func TestScheduledUnifiedRulesDisplayExecutionAndClosedPageRun(t *testing.T) {
 
 	var turnMu sync.Mutex
 	var launchedSIDs []string
-	h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		turnMu.Lock()
 		launchedSIDs = append(launchedSIDs, view.Id)
 		turnMu.Unlock()
+		return true
 	}
 
 	// 1. 打开原生「定时任务」独立管理页。

@@ -58,8 +58,9 @@ func TestBuildPlanSessionLauncherWritesSpawnedFromMetaAndReportBack(t *testing.T
 	}
 
 	var startedIDs []string
-	launcher := BuildPlanSessionLauncher(a, nil, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	launcher := BuildPlanSessionLauncher(a, nil, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		startedIDs = append(startedIDs, view.Id)
+		return true
 	})
 
 	// 1. 显式传入 ToolCallID：原子写入 SpawnedFromMeta + SpawnedFrom，保持顶层会话身份并登记 SpawnedReports。
@@ -164,8 +165,9 @@ func TestPlanSessionLauncherCancelTimingAtomicOwnership(t *testing.T) {
 		Views:     map[string]*state.SessionView{origin.ID: {Id: origin.ID}},
 	}
 	var started1 atomic.Int32
-	launcher1 := BuildPlanSessionLauncher(a1, nil, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	launcher1 := BuildPlanSessionLauncher(a1, nil, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		started1.Add(1)
+		return true
 	})
 
 	reqCtx1, cancel1 := context.WithCancel(ctx)
@@ -226,8 +228,9 @@ func TestPlanSessionLauncherCancelTimingAtomicOwnership(t *testing.T) {
 			},
 		},
 	}
-	launcher2 := BuildPlanSessionLauncher(a2, host2, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	launcher2 := BuildPlanSessionLauncher(a2, host2, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		started2.Add(1)
+		return true
 	})
 
 	reqCtx2, cancel2 := context.WithCancel(ctx)
@@ -312,9 +315,10 @@ func TestPlanHandoffInheritsExternalEngineModelAndApprovalTier(t *testing.T) {
 
 	var gotModel state.ComposerModel
 	var gotPerm agent.PermissionMode
-	launcher := BuildPlanSessionLauncher(a, nil, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, model state.ComposerModel, _ ...llm.FileAttachment) {
+	launcher := BuildPlanSessionLauncher(a, nil, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, model state.ComposerModel, _ ...llm.FileAttachment) bool {
 		gotModel = model
 		gotPerm = sessionops.ResolveSessionBasePermission(a, view.Id)
+		return true
 	})
 	newID, err := launcher(ctx, workflow.PlanHandoffRequest{
 		SourceSessionID: origin.ID,
@@ -378,8 +382,9 @@ func TestPlanHandoffRefusesSilentFallbackWhenExternalEngineUninstalled(t *testin
 	}
 
 	var started atomic.Int32
-	launcher := BuildPlanSessionLauncher(a, nil, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	launcher := BuildPlanSessionLauncher(a, nil, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		started.Add(1)
+		return true
 	})
 	newID, err := launcher(ctx, workflow.PlanHandoffRequest{
 		SourceSessionID: origin.ID,

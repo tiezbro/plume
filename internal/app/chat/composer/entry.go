@@ -72,7 +72,7 @@ type TurnQueueHost struct {
 		v *state.SessionView, allowCreate bool, raw string,
 		atts []state.PendingAttachment, qs []state.DraftQuote,
 		deliver commands.Delivery, later bool,
-	)
+	) bool
 	StopCurrent             func()
 	StopSession             func(sessionID string)
 	MoveQueueItem           func(v *state.SessionView, itemID string, delta int)
@@ -212,12 +212,13 @@ func (a *view) submitComposerForPane(pc paneComposer, targetView *state.SessionV
 		return
 	}
 	atts, qs := append([]state.PendingAttachment(nil), pc.draft.Attachments...), append([]state.DraftQuote(nil), pc.draft.Quotes...)
-	clearDraft()
 	deliver := commands.Delivery("")
 	if pc.cp.Child.SteerMode {
 		deliver, later = commands.DeliverySteer, false
 	}
-	a.host.SendMessageToViewWithDelivery(targetView, false, raw, atts, qs, deliver, later)
+	if a.host.SendMessageToViewWithDelivery(targetView, false, raw, atts, qs, deliver, later) {
+		clearDraft()
+	}
 }
 
 // ApplyScannedLocalExtensions 将后台扫描得到的本地命令与技能写回当前上下文缓存。

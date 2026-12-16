@@ -455,8 +455,9 @@ func (a *app) startCollabSubsessionTurn(ctx context.Context, req capext.Subsessi
 	if err := a.callUISync(ctx, func() {
 		if mdl, err := a.resolveCollabTurnModelOnUI(req.Model, sid, parentID, parentHarness, isTopLevelSpawn); err != nil {
 			runErr = err
+		} else if !a.startTurn(a.ensureCollabSessionViewOnUI(sid), req.Prompt, nil, req.IsContinue && strings.TrimSpace(req.Prompt) == "", mdl) {
+			runErr = errors.New("collab: failed to start subsession turn")
 		} else {
-			a.startTurn(a.ensureCollabSessionViewOnUI(sid), req.Prompt, nil, req.IsContinue && strings.TrimSpace(req.Prompt) == "", mdl)
 			turnID = fmt.Sprintf("turn-%s-%d", sid, time.Now().UnixNano())
 		}
 	}); err != nil || runErr != nil {
@@ -637,13 +638,4 @@ func (a *app) handleSubagentPanelToggle(pluginID, slotID string, payload map[str
 		a.toggleSubagentPanel()
 	}
 	return ok
-}
-func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.PluginEntry, bool) {
-	if pluginRT != nil && pluginID != "" {
-		snap := pluginRT.CatalogSnapshot()
-		if idx := slices.IndexFunc(snap, func(e pluginruntime.PluginEntry) bool { return e.ID == pluginID }); idx >= 0 {
-			return snap[idx], true
-		}
-	}
-	return pluginruntime.PluginEntry{}, false
 }

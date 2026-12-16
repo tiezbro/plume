@@ -152,15 +152,18 @@ func (t *Controller) SendFromComposerCore(text string, later bool, setText func(
 			a.PushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
 			return
 		}
-		chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
-		if !t.sendMessageToViewWithDeliveryCore(a.CurrentView(), true, res.Text, atts, qs, res.Deliver, later, true, nil) {
-			sessionops.RestoreSessionDraftWithQuotes(a, a.CurrentID, initialInput, atts, qs, true)
+		// 因为本轮可能因文件撤销或压缩等前置守卫拒启，所以确认受理成功后再清空原草稿，避免丢失未展开输入与附件引用。
+		if t.sendMessageToViewWithDeliveryCore(a.CurrentView(), true, res.Text, atts, qs, res.Deliver, later, true, nil) {
+			chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
+		} else {
+			draft.ComposerFlightPending = false
 		}
 		return
 	}
-	chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
-	if !t.sendMessageToViewWithDeliveryCore(a.CurrentView(), true, "", atts, qs, commands.DeliveryDefault, later, true, nil) {
-		sessionops.RestoreSessionDraftWithQuotes(a, a.CurrentID, initialInput, atts, qs, true)
+	if t.sendMessageToViewWithDeliveryCore(a.CurrentView(), true, "", atts, qs, commands.DeliveryDefault, later, true, nil) {
+		chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
+	} else {
+		draft.ComposerFlightPending = false
 	}
 }
 
@@ -316,8 +319,7 @@ func (t *Controller) PumpIdleQueueHead(view *state.SessionView) (string, bool) {
 		sessionops.MarkHumanTurnStart(a.RT, view.Id)
 	}
 	meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin}
-	t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...)
-	if view.Cancel == nil {
+	if !t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...) || view.Cancel == nil {
 		return "", false
 	}
 	if len(view.Queue) > 0 && view.Queue[0].ID == next.ID {
@@ -335,6 +337,7 @@ func (t *Controller) PumpIdleQueueHead(view *state.SessionView) (string, bool) {
 }
 
 // SendMessageToViewWithDelivery 按指定投递语义与排队模式向会话发送人类消息。
+// 返回 true 表示消息已成功启动执行或已成功入队消费；返回 false 表示被拦截未消费。
 func (t *Controller) SendMessageToViewWithDelivery(
 	view *state.SessionView,
 	allowCreateDraft bool,
@@ -343,8 +346,8 @@ func (t *Controller) SendMessageToViewWithDelivery(
 	quotes []state.DraftQuote,
 	deliver commands.Delivery,
 	later bool,
-) {
-	t.sendMessageToViewWithDeliveryCore(view, allowCreateDraft, rawText, atts, quotes, deliver, later, true, nil)
+) bool {
+	return t.sendMessageToViewWithDeliveryCore(view, allowCreateDraft, rawText, atts, quotes, deliver, later, true, nil)
 }
 
 func (t *Controller) sendMessageToViewWithDeliveryCore(
@@ -376,6 +379,9 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 	if model.Id == "" || a.RT == nil || a.RT.Agent == nil {
 		return false
 	}
+	createdDraft := false
+	prevArriveAt := a.Composer.ComposerArriveAt
+	prevFlight := a.Composer.ComposerFlightPending
 	if view == nil {
 		if !allowCreateDraft {
 			return false
@@ -387,11 +393,24 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 		a.Draft = view
 		a.Composer.ComposerArriveAt = time.Now()
 		a.Composer.ComposerFlightPending = true
+		createdDraft = true
+	}
+	rollbackDraft := func() {
+		if !createdDraft {
+			return
+		}
+		if a.Draft == view {
+			a.Draft = nil
+		}
+		a.Composer.ComposerArriveAt = prevArriveAt
+		a.Composer.ComposerFlightPending = prevFlight
 	}
 	if view.Loading || view.Truncating {
+		rollbackDraft()
 		return false
 	}
 	if view.Compacting {
+		rollbackDraft()
 		a.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
 		if isHuman {
 			t.restoreRejectedHumanDraftIfEmpty(view.Id, rawText, atts, quotes)
@@ -411,27 +430,42 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 		return true
 	}
 
-	if isHuman {
-		sessionops.MarkHumanTurnStart(a.RT, targetSessionID)
-	}
-
 	if len(view.Queue) > 0 && (deliver != commands.DeliverySteer || later) {
 		t.enqueueToViewWithDelivery(view, outText, images, isHuman, deliveryMeta, fileRefs...)
 		next := view.Queue[0]
-		view.Queue = view.Queue[1:]
-		// 因为队首项已弹出并即将启动执行，所以推进 QueueOpGen，防止上方入队或更早在途写败回读复活正在执行的队首项。
-		view.QueueOpGen++
-		if a.RT.Agent != nil && view.Id != "" {
-			a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, next.ID)
+		if next.Origin == "child" || next.Origin == "background" || next.Delivery != nil {
+			sessionops.MarkBackgroundWakeCause(a.RT, view.Id)
+		} else if isHuman {
+			sessionops.MarkHumanTurnStart(a.RT, targetSessionID)
 		}
-		// 出队项即将进入执行态，删库走 RemoveQueueItemDB（不回写权威快照），避免删库失败复活运行中条目。
-		t.RemoveQueueItemDB(view.Id, next.ID)
 		meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin}
-		t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...)
+		// 因为新消息已成功排到队尾，所以先确认队首真正启动再移除并删库，拒启时保留原队首与完整队列顺序。
+		if t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...) {
+			if len(view.Queue) > 0 && view.Queue[0].ID == next.ID {
+				view.Queue = view.Queue[1:]
+				// 因为队首项已弹出并进入执行态，所以推进 QueueOpGen，防止上方入队或更早在途写败回读复活正在执行的队首项。
+				view.QueueOpGen++
+			}
+			if a.RT.Agent != nil && view.Id != "" {
+				a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, next.ID)
+			}
+			// 出队项已进入执行态，删库走 RemoveQueueItemDB（不回写权威快照），避免删库失败复活运行中条目。
+			t.RemoveQueueItemDB(view.Id, next.ID)
+			t.NotifyQueueChanged()
+		}
 		return true
 	}
 
-	t.startTurnCore(view, outText, images, false, model, deliveryMeta, turnLaunchMeta{}, fileRefs...)
+	if isHuman {
+		sessionops.MarkHumanTurnStart(a.RT, targetSessionID)
+	}
+	if !t.startTurnCore(view, outText, images, false, model, deliveryMeta, turnLaunchMeta{}, fileRefs...) {
+		rollbackDraft()
+		if isHuman {
+			t.restoreRejectedHumanDraftIfEmpty(targetSessionID, rawText, atts, quotes)
+		}
+		return false
+	}
 	return true
 }
 

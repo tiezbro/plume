@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -226,7 +227,7 @@ func (t *Controller) PromoteQueueItemToSteer(view *state.SessionView, itemID str
 	}
 }
 
-// SendQueueItemNow 立刻发出指定队列项：若当前轮在跑则先出队删库再 Cancel 打断旧轮。
+// SendQueueItemNow 立刻发出指定队列项：空闲时先确认本轮已启动再出队删库，运行中且未处于文件撤销锁定时才打断旧轮转入 PendingSendNow。
 func (t *Controller) SendQueueItemNow(view *state.SessionView, itemID string) {
 	a := t.App
 	if view == nil || view.Loading || view.Truncating || view.Compacting || view.PendingSendNow != nil {
@@ -247,27 +248,46 @@ func (t *Controller) SendQueueItemNow(view *state.SessionView, itemID string) {
 		return
 	}
 	picked := view.Queue[idx]
-	view.Queue = append(view.Queue[:idx], view.Queue[idx+1:]...)
-	// 推进 QueueOpGen，防止此前在途写败回调把已立刻发出或挂入 PendingSendNow 的旧队列状态回滚覆盖。
-	view.QueueOpGen++
-	if a.RT.Agent != nil && view.Id != "" {
-		a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, picked.ID)
-	}
-	t.RemoveQueueItemDB(view.Id, picked.ID)
 	if view.Cancel != nil {
+		// 因为文件撤销锁定期间收尾续发会被拒启，所以此时不打断在途回合，保留原队列顺序。
+		if t.rejectIfUndoing() {
+			return
+		}
+		view.Queue = append(view.Queue[:idx], view.Queue[idx+1:]...)
+		// 推进 QueueOpGen，防止此前在途写败回调把挂入 PendingSendNow 的旧队列状态回滚覆盖。
+		view.QueueOpGen++
+		if a.RT.Agent != nil && view.Id != "" {
+			a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, picked.ID)
+		}
+		t.RemoveQueueItemDB(view.Id, picked.ID)
 		sessionops.MarkHumanSteer(a.RT, view.Id)
 		cp := picked
 		view.PendingSendNow = &cp
 		view.Cancel()
-	} else {
-		if picked.Delivery != nil || picked.Origin == "background" || picked.Origin == "child" {
-			sessionops.MarkBackgroundWakeCause(a.RT, view.Id)
-		} else {
-			sessionops.MarkHumanTurnStart(a.RT, view.Id)
-		}
-		meta := turnLaunchMeta{origin: picked.Origin, fromPlugin: picked.FromPlugin}
-		t.startTurnCore(view, picked.Text, picked.Attachments, false, model, picked.Delivery, meta, picked.FileRefs...)
+		t.NotifyQueueChanged()
+		return
 	}
+	if picked.Delivery != nil || picked.Origin == "background" || picked.Origin == "child" {
+		sessionops.MarkBackgroundWakeCause(a.RT, view.Id)
+	} else {
+		sessionops.MarkHumanTurnStart(a.RT, view.Id)
+	}
+	meta := turnLaunchMeta{origin: picked.Origin, fromPlugin: picked.FromPlugin}
+	if !t.startTurnCore(view, picked.Text, picked.Attachments, false, model, picked.Delivery, meta, picked.FileRefs...) {
+		return
+	}
+	// 因为本轮已通过启动守卫进入执行态，此时再弹出队列项并推进 QueueOpGen，防止旧写败快照复活已启动项。
+	if idx < len(view.Queue) && view.Queue[idx].ID == picked.ID {
+		view.Queue = append(view.Queue[:idx], view.Queue[idx+1:]...)
+		view.QueueOpGen++
+	} else if curIdx := slices.IndexFunc(view.Queue, func(it session.QueueItem) bool { return it.ID == picked.ID }); curIdx >= 0 {
+		view.Queue = append(view.Queue[:curIdx], view.Queue[curIdx+1:]...)
+		view.QueueOpGen++
+	}
+	if a.RT.Agent != nil && view.Id != "" {
+		a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, picked.ID)
+	}
+	t.RemoveQueueItemDB(view.Id, picked.ID)
 	t.NotifyQueueChanged()
 }
 

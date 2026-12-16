@@ -383,13 +383,14 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 	var turnMu sync.Mutex
 	var launchedSIDs []string
 	var keepRunningOnStart atomic.Bool
-	h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		if keepRunningOnStart.Load() && view != nil {
 			view.Cancel = func() {}
 		}
 		turnMu.Lock()
 		launchedSIDs = append(launchedSIDs, view.Id)
 		turnMu.Unlock()
+		return true
 	}
 
 	saveRes, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{

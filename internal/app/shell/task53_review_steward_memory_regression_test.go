@@ -117,8 +117,9 @@ func TestTask53StewardHidesChoicesPromptUIAndSend(t *testing.T) {
 	sent := false
 	h.app.AgentRuntime.Steward = state.StewardBannerState{Active: true, PluginID: "plume.steward-demo", DisplayName: "Steward"}
 	turnhost.SendChoiceCardMessageFor(&h.app.App, &turnhost.Host{
-		SendMessageToViewWithDelivery: func(*state.SessionView, bool, string, []state.PendingAttachment, []state.DraftQuote, commands.Delivery, bool) {
+		SendMessageToViewWithDelivery: func(*state.SessionView, bool, string, []state.PendingAttachment, []state.DraftQuote, commands.Delivery, bool) bool {
 			sent = true
+			return true
 		},
 	}, sUI.ID, sUI.ID+":seq:1:idx:2", "用蓝绿发布")
 	if sent {

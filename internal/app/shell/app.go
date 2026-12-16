@@ -155,20 +155,20 @@ type app struct {
 	buildBackdropLayer     func(scope string)
 	claimStewardFn         func(pluginID string) error
 	stopStewardFn          func()
-	startTurnFn            func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment)
+	startTurnFn            func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment) bool
 }
 
-func (a *app) startTurn(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) {
+func (a *app) startTurn(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) bool {
 	if a == nil {
-		return
+		return false
 	}
 	if a.startTurnFn != nil {
-		a.startTurnFn(view, text, imgs, isContinue, mdl, files...)
-		return
+		return a.startTurnFn(view, text, imgs, isContinue, mdl, files...)
 	}
 	if a.turns != nil {
-		a.turns.StartTurn(view, text, imgs, isContinue, mdl, files...)
+		return a.turns.StartTurn(view, text, imgs, isContinue, mdl, files...)
 	}
+	return false
 }
 
 // newApp 构造停在新对话上的主应用，并一次性建齐并发安全 Runtime、全部协作句柄与串行落盘队列。

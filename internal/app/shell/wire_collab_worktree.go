@@ -18,6 +18,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/app/shell/pluginui"
+	"plume/internal/app/shell/sessionctl"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
@@ -572,6 +573,9 @@ func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task p
 	}
 	rollback := func() {
 		logCollabErr("scheduled rollback delete", sum.ID, store.Delete(context.WithoutCancel(ctx), sum.ID))
+		if a.RT != nil {
+			a.RT.OnSessionDeleted(sum.ID)
+		}
 		if a.scheduledSched != nil {
 			_, err := a.scheduledSched.OnSessionDeleted(sum.ID)
 			logCollabErr("scheduled rollback clear ref", sum.ID, err)
@@ -588,18 +592,7 @@ func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task p
 		if startErr = ctx.Err(); startErr != nil {
 			return
 		}
-		if a.Views == nil {
-			a.Views = map[string]*state.SessionView{}
-		}
-		if a.Views[sum.ID] == nil {
-			a.Views[sum.ID] = &state.SessionView{Id: sum.ID, GroupExpanded: map[string]bool{}, QnavHovered: -1}
-		}
-		if idx := slices.IndexFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID }); idx >= 0 {
-			a.Sessions[idx] = sum
-		} else {
-			a.Sessions = append([]session.Summary{sum}, a.Sessions...)
-		}
-		a.startTurn(a.Views[sum.ID], task.Prompt, nil, false, model)
+		startErr = sessionctl.StartScheduledSessionOnUI(&a.App, sum, task.Prompt, model, a.startTurn)
 	}) || startErr != nil {
 		rollback()
 		return "", "", cmp.Or(startErr, ctx.Err(), capext.ErrScheduledHostUnavailable)
@@ -644,4 +637,14 @@ func (a *app) scheduledNotificationItems(m locales.Messages) []stateplugins.Noti
 }
 func parseHostBool(payload map[string]any, keys ...string) bool {
 	return slices.ContainsFunc(keys, func(k string) bool { return payload[k] == true })
+}
+
+func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.PluginEntry, bool) {
+	if pluginRT != nil && pluginID != "" {
+		snap := pluginRT.CatalogSnapshot()
+		if idx := slices.IndexFunc(snap, func(e pluginruntime.PluginEntry) bool { return e.ID == pluginID }); idx >= 0 {
+			return snap[idx], true
+		}
+	}
+	return pluginruntime.PluginEntry{}, false
 }

@@ -62,7 +62,7 @@ type SessionTurnHost struct {
 		quotes []state.DraftQuote,
 		deliver commands.Delivery,
 		later bool,
-	)
+	) bool
 	TogglePlanModeFor func(sessionID string)
 }
 

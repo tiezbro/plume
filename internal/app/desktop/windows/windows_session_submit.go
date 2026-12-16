@@ -154,8 +154,9 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 	atts := append([]state.PendingAttachment(nil), draft.Attachments...)
 	qs := append([]state.DraftQuote(nil), draft.Quotes...)
 	if trimmed == "" {
-		a.clearSessionWindowInput(sw, setText)
-		a.host.SendMessageToViewWithDelivery(view, false, "", atts, qs, commands.DeliveryDefault, later)
+		if a.host.SendMessageToViewWithDelivery(view, false, "", atts, qs, commands.DeliveryDefault, later) {
+			a.clearSessionWindowInput(sw, setText)
+		}
 		if sw.Win != nil {
 			sw.Win.Update(func() {})
 		}
@@ -193,8 +194,9 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 		if _, ok := a.host.ModelForSession(sw.SessionID); !ok {
 			return
 		}
-		a.clearSessionWindowInput(sw, nil)
-		a.host.SendMessageToViewWithDelivery(v, false, text, atts, qs, deliver, later)
+		if a.host.SendMessageToViewWithDelivery(v, false, text, atts, qs, deliver, later) {
+			a.clearSessionWindowInput(sw, nil)
+		}
 		if sw.Win != nil {
 			sw.Win.Update(func() {})
 		}
@@ -207,8 +209,9 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 		a.pushSessionWindowToast(sw, ui.Toast{Title: syncErr, Type: "error"})
 		return
 	}
-	a.clearSessionWindowInput(sw, setText)
-	a.host.SendMessageToViewWithDelivery(view, false, syncText, atts, qs, syncDeliver, later)
+	if a.host.SendMessageToViewWithDelivery(view, false, syncText, atts, qs, syncDeliver, later) {
+		a.clearSessionWindowInput(sw, setText)
+	}
 	if sw.Win != nil {
 		sw.Win.Update(func() {})
 	}

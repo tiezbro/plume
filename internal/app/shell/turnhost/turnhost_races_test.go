@@ -45,11 +45,12 @@ func TestSendChoiceCardMessageForTargetsExplicitSession(t *testing.T) {
 	var sentViewID, sentText string
 	th := &Host{
 		TurnOps: TurnOps{
-			SendMessageToViewWithDelivery: func(view *state.SessionView, _ bool, rawText string, _ []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) {
+			SendMessageToViewWithDelivery: func(view *state.SessionView, _ bool, rawText string, _ []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) bool {
 				if view != nil {
 					sentViewID = view.Id
 				}
 				sentText = rawText
+				return true
 			},
 		},
 	}

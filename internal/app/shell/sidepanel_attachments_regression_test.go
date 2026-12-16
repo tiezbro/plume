@@ -155,11 +155,12 @@ func TestSidePanelAttachmentsSideChatDragPasteDialogAndSend(t *testing.T) {
 	// 5. 在侧边聊天按 Enter 发送：附件随消息发入侧边会话，而非主会话。
 	var sentViewID string
 	var sentAttCount int
-	sendCapture := func(v *state.SessionView, _ bool, _ string, atts []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) {
+	sendCapture := func(v *state.SessionView, _ bool, _ string, atts []state.PendingAttachment, _ []state.DraftQuote, _ commands.Delivery, _ bool) bool {
 		if v != nil {
 			sentViewID = v.Id
 		}
 		sentAttCount = len(atts)
+		return true
 	}
 	h.app.chat.composer.SendMessageToViewWithDelivery = sendCapture
 	h.tester.Key(0, ui.KeyEnter)

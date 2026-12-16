@@ -310,10 +310,11 @@ func TestChildSteerModeComposerGuardsAndForcesSteer(t *testing.T) {
 	}
 	v := newView(a, &Host{
 		TurnQueueHost: TurnQueueHost{
-			SendMessageToViewWithDelivery: func(_ *state.SessionView, _ bool, _ string, _ []state.PendingAttachment, _ []state.DraftQuote, deliver commands.Delivery, later bool) {
+			SendMessageToViewWithDelivery: func(_ *state.SessionView, _ bool, _ string, _ []state.PendingAttachment, _ []state.DraftQuote, deliver commands.Delivery, later bool) bool {
 				sentCount++
 				sentDeliver = deliver
 				sentLater = later
+				return true
 			},
 		},
 	})

@@ -138,11 +138,12 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	var turnMu sync.Mutex
 	var launchedSID string
 	var launchedPrompt string
-	h.app.startTurnFn = func(view *state.SessionView, text string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	h.app.startTurnFn = func(view *state.SessionView, text string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		turnMu.Lock()
 		launchedSID = view.Id
 		launchedPrompt = text
 		turnMu.Unlock()
+		return true
 	}
 
 	// 2. 通过顶栏「搜索」打开 Cmd+K 过滤并点击纯契约命令「定时任务」进入独立主舞台页面。
@@ -398,8 +399,9 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		alphaDir := t.TempDir()
 		h.app.Projects = []project.Project{{ID: "proj-alpha", Name: "Alpha", Path: alphaDir}}
 		var started atomic.Int32
-		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 			started.Add(1)
+			return true
 		}
 		return h, alphaDir, &started
 	}
@@ -560,9 +562,10 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		h.app.ModelIdx = 0
 		h.app.Prefs.Model = ""
 		var picked []string
-		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) {
+		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) bool {
 			started.Add(1)
 			picked = append(picked, m.Id)
+			return true
 		}
 
 		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
@@ -631,7 +634,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 			gotModelID string
 			gotSID     string
 		)
-		h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) {
+		h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) bool {
 			started.Add(1)
 			mu.Lock()
 			gotModelID = m.Id
@@ -639,6 +642,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 				gotSID = view.Id
 			}
 			mu.Unlock()
+			return true
 		}
 
 		// 在另一个项目上打开主窗活跃会话并挂载独立副窗，同时把全局当前激活模型切到 openai/gpt-5。
