@@ -86,16 +86,25 @@ func (sb *Builder) addSpanWithEffect(text string, src, end int, exact bool, s St
 		font = th.CodeFont
 		size = around * th.CodeSize
 		if s.Heading {
-			size, weight = around*0.85, 500
-		} else if s.Strong {
+			if th.InlineCodeInheritBold {
+				size = around * max(th.CodeSize, 0.85)
+				if weight == 0 {
+					weight = 600
+				}
+			} else {
+				size, weight = around*0.85, 500
+			}
+		} else if s.Strong && !th.InlineCodeInheritBold {
 			weight = 400
 		}
-		bg = th.CodeBackground
-		radius = th.CodeRadius
-		if radius <= 0 {
-			radius = max(3, size/4)
+		if !th.HideCodeBackground {
+			bg = th.CodeBackground
+			radius = th.CodeRadius
+			if !th.CodeRadiusExplicit && radius <= 0 {
+				radius = max(3, size/4)
+			}
+			padX = th.CodePaddingX
 		}
-		padX = th.CodePaddingX
 		letterSpacing = 0
 		hasLetterSpacing = true
 		if !s.InLink {
@@ -199,7 +208,7 @@ func (sb *Builder) addSpanWithEffect(text string, src, end int, exact bool, s St
 		sb.p.Fading = sb.p.Fading || !fx.Settled
 	}
 	var overhang float32
-	if s.Code && padX == 0 {
+	if s.Code && bg.IsSet() && padX == 0 {
 		// MyGo 的圆角背景在无内边距时向两侧外扩，取值与 ui/spanpaint.go 一致。
 		overhang = min(size*0.22, radius)
 	}

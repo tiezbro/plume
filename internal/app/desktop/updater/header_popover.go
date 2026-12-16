@@ -252,11 +252,11 @@ func (a *view) buildHeaderPopoverTransfer(r ui.Reader[theme.Palette], statusMemo
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 				ui.Show(func() bool { return statusMemo.Get() == state.UpdateDownloading }, func() {
 					action.Button(action.ButtonSpec{
-						Key:     "header-upd-act-cancel",
-						Label:   func() string { return msgsFn().CommonCancel() },
-						Tone:    action.ToneOutline,
+						Key:     "header-upd-act-close",
+						Label:   func() string { return msgsFn().UpdaterButtonClose() },
+						Tone:    action.ToneGhost,
 						Size:    action.SizeSM,
-						OnClick: a.cancelPendingUpdate,
+						OnClick: a.closeHeaderUpdatePopover,
 					})
 					action.Button(action.ButtonSpec{
 						Key:     "header-upd-act-pause",
@@ -268,11 +268,11 @@ func (a *view) buildHeaderPopoverTransfer(r ui.Reader[theme.Palette], statusMemo
 				})
 				ui.Show(func() bool { return statusMemo.Get() == state.UpdatePaused }, func() {
 					action.Button(action.ButtonSpec{
-						Key:     "header-upd-act-cancel-paused",
-						Label:   func() string { return msgsFn().CommonCancel() },
-						Tone:    action.ToneOutline,
+						Key:     "header-upd-act-close-paused",
+						Label:   func() string { return msgsFn().UpdaterButtonClose() },
+						Tone:    action.ToneGhost,
 						Size:    action.SizeSM,
-						OnClick: a.cancelPendingUpdate,
+						OnClick: a.closeHeaderUpdatePopover,
 					})
 					action.Button(action.ButtonSpec{
 						Key:     "header-upd-act-resume",

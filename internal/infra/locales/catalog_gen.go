@@ -48012,3 +48012,1143 @@ func SidebarNavDropUnpin() string {
 func (msgs Messages) SidebarNavDropUnpin() string {
 	return Catalog.Format(msgs.locale, "sidebarNavDropUnpin", nil)
 }
+
+// SettingsNavReading says "阅读排版"
+// in the language the app shows.
+func SettingsNavReading() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsNavReading() })
+}
+
+// SettingsNavReading says "阅读排版"
+// in the language of msgs.
+func (msgs Messages) SettingsNavReading() string {
+	return Catalog.Format(msgs.locale, "settingsNavReading", nil)
+}
+
+// SettingsReadingTitle says "阅读排版"
+// in the language the app shows.
+func SettingsReadingTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingTitle() })
+}
+
+// SettingsReadingTitle says "阅读排版"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingTitle() string {
+	return Catalog.Format(msgs.locale, "settingsReadingTitle", nil)
+}
+
+// SettingsReadingSubtitle says "统一调节对话、文档与更新日志的行内代码、代码块与正文阅读节奏。"
+// in the language the app shows.
+func SettingsReadingSubtitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSubtitle() })
+}
+
+// SettingsReadingSubtitle says "统一调节对话、文档与更新日志的行内代码、代码块与正文阅读节奏。"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSubtitle() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSubtitle", nil)
+}
+
+// SettingsReadingResetShort says "恢复默认"
+// in the language the app shows.
+func SettingsReadingResetShort() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingResetShort() })
+}
+
+// SettingsReadingResetShort says "恢复默认"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingResetShort() string {
+	return Catalog.Format(msgs.locale, "settingsReadingResetShort", nil)
+}
+
+// SettingsReadingResetDetail says "恢复为默认「通透」方案并清除自定义排版参数"
+// in the language the app shows.
+func SettingsReadingResetDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingResetDetail() })
+}
+
+// SettingsReadingResetDetail says "恢复为默认「通透」方案并清除自定义排版参数"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingResetDetail() string {
+	return Catalog.Format(msgs.locale, "settingsReadingResetDetail", nil)
+}
+
+// SettingsReadingResetToast says "已恢复默认阅读排版"
+// in the language the app shows.
+func SettingsReadingResetToast() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingResetToast() })
+}
+
+// SettingsReadingResetToast says "已恢复默认阅读排版"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingResetToast() string {
+	return Catalog.Format(msgs.locale, "settingsReadingResetToast", nil)
+}
+
+// SettingsAppearanceReadingEntryTitle says "阅读排版"
+// in the language the app shows.
+func SettingsAppearanceReadingEntryTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAppearanceReadingEntryTitle() })
+}
+
+// SettingsAppearanceReadingEntryTitle says "阅读排版"
+// in the language of msgs.
+func (msgs Messages) SettingsAppearanceReadingEntryTitle() string {
+	return Catalog.Format(msgs.locale, "settingsAppearanceReadingEntryTitle", nil)
+}
+
+// SettingsAppearanceReadingEntryDetail says "调整行内代码底色、配色模式、代码块风格与正文行高间距"
+// in the language the app shows.
+func SettingsAppearanceReadingEntryDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAppearanceReadingEntryDetail() })
+}
+
+// SettingsAppearanceReadingEntryDetail says "调整行内代码底色、配色模式、代码块风格与正文行高间距"
+// in the language of msgs.
+func (msgs Messages) SettingsAppearanceReadingEntryDetail() string {
+	return Catalog.Format(msgs.locale, "settingsAppearanceReadingEntryDetail", nil)
+}
+
+// SettingsAppearanceReadingEntryAction says "前往配置"
+// in the language the app shows.
+func SettingsAppearanceReadingEntryAction() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsAppearanceReadingEntryAction() })
+}
+
+// SettingsAppearanceReadingEntryAction says "前往配置"
+// in the language of msgs.
+func (msgs Messages) SettingsAppearanceReadingEntryAction() string {
+	return Catalog.Format(msgs.locale, "settingsAppearanceReadingEntryAction", nil)
+}
+
+// SettingsReadingPresetAiry says "通透"
+// in the language the app shows.
+func SettingsReadingPresetAiry() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetAiry() })
+}
+
+// SettingsReadingPresetAiry says "通透"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetAiry() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetAiry", nil)
+}
+
+// SettingsReadingPresetAiryDesc says "极淡雾底与宽舒行高，密集行内代码也能轻松扫读，适合长时间对话。"
+// in the language the app shows.
+func SettingsReadingPresetAiryDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetAiryDesc() })
+}
+
+// SettingsReadingPresetAiryDesc says "极淡雾底与宽舒行高，密集行内代码也能轻松扫读，适合长时间对话。"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetAiryDesc() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetAiryDesc", nil)
+}
+
+// SettingsReadingPresetCodex says "清雅"
+// in the language the app shows.
+func SettingsReadingPresetCodex() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetCodex() })
+}
+
+// SettingsReadingPresetCodex says "清雅"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetCodex() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetCodex", nil)
+}
+
+// SettingsReadingPresetCodexDesc says "柔和圆润胶囊与利落深炭字色，代码标识更清晰，节奏干净稳重。"
+// in the language the app shows.
+func SettingsReadingPresetCodexDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetCodexDesc() })
+}
+
+// SettingsReadingPresetCodexDesc says "柔和圆润胶囊与利落深炭字色，代码标识更清晰，节奏干净稳重。"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetCodexDesc() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetCodexDesc", nil)
+}
+
+// SettingsReadingPresetMinimal says "纯净"
+// in the language the app shows.
+func SettingsReadingPresetMinimal() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetMinimal() })
+}
+
+// SettingsReadingPresetMinimal says "纯净"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetMinimal() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetMinimal", nil)
+}
+
+// SettingsReadingPresetMinimalDesc says "无底等宽行内代码搭配悬浮极简代码块与隐藏分割线，专注文字本身。"
+// in the language the app shows.
+func SettingsReadingPresetMinimalDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetMinimalDesc() })
+}
+
+// SettingsReadingPresetMinimalDesc says "无底等宽行内代码搭配悬浮极简代码块与隐藏分割线，专注文字本身。"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetMinimalDesc() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetMinimalDesc", nil)
+}
+
+// SettingsReadingPresetCompact says "紧凑"
+// in the language the app shows.
+func SettingsReadingPresetCompact() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetCompact() })
+}
+
+// SettingsReadingPresetCompact says "紧凑"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetCompact() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetCompact", nil)
+}
+
+// SettingsReadingPresetCompactDesc says "收敛行高与块间距，配合无框轻底代码块与斑马纹表格，单屏承载更多信息。"
+// in the language the app shows.
+func SettingsReadingPresetCompactDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetCompactDesc() })
+}
+
+// SettingsReadingPresetCompactDesc says "收敛行高与块间距，配合无框轻底代码块与斑马纹表格，单屏承载更多信息。"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetCompactDesc() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetCompactDesc", nil)
+}
+
+// SettingsReadingPresetCustom says "自定义"
+// in the language the app shows.
+func SettingsReadingPresetCustom() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetCustom() })
+}
+
+// SettingsReadingPresetCustom says "自定义"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetCustom() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetCustom", nil)
+}
+
+// SettingsReadingPresetCustomDesc says "按你的阅读习惯自由组合行内代码、代码块与段落细节参数。"
+// in the language the app shows.
+func SettingsReadingPresetCustomDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPresetCustomDesc() })
+}
+
+// SettingsReadingPresetCustomDesc says "按你的阅读习惯自由组合行内代码、代码块与段落细节参数。"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPresetCustomDesc() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPresetCustomDesc", nil)
+}
+
+// SettingsReadingSourceRowTitle says "皮肤推荐排版"
+// in the language the app shows.
+func SettingsReadingSourceRowTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSourceRowTitle() })
+}
+
+// SettingsReadingSourceRowTitle says "皮肤推荐排版"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSourceRowTitle() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSourceRowTitle", nil)
+}
+
+// SettingsReadingFollowSkin says "跟随当前皮肤"
+// in the language the app shows.
+func SettingsReadingFollowSkin() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingFollowSkin() })
+}
+
+// SettingsReadingFollowSkin says "跟随当前皮肤"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingFollowSkin() string {
+	return Catalog.Format(msgs.locale, "settingsReadingFollowSkin", nil)
+}
+
+// SettingsReadingPluginBadge says "皮肤推荐"
+// in the language the app shows.
+func SettingsReadingPluginBadge() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPluginBadge() })
+}
+
+// SettingsReadingPluginBadge says "皮肤推荐"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPluginBadge() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPluginBadge", nil)
+}
+
+// SettingsReadingFollowSkinActive says "当前正在跟随皮肤「{name}」推荐的阅读排版。"
+// in the language the app shows.
+func SettingsReadingFollowSkinActive(name string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingFollowSkinActive(name) })
+}
+
+// SettingsReadingFollowSkinActive says "当前正在跟随皮肤「{name}」推荐的阅读排版。"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingFollowSkinActive(name string) string {
+	return Catalog.Format(msgs.locale, "settingsReadingFollowSkinActive", map[string]any{"name": name})
+}
+
+// SettingsReadingFollowSkinFallback says "当前皮肤未提供推荐排版，已自动回退至「{name}」。"
+// in the language the app shows.
+func SettingsReadingFollowSkinFallback(name string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingFollowSkinFallback(name) })
+}
+
+// SettingsReadingFollowSkinFallback says "当前皮肤未提供推荐排版，已自动回退至「{name}」。"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingFollowSkinFallback(name string) string {
+	return Catalog.Format(msgs.locale, "settingsReadingFollowSkinFallback", map[string]any{"name": name})
+}
+
+// SettingsReadingPluginSourceActive says "当前使用皮肤「{name}」提供的只读排版建议，拖动任意参数将转为自定义。"
+// in the language the app shows.
+func SettingsReadingPluginSourceActive(name string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPluginSourceActive(name) })
+}
+
+// SettingsReadingPluginSourceActive says "当前使用皮肤「{name}」提供的只读排版建议，拖动任意参数将转为自定义。"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPluginSourceActive(name string) string {
+	return Catalog.Format(msgs.locale, "settingsReadingPluginSourceActive", map[string]any{"name": name})
+}
+
+// SettingsReadingPreviewLight says "浅色"
+// in the language the app shows.
+func SettingsReadingPreviewLight() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPreviewLight() })
+}
+
+// SettingsReadingPreviewLight says "浅色"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPreviewLight() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPreviewLight", nil)
+}
+
+// SettingsReadingPreviewDark says "深色"
+// in the language the app shows.
+func SettingsReadingPreviewDark() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPreviewDark() })
+}
+
+// SettingsReadingPreviewDark says "深色"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPreviewDark() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPreviewDark", nil)
+}
+
+// SettingsReadingPreviewSceneDense says "密集代码"
+// in the language the app shows.
+func SettingsReadingPreviewSceneDense() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPreviewSceneDense() })
+}
+
+// SettingsReadingPreviewSceneDense says "密集代码"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPreviewSceneDense() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPreviewSceneDense", nil)
+}
+
+// SettingsReadingPreviewSceneDoc says "长文文档"
+// in the language the app shows.
+func SettingsReadingPreviewSceneDoc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPreviewSceneDoc() })
+}
+
+// SettingsReadingPreviewSceneDoc says "长文文档"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPreviewSceneDoc() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPreviewSceneDoc", nil)
+}
+
+// SettingsReadingPreviewSceneCode says "代码块"
+// in the language the app shows.
+func SettingsReadingPreviewSceneCode() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingPreviewSceneCode() })
+}
+
+// SettingsReadingPreviewSceneCode says "代码块"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingPreviewSceneCode() string {
+	return Catalog.Format(msgs.locale, "settingsReadingPreviewSceneCode", nil)
+}
+
+// SettingsReadingParamInlineStyle says "行内样式"
+// in the language the app shows.
+func SettingsReadingParamInlineStyle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamInlineStyle() })
+}
+
+// SettingsReadingParamInlineStyle says "行内样式"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamInlineStyle() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamInlineStyle", nil)
+}
+
+// SettingsReadingInlineNone says "无底等宽"
+// in the language the app shows.
+func SettingsReadingInlineNone() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingInlineNone() })
+}
+
+// SettingsReadingInlineNone says "无底等宽"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingInlineNone() string {
+	return Catalog.Format(msgs.locale, "settingsReadingInlineNone", nil)
+}
+
+// SettingsReadingInlineTint says "极淡底"
+// in the language the app shows.
+func SettingsReadingInlineTint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingInlineTint() })
+}
+
+// SettingsReadingInlineTint says "极淡底"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingInlineTint() string {
+	return Catalog.Format(msgs.locale, "settingsReadingInlineTint", nil)
+}
+
+// SettingsReadingInlinePill says "柔胶囊"
+// in the language the app shows.
+func SettingsReadingInlinePill() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingInlinePill() })
+}
+
+// SettingsReadingInlinePill says "柔胶囊"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingInlinePill() string {
+	return Catalog.Format(msgs.locale, "settingsReadingInlinePill", nil)
+}
+
+// SettingsReadingInlineOutline says "细描边"
+// in the language the app shows.
+func SettingsReadingInlineOutline() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingInlineOutline() })
+}
+
+// SettingsReadingInlineOutline says "细描边"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingInlineOutline() string {
+	return Catalog.Format(msgs.locale, "settingsReadingInlineOutline", nil)
+}
+
+// SettingsReadingParamInlineTint says "底色浓度"
+// in the language the app shows.
+func SettingsReadingParamInlineTint() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamInlineTint() })
+}
+
+// SettingsReadingParamInlineTint says "底色浓度"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamInlineTint() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamInlineTint", nil)
+}
+
+// SettingsReadingParamCodeStyle says "代码块"
+// in the language the app shows.
+func SettingsReadingParamCodeStyle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamCodeStyle() })
+}
+
+// SettingsReadingParamCodeStyle says "代码块"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamCodeStyle() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamCodeStyle", nil)
+}
+
+// SettingsReadingCodeCard says "顶栏卡片"
+// in the language the app shows.
+func SettingsReadingCodeCard() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingCodeCard() })
+}
+
+// SettingsReadingCodeCard says "顶栏卡片"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingCodeCard() string {
+	return Catalog.Format(msgs.locale, "settingsReadingCodeCard", nil)
+}
+
+// SettingsReadingCodeFloating says "悬浮极简"
+// in the language the app shows.
+func SettingsReadingCodeFloating() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingCodeFloating() })
+}
+
+// SettingsReadingCodeFloating says "悬浮极简"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingCodeFloating() string {
+	return Catalog.Format(msgs.locale, "settingsReadingCodeFloating", nil)
+}
+
+// SettingsReadingCodeBorderless says "无框轻底"
+// in the language the app shows.
+func SettingsReadingCodeBorderless() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingCodeBorderless() })
+}
+
+// SettingsReadingCodeBorderless says "无框轻底"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingCodeBorderless() string {
+	return Catalog.Format(msgs.locale, "settingsReadingCodeBorderless", nil)
+}
+
+// SettingsReadingCodeTerminal says "终端风格"
+// in the language the app shows.
+func SettingsReadingCodeTerminal() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingCodeTerminal() })
+}
+
+// SettingsReadingCodeTerminal says "终端风格"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingCodeTerminal() string {
+	return Catalog.Format(msgs.locale, "settingsReadingCodeTerminal", nil)
+}
+
+// SettingsReadingParamLineHeight says "正文行高"
+// in the language the app shows.
+func SettingsReadingParamLineHeight() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamLineHeight() })
+}
+
+// SettingsReadingParamLineHeight says "正文行高"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamLineHeight() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamLineHeight", nil)
+}
+
+// SettingsReadingParamSpacing says "内容间距"
+// in the language the app shows.
+func SettingsReadingParamSpacing() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamSpacing() })
+}
+
+// SettingsReadingParamSpacing says "内容间距"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamSpacing() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamSpacing", nil)
+}
+
+// SettingsReadingSpacingCompact says "紧凑"
+// in the language the app shows.
+func SettingsReadingSpacingCompact() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSpacingCompact() })
+}
+
+// SettingsReadingSpacingCompact says "紧凑"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSpacingCompact() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSpacingCompact", nil)
+}
+
+// SettingsReadingSpacingComfort says "舒适"
+// in the language the app shows.
+func SettingsReadingSpacingComfort() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSpacingComfort() })
+}
+
+// SettingsReadingSpacingComfort says "舒适"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSpacingComfort() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSpacingComfort", nil)
+}
+
+// SettingsReadingSpacingRelaxed says "舒朗"
+// in the language the app shows.
+func SettingsReadingSpacingRelaxed() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSpacingRelaxed() })
+}
+
+// SettingsReadingSpacingRelaxed says "舒朗"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSpacingRelaxed() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSpacingRelaxed", nil)
+}
+
+// SettingsReadingMoreParams says "更多参数"
+// in the language the app shows.
+func SettingsReadingMoreParams() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingMoreParams() })
+}
+
+// SettingsReadingMoreParams says "更多参数"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingMoreParams() string {
+	return Catalog.Format(msgs.locale, "settingsReadingMoreParams", nil)
+}
+
+// SettingsReadingGroupInline says "行内代码"
+// in the language the app shows.
+func SettingsReadingGroupInline() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingGroupInline() })
+}
+
+// SettingsReadingGroupInline says "行内代码"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingGroupInline() string {
+	return Catalog.Format(msgs.locale, "settingsReadingGroupInline", nil)
+}
+
+// SettingsReadingGroupCode says "代码块"
+// in the language the app shows.
+func SettingsReadingGroupCode() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingGroupCode() })
+}
+
+// SettingsReadingGroupCode says "代码块"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingGroupCode() string {
+	return Catalog.Format(msgs.locale, "settingsReadingGroupCode", nil)
+}
+
+// SettingsReadingGroupProse says "正文与节奏"
+// in the language the app shows.
+func SettingsReadingGroupProse() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingGroupProse() })
+}
+
+// SettingsReadingGroupProse says "正文与节奏"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingGroupProse() string {
+	return Catalog.Format(msgs.locale, "settingsReadingGroupProse", nil)
+}
+
+// SettingsReadingGroupElements says "元素渲染细节"
+// in the language the app shows.
+func SettingsReadingGroupElements() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingGroupElements() })
+}
+
+// SettingsReadingGroupElements says "元素渲染细节"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingGroupElements() string {
+	return Catalog.Format(msgs.locale, "settingsReadingGroupElements", nil)
+}
+
+// SettingsReadingParamInlineSize says "字号比例"
+// in the language the app shows.
+func SettingsReadingParamInlineSize() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamInlineSize() })
+}
+
+// SettingsReadingParamInlineSize says "字号比例"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamInlineSize() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamInlineSize", nil)
+}
+
+// SettingsReadingParamInlinePad says "左右内边距"
+// in the language the app shows.
+func SettingsReadingParamInlinePad() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamInlinePad() })
+}
+
+// SettingsReadingParamInlinePad says "左右内边距"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamInlinePad() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamInlinePad", nil)
+}
+
+// SettingsReadingParamInlineRadius says "行内圆角"
+// in the language the app shows.
+func SettingsReadingParamInlineRadius() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamInlineRadius() })
+}
+
+// SettingsReadingParamInlineRadius says "行内圆角"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamInlineRadius() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamInlineRadius", nil)
+}
+
+// SettingsReadingParamInlineMargin says "外侧留白"
+// in the language the app shows.
+func SettingsReadingParamInlineMargin() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamInlineMargin() })
+}
+
+// SettingsReadingParamInlineMargin says "外侧留白"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamInlineMargin() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamInlineMargin", nil)
+}
+
+// SettingsReadingParamInlineBold says "粗体继承"
+// in the language the app shows.
+func SettingsReadingParamInlineBold() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamInlineBold() })
+}
+
+// SettingsReadingParamInlineBold says "粗体继承"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamInlineBold() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamInlineBold", nil)
+}
+
+// SettingsReadingParamInlineColor says "配色模式"
+// in the language the app shows.
+func SettingsReadingParamInlineColor() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamInlineColor() })
+}
+
+// SettingsReadingParamInlineColor says "配色模式"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamInlineColor() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamInlineColor", nil)
+}
+
+// SettingsReadingParamCodeHideHeader says "空语言藏顶栏"
+// in the language the app shows.
+func SettingsReadingParamCodeHideHeader() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamCodeHideHeader() })
+}
+
+// SettingsReadingParamCodeHideHeader says "空语言藏顶栏"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamCodeHideHeader() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamCodeHideHeader", nil)
+}
+
+// SettingsReadingParamCodeBorder says "边框强弱"
+// in the language the app shows.
+func SettingsReadingParamCodeBorder() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamCodeBorder() })
+}
+
+// SettingsReadingParamCodeBorder says "边框强弱"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamCodeBorder() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamCodeBorder", nil)
+}
+
+// SettingsReadingBorderNone says "无"
+// in the language the app shows.
+func SettingsReadingBorderNone() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingBorderNone() })
+}
+
+// SettingsReadingBorderNone says "无"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingBorderNone() string {
+	return Catalog.Format(msgs.locale, "settingsReadingBorderNone", nil)
+}
+
+// SettingsReadingBorderSubtle says "极轻"
+// in the language the app shows.
+func SettingsReadingBorderSubtle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingBorderSubtle() })
+}
+
+// SettingsReadingBorderSubtle says "极轻"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingBorderSubtle() string {
+	return Catalog.Format(msgs.locale, "settingsReadingBorderSubtle", nil)
+}
+
+// SettingsReadingBorderStandard says "标准"
+// in the language the app shows.
+func SettingsReadingBorderStandard() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingBorderStandard() })
+}
+
+// SettingsReadingBorderStandard says "标准"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingBorderStandard() string {
+	return Catalog.Format(msgs.locale, "settingsReadingBorderStandard", nil)
+}
+
+// SettingsReadingParamCodeRadius says "块圆角"
+// in the language the app shows.
+func SettingsReadingParamCodeRadius() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamCodeRadius() })
+}
+
+// SettingsReadingParamCodeRadius says "块圆角"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamCodeRadius() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamCodeRadius", nil)
+}
+
+// SettingsReadingParamCodePadding says "内边距"
+// in the language the app shows.
+func SettingsReadingParamCodePadding() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamCodePadding() })
+}
+
+// SettingsReadingParamCodePadding says "内边距"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamCodePadding() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamCodePadding", nil)
+}
+
+// SettingsReadingParamCodeSurface says "背景层次"
+// in the language the app shows.
+func SettingsReadingParamCodeSurface() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamCodeSurface() })
+}
+
+// SettingsReadingParamCodeSurface says "背景层次"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamCodeSurface() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamCodeSurface", nil)
+}
+
+// SettingsReadingSurfaceBlend says "融入"
+// in the language the app shows.
+func SettingsReadingSurfaceBlend() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSurfaceBlend() })
+}
+
+// SettingsReadingSurfaceBlend says "融入"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSurfaceBlend() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSurfaceBlend", nil)
+}
+
+// SettingsReadingSurfaceSubtle says "微沉"
+// in the language the app shows.
+func SettingsReadingSurfaceSubtle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSurfaceSubtle() })
+}
+
+// SettingsReadingSurfaceSubtle says "微沉"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSurfaceSubtle() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSurfaceSubtle", nil)
+}
+
+// SettingsReadingSurfaceDistinct says "分明"
+// in the language the app shows.
+func SettingsReadingSurfaceDistinct() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSurfaceDistinct() })
+}
+
+// SettingsReadingSurfaceDistinct says "分明"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSurfaceDistinct() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSurfaceDistinct", nil)
+}
+
+// SettingsReadingParamCodeWrap says "自动换行"
+// in the language the app shows.
+func SettingsReadingParamCodeWrap() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamCodeWrap() })
+}
+
+// SettingsReadingParamCodeWrap says "自动换行"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamCodeWrap() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamCodeWrap", nil)
+}
+
+// SettingsReadingParamBlockGap says "段落间距"
+// in the language the app shows.
+func SettingsReadingParamBlockGap() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamBlockGap() })
+}
+
+// SettingsReadingParamBlockGap says "段落间距"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamBlockGap() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamBlockGap", nil)
+}
+
+// SettingsReadingParamItemGap says "列表间距"
+// in the language the app shows.
+func SettingsReadingParamItemGap() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamItemGap() })
+}
+
+// SettingsReadingParamItemGap says "列表间距"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamItemGap() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamItemGap", nil)
+}
+
+// SettingsReadingParamListIndent says "列表缩进"
+// in the language the app shows.
+func SettingsReadingParamListIndent() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamListIndent() })
+}
+
+// SettingsReadingParamListIndent says "列表缩进"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamListIndent() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamListIndent", nil)
+}
+
+// SettingsReadingParamTracking says "正文字距"
+// in the language the app shows.
+func SettingsReadingParamTracking() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamTracking() })
+}
+
+// SettingsReadingParamTracking says "正文字距"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamTracking() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamTracking", nil)
+}
+
+// SettingsReadingParamHeadingScale says "标题字阶"
+// in the language the app shows.
+func SettingsReadingParamHeadingScale() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamHeadingScale() })
+}
+
+// SettingsReadingParamHeadingScale says "标题字阶"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamHeadingScale() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamHeadingScale", nil)
+}
+
+// SettingsReadingHeadingSubtle says "收敛"
+// in the language the app shows.
+func SettingsReadingHeadingSubtle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingHeadingSubtle() })
+}
+
+// SettingsReadingHeadingSubtle says "收敛"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingHeadingSubtle() string {
+	return Catalog.Format(msgs.locale, "settingsReadingHeadingSubtle", nil)
+}
+
+// SettingsReadingHeadingStandard says "标准"
+// in the language the app shows.
+func SettingsReadingHeadingStandard() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingHeadingStandard() })
+}
+
+// SettingsReadingHeadingStandard says "标准"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingHeadingStandard() string {
+	return Catalog.Format(msgs.locale, "settingsReadingHeadingStandard", nil)
+}
+
+// SettingsReadingHeadingProminent says "醒目"
+// in the language the app shows.
+func SettingsReadingHeadingProminent() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingHeadingProminent() })
+}
+
+// SettingsReadingHeadingProminent says "醒目"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingHeadingProminent() string {
+	return Catalog.Format(msgs.locale, "settingsReadingHeadingProminent", nil)
+}
+
+// SettingsReadingParamHeadingGap says "标题留白"
+// in the language the app shows.
+func SettingsReadingParamHeadingGap() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamHeadingGap() })
+}
+
+// SettingsReadingParamHeadingGap says "标题留白"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamHeadingGap() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamHeadingGap", nil)
+}
+
+// SettingsReadingParamQuoteWidth says "引用竖线"
+// in the language the app shows.
+func SettingsReadingParamQuoteWidth() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamQuoteWidth() })
+}
+
+// SettingsReadingParamQuoteWidth says "引用竖线"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamQuoteWidth() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamQuoteWidth", nil)
+}
+
+// SettingsReadingParamQuoteTone says "引用色调"
+// in the language the app shows.
+func SettingsReadingParamQuoteTone() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamQuoteTone() })
+}
+
+// SettingsReadingParamQuoteTone says "引用色调"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamQuoteTone() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamQuoteTone", nil)
+}
+
+// SettingsReadingQuoteNeutral says "中性"
+// in the language the app shows.
+func SettingsReadingQuoteNeutral() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingQuoteNeutral() })
+}
+
+// SettingsReadingQuoteNeutral says "中性"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingQuoteNeutral() string {
+	return Catalog.Format(msgs.locale, "settingsReadingQuoteNeutral", nil)
+}
+
+// SettingsReadingQuoteAccent says "主题色"
+// in the language the app shows.
+func SettingsReadingQuoteAccent() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingQuoteAccent() })
+}
+
+// SettingsReadingQuoteAccent says "主题色"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingQuoteAccent() string {
+	return Catalog.Format(msgs.locale, "settingsReadingQuoteAccent", nil)
+}
+
+// SettingsReadingParamRule says "分割线"
+// in the language the app shows.
+func SettingsReadingParamRule() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamRule() })
+}
+
+// SettingsReadingParamRule says "分割线"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamRule() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamRule", nil)
+}
+
+// SettingsReadingRuleSubtle says "极轻"
+// in the language the app shows.
+func SettingsReadingRuleSubtle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingRuleSubtle() })
+}
+
+// SettingsReadingRuleSubtle says "极轻"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingRuleSubtle() string {
+	return Catalog.Format(msgs.locale, "settingsReadingRuleSubtle", nil)
+}
+
+// SettingsReadingRuleStandard says "标准"
+// in the language the app shows.
+func SettingsReadingRuleStandard() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingRuleStandard() })
+}
+
+// SettingsReadingRuleStandard says "标准"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingRuleStandard() string {
+	return Catalog.Format(msgs.locale, "settingsReadingRuleStandard", nil)
+}
+
+// SettingsReadingRuleHidden says "隐藏"
+// in the language the app shows.
+func SettingsReadingRuleHidden() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingRuleHidden() })
+}
+
+// SettingsReadingRuleHidden says "隐藏"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingRuleHidden() string {
+	return Catalog.Format(msgs.locale, "settingsReadingRuleHidden", nil)
+}
+
+// SettingsReadingParamTableDensity says "表格密度"
+// in the language the app shows.
+func SettingsReadingParamTableDensity() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamTableDensity() })
+}
+
+// SettingsReadingParamTableDensity says "表格密度"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamTableDensity() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamTableDensity", nil)
+}
+
+// SettingsReadingParamTableZebra says "斑马纹"
+// in the language the app shows.
+func SettingsReadingParamTableZebra() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamTableZebra() })
+}
+
+// SettingsReadingParamTableZebra says "斑马纹"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamTableZebra() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamTableZebra", nil)
+}
+
+// SettingsReadingParamLinkUnderline says "链接下划线"
+// in the language the app shows.
+func SettingsReadingParamLinkUnderline() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingParamLinkUnderline() })
+}
+
+// SettingsReadingParamLinkUnderline says "链接下划线"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingParamLinkUnderline() string {
+	return Catalog.Format(msgs.locale, "settingsReadingParamLinkUnderline", nil)
+}
+
+// SettingsReadingLinkHover says "仅悬停"
+// in the language the app shows.
+func SettingsReadingLinkHover() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingLinkHover() })
+}
+
+// SettingsReadingLinkHover says "仅悬停"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingLinkHover() string {
+	return Catalog.Format(msgs.locale, "settingsReadingLinkHover", nil)
+}
+
+// SettingsReadingLinkAlways says "常显"
+// in the language the app shows.
+func SettingsReadingLinkAlways() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingLinkAlways() })
+}
+
+// SettingsReadingLinkAlways says "常显"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingLinkAlways() string {
+	return Catalog.Format(msgs.locale, "settingsReadingLinkAlways", nil)
+}
+
+// SettingsReadingLinkNever says "隐藏"
+// in the language the app shows.
+func SettingsReadingLinkNever() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingLinkNever() })
+}
+
+// SettingsReadingLinkNever says "隐藏"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingLinkNever() string {
+	return Catalog.Format(msgs.locale, "settingsReadingLinkNever", nil)
+}
+
+// SettingsReadingSampleDense says "### 1. 上游 `cdn` 字段兼容校验\n\n在 `chat_markdown.go` 中读取 `Profile` 与 `InlineSurface`，当 `InlineS…"
+// in the language the app shows.
+func SettingsReadingSampleDense() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSampleDense() })
+}
+
+// SettingsReadingSampleDense says "### 1. 上游 `cdn` 字段兼容校验\n\n在 `chat_markdown.go` 中读取 `Profile` 与 `InlineSurface`，当 `InlineS…"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSampleDense() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSampleDense", nil)
+}
+
+// SettingsReadingSampleDoc says "## 阅读节奏与层次预览\n\n> 好的排版让视线自然流动，减少密集标记带来的视觉噪音。\n\n---…"
+// in the language the app shows.
+func SettingsReadingSampleDoc() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSampleDoc() })
+}
+
+// SettingsReadingSampleDoc says "## 阅读节奏与层次预览\n\n> 好的排版让视线自然流动，减少密集标记带来的视觉噪音。\n\n---…"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSampleDoc() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSampleDoc", nil)
+}
+
+// SettingsReadingSampleCode says "```python\ndef resolve_profile(params: Parameters) -> Profile:\n    # 自动收敛边界并执行对比度保护\n    re…"
+// in the language the app shows.
+func SettingsReadingSampleCode() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsReadingSampleCode() })
+}
+
+// SettingsReadingSampleCode says "```python\ndef resolve_profile(params: Parameters) -> Profile:\n    # 自动收敛边界并执行对比度保护\n    re…"
+// in the language of msgs.
+func (msgs Messages) SettingsReadingSampleCode() string {
+	return Catalog.Format(msgs.locale, "settingsReadingSampleCode", nil)
+}

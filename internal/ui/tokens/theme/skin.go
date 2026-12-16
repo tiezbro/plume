@@ -10,42 +10,49 @@ import (
 // SkinOverride 描述一套皮肤对 Plume 全站语义色板、圆角与窗口外圈渐变的覆写项。
 // 未提供的可选通道保持 zero 值（Alpha==0），由底层默认色板承接。
 type SkinOverride struct {
-	Key            string
-	Dark           bool
-	HasBackdrop    bool
-	BackdropFrom   s.Color
-	BackdropTo     s.Color
-	WindowBg       s.Color
-	WindowTint     s.Color
-	Shell          s.Color
-	Sidebar        s.Color
-	SidebarSurface s.Color
-	Card           s.Color
-	CardHover      s.Color
-	Elevated       s.Color
-	Input          s.Color
-	Float          s.Color
-	Line           s.Color
-	LineSoft       s.Color
-	LineFloat      s.Color
-	Ink            s.Color
-	InkMuted       s.Color
-	InkFaint       s.Color
-	Accent         s.Color
-	AccentDim      s.Color
-	OnAccent       s.Color
-	Violet         s.Color
-	Ok             s.Color
-	Warning        s.Color
-	Danger         s.Color
-	CodeBg         s.Color
-	CodeFg         s.Color
-	InlineCodeBg   s.Color
-	InlineCodeFg   s.Color
-	HasRadiusBtn   bool
-	RadiusBtn      float32
-	HasRadiusCard  bool
-	RadiusCard     float32
+	Key               string
+	Dark              bool
+	HasBackdrop       bool
+	BackdropFrom      s.Color
+	BackdropTo        s.Color
+	WindowBg          s.Color
+	WindowTint        s.Color
+	Shell             s.Color
+	Sidebar           s.Color
+	SidebarSurface    s.Color
+	Card              s.Color
+	CardHover         s.Color
+	Elevated          s.Color
+	Input             s.Color
+	Float             s.Color
+	Line              s.Color
+	LineSoft          s.Color
+	LineFloat         s.Color
+	Ink               s.Color
+	InkMuted          s.Color
+	InkFaint          s.Color
+	Accent            s.Color
+	AccentDim         s.Color
+	OnAccent          s.Color
+	Violet            s.Color
+	Ok                s.Color
+	Warning           s.Color
+	Danger            s.Color
+	CodeBg            s.Color
+	CodeFg            s.Color
+	InlineCodeBg      s.Color
+	InlineCodeFg      s.Color
+	InlineCodeRing    s.Color
+	HasCodeSize       bool
+	CodeSize          float32
+	HasCodeLineHeight bool
+	CodeLineHeight    float32
+	HasCodeTracking   bool
+	CodeTrackingEm    float32
+	HasRadiusBtn      bool
+	RadiusBtn         float32
+	HasRadiusCard     bool
+	RadiusCard        float32
 }
 
 func pickColor(override, fallback s.Color) s.Color {
@@ -112,6 +119,16 @@ func ApplySkin(base Palette, skin SkinOverride) Palette {
 	out.CodeFg = pickColor(skin.CodeFg, out.Ink)
 	out.InlineCodeBg = pickColor(skin.InlineCodeBg, out.Ink.Alpha(Lerp(0.05, 0.075, out.DarkMix)))
 	out.InlineCodeFg = pickColor(skin.InlineCodeFg, out.Shell.Mix(out.Ink, 0.84))
+	out.InlineCodeRing = skin.InlineCodeRing
+	if skin.HasCodeSize {
+		out.SkinCodeSize = skin.CodeSize
+	}
+	if skin.HasCodeLineHeight {
+		out.SkinCodeLineHeight = skin.CodeLineHeight
+	}
+	if skin.HasCodeTracking {
+		out.SkinCodeTrackingEm = skin.CodeTrackingEm
+	}
 
 	if skin.HasBackdrop {
 		out.BackdropFrom = skin.BackdropFrom

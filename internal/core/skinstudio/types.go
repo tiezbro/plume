@@ -55,6 +55,76 @@ type Skin struct {
 	Backdrop   *Backdrop                  `json:"backdrop,omitempty"`
 	Tokens     map[string]string          `json:"tokens,omitempty"`
 	Background *background.SkinBackground `json:"background,omitempty"`
+	Markdown   *MarkdownSuggestion        `json:"markdown,omitempty"`
+}
+
+// MarkdownSuggestion 是皮肤库向应用层暴露的已验证阅读排版建议（与 pkg/uischema 防腐隔离）。
+type MarkdownSuggestion struct {
+	Preset        string `json:"preset"`
+	InlineStyle   string `json:"inlineStyle,omitempty"`
+	InlineTintPct *int   `json:"inlineTintPct,omitempty"`
+	CodeStyle     string `json:"codeStyle,omitempty"`
+	LineHeightPct *int   `json:"lineHeightPct,omitempty"`
+}
+
+// Clone 返回 MarkdownSuggestion 的深拷贝。
+func (m *MarkdownSuggestion) Clone() *MarkdownSuggestion {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if m.InlineTintPct != nil {
+		v := *m.InlineTintPct
+		cp.InlineTintPct = &v
+	}
+	if m.LineHeightPct != nil {
+		v := *m.LineHeightPct
+		cp.LineHeightPct = &v
+	}
+	return &cp
+}
+
+// Valid 报告阅读排版建议是否落于宿主允许的白名单预设、枚举与数值区间内。
+func (m MarkdownSuggestion) Valid() bool {
+	switch m.Preset {
+	case "airy", "codex", "minimal", "compact":
+	default:
+		return false
+	}
+	switch m.InlineStyle {
+	case "", "none", "tint", "pill", "outline":
+	default:
+		return false
+	}
+	if m.InlineTintPct != nil {
+		v := *m.InlineTintPct
+		if v < 0 || v > 14 {
+			return false
+		}
+		if m.InlineStyle == "none" && v != 0 {
+			return false
+		}
+	}
+	switch m.CodeStyle {
+	case "", "card", "floating", "borderless", "terminal":
+	default:
+		return false
+	}
+	if m.LineHeightPct != nil {
+		v := *m.LineHeightPct
+		if v < 145 || v > 195 {
+			return false
+		}
+	}
+	return true
+}
+
+// ExternalMarkdownPreset 表示外部主题皮肤插件声明的一条只读阅读排版建议（按 PluginID + SkinID 去重）。
+type ExternalMarkdownPreset struct {
+	PluginID string
+	SkinID   string
+	SkinName string
+	Markdown MarkdownSuggestion
 }
 
 // MotionSuggestion 是皮肤库向应用层暴露的已验证只读交互动效建议（在 skinstudio 边界完成与 pkg/uischema 的防腐隔离）。
@@ -106,6 +176,7 @@ type StudioSkin struct {
 	Tokens         map[string]string          `json:"tokens,omitempty"`
 	Background     *background.SkinBackground `json:"background,omitempty"`
 	Motion         *MotionSuggestion          `json:"-"`
+	Markdown       *MarkdownSuggestion        `json:"markdown,omitempty"`
 }
 
 // ExternalMotionPreset 表示外部主题皮肤插件声明的一条只读交互动效建议（按 PluginID + SkinID 合并明暗变体）。
@@ -131,6 +202,7 @@ func newCustomStudioSkin(id string, skin Skin) StudioSkin {
 		Backdrop:   skin.Backdrop,
 		Tokens:     skin.Tokens,
 		Background: skin.Background.Clone(),
+		Markdown:   skin.Markdown.Clone(),
 	}
 }
 
@@ -141,6 +213,7 @@ func (s StudioSkin) ToSkin() Skin {
 		Base:       s.Base,
 		Colors:     s.Colors,
 		Background: s.Background.Clone(),
+		Markdown:   s.Markdown.Clone(),
 	}
 	if s.Backdrop != nil {
 		cp := *s.Backdrop
@@ -160,6 +233,7 @@ func (s StudioSkin) Clone() StudioSkin {
 	out := s
 	out.Background = s.Background.Clone()
 	out.Motion = s.Motion.Clone()
+	out.Markdown = s.Markdown.Clone()
 	if s.Backdrop != nil {
 		cp := *s.Backdrop
 		out.Backdrop = &cp
@@ -233,6 +307,46 @@ func (v View) FindExternalMotionPreset(pluginID, skinID string) (ExternalMotionP
 	return ExternalMotionPreset{}, false
 }
 
+// ExternalMarkdownPresets 按 PluginID + ManifestSkinID 去重返回所有外部皮肤插件声明的合法阅读排版建议。
+func (v View) ExternalMarkdownPresets() []ExternalMarkdownPreset {
+	type key struct {
+		pluginID string
+		skinID   string
+	}
+	seen := make(map[key]struct{})
+	var out []ExternalMarkdownPreset
+	for _, s := range v.Skins {
+		if s.PluginID == "" || s.ManifestSkinID == "" || s.Markdown == nil {
+			continue
+		}
+		if !s.Markdown.Valid() {
+			continue
+		}
+		k := key{pluginID: s.PluginID, skinID: s.ManifestSkinID}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, ExternalMarkdownPreset{
+			PluginID: s.PluginID,
+			SkinID:   s.ManifestSkinID,
+			SkinName: baseSkinDisplayName(s.Name),
+			Markdown: *s.Markdown.Clone(),
+		})
+	}
+	return out
+}
+
+// FindExternalMarkdownPreset 按插件 ID 与皮肤清单 ID 查找一条已加载的只读阅读排版建议。
+func (v View) FindExternalMarkdownPreset(pluginID, skinID string) (ExternalMarkdownPreset, bool) {
+	for _, p := range v.ExternalMarkdownPresets() {
+		if p.PluginID == pluginID && p.SkinID == skinID {
+			return p, true
+		}
+	}
+	return ExternalMarkdownPreset{}, false
+}
+
 // ErrorCode 是与旧版 skin-studio 对齐的稳定错误码，供 UI 与工具分别本地化解释。
 type ErrorCode string
 
@@ -244,6 +358,7 @@ const (
 	ErrInvalidTokens     ErrorCode = "invalidTokens"
 	ErrInvalidBackdrop   ErrorCode = "invalidBackdrop"
 	ErrInvalidBackground ErrorCode = "invalidBackground"
+	ErrInvalidMarkdown   ErrorCode = "invalidMarkdown"
 	ErrLowContrast       ErrorCode = "lowContrast"
 	ErrMissingSkin       ErrorCode = "missingSkin"
 	ErrNoCurrent         ErrorCode = "noCurrent"
@@ -298,8 +413,10 @@ func EnglishErrorText(code ErrorCode) string {
 		return "The backdrop needs from and to colors in #RRGGBB format."
 	case ErrInvalidBackground:
 		return "The background image slot must be a valid base64 image data URL up to 5 MiB with valid fit, strength and effect."
+	case ErrInvalidMarkdown:
+		return "Optional markdown typography suggestion must use supported preset, inlineStyle, inlineTintPct (0-14), codeStyle, and lineHeightPct (145-195)."
 	case ErrLowContrast:
-		return "Text contrast must be at least 4.5:1 for primary and secondary text, and 3:1 for tertiary text on every surface."
+		return "Text contrast must be at least 4.5:1 for primary, secondary, and code/inline-code text (composited over its background), and 3:1 for tertiary text."
 	case ErrMissingSkin:
 		return "This skin is no longer available. Refresh and try again."
 	case ErrNoCurrent:

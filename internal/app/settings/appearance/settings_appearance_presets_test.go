@@ -95,7 +95,7 @@ func TestAppearanceIndependentPresetsControlsAndResetFontSmoothingFalse(t *testi
 			a.Prefs.LightAccentColor, a.Prefs.DarkAccentColor, a.Prefs.DarkBackground)
 	}
 
-	// 3. 验证「行内代码描边」「代码字距」「使用指针光标」控件渲染并生效。
+	// 3. 验证「使用指针光标」「代码字距」与迁出后的「阅读排版」跳转入口。
 	clickSwitch := func(name string) {
 		t.Helper()
 		for _, info := range tester.AccessAll() {
@@ -106,12 +106,11 @@ func TestAppearanceIndependentPresetsControlsAndResetFontSmoothingFalse(t *testi
 		}
 		t.Fatalf("找不到 RoleSwitch %q", name)
 	}
-	clickSwitch("行内代码描边")
+	if _, ok := tester.Find("阅读排版"); !ok {
+		t.Fatalf("外观页应渲染「阅读排版」跳转入口，texts=%v", tester.Texts())
+	}
 	clickSwitch("使用指针光标")
 	tester.Frame()
-	if !a.Prefs.InlineCodeBorderEnabled() || !a.Prefs.CodeStyle().InlineCodeBorder {
-		t.Fatal("开启行内代码描边后 Prefs 与 CodeStyle 应同步为 true")
-	}
 	if !a.Prefs.UsePointerCursorEnabled() {
 		t.Fatal("开启使用指针光标后应返回 true")
 	}

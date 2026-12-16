@@ -428,6 +428,8 @@ func (a *view) buildScrollableSettingsSection(sec state.SettingsSectionID, m loc
 	switch sec {
 	case state.SecAppearance:
 		a.buildAppearancePage(m)
+	case state.SecReading:
+		a.buildReadingSettingsPage(m)
 	case state.SecMotion:
 		a.buildMotionSettingsPage(m)
 	case state.SecStreaming:

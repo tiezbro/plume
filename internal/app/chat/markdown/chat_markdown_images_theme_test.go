@@ -18,6 +18,7 @@ import (
 	"plume/internal/infra/locales"
 	uimd "plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/codetheme"
+	"plume/internal/ui/tokens/markdownstyle"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -208,14 +209,16 @@ func TestDocumentMarkdownThemeMatchesElectronDocumentVariant(t *testing.T) {
 	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.6)
 
 	th := v.documentMarkdownTheme(p)
-	if th.FontSize != 14 || th.LineHeight != 1.625 {
-		t.Fatalf("文档主题字号或行高不符：size=%v lh=%v", th.FontSize, th.LineHeight)
+	defProf := markdownstyle.DefaultProfile()
+	if th.FontSize != 14 || th.LineHeight != defProf.LineHeight {
+		t.Fatalf("文档主题字号或行高应继承默认阅读排版：size=%v lh=%v want=%v", th.FontSize, th.LineHeight, defProf.LineHeight)
 	}
 	if th.StrongWeight != 600 || th.QuoteText != th.Text {
 		t.Fatalf("文档主题加粗或引用色不符：strong=%d quote=%+v text=%+v", th.StrongWeight, th.QuoteText, th.Text)
 	}
-	if th.ItemSpacing != 0.25 || th.ListIndent != 1.25 {
-		t.Fatalf("文档主题列表参数不符：item=%v indent=%v", th.ItemSpacing, th.ListIndent)
+	if th.ItemSpacing != defProf.ItemSpacing || th.ListIndent != defProf.ListIndent {
+		t.Fatalf("文档主题列表参数应继承默认阅读排版：item=%v indent=%v want=(%v,%v)",
+			th.ItemSpacing, th.ListIndent, defProf.ItemSpacing, defProf.ListIndent)
 	}
 	if h1 := th.FontSize * th.Headings[0].Size; h1 < 19.9 || h1 > 20.1 {
 		t.Fatalf("文档主题 H1 应约为 20px，got=%v", h1)

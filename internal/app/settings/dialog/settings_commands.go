@@ -46,6 +46,9 @@ func (a *view) switchSettingsSection(id state.SettingsSectionID) {
 	if id != state.SecMotion {
 		a.deactivateMotionSettings()
 	}
+	if id != state.SecReading {
+		a.deactivateReadingSettings()
+	}
 	if id == state.SecStorage {
 		a.refreshStorageInfo()
 	}

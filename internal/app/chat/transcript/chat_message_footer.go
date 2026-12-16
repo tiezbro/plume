@@ -381,7 +381,11 @@ func (a *view) buildUserMessageActionsFor(
 			).Tooltip(m.CreatedAt.Format("2006/01/02 15:04:05"))
 		}
 		a.copyMiniButtonWithTipFor(view, cp, m, nil, copiedSig)
-		if m.Seq >= 0 {
+		// 新发乐观消息落盘前 Seq 为 -1，回填 UserSeq 后仅响应式挂载操作钮，不重建整颗用户气泡。
+		ui.Show(func() bool {
+			a.watchDomains(kit.DomainChat)
+			return m.Seq >= 0
+		}, func() {
 			ui.DynamicOn(func() [2]bool {
 				return [2]bool{readLastUser != nil && readLastUser(), readRunning != nil && readRunning()}
 			}, func(st [2]bool) {
@@ -451,7 +455,7 @@ func (a *view) buildUserMessageActionsFor(
 					},
 				})
 			}
-		}
+		})
 	})
 }
 

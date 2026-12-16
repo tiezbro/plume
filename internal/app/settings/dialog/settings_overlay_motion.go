@@ -159,6 +159,7 @@ func (a *view) deactivateAllSettingsSections() {
 	a.deactivateCommandsSettings()
 	a.deactivatePersonalizationSettings()
 	a.deactivateMotionSettings()
+	a.deactivateReadingSettings()
 	a.deactivateStreamingSettings()
 	a.deactivateScriptsSettings()
 	a.deactivateExtSettings()
@@ -189,6 +190,9 @@ func (a *view) syncSectionLifecycle(open bool, sec state.SettingsSectionID) {
 	}
 	if !open || sec != state.SecMotion {
 		a.deactivateMotionSettings()
+	}
+	if !open || sec != state.SecReading {
+		a.deactivateReadingSettings()
 	}
 	if !open || sec != state.SecStreaming {
 		a.deactivateStreamingSettings()
