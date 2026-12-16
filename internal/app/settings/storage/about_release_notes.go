@@ -15,6 +15,17 @@ import (
 )
 
 var aboutEmbeddedNotes = map[string]string{
+	"0.3.0": `<!-- lang:zh-Hans -->
+- 全站滑块丝滑重构与全新「设置 › 交互动效」页：拖动滑块按像素连续跟手且拖动期零落盘，默认升级为原位零跳动的「清透」统一动效方案（内置清透/轻息/聚焦/瞬切 + 自定义），内置可互动微型工作台并支持皮肤插件声明推荐动效。
+- 插件安全执行与多引擎协作升级：新增可信来源插件直跑授信与宿主统一权限裁决，补齐直跑登录环境、Plan 同会话续跑与协作模型覆盖，消除外部插件超限自激卡死并优化引擎目录缓存。
+- 切页与阅读体验全面打磨：重设计骨架屏五态宽限交接与跨切页视图缓存，优化助手回复 Markdown 段落、标题、行内代码与表格排版，修正系统深色与自定义深色外圈层次。
+- 对话流与浮层交互修复：优化浮动审批卡为纯浮层、消除空辅助槽虚占高与流式跟底滑行重置、修复灯箱左右切图重影与贴底展开折叠块标题跳动。
+
+<!-- lang:en -->
+- Silky sliders & new "Settings › Interaction Motion" page: pixel-smooth slider dragging with zero disk writes mid-drag, unified zero-jump "Clear" default motion preset (Clear / Breathe / Focus / Instant + Custom), live interactive mini-workspace preview, and declarative motion suggestions for skin plugins.
+- Plugin trust & multi-engine collaboration upgrades: trusted direct-execution approval with unified host permission governance, direct-run login environment support, same-session Plan continuation, collab model overrides, runaway plugin loop protection, and optimized engine catalog caching.
+- Smoother navigation & reading typography: redesigned five-state skeleton handoff with cross-page view caching, refined Markdown paragraph/heading/inline-code/table styling, and calibrated light/dark outer chrome contrast.
+- Chat stream & overlay fixes: pure-overlay floating approval cards, eliminated empty auxiliary strip gap and follow-scroll animation resets, fixed lightbox slide ghosting and bottom-anchored collapsible header jumps.`,
 	"0.2.0": `<!-- lang:zh-Hans -->
 - 全新插件市场 Arc UI 体验：垂直三段式画廊卡片、全链路原生骨架屏 180ms 交叉淡出、浅色全圆角胶囊连体按钮组与展开式搜索推荐面板，支持重进页面静默增量刷新。
 - 全内置能力升级为纯契约原生视图：拉取请求、定时任务、SSH 终端主机、内置浏览器、Web 预览、工作树、代码审查与父子会话协作全面接入统一微内核。
@@ -68,7 +79,7 @@ func CurrentVersionAboutNotes(version, locale string) string {
 	clean := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	raw := aboutEmbeddedNotes[clean]
 	if raw == "" {
-		raw = aboutEmbeddedNotes["0.2.0"]
+		raw = aboutEmbeddedNotes["0.3.0"]
 	}
 	return SelectAboutReleaseNotes(raw, locale)
 }
