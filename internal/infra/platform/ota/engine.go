@@ -103,9 +103,10 @@ type EngineConfig struct {
 
 // Engine 封装跨平台在线增量更新完整状态机：检查清单 → 优先差分增量合成 → 异常自动回退全量续传 → 原子安装。
 type Engine struct {
-	cfg       EngineConfig
-	client    *http.Client
-	installer Installer
+	cfg          EngineConfig
+	client       *http.Client
+	customClient bool
+	installer    Installer
 }
 
 // NewEngine 校验配置不变量并构造 OTA 引擎实例。
@@ -134,9 +135,10 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 		inst = NewPlatformInstaller()
 	}
 	return &Engine{
-		cfg:       cfg,
-		client:    wrapSecureHTTPClient(cfg.HTTPClient),
-		installer: inst,
+		cfg:          cfg,
+		client:       wrapSecureHTTPClient(cfg.HTTPClient),
+		customClient: cfg.HTTPClient != nil,
+		installer:    inst,
 	}, nil
 }
 
@@ -499,23 +501,47 @@ func (e *Engine) prepareFull(
 }
 
 func (e *Engine) fetchVerifiedManifest(ctx context.Context) (*UpdateManifest, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.cfg.ManifestURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ota: create manifest request: %w", err)
-	}
-	req.Header.Set("User-Agent", otaUserAgent)
-	req.Header.Set("Accept", "application/json")
+	activeClient := e.client
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			if err := sleepWithContext(ctx, manifestRetryDelay); err != nil {
+				return nil, err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.cfg.ManifestURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("ota: create manifest request: %w", err)
+		}
+		req.Header.Set("User-Agent", otaUserAgent)
+		req.Header.Set("Accept", "application/json")
 
-	resp, err := e.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("ota: fetch manifest: %w", err)
+		resp, err := activeClient.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("ota: fetch manifest: %w", err)
+			if attempt == 0 && !e.customClient && isProxyFailureError(err) {
+				activeClient = wrapSecureDirectHTTPClient()
+				continue
+			}
+			if attempt == 0 && isTransientNetworkError(ctx, err) {
+				continue
+			}
+			return nil, lastErr
+		}
+		if resp.StatusCode != http.StatusOK {
+			status := resp.StatusCode
+			_ = resp.Body.Close()
+			lastErr = fmt.Errorf("ota: fetch manifest returned HTTP %d", status)
+			if attempt == 0 && status >= 500 && status <= 599 {
+				continue
+			}
+			return nil, lastErr
+		}
+		manifest, perr := ParseAndVerifyManifest(resp.Body, e.cfg.PublicKey)
+		_ = resp.Body.Close()
+		return manifest, perr
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("ota: fetch manifest returned HTTP %d", resp.StatusCode)
-	}
-	return ParseAndVerifyManifest(resp.Body, e.cfg.PublicKey)
+	return nil, lastErr
 }
 
 func (e *Engine) versionWorkDir(version string) string {

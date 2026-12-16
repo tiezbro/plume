@@ -231,15 +231,28 @@ func TestUpdateDialogDownloadCancelRetryAndRelaunch(t *testing.T) {
 	})
 	tester.Frame()
 
-	// 4. 就绪态点击「立即重启」调用 Relaunch。
-	if err := tester.Click("立即重启"); err != nil {
-		t.Fatalf("就绪态应显示立即重启按钮：%v", err)
+	// 4. 就绪态点击「重启后更新」应先弹二次确认弹窗，确认后才调用 Relaunch。
+	if err := tester.Click("重启后更新"); err != nil {
+		t.Fatalf("就绪态应显示重启后更新按钮：%v", err)
 	}
+	flushUpdates()
+	tester.Frame()
+	if !IsRelaunchConfirmOpen(a) || upd.Relaunched() != 0 {
+		t.Fatalf("点击重启后更新应先弹二次确认且尚未重启：confirm=%v relaunched=%d", IsRelaunchConfirmOpen(a), upd.Relaunched())
+	}
+	if err := tester.Click("确认重启并更新"); err != nil {
+		t.Fatalf("二次确认弹窗应显示确认重启并更新按钮：%v", err)
+	}
+	flushUpdates()
+	tester.Frame()
 	if upd.Relaunched() != 1 {
-		t.Fatalf("点击立即重启应调用 Relaunch 1 次，实际=%d", upd.Relaunched())
+		t.Fatalf("点击确认重启并更新应调用 Relaunch 1 次，实际=%d", upd.Relaunched())
 	}
 
-	// 5. 按 Esc 关闭更新对话框。
+	// 5. 重新打开主更新对话框后按 Esc 关闭。
+	OpenUpdateDialog(a)
+	flushUpdates()
+	tester.Frame()
 	tester.Key(0, ui.KeyEscape)
 	flushUpdates()
 	tester.Frame()

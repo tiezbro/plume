@@ -622,6 +622,18 @@ func (a *App) NeedsKeepAwake() bool {
 	return len(a.AgentRuntime.RunningScripts) > 0
 }
 
+// HasActiveUpdateTasks 返回是否存在正在运行的 AI 对话、独立后台任务、托管脚本或活跃终端会话，
+// 用于在「重启后更新」二次确认弹窗中决定是否提示用户重启将中断进行中的任务。
+func (a *App) HasActiveUpdateTasks() bool {
+	if a == nil {
+		return false
+	}
+	if a.NeedsKeepAwake() {
+		return true
+	}
+	return a.Host.HasActiveTerminals != nil && a.Host.HasActiveTerminals()
+}
+
 // SyncKeepAwake 根据防休眠策略档位与运行态（含主对话与活跃后台任务）同步系统保活锁。
 func (a *App) SyncKeepAwake() {
 	want := a.Prefs.KeepAwakeEnabled() && a.NeedsKeepAwake()

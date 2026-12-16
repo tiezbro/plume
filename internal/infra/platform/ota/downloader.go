@@ -95,6 +95,7 @@ func DownloadWithResume(ctx context.Context, rawURL, destPath string, opts Downl
 	}
 
 	client := wrapSecureHTTPClient(opts.HTTPClient)
+	directFallbackUsed := false
 	partPath := destPath + ".part"
 	metaStore := newDownloadMetaStore(destPath + ".meta")
 
@@ -123,8 +124,16 @@ func DownloadWithResume(ctx context.Context, rawURL, destPath string, opts Downl
 			return finalizeDownload(partPath, destPath, metaStore, opts.ExpectedSHA256, resumed)
 		}
 		lastErr = reqErr
-		if errors.Is(reqErr, context.Canceled) || errors.Is(reqErr, context.DeadlineExceeded) {
+		if errors.Is(reqErr, context.Canceled) {
 			return DownloadResult{}, reqErr
+		}
+		if errors.Is(reqErr, context.DeadlineExceeded) && ctx.Err() != nil {
+			return DownloadResult{}, reqErr
+		}
+		// 若使用默认系统代理传输层且命中失效代理连接错误，下一轮自动切安全直连回落尝试。
+		if opts.HTTPClient == nil && !directFallbackUsed && isProxyFailureError(reqErr) {
+			client = wrapSecureDirectHTTPClient()
+			directFallbackUsed = true
 		}
 		if isPermanentHTTPFailure(reqErr) {
 			return DownloadResult{}, reqErr
@@ -511,7 +520,7 @@ func wrapSecureHTTPClient(base *http.Client) *http.Client {
 		cp = *base
 	} else {
 		cp = http.Client{
-			Transport: http.DefaultTransport,
+			Transport: defaultOTAProxyTransport,
 		}
 	}
 	origCheck := cp.CheckRedirect
@@ -528,6 +537,12 @@ func wrapSecureHTTPClient(base *http.Client) *http.Client {
 		return nil
 	}
 	return &cp
+}
+
+func wrapSecureDirectHTTPClient() *http.Client {
+	return wrapSecureHTTPClient(&http.Client{
+		Transport: defaultOTADirectTransport,
+	})
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

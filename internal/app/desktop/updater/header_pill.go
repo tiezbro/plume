@@ -21,6 +21,7 @@ const (
 	headerUpdatePillHeight   float32 = 24
 	headerUpdatePillGap      float32 = 8
 	headerPopoverReopenGuard         = 150 * time.Millisecond
+	headerHoverCloseDelay            = 220 * time.Millisecond
 )
 
 func (a *view) headerUpdatePillReservedWidth() float32 {
@@ -33,34 +34,113 @@ func (a *view) headerUpdatePillReservedWidth() float32 {
 		verLen := len(strings.TrimPrefix(strings.TrimSpace(u.Version), "v"))
 		pillW := min(max(float32(verLen)*7+76, 98), 136)
 		return pillW + headerUpdatePillGap
-	case state.UpdateDownloading, state.UpdatePaused:
-		return 112 + headerUpdatePillGap
-	case state.UpdateReady, state.UpdateError:
+	case state.UpdateDownloading:
+		return 72 + headerUpdatePillGap
+	case state.UpdatePaused:
+		return 108 + headerUpdatePillGap
+	case state.UpdateReady:
+		return 114 + headerUpdatePillGap
+	case state.UpdateError:
 		return 104 + headerUpdatePillGap
 	default:
 		return 0
 	}
 }
 
-func (a *view) toggleHeaderUpdatePopover() {
+func (a *view) cancelHeaderHoverClose() {
+	if a.appHost == nil || a.appHost.Upd.HeaderHoverCloseCancel == nil {
+		return
+	}
+	cancel := a.appHost.Upd.HeaderHoverCloseCancel
+	a.appHost.Upd.HeaderHoverCloseCancel = nil
+	cancel()
+}
+
+func (a *view) scheduleHeaderHoverClose() {
 	if a.appHost == nil {
 		return
 	}
 	u := &a.appHost.Upd
+	if !u.HeaderPopoverHoverOpen || u.HeaderPopoverOpen || u.HeaderPillHovered || u.HeaderPopoverHovered {
+		return
+	}
+	a.cancelHeaderHoverClose()
+	c := ui.Current()
+	if c == nil {
+		u.HeaderPopoverHoverOpen = false
+		a.signals.Notify(kit.DomainOverlays)
+		return
+	}
+	u.HeaderHoverCloseCancel = c.After(headerHoverCloseDelay, func() {
+		u.HeaderHoverCloseCancel = nil
+		if u.HeaderPopoverOpen || u.HeaderPillHovered || u.HeaderPopoverHovered {
+			return
+		}
+		if u.HeaderPopoverHoverOpen {
+			u.HeaderPopoverHoverOpen = false
+			a.signals.Notify(kit.DomainOverlays)
+		}
+	})
+}
+
+func (a *view) setHeaderPillHovered(over bool) {
+	if a.appHost == nil {
+		return
+	}
+	u := &a.appHost.Upd
+	u.HeaderPillHovered = over
+	if over {
+		a.cancelHeaderHoverClose()
+		if !u.HeaderPopoverOpen && !u.HeaderPopoverHoverOpen && a.hasHeaderUpdatePill() && !u.DialogOpen && !u.RelaunchConfirmOpen {
+			u.HeaderPopoverHoverOpen = true
+			a.signals.Notify(kit.DomainOverlays)
+		}
+		return
+	}
+	a.scheduleHeaderHoverClose()
+}
+
+func (a *view) setHeaderPopoverHovered(over bool) {
+	if a.appHost == nil {
+		return
+	}
+	u := &a.appHost.Upd
+	u.HeaderPopoverHovered = over
+	if over {
+		a.cancelHeaderHoverClose()
+		return
+	}
+	a.scheduleHeaderHoverClose()
+}
+
+func (a *view) onHeaderUpdatePillClick() {
+	if a.appHost == nil {
+		return
+	}
+	u := &a.appHost.Upd
+	if u.Status == state.UpdateReady {
+		a.requestRelaunchConfirm()
+		return
+	}
 	if u.HeaderPopoverOpen {
+		a.cancelHeaderHoverClose()
 		u.HeaderPopoverOpen = false
+		u.HeaderPopoverHoverOpen = false
+		u.HeaderPopoverHovered = false
 		u.HeaderPopoverClosedAt = time.Now()
 		a.signals.Notify(kit.DomainOverlays)
 		return
 	}
-	// 点击胶囊外部关闭浮层时，同一帧点回锚点按钮会触发关闭后再点开抖动；保留 150ms 冷却防误弹。
+	// 点击胶囊外部关闭已固定浮层时，同一帧点回锚点按钮会触发关闭后再点开抖动；保留 150ms 冷却防误弹。
 	if time.Since(u.HeaderPopoverClosedAt) < headerPopoverReopenGuard {
 		return
 	}
 	if a.closePopovers != nil {
 		a.closePopovers()
 	}
+	a.cancelHeaderHoverClose()
 	u.HeaderPopoverOpen = true
+	u.HeaderPopoverHoverOpen = false
 	a.signals.Notify(kit.DomainOverlays)
 }
 
@@ -170,6 +250,9 @@ func (a *view) buildHeaderUpdatePillCore(hostAttrs ...s.Attr) {
 	}
 	tooltipFn := func() string {
 		a.signals.Watch(kit.DomainOverlays)
+		if a.appHost.Upd.HeaderPopoverOpen || a.appHost.Upd.HeaderPopoverHoverOpen {
+			return ""
+		}
 		ver := strings.TrimPrefix(strings.TrimSpace(a.appHost.Upd.Version), "v")
 		if ver == "" {
 			return msgsFn().UpdaterDialogTitle()
@@ -208,8 +291,10 @@ func (a *view) buildHeaderUpdatePillCore(hostAttrs ...s.Attr) {
 		ShrinkZero:       true,
 		PressScale:       theme.PressScaleDown,
 		ExtraStyle:       styleAttrs,
-		OnClick:          a.toggleHeaderUpdatePopover,
+		OnClick:          a.onHeaderUpdatePillClick,
 	})
+	btn.OnHover(a.setHeaderPillHovered)
+	ui.OnCleanup(func() { a.cancelHeaderHoverClose() })
 	btn.Ref(&a.appHost.Upd.HeaderBtnHandle)
 	btn.Draw(func(painter *ui.Painter, rect ui.Rect) {
 		st := statusMemo.Peek()

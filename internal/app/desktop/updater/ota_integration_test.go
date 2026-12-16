@@ -479,11 +479,22 @@ func TestOTABackgroundPreDownloadAndOneClickInstallRelaunch(t *testing.T) {
 	tester.Frame()
 
 	allText := strings.Join(tester.Texts(), "\n")
-	if !strings.Contains(allText, "已后台就绪") || !strings.Contains(allText, "立即重启完成更新") {
-		t.Fatalf("预下载完成后弹窗应展示后台就绪提示与一键重启按钮，实际：\n%s", allText)
+	if !strings.Contains(allText, "已后台就绪") || !strings.Contains(allText, "重启后更新") {
+		t.Fatalf("预下载完成后弹窗应展示后台就绪提示与重启后更新按钮，实际：\n%s", allText)
 	}
-	if err := tester.Click("立即重启完成更新"); err != nil {
-		t.Fatalf("点击立即重启完成更新失败：%v", err)
+	if err := tester.Click("重启后更新"); err != nil {
+		t.Fatalf("点击重启后更新失败：%v", err)
+	}
+	flush()
+	tester.Frame()
+	if !IsRelaunchConfirmOpen(app) {
+		t.Fatal("点击重启后更新后必须先弹出二次确认对话框，不得直接强行重启")
+	}
+	if fx.installer.InstallCount() != 0 {
+		t.Fatalf("用户尚未二次确认前不得执行安装，实际=%d", fx.installer.InstallCount())
+	}
+	if err := tester.Click("确认重启并更新"); err != nil {
+		t.Fatalf("点击确认重启并更新失败：%v", err)
 	}
 
 	select {

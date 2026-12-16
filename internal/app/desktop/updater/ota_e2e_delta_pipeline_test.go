@@ -321,6 +321,11 @@ func TestOTADeltaPipelineEndToEndResumeFallbackRetryAndRelaunch(t *testing.T) {
 
 	mu1.Lock()
 	RelaunchForUpdate(app1)
+	if !IsRelaunchConfirmOpen(app1) || installCount.Load() != 0 {
+		mu1.Unlock()
+		t.Fatalf("RelaunchForUpdate 必须先打开二次确认弹窗而不直接安装：confirm=%v installs=%d", IsRelaunchConfirmOpen(app1), installCount.Load())
+	}
+	ConfirmRelaunchForUpdate(app1)
 	mu1.Unlock()
 	waitUpdaterCond(t, mu1, 5*time.Second, "场景 1 复验安装与 OnRelaunch 完成", func() bool {
 		return installCount.Load() == 1 && relaunchCount.Load() == 1

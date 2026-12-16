@@ -204,19 +204,19 @@ func (a *view) buildAboutDeltaBadgeBlock(m locales.Messages) {
 					Padding:    s.Padding(7, 10),
 					ExtraStyle: []s.Attr{s.Align(s.Center), s.Wrap(true)},
 					Children: func() {
-						primitive.Surface(primitive.SurfaceSpec{
-							Tone:    primitive.SurfaceElevated,
-							Border:  primitive.BorderAccent,
-							Radius:  primitive.RadiusXS,
-							Padding: s.Padding(2, 6),
-							Children: func() {
-								primitive.Text(primitive.TextSpec{
-									Size:   primitive.SizeMicro,
-									Weight: theme.WeightSemibold,
-									Tone:   primitive.TextAccent,
-									Value:  func() string { return m.UpdaterDeltaBadge() },
-								})
-							},
+						ui.Box().Style(
+							s.Padding(2, 6), s.Radius(4), s.BorderWidth(1),
+							theme.StyleOf(theme.Reader(), func(cur theme.Palette) s.Attr {
+								return s.Of(
+									s.Background(cur.Accent.Alpha(theme.Lerp(0.11, 0.20, cur.DarkMix))),
+									s.BorderColor(cur.Accent.Alpha(theme.Lerp(0.32, 0.42, cur.DarkMix))),
+									s.TextColor(cur.Accent.MixOklab(cur.Ink, theme.Lerp(0.42, 0.08, cur.DarkMix))),
+								)
+							}),
+						).Children(func() {
+							ui.Text(func() string { return m.UpdaterDeltaBadge() }).Style(
+								s.FontSize(theme.FontMicro), s.FontWeight(theme.WeightSemibold), s.SingleLine(true),
+							)
 						})
 						primitive.Text(primitive.TextSpec{
 							Key:         "about-update-delta-savings",
@@ -375,11 +375,11 @@ func (a *view) buildAboutPendingNotesBlock(m locales.Messages, locale string) {
 		ui.Box().Style(s.Width(s.Fill), s.Padding(0, theme.Space16, 12, theme.Space16)).Children(func() {
 			primitive.Surface(primitive.SurfaceSpec{
 				Key:       "update-notes",
-				Tone:      primitive.SurfaceCard,
+				Tone:      primitive.SurfaceNotice,
 				Border:    primitive.BorderSoft,
 				Radius:    primitive.RadiusBtn,
 				FillWidth: true,
-				Gap:       4,
+				Gap:       6,
 				Padding:   s.Padding(10, 12),
 				Children: func() {
 					primitive.Text(primitive.TextSpec{
@@ -388,12 +388,7 @@ func (a *view) buildAboutPendingNotesBlock(m locales.Messages, locale string) {
 						Tone:   primitive.TextInk,
 						Value:  func() string { return m.SettingsAboutNotesTitle(nk.version) },
 					})
-					primitive.Text(primitive.TextSpec{
-						Size:       primitive.SizeCaption,
-						Tone:       primitive.TextMuted,
-						LineHeight: 1.5,
-						Value:      func() string { return notesText },
-					})
+					a.buildAboutNotesMarkdown("update-notes-md", notesText)
 				},
 			})
 		})
@@ -405,7 +400,7 @@ func (a *view) aboutUpdateStatusText(m locales.Messages, curVersion string) stri
 	statusDesc := m.SettingsAboutVersionBase(curVersion)
 	switch u.Status {
 	case state.UpdateChecking:
-		return statusDesc + " · " + m.SettingsAboutStatusChecking()
+		return statusDesc
 	case state.UpdateUpToDate:
 		return statusDesc + " · " + m.SettingsAboutStatusUpToDate()
 	case state.UpdateAvailable:

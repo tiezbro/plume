@@ -138,6 +138,7 @@ type HostBridgeState struct {
 	PushPanelWindowToast                       func(ui.Toast) bool
 	IsPanelAddMenuOpen                         func() bool
 	ClosePanelAddMenu                          func()
+	HasActiveTerminals                         func() bool
 	KeepAwakeActive                            bool
 	KeepAwakeDisplayActive                     bool
 }

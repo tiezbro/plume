@@ -291,3 +291,16 @@ func InspectContext(h *Host, tabID int) (cwd, title, status string, ok bool) {
 	}
 	return st.Dir, title, status, true
 }
+
+// HasAnyLiveTerminal 返回当前是否仍有任意存活中的内嵌终端会话。
+func HasAnyLiveTerminal(h *Host) bool {
+	if h == nil {
+		return false
+	}
+	for _, st := range h.tabs {
+		if isLiveTab(st) {
+			return true
+		}
+	}
+	return false
+}
