@@ -149,9 +149,9 @@ type Preferences struct {
 	EnvironmentCard *envview.Prefs `json:"environmentCard,omitempty"`
 	// StartPane 记住右侧面板开始页自定义分区的显隐勾选状态。
 	StartPane *StartPanePrefs `json:"startPane,omitempty"`
-	// Plugins 保存内置插件的启停状态（历史 settings 载荷仅在加载边界短暂提炼并剥离，不再持久化）。
+	// Plugins 保存内置插件的启停状态（历史 settings 载荷在确认迁入插件 KV 前随写盘保留，消费后彻底剥离）。
 	Plugins map[string]PluginPref `json:"plugins,omitempty"`
-	// legacyPluginSettings 仅在加载反序列化边界短暂携带待迁入插件 KV 的历史设置，不参与 JSON 序列化。
+	// legacyPluginSettings 携带尚未确认迁入插件 KV 的历史设置；由 MarshalJSON 在消费前合并回写以防中断丢失。
 	legacyPluginSettings map[string]json.RawMessage
 	// MarketAutoUpdate 控制是否开启插件市场空闲自动更新（缺省 nil 表示开启）。
 	MarketAutoUpdate *bool `json:"marketAutoUpdate,omitempty"`
@@ -412,7 +412,8 @@ func PreferencesPath(dataDir string) string {
 	return storageprefs.Path(dataDir)
 }
 
-// LoadPreferences 读取偏好文件；不存在时返回默认值；发现历史双轨字段时于加载边界一次性吸收并原子回写纯净新格式。
+// LoadPreferences 读取偏好文件；不存在时返回默认值；发现可即时归一化的历史字段时原子回写新格式，
+// 待迁入插件 KV 的历史 plugins.<id>.settings 会在消费确认前随序列化一并保留，防止启动中断丢配置。
 func LoadPreferences(dataDir string) (Preferences, error) {
 	prefs := DefaultPreferences()
 	raw, err := os.ReadFile(PreferencesPath(dataDir))
@@ -425,14 +426,14 @@ func LoadPreferences(dataDir string) (Preferences, error) {
 	if err := json.Unmarshal(raw, &prefs); err != nil {
 		return DefaultPreferences(), fmt.Errorf("%s", locales.ErrorPrefsInvalidJSON(PreferencesPath(dataDir), err.Error()))
 	}
-	upgraded, uerr := UpgradeRawPreferences(raw, &prefs)
+	_, rewriteDisk, uerr := upgradeRawPreferences(raw, &prefs)
 	if uerr != nil {
 		return DefaultPreferences(), fmt.Errorf("%s", locales.ErrorPrefsInvalidJSON(PreferencesPath(dataDir), uerr.Error()))
 	}
 	prefs.SidebarWidth = NormalizeSidebarWidth(prefs.SidebarWidth)
 	prefs.PanelWidth = NormalizePanelWidth(prefs.PanelWidth)
 	normalizeRawInteractionMotion(raw, &prefs)
-	if upgraded && strings.TrimSpace(dataDir) != "" {
+	if rewriteDisk && strings.TrimSpace(dataDir) != "" {
 		if body, merr := json.MarshalIndent(prefs, "", "  "); merr == nil {
 			if werr := WritePreferences(dataDir, body); werr != nil {
 				log.Printf("plume: write upgraded preferences failed: %v", werr)

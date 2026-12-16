@@ -190,7 +190,7 @@ func (p Preferences) lookupLegacyPluginSetting(key string) json.RawMessage {
 }
 
 // ConsumeLegacyPluginSettings 返回全部历史插件设置的深拷贝并清空内存缓存与 Enabled 为 nil 的空条目，
-// 保证启动期只迁入插件 KV 一次。
+// 须在调用方确认历史设置已全部写入插件 KV 后再调用，随后保存偏好即可将旧字段从磁盘彻底剥离。
 func (p *Preferences) ConsumeLegacyPluginSettings() map[string]json.RawMessage {
 	if p == nil {
 		return nil
@@ -206,6 +206,69 @@ func (p *Preferences) ConsumeLegacyPluginSettings() map[string]json.RawMessage {
 		p.Plugins = nil
 	}
 	return out
+}
+
+type persistedPluginPref struct {
+	Enabled  *bool           `json:"enabled,omitempty"`
+	Settings json.RawMessage `json:"settings,omitempty"`
+}
+
+func (p Preferences) pendingLegacyPluginSettings() map[string]json.RawMessage {
+	var pending map[string]json.RawMessage
+	for id, raw := range p.legacyPluginSettings {
+		key := strings.TrimSpace(id)
+		if key == "" {
+			continue
+		}
+		cleaned := trimLegacyPluginSetting(raw)
+		if len(cleaned) == 0 || !json.Valid(cleaned) {
+			continue
+		}
+		if pending == nil {
+			pending = make(map[string]json.RawMessage)
+		}
+		pending[key] = bytes.Clone(cleaned)
+	}
+	return pending
+}
+
+// MarshalJSON 统一收敛全部偏好落盘序列化：在待迁入插件 KV 的旧设置尚未消费前，
+// 自动将未迁移的 plugins.<id>.settings 与当前启用开关合并写出，防止加载回写或启动期任意 SavePreferences 提前覆盖原文件；
+// 消费清空后退化为纯单轨 Preferences 序列化。
+func (p Preferences) MarshalJSON() ([]byte, error) {
+	type rawPreferences Preferences
+	pending := p.pendingLegacyPluginSettings()
+	if len(pending) == 0 {
+		return json.Marshal(rawPreferences(p))
+	}
+
+	merged := make(map[string]persistedPluginPref, len(p.Plugins)+len(pending))
+	for id, pref := range p.Plugins {
+		key := strings.TrimSpace(id)
+		if key == "" || pref.Enabled == nil {
+			continue
+		}
+		// 若内存映射同时存在带空白键与规范键，规范键优先，避免落盘写出重复条目。
+		if _, exists := merged[key]; !exists || id == key {
+			merged[key] = persistedPluginPref{Enabled: pref.Enabled}
+		}
+	}
+	for id, raw := range pending {
+		entry := merged[id]
+		entry.Settings = raw
+		merged[id] = entry
+	}
+
+	base := rawPreferences(p)
+	base.Plugins = nil
+	type pendingPreferences struct {
+		rawPreferences
+		Plugins map[string]persistedPluginPref `json:"plugins,omitempty"`
+	}
+	return json.Marshal(pendingPreferences{
+		rawPreferences: base,
+		Plugins:        merged,
+	})
 }
 
 // ResolvedChatSplitRatio 返回归一化后的双会话分屏比例：未配置或非法值回退 0.5，其余钳制到 [0.2, 0.8]。

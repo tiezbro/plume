@@ -43,7 +43,7 @@ import (
 )
 
 // RegisterBuiltinContractPlugins 将全部纯契约内置插件经 InMemoryTransport 注册进插件微内核。
-// 首次激活 plume.session-status-cards 与 plume.review 时，读取旧 Prefs 配置作为一次性种子迁入插件 KV。
+// 首次激活时读取旧 Prefs 配置作为种子并导入插件 KV，仅在全部确认保存后才消费清理旧字段。
 func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) error {
 	if rt == nil {
 		return nil
@@ -96,10 +96,11 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 		errs = append(errs, err)
 	}
 	if a != nil {
-		if legacy := a.Prefs.ConsumeLegacyPluginSettings(); len(legacy) > 0 {
+		if legacy := a.Prefs.LegacyPluginSettings(); len(legacy) > 0 {
 			if _, err := rt.ImportLegacyPluginSettings(legacy); err != nil {
 				errs = append(errs, err)
 			} else {
+				a.Prefs.ConsumeLegacyPluginSettings()
 				a.SavePreferences()
 			}
 		}

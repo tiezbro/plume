@@ -214,6 +214,22 @@ func TestPlan13LegacyPluginSettingsMigrationAndDiskStripping(t *testing.T) {
 		t.Fatalf("落盘后的 preferences.json 仍残留旧版 plugins.*.settings 字段：\n%s", raw)
 	}
 	assertPlan13DiagnosticsClean(t, "场景1-旧设置迁移", h.tester)
+
+	// 4. 重复加载已剥离的 preferences.json 应严格幂等且不再携带旧设置。
+	reloaded, err := prefs.LoadPreferences(dataDir)
+	if err != nil {
+		t.Fatalf("repeat LoadPreferences failed: %v", err)
+	}
+	if rem := reloaded.LegacyPluginSettings(); len(rem) != 0 {
+		t.Fatalf("剥离后重复启动不应残留旧设置，got=%+v", rem)
+	}
+
+	t.Run("interrupted_startup_and_early_save", func(t *testing.T) {
+		runPlan13InterruptedStartupAndEarlySaveScenario(t)
+	})
+	t.Run("partial_failure_retry_and_user_edit_precedence", func(t *testing.T) {
+		runPlan13PartialFailureRetryAndUserEditScenario(t)
+	})
 }
 
 func TestPlan13SettingsPluginsAll14HotToggleMatrix(t *testing.T) {

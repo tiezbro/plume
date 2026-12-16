@@ -591,21 +591,22 @@ func (a *app) attachCollabSubsessionsRuntime(_ *pluginruntime.Runtime, store *se
 		}
 	}
 }
-func readSideChatSettingsFromStore(rt *pluginruntime.Runtime) collabsidechat.Settings {
+func readSideChatSettingsFromStore(rt *pluginruntime.Runtime) (collabsidechat.Settings, bool) {
 	var cfg collabsidechat.Settings
 	if rt != nil {
-		if raw, ok, err := rt.ReadPluginStoreKey(collabsidechat.PluginID, "settings"); err == nil && ok && len(raw) > 0 {
-			_ = json.Unmarshal(raw, &cfg)
+		if raw, ok, err := rt.ReadPluginStoreKey(collabsidechat.PluginID, "settings"); err == nil && ok {
+			_ = json.Unmarshal(raw, &cfg) // 空或损坏 JSON 保持零值，仍视为 KV 已有 settings 键
+			return cfg, true
 		}
 	}
-	return cfg
+	return cfg, false
 }
 
 // sideChatDefaultModel 返回侧边聊天插件默认模型与启用状态（直读插件 KV，零阻塞主线程）。
 func (a *app) sideChatDefaultModel() (string, bool) {
 	if rt := a.pluginRT.Load(); a != nil && rt != nil {
-		cfg := readSideChatSettingsFromStore(rt)
-		if strings.TrimSpace(cfg.DefaultModelID) == "" {
+		cfg, found := readSideChatSettingsFromStore(rt)
+		if !found {
 			_, _ = a.Prefs.DecodeLegacyPluginSetting(collabsidechat.PluginID, &cfg)
 		}
 		return strings.TrimSpace(cfg.DefaultModelID), a.isPluginEnabled(collabsidechat.PluginID)
@@ -620,7 +621,7 @@ func (a *app) setSideChatDefaultModel(modelID string) error {
 	} else if rt := a.pluginRT.Load(); rt == nil {
 		return errors.New("plugin runtime unavailable")
 	} else {
-		cfg := readSideChatSettingsFromStore(rt)
+		cfg, _ := readSideChatSettingsFromStore(rt)
 		cfg.DefaultModelID = strings.TrimSpace(modelID)
 		raw, err := json.Marshal(cfg)
 		if err == nil {

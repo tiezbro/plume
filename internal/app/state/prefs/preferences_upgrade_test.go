@@ -408,30 +408,25 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 			t.Fatalf("DecodeLegacyPluginSetting 未能提取历史插件设置: found=%v cfg=%+v err=%v", found, sideCfg, err)
 		}
 
-		// 验证磁盘已原子回写为纯净新格式（剥离 plugins.*.settings 且保留 enabled），且二次升级严格幂等。
-		rewritten, err := os.ReadFile(PreferencesPath(dir))
+		// 消费迁移前：磁盘已同步升级新面板格式，但仍应保留待迁移的 plugins["plume.side-chat"].settings，
+		// 确保在插件接收前进程退出后重启不会丢失旧设置。
+		beforeConsumeRaw, err := os.ReadFile(PreferencesPath(dir))
 		if err != nil {
 			t.Fatalf("读取回写后偏好失败: %v", err)
 		}
-		var rawMap map[string]any
-		if err := json.Unmarshal(rewritten, &rawMap); err != nil {
+		var beforeMap map[string]any
+		if err := json.Unmarshal(beforeConsumeRaw, &beforeMap); err != nil {
 			t.Fatalf("回写后 JSON 解析失败: %v", err)
 		}
-		pluginsMap, ok := rawMap["plugins"].(map[string]any)
+		beforePlugins, ok := beforeMap["plugins"].(map[string]any)
 		if !ok {
-			t.Fatalf("回写后磁盘 JSON 应保留 plugins 启停映射: %s", string(rewritten))
+			t.Fatalf("消费前磁盘 JSON 应保留 plugins 映射: %s", string(beforeConsumeRaw))
 		}
-		for pluginID, rawEntry := range pluginsMap {
-			entryMap, ok := rawEntry.(map[string]any)
-			if !ok {
-				t.Fatalf("回写后 plugins[%q] 格式异常: %#v", pluginID, rawEntry)
-			}
-			if _, hasSettings := entryMap["settings"]; hasSettings {
-				t.Fatalf("回写后磁盘 preferences.json 不应残留 plugins[%q].settings: %s", pluginID, string(rewritten))
-			}
+		if sideEntry, _ := beforePlugins["plume.side-chat"].(map[string]any); sideEntry == nil || sideEntry["settings"] == nil {
+			t.Fatalf("消费前磁盘 preferences.json 应保留待迁移的 plume.side-chat settings: %s", string(beforeConsumeRaw))
 		}
 		var diskPrefs Preferences
-		if err := json.Unmarshal(rewritten, &diskPrefs); err != nil {
+		if err := json.Unmarshal(beforeConsumeRaw, &diskPrefs); err != nil {
 			t.Fatalf("回写后 JSON 解析失败: %v", err)
 		}
 		if diskPrefs.PanelSessions["s-1"].Tabs[1].Kind != "ext:plume.side-chat:side-chat" ||
@@ -440,9 +435,48 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 			t.Fatalf("回写磁盘内容未落地新格式或误改非目标标签: %+v", diskPrefs.PanelSessions["s-1"].Tabs)
 		}
 
+		interruptedReload, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatalf("消费前模拟重启加载失败: %v", err)
+		}
+		if len(interruptedReload.LegacyPluginSettings()) != 1 {
+			t.Fatalf("消费前模拟重启仍应读出待迁移插件设置: %+v", interruptedReload.LegacyPluginSettings())
+		}
+
+		// 模拟插件 KV 确认导入后消费并落盘：磁盘应彻底剥离 plugins.*.settings 且保留 enabled，二次升级严格幂等。
+		got.ConsumeLegacyPluginSettings()
+		cleanBody, err := json.MarshalIndent(got, "", "  ")
+		if err != nil {
+			t.Fatalf("消费后序列化偏好失败: %v", err)
+		}
+		if err := WritePreferences(dir, cleanBody); err != nil {
+			t.Fatalf("消费后写盘失败: %v", err)
+		}
+		rewritten, err := os.ReadFile(PreferencesPath(dir))
+		if err != nil {
+			t.Fatalf("读取消费后偏好失败: %v", err)
+		}
+		var rawMap map[string]any
+		if err := json.Unmarshal(rewritten, &rawMap); err != nil {
+			t.Fatalf("消费后 JSON 解析失败: %v", err)
+		}
+		pluginsMap, ok := rawMap["plugins"].(map[string]any)
+		if !ok {
+			t.Fatalf("消费后磁盘 JSON 应保留 plugins 启停映射: %s", string(rewritten))
+		}
+		for pluginID, rawEntry := range pluginsMap {
+			entryMap, ok := rawEntry.(map[string]any)
+			if !ok {
+				t.Fatalf("消费后 plugins[%q] 格式异常: %#v", pluginID, rawEntry)
+			}
+			if _, hasSettings := entryMap["settings"]; hasSettings {
+				t.Fatalf("消费后磁盘 preferences.json 不应残留 plugins[%q].settings: %s", pluginID, string(rewritten))
+			}
+		}
+
 		reloaded, err := LoadPreferences(dir)
 		if err != nil {
-			t.Fatalf("二次加载失败: %v", err)
+			t.Fatalf("消费后二次加载失败: %v", err)
 		}
 		if !reflect.DeepEqual(reloaded.PanelSessions, got.PanelSessions) {
 			t.Fatalf("二次加载 PanelSessions 不一致: got=%+v want=%+v", reloaded.PanelSessions, got.PanelSessions)
@@ -451,13 +485,13 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 			t.Fatalf("二次加载插件启停状态不一致: %+v", reloaded.Plugins)
 		}
 		if legacyAfterReload := reloaded.LegacyPluginSettings(); len(legacyAfterReload) != 0 {
-			t.Fatalf("二次加载 LegacyPluginSettings 应为空: %+v", legacyAfterReload)
+			t.Fatalf("消费后二次加载 LegacyPluginSettings 应为空: %+v", legacyAfterReload)
 		}
 		var reloadedSideCfg struct {
 			DefaultModelID string `json:"defaultModelId"`
 		}
 		if found, err := reloaded.DecodeLegacyPluginSetting("plume.side-chat", &reloadedSideCfg); err != nil || found {
-			t.Fatalf("二次加载不应再残留历史插件设置: found=%v cfg=%+v err=%v", found, reloadedSideCfg, err)
+			t.Fatalf("消费后二次加载不应再残留历史插件设置: found=%v cfg=%+v err=%v", found, reloadedSideCfg, err)
 		}
 		upgradedAgain, err := UpgradeRawPreferences(rewritten, &reloaded)
 		if err != nil || upgradedAgain {
@@ -610,20 +644,51 @@ func TestLoadPreferencesExtractsAndStripsMultipleLegacyPluginSettings(t *testing
 			t.Fatalf("解码 plume.spawn-session 失败: found=%v cfg=%+v err=%v", found, spawnCfg, err)
 		}
 
-		// 验证内存 Plugins：保留显式 enabled、剥离全部 Settings、删除 Enabled==nil 空条目。
+		// 验证内存 Plugins：保留显式 enabled（含空白键归一化）、清理 Enabled==nil 空条目。
 		if _, exists := got.Plugins["plume.review"]; exists {
-			t.Fatalf("Enabled 为 nil 的 plume.review 应在剥离 Settings 后删除: %+v", got.Plugins)
+			t.Fatalf("Enabled 为 nil 的 plume.review 应在内存 Plugins 中清理: %+v", got.Plugins)
 		}
 		if _, exists := got.Plugins["plume.null-only"]; exists {
 			t.Fatalf("仅含 null settings 且 Enabled 为 nil 的 plume.null-only 应删除: %+v", got.Plugins)
 		}
 		if !got.PluginEnabled("plume.side-chat", false) ||
 			!got.PluginEnabled("plume.enabled-with-null", false) ||
+			got.PluginEnabled("plume.spawn-session", true) ||
 			got.PluginEnabled("plume.clean", true) {
 			t.Fatalf("剥离历史 settings 不得破坏任何插件的 enabled 状态: %+v", got.Plugins)
 		}
 
-		// 验证磁盘回写后的纯净 JSON 结构。
+		// 消费前即使触发 LoadPreferences 回写（因存在 null 条目与空白键）或保存其他偏好，
+		// 磁盘上 3 组有效待迁移 settings 仍须完好保留，null 空条目应已提前清理。
+		got.Theme = "dark"
+		earlyBody, err := json.MarshalIndent(got, "", "  ")
+		if err != nil {
+			t.Fatalf("消费前保存其他偏好序列化失败: %v", err)
+		}
+		if err := WritePreferences(dir, earlyBody); err != nil {
+			t.Fatalf("消费前写盘失败: %v", err)
+		}
+		reloadedBeforeConsume, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatalf("消费前重启加载失败: %v", err)
+		}
+		if reloadedBeforeConsume.Theme != "dark" || len(reloadedBeforeConsume.LegacyPluginSettings()) != 3 {
+			t.Fatalf("消费前保存其他偏好后重启应保留全部 3 组待迁移设置与新主题: theme=%q legacy=%+v",
+				reloadedBeforeConsume.Theme, reloadedBeforeConsume.LegacyPluginSettings())
+		}
+		if reloadedBeforeConsume.PluginEnabled("plume.spawn-session", true) {
+			t.Fatalf("消费前重启不得丢失归一化键的 enabled=false 状态: %+v", reloadedBeforeConsume.Plugins)
+		}
+
+		// 消费并落盘后，验证磁盘回写为纯净 JSON（无 settings、无 Enabled==nil 空条目），且二次加载严格幂等。
+		got.ConsumeLegacyPluginSettings()
+		cleanBody, err := json.MarshalIndent(got, "", "  ")
+		if err != nil {
+			t.Fatalf("消费后序列化失败: %v", err)
+		}
+		if err := WritePreferences(dir, cleanBody); err != nil {
+			t.Fatalf("消费后写盘失败: %v", err)
+		}
 		rewritten, err := os.ReadFile(PreferencesPath(dir))
 		if err != nil {
 			t.Fatalf("读取回写磁盘偏好失败: %v", err)
@@ -695,6 +760,24 @@ func TestLoadPreferencesExtractsAndStripsMultipleLegacyPluginSettings(t *testing
 			t.Fatalf("null settings 不应进入 LegacyPluginSettings: %+v", got.LegacyPluginSettings())
 		}
 
+		// 消费前磁盘仅剔除 null 空条目，仍保留 plume.only-settings 待迁入插件 KV。
+		beforeConsume, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(beforeConsume.LegacyPluginSettings()) != 1 {
+			t.Fatalf("消费前重启仍应保留 plume.only-settings: %+v", beforeConsume.LegacyPluginSettings())
+		}
+
+		// 消费并落盘后，全部空条目清理干净且磁盘 JSON 不再残留 plugins 键。
+		got.ConsumeLegacyPluginSettings()
+		cleanBody, err := json.MarshalIndent(got, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := WritePreferences(dir, cleanBody); err != nil {
+			t.Fatal(err)
+		}
 		rewritten, err := os.ReadFile(PreferencesPath(dir))
 		if err != nil {
 			t.Fatal(err)

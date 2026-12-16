@@ -894,4 +894,47 @@ func TestRuntimeStoreKVAndImportLegacyPluginSettings(t *testing.T) {
 	if err != nil || !ok || compactJSONForTest(t, gotAlpha) != `{"mode":"compact"}` {
 		t.Fatalf("second import overwrote existing settings: got=%s ok=%v err=%v", gotAlpha, ok, err)
 	}
+
+	// 4. 部分插件写入失败时，已成功项与用户后续编辑不受整批重试影响，清故障重试可恢复失败项。
+	faultDir := t.TempDir()
+	faultRT := New(faultDir, nil)
+	defer faultRT.Close(context.Background())
+
+	if err := faultRT.WritePluginStoreKey("plume.existing", "settings", json.RawMessage(`{"v":"newer"}`)); err != nil {
+		t.Fatalf("seed plume.existing: %v", err)
+	}
+	blockedStore := filepath.Join(faultDir, "plugin-data", "plume.flaky", "store.json")
+	if err := os.MkdirAll(blockedStore, 0o700); err != nil {
+		t.Fatalf("inject flaky store dir: %v", err)
+	}
+	batch := map[string]json.RawMessage{
+		"plume.existing": json.RawMessage(`{"v":"legacy-existing"}`),
+		"plume.ok":       json.RawMessage(`{"v":"legacy-ok"}`),
+		"plume.flaky":    json.RawMessage(`{"v":"legacy-flaky"}`),
+	}
+	firstImported, firstErr := faultRT.ImportLegacyPluginSettings(batch)
+	if firstErr == nil || firstImported != 1 {
+		t.Fatalf("partial failure import got imported=%d err=%v, want 1 and non-nil error", firstImported, firstErr)
+	}
+	// 用户在重试前手动修改已导入的 plume.ok 设置。
+	if err := faultRT.WritePluginStoreKey("plume.ok", "settings", json.RawMessage(`{"v":"user-edited"}`)); err != nil {
+		t.Fatalf("edit plume.ok settings: %v", err)
+	}
+	if err := os.RemoveAll(blockedStore); err != nil {
+		t.Fatalf("clear flaky store fault: %v", err)
+	}
+	retryImported, retryErr := faultRT.ImportLegacyPluginSettings(batch)
+	if retryErr != nil || retryImported != 1 {
+		t.Fatalf("retry import after clearing fault got imported=%d err=%v, want 1, nil", retryImported, retryErr)
+	}
+	for pid, want := range map[string]string{
+		"plume.existing": `{"v":"newer"}`,
+		"plume.ok":       `{"v":"user-edited"}`,
+		"plume.flaky":    `{"v":"legacy-flaky"}`,
+	} {
+		got, found, rerr := faultRT.ReadPluginStoreKey(pid, "settings")
+		if rerr != nil || !found || compactJSONForTest(t, got) != want {
+			t.Fatalf("after retry plugin %s settings mismatch: got=%s found=%v err=%v want=%s", pid, got, found, rerr, want)
+		}
+	}
 }
