@@ -64,11 +64,11 @@ func plumeMarkdownTheme(
 		sunkDarkBg = theme.ParseHexOr(darkSpec.Background, fallbackCodeBg).Mix(s.RGB(0, 0, 0), 0.18)
 	}
 	sunkCodeBg := codetheme.MixColor(sunkLightBg, sunkDarkBg, d)
-	codeBlockBorder := codeColors.Text.Alpha(0.10)
+	codeBlockBorder := codeColors.Text.Alpha(0.09)
 	if inlineCodeBorder {
-		// 行内代码描边开启时，同步提升行内代码底色对比与代码框边界清晰度。
-		inlineCodeBg = inlineCodeBg.Mix(p.Ink, kit.LerpFloat32(0.06, 0.10, d))
-		codeBlockBorder = codeColors.Text.Alpha(0.16)
+		// 行内代码描边开启时，柔和提升底色与代码框边界清晰度，避免浅色底变脏黑。
+		inlineCodeBg = inlineCodeBg.Mix(p.Ink, kit.LerpFloat32(0.025, 0.04, d))
+		codeBlockBorder = codeColors.Text.Alpha(0.15)
 	}
 	markBg := p.Warning.Alpha(kit.LerpFloat32(0.26, 0.32, d))
 
@@ -87,8 +87,9 @@ func plumeMarkdownTheme(
 		StrongWeight:        strongWeight,
 		Code:                inlineCodeFg,
 		CodeBackground:      inlineCodeBg,
-		CodeSize:            (codeFontSize * 0.92) / bodyFontSize,
-		CodeRadius:          p.RXS,
+		CodeSize:            (codeFontSize * 0.88) / bodyFontSize,
+		CodePaddingX:        5,
+		CodeRadius:          5.5,
 		BlockSpacing:        gap,
 		ItemSpacing:         0.3333,
 		ListIndent:          1.3333,
@@ -208,17 +209,22 @@ func (a *view) replyMarkdownTheme(p theme.Palette) *markdown.Theme {
 	th.TableCellPadding = [2]float32{1, theme.Space8 / referenceSize}
 
 	// 默认随正文字号缩放，显式设置的代码字号仍按用户指定的逻辑像素显示。
-	th.CodeSize = 0.915
+	th.CodeSize = 0.86
 	if key.CodeFontSize > 0 {
 		th.CodeSize = a.prefs.CodeFontSizeValue() / th.FontSize
 	}
-	th.InlineCodeMargin = 0.2
-	th.CodeRadius = 3
-	if key.InlineCode.Mode == codetheme.InlineModeApp && !p.HasSkin && !key.InlineBorder {
-		th.CodeBackground = p.Ink.Alpha(theme.Lerp(0.04, 0.07, p.DarkMix))
+	th.InlineCodeMargin = 0.22
+	th.CodePaddingX = 5
+	th.CodeRadius = 5.5
+	if key.InlineCode.Mode == codetheme.InlineModeApp && !key.InlineBorder {
+		if !p.HasSkin {
+			th.CodeBackground = p.Ink.Alpha(theme.Lerp(0.04, 0.07, p.DarkMix))
+		} else {
+			th.CodeBackground = softenSkinInlineCodeBg(p, th.CodeBackground)
+		}
 	}
 
-	sizes := [...]float32{19, 16.5, 15, 14, 14, 14}
+	sizes := [...]float32{20, 17.5, 15.5, 14.5, 14, 14}
 	tops := [...]float32{28, 24, 20, 16, 16, 16}
 	bottoms := [...]float32{10, 8, 6, 6, 6, 6}
 	for i := range th.Headings {
@@ -264,11 +270,36 @@ func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	th.Muted = p.InkFaint
 	th.Strong = p.InkMuted
 	th.QuoteText = p.InkFaint
+	th.CodeSize = 0.86
+	th.CodePaddingX = 5
+	th.CodeRadius = 5.5
+	th.InlineCodeMargin = 0.22
+	th.CodeBackground = p.Ink.Alpha(theme.Lerp(0.035, 0.06, p.DarkMix))
 	for i := range th.Headings {
 		th.Headings[i].Color = p.InkMuted
 	}
 	a.composer.ThinkingMDTheme = &th
 	return a.composer.ThinkingMDTheme
+}
+
+// softenSkinInlineCodeBg 收敛皮肤下偏重或冷灰的行内代码底色，兼容旧版已持久化的自定义皮肤副本。
+func softenSkinInlineCodeBg(p theme.Palette, bg s.Color) s.Color {
+	maxAlpha := theme.Lerp(0.06, 0.085, p.DarkMix)
+	if !bg.IsSet() || bg.A == 0 {
+		return p.Ink.Alpha(theme.Lerp(0.05, 0.075, p.DarkMix))
+	}
+	if bg.A < 255 {
+		curAlpha := float32(bg.A) / 255.0
+		if curAlpha <= maxAlpha {
+			return bg
+		}
+		// 中性冷灰（R==G==B）叠在暖色或彩色底上易显脏灰，收敛到当前前景同色系。
+		if bg.R == bg.G && bg.G == bg.B && (p.Ink.R != p.Ink.G || p.Ink.G != p.Ink.B) {
+			return p.Ink.Alpha(maxAlpha)
+		}
+		return s.RGBA(bg.R, bg.G, bg.B, maxAlpha)
+	}
+	return p.Shell.Mix(bg, theme.Lerp(0.45, 0.60, p.DarkMix))
 }
 
 // documentMarkdownTheme 对齐 Electron .markdown.markdown-document 变体（供计划面板与计划卡正文使用）。
@@ -287,7 +318,11 @@ func (a *view) documentMarkdownTheme(p theme.Palette) *markdown.Theme {
 	th.ListIndent = 1.25
 	th.QuoteBar = th.Text.Alpha(0.35)
 	th.QuoteText = th.Text
-	th.CodeBackground = p.Ink.Alpha(0.10)
+	th.CodeSize = 0.86
+	th.CodePaddingX = 5
+	th.CodeRadius = 5.5
+	th.InlineCodeMargin = 0.22
+	th.CodeBackground = p.Ink.Alpha(theme.Lerp(0.05, 0.075, p.DarkMix))
 
 	sizes := [6]float32{1.42857, 1.28571, 1.14286, 1, 1, 1}
 	tops := [6]float32{0.55, 0.6, 0.68, 0.78, 0.78, 0.78}

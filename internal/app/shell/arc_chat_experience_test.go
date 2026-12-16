@@ -158,9 +158,9 @@ func TestArcChatBrandThinkingToolPillCodeBlockAndVersions(t *testing.T) {
 		t.Fatalf("展开聚合工具胶囊后应显示组内各条工具调用行，texts=%q", h.tester.Texts())
 	}
 
-	// 1c. 验证对齐 Electron 的无顶栏两列代码块：无语言顶栏、右上角纯图标复制按钮点击零抖动、零白色遮罩补丁。
-	if h.tester.HasExactText("sql") {
-		t.Fatalf("无顶栏代码块不应渲染独立语言顶栏 sql，texts=%q", h.tester.Texts())
+	// 1c. 验证全宽轻顶栏代码块：顶栏展示语言标识 sql、右上角纯图标复制按钮点击零抖动、零白色遮罩补丁。
+	if !h.tester.HasExactText("sql") {
+		t.Fatalf("全宽代码块轻顶栏应渲染语言标签 sql，texts=%q", h.tester.Texts())
 	}
 	copyBeforeRect, ok := h.tester.Find(m.MdCopyCode())
 	if !ok {

@@ -358,9 +358,9 @@ func (b *CodeBlockView) BodyWithFontSize(fontSize float32) ui.Element {
 	return b.bodyEdges(fontSize, fontSize*0.25, pad, pad, pad, true)
 }
 
-// BodyWithPadding 使用独立字号与四边内边距构建自适应宽度的代码块正文，供无顶栏两列代码块布局使用。
+// BodyWithPadding 使用独立字号与四边内边距构建全宽撑满的代码块正文，供带自定义顶栏的代码块卡片复用。
 func (b *CodeBlockView) BodyWithPadding(fontSize, padTop, padRight, padBottom, padLeft float32) ui.Element {
-	return b.bodyEdges(fontSize, padTop, padRight, padBottom, padLeft, false)
+	return b.bodyEdges(fontSize, padTop, padRight, padBottom, padLeft, true)
 }
 
 func (b *CodeBlockView) bodyEdges(fontSize, padTop, padRight, padBottom, padLeft float32, stretch bool) ui.Element {

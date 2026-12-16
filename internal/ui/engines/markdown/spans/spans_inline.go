@@ -144,7 +144,7 @@ func (sb *Builder) inlines(from, to int, s Style) {
 						imageLink = k
 					}
 					sp := ui.Span{Text: "\uFFFC", ObjectWidth: object.Width, ObjectHeight: object.Height, ObjectDescent: object.Depth, Style: style.FontSize(size)}
-					pc := sb.pushSpan(imageLink, sp, 0)
+					pc := sb.pushSpan(imageLink, sp, false, 0)
 					sb.p.Objects = append(sb.p.Objects, MathObject{Rune: sb.p.Runes, Src: n.Start, End: n.End, Draw: object.Draw})
 					sb.p.Marks = append(sb.p.Marks, RunMark{Rune: sb.p.Runes, Src: n.Start, End: n.End})
 					sb.p.Runes++
@@ -222,7 +222,7 @@ func (sb *Builder) addLinkIcon(n *parser.Inline, s Style, k int) {
 	if sb.Fade != nil {
 		p.Fading = p.Fading || sb.Fade(n.Start) < 1
 	}
-	sb.pushSpan(k, sp, 0)
+	sb.pushSpan(k, sp, false, 0)
 	p.Marks = append(p.Marks, RunMark{Rune: p.Runes, Src: n.Start, End: n.Start})
 	p.Runes++
 	sb.addSpan(string(LinkIconJoiner), n.Start, n.Start, false, s, k, 1)
@@ -251,7 +251,7 @@ func (sb *Builder) mathObject(n *parser.Inline, s Style, link int) bool {
 	if sb.Fade != nil {
 		sb.p.Fading = sb.p.Fading || sb.Fade(n.Start) < 1
 	}
-	sb.pushSpan(link, sp, 0)
+	sb.pushSpan(link, sp, false, 0)
 	p.Marks = append(p.Marks, RunMark{Rune: p.Runes, Src: n.Start, End: n.End})
 	p.Runes++
 	return true
@@ -278,7 +278,7 @@ func (sb *Builder) kbdObject(n *parser.Inline, s Style, link int) bool {
 	if sb.Fade != nil {
 		sb.p.Fading = sb.p.Fading || sb.Fade(n.Start) < 1
 	}
-	sb.pushSpan(link, sp, 0)
+	sb.pushSpan(link, sp, false, 0)
 	p.Marks = append(p.Marks, RunMark{Rune: p.Runes, Src: n.Start, End: n.End})
 	p.Runes++
 	return true
