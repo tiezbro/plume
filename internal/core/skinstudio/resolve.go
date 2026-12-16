@@ -91,13 +91,19 @@ func ParsePxValue(raw string) (float32, bool) {
 	return float32(f), true
 }
 
-// ResolvedTokens 是单套皮肤完成 12 色映射与细粒度 tokens 覆写求值后的最终语义色与圆角集合。
+// ResolvedTokens 是单套皮肤完成 12 色映射与细粒度 tokens 覆写求值后的最终语义色、圆角与代码排版集合。
 type ResolvedTokens struct {
-	Colors       map[string]RGBA
-	HasRadiusBtn bool
-	RadiusBtn    float32
-	HasRadiusPan bool
-	RadiusPanel  float32
+	Colors            map[string]RGBA
+	HasRadiusBtn      bool
+	RadiusBtn         float32
+	HasRadiusPan      bool
+	RadiusPanel       float32
+	HasCodeSize       bool
+	CodeSize          float32
+	HasCodeLineHeight bool
+	CodeLineHeight    float32
+	HasCodeTracking   bool
+	CodeTrackingEm    float32
 }
 
 // ResolveSkinTokens 将皮肤的 12 基础色和可选 tokens 覆写完整映射并求值为语义色表。
@@ -172,6 +178,40 @@ func ResolveSkinTokens(skin Skin) ResolvedTokens {
 		if px, ok := ParsePxValue(r); ok && px >= 4 && px <= 24 {
 			out.HasRadiusPan = true
 			out.RadiusPanel = px
+		}
+	}
+	if cs, ok := raw["code-size"]; ok {
+		if px, ok := ParsePxValue(cs); ok && px >= 10 && px <= 20 {
+			out.HasCodeSize = true
+			out.CodeSize = px
+		}
+	}
+	if lh, ok := raw["code-line-height"]; ok {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(lh), 64); err == nil && v >= 1.0 && v <= 3.0 {
+			out.HasCodeLineHeight = true
+			out.CodeLineHeight = float32(v)
+		}
+	}
+	if tr, ok := raw["code-tracking"]; ok {
+		tv := strings.TrimSpace(tr)
+		if tv == "0" {
+			out.HasCodeTracking = true
+			out.CodeTrackingEm = 0
+		} else if strings.HasSuffix(tv, "em") {
+			if v, err := strconv.ParseFloat(strings.TrimSuffix(tv, "em"), 64); err == nil && v >= -0.05 && v <= 0.20 {
+				out.HasCodeTracking = true
+				out.CodeTrackingEm = float32(v)
+			}
+		} else if px, ok := ParsePxValue(tv); ok {
+			base := float32(13)
+			if out.HasCodeSize && out.CodeSize > 0 {
+				base = out.CodeSize
+			}
+			em := px / base
+			if em >= -0.05 && em <= 0.20 {
+				out.HasCodeTracking = true
+				out.CodeTrackingEm = em
+			}
 		}
 	}
 	return out

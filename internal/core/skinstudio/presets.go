@@ -100,12 +100,12 @@ var clawdLightTokens = map[string]string{
 	"danger":           "oklch(0.539595 0.150235 33.015)",
 	"warning":          "oklch(0.578908 0.117736 66.435)",
 	"on-accent":        "oklch(1 0 0)",
-	"code-bg":          "oklch(0.955 0.010 99)",
+	"code-bg":          "oklch(0.958 0.008 97)",
 	"code-fg":          "oklch(0.35 0.005 95)",
 	"code-line-height": "1.55",
 	"code-tracking":    "-0.002em",
-	"inline-code-bg":   "color-mix(in srgb, var(--plume-ink) 5.5%, transparent)",
-	"inline-code-fg":   "oklch(0.39 0.005 95)",
+	"inline-code-bg":   "color-mix(in srgb, var(--plume-ink) 4.5%, transparent)",
+	"inline-code-fg":   "oklch(0.36 0.005 95)",
 	"inline-code-ring": "transparent",
 	"radius-panel":     "14px",
 	"radius-field":     "7px",
@@ -146,7 +146,7 @@ var clawdDarkTokens = map[string]string{
 	"code-fg":          "oklch(0.88 0.004 95)",
 	"code-line-height": "1.55",
 	"code-tracking":    "-0.002em",
-	"inline-code-bg":   "color-mix(in srgb, var(--plume-ink) 7.5%, transparent)",
+	"inline-code-bg":   "color-mix(in srgb, var(--plume-ink) 7%, transparent)",
 	"inline-code-fg":   "oklch(0.84 0.004 95)",
 	"inline-code-ring": "transparent",
 	"radius-panel":     "14px",
@@ -198,6 +198,9 @@ var builtinPresets = []StudioSkin{
 		Accent: "#0C875D", AccentDim: "#D9F4E6", Border: "#DCECE2",
 	}, copyTokens(map[string]string{
 		"card": "#EDF6F0", "input": "#FFFFFF", "float": "#FFFFFF",
+		"code-bg":        "#ECF5EF",
+		"inline-code-bg": "color-mix(in srgb, var(--plume-ink) 4.5%, transparent)",
+		"inline-code-fg": "#1F3E30",
 	}, lightInteractionTokens)),
 
 	makePreset("light-peach", "Peach Cream", "light", SkinColors{
@@ -207,6 +210,9 @@ var builtinPresets = []StudioSkin{
 		Accent: "#C9426A", AccentDim: "#FBDCE6", Border: "#F3DDD8",
 	}, copyTokens(map[string]string{
 		"card": "#FCEEEB", "input": "#FFFFFF", "float": "#FFFFFF",
+		"code-bg":        "#FAF0ED",
+		"inline-code-bg": "color-mix(in srgb, var(--plume-ink) 4.5%, transparent)",
+		"inline-code-fg": "#472A27",
 	}, lightInteractionTokens)),
 
 	makePreset("dark-graphite", "Graphite", "dark", SkinColors{
@@ -225,6 +231,8 @@ var builtinPresets = []StudioSkin{
 		Accent: "#DC4593", AccentDim: "#3D1530", Border: "#301C29",
 	}, copyTokens(map[string]string{
 		"card": "#25151F", "input": "#2A1823", "float": "#321D2A",
+		"code-bg":        "#241620",
+		"inline-code-bg": "color-mix(in srgb, var(--plume-ink) 7%, transparent)",
 	}, darkInteractionTokens)),
 
 	makePreset("dark-teal", "Deep Teal", "dark", SkinColors{
@@ -234,6 +242,7 @@ var builtinPresets = []StudioSkin{
 		Accent: "#14A89B", AccentDim: "#0F3A35", Border: "#1C3335",
 	}, copyTokens(map[string]string{
 		"card": "#12272A", "input": "#172E32", "float": "#1D373B", "code-bg": "#0F2427",
+		"inline-code-bg": "color-mix(in srgb, var(--plume-ink) 7%, transparent)",
 	}, darkInteractionTokens)),
 
 	toneSkin("light-tone-sky", "Clear Sky", 262, 0.055),

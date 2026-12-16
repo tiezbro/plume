@@ -112,6 +112,15 @@ func ParseSkinMap(raw map[string]any) (Skin, error) {
 		skinBG = parsedBG
 	}
 
+	var markdownSug *MarkdownSuggestion
+	if mdVal, exists := raw["markdown"]; exists && mdVal != nil {
+		parsedMD, ok := parseMarkdownSuggestionMap(mdVal)
+		if !ok {
+			return Skin{}, newCodeError(ErrInvalidMarkdown, nil)
+		}
+		markdownSug = parsedMD
+	}
+
 	return ValidateSkin(Skin{
 		Name:       name,
 		Base:       base,
@@ -119,7 +128,74 @@ func ParseSkinMap(raw map[string]any) (Skin, error) {
 		Backdrop:   backdrop,
 		Tokens:     tokens,
 		Background: skinBG,
+		Markdown:   markdownSug,
 	})
+}
+
+func parseMarkdownSuggestionMap(raw any) (*MarkdownSuggestion, bool) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	for k := range m {
+		switch k {
+		case "preset", "inlineStyle", "inlineTintPct", "codeStyle", "lineHeightPct":
+		default:
+			return nil, false
+		}
+	}
+	preset, ok := m["preset"].(string)
+	if !ok {
+		return nil, false
+	}
+	out := &MarkdownSuggestion{Preset: preset}
+	if v, exists := m["inlineStyle"]; exists {
+		s, ok := v.(string)
+		if !ok {
+			return nil, false
+		}
+		out.InlineStyle = s
+	}
+	if v, exists := m["codeStyle"]; exists {
+		s, ok := v.(string)
+		if !ok {
+			return nil, false
+		}
+		out.CodeStyle = s
+	}
+	readOptInt := func(key string) (*int, bool) {
+		v, exists := m[key]
+		if !exists {
+			return nil, true
+		}
+		switch n := v.(type) {
+		case float64:
+			if math.Trunc(n) != n || math.IsNaN(n) || math.IsInf(n, 0) {
+				return nil, false
+			}
+			iv := int(n)
+			return &iv, true
+		case int:
+			iv := n
+			return &iv, true
+		default:
+			return nil, false
+		}
+	}
+	tint, ok := readOptInt("inlineTintPct")
+	if !ok {
+		return nil, false
+	}
+	lh, ok := readOptInt("lineHeightPct")
+	if !ok {
+		return nil, false
+	}
+	out.InlineTintPct = tint
+	out.LineHeightPct = lh
+	if !out.Valid() {
+		return nil, false
+	}
+	return out, true
 }
 
 func parseSkinColorsMap(raw map[string]any) (SkinColors, bool) {
@@ -218,6 +294,14 @@ func ValidateSkin(in Skin) (Skin, error) {
 		skinBG = parsedBG
 	}
 
+	var markdownSug *MarkdownSuggestion
+	if in.Markdown != nil {
+		if !in.Markdown.Valid() {
+			return Skin{}, newCodeError(ErrInvalidMarkdown, nil)
+		}
+		markdownSug = in.Markdown.Clone()
+	}
+
 	backgrounds := []string{c.BgRoot, c.BgMain, c.BgSidebar, c.BgElevated, c.BgHover, c.BgActive}
 	if bd != nil {
 		backgrounds = append(backgrounds, bd.From, bd.To)
@@ -228,12 +312,115 @@ func ValidateSkin(in Skin) (Skin, error) {
 		}
 	}
 
-	return Skin{
+	out := Skin{
 		Name:       name,
 		Base:       in.Base,
 		Colors:     c,
 		Backdrop:   bd,
 		Tokens:     tokens,
 		Background: skinBG,
-	}, nil
+		Markdown:   markdownSug,
+	}
+	if !checkCodeTokenContrast(out) {
+		return Skin{}, newCodeError(ErrLowContrast, nil)
+	}
+	return out, nil
+}
+
+// checkCodeTokenContrast 校验显式声明的 code-* 与 inline-code-* token 在 bgMain 合成后的对比度（>= 4.5:1）。
+func checkCodeTokenContrast(skin Skin) bool {
+	if len(skin.Tokens) == 0 {
+		return true
+	}
+	_, hasInlineBg := skin.Tokens["inline-code-bg"]
+	_, hasInlineFg := skin.Tokens["inline-code-fg"]
+	_, hasCodeBg := skin.Tokens["code-bg"]
+	_, hasCodeFg := skin.Tokens["code-fg"]
+	if !hasInlineBg && !hasInlineFg && !hasCodeBg && !hasCodeFg {
+		return true
+	}
+	mr, mg, mb, ok := parseHex6(skin.Colors.BgMain)
+	if !ok {
+		return true
+	}
+	mainBg := RGBA{R: mr, G: mg, B: mb, A: 1}
+	res := ResolveSkinTokens(skin)
+	if shell, ok := res.Colors["shell"]; ok {
+		mainBg = compositeRGBAOver(mainBg, shell)
+	}
+	ink := RGBA{A: 1}
+	if ir, ig, ib, ok := parseHex6(skin.Colors.TextPrimary); ok {
+		ink = RGBA{R: ir, G: ig, B: ib, A: 1}
+	}
+	if resolvedInk, ok := res.Colors["ink"]; ok {
+		ink = resolvedInk
+	}
+	if hasInlineBg || hasInlineFg {
+		bg := mainBg
+		if hasInlineBg {
+			if rawBg, ok := res.Colors["inline-code-bg"]; ok {
+				bg = compositeRGBAOver(mainBg, rawBg)
+			}
+		}
+		fg := ink
+		if hasInlineFg {
+			if rawFg, ok := res.Colors["inline-code-fg"]; ok {
+				fg = rawFg
+			}
+		}
+		if contrastRGBA(compositeRGBAOver(bg, fg), bg) < 4.5 {
+			return false
+		}
+	}
+	if hasCodeBg || hasCodeFg {
+		bg := mainBg
+		if hasCodeBg {
+			if rawBg, ok := res.Colors["code-bg"]; ok {
+				bg = compositeRGBAOver(mainBg, rawBg)
+			}
+		}
+		fg := ink
+		if hasCodeFg {
+			if rawFg, ok := res.Colors["code-fg"]; ok {
+				fg = rawFg
+			}
+		}
+		if contrastRGBA(compositeRGBAOver(bg, fg), bg) < 4.5 {
+			return false
+		}
+	}
+	return true
+}
+
+func compositeRGBAOver(bg, fg RGBA) RGBA {
+	a := clamp01(float64(fg.A))
+	if a <= 0 {
+		return RGBA{R: bg.R, G: bg.G, B: bg.B, A: 1}
+	}
+	if a >= 1 {
+		return RGBA{R: fg.R, G: fg.G, B: fg.B, A: 1}
+	}
+	inv := 1.0 - a
+	ch := func(fv, bv uint8) uint8 {
+		return uint8(math.Round(clamp01((float64(fv)*a+float64(bv)*inv)/255.0) * 255.0))
+	}
+	return RGBA{R: ch(fg.R, bg.R), G: ch(fg.G, bg.G), B: ch(fg.B, bg.B), A: 1}
+}
+
+func contrastRGBA(a, b RGBA) float64 {
+	lum := func(c RGBA) float64 {
+		lin := func(v uint8) float64 {
+			x := float64(v) / 255.0
+			if x <= 0.04045 {
+				return x / 12.92
+			}
+			return math.Pow((x+0.055)/1.055, 2.4)
+		}
+		return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
+	}
+	la, lb := lum(a), lum(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
 }

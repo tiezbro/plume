@@ -92,6 +92,19 @@ func (t *ThemeTool) Definition() llm.ToolDefinition {
 				"required":             []string{"from", "to"},
 				"additionalProperties": false,
 			},
+			"markdown": map[string]any{
+				"type":        "object",
+				"description": "Optional recommended reading typography suggestion (only applied if the user enables follow-skin or selects it).",
+				"properties": map[string]any{
+					"preset":        map[string]any{"type": "string", "enum": []string{"airy", "codex", "minimal", "compact"}},
+					"inlineStyle":   map[string]any{"type": "string", "enum": []string{"none", "tint", "pill", "outline"}},
+					"inlineTintPct": map[string]any{"type": "integer", "minimum": 0, "maximum": 14},
+					"codeStyle":     map[string]any{"type": "string", "enum": []string{"card", "floating", "borderless", "terminal"}},
+					"lineHeightPct": map[string]any{"type": "integer", "minimum": 145, "maximum": 195},
+				},
+				"required":             []string{"preset"},
+				"additionalProperties": false,
+			},
 		},
 		"required":             []string{"action"},
 		"additionalProperties": false,
@@ -108,7 +121,9 @@ func (t *ThemeTool) Definition() llm.ToolDefinition {
 		"Primary and secondary text must have contrast >=4.5:1 and tertiary text >=3:1 against all six bg surfaces. " +
 		"Keep accent readable on its dim background. " +
 		"Optionally add tokens { ... } to override fine-grained Plume SkinToken values on top of the 12 colors " +
-		"(surfaces like card/input/float/card-hover/elevated/window-tint, borders like line-soft/line-float, status colors, code/inline-code tokens, radii; root-image is rejected—use backdrop instead). " +
+		"(surfaces like card/input/float/card-hover/elevated/window-tint, borders like line-soft/line-float, status colors, code/inline-code tokens including inline-code-ring and code-size/code-line-height/code-tracking, radii; root-image is rejected—use backdrop instead). " +
+		"When setting code-bg/code-fg or inline-code-bg/inline-code-fg, keep composited contrast >=4.5:1 against bgMain/code-bg; on warm or tinted canvases derive inline-code-bg from var(--plume-ink) at subtle opacity (around 4%-6% light, 6%-8% dark) instead of muddy cold gray. " +
+		"Optionally add markdown { preset, inlineStyle?, inlineTintPct?, codeStyle?, lineHeightPct? } to suggest matching reading typography (presets: airy, codex, minimal, compact; applied only when the user opts in). " +
 		"Optionally add backdrop { from, to } to paint the window frame with a diagonal gradient from one #RRGGBB to another; text must meet the same contrast against from and to. " +
 		"Skins are local data, not executable code."
 
@@ -140,10 +155,10 @@ func (t *ThemeTool) Execute(ctx context.Context, _ *agent.ToolContext, input jso
 		view, err = t.store.Apply(nil)
 	case "apply":
 		_, hasID := args["id"]
-		hasSkinFields := hasAnyKey(args, "colors", "name", "base", "tokens", "backdrop")
+		hasSkinFields := hasAnyKey(args, "colors", "name", "base", "tokens", "backdrop", "markdown")
 		if hasID && hasSkinFields {
 			return agent.ToolOutput{
-				Content: "Use either id or name/base/colors/tokens/backdrop, not both.",
+				Content: "Use either id or name/base/colors/tokens/backdrop/markdown, not both.",
 				IsError: true,
 			}
 		}

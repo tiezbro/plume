@@ -147,7 +147,7 @@ func (st *viewState) table(r *blockRow) {
 					s := style.Align(style.Stretch)
 					if header {
 						s = style.Of(s, style.Background(st.th.TableHeader))
-					} else if row.number.Get()%2 == 1 && st.th.TableStripe.IsSet() {
+					} else if row.number.Get() > 0 && row.number.Get()%2 == 0 && st.th.TableStripe.IsSet() {
 						s = style.Of(s, style.Background(st.th.TableStripe))
 					}
 					if a := row.alpha.Get(); a < 1 {

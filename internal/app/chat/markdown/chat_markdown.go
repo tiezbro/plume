@@ -14,12 +14,74 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/prefs"
+	"plume/internal/core/skinstudio"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/engines/markdown/diagram"
 	"plume/internal/ui/tokens/codetheme"
+	"plume/internal/ui/tokens/markdownstyle"
 	"plume/internal/ui/tokens/theme"
 )
+
+// resolvedMarkdownProfile 非追踪读取当前生效的阅读排版 Profile，供构建期初始化与外部单测安全调用。
+func (a *view) resolvedMarkdownProfile() markdownstyle.Profile {
+	if markdownstyle.IsBound() {
+		return markdownstyle.Peek()
+	}
+	if a == nil || a.prefs == nil {
+		return markdownstyle.DefaultProfile()
+	}
+	var sv skinstudio.View
+	if a.skinStudioView != nil {
+		sv = a.skinStudioView()
+	}
+	prof, _ := prefs.ResolveMarkdownStyleSnapshot(a.prefs.MarkdownStyleSnapshot(), sv)
+	return prof
+}
+
+// watchMarkdownProfile 在响应式追踪上下文（opts.Theme / Dynamic / Memo / Show）中订阅阅读排版 Profile。
+func (a *view) watchMarkdownProfile() markdownstyle.Profile {
+	if markdownstyle.IsBound() {
+		return markdownstyle.Reader().Get()
+	}
+	return a.resolvedMarkdownProfile()
+}
+
+func applyInlineSurface(th *markdown.Theme, surf markdownstyle.InlineSurface, codeSize float32) {
+	th.Code = surf.Foreground
+	th.CodeBackground = surf.Background
+	th.HideCodeBackground = surf.HideBackground
+	th.CodePaddingX = surf.PaddingX
+	th.CodeRadius = surf.Radius
+	th.CodeRadiusExplicit = surf.RadiusExplicit
+	th.InlineCodeMargin = surf.Margin
+	th.InlineCodeInheritBold = surf.InheritBold
+	if codeSize > 0 {
+		th.CodeSize = codeSize
+	}
+}
+
+func applyLinkUnderline(th *markdown.Theme, mode markdownstyle.LinkUnderlineMode) {
+	switch mode {
+	case markdownstyle.LinkUnderlineNever:
+		th.LinkUnderline = -1
+		th.LinkUnderlineHoverOnly = false
+	case markdownstyle.LinkUnderlineAlways:
+		th.LinkUnderline = 0.42
+		th.LinkUnderlineHoverOnly = false
+	default:
+		th.LinkUnderline = 0.42
+		th.LinkUnderlineHoverOnly = true
+	}
+}
+
+func quoteBarColor(p theme.Palette, tone markdownstyle.QuoteTone) s.Color {
+	if tone == markdownstyle.QuoteAccent {
+		return p.Accent.Alpha(theme.Lerp(0.62, 0.72, p.DarkMix))
+	}
+	return p.LineSoft
+}
 
 // plumeMarkdownTheme 提供气泡、思考区、文件预览和助手回复共用的基础主题。
 func plumeMarkdownTheme(
@@ -28,7 +90,7 @@ func plumeMarkdownTheme(
 	bodyFontSize, codeFontSize, codeLineHeight float32,
 	lightThemeID, darkThemeID string,
 	inline codetheme.InlineSpec,
-	inlineCodeBorder bool,
+	prof markdownstyle.Profile,
 ) *markdown.Theme {
 	if bodyFontSize <= 0 {
 		bodyFontSize = 14
@@ -53,7 +115,9 @@ func plumeMarkdownTheme(
 	lightSpec := codetheme.FindLight(lightThemeID)
 	darkSpec := codetheme.FindDark(darkThemeID)
 	codeColors := codetheme.SyntaxColors(p, fallbackCodeBg, lightThemeID, darkThemeID)
-	inlineCodeBg, inlineCodeFg := codetheme.ResolveInlineColors(p, fallbackCodeBg, lightSpec, darkSpec, inline)
+	rawInlineBg, rawInlineFg := codetheme.ResolveInlineColors(p, fallbackCodeBg, lightSpec, darkSpec, inline)
+	inlineSurf := markdownstyle.ResolveInlineSurface(p, prof, rawInlineBg, rawInlineFg, inline.Mode == codetheme.InlineModeApp)
+
 	// 默认继承主题的 fallbackCodeBg 已取自下沉过的 p.CodeBg（浅 4% / 深 18%），不可二次混黑；
 	// 独立底色代码主题按 Electron markdown.css 同比例往黑色沉一档。
 	sunkLightBg, sunkDarkBg := fallbackCodeBg, fallbackCodeBg
@@ -64,47 +128,51 @@ func plumeMarkdownTheme(
 		sunkDarkBg = theme.ParseHexOr(darkSpec.Background, fallbackCodeBg).Mix(s.RGB(0, 0, 0), 0.18)
 	}
 	sunkCodeBg := codetheme.MixColor(sunkLightBg, sunkDarkBg, d)
-	codeBlockBorder := codeColors.Text.Alpha(0.09)
-	if inlineCodeBorder {
-		// 行内代码描边开启时，柔和提升底色与代码框边界清晰度，避免浅色底变脏黑。
-		inlineCodeBg = inlineCodeBg.Mix(p.Ink, kit.LerpFloat32(0.025, 0.04, d))
-		codeBlockBorder = codeColors.Text.Alpha(0.15)
+	codeInk := codeColors.Text
+	if !codeInk.IsSet() || codeInk.A == 0 {
+		codeInk = p.Ink
 	}
+	codeSurf := markdownstyle.ResolveCodeSurface(p, prof, sunkCodeBg, codeInk)
 	markBg := p.Warning.Alpha(kit.LerpFloat32(0.26, 0.32, d))
 
-	const gap = 0.65
+	var tableStripe s.Color
+	if prof.Params.TableZebra {
+		tableStripe = p.Ink.Alpha(theme.Lerp(0.036, 0.048, d))
+	}
+	ruleCol := markdownstyle.RuleColor(p, prof.Params.RuleStrength)
+
+	gap := prof.BlockSpacing
 	th := &markdown.Theme{
 		Font:                uiFont,
 		CodeFont:            codeFont,
 		FontSize:            bodyFontSize,
-		LineHeight:          1.6,
+		LineHeight:          prof.LineHeight,
 		CodeLineHeight:      codeLineHeight,
-		LetterSpacing:       0.012,
+		LetterSpacing:       prof.LetterSpacing,
 		Text:                p.Shell.Mix(p.Ink, 0.88),
 		Muted:               p.InkMuted,
 		Link:                p.Accent,
 		Strong:              strong,
 		StrongWeight:        strongWeight,
-		Code:                inlineCodeFg,
-		CodeBackground:      inlineCodeBg,
-		CodeSize:            (codeFontSize * 0.88) / bodyFontSize,
-		CodePaddingX:        5,
-		CodeRadius:          5.5,
 		BlockSpacing:        gap,
-		ItemSpacing:         0.3333,
-		ListIndent:          1.3333,
-		QuoteBar:            p.LineSoft,
+		ItemSpacing:         prof.ItemSpacing,
+		ListIndent:          prof.ListIndent,
+		QuoteBar:            quoteBarColor(p, prof.Params.QuoteTone),
 		QuoteText:           p.InkMuted,
-		QuoteBarWidth:       2,
-		Rule:                p.Ink.Alpha(0.20),
-		CodeBlockBackground: sunkCodeBg,
-		CodeBlockBorder:     codeBlockBorder,
-		CodeBlockRadius:     p.RSM,
-		CodeBlockPadding:    14 / bodyFontSize,
+		QuoteBarWidth:       prof.QuoteBarWidth,
+		Rule:                ruleCol,
+		HideRule:            prof.Params.RuleStrength == markdownstyle.RuleHidden,
+		CodeBlockBackground: codeSurf.Background,
+		CodeBlockBorder:     codeSurf.Border,
+		CodeBlockRadius:     prof.CodeRadius,
+		CodeBlockPadding:    prof.CodePadding / bodyFontSize,
 		CodeColors:          codeColors,
+		CodeWrapSet:         true,
+		CodeWrap:            prof.Params.CodeWrap,
 		TableBorder:         p.Line,
 		TableHeader:         p.Card,
-		TableCellPadding:    [2]float32{0.75, 0.4375},
+		TableStripe:         tableStripe,
+		TableCellPadding:    markdownstyle.TableCellPaddingEm(prof.Params.TableDensity),
 		Mark:                markBg,
 		Checkbox:            p.Ok,
 		CheckboxBorder:      p.Line,
@@ -116,19 +184,21 @@ func plumeMarkdownTheme(
 		FileLinkMaxWidth:    20,
 		ImageRadius:         p.RSM,
 	}
+	applyInlineSurface(th, inlineSurf, prof.InlineSize)
+	applyLinkUnderline(th, prof.Params.LinkUnderline)
 
-	sizes := [6]float32{1.33333, 1.2, 1.06667, 1, 1, 1}
-	margins := [6]float32{0.65, 0.6, 0.55, 0.35, 0.35, 0.35}
-	bottoms := [6]float32{0.05, 0.05, 0.05, 0, 0, 0}
-	letterSpacings := [6]float32{-0.015, -0.012, -0.01, -0.005, -0.005, -0.005}
+	const referenceSize = 14.0
+	sizes := markdownstyle.HeadingSizesPx(prof.Params.HeadingScale)
+	tops := [...]float32{26, 22, 18, 15, 15, 15}
+	bottoms := [...]float32{10, 8, 6, 6, 6, 6}
 	for i := range th.Headings {
 		th.Headings[i] = markdown.HeadingStyle{
-			Size:          sizes[i],
-			Weight:        600,
-			LetterSpacing: letterSpacings[i],
-			Color:         p.Ink,
-			Top:           gap + margins[i]*sizes[i],
-			Bottom:        gap + bottoms[i]*sizes[i],
+			Size:       sizes[i] / referenceSize,
+			Weight:     600,
+			Color:      p.Ink,
+			Top:        (tops[i] * prof.HeadingGap) / referenceSize,
+			Bottom:     (bottoms[i] * prof.HeadingGap) / referenceSize,
+			LineHeight: 1.38,
 		}
 	}
 	return th
@@ -157,26 +227,44 @@ func (a *view) baseMarkdownTheme(p theme.Palette) *markdown.Theme {
 	}
 	cs := a.prefs.CodeStyle()
 	cs.Font = a.resolvedCodeFont()
+	effCodeSize := cs.FontSize
+	if a.prefs.CodeFontSize == 0 && p.SkinCodeSize > 0 {
+		effCodeSize = p.SkinCodeSize
+	}
+	effCodeLH := cs.LineHeight
+	if a.prefs.CodeLineHeight == 0 && p.SkinCodeLineHeight > 0 {
+		effCodeLH = p.SkinCodeLineHeight
+	}
+	effCodeTrack := cs.LetterSpacingEm
+	if a.prefs.CodeLetterSpacing == 0 && p.SkinCodeTrackingEm != 0 {
+		effCodeTrack = p.SkinCodeTrackingEm
+	}
+	prof := a.resolvedMarkdownProfile()
+	inlineSpec := cs.InlineCode
+	if prof.Params.InlineColorMode != "" {
+		inlineSpec.Mode = string(prof.Params.InlineColorMode)
+	}
 	key := state.MdThemeKey{
 		Palette:         p,
 		UiFont:          a.prefs.UiFontStackFor(p.DarkMix >= 0.5),
 		CodeFont:        cs.Font,
 		FontSize:        a.prefs.FontSizeValue(),
 		CodeFontSize:    float32(a.prefs.CodeFontSize),
-		CodeLineHeight:  cs.LineHeight,
+		CodeLineHeight:  effCodeLH,
 		CodeLightTheme:  cs.LightThemeID,
 		CodeDarkTheme:   cs.DarkThemeID,
-		InlineCode:      cs.InlineCode,
-		InlineBorder:    cs.InlineCodeBorder,
-		LetterSpacingEm: cs.LetterSpacingEm,
+		InlineCode:      inlineSpec,
+		InlineBorder:    prof.Params.InlineStyle == markdownstyle.InlineOutline,
+		LetterSpacingEm: effCodeTrack,
+		MarkdownProfile: prof,
 	}
 	if a.composer.BaseMDTheme == nil || a.composer.MdThemeKey != key {
 		a.composer.BaseMDTheme = plumeMarkdownTheme(
 			p,
 			key.UiFont, key.CodeFont,
-			key.FontSize, cs.FontSize, key.CodeLineHeight,
+			key.FontSize, effCodeSize, effCodeLH,
 			key.CodeLightTheme, key.CodeDarkTheme,
-			key.InlineCode, cs.InlineCodeBorder,
+			inlineSpec, prof,
 		)
 		a.composer.MdThemeKey = key
 		a.composer.MdTheme = nil
@@ -187,7 +275,7 @@ func (a *view) baseMarkdownTheme(p theme.Palette) *markdown.Theme {
 	return a.composer.BaseMDTheme
 }
 
-// replyMarkdownTheme 只在助手回复中放大章节留白，气泡、思考和文档各自从基础主题派生。
+// replyMarkdownTheme 完整遵循当前阅读排版 Profile，供助手回复正文使用。
 func (a *view) replyMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.baseMarkdownTheme(p)
 	if a.composer.MdTheme != nil {
@@ -195,53 +283,25 @@ func (a *view) replyMarkdownTheme(p theme.Palette) *markdown.Theme {
 	}
 	key := a.composer.MdThemeKey
 	p = key.Palette
+	prof := key.MarkdownProfile
 	th := *base
-	th.LineHeight = 1.72
-	th.LetterSpacing = 0
 	th.Strong = p.Ink
 	th.StrongWeight = int(theme.WeightSemibold)
-	const referenceSize = 14.0
-	th.BlockSpacing = theme.Space12 / referenceSize
-	th.ItemSpacing = theme.Space6 / referenceSize
-	th.ListIndent = 22 / referenceSize
-	th.QuoteBarWidth = 1
-	th.Rule = p.LineSoft
-	th.TableCellPadding = [2]float32{1, theme.Space8 / referenceSize}
-
-	// 默认随正文字号缩放，显式设置的代码字号仍按用户指定的逻辑像素显示。
-	th.CodeSize = 0.86
-	if key.CodeFontSize > 0 {
+	// 默认遵循阅读排版的行内字号比例；若用户显式指定了绝对代码字号则按比例换算。
+	if a.prefs.CodeFontSize > 0 {
 		th.CodeSize = a.prefs.CodeFontSizeValue() / th.FontSize
+	} else {
+		th.CodeSize = prof.InlineSize
 	}
-	th.InlineCodeMargin = 0.22
-	th.CodePaddingX = 5
-	th.CodeRadius = 5.5
-	if key.InlineCode.Mode == codetheme.InlineModeApp && !key.InlineBorder {
-		if !p.HasSkin {
-			th.CodeBackground = p.Ink.Alpha(theme.Lerp(0.04, 0.07, p.DarkMix))
-		} else {
-			th.CodeBackground = softenSkinInlineCodeBg(p, th.CodeBackground)
-		}
-	}
-
-	sizes := [...]float32{20, 17.5, 15.5, 14.5, 14, 14}
-	tops := [...]float32{28, 24, 20, 16, 16, 16}
-	bottoms := [...]float32{10, 8, 6, 6, 6, 6}
 	for i := range th.Headings {
-		th.Headings[i] = markdown.HeadingStyle{
-			Size:       sizes[i] / referenceSize,
-			Weight:     th.StrongWeight,
-			Color:      p.Ink,
-			Top:        tops[i] / referenceSize,
-			Bottom:     bottoms[i] / referenceSize,
-			LineHeight: 1.4,
-		}
+		th.Headings[i].Weight = th.StrongWeight
+		th.Headings[i].LineHeight = 1.4
 	}
 	a.composer.MdTheme = &th
 	return &th
 }
 
-// bubbleMarkdownTheme 对齐旧 Plume .plume-user-bubble .markdown：继承气泡字号、紧行高（24/14）和满墨色。
+// bubbleMarkdownTheme 继承气泡字号、紧行高与满墨色，同时统一复用当前阅读排版的行内代码与代码块风格。
 func (a *view) bubbleMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.baseMarkdownTheme(p)
 	if a.composer.BubbleMDTheme != nil {
@@ -257,7 +317,7 @@ func (a *view) bubbleMarkdownTheme(p theme.Palette) *markdown.Theme {
 	return a.composer.BubbleMDTheme
 }
 
-// thinkingMarkdownTheme 对齐 Electron ThinkingBlock 展开后的 Markdown（text-label 带 1.5 行高 + text-ink-faint）。
+// thinkingMarkdownTheme 保持思考区轻柔字色与紧致行高，同时统一复用行内代码底色保护与排版契约。
 func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.baseMarkdownTheme(p)
 	if a.composer.ThinkingMDTheme != nil {
@@ -270,11 +330,6 @@ func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	th.Muted = p.InkFaint
 	th.Strong = p.InkMuted
 	th.QuoteText = p.InkFaint
-	th.CodeSize = 0.86
-	th.CodePaddingX = 5
-	th.CodeRadius = 5.5
-	th.InlineCodeMargin = 0.22
-	th.CodeBackground = p.Ink.Alpha(theme.Lerp(0.035, 0.06, p.DarkMix))
 	for i := range th.Headings {
 		th.Headings[i].Color = p.InkMuted
 	}
@@ -282,55 +337,24 @@ func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	return a.composer.ThinkingMDTheme
 }
 
-// softenSkinInlineCodeBg 收敛皮肤下偏重或冷灰的行内代码底色，兼容旧版已持久化的自定义皮肤副本。
-func softenSkinInlineCodeBg(p theme.Palette, bg s.Color) s.Color {
-	maxAlpha := theme.Lerp(0.06, 0.085, p.DarkMix)
-	if !bg.IsSet() || bg.A == 0 {
-		return p.Ink.Alpha(theme.Lerp(0.05, 0.075, p.DarkMix))
-	}
-	if bg.A < 255 {
-		curAlpha := float32(bg.A) / 255.0
-		if curAlpha <= maxAlpha {
-			return bg
-		}
-		// 中性冷灰（R==G==B）叠在暖色或彩色底上易显脏灰，收敛到当前前景同色系。
-		if bg.R == bg.G && bg.G == bg.B && (p.Ink.R != p.Ink.G || p.Ink.G != p.Ink.B) {
-			return p.Ink.Alpha(maxAlpha)
-		}
-		return s.RGBA(bg.R, bg.G, bg.B, maxAlpha)
-	}
-	return p.Shell.Mix(bg, theme.Lerp(0.45, 0.60, p.DarkMix))
-}
-
-// documentMarkdownTheme 对齐 Electron .markdown.markdown-document 变体（供计划面板与计划卡正文使用）。
+// documentMarkdownTheme 供计划面板与计划卡正文使用，继承行内代码、代码块与核心阅读排版风格。
 func (a *view) documentMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.baseMarkdownTheme(p)
 	if a.composer.DocumentMDTheme != nil {
 		return a.composer.DocumentMDTheme
 	}
-	const gap = 0.65
+	key := a.composer.MdThemeKey
+	prof := key.MarkdownProfile
 	th := *base
-	th.LineHeight = 1.625
 	th.Text = p.Shell.Mix(p.Ink, 0.90)
 	th.StrongWeight = 600
 	th.Strong = p.Ink
-	th.ItemSpacing = 0.25
-	th.ListIndent = 1.25
-	th.QuoteBar = th.Text.Alpha(0.35)
 	th.QuoteText = th.Text
-	th.CodeSize = 0.86
-	th.CodePaddingX = 5
-	th.CodeRadius = 5.5
-	th.InlineCodeMargin = 0.22
-	th.CodeBackground = p.Ink.Alpha(theme.Lerp(0.05, 0.075, p.DarkMix))
-
-	sizes := [6]float32{1.42857, 1.28571, 1.14286, 1, 1, 1}
-	tops := [6]float32{0.55, 0.6, 0.68, 0.78, 0.78, 0.78}
+	if prof.Params.QuoteTone == markdownstyle.QuoteNeutral {
+		th.QuoteBar = th.Text.Alpha(0.32)
+	}
 	for i := range th.Headings {
-		th.Headings[i].Size = sizes[i]
-		th.Headings[i].LineHeight = 1.3
-		th.Headings[i].Top = gap + tops[i]*sizes[i]
-		th.Headings[i].Bottom = gap
+		th.Headings[i].LineHeight = 1.32
 	}
 	a.composer.DocumentMDTheme = &th
 	return a.composer.DocumentMDTheme
@@ -344,12 +368,15 @@ func (a *view) buildDocumentMarkdown(key, text, docDir string) {
 	initTheme := a.documentMarkdownTheme(curP)
 	opts := &markdown.Options{
 		Theme:          func() *markdown.Theme { return initTheme },
-		WrapCode:       true,
+		WrapCode:       a.resolvedMarkdownProfile().Params.CodeWrap,
 		ShareSelection: true,
 	}
-	if theme.IsBound() {
+	if theme.IsBound() || markdownstyle.IsBound() {
 		opts.Theme = func() *markdown.Theme {
-			_ = a.signals.Watch(kit.DomainSettings)
+			if a.signals != nil {
+				_ = a.signals.Watch(kit.DomainSettings)
+			}
+			_ = a.watchMarkdownProfile()
 			return a.documentMarkdownTheme(pal.Get())
 		}
 	}

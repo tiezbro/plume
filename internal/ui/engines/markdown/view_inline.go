@@ -333,30 +333,33 @@ func (st *viewState) linkOf(el ui.Element, r *blockRow, row *pieceRow, isObject 
 			}
 			return t.Link
 		})
-		attrs := []style.Attr{style.TextColor(colFn)}
-		if st.th.LinkUnderline > 0 {
-			isFileChip := row.kind&pieceFileLink != 0
-			attrs = append(attrs,
-				style.Underline(true),
-				style.DecorationThickness(1), style.UnderlineOffset(3),
-				style.Dynamic(func() style.Attr {
-					linkCol := colFn()
-					restCol := linkCol.Alpha(st.th.LinkUnderline)
-					if isFileChip {
-						restCol = style.Transparent
-					}
-					return style.Of(
-						style.DecorationColor(restCol),
-						style.Hover(style.DecorationColor(linkCol)),
-						style.Focused(style.DecorationColor(linkCol)),
-					)
-				}),
-			)
-			if st.o.LinkTransition != nil {
-				attrs = append(attrs, ui.Animate(st.o.LinkTransition))
-			}
-		} else if st.th.LinkUnderline < 0 {
-			attrs = append(attrs, style.Underline(false), style.Hover(style.Underline(false)))
+		isFileChip := row.kind&pieceFileLink != 0
+		attrs := []style.Attr{
+			style.TextColor(colFn),
+			style.Dynamic(func() style.Attr {
+				st.watchTheme()
+				if st.th.LinkUnderline < 0 {
+					return style.Of(style.Underline(false), style.Hover(style.Underline(false)), style.Focused(style.Underline(false)))
+				}
+				if st.th.LinkUnderline == 0 && !st.th.LinkUnderlineHoverOnly {
+					return style.Attr{}
+				}
+				linkCol := colFn()
+				restCol := linkCol.Alpha(st.th.LinkUnderline)
+				if isFileChip || st.th.LinkUnderlineHoverOnly {
+					restCol = style.Transparent
+				}
+				return style.Of(
+					style.Underline(true),
+					style.DecorationThickness(1), style.UnderlineOffset(3),
+					style.DecorationColor(restCol),
+					style.Hover(style.DecorationColor(linkCol)),
+					style.Focused(style.DecorationColor(linkCol)),
+				)
+			}),
+		}
+		if st.o.LinkTransition != nil {
+			attrs = append(attrs, ui.Animate(st.o.LinkTransition))
 		}
 		el.Style(attrs...)
 	}

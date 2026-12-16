@@ -4,7 +4,10 @@ package updater
 import (
 	"context"
 	"image"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -195,8 +198,8 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	a.Host.Upd.SpeedBytesPerSec = 12.8 * 1024 * 1024
 	a.Signals.Notify(kit.DomainOverlays)
 	for _, tc := range []struct {
-		loc, btn string
-	}{{"zh-Hans", "取消"}, {"en", "Cancel"}} {
+		loc, btn, forbid string
+	}{{"zh-Hans", "关闭", "取消"}, {"en", "Close", "Cancel"}} {
 		tester.SetLocale(tc.loc)
 		tester.Frame()
 		wantLine := formatCompactTransferLine(96, a.Host.Upd.Downloaded, a.Host.Upd.Total, a.Host.Upd.SpeedBytesPerSec)
@@ -204,6 +207,9 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 		btnR, okBtn := tester.Find(tc.btn)
 		if !okMeta || !okBtn {
 			t.Fatalf("loc=%s 应同时渲染极限长进度 %q 与按钮 %q，texts=%q", tc.loc, wantLine, tc.btn, tester.Texts())
+		}
+		if tester.HasText(tc.forbid) {
+			t.Fatalf("loc=%s 下载中浮层不得再显示易误触的 %q 按钮，texts=%q", tc.loc, tc.forbid, tester.Texts())
 		}
 		if metaR.H > 22 {
 			t.Fatalf("loc=%s 进度文案不得换行：rect=%+v text=%q", tc.loc, metaR, wantLine)
@@ -215,15 +221,65 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
 
+	// 点击下载中浮层左侧「关闭」仅收起浮层，不得中断下载或清零进度。
+	dumpUpdPNG := func(name string) {
+		dir := os.Getenv("PLUME_DUMP_QA_DIR")
+		if dir == "" {
+			return
+		}
+		tester.Advance(time.Second)
+		_ = os.MkdirAll(dir, 0o755)
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		_ = png.Encode(f, tester.Image())
+	}
+	dumpUpdPNG("15_updater_downloading_close.png")
+	savedDownloaded := a.Host.Upd.Downloaded
+	if err := tester.Click("关闭"); err != nil {
+		t.Fatalf("点击「关闭」失败: %v", err)
+	}
+	drainUI()
+	tester.Frame()
+	if IsHeaderUpdatePopoverOpen(a) {
+		t.Fatalf("Downloading 态点击「关闭」后应收起浮层")
+	}
+	if a.Host.Upd.Status != state.UpdateDownloading || a.Host.Upd.Downloaded != savedDownloaded {
+		t.Fatalf("Downloading 态点击「关闭」不得中断下载：status=%v downloaded=%d", a.Host.Upd.Status, a.Host.Upd.Downloaded)
+	}
+	a.Host.Upd.HeaderPopoverOpen = true
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+
 	a.Host.Upd.Status = state.UpdatePaused
 	a.Host.Upd.Downloaded = 2 * 1024 * 1024
 	a.Host.Upd.Total = 4 * 1024 * 1024
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	assertNaturalPill("Paused-50%", "已暂停 50%", 68, 120)
-	if !tester.HasText("已暂停 · 50%") || !tester.HasText("继续") {
-		t.Fatalf("Paused 态浮层应显示紧凑已暂停文案与继续按钮，texts=%q", tester.Texts())
+	if !tester.HasText("已暂停 · 50%") || !tester.HasText("继续") || !tester.HasText("关闭") {
+		t.Fatalf("Paused 态浮层应显示紧凑已暂停文案、关闭与继续按钮，texts=%q", tester.Texts())
 	}
+	if tester.HasText("取消") {
+		t.Fatalf("Paused 态浮层不得再显示易误触的「取消」按钮，texts=%q", tester.Texts())
+	}
+	dumpUpdPNG("16_updater_paused_close.png")
+	if err := tester.Click("关闭"); err != nil {
+		t.Fatalf("点击「关闭」失败: %v", err)
+	}
+	drainUI()
+	tester.Frame()
+	if IsHeaderUpdatePopoverOpen(a) {
+		t.Fatalf("Paused 态点击「关闭」后应收起浮层")
+	}
+	if a.Host.Upd.Status != state.UpdatePaused || a.Host.Upd.Downloaded != 2*1024*1024 {
+		t.Fatalf("Paused 态点击「关闭」不得中断已暂停的下载：status=%v downloaded=%d", a.Host.Upd.Status, a.Host.Upd.Downloaded)
+	}
+	a.Host.Upd.HeaderPopoverOpen = true
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
 
 	a.Host.Upd.Status = state.UpdateReady
 	a.Signals.Notify(kit.DomainOverlays)

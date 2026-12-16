@@ -280,7 +280,7 @@ func DefaultCodeBlock(b *CodeBlockView) ui.Element {
 		style.Background(st.themeColor(func(t *Theme) style.Color { return t.CodeBlockBackground })),
 		style.BorderWidth(1),
 		style.BorderColor(st.themeColor(func(t *Theme) style.Color { return t.CodeBlockBorder })),
-		style.Radius(th.CodeBlockRadius), style.Overflow(style.Clip), style.AlignSelf(style.Stretch),
+		style.Radius(th.CodeBlockRadius), style.Overflow(style.Clip), style.AlignSelf(style.Stretch), style.Width(style.Fill),
 	).Role(ui.RoleGroup).Label(codeLabel(b.Language))
 	return box.Children(func() {
 		ui.Row().Style(style.Align(style.Center), style.Padding(th.Em(0.35), th.Em(0.4), 0, th.Em(th.CodeBlockPadding))).Children(func() {
@@ -364,19 +364,42 @@ func (b *CodeBlockView) BodyWithPadding(fontSize, padTop, padRight, padBottom, p
 }
 
 func (b *CodeBlockView) bodyEdges(fontSize, padTop, padRight, padBottom, padLeft float32, stretch bool) ui.Element {
-	st, th := b.st, &b.st.th
-	base := style.Of(
-		style.Font(th.CodeFont), style.FontSize(fontSize),
-		style.LineHeight(th.CodeLineHeight), style.LetterSpacing(0), style.TabSize(4),
-	)
-	if stretch {
-		base = style.Of(base, style.AlignSelf(style.Stretch))
-	} else {
-		base = style.Of(base, style.MinWidth(0), style.Shrink(1))
+	st := b.st
+	wrapMemo := ui.NewMemo(func() bool {
+		st.watchTheme()
+		if st.th.CodeWrapSet {
+			return st.th.CodeWrap
+		}
+		return st.o.WrapCode
+	})
+	makeBase := func() style.Attr {
+		th := &st.th
+		base := style.Of(
+			style.Font(th.CodeFont), style.FontSize(fontSize),
+			style.LineHeight(th.CodeLineHeight), style.LetterSpacing(0), style.TabSize(4),
+		)
+		if stretch {
+			return style.Of(base, style.AlignSelf(style.Stretch))
+		}
+		return style.Of(base, style.MinWidth(0), style.Shrink(1))
 	}
-	if st.o.WrapCode {
-		return ui.Column().Direction(ui.LeftToRight).Style(base).Children(func() {
-			ui.Column().Style(style.Padding(padTop, padRight, padBottom, padLeft), style.MinWidth(0)).Children(func() {
+	outer := ui.Box().Direction(ui.LeftToRight).Style(style.AlignSelf(style.Stretch), style.Width(style.Fill), style.MinWidth(0))
+	outer.Children(func() {
+		ui.DynamicOn(wrapMemo.Get, func(wrap bool) {
+			b.buildBodyInner(makeBase, padTop, padRight, padBottom, padLeft, wrap)
+		})
+	})
+	return outer
+}
+
+func (b *CodeBlockView) buildBodyInner(makeBase func() style.Attr, padTop, padRight, padBottom, padLeft float32, wrap bool) ui.Element {
+	st := b.st
+	if wrap {
+		return ui.Column().Direction(ui.LeftToRight).Style(style.Width(style.Fill), style.Dynamic(func() style.Attr {
+			st.watchTheme()
+			return makeBase()
+		})).Children(func() {
+			ui.Column().Style(style.Padding(padTop, padRight, padBottom, padLeft), style.MinWidth(0), style.Width(style.Fill)).Children(func() {
 				ui.For(b.cs.list, func(ch *codeChunk) *codeChunk { return ch }, func(ch *codeChunk) { st.note(ui.Spans(ch.spans), b.r, ch, 0) })
 			})
 		})
@@ -389,10 +412,14 @@ func (b *CodeBlockView) bodyEdges(fontSize, padTop, padRight, padBottom, padLeft
 	showLeftFade := ui.NewMemo(func() bool {
 		return scrollSt.X() > 2
 	})
-	wrap := ui.Box().Direction(ui.LeftToRight).Style(style.AlignSelf(style.Stretch), style.MinWidth(0))
-	return wrap.Children(func() {
+	boxWrap := ui.Box().Direction(ui.LeftToRight).Style(style.AlignSelf(style.Stretch), style.Width(style.Fill), style.MinWidth(0))
+	return boxWrap.Children(func() {
 		sc := ui.ScrollView().TrackScroll(scrollSt).Direction(ui.LeftToRight).Style(
-			style.Of(base, style.Width(style.Fill), style.Direction(style.Horizontal), style.Overflow(style.ScrollX)),
+			style.Width(style.Fill), style.Direction(style.Horizontal), style.Overflow(style.ScrollX),
+			style.Dynamic(func() style.Attr {
+				st.watchTheme()
+				return makeBase()
+			}),
 		)
 		overX := layout.AttachNativeHorizontalPhysics(sc, scrollSt, layout.NativeScrollHorizontalOptions{})
 		sc.Children(func() {

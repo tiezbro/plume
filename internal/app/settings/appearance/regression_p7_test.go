@@ -13,7 +13,6 @@ import (
 
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
-	"plume/internal/ui/tokens/codetheme"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -151,30 +150,12 @@ func TestP7AppearanceThemedBoxColorPickerNoRebuildAndInlineCodeFgSubtitle(t *tes
 	a.Signals.Notify(kit.DomainSettings)
 	tester.Frame()
 
-	// 3. 行内代码自定义前景色副标题应实时响应自动/自定义切换。
-	a.Prefs.InlineCodeMode = codetheme.InlineModeCustom
-	a.Prefs.InlineCodeLightBg = "#EFEFEF"
-	a.Prefs.InlineCodeLightFg = ""
-	a.Signals.Notify(kit.DomainSettings)
-	tester.Frame()
-	if !tester.HasText(m.SettingsInlineCodeFollowsBg()) {
-		t.Fatalf("自动前景色时应展示副标题 %q，texts=%q", m.SettingsInlineCodeFollowsBg(), tester.Texts())
+	// 3. 行内代码样式已收口至「阅读排版」，外观页应展示跳转入口且不再残留旧描边开关。
+	if !tester.HasText(m.SettingsAppearanceReadingEntryTitle()) || !tester.HasText(m.SettingsAppearanceReadingEntryAction()) {
+		t.Fatalf("外观页应展示阅读排版跳转入口，texts=%q", tester.Texts())
 	}
-
-	// 手动指定非自动前景色后副标题应立即消失。
-	a.Prefs.InlineCodeLightFg = "#FF00AA"
-	a.Signals.Notify(kit.DomainSettings)
-	tester.Frame()
-	if tester.HasText(m.SettingsInlineCodeFollowsBg()) {
-		t.Fatalf("指定自定义前景色后副标题 %q 应立即隐藏", m.SettingsInlineCodeFollowsBg())
-	}
-
-	// 清空自定义前景色恢复自动后副标题应立即恢复。
-	a.Prefs.InlineCodeLightFg = ""
-	a.Signals.Notify(kit.DomainSettings)
-	tester.Frame()
-	if !tester.HasText(m.SettingsInlineCodeFollowsBg()) {
-		t.Fatalf("恢复自动前景色后副标题 %q 应立即重新显示", m.SettingsInlineCodeFollowsBg())
+	if tester.HasText(m.SettingsInlineCodeBorderTitle()) {
+		t.Fatalf("外观页不应再残留已迁出的行内代码描边开关")
 	}
 
 	assertCleanSignals(t, tester)
@@ -243,12 +224,12 @@ func TestAppearanceMigratedStringsLocaleRoundTrip(t *testing.T) {
 
 	zhWanted := []string{
 		zh.SettingsPointerCursorTitle(), zh.SettingsPointerCursorDetail(),
-		zh.SettingsInlineCodeBorderTitle(), zh.SettingsInlineCodeBorderDetail(),
+		zh.SettingsAppearanceReadingEntryTitle(), zh.SettingsAppearanceReadingEntryAction(),
 		zh.SettingsCodeLetterSpacingTitle(), zh.SettingsCodeLetterSpacingDetail(),
 	}
 	enWanted := []string{
 		en.SettingsPointerCursorTitle(), en.SettingsPointerCursorDetail(),
-		en.SettingsInlineCodeBorderTitle(), en.SettingsInlineCodeBorderDetail(),
+		en.SettingsAppearanceReadingEntryTitle(), en.SettingsAppearanceReadingEntryAction(),
 		en.SettingsCodeLetterSpacingTitle(), en.SettingsCodeLetterSpacingDetail(),
 	}
 

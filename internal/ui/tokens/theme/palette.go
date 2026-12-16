@@ -16,50 +16,54 @@ const CornerRadius float32 = 10
 // Palette 汇总 Plume 全站语义色板、圆角梯度与当前明暗过渡态。
 // 本包高内聚管理色板、Oklab 插值、毛玻璃与过渡安全门面，零业务逻辑依赖。
 type Palette struct {
-	Dark            bool
-	DarkMix         float32 // 0.0 = 纯浅色，1.0 = 纯深色；明暗过渡期间在 (0, 1) 平滑推进
-	Animating       bool    // 明暗、强调色或对比度处于连续插值期时为 true
-	Reduced         bool    // 应用内三态「减少动态效果」最终生效状态（system/on/off）
-	Epoch           uint64  // 主题稳态世代号：每次主题切换收敛后递增，防止局部 AnimateColor 从旧主题色回闪
-	WindowBg        s.Color
-	WindowTint      s.Color
-	Shell           s.Color
-	Sidebar         s.Color
-	SidebarSurface  s.Color
-	Card            s.Color
-	CardHover       s.Color
-	Elevated        s.Color
-	Input           s.Color
-	Float           s.Color
-	Line            s.Color
-	LineSoft        s.Color
-	LineFloat       s.Color
-	Ink             s.Color
-	InkMuted        s.Color
-	InkFaint        s.Color
-	Icon            s.Color // 全局可交互图标统一默认色（更深沉清晰，悬停/按下统一提亮至 Ink）
-	IconMuted       s.Color // 次级装饰图标与折叠指示箭头默认色
-	Accent          s.Color
-	AccentDim       s.Color
-	OnAccent        s.Color
-	Violet          s.Color
-	Ok              s.Color
-	Warning         s.Color
-	Danger          s.Color
-	Chart2          s.Color
-	Chart3          s.Color
-	Chart5          s.Color
-	BubbleUserBg    s.Color
-	ComposerTray    s.Color
-	CodeBg          s.Color
-	CodeFg          s.Color
-	InlineCodeBg    s.Color
-	InlineCodeFg    s.Color
-	BackdropFrom    s.Color
-	BackdropTo      s.Color
-	BackdropAlpha   float32
-	HasSkin         bool
-	HasCustomColors bool
+	Dark               bool
+	DarkMix            float32 // 0.0 = 纯浅色，1.0 = 纯深色；明暗过渡期间在 (0, 1) 平滑推进
+	Animating          bool    // 明暗、强调色或对比度处于连续插值期时为 true
+	Reduced            bool    // 应用内三态「减少动态效果」最终生效状态（system/on/off）
+	Epoch              uint64  // 主题稳态世代号：每次主题切换收敛后递增，防止局部 AnimateColor 从旧主题色回闪
+	WindowBg           s.Color
+	WindowTint         s.Color
+	Shell              s.Color
+	Sidebar            s.Color
+	SidebarSurface     s.Color
+	Card               s.Color
+	CardHover          s.Color
+	Elevated           s.Color
+	Input              s.Color
+	Float              s.Color
+	Line               s.Color
+	LineSoft           s.Color
+	LineFloat          s.Color
+	Ink                s.Color
+	InkMuted           s.Color
+	InkFaint           s.Color
+	Icon               s.Color // 全局可交互图标统一默认色（更深沉清晰，悬停/按下统一提亮至 Ink）
+	IconMuted          s.Color // 次级装饰图标与折叠指示箭头默认色
+	Accent             s.Color
+	AccentDim          s.Color
+	OnAccent           s.Color
+	Violet             s.Color
+	Ok                 s.Color
+	Warning            s.Color
+	Danger             s.Color
+	Chart2             s.Color
+	Chart3             s.Color
+	Chart5             s.Color
+	BubbleUserBg       s.Color
+	ComposerTray       s.Color
+	CodeBg             s.Color
+	CodeFg             s.Color
+	InlineCodeBg       s.Color
+	InlineCodeFg       s.Color
+	InlineCodeRing     s.Color
+	SkinCodeSize       float32 // 皮肤可选推荐代码字号（0 表示未覆写）
+	SkinCodeLineHeight float32 // 皮肤可选推荐代码行高（0 表示未覆写）
+	SkinCodeTrackingEm float32 // 皮肤可选推荐代码字距（em）
+	BackdropFrom       s.Color
+	BackdropTo         s.Color
+	BackdropAlpha      float32
+	HasSkin            bool
+	HasCustomColors    bool
 
 	// 全站克制和谐圆角阶梯（宁克制不臃肿，半径随容器高度严格分层匹配）：
 	RXS     float32 // 6px：微标签、状态徽章、小角标、行内短条（禁用于卡片外框）
@@ -357,53 +361,57 @@ func Mix(from, to Palette, t float32) Palette {
 		bdTo = from.BackdropTo.MixOklab(to.BackdropTo, t)
 	}
 	return Palette{
-		Dark:           darkMix >= 0.5,
-		DarkMix:        darkMix,
-		WindowBg:       from.WindowBg.MixOklab(to.WindowBg, t),
-		WindowTint:     from.WindowTint.MixOklab(to.WindowTint, t),
-		Shell:          from.Shell.MixOklab(to.Shell, t),
-		Sidebar:        from.Sidebar.MixOklab(to.Sidebar, t),
-		SidebarSurface: from.SidebarSurface.MixOklab(to.SidebarSurface, t),
-		Card:           from.Card.MixOklab(to.Card, t),
-		CardHover:      from.CardHover.MixOklab(to.CardHover, t),
-		Elevated:       from.Elevated.MixOklab(to.Elevated, t),
-		Input:          from.Input.MixOklab(to.Input, t),
-		Float:          from.Float.MixOklab(to.Float, t),
-		Line:           from.Line.MixOklab(to.Line, t),
-		LineSoft:       from.LineSoft.MixOklab(to.LineSoft, t),
-		LineFloat:      from.LineFloat.MixOklab(to.LineFloat, t),
-		Ink:            from.Ink.MixOklab(to.Ink, t),
-		InkMuted:       from.InkMuted.MixOklab(to.InkMuted, t),
-		InkFaint:       from.InkFaint.MixOklab(to.InkFaint, t),
-		Icon:           from.Icon.MixOklab(to.Icon, t),
-		IconMuted:      from.IconMuted.MixOklab(to.IconMuted, t),
-		Accent:         from.Accent.MixOklab(to.Accent, t),
-		AccentDim:      from.AccentDim.MixOklab(to.AccentDim, t),
-		OnAccent:       from.OnAccent.MixOklab(to.OnAccent, t),
-		Violet:         from.Violet.MixOklab(to.Violet, t),
-		Ok:             from.Ok.MixOklab(to.Ok, t),
-		Warning:        from.Warning.MixOklab(to.Warning, t),
-		Danger:         from.Danger.MixOklab(to.Danger, t),
-		Chart2:         from.Chart2.MixOklab(to.Chart2, t),
-		Chart3:         from.Chart3.MixOklab(to.Chart3, t),
-		Chart5:         from.Chart5.MixOklab(to.Chart5, t),
-		BubbleUserBg:   from.BubbleUserBg.MixOklab(to.BubbleUserBg, t),
-		ComposerTray:   from.ComposerTray.MixOklab(to.ComposerTray, t),
-		CodeBg:         from.CodeBg.MixOklab(to.CodeBg, t),
-		CodeFg:         from.CodeFg.MixOklab(to.CodeFg, t),
-		InlineCodeBg:   from.InlineCodeBg.MixOklab(to.InlineCodeBg, t),
-		InlineCodeFg:   from.InlineCodeFg.MixOklab(to.InlineCodeFg, t),
-		BackdropFrom:   bdFrom,
-		BackdropTo:     bdTo,
-		BackdropAlpha:  bdAlpha,
-		HasSkin:        from.HasSkin || to.HasSkin,
-		RXS:            Lerp(from.RXS, to.RXS, t),
-		RSM:            Lerp(from.RSM, to.RSM, t),
-		RBtn:           Lerp(from.RBtn, to.RBtn, t),
-		RCard:          Lerp(from.RCard, to.RCard, t),
-		RDialog:        Lerp(from.RDialog, to.RDialog, t),
-		RBubble:        Lerp(from.RBubble, to.RBubble, t),
-		RPill:          Lerp(from.RPill, to.RPill, t),
+		Dark:               darkMix >= 0.5,
+		DarkMix:            darkMix,
+		WindowBg:           from.WindowBg.MixOklab(to.WindowBg, t),
+		WindowTint:         from.WindowTint.MixOklab(to.WindowTint, t),
+		Shell:              from.Shell.MixOklab(to.Shell, t),
+		Sidebar:            from.Sidebar.MixOklab(to.Sidebar, t),
+		SidebarSurface:     from.SidebarSurface.MixOklab(to.SidebarSurface, t),
+		Card:               from.Card.MixOklab(to.Card, t),
+		CardHover:          from.CardHover.MixOklab(to.CardHover, t),
+		Elevated:           from.Elevated.MixOklab(to.Elevated, t),
+		Input:              from.Input.MixOklab(to.Input, t),
+		Float:              from.Float.MixOklab(to.Float, t),
+		Line:               from.Line.MixOklab(to.Line, t),
+		LineSoft:           from.LineSoft.MixOklab(to.LineSoft, t),
+		LineFloat:          from.LineFloat.MixOklab(to.LineFloat, t),
+		Ink:                from.Ink.MixOklab(to.Ink, t),
+		InkMuted:           from.InkMuted.MixOklab(to.InkMuted, t),
+		InkFaint:           from.InkFaint.MixOklab(to.InkFaint, t),
+		Icon:               from.Icon.MixOklab(to.Icon, t),
+		IconMuted:          from.IconMuted.MixOklab(to.IconMuted, t),
+		Accent:             from.Accent.MixOklab(to.Accent, t),
+		AccentDim:          from.AccentDim.MixOklab(to.AccentDim, t),
+		OnAccent:           from.OnAccent.MixOklab(to.OnAccent, t),
+		Violet:             from.Violet.MixOklab(to.Violet, t),
+		Ok:                 from.Ok.MixOklab(to.Ok, t),
+		Warning:            from.Warning.MixOklab(to.Warning, t),
+		Danger:             from.Danger.MixOklab(to.Danger, t),
+		Chart2:             from.Chart2.MixOklab(to.Chart2, t),
+		Chart3:             from.Chart3.MixOklab(to.Chart3, t),
+		Chart5:             from.Chart5.MixOklab(to.Chart5, t),
+		BubbleUserBg:       from.BubbleUserBg.MixOklab(to.BubbleUserBg, t),
+		ComposerTray:       from.ComposerTray.MixOklab(to.ComposerTray, t),
+		CodeBg:             from.CodeBg.MixOklab(to.CodeBg, t),
+		CodeFg:             from.CodeFg.MixOklab(to.CodeFg, t),
+		InlineCodeBg:       from.InlineCodeBg.MixOklab(to.InlineCodeBg, t),
+		InlineCodeFg:       from.InlineCodeFg.MixOklab(to.InlineCodeFg, t),
+		InlineCodeRing:     from.InlineCodeRing.MixOklab(to.InlineCodeRing, t),
+		SkinCodeSize:       Lerp(from.SkinCodeSize, to.SkinCodeSize, t),
+		SkinCodeLineHeight: Lerp(from.SkinCodeLineHeight, to.SkinCodeLineHeight, t),
+		SkinCodeTrackingEm: Lerp(from.SkinCodeTrackingEm, to.SkinCodeTrackingEm, t),
+		BackdropFrom:       bdFrom,
+		BackdropTo:         bdTo,
+		BackdropAlpha:      bdAlpha,
+		HasSkin:            from.HasSkin || to.HasSkin,
+		RXS:                Lerp(from.RXS, to.RXS, t),
+		RSM:                Lerp(from.RSM, to.RSM, t),
+		RBtn:               Lerp(from.RBtn, to.RBtn, t),
+		RCard:              Lerp(from.RCard, to.RCard, t),
+		RDialog:            Lerp(from.RDialog, to.RDialog, t),
+		RBubble:            Lerp(from.RBubble, to.RBubble, t),
+		RPill:              Lerp(from.RPill, to.RPill, t),
 	}
 }
 

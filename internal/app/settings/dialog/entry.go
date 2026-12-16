@@ -15,6 +15,7 @@ import (
 	motionview "plume/internal/app/settings/dialog/motion"
 	persview "plume/internal/app/settings/dialog/personalization"
 	pluginsview "plume/internal/app/settings/dialog/plugins"
+	readingview "plume/internal/app/settings/dialog/reading"
 	searchset "plume/internal/app/settings/dialog/searchindex"
 	streamview "plume/internal/app/settings/dialog/streaming"
 	"plume/internal/app/settings/models"
@@ -87,6 +88,7 @@ type Host struct {
 	pluginsView     *pluginsview.State
 	streaming       *streamview.State
 	motion          *motionview.State
+	reading         *readingview.State
 }
 
 func (h *Host) orEmpty() *Host {
@@ -194,6 +196,16 @@ func (h *Host) motionState() *motionview.State {
 		h.motion = motionview.NewState()
 	}
 	return h.motion
+}
+
+func (h *Host) readingState() *readingview.State {
+	if h == nil {
+		return readingview.NewState()
+	}
+	if h.reading == nil {
+		h.reading = readingview.NewState()
+	}
+	return h.reading
 }
 
 type view struct {

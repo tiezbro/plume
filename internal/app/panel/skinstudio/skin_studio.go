@@ -16,7 +16,18 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-const aiSkinDesignPrompt = `请为 Plume 设计一套温和、清晰、适合长时间阅读的数据皮肤，优先考虑我在这条消息里补充的风格偏好。请使用 skin_studio_theme 工具，action="apply"，提供 name、base（light 或 dark）和完整的 12 色 colors，把它保存为新作品并立即应用，不要只在回复中输出 JSON。colors 必须含 bgRoot、bgMain、bgSidebar、bgElevated、bgHover、bgActive、textPrimary、textSecondary、textTertiary、accent、accentDim、border，所有值都用 #RRGGBB。textPrimary 和 textSecondary 对全部六种背景的对比度至少为 4.5:1，textTertiary 至少为 3:1。如需进一步细化卡片/输入框/浮层分层、半透明悬停与描边、状态色、代码与语法高亮或圆角，可通过可选的 tokens 覆盖对应 SkinToken。想让窗口外圈有渐变底纹时，可以再给 backdrop：from、to 两个 #RRGGBB，文字对 from、to 也要满足同样的对比度。`
+const aiSkinDesignPrompt = "请为 Plume 设计一套温和、清晰、适合长时间阅读的主题皮肤，优先考虑我在这条消息里补充的风格偏好。" +
+	"请使用 skin_studio_theme 工具，action=\"apply\"，提供 name、base（light 或 dark）和完整的 12 色 colors，" +
+	"把它保存为新作品并立即应用，不要只在回复中输出 JSON。" +
+	"colors 必须含 bgRoot、bgMain、bgSidebar、bgElevated、bgHover、bgActive、textPrimary、textSecondary、textTertiary、accent、accentDim、border，" +
+	"所有值都用 #RRGGBB。textPrimary 和 textSecondary 对全部六种背景的对比度至少为 4.5:1，textTertiary 至少为 3:1。" +
+	"如需进一步细化卡片/输入框/浮层分层、半透明悬停与描边、状态色、代码与行内代码（code-bg/code-fg/inline-code-bg/inline-code-fg/inline-code-ring，" +
+	"及可选 code-size/code-line-height/code-tracking）或圆角，可通过可选的 tokens 覆盖对应 SkinToken。" +
+	"请注意代码区与行内代码在叠加到主画布后的合成对比度同样必须 >= 4.5:1；暖色或彩色画布上的 inline-code-bg " +
+	"建议基于 var(--plume-ink) 取极淡透明度（浅色约 4%–6%、深色约 6%–8%），避免生硬发脏的冷灰块。" +
+	"如需为皮肤搭配推荐的阅读排版，可附带可选的 markdown 对象（preset 取 airy/codex/minimal/compact，" +
+	"可选 inlineStyle、inlineTintPct、codeStyle、lineHeightPct；仅在用户主动选择跟随皮肤时生效）。" +
+	"想让窗口外圈有渐变底纹时，可以再给 backdrop：from、to 两个 #RRGGBB，文字对 from、to 也要满足同样的对比度。"
 
 func (a *view) initSkinStudio() {
 	st := skinstudio.NewStore(a.dataDir, nil)
@@ -283,38 +294,45 @@ func buildThemeSkinOverrideFromSkin(id string, skin skinstudio.Skin) theme.SkinO
 		return s.Color{}
 	}
 	ov := theme.SkinOverride{
-		Key:           id,
-		Dark:          skin.Base == "dark",
-		WindowBg:      col("root"),
-		WindowTint:    col("window-tint"),
-		Shell:         col("shell"),
-		Sidebar:       col("sidebar"),
-		Card:          col("card"),
-		CardHover:     col("card-hover"),
-		Elevated:      col("elevated"),
-		Input:         col("input"),
-		Float:         col("float"),
-		Line:          col("line"),
-		LineSoft:      col("line-soft"),
-		LineFloat:     col("line-float"),
-		Ink:           col("ink"),
-		InkMuted:      col("ink-muted"),
-		InkFaint:      col("ink-faint"),
-		Accent:        col("accent"),
-		AccentDim:     col("accent-dim"),
-		OnAccent:      col("on-accent"),
-		Violet:        col("violet"),
-		Ok:            col("ok"),
-		Warning:       col("warning"),
-		Danger:        col("danger"),
-		CodeBg:        col("code-bg"),
-		CodeFg:        col("code-fg"),
-		InlineCodeBg:  col("inline-code-bg"),
-		InlineCodeFg:  col("inline-code-fg"),
-		HasRadiusBtn:  res.HasRadiusBtn,
-		RadiusBtn:     res.RadiusBtn,
-		HasRadiusCard: res.HasRadiusPan,
-		RadiusCard:    res.RadiusPanel,
+		Key:               id,
+		Dark:              skin.Base == "dark",
+		WindowBg:          col("root"),
+		WindowTint:        col("window-tint"),
+		Shell:             col("shell"),
+		Sidebar:           col("sidebar"),
+		Card:              col("card"),
+		CardHover:         col("card-hover"),
+		Elevated:          col("elevated"),
+		Input:             col("input"),
+		Float:             col("float"),
+		Line:              col("line"),
+		LineSoft:          col("line-soft"),
+		LineFloat:         col("line-float"),
+		Ink:               col("ink"),
+		InkMuted:          col("ink-muted"),
+		InkFaint:          col("ink-faint"),
+		Accent:            col("accent"),
+		AccentDim:         col("accent-dim"),
+		OnAccent:          col("on-accent"),
+		Violet:            col("violet"),
+		Ok:                col("ok"),
+		Warning:           col("warning"),
+		Danger:            col("danger"),
+		CodeBg:            col("code-bg"),
+		CodeFg:            col("code-fg"),
+		InlineCodeBg:      col("inline-code-bg"),
+		InlineCodeFg:      col("inline-code-fg"),
+		InlineCodeRing:    col("inline-code-ring"),
+		HasCodeSize:       res.HasCodeSize,
+		CodeSize:          res.CodeSize,
+		HasCodeLineHeight: res.HasCodeLineHeight,
+		CodeLineHeight:    res.CodeLineHeight,
+		HasCodeTracking:   res.HasCodeTracking,
+		CodeTrackingEm:    res.CodeTrackingEm,
+		HasRadiusBtn:      res.HasRadiusBtn,
+		RadiusBtn:         res.RadiusBtn,
+		HasRadiusCard:     res.HasRadiusPan,
+		RadiusCard:        res.RadiusPanel,
 	}
 	if skin.Backdrop != nil {
 		ov.HasBackdrop = true
