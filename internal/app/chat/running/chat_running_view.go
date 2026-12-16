@@ -489,41 +489,21 @@ func (a *view) renderRunningActiveRow(
 				return "↓ " + kit.FormatTokens(max(1, int(math.Round(float64(tokensAnim.Get()))))) + " tokens"
 			}),
 		)
-		anim.PlumeReadout(
-			paneScopedKey(cp, "run-rate"),
-			func() bool { return budgetMemo.Get().showRate && snapMemo.Get().showRate && rateAnim.Get() >= 0.05 },
-			true,
-			sep,
-			reduced,
-			readoutText(func() string { return fmt.Sprintf("%.1f tok/s", rateAnim.Get()) }),
-		)
-		anim.PlumeReadout(
-			paneScopedKey(cp, "run-trace"),
-			func() bool { return budgetMemo.Get().showTrace && snapMemo.Get().showTrace },
-			true,
-			sep,
-			reduced,
-			func() {
-				anim.DrawStreamTrace(func() []anim.TextArrival { return snapMemo.Get().arrivals }, curPal.Accent, reduced)
-			},
-		)
-		anim.PlumeReadout(
-			paneScopedKey(cp, "run-stage"),
-			func() bool { return budgetMemo.Get().showStage && snapMemo.Get().statusText != "" },
-			true,
-			sep,
-			reduced,
-			func() {
-				ui.Show(func() bool { return statusMemo.Get().text != "" }, func() {
-					anim.PlumeRollText(
-						paneScopedKey(cp, fmt.Sprintf("run-stage-%d", turnKey)),
-						func() string { return statusMemo.Get().key },
-						func() string { return statusMemo.Get().text },
-						13, stageBaseCol, stageLitCol, true, reduced,
-					)
-				})
-			},
-		)
+		renderRunningTail(runningTailSpec{
+			cp:           cp,
+			turnKey:      turnKey,
+			reduced:      reduced,
+			readRed:      readRed,
+			accent:       curPal.Accent,
+			sep:          sep,
+			readoutText:  readoutText,
+			snapMemo:     snapMemo,
+			budgetMemo:   budgetMemo,
+			statusMemo:   statusMemo,
+			rateAnim:     rateAnim,
+			stageBaseCol: stageBaseCol,
+			stageLitCol:  stageLitCol,
+		})
 	})
 }
 
