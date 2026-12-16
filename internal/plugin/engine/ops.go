@@ -189,7 +189,11 @@ func BuildUsage(res pluginapi.EngineTurnResult) *llm.Usage {
 
 // PersistTurnStop 将非正常终态停机原因写回会话元数据。
 func PersistTurnStop(ctx context.Context, store *session.Store, sessionID string, reason session.TurnStopReason, errMsg string) session.TurnStop {
-	st := session.TurnStop{Reason: reason, Error: errMsg}
+	return PersistTurnStopRecord(ctx, store, sessionID, session.TurnStop{Reason: reason, Error: errMsg})
+}
+
+// PersistTurnStopRecord 将完整的停机记录（含 PreStart 标志）写回会话元数据。
+func PersistTurnStopRecord(ctx context.Context, store *session.Store, sessionID string, st session.TurnStop) session.TurnStop {
 	if store != nil && sessionID != "" {
 		// 停机标记落盘失败仍通过 TurnResult 返回给内存视图。
 		_ = store.SetTurnStop(context.WithoutCancel(ctx), sessionID, &st)
