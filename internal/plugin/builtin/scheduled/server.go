@@ -32,6 +32,7 @@ type scheduledService struct {
 	host                *pluginsdk.Host
 	locale              string
 	tasks               []pluginapi.ScheduledTask
+	snapshotLoaded      bool
 	hostSessionStatuses map[string]pluginapi.ScheduledTaskSessionStatus
 	unseenCount         int
 	serverNowMs         int64
@@ -149,15 +150,15 @@ func (s *scheduledService) handleStarted(ctx context.Context, host *pluginsdk.Ho
 		defer close(s.readyCh)
 
 		targetHost := s.bindHost(host)
-		// 启动期拉取快照以初始化已存在失败指纹并首推轻槽位与页面角标；能力未就绪时回落空列表不阻塞启动。
+		// 启动期拉取快照以初始化已存在失败指纹并首推轻槽位与页面角标；能力未就绪时保留未加载态不阻塞启动。
 		tasks, unseen, nowMs, statuses, err := s.fetchTasks(ctx, targetHost)
-		if err != nil {
-			tasks = nil
-			unseen = 0
-			nowMs = s.now().UnixMilli()
-			statuses = nil
+		if err == nil {
+			_, _ = s.replaceSnapshot(tasks, unseen, nowMs, statuses, true, true)
+		} else {
+			s.mu.Lock()
+			s.serverNowMs = s.now().UnixMilli()
+			s.mu.Unlock()
 		}
-		_, _ = s.replaceSnapshot(tasks, unseen, nowMs, statuses, true, true)
 		_ = s.syncNativeUIAndBadge(ctx, targetHost, false)
 	})
 }
@@ -180,7 +181,7 @@ func (s *scheduledService) handleUIMount(ctx context.Context, req pluginapi.UIMo
 			return err
 		}
 		if changed {
-			s.notifyMountedPagesChanged(ctx, targetHost)
+			s.notifyMountedPagesChanged(ctx, targetHost, "")
 		}
 		return nil
 	case pluginapi.UISlotPage:
@@ -316,32 +317,15 @@ func (s *scheduledService) handleAlertLookAction(ctx context.Context, host *plug
 	s.focusTaskID = focusID
 	s.mu.Unlock()
 
-	if err := s.markAllSeenAndSync(ctx, host, focusID != ""); err != nil {
+	if _, _, err := s.markAllSeenAndSync(ctx, host, focusID != "", ""); err != nil {
 		return err
 	}
 	return s.openScheduledPage(ctx, host, gestureToken, focusID)
 }
 
 func (s *scheduledService) handleMarkAllSeenAction(ctx context.Context, host *pluginsdk.Host) error {
-	return s.markAllSeenAndSync(ctx, host, false)
-}
-
-func (s *scheduledService) markAllSeenAndSync(ctx context.Context, host *pluginsdk.Host, forceNotify bool) error {
-	if host == nil {
-		return pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
-	}
-	res, err := host.Wakeups().SaveTask(ctx, pluginapi.ScheduledTaskSaveRequest{MarkAllSeen: true})
-	if err != nil {
-		return err
-	}
-	_, changed, err := s.refreshAndSync(ctx, host, false)
-	if err != nil {
-		return err
-	}
-	if forceNotify || res.MarkedCount > 0 || changed {
-		s.notifyMountedPagesChanged(ctx, host)
-	}
-	return nil
+	_, _, err := s.markAllSeenAndSync(ctx, host, false, "")
+	return err
 }
 
 func (s *scheduledService) handleHookEvent(ctx context.Context, ev pluginapi.HookEvent) error {
@@ -371,23 +355,9 @@ func (s *scheduledService) handleLifecycleEvent(ctx context.Context, eventName, 
 		return nil
 	}
 
-	// 用户直接打开失败任务的关联会话时，同步将该条任务的未查看失败标为已查看。
-	markedAny := false
+	// 用户打开会话时仅针对本地快照已记录的未查看失败任务原地标已读，不触发全量 ListTasks。
 	if eventName == string(pluginapi.EventSessionOpened) {
-		if sid := strings.TrimSpace(sessionID); sid != "" {
-			if tasks, _, _, _, err := s.fetchTasks(ctx, targetHost); err == nil {
-				for _, item := range tasks {
-					if item.UnseenFailure && strings.TrimSpace(item.LastSessionID) == sid {
-						if res, err := targetHost.Wakeups().SaveTask(ctx, pluginapi.ScheduledTaskSaveRequest{
-							Task:     pluginapi.ScheduledTask{ID: item.ID},
-							MarkSeen: true,
-						}); err == nil && res.MarkedCount > 0 {
-							markedAny = true
-						}
-					}
-				}
-			}
-		}
+		return s.handleSessionOpenedMarkSeen(ctx, targetHost, sessionID)
 	}
 
 	notifyNewFailures := eventName == string(pluginapi.EventTurnFinished)
@@ -395,8 +365,8 @@ func (s *scheduledService) handleLifecycleEvent(ctx context.Context, eventName, 
 	if err != nil {
 		return err
 	}
-	if markedAny || changed || eventName == string(pluginapi.EventSessionDeleted) {
-		s.notifyMountedPagesChanged(ctx, targetHost)
+	if changed || eventName == string(pluginapi.EventSessionDeleted) {
+		s.notifyMountedPagesChanged(ctx, targetHost, "")
 	}
 	return nil
 }
@@ -422,7 +392,7 @@ func (s *scheduledService) runCheckDue(ctx context.Context, host *pluginsdk.Host
 		return pluginapi.ScheduledTaskCheckDueResponse{}, err
 	}
 	if res.Triggered > 0 || changed {
-		s.notifyMountedPagesChanged(ctx, host)
+		s.notifyMountedPagesChanged(ctx, host, "")
 	}
 	if notify {
 		txt := textsForLocale(s.currentLocale(host))
@@ -499,6 +469,7 @@ func (s *scheduledService) replaceSnapshot(
 	cp := make([]pluginapi.ScheduledTask, len(tasks))
 	copy(cp, tasks)
 	s.tasks = cp
+	s.snapshotLoaded = true
 	s.unseenCount = unseen
 	s.serverNowMs = nowMs
 	if updateHostStatuses {

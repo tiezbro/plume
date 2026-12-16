@@ -560,76 +560,28 @@ func (a *app) pickUsageExportDir(done func(string, error)) {
 	}
 }
 
-func (a *app) scheduledSessionLiveStateOnUI(sid string) (running, waiting bool) {
+func (a *app) isScheduledSessionTracked(sid string) bool {
 	if a == nil || sid == "" {
+		return false
+	}
+	_, tracked := a.scheduledRunning.Load(sid)
+	return tracked
+}
+
+func (a *app) scheduledSessionLiveStateOnUI(sid string) (running, waiting bool) {
+	if a == nil {
 		return false, false
 	}
-	hasApproval := func(target string) bool {
-		return chattools.HasPendingApprovalForSession(&a.App, target) || slices.ContainsFunc(a.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool {
-			return pa != nil && (pa.Req.SessionID == target || (pa.HumanReq != nil && pa.HumanReq.SessionID == target))
-		})
-	}
-	waiting, running = hasApproval(sid), a.IsRunning(sid)
-	for _, s := range a.Sessions {
-		if s.ParentSessionID == sid && strings.TrimSpace(s.Owner) == "plume.subagents" {
-			_, tracked := a.scheduledRunning.Load(s.ID)
-			waiting, running = waiting || hasApproval(s.ID), running || a.IsRunning(s.ID) || tracked
-		}
-	}
-	if running || waiting {
-		return running, waiting
-	}
-	if a.RT != nil && a.RT.Collab != nil {
-		if ct := a.RT.Collab.ChildTasks(); ct != nil {
-			if cnt, _ := ct.PendingSummary(sid); cnt > 0 {
-				return true, false
-			}
-		}
-		if a.RT.Collab.Waiters != nil {
-			if cnt, _ := a.RT.Collab.Waiters.PendingSummary(sid); cnt > 0 {
-				return true, false
-			}
-		}
-	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil {
-		for _, job := range a.RT.Ext.BgJobs.List(sid) {
-			st := strings.ToLower(strings.TrimSpace(string(job.Status)))
-			if job.FinishedAt == nil && (st == "running" || st == "stopping") &&
-				!job.Standing && !strings.EqualFold(strings.TrimSpace(string(job.Kind)), "monitor") &&
-				len(job.Advertised) == 0 && !strings.Contains(strings.ToLower(job.Command), "schedule_wakeup") {
-				return true, false
-			}
-		}
-	}
-	return false, false
+	return sessionctl.ScheduledSessionLiveStateOnUI(&a.App, a.isScheduledSessionTracked, sid)
 }
 
 func (a *app) inspectScheduledTaskSessions(ctx context.Context, sessionIDs []string) map[string]pluginapi.ScheduledTaskSessionStatus {
-	if a == nil || a.RT == nil || len(sessionIDs) == 0 {
+	if a == nil {
 		return nil
 	}
-	out := make(map[string]pluginapi.ScheduledTaskSessionStatus, len(sessionIDs))
-	for _, sid := range sessionIDs {
-		_, tracked := a.scheduledRunning.Load(sid)
-		exists := false
-		if a.RT.Data != nil && a.RT.Data.Store != nil {
-			_, err := a.RT.Data.Store.Get(ctx, sid)
-			exists = err == nil
-		}
-		out[sid] = pluginapi.ScheduledTaskSessionStatus{Exists: exists, Running: tracked}
-	}
-	_ = a.RT.CallUI(ctx, func() {
-		for _, sid := range sessionIDs {
-			st := out[sid]
-			_, found := a.FindSession(sid)
-			running, waiting := a.scheduledSessionLiveStateOnUI(sid)
-			st.Exists = st.Exists || found || (a.Views != nil && a.Views[sid] != nil)
-			st.Running = st.Running || running
-			st.WaitingApproval = waiting
-			out[sid] = st
-		}
+	return sessionctl.InspectScheduledSessions(ctx, &a.App, a.isScheduledSessionTracked, sessionIDs, func(err error) {
+		logCollabErr("scheduled inspect sessions", "", err)
 	})
-	return out
 }
 
 func (a *app) runAsyncUI(bg func() func()) bool {

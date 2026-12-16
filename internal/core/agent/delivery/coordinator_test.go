@@ -293,3 +293,38 @@ func TestCoordinatorTasksAndOnSessionTruncated(t *testing.T) {
 		t.Fatalf("OnSessionDeleted 应清除 TaskLedger 中父会话关联记录，got=%d", len(got))
 	}
 }
+
+func TestCoordinatorActiveParentIDs(t *testing.T) {
+	coord := NewCoordinator(CoordinatorOptions{})
+	t.Cleanup(coord.Close)
+
+	if got := coord.ActiveParentIDs(); len(got) != 0 {
+		t.Fatalf("empty coordinator ActiveParentIDs = %v, want empty", got)
+	}
+
+	coord.ChildTasks().Enqueue(ChildTask{ID: "ct-run", ParentID: "p-child-run", ChildID: "c1", Status: ChildTaskRunning})
+	coord.ChildTasks().Enqueue(ChildTask{ID: "ct-done", ParentID: "p-child-done", ChildID: "c2", Status: ChildTaskDone})
+
+	coord.Tasks().Upsert(TaskRecord{
+		ID: "tl-active", ParentSessionID: "p-ledger-active", Origin: TaskOriginLocal, State: TaskQueued,
+	})
+	coord.Tasks().Upsert(TaskRecord{
+		ID: "tl-native", ParentSessionID: "p-native-only", Origin: TaskOriginProviderNative, State: TaskRunning,
+	})
+	coord.Tasks().Upsert(TaskRecord{
+		ID: "tl-done", ParentSessionID: "p-ledger-done", Origin: TaskOriginLocal, State: TaskDone,
+	})
+
+	got := coord.ActiveParentIDs()
+	if _, ok := got["p-child-run"]; !ok {
+		t.Fatalf("expected p-child-run in ActiveParentIDs, got %v", got)
+	}
+	if _, ok := got["p-ledger-active"]; !ok {
+		t.Fatalf("expected p-ledger-active in ActiveParentIDs, got %v", got)
+	}
+	for _, excluded := range []string{"p-child-done", "p-native-only", "p-ledger-done"} {
+		if _, ok := got[excluded]; ok {
+			t.Fatalf("parent %s should not be active in %v", excluded, got)
+		}
+	}
+}

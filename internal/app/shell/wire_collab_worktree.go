@@ -371,7 +371,7 @@ func (a *app) onCollabWorktreeTurnFinished(pluginRT *pluginruntime.Runtime, sid,
 	}
 }
 
-func (a *app) onCollabWorktreeSessionOpened(pluginRT *pluginruntime.Runtime, sid string) {
+func (a *app) onCollabWorktreeSessionOpened(_ *pluginruntime.Runtime, sid string) {
 	if a == nil || a.RT == nil || sid == "" {
 		return
 	}
@@ -388,7 +388,7 @@ func (a *app) onCollabWorktreeSessionOpened(pluginRT *pluginruntime.Runtime, sid
 			}
 		}
 		if marked {
-			a.notifyAndSyncScheduled(pluginRT, "")
+			a.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar)
 		}
 	}
 }
@@ -622,17 +622,16 @@ func (a *app) scheduledNotificationItems(m locales.Messages) []stateplugins.Noti
 				_, err := a.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{Task: pluginapi.ScheduledTask{ID: task.ID}, MarkSeen: true})
 				logCollabErr("scheduled notify mark seen", task.ID, err)
 				a.MainWindow().NotifyOpen = false
-				focusID := ""
 				if targetSID := strings.TrimSpace(task.LastSessionID); targetSID != "" {
 					a.sessions.OpenSession(targetSID)
+					a.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar)
 				} else {
-					focusID = task.ID
 					a.CloseSettings()
 					a.MainWindow().CmdK.Open = false
 					a.MainWindow().CloseTransientPopovers()
 					a.openRailPage(scheduledRailPageKey)
+					a.notifyAndSyncScheduled(a.pluginRT.Load(), task.ID)
 				}
-				a.notifyAndSyncScheduled(a.pluginRT.Load(), focusID)
 			},
 		})
 	}

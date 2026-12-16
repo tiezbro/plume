@@ -24,7 +24,15 @@ type fakeWakeupsBackend struct {
 	tasks           map[string]pluginapi.ScheduledTask
 	sessionStatuses map[string]pluginapi.ScheduledTaskSessionStatus
 	order           []string
+	listCalls       int
+	failNextLists   int
 	onCall          chan string
+}
+
+func (b *fakeWakeupsBackend) listCallCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.listCalls
 }
 
 func newFakeWakeupsBackend(now time.Time, initial ...pluginapi.ScheduledTask) *fakeWakeupsBackend {
@@ -78,6 +86,11 @@ func (b *fakeWakeupsBackend) handle(_ context.Context, req pluginapi.CapabilityR
 
 	switch req.Action {
 	case pluginapi.WakeupActionList:
+		b.listCalls++
+		if b.failNextLists > 0 {
+			b.failNextLists--
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "injected startup list failure")
+		}
 		var in pluginapi.ScheduledTaskListRequest
 		if err := json.Unmarshal(req.Payload, &in); err != nil || in.Scope != pluginapi.WakeupScopeTasks {
 			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "list requires scope=tasks")

@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -21,36 +20,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/infra/storage/jsonstore"
 )
-
-// ScheduledTimerStopper 抽象可停止的延迟定时器句柄，便于单测注入虚拟时钟零等待触发。
-type ScheduledTimerStopper interface{ Stop() bool }
-
-// ScheduledTurnHost 抽象宿主执行定时唤醒任务、判断会话忙碌态与通知变更所需的最小契约。
-type ScheduledTurnHost interface {
-	IsSessionBusy(ctx context.Context, sessionID string) bool
-	LaunchScheduledTask(ctx context.Context, task pluginapi.ScheduledTask) (sessionID, agentID string, err error)
-	OnTasksChanged()
-}
-
-// ScheduledSchedulerOptions 配置 ScheduledTaskScheduler 的时钟、扫描周期、启动补跑延迟、新建环境捕获与实时会话态探测。
-type ScheduledSchedulerOptions struct {
-	Clock               func() time.Time
-	TickInterval        time.Duration
-	StartupCatchupDelay time.Duration
-	AfterFunc           func(d time.Duration, fn func()) ScheduledTimerStopper
-	TickCh              <-chan time.Time
-	OnCheckDone         func(int)
-	CaptureNewTaskEnv   func() (projectID, cwd, agentID string)
-	InspectTaskSessions func(ctx context.Context, sessionIDs []string) map[string]pluginapi.ScheduledTaskSessionStatus
-}
-
-// ScheduledTasksStorePath 返回持久化定时任务文件的规范路径（<dataDir>/plugins/plume.scheduled/tasks.json）。
-func ScheduledTasksStorePath(dataDir string) string {
-	if dir := strings.TrimSpace(dataDir); dir != "" {
-		return filepath.Join(filepath.Clean(dir), "plugins", ScheduledPluginID, "tasks.json")
-	}
-	return ""
-}
 
 // ScheduledTaskStore 并发安全地管理持久化定时任务，经 jsonstore 原子落盘并在写盘失败时回滚内存。
 type ScheduledTaskStore struct {
@@ -118,15 +87,23 @@ func (s *ScheduledTaskStore) Get(id string) (pluginapi.ScheduledTask, bool) {
 
 // UnseenFailures 返回所有存在未查看失败的任务（按最近运行时间倒序、ID 升序排列）。
 func (s *ScheduledTaskStore) UnseenFailures() []pluginapi.ScheduledTask {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	now := s.clock()
 	var out []pluginapi.ScheduledTask
-	for _, t := range s.ListTasks() {
+	for _, t := range s.tasks {
 		if t.UnseenFailure {
-			out = append(out, t)
+			out = append(out, withScheduledNextRunAt(t, now))
 		}
 	}
-	slices.SortStableFunc(out, func(a, b pluginapi.ScheduledTask) int {
-		return cmp.Or(cmp.Compare(b.LastRunAt, a.LastRunAt), cmp.Compare(a.ID, b.ID))
-	})
+	s.mu.RUnlock()
+	if len(out) > 1 {
+		slices.SortStableFunc(out, func(a, b pluginapi.ScheduledTask) int {
+			return cmp.Or(cmp.Compare(b.LastRunAt, a.LastRunAt), cmp.Compare(a.ID, b.ID))
+		})
+	}
 	return out
 }
 
@@ -461,10 +438,13 @@ func (s *ScheduledTaskScheduler) InspectTaskSessions(ctx context.Context, tasks 
 	if s == nil || s.opts.InspectTaskSessions == nil || len(tasks) == 0 {
 		return nil
 	}
-	ids := make([]string, 0, len(tasks))
+	ids, seen := make([]string, 0, len(tasks)), make(map[string]struct{}, len(tasks))
 	for _, t := range tasks {
-		if sid := strings.TrimSpace(t.LastSessionID); sid != "" && !slices.Contains(ids, sid) {
-			ids = append(ids, sid)
+		if sid := strings.TrimSpace(t.LastSessionID); sid != "" {
+			if _, dup := seen[sid]; !dup {
+				seen[sid] = struct{}{}
+				ids = append(ids, sid)
+			}
 		}
 	}
 	if len(ids) == 0 {

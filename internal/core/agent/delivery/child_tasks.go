@@ -282,6 +282,26 @@ func (t *ChildTaskTracker) PendingSummary(parentID string) (int, string) {
 	return count, strings.Join(titles, ", ")
 }
 
+// ActiveParentIDs 单次加锁返回当前存在排队或运行中子任务的父会话 ID 集合；无活跃项时返回 nil。
+func (t *ChildTaskTracker) ActiveParentIDs() map[string]struct{} {
+	if t == nil {
+		return nil
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	var parents map[string]struct{}
+	for _, task := range t.byID {
+		if task.ParentID == "" || task.Status.IsTerminal() {
+			continue
+		}
+		if parents == nil {
+			parents = make(map[string]struct{})
+		}
+		parents[task.ParentID] = struct{}{}
+	}
+	return parents
+}
+
 // ForgetSession 清理与指定会话（作为父会话或子会话）关联的全部子任务记录。
 func (t *ChildTaskTracker) ForgetSession(sessionID string) {
 	if t == nil || sessionID == "" {

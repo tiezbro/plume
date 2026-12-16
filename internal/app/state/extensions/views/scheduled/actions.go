@@ -436,8 +436,13 @@ func (st *pageState) openTaskSession(taskID, sessionID string) {
 			st.errorBannerSig.Set(err.Error())
 			return
 		}
-		if cur, ok := st.taskByID(taskID); ok && cur.UnseenFailure {
-			st.loadTasks(false)
+		for i := range st.tasks {
+			if st.tasks[i].ID == taskID && st.tasks[i].UnseenFailure {
+				st.tasks[i].UnseenFailure = false
+				st.saveCacheSnapshot()
+				st.dataRevSig.Set(st.dataRevSig.Peek() + 1)
+				break
+			}
 		}
 	})
 }

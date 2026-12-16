@@ -263,3 +263,232 @@ func TestScheduledListNeverTriggersChangedNotificationLoop(t *testing.T) {
 		t.Fatalf("scheduled.list 读取本身严禁触发 scheduled.changed（防刷新死循环），got=%d (%+v)", len(evs), evs)
 	}
 }
+
+func TestOpenSessionAndMarkSeenAvoidRedundantListReads(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 6, 10, 9, 30, 0, 0, loc)
+	fail1 := pluginapi.ScheduledTask{
+		ID:            "t-fail-1",
+		Name:          "失败巡检一",
+		Prompt:        "check",
+		Enabled:       true,
+		Kind:          pluginapi.ScheduledTaskKindDaily,
+		DailyTime:     "09:00",
+		LastRunAt:     now.Add(-2 * time.Minute).UnixMilli(),
+		LastSessionID: "sess-shared-fail",
+		LastStatus:    pluginapi.ScheduledTaskStatusFailed,
+		LastError:     "exit 1",
+		UnseenFailure: true,
+	}
+	fail2 := pluginapi.ScheduledTask{
+		ID:              "t-fail-2",
+		Name:            "失败巡检二",
+		Prompt:          "check",
+		Enabled:         true,
+		Kind:            pluginapi.ScheduledTaskKindInterval,
+		IntervalMinutes: 30,
+		LastRunAt:       now.Add(-time.Minute).UnixMilli(),
+		LastSessionID:   "sess-shared-fail",
+		LastStatus:      pluginapi.ScheduledTaskStatusFailed,
+		LastError:       "exit 2",
+		UnseenFailure:   true,
+	}
+	okTask := pluginapi.ScheduledTask{
+		ID:            "t-ok-1",
+		Name:          "正常巡检",
+		Prompt:        "check",
+		Enabled:       true,
+		Kind:          pluginapi.ScheduledTaskKindDaily,
+		DailyTime:     "10:00",
+		LastRunAt:     now.Add(-5 * time.Minute).UnixMilli(),
+		LastSessionID: "sess-ok-1",
+		LastStatus:    pluginapi.ScheduledTaskStatusDone,
+	}
+	backend := newFakeWakeupsBackend(now, fail1, fail2, okTask)
+	h := newTestHarness(t, now, backend, plugintest.WithSessions(
+		pluginsdk.SessionSummary{ID: "sess-shared-fail", Title: "失败会话", Status: "failed"},
+		pluginsdk.SessionSummary{ID: "sess-ok-1", Title: "正常会话", Status: "done"},
+	))
+
+	const pageA = "page:plume.scheduled:a"
+	const pageB = "page:plume.scheduled:b"
+	for i, sid := range []string{pageA, pageB} {
+		if err := h.MountUI(pluginapi.UIMountRequest{
+			SurfaceID: sid, SlotID: RailPageID, Kind: pluginapi.UISlotPage, MountSeq: uint64(i + 1),
+		}); err != nil {
+			t.Fatalf("MountUI %s: %v", sid, err)
+		}
+	}
+
+	// 1. 打开无关普通会话（EventSessionOpened）与打开正常任务会话（scheduled.open_session）均不得触发 ListTasks。
+	baseLists := backend.listCallCount()
+	if err := h.EmitHook(pluginapi.HookEvent{
+		Name: pluginapi.EventSessionOpened, EventID: "ev-open-unrelated", SessionID: "sess-unrelated",
+	}); err != nil {
+		t.Fatalf("EmitHook unrelated: %v", err)
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: pageA,
+		Method:    rpcMethodOpenSession,
+		Args:      json.RawMessage(`{"sessionId":"sess-ok-1","taskId":"t-ok-1","gestureToken":"gt-ok-1"}`),
+	}); err != nil {
+		t.Fatalf("open_session ok task: %v", err)
+	}
+	if got := backend.listCallCount(); got != baseLists {
+		t.Fatalf("打开无关会话与正常任务会话不应触发 ListTasks，before=%d after=%d", baseLists, got)
+	}
+
+	// 2. 通过 scheduled.open_session 打开共享失败会话（不传 taskId）：批量标已读且零新增 ListTasks，角标归零。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: pageA,
+		Method:    rpcMethodOpenSession,
+		Args:      json.RawMessage(`{"sessionId":"sess-shared-fail","gestureToken":"gt-fail-1"}`),
+	}); err != nil {
+		t.Fatalf("open_session shared fail: %v", err)
+	}
+	if got := backend.listCallCount(); got != baseLists {
+		t.Fatalf("open_session 标已读不应触发全量 ListTasks，before=%d after=%d", baseLists, got)
+	}
+	if cnt, ok := latestBadgeCount(h); !ok || cnt != 0 {
+		t.Fatalf("共享失败会话打开后两条未看失败均应清零角标，got=(%d, %v)", cnt, ok)
+	}
+
+	// 3. 重新制造未看失败并刷新列表后，mark_seen 与 mark_all_seen 均不得触发 ListTasks；
+	// 且 pageA 发起 mark_all_seen 时只通知其他已挂载页 pageB，不向 pageA 自身回弹 scheduled.changed。
+	backend.setTask(fail1)
+	backend.setTask(fail2)
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{SurfaceID: pageA, Method: rpcMethodList}); err != nil {
+		t.Fatalf("scheduled.list reload: %v", err)
+	}
+	afterReload := backend.listCallCount()
+
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: pageA,
+		Method:    rpcMethodMarkSeen,
+		Args:      json.RawMessage(`{"taskId":"t-fail-1"}`),
+	}); err != nil {
+		t.Fatalf("mark_seen t-fail-1: %v", err)
+	}
+	if got := backend.listCallCount(); got != afterReload {
+		t.Fatalf("mark_seen 不应触发全量 ListTasks，before=%d after=%d", afterReload, got)
+	}
+
+	beforeMarkAllA := len(collectScheduledChangedEvents(h, pageA))
+	beforeMarkAllB := len(collectScheduledChangedEvents(h, pageB))
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: pageA,
+		Method:    rpcMethodMarkAllSeen,
+	}); err != nil {
+		t.Fatalf("mark_all_seen: %v", err)
+	}
+	if got := backend.listCallCount(); got != afterReload {
+		t.Fatalf("mark_all_seen 不应触发全量 ListTasks，before=%d after=%d", afterReload, got)
+	}
+	if gotA := len(collectScheduledChangedEvents(h, pageA)); gotA != beforeMarkAllA {
+		t.Fatalf("pageA 发起 mark_all_seen 不应向自身回弹 scheduled.changed，before=%d after=%d", beforeMarkAllA, gotA)
+	}
+	if gotB := len(collectScheduledChangedEvents(h, pageB)); gotB != beforeMarkAllB+1 {
+		t.Fatalf("其他已挂载页 pageB 仍应收到 scheduled.changed，before=%d after=%d", beforeMarkAllB, gotB)
+	}
+
+	// 4. 打开失败会话（EventSessionOpened 钩子）触发原地标已读、角标归零且零新增 ListTasks。
+	backend.setTask(fail1)
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{SurfaceID: pageA, Method: rpcMethodList}); err != nil {
+		t.Fatalf("scheduled.list reload for hook: %v", err)
+	}
+	beforeHookOpen := backend.listCallCount()
+	if err := h.EmitHook(pluginapi.HookEvent{
+		Name: pluginapi.EventSessionOpened, EventID: "ev-open-fail-zero-list", SessionID: "sess-shared-fail",
+	}); err != nil {
+		t.Fatalf("EmitHook fail session opened: %v", err)
+	}
+	waitForCondition(t, "EventSessionOpened 原地清零角标", 2*time.Second, func() bool {
+		cnt, ok := latestBadgeCount(h)
+		return ok && cnt == 0
+	})
+	if got := backend.listCallCount(); got != beforeHookOpen {
+		t.Fatalf("失败会话触发 EventSessionOpened 不应触发全量 ListTasks，before=%d after=%d", beforeHookOpen, got)
+	}
+
+	// 5. scheduled.save 传 markSeen / markAllSeen 同样走本地收口，零新增 ListTasks。
+	backend.setTask(fail1)
+	backend.setTask(fail2)
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{SurfaceID: pageA, Method: rpcMethodList}); err != nil {
+		t.Fatalf("scheduled.list reload for save-mark: %v", err)
+	}
+	beforeSaveMark := backend.listCallCount()
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: pageA,
+		Method:    rpcMethodSave,
+		Args:      json.RawMessage(`{"task":{"id":"t-fail-1"},"markSeen":true}`),
+	}); err != nil {
+		t.Fatalf("scheduled.save(markSeen): %v", err)
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: pageA,
+		Method:    rpcMethodSave,
+		Args:      json.RawMessage(`{"markAllSeen":true}`),
+	}); err != nil {
+		t.Fatalf("scheduled.save(markAllSeen): %v", err)
+	}
+	if got := backend.listCallCount(); got != beforeSaveMark {
+		t.Fatalf("scheduled.save(markSeen/markAllSeen) 不应触发全量 ListTasks，before=%d after=%d", beforeSaveMark, got)
+	}
+
+	// 6. 共享会话传入非失败任务 taskId 调 scheduled.open_session 时，仍把共享该会话的未看失败任务标已读且零 ListTasks。
+	okShared := okTask
+	okShared.ID = "t-ok-shared"
+	okShared.LastSessionID = "sess-shared-fail"
+	backend.setTask(okShared)
+	backend.setTask(fail2)
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{SurfaceID: pageA, Method: rpcMethodList}); err != nil {
+		t.Fatalf("scheduled.list reload for shared open: %v", err)
+	}
+	beforeSharedOpen := backend.listCallCount()
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: pageA,
+		Method:    rpcMethodOpenSession,
+		Args:      json.RawMessage(`{"sessionId":"sess-shared-fail","taskId":"t-ok-shared","gestureToken":"gt-shared-1"}`),
+	}); err != nil {
+		t.Fatalf("open_session with non-failing sibling taskId: %v", err)
+	}
+	if got := backend.listCallCount(); got != beforeSharedOpen {
+		t.Fatalf("open_session 共享会话标已读不应触发 ListTasks，before=%d after=%d", beforeSharedOpen, got)
+	}
+	if cnt, ok := latestBadgeCount(h); !ok || cnt != 0 {
+		t.Fatalf("共享会话打开后同会话未看失败应归零角标，got=(%d, %v)", cnt, ok)
+	}
+}
+
+func TestMarkAllSeenRefreshesWhenStartupSnapshotNotLoaded(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 6, 10, 9, 30, 0, 0, loc)
+	existing := pluginapi.ScheduledTask{
+		ID:        "t-live-1",
+		Name:      "线上巡检",
+		Prompt:    "check",
+		Enabled:   true,
+		Kind:      pluginapi.ScheduledTaskKindDaily,
+		DailyTime: "09:00",
+	}
+	backend := newFakeWakeupsBackend(now, existing)
+	backend.failNextLists = 1 // 模拟启动期首拉失败，插件本地处于未加载空快照状态。
+	h := newTestHarness(t, now, backend)
+
+	resp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: RailPageID,
+		Method:    rpcMethodMarkAllSeen,
+	})
+	if err != nil {
+		t.Fatalf("mark_all_seen after startup list failure: %v", err)
+	}
+	var out struct {
+		Tasks []pluginapi.ScheduledTask `json:"tasks"`
+	}
+	if err := json.Unmarshal(resp.Result, &out); err != nil {
+		t.Fatalf("unmarshal mark_all_seen resp: %v", err)
+	}
+	if len(out.Tasks) != 1 || out.Tasks[0].ID != existing.ID {
+		t.Fatalf("启动未加载快照时 mark_all_seen 必须回退刷新返回真实任务列表，got=%+v", out.Tasks)
+	}
+}

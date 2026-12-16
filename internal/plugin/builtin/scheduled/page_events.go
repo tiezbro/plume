@@ -64,10 +64,11 @@ func (s *scheduledService) unregisterMountedPage(surfaceID string, mountSeq uint
 	delete(s.mountedPages, sid)
 }
 
-func (s *scheduledService) notifyMountedPagesChanged(ctx context.Context, host *pluginsdk.Host) {
+func (s *scheduledService) notifyMountedPagesChanged(ctx context.Context, host *pluginsdk.Host, excludeSurfaceID string) {
 	if host == nil {
 		return
 	}
+	excludeID := strings.TrimSpace(excludeSurfaceID)
 	s.pubMu.Lock()
 	defer s.pubMu.Unlock()
 
@@ -80,6 +81,9 @@ func (s *scheduledService) notifyMountedPagesChanged(ctx context.Context, host *
 	targets := make([]mountedPageSurface, 0, len(s.mountedPages))
 	for _, item := range s.mountedPages {
 		if item.surfaceID == "" || item.mountSeq == 0 {
+			continue
+		}
+		if excludeID != "" && item.surfaceID == excludeID {
 			continue
 		}
 		targets = append(targets, item)
