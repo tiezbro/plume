@@ -131,7 +131,7 @@ var (
 	// 对 .codex/.pi/.claude/.gemini 目录按目标凭据文件名/目录名的首尾词法特征精确收口，避免误杀同目录 *.toml/*.md/settings*.json。
 	secretGlobPattern = regexp.MustCompile(
 		`(?i)(?:^|[/\\])(?:` +
-			`\.en[^/\\]*|\.ss[^/\\]*|\.aw[^/\\]*|\.gnup[^/\\]*|\.plume[^/\\]*|` +
+			`\.en[^/\\]*|\.plume[^/\\]*|(?:(?:\.ss|\.aw|\.gnup)[^/\\]*)(?:[/\\].*)?|` +
 			`id_(?:rsa|ed25519|ecdsa|dsa)[^/\\]*|[^/\\]*\.(?:pem|key|p12|pfx|jks)[^/\\]*|` +
 			`[^/\\]*(?:credential|secret|vault|oauth-token|antigravity-oauth|chatgpt_auth)[^/\\]*|` +
 			`\.codex[^/\\]*[/\\](?:auth\.json|(?:a(?:u(?:t(?:h(?:\.(?:j(?:s(?:o)?)?)?)?)?)?)?)?[*?\[]+(?:[^/\\]*(?:\.json|[*?\]]))?(?:json|son|on|n)?)|` +
@@ -141,6 +141,10 @@ var (
 			`\.git-[^/\\]*` +
 			`)$`,
 	)
+
+	// safeSSHMetaGlobRe 仅放行明确限定在 .ssh 下的公钥（*.pub）或 config.d 配置（*.conf/*.config）通配，
+	// 绝不放行 ~/.ssh/*、~/.ssh/id_* 或 ~/.ss* 等可能命中私钥的扫描。
+	safeSSHMetaGlobRe = regexp.MustCompile(`(?i)(?:^|[/\\])\.ssh[/\\](?:[^/\\]+\.pub|config\.d[/\\][^/\\]+\.(?:conf|config))$`)
 
 	// psDownloadExecRe 检测 PowerShell 非管道下载执行模式（iex (irm ...) / DownloadString / Net.WebClient）。
 	psDownloadExecRe = regexp.MustCompile(`(?i)(?:\b(?:iex|invoke-expression)\b.*(?:\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b|downloadstring|net\.webclient)|net\.webclient.*downloadstring)`)
@@ -158,6 +162,17 @@ var (
 		".profile": true, ".login": true,
 	}
 )
+
+// matchesSecretGlob 判断含通配符词元是否可能批量命中凭据或私钥，同时精准放行 .ssh 下非私钥元数据 glob。
+func matchesSecretGlob(tok string) bool {
+	if !strings.ContainsAny(tok, "*?[") {
+		return false
+	}
+	if safeSSHMetaGlobRe.MatchString(tok) && !strings.Contains(filepath.ToSlash(tok), "..") {
+		return false
+	}
+	return secretGlobPattern.MatchString(tok)
+}
 
 // isMustAskWriteTarget 判断写目标是否命中持久化后门或高危凭证路径（与 workspace.CheckWrite 100% 对齐，全档位含 PermissionFull 均须人工确认）。
 func isMustAskWriteTarget(scope workspace.Scope, rawTarget, homeDir string) bool {

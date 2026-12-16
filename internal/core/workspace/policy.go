@@ -33,6 +33,45 @@ var secretDirOrCredPattern = regexp.MustCompile(
 
 var secretEnvPattern = regexp.MustCompile(`(?i)(?:^|[/\\])\.env(?:\.[^/\\]+)?$`)
 
+var sshDirSegmentPattern = regexp.MustCompile(`(?i)(?:^|[/\\])\.ssh(?:$|[/\\])`)
+
+var sshSecretNamePattern = regexp.MustCompile(`(?i)(?:^id_(?:rsa|ed25519|ecdsa|dsa)$|\.(?:pem|key|p12|pfx|jks)$)`)
+
+// IsSSHMetaPath 识别 .ssh 目录下不含私钥材料的只读配置元数据与公钥文件：
+// config、config.d/*.conf（非私钥文件名）、known_hosts(.old) 与顶层 *.pub。
+// 裸 .ssh 目录、id_* 私钥、authorized_keys 及证书文件绝不命中；写入 .ssh 仍由 IsPersistenceOrCredWritePath 整目录强拦。
+func IsSSHMetaPath(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	canon := Canonical(path)
+	slash := strings.ReplaceAll(filepath.ToSlash(canon), `\`, "/")
+	low := strings.ToLower(strings.TrimRight(slash, "/"))
+	var rel string
+	if idx := strings.LastIndex(low, "/.ssh/"); idx >= 0 {
+		rel = low[idx+len("/.ssh/"):]
+	} else if strings.HasPrefix(low, ".ssh/") {
+		rel = low[len(".ssh/"):]
+	} else {
+		return false
+	}
+	if rel == "" || strings.Contains(rel, "..") {
+		return false
+	}
+	switch rel {
+	case "config", "known_hosts", "known_hosts.old":
+		return true
+	}
+	if !strings.Contains(rel, "/") {
+		return strings.HasSuffix(rel, ".pub") && len(rel) > len(".pub")
+	}
+	if strings.HasPrefix(rel, "config.d/") {
+		base := filepath.Base(rel)
+		return base != "" && base != "." && base != "config.d" && !sshSecretNamePattern.MatchString(base)
+	}
+	return false
+}
+
 var dataDirSecretRelPattern = regexp.MustCompile(`(?i)^(?:settings\.json|credentials\.json|auth\.json|providers\.json|vault\.key|magpie/credentials\.json|plugin-data/[^/]+/credentials\.json|mcp-servers\.json|search\.json|git-accounts\.json|ssh-hosts\.json)$`)
 
 var envExampleSuffixes = []string{".example", ".sample", ".template", ".dist", ".defaults"}
@@ -116,7 +155,8 @@ func IsSensitiveWritePath(cwd, target string) bool {
 // 命中此集合的路径即使在「完全访问」模式下也必须强制人工确认（MustAskHuman）。
 func IsPersistenceOrCredWritePath(target string) bool {
 	t := Canonical(target)
-	if isGitHooksPath(t) || agentCLICredPattern.MatchString(filepath.ToSlash(t)) {
+	slash := filepath.ToSlash(t)
+	if isGitHooksPath(t) || sshDirSegmentPattern.MatchString(slash) || agentCLICredPattern.MatchString(slash) {
 		return true
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -329,6 +369,7 @@ func CheckRead(scope Scope, target string) Decision {
 			AllowAlways:    false,
 			IsSecret:       true,
 			IsWorkspaceEnv: IsWorkspaceEnvPath(scope, abs),
+			IsSSHMeta:      IsSSHMetaPath(abs),
 		}
 	}
 	if IsScratchPath(scope.ScratchDirs, abs) {

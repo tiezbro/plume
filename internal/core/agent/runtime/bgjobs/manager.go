@@ -198,13 +198,7 @@ func (m *Manager) Launch(req LaunchRequest) (JobSnapshot, error) {
 	if req.Kind == "" {
 		req.Kind = KindCommand
 	}
-	runCtx, cancel := context.WithCancel(context.Background())
-	prep, err := sandbox.PrepareCommand(runCtx, req.Policy, req.Command, req.CWD)
-	if err != nil {
-		cancel()
-		return JobSnapshot{}, err
-	}
-
+	// 提前物化当前会话 scratch 目录并创建日志，避免 Windows 沙箱准备阶段对尚不存在的 ScratchDir 授权失败。
 	var logPath, logAddr string
 	var logFile *os.File
 	if m.scratch != nil && req.SessionID != "" {
@@ -212,6 +206,16 @@ func (m *Manager) Launch(req LaunchRequest) (JobSnapshot, error) {
 			logPath, logFile = p, f
 			logAddr = "scratch://tool-output/" + filepath.Base(p)
 		}
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	prep, err := sandbox.PrepareCommand(runCtx, req.Policy, req.Command, req.CWD)
+	if err != nil {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
+		cancel()
+		return JobSnapshot{}, err
 	}
 
 	prefix := "job"

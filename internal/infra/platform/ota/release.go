@@ -219,6 +219,20 @@ func PatchFileName(fromVer, toVer, goos, goarch string) string {
 	return fmt.Sprintf("plume-%s-to-%s-%s-%s.patch", fv, tv, goos, goarch)
 }
 
+// GitHubBaselineOptions 控制从 GitHub Releases 自动拉取历史差分基线的筛选与网络参数。
+type GitHubBaselineOptions struct {
+	Repo              string
+	CurrentVersion    string
+	GOOS              string
+	GOARCH            string
+	Limit             int
+	CacheDir          string
+	Token             string
+	APIBaseURL        string
+	HTTPClient        *http.Client
+	IncludePrerelease bool
+}
+
 // FetchGitHubPreviousBaselines 从指定 GitHub 仓库拉取最近 limit 个已发布正式版中对应平台/架构的 .tar.zst 基线包，
 // 写入 cacheDir 并返回可供 BuildReleaseArtifacts 消费的 PreviousBaseline 列表。
 func FetchGitHubPreviousBaselines(
@@ -233,17 +247,34 @@ func FetchGitHubPreviousBaselines(
 	apiBaseURL string,
 	httpClient *http.Client,
 ) ([]PreviousBaseline, error) {
-	if limit <= 0 || strings.TrimSpace(repo) == "" {
+	return FetchGitHubPreviousBaselinesWithOptions(ctx, GitHubBaselineOptions{
+		Repo:           repo,
+		CurrentVersion: currentVersion,
+		GOOS:           goos,
+		GOARCH:         goarch,
+		Limit:          limit,
+		CacheDir:       cacheDir,
+		Token:          token,
+		APIBaseURL:     apiBaseURL,
+		HTTPClient:     httpClient,
+	})
+}
+
+// FetchGitHubPreviousBaselinesWithOptions 按 opts 从 GitHub Releases 拉取历史基线包；
+// 当 IncludePrerelease 为 true 时同时纳入已发布的预发布版本（如 Preview / beta），仍跳过 Draft 与非 SemVer 滚动标签。
+func FetchGitHubPreviousBaselinesWithOptions(ctx context.Context, opts GitHubBaselineOptions) ([]PreviousBaseline, error) {
+	if opts.Limit <= 0 || strings.TrimSpace(opts.Repo) == "" {
 		return nil, nil
 	}
+	apiBaseURL := opts.APIBaseURL
 	if apiBaseURL == "" {
 		apiBaseURL = "https://api.github.com"
 	}
-	apiURL := fmt.Sprintf("%s/repos/%s/releases?per_page=30", strings.TrimSuffix(apiBaseURL, "/"), strings.TrimSpace(repo))
+	apiURL := fmt.Sprintf("%s/repos/%s/releases?per_page=30", strings.TrimSuffix(apiBaseURL, "/"), strings.TrimSpace(opts.Repo))
 	if err := validateDownloadURL(apiURL); err != nil {
 		return nil, err
 	}
-	client := wrapSecureHTTPClient(httpClient)
+	client := wrapSecureHTTPClient(opts.HTTPClient)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
@@ -251,8 +282,8 @@ func FetchGitHubPreviousBaselines(
 	}
 	req.Header.Set("User-Agent", otaUserAgent)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	if strings.TrimSpace(token) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
+	if strings.TrimSpace(opts.Token) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(opts.Token))
 	}
 
 	resp, err := client.Do(req)
@@ -290,15 +321,15 @@ func FetchGitHubPreviousBaselines(
 	}
 	var cands []candidate
 	for _, rel := range releases {
-		if rel.Draft || rel.Prerelease {
+		if rel.Draft || (rel.Prerelease && !opts.IncludePrerelease) {
 			continue
 		}
 		ver := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
-		cmp, cerr := CompareSemVer(ver, currentVersion)
+		cmp, cerr := CompareSemVer(ver, opts.CurrentVersion)
 		if cerr != nil || cmp >= 0 {
 			continue
 		}
-		wantName := FullArchiveFileName(ver, goos, goarch)
+		wantName := FullArchiveFileName(ver, opts.GOOS, opts.GOARCH)
 		for _, a := range rel.Assets {
 			if a.Name == wantName && a.BrowserDownloadURL != "" {
 				cands = append(cands, candidate{version: ver, asset: a})
@@ -307,7 +338,7 @@ func FetchGitHubPreviousBaselines(
 		}
 	}
 
-	// 按版本号降序排列，优先选择最近的 limit 个历史正式版。
+	// 按版本号降序排列，优先选择最近的 opts.Limit 个历史版本。
 	sort.Slice(cands, func(i, j int) bool {
 		cmp, err := CompareSemVer(cands[i].version, cands[j].version)
 		if err != nil {
@@ -315,17 +346,17 @@ func FetchGitHubPreviousBaselines(
 		}
 		return cmp > 0
 	})
-	if len(cands) > limit {
-		cands = cands[:limit]
+	if len(cands) > opts.Limit {
+		cands = cands[:opts.Limit]
 	}
 
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(opts.CacheDir, 0o755); err != nil {
 		return nil, fmt.Errorf("ota/release: create baseline cache dir: %w", err)
 	}
 
 	out := make([]PreviousBaseline, 0, len(cands))
 	for _, c := range cands {
-		dst := filepath.Join(cacheDir, c.asset.Name)
+		dst := filepath.Join(opts.CacheDir, c.asset.Name)
 		if _, err := DownloadWithResume(ctx, c.asset.BrowserDownloadURL, dst, DownloadOptions{
 			HTTPClient: client,
 		}); err != nil {

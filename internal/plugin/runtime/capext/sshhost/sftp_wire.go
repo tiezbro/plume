@@ -25,6 +25,7 @@ const (
 	fxpOpendir  byte = 11
 	fxpReaddir  byte = 12
 	fxpRemove   byte = 13
+	fxpMkdir    byte = 14
 	fxpRmdir    byte = 15
 	fxpRealpath byte = 16
 	fxpStat     byte = 17
@@ -52,7 +53,7 @@ const (
 	attrACModTime   uint32 = 0x00000008
 	attrExtended    uint32 = 0x80000000
 
-	sftpChunkBytes = 32 * 1024
+	sftpChunkBytes = 64 * 1024
 )
 
 func (c *SFTPClient) openHandle(ctx context.Context, pktType byte, body []byte) ([]byte, error) {
@@ -405,9 +406,32 @@ func resolveRealOrAncestor(abs string) (string, bool) {
 }
 
 func isWithinDir(target, root string) bool {
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
+	tClean := filepath.Clean(target)
+	rClean := filepath.Clean(root)
+	if filepath.Separator == '\\' {
+		tClean = strings.ToLower(tClean)
+		rClean = strings.ToLower(rClean)
+	}
+	rel, err := filepath.Rel(rClean, tClean)
 	if err != nil {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func authPathKey(canonical string) string {
+	clean := filepath.Clean(canonical)
+	if filepath.Separator == '\\' {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func sanitizeLocalDownloadFilename(name string) string {
+	cleaned := strings.TrimSpace(name)
+	if filepath.Separator == '\\' {
+		repl := strings.NewReplacer("<", "_", ">", "_", ":", "_", "\"", "_", "|", "_", "?", "_", "*", "_")
+		cleaned = strings.TrimRight(repl.Replace(cleaned), ". ")
+	}
+	return cleaned
 }

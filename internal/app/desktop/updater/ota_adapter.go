@@ -31,6 +31,7 @@ type OTAUpdaterConfig struct {
 	Installer      ota.Installer
 	Fallback       state.AppUpdater
 	OnQuit         func()
+	OnRelaunch     func()
 	ChannelFeedURL func(channel string) string
 }
 
@@ -53,13 +54,33 @@ func NewDefaultUpdater(dataDir string) state.AppUpdater {
 		workDir = filepath.Join(dataDir, "ota-cache")
 	}
 	return NewOTAUpdaterAdapter(OTAUpdaterConfig{
-		FeedURL:   embedded.FeedURL,
-		PublicKey: pub,
-		Channel:   string(embedded.Channel),
-		WorkDir:   workDir,
-		Fallback:  MygoUpdaterAdapter{},
-		OnQuit:    func() { mygo.App.Quit() },
+		FeedURL:    embedded.FeedURL,
+		PublicKey:  pub,
+		Channel:    string(embedded.Channel),
+		WorkDir:    workDir,
+		Fallback:   MygoUpdaterAdapter{},
+		OnRelaunch: func() { mygo.App.Relaunch() },
+		ChannelFeedURL: func(ch string) string {
+			return ResolveChannelFeedURL(embedded.FeedURL, ch)
+		},
 	})
+}
+
+// ResolveChannelFeedURL 将基础 GitHub latest 清单地址按目标更新渠道（stable / beta）解析为实际拉取 URL。
+// beta 渠道固定指向滚动预发布标签 ota-beta（不依赖 GitHub API 列表，避免匿名限流），stable 渠道保持 releases/latest。
+func ResolveChannelFeedURL(baseFeedURL, channel string) string {
+	raw := strings.TrimSpace(baseFeedURL)
+	if raw == "" {
+		return ""
+	}
+	ch := ota.NormalizeChannel(channel)
+	if strings.Contains(raw, "{channel}") {
+		return strings.ReplaceAll(raw, "{channel}", string(ch))
+	}
+	if ch == ota.ChannelBeta && strings.Contains(raw, "/releases/latest/download/") {
+		return strings.Replace(raw, "/releases/latest/download/", "/releases/download/ota-beta/", 1)
+	}
+	return raw
 }
 
 // NewOTAUpdaterAdapter 按指定配置构造 L3 OTA 更新适配器（供生产装配与端到端单测注入本地测试服务使用）。
@@ -122,7 +143,7 @@ func (a *OTAUpdaterAdapter) CheckForChannel(ctx context.Context, channel string)
 		if v := strings.TrimSpace(mygo.App.Version()); v != "" {
 			curVer = v
 		} else {
-			curVer = "0.3.0"
+			curVer = "0.3.1"
 		}
 	}
 	appPath := strings.TrimSpace(a.cfg.CurrentAppPath)
@@ -152,9 +173,10 @@ func (a *OTAUpdaterAdapter) CheckForChannel(ctx context.Context, channel string)
 		return nil, nil
 	}
 	return &otaReleaseHandle{
-		engine: eng,
-		check:  res,
-		onQuit: a.cfg.OnQuit,
+		engine:     eng,
+		check:      res,
+		onQuit:     a.cfg.OnQuit,
+		onRelaunch: a.cfg.OnRelaunch,
 	}, nil
 }
 
@@ -224,10 +246,11 @@ func ResolveCurrentAppPath() string {
 }
 
 type otaReleaseHandle struct {
-	engine   *ota.Engine
-	check    *ota.CheckResult
-	onQuit   func()
-	prepared atomic.Pointer[ota.PreparedUpdate]
+	engine     *ota.Engine
+	check      *ota.CheckResult
+	onQuit     func()
+	onRelaunch func()
+	prepared   atomic.Pointer[ota.PreparedUpdate]
 }
 
 func (h *otaReleaseHandle) Version() string {
@@ -301,6 +324,15 @@ func (h *otaReleaseHandle) ApplyAndRelaunch(ctx context.Context) error {
 	prepared := h.prepared.Load()
 	if prepared == nil {
 		return errors.New("ota update package is not ready to install")
+	}
+	// 因为热重启若先在当前进程内拉起新实例再退出，新进程会撞上旧进程尚未释放的单实例锁直接退出，
+	// 所以生产环境优先先仅执行磁盘原子替换（relaunch=false），再交由 onRelaunch（mygo.App.Relaunch）有序退旧启新。
+	if h.onRelaunch != nil {
+		if err := h.engine.Install(ctx, prepared, false); err != nil {
+			return err
+		}
+		h.onRelaunch()
+		return nil
 	}
 	if err := h.engine.Install(ctx, prepared, true); err != nil {
 		return err

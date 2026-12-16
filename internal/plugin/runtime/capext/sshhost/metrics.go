@@ -13,8 +13,8 @@ import (
 // MetricsInterval 为资源监控默认采集周期（5 秒）。
 const MetricsInterval = 5 * time.Second
 
-// MetricsProbeCommand 是单次采样远端 Linux 主机 CPU/内存/磁盘/网卡累计字节的只读命令。
-const MetricsProbeCommand = `sh -c 'echo __CPU__; head -n 1 /proc/stat 2>/dev/null; echo __MEM__; grep -E "^(MemTotal|MemAvailable|MemFree|Buffers|Cached):" /proc/meminfo 2>/dev/null; echo __DISK__; df -Pk / 2>/dev/null | tail -n 1; echo __NET__; tail -n +3 /proc/net/dev 2>/dev/null'`
+// MetricsProbeCommand 是单次采样远端 Linux/macOS 主机 CPU/内存/磁盘/网卡累计字节的只读命令。
+const MetricsProbeCommand = `sh -c 'if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then echo __DARWIN__; top -l 1 -n 0 2>/dev/null | grep -E "CPU usage:" | head -n 1; sysctl -n hw.memsize 2>/dev/null; vm_stat 2>/dev/null | head -n 12; echo __DISK__; df -Pk / 2>/dev/null | tail -n 1; echo __NET_DARWIN__; netstat -ibn 2>/dev/null | awk "NR>1 && \$1!=\"lo0\" && \$7 ~ /^[0-9]+$/ && \$10 ~ /^[0-9]+$/ {rx+=\$7; tx+=\$10} END {print rx+0, tx+0}"; else echo __CPU__; head -n 1 /proc/stat 2>/dev/null; echo __MEM__; grep -E "^(MemTotal|MemAvailable|MemFree|Buffers|Cached):" /proc/meminfo 2>/dev/null; echo __DISK__; df -Pk / 2>/dev/null | tail -n 1; echo __NET__; tail -n +3 /proc/net/dev 2>/dev/null; fi'`
 
 // RawMetricsSample 保存上一帧用于计算 CPU 占比与网卡速率差值的原始采样计数。
 type RawMetricsSample struct {
@@ -60,6 +60,8 @@ type MetricsPoller struct {
 	target      MetricsExecutor
 	activeProbe func() bool
 	prev        map[string]RawMetricsSample
+	failStreak  map[string]int
+	unsupported map[string]bool
 	cancel      context.CancelFunc
 	done        chan struct{}
 }
@@ -70,9 +72,11 @@ func NewMetricsPoller(interval time.Duration, onUpdate func(connectionID string,
 		interval = MetricsInterval
 	}
 	return &MetricsPoller{
-		interval: interval,
-		onUpdate: onUpdate,
-		prev:     map[string]RawMetricsSample{},
+		interval:    interval,
+		onUpdate:    onUpdate,
+		prev:        map[string]RawMetricsSample{},
+		failStreak:  map[string]int{},
+		unsupported: map[string]bool{},
 	}
 }
 
@@ -131,6 +135,8 @@ func (m *MetricsPoller) ForgetSession(connectionID string) {
 	}
 	m.mu.Lock()
 	delete(m.prev, connectionID)
+	delete(m.failStreak, connectionID)
+	delete(m.unsupported, connectionID)
 	if m.target != nil && m.target.SessionID() == connectionID {
 		m.target = nil
 	}
@@ -191,21 +197,32 @@ func (m *MetricsPoller) PollOnce(ctx context.Context) bool {
 	}
 	m.mu.Lock()
 	target := m.target
+	var sid string
+	isUnsupported := false
+	if target != nil {
+		sid = target.SessionID()
+		isUnsupported = m.unsupported[sid]
+	}
 	m.mu.Unlock()
-	if target == nil {
+	if target == nil || isUnsupported {
 		return false
 	}
 	if alive, ok := target.(interface{ IsConnected() bool }); ok && !alive.IsConnected() {
-		m.ForgetSession(target.SessionID())
+		m.ForgetSession(sid)
 		return false
 	}
 	sampleCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 
 	raw, err := target.Sample(sampleCtx, MetricsProbeCommand)
-	sid := target.SessionID()
 	now := time.Now()
 	if err != nil {
+		m.mu.Lock()
+		m.failStreak[sid]++
+		if m.failStreak[sid] >= 3 {
+			m.unsupported[sid] = true
+		}
+		m.mu.Unlock()
 		if m.onUpdate != nil {
 			m.onUpdate(sid, MetricsSnapshot{UpdatedAt: now.UnixMilli(), Err: err.Error()})
 		}
@@ -215,6 +232,14 @@ func (m *MetricsPoller) PollOnce(ctx context.Context) bool {
 	m.mu.Lock()
 	prev, hasPrev := m.prev[sid]
 	snap, nextRaw := ParseMetricsOutput(raw, prev, hasPrev, now)
+	if snap.MemTotalBytes == 0 && snap.DiskTotalBytes == 0 && nextRaw.CPUTotal == 0 && snap.CPUPercent == 0 {
+		m.failStreak[sid]++
+		if m.failStreak[sid] >= 3 {
+			m.unsupported[sid] = true
+		}
+	} else {
+		m.failStreak[sid] = 0
+	}
 	if m.target != nil && m.target.SessionID() == sid {
 		m.prev[sid] = nextRaw
 	}
@@ -233,17 +258,56 @@ func ParseMetricsOutput(raw string, prev RawMetricsSample, hasPrev bool, now tim
 
 	var section string
 	memKB := map[string]uint64{}
+	var darwinPageSize uint64 = 4096
+	var darwinMemTotal, darwinFreePages, darwinSpecPages uint64
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		trim := strings.TrimSpace(line)
 		if trim == "" {
 			continue
 		}
 		switch trim {
-		case "__CPU__", "__MEM__", "__DISK__", "__NET__":
+		case "__CPU__", "__MEM__", "__DISK__", "__NET__", "__DARWIN__", "__NET_DARWIN__":
 			section = trim
 			continue
 		}
 		switch section {
+		case "__DARWIN__":
+			switch {
+			case strings.HasPrefix(trim, "CPU usage:"):
+				if idx := strings.Index(trim, "idle"); idx > 0 {
+					fields := strings.Fields(trim[:idx])
+					if len(fields) > 0 {
+						idleStr := strings.TrimSuffix(fields[len(fields)-1], "%")
+						if idlePct, perr := strconv.ParseFloat(idleStr, 64); perr == nil && idlePct >= 0 && idlePct <= 100 {
+							snap.CPUPercent = 100.0 - idlePct
+						}
+					}
+				}
+			case strings.Contains(trim, "page size of "):
+				if p := strings.Split(trim, "page size of "); len(p) == 2 {
+					if f := strings.Fields(p[1]); len(f) > 0 {
+						if ps, perr := strconv.ParseUint(f[0], 10, 64); perr == nil && ps > 0 {
+							darwinPageSize = ps
+						}
+					}
+				}
+			case strings.HasPrefix(trim, "Pages free:"):
+				darwinFreePages = parseTrailingUint(trim)
+			case strings.HasPrefix(trim, "Pages speculative:"):
+				darwinSpecPages = parseTrailingUint(trim)
+			default:
+				if darwinMemTotal == 0 {
+					if v, perr := strconv.ParseUint(trim, 10, 64); perr == nil && v > 1024*1024 {
+						darwinMemTotal = v
+					}
+				}
+			}
+		case "__NET_DARWIN__":
+			fields := strings.Fields(trim)
+			if len(fields) >= 2 {
+				cur.NetRx, _ = strconv.ParseUint(fields[0], 10, 64)
+				cur.NetTx, _ = strconv.ParseUint(fields[1], 10, 64)
+			}
 		case "__CPU__":
 			if strings.HasPrefix(trim, "cpu ") {
 				fields := strings.Fields(trim)[1:]
@@ -294,7 +358,13 @@ func ParseMetricsOutput(raw string, prev RawMetricsSample, hasPrev bool, now tim
 		}
 	}
 
-	if total := memKB["MemTotal"]; total > 0 {
+	if darwinMemTotal > 0 {
+		snap.MemTotalBytes = darwinMemTotal
+		freeBytes := (darwinFreePages + darwinSpecPages) * darwinPageSize
+		if darwinMemTotal > freeBytes {
+			snap.MemUsedBytes = darwinMemTotal - freeBytes
+		}
+	} else if total := memKB["MemTotal"]; total > 0 {
 		snap.MemTotalBytes = total * 1024
 		avail := memKB["MemAvailable"]
 		if avail == 0 {
@@ -326,6 +396,15 @@ func ParseMetricsOutput(raw string, prev RawMetricsSample, hasPrev bool, now tim
 		}
 	}
 	return snap, cur
+}
+
+func parseTrailingUint(line string) uint64 {
+	fields := strings.Fields(strings.TrimSuffix(line, "."))
+	if len(fields) == 0 {
+		return 0
+	}
+	v, _ := strconv.ParseUint(strings.TrimSuffix(fields[len(fields)-1], "."), 10, 64)
+	return v
 }
 
 // StartMetrics 启动后台周期指标采集协程。

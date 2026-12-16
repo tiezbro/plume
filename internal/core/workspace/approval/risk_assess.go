@@ -129,9 +129,13 @@ func assessSecretsAndDataDir(cmd string, scope workspace.Scope, perm PermissionM
 			continue
 		}
 		if workspace.IsSecretPath(expanded) || workspace.IsSecretPath(abs) || workspace.IsDataDirSecretPath(scope.DataDir, abs) ||
-			(strings.ContainsAny(expanded, "*?[") && secretGlobPattern.MatchString(expanded)) {
+			matchesSecretGlob(expanded) {
 			// 完全访问下对称放行严格位于当前工作区内的本地 .env 配置文件（排除通配符、宿主机凭据、DataDir 与软链逃逸）。
 			if isFullAccessWorkspaceEnvToken(scope, perm, expanded, abs) {
+				continue
+			}
+			// 完全访问/帮我批准下允许只读读取 .ssh 非私钥元数据（config/known_hosts/*.pub）；任何写 .ssh 仍由 isMustAskWriteTarget 强拦。
+			if isAllowedSSHMetaReadToken(scope, perm, expanded, abs) {
 				continue
 			}
 			return CommandRisk{
@@ -246,6 +250,22 @@ func isFullAccessWorkspaceEnvToken(scope workspace.Scope, perm PermissionMode, e
 	}
 	_, escaped := workspace.CheckSymlinkWriteEscape(scope, expanded)
 	return !escaped
+}
+
+func isAllowedSSHMetaReadToken(scope workspace.Scope, perm PermissionMode, expanded, abs string) bool {
+	if perm != PermissionFull && perm != PermissionAuto {
+		return false
+	}
+	if matchesSecretGlob(expanded) {
+		return false
+	}
+	if strings.ContainsAny(expanded, "*?[") {
+		return safeSSHMetaGlobRe.MatchString(expanded) && !strings.Contains(strings.ReplaceAll(expanded, `\`, "/"), "..")
+	}
+	if workspace.IsDataDirPath(scope.DataDir, abs) || workspace.IsDataDirSecretPath(scope.DataDir, abs) {
+		return false
+	}
+	return workspace.IsSSHMetaPath(abs) && workspace.IsSSHMetaPath(expanded)
 }
 
 func commandTouchesDataDir(command string, scope workspace.Scope, homeDir string) bool {

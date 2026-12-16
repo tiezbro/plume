@@ -14,6 +14,17 @@ const (
 
 // embeddedReleaseNotes 按版本号（不含前导 v）保存应用内置双语更新说明，供关于页与更新弹窗常驻展示。
 var embeddedReleaseNotes = map[string]string{
+	"0.3.1": `<!-- lang:zh-Hans -->
+- 跨平台 OTA 二进制增量更新与顶栏极简更新胶囊：macOS / Windows / Linux 全端接入 Ed25519 验签差分更新、断点续传与失败自动降级全量包，主窗口顶栏新增克制主题色更新胶囊与 320px 轻浮层（覆盖发现新版本、实时进度底槽、暂停/继续、失败一键重试与重启应用全态）。
+- SSH 远程主机管理生产级升级：支持一键导入本机 ~/.ssh/config、四类认证与跳板机测试连接、双端 ssh-agent 与保活终端、SFTP 增强传输与 AI 运维助手 ssh_connect 闭环体验。
+- 「自定义侧栏导航」浮层重做：取消静息态杂乱操作图标，升级为原位三区原生指针拖拽排序（顶部固定 / 快捷入口 / 更多）与键盘微调，并打磨全站深色柔和 Tooltip。
+- 嵌入式审批/问答卡、流式特效崩溃与 Windows 沙箱加固：根治嵌入式窄侧栏多行审批/问答卡高度自激震荡跳动，修复 Pixel trail / Decode 流式文字特效遇 Markdown 标题时的主线程崩溃并新增 crash.log 崩溃堆栈落盘，完善 Windows 沙箱与完全访问免打扰体验。
+
+<!-- lang:en -->
+- Cross-platform signed delta OTA & header update pill: Ed25519-verified binary delta patching, resumable HTTP Range downloads, automatic full-archive fallback, and a restrained top-bar update pill with a 320px popover (available, live progress fill, pause/resume, error retry, and relaunch).
+- Production-grade SSH host management: one-click ~/.ssh/config import, four auth modes with jump-host connection testing, cross-platform ssh-agent & keepalive terminals, SFTP enhancements, and AI ops assistant ssh_connect integration.
+- Redesigned "Customize Sidebar" popover: clean idle rows without button clutter, native three-zone drag-and-drop reordering (Pinned / Shortcuts / More) with keyboard controls, and refined dark-surface tooltips.
+- Stability & Windows sandbox hardening: eliminated approval/ask card height ping-pong in embedded child panes, fixed main-thread crash when rendering headings with Pixel trail / Decode stream effects plus crash.log persistence, and hardened Windows sandbox & Full Access workflows.`,
 	"0.3.0": `<!-- lang:zh-Hans -->
 - 全站滑块丝滑重构与全新「设置 › 交互动效」页：拖动滑块按像素连续跟手且拖动期零落盘，默认升级为原位零跳动的「清透」统一动效方案（内置清透/轻息/聚焦/瞬切 + 自定义），内置可互动微型工作台并支持皮肤插件声明推荐动效。
 - 插件安全执行与多引擎协作升级：新增可信来源插件直跑授信与宿主统一权限裁决，补齐直跑登录环境、Plan 同会话续跑与协作模型覆盖，消除外部插件超限自激卡死并优化引擎目录缓存。
@@ -49,7 +60,7 @@ var embeddedReleaseNotes = map[string]string{
 - Built-in update checker with live download progress and a standalone update dialog.`,
 }
 
-const defaultEmbeddedVersion = "0.3.0"
+const defaultEmbeddedVersion = "0.3.1"
 
 var (
 	langCommentRe = regexp.MustCompile(`(?i)^\s*<!--\s*(?:lang\s*:\s*)?(zh(?:-hans|-cn|-sg)?|en(?:-[a-z]+)?)\s*-->\s*$`)

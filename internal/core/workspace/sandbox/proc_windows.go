@@ -4,6 +4,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -108,6 +109,9 @@ func startWithProcessTree(cmd *exec.Cmd) (*procHandle, error) {
 	}
 	if err := cmd.Start(); err != nil {
 		h.Close()
+		if cmd.SysProcAttr != nil && cmd.SysProcAttr.Token != 0 && isWindowsTokenStartFailure(err) {
+			return nil, fmt.Errorf("%w (windows restricted start: %v)", ErrUnavailable, err)
+		}
 		return nil, err
 	}
 	if cmd.Process != nil && !h.closed {
@@ -143,4 +147,20 @@ func createKillOnCloseJob() (windows.Handle, error) {
 		return 0, fmt.Errorf("set job limit: %w", err)
 	}
 	return job, nil
+}
+
+func isWindowsTokenStartFailure(err error) bool {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	switch errno {
+	case syscall.ERROR_ACCESS_DENIED,
+		syscall.Errno(windows.ERROR_PRIVILEGE_NOT_HELD),
+		syscall.Errno(windows.ERROR_BAD_IMPERSONATION_LEVEL),
+		syscall.Errno(windows.ERROR_INVALID_HANDLE):
+		return true
+	default:
+		return false
+	}
 }

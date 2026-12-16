@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -19,8 +20,12 @@ import (
 const (
 	// DefaultMaxBytes 是 plume.log 启动与运行期轮转阈值（5 MiB）。
 	DefaultMaxBytes int64 = 5 * 1024 * 1024
-	logFileName           = "plume.log"
-	rotatedFileName       = "plume.log.1"
+	// DefaultCrashMaxBytes 是 crash.log 启动轮转阈值（2 MiB）。
+	DefaultCrashMaxBytes int64 = 2 * 1024 * 1024
+	logFileName                = "plume.log"
+	rotatedFileName            = "plume.log.1"
+	crashFileName              = "crash.log"
+	crashRotatedFileName       = "crash.log.1"
 )
 
 // Logger 管理单个追加打开的宿主运行日志文件，支持启动及运行期有界轮转。
@@ -88,6 +93,61 @@ func Open(dataDir string, maxBytes int64) (*Logger, error) {
 		file:         f,
 		nowFunc:      time.Now,
 	}, nil
+}
+
+// OpenCrashLog 在 <dataDir>/logs/crash.log 打开崩溃堆栈持久化文件（拒绝符号链接，超阈值启动原子轮转至 crash.log.1）。
+func OpenCrashLog(dataDir string, maxBytes int64) (*os.File, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return nil, fmt.Errorf("applog: dataDir is empty")
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultCrashMaxBytes
+	}
+	logsDir := filepath.Join(filepath.Clean(dataDir), "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		return nil, fmt.Errorf("applog: create logs dir: %w", err)
+	}
+	if dinfo, err := os.Lstat(logsDir); err != nil || !dinfo.IsDir() || dinfo.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("applog: logs dir must be a real non-symlink directory")
+	}
+	crashPath := filepath.Join(logsDir, crashFileName)
+	rotPath := filepath.Join(logsDir, crashRotatedFileName)
+	if err := rejectSymlinkPath(crashPath); err != nil {
+		return nil, err
+	}
+	if err := rejectSymlinkPath(rotPath); err != nil {
+		return nil, err
+	}
+	if info, err := os.Lstat(crashPath); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, errors.New("applog: crash.log must be a regular file")
+		}
+		if info.Size() > maxBytes {
+			_ = os.Remove(rotPath)
+			if rerr := atomicfile.RenameWithRetry(crashPath, rotPath); rerr != nil {
+				return nil, fmt.Errorf("applog: rotate crash.log: %w", rerr)
+			}
+		}
+	}
+	f, err := os.OpenFile(crashPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("applog: open crash.log: %w", err)
+	}
+	return f, nil
+}
+
+// EnableCrashOutput 启用 Go runtime 崩溃堆栈自动落盘至 <dataDir>/logs/crash.log（零 cgo、三端通用），
+// 确保图形化桌面包无 stderr 终端时也能完整留存未捕获 panic 与 fatal error 堆栈。
+func EnableCrashOutput(dataDir string) (*os.File, error) {
+	f, err := OpenCrashLog(dataDir, DefaultCrashMaxBytes)
+	if err != nil {
+		return nil, err
+	}
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("applog: set crash output: %w", err)
+	}
+	return f, nil
 }
 
 // Path 返回当前主日志文件的绝对路径。

@@ -51,6 +51,8 @@ jobs:
     outputs:
       app_ver: ${{ steps.plan.outputs.app_ver }}
       release_tag: ${{ steps.plan.outputs.release_tag }}
+      ota_channel: ${{ steps.plan.outputs.ota_channel }}
+      release_notes: ${{ steps.plan.outputs.release_notes }}
       run_macos: ${{ steps.plan.outputs.run_macos }}
       run_windows: ${{ steps.plan.outputs.run_windows }}
       run_linux: ${{ steps.plan.outputs.run_linux }}
@@ -60,6 +62,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve release version and target platform matrix
         id: plan
@@ -93,6 +97,8 @@ jobs:
 
           release_tag = "v" + app_ver
           is_pkg_tag = ref_name.startswith("pkg/")
+          is_prerelease = (event == "workflow_dispatch") or ("-" in app_ver)
+          ota_channel = "beta" if is_prerelease else "stable"
 
           macos_all = [
               {"arch": "arm64", "runner": "macos-15", "lipo_arch": "arm64"},
@@ -126,12 +132,27 @@ jobs:
 
           print(f"app_ver={app_ver}")
           print(f"release_tag={release_tag}")
+          print(f"ota_channel={ota_channel}")
           print(f"run_macos={'true' if macos else 'false'}")
           print(f"run_windows={'true' if windows else 'false'}")
           print(f"run_linux={'true' if linux else 'false'}")
           print(f"macos_matrix={json.dumps(macos, separators=(',', ':'))}")
           print(f"windows_matrix={json.dumps(windows, separators=(',', ':'))}")
           print(f"linux_matrix={json.dumps(linux, separators=(',', ':'))}")
+
+          import subprocess
+          def git_out(*args):
+              r = subprocess.run(["git", *args], capture_output=True, text=True)
+              return r.stdout.strip() if r.returncode == 0 else ""
+
+          prev_tag = git_out("describe", "--tags", "--match", "v*", "--abbrev=0", "HEAD^")
+          log_range = f"{prev_tag}..HEAD" if prev_tag else "-n20"
+          raw_log = git_out("log", log_range, "--no-merges", "--pretty=format:- %s") if prev_tag else git_out("log", "-n", "20", "--no-merges", "--pretty=format:- %s")
+          lines = [ln for ln in raw_log.splitlines() if ln.strip()][:30]
+          notes_md = "\n".join(lines) if lines else f"- Plume {release_tag}"
+          print("release_notes<<EOF_PLUME_NOTES")
+          print(notes_md)
+          print("EOF_PLUME_NOTES")
           PY
 
       - name: Reject known insecure test public keys in release build
@@ -193,6 +214,8 @@ jobs:
         env:
           APP_VER: ${{ needs.verify.outputs.app_ver }}
           RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
+          OTA_CHANNEL: ${{ needs.verify.outputs.ota_channel }}
+          RELEASE_NOTES: ${{ needs.verify.outputs.release_notes }}
           PLUME_UPDATER_PRIVATE_KEY: ${{ secrets.PLUME_UPDATER_PRIVATE_KEY || secrets.MYGO_UPDATER_PRIVATE_KEY }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -240,7 +263,7 @@ jobs:
           if [ -n "$OTA_PUBKEY" ]; then
             LDFLAGS_PARTS+=("-X 'plume/internal/infra/platform/ota.embeddedPublicKey=${OTA_PUBKEY}'")
             LDFLAGS_PARTS+=("-X 'plume/internal/infra/platform/ota.embeddedFeedURL=${FEED_URL}'")
-            LDFLAGS_PARTS+=("-X 'plume/internal/infra/platform/ota.embeddedChannel=stable'")
+            LDFLAGS_PARTS+=("-X 'plume/internal/infra/platform/ota.embeddedChannel=${OTA_CHANNEL:-stable}'")
           fi
           if [ "${#LDFLAGS_PARTS[@]}" -gt 0 ]; then
             export MYGO_LDFLAGS="${LDFLAGS_PARTS[*]}"
@@ -312,18 +335,23 @@ jobs:
           (cd "$OUT_DIR" && zip -9 -y -q -r "$(basename "$ZIP_OUT")" "Plume.app")
           cp "$DMG_OUT" "$ZIP_OUT" dist-release/
 
-          # 6. 最后一步：对彻底定型后的 Plume.app 生成确定性 .tar.zst（最高 zstd 压缩）、最近 3 个历史正式版 .patch 与签名清单。
+          # 6. 最后一步：对彻底定型后的 Plume.app 生成确定性 .tar.zst（最高 zstd 压缩）、最近 3 个历史版本 .patch 与签名清单。
           if [ -n "${PLUME_UPDATER_PRIVATE_KEY:-}" ]; then
+            NOTES_FILE="$(mktemp /tmp/plume-release-notes.XXXXXX)"
+            printf '%s\n' "${RELEASE_NOTES:-}" > "$NOTES_FILE"
             bash scripts/release/gen_ota_artifacts.sh release \
               -version "$APP_VER" \
               -os "$TARGET_OS" \
               -arch "$TARGET_ARCH" \
-              -channel stable \
+              -channel "${OTA_CHANNEL:-stable}" \
+              -notes-file "$NOTES_FILE" \
               -src "$APP_DIR" \
               -out-dir dist-release \
               -base-url "$BASE_URL" \
               -github-repo "$GITHUB_REPOSITORY" \
-              -prev-count 3
+              -prev-count 3 \
+              -include-prerelease
+            rm -f "$NOTES_FILE"
             bash scripts/release/gen_ota_artifacts.sh verify \
               -manifest "dist-release/update-${TARGET_OS}-${TARGET_ARCH}.json" \
               -pub "$OTA_PUBKEY"
@@ -371,6 +399,8 @@ jobs:
         env:
           APP_VER: ${{ needs.verify.outputs.app_ver }}
           RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
+          OTA_CHANNEL: ${{ needs.verify.outputs.ota_channel }}
+          RELEASE_NOTES: ${{ needs.verify.outputs.release_notes }}
           PLUME_UPDATER_PRIVATE_KEY: ${{ secrets.PLUME_UPDATER_PRIVATE_KEY || secrets.MYGO_UPDATER_PRIVATE_KEY }}
           PLUME_RELEASE_PLUGIN_KEYS_JSON: ${{ secrets.PLUME_RELEASE_PLUGIN_KEYS_JSON }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -438,9 +468,10 @@ jobs:
             $ldflags += "-X 'plume/internal/plugin/host/trust.releaseKeysJSON=$compactKeys'"
           }
           if (-not [string]::IsNullOrWhiteSpace($otaPubKey)) {
+            $otaCh = if ([string]::IsNullOrWhiteSpace($env:OTA_CHANNEL)) { "stable" } else { $env:OTA_CHANNEL }
             $ldflags += "-X 'plume/internal/infra/platform/ota.embeddedPublicKey=$otaPubKey'"
             $ldflags += "-X 'plume/internal/infra/platform/ota.embeddedFeedURL=$feedUrl'"
-            $ldflags += "-X 'plume/internal/infra/platform/ota.embeddedChannel=stable'"
+            $ldflags += "-X 'plume/internal/infra/platform/ota.embeddedChannel=$otaCh'"
           }
           if ($ldflags.Count -gt 0) {
             $env:MYGO_LDFLAGS = ($ldflags -join " ")
@@ -490,17 +521,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "OTA bundled tools verification failed" }
 
           if (-not [string]::IsNullOrWhiteSpace($env:PLUME_UPDATER_PRIVATE_KEY)) {
+            $otaCh = if ([string]::IsNullOrWhiteSpace($env:OTA_CHANNEL)) { "stable" } else { $env:OTA_CHANNEL }
+            $notesFile = Join-Path $env:TEMP "plume-release-notes-$targetArch.md"
+            Set-Content -Path $notesFile -Value ($env:RELEASE_NOTES ?? "") -Encoding UTF8
             & pwsh -File scripts/release/gen_ota_artifacts.ps1 release `
               -version $appVer `
               -os windows `
               -arch $targetArch `
-              -channel stable `
+              -channel $otaCh `
+              -notes-file $notesFile `
               -src $otaStageDir `
               -out-dir dist-release `
               -base-url $baseUrl `
               -github-repo $env:GITHUB_REPOSITORY `
-              -prev-count 3
+              -prev-count 3 `
+              -include-prerelease
             if ($LASTEXITCODE -ne 0) { throw "otagen release failed for windows/$targetArch" }
+            Remove-Item -Force $notesFile -ErrorAction SilentlyContinue
             & pwsh -File scripts/release/gen_ota_artifacts.ps1 verify `
               -manifest "dist-release\update-windows-$targetArch.json" `
               -pub $otaPubKey
@@ -554,6 +591,8 @@ jobs:
         env:
           APP_VER: ${{ needs.verify.outputs.app_ver }}
           RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
+          OTA_CHANNEL: ${{ needs.verify.outputs.ota_channel }}
+          RELEASE_NOTES: ${{ needs.verify.outputs.release_notes }}
           PLUME_UPDATER_PRIVATE_KEY: ${{ secrets.PLUME_UPDATER_PRIVATE_KEY || secrets.MYGO_UPDATER_PRIVATE_KEY }}
           PLUME_RELEASE_PLUGIN_KEYS_JSON: ${{ secrets.PLUME_RELEASE_PLUGIN_KEYS_JSON }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -602,7 +641,7 @@ jobs:
           if [ -n "$OTA_PUBKEY" ]; then
             LDFLAGS_PARTS+=("-X 'plume/internal/infra/platform/ota.embeddedPublicKey=${OTA_PUBKEY}'")
             LDFLAGS_PARTS+=("-X 'plume/internal/infra/platform/ota.embeddedFeedURL=${FEED_URL}'")
-            LDFLAGS_PARTS+=("-X 'plume/internal/infra/platform/ota.embeddedChannel=stable'")
+            LDFLAGS_PARTS+=("-X 'plume/internal/infra/platform/ota.embeddedChannel=${OTA_CHANNEL:-stable}'")
           fi
           if [ "${#LDFLAGS_PARTS[@]}" -gt 0 ]; then
             export MYGO_LDFLAGS="${LDFLAGS_PARTS[*]}"
@@ -669,16 +708,21 @@ jobs:
           done
 
           if [ -n "${PLUME_UPDATER_PRIVATE_KEY:-}" ]; then
+            NOTES_FILE="$(mktemp /tmp/plume-release-notes.XXXXXX)"
+            printf '%s\n' "${RELEASE_NOTES:-}" > "$NOTES_FILE"
             bash scripts/release/gen_ota_artifacts.sh release \
               -version "$APP_VER" \
               -os "$TARGET_OS" \
               -arch "$TARGET_ARCH" \
-              -channel stable \
+              -channel "${OTA_CHANNEL:-stable}" \
+              -notes-file "$NOTES_FILE" \
               -src "$APP_STAGE_DIR" \
               -out-dir dist-release \
               -base-url "$BASE_URL" \
               -github-repo "$GITHUB_REPOSITORY" \
-              -prev-count 3
+              -prev-count 3 \
+              -include-prerelease
+            rm -f "$NOTES_FILE"
             bash scripts/release/gen_ota_artifacts.sh verify \
               -manifest "dist-release/update-${TARGET_OS}-${TARGET_ARCH}.json" \
               -pub "$OTA_PUBKEY"
@@ -756,3 +800,30 @@ jobs:
           draft: false
           generate_release_notes: true
           files: all-artifacts/*
+      - name: Update rolling ota-beta manifest channel
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          manifests=(all-artifacts/update-*.json)
+          if [ "${#manifests[@]}" -eq 0 ]; then
+            echo "No OTA update-*.json manifests present, skipping ota-beta sync."
+            exit 0
+          fi
+          if ! gh release view ota-beta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create ota-beta \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "Plume Beta OTA Channel" \
+              --notes "Rolling signed OTA update manifests for beta channel clients (latest synced: ${RELEASE_TAG})."
+          else
+            gh release edit ota-beta \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --notes "Rolling signed OTA update manifests for beta channel clients (latest synced: ${RELEASE_TAG})."
+          fi
+          gh release upload ota-beta "${manifests[@]}" --repo "$GITHUB_REPOSITORY" --clobber

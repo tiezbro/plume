@@ -4,8 +4,8 @@ package ssh
 
 import (
 	"fmt"
-	"path"
 	"slices"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -90,15 +90,63 @@ func buildSFTPDrawer(ctrl *pageCtrl, heightFn func() float32) {
 	})
 	entryPathsMemo := ui.NewMemoFunc(func() []string {
 		_ = ctrl.sftp.rev.Get()
-		out := make([]string, len(ctrl.sftp.entries))
-		for i, ent := range ctrl.sftp.entries {
-			out[i] = ent.Path
+		showHidden := ctrl.sftp.showHidden
+		out := make([]string, 0, len(ctrl.sftp.entries))
+		for _, ent := range ctrl.sftp.entries {
+			if !showHidden && strings.HasPrefix(ent.Name, ".") {
+				continue
+			}
+			out = append(out, ent.Path)
 		}
 		return out
 	}, slices.Equal)
 
 	drawer.Children(func() {
 		buildSFTPToolbar(ctrl, r)
+
+		ui.Show(func() bool {
+			_ = ctrl.sftp.rev.Get()
+			return ctrl.sftp.creatingDir
+		}, func() {
+			dirSig := ui.NewSignal(ctrl.sftp.newDirDraft)
+			ui.Row().Key("ssh-sftp-mkdir-row").Style(
+				s.Width(s.Fill), s.Padding(theme.Space4, theme.Space10), s.Gap(theme.Space6), s.Align(s.Center),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(themeLineSoft(r)),
+			).Children(func() {
+				box, _ := form.TextField(form.TextFieldSpec{
+					InputKey:    "ssh-sftp-mkdir-in",
+					Value:       dirSig,
+					Placeholder: locales.SshSftpNewFolderPlaceholder,
+					Height:      theme.HeightXS,
+					AutoFocus:   true,
+					OnChange:    func(v string) { ctrl.sftp.newDirDraft = v },
+					OnSubmit:    ctrl.commitSFTPMkdir,
+					OnTextKey: func(k ui.TextKey) bool {
+						if k.Mods == 0 && k.Key == ui.KeyEscape {
+							ctrl.cancelSFTPMkdir()
+							return true
+						}
+						return false
+					},
+				})
+				box.Style(s.Grow(1), s.MinWidth(0))
+				action.Button(action.ButtonSpec{
+					Key:     "ssh-sftp-mkdir-ok",
+					Label:   locales.CommonCreate,
+					Tone:    action.TonePrimary,
+					Size:    action.SizeXS,
+					OnClick: ctrl.commitSFTPMkdir,
+				})
+				action.IconButton(action.IconSpec{
+					Key:      "ssh-sftp-mkdir-cancel",
+					Icon:     icons.Close,
+					Label:    func() string { return liveMessages(c).CommonCancel() },
+					Size:     20,
+					IconSize: 12,
+					OnClick:  ctrl.cancelSFTPMkdir,
+				})
+			})
+		})
 
 		ui.Show(func() bool {
 			_ = ctrl.sftp.rev.Get()
@@ -181,6 +229,33 @@ func buildSFTPToolbar(ctrl *pageCtrl, r ui.Reader[theme.Palette]) {
 			Tone:    action.ToneGhost,
 			Size:    action.SizeXS,
 			OnClick: ctrl.goParentSFTP,
+		})
+		ui.DynamicOn(func() bool {
+			_ = ctrl.sftp.rev.Get()
+			return ctrl.sftp.showHidden
+		}, func(showHidden bool) {
+			ic := icons.EyeOff
+			tone := action.ToneGhost
+			if showHidden {
+				ic = icons.Eye
+				tone = action.ToneSoft
+			}
+			action.Button(action.ButtonSpec{
+				Key:     "ssh-sftp-hidden",
+				Label:   locales.SshSftpShowHidden,
+				Icon:    ic,
+				Tone:    tone,
+				Size:    action.SizeXS,
+				OnClick: ctrl.toggleSFTPHidden,
+			})
+		})
+		action.Button(action.ButtonSpec{
+			Key:     "ssh-sftp-mkdir",
+			Label:   locales.SshSftpNewFolder,
+			Icon:    icons.FolderPlus,
+			Tone:    action.ToneGhost,
+			Size:    action.SizeXS,
+			OnClick: ctrl.beginSFTPMkdir,
 		})
 		action.Button(action.ButtonSpec{
 			Key:     "ssh-sftp-refresh",
@@ -351,15 +426,29 @@ func buildSFTPTransferStrip(ctrl *pageCtrl, r ui.Reader[theme.Palette]) {
 					ui.Icon(dirIcon).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(themeMuted(r)))
 					ui.Text(func() string {
 						x := readXfer()
-						name := path.Base(firstNonEmpty(x.RemotePath, x.LocalPath, x.TransferID))
+						name := lastPathSegment(firstNonEmpty(x.RemotePath, x.LocalPath, x.TransferID))
+						if x.State == transferStateFailed && strings.TrimSpace(x.Error) != "" {
+							return fmt.Sprintf("%s · %s", name, strings.TrimSpace(x.Error))
+						}
 						if x.TotalBytes > 0 {
 							pct := min(100, int((x.BytesDone*100)/x.TotalBytes))
 							return fmt.Sprintf("%s · %s/%s (%d%%)", name, formatSignedBytes(x.BytesDone), formatSignedBytes(x.TotalBytes), pct)
 						}
 						return fmt.Sprintf("%s · %s", name, formatSignedBytes(x.BytesDone))
+					}).Tooltip(func() string {
+						x := readXfer()
+						if strings.TrimSpace(x.Error) != "" {
+							return strings.TrimSpace(x.Error)
+						}
+						return firstNonEmpty(x.RemotePath, x.LocalPath)
 					}).Style(
 						s.FontSize(theme.FontMicro), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
-						s.TextColor(themeInk(r)),
+						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+							if readXfer().State == transferStateFailed {
+								return cur.Danger
+							}
+							return cur.Ink
+						})),
 					)
 					ui.DynamicOn(func() string { return readXfer().State }, func(st string) {
 						labelFn, tone := transferStateBadge(st)
@@ -401,6 +490,17 @@ func transferStateBadge(st string) (func() string, display.BadgeTone) {
 	default:
 		return locales.CommonLoading, display.BadgeInfo
 	}
+}
+
+func lastPathSegment(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), `/\`)
+	if trimmed == "" {
+		return raw
+	}
+	if idx := strings.LastIndexAny(trimmed, `/\`); idx >= 0 && idx+1 < len(trimmed) {
+		return trimmed[idx+1:]
+	}
+	return trimmed
 }
 
 func buildSFTPDeleteModal(ctrl *pageCtrl) {

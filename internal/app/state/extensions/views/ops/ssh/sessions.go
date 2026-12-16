@@ -288,6 +288,43 @@ func (ctrl *pageCtrl) trustAndConnect(req pluginapi.SSHTrustHostKeyRequest) {
 	})
 }
 
+// replaceChangedHostKeyAndReconnect 先探活获取远端最新 HostKey，再显式以 Replace=true 更新 KnownHosts 并重连。
+func (ctrl *pageCtrl) replaceChangedHostKeyAndReconnect(hostID string) {
+	hid := strings.TrimSpace(hostID)
+	if hid == "" || ctrl.disposed || ctrl.v.Call == nil {
+		return
+	}
+	callRPC(ctrl.v, pluginapi.TerminalSessionRPCAction, pluginapi.TerminalSessionActionRequest{
+		ActionID: actionTestHost,
+		HostID:   hid,
+	}, func(raw json.RawMessage, err error) {
+		if ctrl.disposed {
+			return
+		}
+		if err != nil {
+			ctrl.setConnectError(hid, err.Error())
+			return
+		}
+		var actResp pluginapi.TerminalSessionActionResponse
+		var res pluginapi.SSHTestHostResponse
+		if !decodeJSON(raw, &actResp) || !decodeJSON([]byte(actResp.DraftText), &res) {
+			ctrl.connectHost(hid)
+			return
+		}
+		if (res.HostKeyMismatch || res.HostKeyUnknown) && res.Addr != "" && res.Fingerprint != "" {
+			ctrl.trustAndConnect(pluginapi.SSHTrustHostKeyRequest{
+				HostID:      hid,
+				Addr:        res.Addr,
+				KeyType:     res.KeyType,
+				Fingerprint: res.Fingerprint,
+				Replace:     true,
+			})
+			return
+		}
+		ctrl.connectHost(hid)
+	})
+}
+
 func (ctrl *pageCtrl) selectSession(connID string) {
 	cid := strings.TrimSpace(connID)
 	if cid == "" || ctrl.disposed {

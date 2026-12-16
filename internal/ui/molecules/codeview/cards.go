@@ -246,13 +246,13 @@ func CodeBox(spec CodeBoxSpec) ui.Element {
 	}
 	renderCodeBody := func(padTop, padRight, padBottom, padLeft, gap, lh float32) {
 		if spec.IsShell {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(padTop, padRight, padBottom, padLeft), s.Gap(gap), s.Align(s.Start)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(padTop, padRight, padBottom, padLeft), s.Gap(gap), s.Align(s.Start)).Children(func() {
 				renderShellPromptMarker(r, spec.FontFamily, size, lh)
 				renderLiveSpans(r, spans, previewSpans, clipped, expanded, lh, true, rebuildSpans)
 			})
 			return
 		}
-		ui.Box().Style(s.Width(s.Fill), s.Padding(padTop, padRight, padBottom, padLeft)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(padTop, padRight, padBottom, padLeft)).Children(func() {
 			renderLiveSpans(r, spans, previewSpans, clipped, expanded, lh, false, rebuildSpans)
 		})
 	}

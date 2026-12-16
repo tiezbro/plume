@@ -104,3 +104,39 @@ func TestOpenRotatesOverThresholdAndFiltersWebviewErrors(t *testing.T) {
 		t.Fatal("符号链接 plume.log 必须被 Open 拒绝")
 	}
 }
+
+func TestOpenCrashLogRotatesAndRejectsSymlink(t *testing.T) {
+	dataDir := t.TempDir()
+	logsDir := filepath.Join(dataDir, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	crashPath := filepath.Join(logsDir, "crash.log")
+	oldDump := strings.Repeat("P", 1024)
+	if err := os.WriteFile(crashPath, []byte(oldDump), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := OpenCrashLog(dataDir, 256)
+	if err != nil {
+		t.Fatalf("OpenCrashLog 失败：%v", err)
+	}
+	_, _ = f.WriteString("panic: sample\n")
+	_ = f.Close()
+
+	rotRaw, err := os.ReadFile(filepath.Join(logsDir, "crash.log.1"))
+	if err != nil || string(rotRaw) != oldDump {
+		t.Fatalf("超阈值旧 crash.log 应轮转至 crash.log.1：err=%v len=%d", err, len(rotRaw))
+	}
+	curRaw, err := os.ReadFile(crashPath)
+	if err != nil || !strings.Contains(string(curRaw), "panic: sample") {
+		t.Fatalf("新 crash.log 应正常写入：%q err=%v", string(curRaw), err)
+	}
+
+	symDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(symDir, "logs"), 0o700)
+	_ = os.Symlink("/tmp/outside-crash", filepath.Join(symDir, "logs", "crash.log"))
+	if _, err := OpenCrashLog(symDir, DefaultCrashMaxBytes); err == nil {
+		t.Fatal("符号链接 crash.log 必须被 OpenCrashLog 拒绝")
+	}
+}

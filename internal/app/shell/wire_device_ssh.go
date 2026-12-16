@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -130,8 +129,6 @@ func (a *app) registerSSHNativeViews(mgr *pluginui.Manager) error {
 func (a *app) sshNativeDeps(mgr *pluginui.Manager, v pluginsurface.View) viewsssh.Deps {
 	pluginID := cmp.Or(strings.TrimSpace(v.PluginID), opsssh.PluginID)
 	pageCtx := ui.Current()
-	// activeTerms 与 assistantPane 均由当前挂载页在 UI 主线程独占访问，卸载时随 OnCleanup 自动回收。
-	activeTerms := map[string]*terminal.Terminal{}
 	assistantPane := chattranscript.NewChildPane(&a.chat.transcript)
 	settingsRev := ui.NewSignal(uint64(0))
 	var unsubSettings func()
@@ -146,12 +143,11 @@ func (a *app) sshNativeDeps(mgr *pluginui.Manager, v pluginsurface.View) viewsss
 		if unsubSettings != nil {
 			unsubSettings()
 		}
-		clear(activeTerms)
 		assistantPane.ReleaseAll()
 	})
 	return viewsssh.Deps{
 		BuildTerminal: func(connectionID string) {
-			a.buildSSHNativeTerminal(mgr, v, pluginID, connectionID, activeTerms, settingsRev)
+			a.buildSSHNativeTerminal(mgr, v, pluginID, connectionID, settingsRev)
 		},
 		BuildAssistant: func(headerSlot, emptySlot, aboveComposerSlot func()) {
 			sid := a.ensureSSHAssistantSession()
@@ -170,7 +166,7 @@ func (a *app) sshNativeDeps(mgr *pluginui.Manager, v pluginsurface.View) viewsss
 			})
 		},
 		CaptureTerminalTail: func(connectionID string, maxLines int) string {
-			curTerm := activeTerms[strings.TrimSpace(connectionID)]
+			curTerm := mgr.GetHostedTerminal(pluginID, connectionID)
 			if curTerm == nil {
 				return ""
 			}
@@ -261,11 +257,11 @@ func (a *app) sshNativeDeps(mgr *pluginui.Manager, v pluginsurface.View) viewsss
 	}
 }
 
-// buildSSHNativeTerminal 在视图容器内绑定受管直连 SSH 终端。
-// 显隐切换与控件卸载仅关闭本地管道读端以保活唯一 PTY 读泵；主题与字号通过 ui.Watch 增量热同步（零重建终端）。
+// buildSSHNativeTerminal 在视图容器内挂载受管直连 SSH 终端。
+// 底层 *terminal.Terminal 常驻托管于 pluginui.Manager，切标签与切页仅卸载 View 不关闭终端以完整保留滚屏历史与持续消费 PTY；
+// 主题与字号经 ui.Watch 增量热同步，仅在远端断开、主动 Disconnect 或插件停用时释放实例。
 func (a *app) buildSSHNativeTerminal(
-	mgr *pluginui.Manager, v pluginsurface.View, pluginID, connectionID string,
-	activeTerms map[string]*terminal.Terminal, settingsRev *ui.Signal[uint64],
+	mgr *pluginui.Manager, v pluginsurface.View, pluginID, connectionID string, settingsRev *ui.Signal[uint64],
 ) {
 	c := ui.Current()
 	r := theme.Reader()
@@ -281,47 +277,32 @@ func (a *app) buildSSHNativeTerminal(
 	})
 
 	var (
-		att           *sshhost.TerminalAttachment
-		term          *terminal.Terminal
-		unsubDetach   func()
-		localDetached *atomic.Bool
-		attachGen     uint64
-		unmounted     bool
+		attachGen uint64
+		unmounted bool
 	)
-
 	isShown := func() bool { return v.Shown == nil || v.Shown.Peek() }
-	detachLocal := func(notify bool) {
-		attachGen++
-		curAtt, curTerm, curUnsub, curFlag := att, term, unsubDetach, localDetached
-		att, term, unsubDetach, localDetached = nil, nil, nil, nil
-		if curFlag != nil {
-			curFlag.Store(true)
+
+	applyVisualStyle := func(curTerm *terminal.Terminal) {
+		if curTerm == nil {
+			return
 		}
-		if curTerm != nil && activeTerms[connectionID] == curTerm {
-			delete(activeTerms, connectionID)
-		}
-		if curUnsub != nil {
-			curUnsub()
-		}
-		if curTerm != nil {
-			// 仅关闭本地中继管道读端，绝不关闭底层 SSH PTY。
-			_ = curTerm.Close()
-		}
-		curAtt.SafeDetach()
-		if notify && !unmounted {
-			termSig.Set(nil)
-			errSig.Set("")
-		}
+		th := buildSSHTerminalTheme(r)
+		curTerm.SetTheme(th, th)
+		curTerm.SetFont(fontMemo.Peek().terminalFont())
 	}
 
 	attach := func() {
-		if unmounted || !isShown() || strings.TrimSpace(connectionID) == "" || term != nil {
+		if unmounted || !isShown() || strings.TrimSpace(connectionID) == "" {
 			return
 		}
-		detachLocal(false)
+		if existing := mgr.GetHostedTerminal(pluginID, connectionID); existing != nil {
+			applyVisualStyle(existing)
+			errSig.Set("")
+			termSig.Set(existing)
+			return
+		}
 		attachGen++
 		gen := attachGen
-
 		svc := a.sshHost.Load()
 		if svc == nil {
 			errSig.Set("ssh host service unavailable")
@@ -331,12 +312,18 @@ func (a *app) buildSSHNativeTerminal(
 			return
 		}
 		lease, appRT, lifeCtx := a.sshLease(pluginID), a.RT, a.sshLifeCtx()
-
 		go func() {
 			nextAtt, err := svc.AttachTerminal(lifeCtx, lease, connectionID)
 			postToUI(c, appRT, false, func() {
 				if unmounted || attachGen != gen || !isShown() {
 					nextAtt.SafeDetach()
+					return
+				}
+				if existing := mgr.GetHostedTerminal(pluginID, connectionID); existing != nil {
+					nextAtt.SafeDetach()
+					applyVisualStyle(existing)
+					errSig.Set("")
+					termSig.Set(existing)
 					return
 				}
 				if err != nil || nextAtt == nil || nextAtt.PTY == nil {
@@ -346,15 +333,6 @@ func (a *app) buildSSHNativeTerminal(
 					}
 					return
 				}
-				onRemoteDetach := func() {
-					postToUI(c, appRT, false, func() {
-						if !unmounted && att == nextAtt {
-							detachLocal(true)
-							mgr.ReleaseTerminalRelay(pluginID, connectionID)
-						}
-					})
-				}
-				detachedFlag := &atomic.Bool{}
 				th := buildSSHTerminalTheme(r)
 				relayConn := mgr.BorrowTerminalRelay(pluginID, connectionID, nextAtt.PTY)
 				nextTerm, termErr := terminal.New(terminal.Options{
@@ -366,9 +344,6 @@ func (a *app) buildSSHNativeTerminal(
 					PaddingColor:  terminal.PaddingExtend,
 					NoExitMessage: true,
 					OnExit: func(code int) {
-						if detachedFlag.Load() {
-							return
-						}
 						if ec, ok := nextAtt.PTY.ExitCode(); ok {
 							code = ec
 						}
@@ -378,16 +353,34 @@ func (a *app) buildSSHNativeTerminal(
 				})
 				if termErr != nil {
 					if relayConn != nil {
-						// 显式关闭借出的管道读端，避免 runPTYRelay 向无消费读端的管道阻塞或泄漏。
 						_ = relayConn.Close()
 					}
 					nextAtt.SafeDetach()
 					errSig.Set(termErr.Error())
 					return
 				}
-				att, term, localDetached = nextAtt, nextTerm, detachedFlag
-				activeTerms[connectionID] = nextTerm
-				unsubDetach = nextAtt.OnDetach(onRemoteDetach)
+				var unsubDetach func()
+				unsubDetach = nextAtt.OnDetach(func() {
+					mgr.ReleaseTerminalRelay(pluginID, connectionID)
+					postToUI(c, appRT, false, func() {
+						if !unmounted && termSig.Peek() == nextTerm {
+							termSig.Set(nil)
+						}
+					})
+				})
+				if !mgr.BindHostedTerminal(pluginID, connectionID, nextTerm, func() {
+					if unsubDetach != nil {
+						unsubDetach()
+					}
+					nextAtt.SafeDetach()
+				}) {
+					if unsubDetach != nil {
+						unsubDetach()
+					}
+					_ = nextTerm.Close()
+					nextAtt.SafeDetach()
+					return
+				}
 				errSig.Set("")
 				termSig.Set(nextTerm)
 			})
@@ -401,25 +394,23 @@ func (a *app) buildSSHNativeTerminal(
 		ui.Watch(v.Shown.Get, func(shown, _ bool) {
 			if shown {
 				attach()
-				return
 			}
-			detachLocal(true)
 		})
 	}
 	ui.Watch(r.Get, func(_, _ theme.Palette) {
-		if term != nil {
+		if curTerm := termSig.Peek(); curTerm != nil {
 			th := buildSSHTerminalTheme(r)
-			term.SetTheme(th, th)
+			curTerm.SetTheme(th, th)
 		}
 	})
 	ui.Watch(fontMemo.Get, func(next, _ sshFontSpec) {
-		if term != nil {
-			term.SetFont(next.terminalFont())
+		if curTerm := termSig.Peek(); curTerm != nil {
+			curTerm.SetFont(next.terminalFont())
 		}
 	})
 	ui.OnCleanup(func() {
 		unmounted = true
-		detachLocal(false)
+		attachGen++
 	})
 
 	ui.DynamicOn(func() string {
@@ -434,9 +425,17 @@ func (a *app) buildSSHNativeTerminal(
 			return
 		}
 		if curTerm := termSig.Peek(); curTerm != nil {
-			terminal.View(curTerm).Key("ssh-term-native-"+connectionID).Style(
+			var viewEl ui.Element
+			terminal.View(curTerm).Key("ssh-term-native-"+connectionID).Ref(&viewEl).Style(
 				s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0),
 			)
+			if c != nil {
+				c.Post(func() {
+					if !unmounted && viewEl.Valid() {
+						viewEl.Focus()
+					}
+				})
+			}
 		}
 	})
 }

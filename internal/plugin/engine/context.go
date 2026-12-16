@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -101,6 +102,29 @@ func BuildSystemPromptAppend(turnAgent *agent.Kernel, req agent.TurnRequest, eff
 				}
 			}
 		}
+		// 通用透传插件注册的 InterceptModelContext（TransformModelContext）新增系统提示段给外部引擎，
+		// 仅读取 AddSections 并限制单钩子 800ms 超时与 panic 隔离，确保外部引擎也能获知插件专属会话上下文。
+		var transformed []prompt.Section
+		for _, h := range hooks {
+			if h.TransformModelContext == nil {
+				continue
+			}
+			next, ok := invokeModelContextHookSafe(h.TransformModelContext, agent.ModelContextInput{
+				SessionID:      req.SessionID,
+				CWD:            req.Scope.CWD,
+				PermissionMode: req.Permission,
+				ReadOnly:       effReadOnly,
+				Sections:       slices.Clone(transformed),
+			})
+			if ok {
+				transformed = next
+			}
+		}
+		for _, sec := range transformed {
+			if text := strings.TrimSpace(sec.Text); text != "" {
+				parts = append(parts, text)
+			}
+		}
 	}
 
 	if effReadOnly && isTopLevel {
@@ -116,6 +140,24 @@ func BuildSystemPromptAppend(turnAgent *agent.Kernel, req agent.TurnRequest, eff
 		return ""
 	}
 	return TruncateUTF8ByBytes(strings.Join(parts, "\n\n"), MaxSystemPromptAppendBytes, "\n...[truncated]")
+}
+
+func invokeModelContextHookSafe(
+	fn func(context.Context, agent.ModelContextInput) (agent.ModelContextResult, error),
+	in agent.ModelContextInput,
+) (sections []prompt.Section, replaced bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	defer func() {
+		if recover() != nil {
+			sections, replaced = nil, false
+		}
+	}()
+	res, err := fn(ctx, in)
+	if err != nil || !res.ReplacedSections {
+		return nil, false
+	}
+	return res.Sections, true
 }
 
 // AppendSystemPromptBlock 将非空附加段拼入外部引擎系统提示词增量并执行 UTF-8 字节上限裁切。

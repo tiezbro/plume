@@ -164,6 +164,8 @@ func (a *app) wireHosts() {
 		BuildExtensionsOverlays:              bind0H(s, &a.turnHost, turnhost.BuildExtensionsOverlays),
 		IsUpdateDialogOpen:                   bind0R(s, deskupdater.IsUpdateDialogOpen),
 		BuildUpdateDialog:                    bind0H(s, &a.desktop.updater, deskupdater.BuildUpdateDialog),
+		IsHeaderUpdatePopoverOpen:            bind0R(s, deskupdater.IsHeaderUpdatePopoverOpen),
+		BuildHeaderUpdatePopover:             bind0H(s, &a.desktop.updater, deskupdater.BuildHeaderUpdatePopover),
 		BuildSessionRenameDialog:             bind1H(s, &a.sidebar.sessions, sidebarsess.BuildSessionRenameDialogFor),
 		BuildSessionDeleteDialog:             bind1H(s, &a.sidebar.sessions, sidebarsess.BuildSessionDeleteDialogFor),
 		BuildProjectFoldersDialog:            bind0H(s, &a.sidebar.projects, sidebarproj.BuildProjectFoldersDialog),

@@ -22,15 +22,28 @@ const (
 	TooltipLeft
 )
 
-var tooltipCardStyle = s.Of(
-	s.MaxWidth(320),
-	s.Padding(5, 8),
-	s.Radius(5),
-	s.Background(s.Palette.Inverse),
-	s.TextColor(s.Palette.InverseText),
-	s.FontSize(12),
-	s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.2)}),
-)
+func tooltipCardAttr(r ui.Reader[Palette]) s.Attr {
+	return s.Of(
+		s.MaxWidth(320),
+		s.Padding(5, 8),
+		s.Radius(6),
+		s.BorderWidth(1),
+		s.FontSize(12),
+		StyleOf(r, func(cur Palette) s.Attr {
+			lightBg := cur.Ink.MixOklab(cur.Shell, 0.08)
+			bg := lightBg.MixOklab(cur.Float, cur.DarkMix)
+			fg := cur.Shell.MixOklab(cur.Ink, cur.DarkMix)
+			border := s.Transparent.MixOklab(cur.LineFloat, cur.DarkMix)
+			shadowAlpha := Lerp(0.18, 0.36, cur.DarkMix)
+			return s.Of(
+				s.Background(bg),
+				s.TextColor(fg),
+				s.BorderColor(border),
+				s.Shadow(s.BoxShadow{Y: 3, Blur: 10, Color: s.RGBA(0, 0, 0, shadowAlpha)}),
+			)
+		}),
+	)
+}
 
 // AttachTooltip 为锚点控件附加统一视觉样式与指定优先方向的 Tooltip，并同步写入无障碍描述。
 func AttachTooltip[V ui.StringValue](anchor ui.Element, text V, placement TooltipPlacement) ui.Element {
@@ -111,9 +124,10 @@ func AttachTooltipWithHover[V ui.StringValue](anchor ui.Element, text V, placeme
 			open.Set(false)
 		}
 	})
-	ui.Show(open, func() {
+	r := Reader()
+	ui.Show(func() bool { return open.Get() && readText() != "" }, func() {
 		ui.AttachTo(anchor, place, func(tip ui.Element) {
-			tip.Role(ui.RoleTooltip).IgnoreInput(true).Style(tooltipCardStyle).Children(func() {
+			tip.Role(ui.RoleTooltip).IgnoreInput(true).Style(tooltipCardAttr(r)).Children(func() {
 				ui.Text(text)
 			})
 		})

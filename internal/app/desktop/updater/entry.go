@@ -33,6 +33,7 @@ type view struct {
 	openSettings    func(state.SettingsSectionID)
 	savePreferences func()
 	pushToast       func(ui.Toast)
+	closePopovers   func()
 }
 
 func newView(a *state.App, h *Host) *view {
@@ -49,6 +50,7 @@ func newView(a *state.App, h *Host) *view {
 		openSettings:    a.OpenSettings,
 		savePreferences: a.SavePreferences,
 		pushToast:       a.PushToast,
+		closePopovers:   func() { a.MainWindow().CloseTransientPopovers() },
 	}
 }
 
@@ -150,4 +152,29 @@ func IsUpdateDialogOpen(a *state.App) bool {
 // BuildUpdateDialog 渲染独立更新对话框，允许注入主题解析回退宿主。
 func BuildUpdateDialog(a *state.App, h *Host) {
 	newView(a, h).buildUpdateDialog()
+}
+
+// HeaderUpdatePillReservedWidth 返回顶栏更新提示胶囊在 macOS 顶行右侧需要预留的稳定避让宽度（无更新时为 0）。
+func HeaderUpdatePillReservedWidth(a *state.App) float32 {
+	return newView(a, nil).headerUpdatePillReservedWidth()
+}
+
+// BuildHeaderUpdatePill 在 Windows/Linux 顶栏流式行内渲染克制主题色更新提示胶囊（无更新时零渲染）。
+func BuildHeaderUpdatePill(a *state.App, h *Host, rightMargin float32) {
+	newView(a, h).buildHeaderUpdatePillInline(rightMargin)
+}
+
+// BuildHeaderUpdatePillAt 在 macOS 顶行右上角绝对定位渲染克制主题色更新提示胶囊（无更新时零渲染）。
+func BuildHeaderUpdatePillAt(a *state.App, h *Host, top, right float32) {
+	newView(a, h).buildHeaderUpdatePillAt(top, right)
+}
+
+// IsHeaderUpdatePopoverOpen 报告顶栏更新轻盈进度浮层当前是否处于打开状态。
+func IsHeaderUpdatePopoverOpen(a *state.App) bool {
+	return newView(a, nil).isHeaderUpdatePopoverOpen()
+}
+
+// BuildHeaderUpdatePopover 渲染锚定于顶栏更新胶囊的轻盈更新与实时进度浮层。
+func BuildHeaderUpdatePopover(a *state.App, h *Host) {
+	newView(a, h).buildHeaderUpdatePopover()
 }

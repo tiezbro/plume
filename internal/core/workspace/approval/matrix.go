@@ -38,8 +38,9 @@ func EvaluateRead(scope workspace.Scope, rawPath string, perm PermissionMode) Fi
 
 	switch perm {
 	case PermissionFull:
-		// 完全访问下只读 <dataDir> 非密钥与当前工作区内本地 .env 不问；宿主机私钥、DataDir 密钥与工作区外 .env 仍强制人工确认。
-		if dec.IsSecret && !dec.IsWorkspaceEnv {
+		// 完全访问下只读 <dataDir> 非密钥、当前工作区内本地 .env 与 .ssh 非私钥元数据（config/known_hosts/*.pub）不问；
+		// 宿主机私钥、DataDir 密钥与工作区外 .env 仍强制人工确认。
+		if dec.IsSecret && !dec.IsWorkspaceEnv && !dec.IsSSHMeta {
 			out.NeedAsk = true
 			out.MustAskHuman = true
 			out.AllowAlways = false
@@ -48,8 +49,9 @@ func EvaluateRead(scope workspace.Scope, rawPath string, perm PermissionMode) Fi
 		out.MustAskHuman = false
 		return out
 	case PermissionAuto:
-		// 帮我批准下读工作区外普通非密钥文件不问；密钥或非 scratch DataDir 询问。
-		if !dec.IsSecret && !dec.IsDataDir && !dec.MustAskHuman {
+		// 帮我批准下读工作区外普通非密钥文件与 .ssh 非私钥元数据不问；私钥、其他密钥或非 scratch DataDir 询问。
+		if (!dec.IsSecret && !dec.IsDataDir && !dec.MustAskHuman) || (dec.IsSSHMeta && !dec.IsDataDir) {
+			out.MustAskHuman = false
 			return out
 		}
 		out.NeedAsk = true
@@ -342,8 +344,11 @@ func looksLikeFilesystemPath(tok, cwd string) bool {
 		return false
 	}
 	slash := filepath.ToSlash(tok)
+	lowSlash := strings.ToLower(slash)
 	if strings.HasPrefix(slash, "/") || strings.HasPrefix(slash, "~/") || slash == "~" ||
 		strings.HasPrefix(slash, "$HOME/") || strings.HasPrefix(slash, "${HOME}/") ||
+		strings.HasPrefix(lowSlash, "$env:userprofile/") || lowSlash == "$env:userprofile" ||
+		strings.HasPrefix(lowSlash, "%userprofile%/") || lowSlash == "%userprofile%" ||
 		strings.HasPrefix(slash, "./") || slash == ".." || strings.HasPrefix(slash, "../") ||
 		strings.Contains(slash, "/../") || strings.HasSuffix(slash, "/..") ||
 		(len(tok) >= 3 && tok[1] == ':' && (tok[2] == '\\' || tok[2] == '/')) {

@@ -5614,6 +5614,24 @@
   "sshBatchPreview": "生成核验快照",
   "sshBatchConfirm": "确认在已核验主机上执行",
   "sshBatchHint": "执行前将再次核对每台主机的账号、地址与指纹，变更即中止；批量结果不进入 AI 对话。",
+  "sshHostAuthType": "认证方式",
+  "sshHostAuthAuto": "自动协商",
+  "sshHostAuthPassword": "密码",
+  "sshHostAuthKey": "私钥",
+  "sshHostAuthAgent": "SSH Agent",
+  "sshHostFieldKeyPath": "私钥路径（可选，如 ~/.ssh/id_ed25519）",
+  "sshHostFieldPassphrase": "密钥口令（可选，不回显）",
+  "sshHostFieldProxyJump": "跳板机（可选，如 user@bastion:22）",
+  "sshHostTestConnection": "测试连接",
+  "sshHostTesting": "正在测试连接…",
+  "sshHostTestSuccess": "连接测试成功（{ms}ms）",
+  "sshHostImportLocalConfig": "导入本机 ~/.ssh/config",
+  "sshHostReplaceKeyReconnect": "更新信任指纹并重连",
+  "sshSftpShowHidden": "隐藏文件",
+  "sshSftpNewFolder": "新建目录",
+  "sshSftpNewFolderPlaceholder": "输入新目录名称后回车",
+  "sshHostShowPassword": "显示密码",
+  "sshHostHidePassword": "隐藏密码",
   "usagePluginName": "使用统计",
   "usagePluginDesc": "按区间、供应商与模型多维分析 Token、费用、缓存命中率、吐字速度、耗时构成与 53 周热力图。",
   "usageRangeToday": "今天",
@@ -9332,5 +9350,61 @@
         "type": "String"
       }
     }
-  }
+  },
+  "updaterHeaderAvailable": "更新 v{version}",
+  "@updaterHeaderAvailable": {
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.3.1"
+      }
+    }
+  },
+  "updaterHeaderDownloading": "更新中 {percent}%",
+  "@updaterHeaderDownloading": {
+    "placeholders": {
+      "percent": {
+        "type": "int",
+        "example": "42"
+      }
+    }
+  },
+  "updaterHeaderPaused": "已暂停 {percent}%",
+  "@updaterHeaderPaused": {
+    "placeholders": {
+      "percent": {
+        "type": "int",
+        "example": "42"
+      }
+    }
+  },
+  "updaterHeaderReady": "重启以更新",
+  "updaterHeaderError": "更新失败",
+  "updaterHeaderTooltip": "软件更新：v{version}",
+  "@updaterHeaderTooltip": {
+    "placeholders": {
+      "version": {
+        "type": "String",
+        "example": "0.3.1"
+      }
+    }
+  },
+  "updaterHeaderViewChangelog": "查看更新日志",
+  "updaterDialogNoNotes": "暂无该版本的详细更新说明。",
+  "updaterHeaderDeltaCompact": "增量包 {delta} · 省 {percent}%",
+  "@updaterHeaderDeltaCompact": {
+    "placeholders": {
+      "delta": {
+        "type": "String",
+        "example": "4.2 MB"
+      },
+      "percent": {
+        "type": "int",
+        "example": "91"
+      }
+    }
+  },
+  "sidebarNavDragHint": "拖拽排序或跨区",
+  "sidebarNavDropHere": "拖拽到此处固定",
+  "sidebarNavDropUnpin": "拖拽到此处取消固定"
 }

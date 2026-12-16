@@ -176,7 +176,7 @@ func MapPluginError(err error) *pluginapi.Error {
 	}
 }
 
-// Host 保存加密主机库内部记录（含仅用于宿主建连认证的密码，对外绝不直接返回）。
+// Host 保存加密主机库内部记录（含仅用于宿主建连认证的密码与密钥口令，对外绝不直接返回）。
 type Host struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
@@ -184,7 +184,11 @@ type Host struct {
 	Address         string   `json:"address"`
 	Port            int      `json:"port"`
 	User            string   `json:"user"`
+	AuthType        string   `json:"authType,omitempty"`
 	Password        string   `json:"password,omitempty"`
+	KeyPath         string   `json:"keyPath,omitempty"`
+	Passphrase      string   `json:"passphrase,omitempty"`
+	ProxyJump       string   `json:"proxyJump,omitempty"`
 	Tags            []string `json:"tags,omitempty"`
 	Favorite        bool     `json:"favorite,omitempty"`
 	Notes           string   `json:"notes,omitempty"`
@@ -193,7 +197,7 @@ type Host struct {
 	UpdatedAt       int64    `json:"updatedAt"`
 }
 
-// JoinEndpoint 规范化拼装 host:port，兼容 IPv4、域名与带/不带方括号的 IPv6 地址。
+// JoinEndpoint 规范化拼装 host:port（域名小写归一），兼容 IPv4、域名与带/不带方括号的 IPv6 地址。
 func JoinEndpoint(address string, port int) string {
 	if port <= 0 {
 		port = DefaultSSHPort
@@ -202,6 +206,7 @@ func JoinEndpoint(address string, port int) string {
 	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
 		addr = addr[1 : len(addr)-1]
 	}
+	addr = strings.ToLower(addr)
 	return net.JoinHostPort(addr, strconv.Itoa(port))
 }
 
@@ -210,7 +215,7 @@ func (h Host) Endpoint() string {
 	return JoinEndpoint(h.Address, h.Port)
 }
 
-// PublicHost 是面向插件、界面与 AI 工具的脱敏主机视图，结构上彻底不含任何密码或私钥字段。
+// PublicHost 是面向插件、界面与 AI 工具的脱敏主机视图，结构上彻底不含任何密码、口令或私钥内容。
 type PublicHost struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
@@ -218,6 +223,10 @@ type PublicHost struct {
 	Address         string   `json:"address"`
 	Port            int      `json:"port"`
 	User            string   `json:"user"`
+	AuthType        string   `json:"authType,omitempty"`
+	KeyPath         string   `json:"keyPath,omitempty"`
+	HasPassphrase   bool     `json:"hasPassphrase,omitempty"`
+	ProxyJump       string   `json:"proxyJump,omitempty"`
 	HasPassword     bool     `json:"hasPassword"`
 	Tags            []string `json:"tags,omitempty"`
 	Favorite        bool     `json:"favorite,omitempty"`
@@ -239,18 +248,22 @@ type KnownHost struct {
 	AddedAt     int64  `json:"addedAt"`
 }
 
-// HostInput 描述新建或编辑主机的提交表单（编辑时 Password 为空表示保持原密码不变）。
+// HostInput 描述新建或编辑主机的提交表单（编辑时 Password/Passphrase 为空表示保持原密文不变）。
 type HostInput struct {
-	ID       string   `json:"id,omitempty"`
-	Name     string   `json:"name"`
-	Group    string   `json:"group,omitempty"`
-	Address  string   `json:"address"`
-	Port     int      `json:"port"`
-	User     string   `json:"user"`
-	Password string   `json:"password,omitempty"`
-	Tags     []string `json:"tags,omitempty"`
-	Favorite bool     `json:"favorite,omitempty"`
-	Notes    string   `json:"notes,omitempty"`
+	ID         string   `json:"id,omitempty"`
+	Name       string   `json:"name"`
+	Group      string   `json:"group,omitempty"`
+	Address    string   `json:"address"`
+	Port       int      `json:"port"`
+	User       string   `json:"user"`
+	AuthType   string   `json:"authType,omitempty"`
+	Password   string   `json:"password,omitempty"`
+	KeyPath    string   `json:"keyPath,omitempty"`
+	Passphrase string   `json:"passphrase,omitempty"`
+	ProxyJump  string   `json:"proxyJump,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	Favorite   bool     `json:"favorite,omitempty"`
+	Notes      string   `json:"notes,omitempty"`
 }
 
 // MetricsSnapshot 保存单台远端主机最近一次采集的 CPU/内存/磁盘/网速快照。

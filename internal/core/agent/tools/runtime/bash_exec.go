@@ -119,8 +119,24 @@ func RunBashForeground(ctx context.Context, tc *agent.ToolContext, spec BashExec
 	// 统一使用单一 timer 驱动硬杀或自动转后台，避免与 CommandContext 双定时器竞态导致误报 signal: killed。
 	runCtx, cancel := context.WithCancel(context.Background())
 
+	// 在 PrepareCommand 前提前物化当前会话 scratch 目录并创建工具日志，确保 Windows 受限令牌写 ACL 时目录已存在。
+	var logPath string
+	var logFile *os.File
+	if tc != nil && tc.Scratch != nil && tc.SessionID != "" {
+		if p, f, lerr := tc.Scratch.CreateToolOutputLog(tc.SessionID); lerr == nil {
+			logPath, logFile = p, f
+		}
+	}
+	closeUnusedLog := func() {
+		if logFile != nil {
+			_ = logFile.Close()
+			logFile = nil
+		}
+	}
+
 	prep, err := sandbox.PrepareCommand(runCtx, spec.Policy, spec.Command, tc.Scope.CWD)
 	if err != nil {
+		closeUnusedLog()
 		cancel()
 		return StartCommandError(err, label)
 	}
@@ -133,17 +149,10 @@ func RunBashForeground(ctx context.Context, tc *agent.ToolContext, spec BashExec
 		var obsErr error
 		cmdObs, obsErr = tc.FileChanges.BeginCommandObservation(ctx, tc.SessionID, tc.Scope.CWD, tc.Scope.DataDir)
 		if obsErr != nil {
+			closeUnusedLog()
 			prep.Cleanup()
 			cancel()
 			return agent.ToolOutput{Content: obsErr.Error(), IsError: true, Summary: locales.ToolSummaryDeniedRun(label)}
-		}
-	}
-
-	var logPath string
-	var logFile *os.File
-	if tc != nil && tc.Scratch != nil && tc.SessionID != "" {
-		if p, f, lerr := tc.Scratch.CreateToolOutputLog(tc.SessionID); lerr == nil {
-			logPath, logFile = p, f
 		}
 	}
 

@@ -207,6 +207,9 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 	a.showOverlay(b.BuildUpdateDialog, func() bool {
 		return b.IsUpdateDialogOpen != nil && b.IsUpdateDialogOpen()
 	}, kit.DomainOverlays)
+	a.showPopoverOverlay(b.BuildHeaderUpdatePopover, func() bool {
+		return b.IsHeaderUpdatePopoverOpen != nil && b.IsHeaderUpdatePopoverOpen()
+	}, kit.DomainOverlays)
 	if b.BuildSessionRenameDialog != nil {
 		a.showOverlay(func() { b.BuildSessionRenameDialog(win) }, func() bool {
 			return a.sessionList.Rename != nil && win.OwnsSharedConfirm(a.sessionList.Rename.WindowID)

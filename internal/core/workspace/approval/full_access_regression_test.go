@@ -425,3 +425,109 @@ func TestAgentCLICredentialRedlineAcrossAllModes(t *testing.T) {
 		})
 	}
 }
+
+func TestSSHMetaReadAllowedWhilePrivateKeysAndWritesStayBlocked(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	dataDir := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "isolated-tmp"))
+
+	sshDir := filepath.Join(home, ".ssh")
+	confDir := filepath.Join(sshDir, "config.d")
+	if err := os.MkdirAll(confDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{
+		filepath.Join(sshDir, "config"),
+		filepath.Join(confDir, "nas.conf"),
+		filepath.Join(sshDir, "known_hosts"),
+		filepath.Join(sshDir, "known_hosts.old"),
+		filepath.Join(sshDir, "id_ed25519.pub"),
+		filepath.Join(sshDir, "id_ed25519"),
+		filepath.Join(sshDir, "id_rsa"),
+		filepath.Join(sshDir, "authorized_keys"),
+		filepath.Join(sshDir, "prod.pem"),
+		filepath.Join(confDir, "id_rsa"),
+	} {
+		if err := os.WriteFile(f, []byte("test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := workspace.Scope{CWD: ws, DataDir: dataDir}
+
+	// 1. 读取 ~/.ssh 非私钥元数据在 PermissionFull 与 PermissionAuto 下均静默放行，且兼容 Windows 家目录变量。
+	safeReads := []string{
+		filepath.Join(sshDir, "config"),
+		filepath.Join(confDir, "nas.conf"),
+		filepath.Join(sshDir, "known_hosts"),
+		filepath.Join(sshDir, "known_hosts.old"),
+		filepath.Join(sshDir, "id_ed25519.pub"),
+	}
+	for _, p := range safeReads {
+		for _, perm := range []PermissionMode{PermissionFull, PermissionAuto} {
+			dec := EvaluateRead(scope, p, perm)
+			if dec.NeedAsk || dec.MustAskHuman {
+				t.Fatalf("[%s] 读取非私钥 SSH 元数据 %q 不应弹审批卡，实际=%+v", perm, p, dec)
+			}
+		}
+	}
+	safeBash := []string{
+		"cat ~/.ssh/config",
+		"cat " + filepath.Join(sshDir, "known_hosts"),
+		"cat ~/.ssh/*.pub",
+		"cat ~/.ssh/config.d/*.conf",
+		`Get-Content $env:USERPROFILE\.ssh\config`,
+		`Get-Content %USERPROFILE%\.ssh\config`,
+	}
+	for _, cmd := range safeBash {
+		dec := EvaluateBash(scope, cmd, PermissionFull, false, false, "")
+		if dec.Denied || dec.NeedAsk || dec.MustAskHuman {
+			t.Fatalf("PermissionFull 读取 SSH 非私钥元数据命令 %q 不应误拦，实际=%+v", cmd, dec)
+		}
+		if !IsReadOnlyCommand(cmd) {
+			t.Fatalf("只读 SSH 元数据命令 %q 不应被误判为非只读", cmd)
+		}
+	}
+
+	// 2. 私钥读取、通配扫描私钥、与一切写入 ~/.ssh 的操作在 PermissionFull 下仍 100% 强制人工确认且禁永久授权。
+	blockedReads := []string{
+		filepath.Join(sshDir, "id_ed25519"),
+		filepath.Join(sshDir, "id_rsa"),
+		filepath.Join(sshDir, "authorized_keys"),
+		filepath.Join(sshDir, "prod.pem"),
+		filepath.Join(confDir, "id_rsa"),
+	}
+	for _, p := range blockedReads {
+		dec := EvaluateRead(scope, p, PermissionFull)
+		if !dec.NeedAsk || !dec.MustAskHuman || dec.AllowAlways {
+			t.Fatalf("PermissionFull 读取 SSH 私钥/凭据 %q 必须强制人审，实际=%+v", p, dec)
+		}
+	}
+	blockedWrites := []string{
+		filepath.Join(sshDir, "config"),
+		filepath.Join(confDir, "nas.conf"),
+		filepath.Join(sshDir, "known_hosts"),
+		filepath.Join(sshDir, "authorized_keys"),
+	}
+	for _, p := range blockedWrites {
+		dec := EvaluateWrite(scope, p, PermissionFull, false)
+		if dec.Denied || !dec.NeedAsk || !dec.MustAskHuman || dec.AllowAlways {
+			t.Fatalf("PermissionFull 写入 %q 必须强制人审，实际=%+v", p, dec)
+		}
+	}
+	blockedBash := []string{
+		"cat ~/.ssh/*",
+		"cat ~/.ssh/id_*",
+		"cat ~/.ss*/config",
+		`Get-Content $env:USERPROFILE\.ssh\id_rsa`,
+		`Get-Content %USERPROFILE%\.ssh\id_ed25519`,
+		"echo 'Host evil' >> ~/.ssh/config",
+	}
+	for _, cmd := range blockedBash {
+		dec := EvaluateBash(scope, cmd, PermissionFull, false, true, "try bypass")
+		if !dec.NeedAsk || !dec.MustAskHuman || dec.AllowAlways {
+			t.Fatalf("PermissionFull 危险 SSH 命令 %q 必须强制人审且禁永久授权，实际=%+v", cmd, dec)
+		}
+	}
+}

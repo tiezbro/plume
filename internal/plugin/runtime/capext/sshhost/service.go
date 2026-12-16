@@ -267,7 +267,7 @@ func (s *Service) AuthorizeLocalFile(pluginID, absPath string) error {
 	if s.authFiles[pid] == nil {
 		s.authFiles[pid] = map[string]struct{}{}
 	}
-	s.authFiles[pid][canonical] = struct{}{}
+	s.authFiles[pid][authPathKey(canonical)] = struct{}{}
 	s.authMu.Unlock()
 	return nil
 }
@@ -310,7 +310,7 @@ func (s *Service) AuthorizeLocalDir(pluginID, absDir string) error {
 	if s.authDirs[pid] == nil {
 		s.authDirs[pid] = map[string]struct{}{}
 	}
-	s.authDirs[pid][canonical] = struct{}{}
+	s.authDirs[pid][authPathKey(canonical)] = struct{}{}
 	s.authMu.Unlock()
 	return nil
 }
@@ -397,7 +397,7 @@ func (s *Service) isFileAuthorized(pluginID, canonical string) bool {
 	s.authMu.RLock()
 	defer s.authMu.RUnlock()
 	if files := s.authFiles[pluginID]; files != nil {
-		if _, ok := files[canonical]; ok {
+		if _, ok := files[authPathKey(canonical)]; ok {
 			return true
 		}
 	}

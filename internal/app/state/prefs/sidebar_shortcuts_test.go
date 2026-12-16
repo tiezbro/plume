@@ -164,3 +164,41 @@ func TestSidebarNavLegacyBareIDsDeserializeAndNormalize(t *testing.T) {
 		t.Fatal("旧版默认裸 ID 集合归一化后应与默认集合等价，HasCustomSidebar* 均应为 false")
 	}
 }
+
+func TestPlaceSidebarNavAtReorderCrossZoneAndHiddenPreservation(t *testing.T) {
+	var p Preferences
+	// 1. 顶部导航内同区重排 + 保护 home 置首（即使传入 insertIdx=0）。
+	if !p.PlaceSidebarTopNavAt([]string{SidebarTopNavHome, SidebarShortcutScheduled, SidebarShortcutSSH}, SidebarShortcutSSH, 0) {
+		t.Fatal("PlaceSidebarTopNavAt 应允许将 ssh 移至 home 之后首位")
+	}
+	wantTop := []string{SidebarTopNavHome, SidebarShortcutSSH, SidebarShortcutScheduled}
+	if got := p.ResolvedSidebarTopNav(); !slices.Equal(got, wantTop) {
+		t.Fatalf("home 必须始终置首：want=%v got=%v", wantTop, got)
+	}
+	// home 本身不可被移动。
+	if p.PlaceSidebarTopNavAt(wantTop, SidebarTopNavHome, 2) {
+		t.Fatal("home 绝不可被重排")
+	}
+
+	// 2. 跨区精确落位：将顶部导航的 ssh 拖入快捷列表第 1 位（extensions 与 gallery 之间），自动从顶部导航迁出。
+	if !p.PlaceSidebarShortcutAt([]string{SidebarShortcutExtensions, SidebarShortcutGallery}, SidebarShortcutSSH, 1) {
+		t.Fatal("PlaceSidebarShortcutAt 应支持跨区精确插位")
+	}
+	if p.IsSidebarTopNavPinned(SidebarShortcutSSH) {
+		t.Fatal("跨区移入快捷列表后应自动从顶部导航迁出")
+	}
+	wantList := []string{SidebarShortcutExtensions, SidebarShortcutSSH, SidebarShortcutGallery}
+	if got := p.ResolvedSidebarShortcuts(); !slices.Equal(got, wantList) {
+		t.Fatalf("快捷列表插位顺序不符：want=%v got=%v", wantList, got)
+	}
+
+	// 3. 保留暂不可见（停用插件）的已固定顺序。
+	p.SetSidebarShortcuts([]string{SidebarShortcutExtensions, "ext:hidden:tool", SidebarShortcutGallery})
+	if !p.PlaceSidebarShortcutAt([]string{SidebarShortcutExtensions, SidebarShortcutGallery}, SidebarShortcutPullRequests, 1) {
+		t.Fatal("应支持从未固定区拖入快捷列表并保留隐藏插件")
+	}
+	wantWithHidden := []string{SidebarShortcutExtensions, SidebarShortcutPullRequests, SidebarShortcutGallery, "ext:hidden:tool"}
+	if got := p.ResolvedSidebarShortcuts(); !slices.Equal(got, wantWithHidden) {
+		t.Fatalf("应保留暂不可见插件顺序：want=%v got=%v", wantWithHidden, got)
+	}
+}

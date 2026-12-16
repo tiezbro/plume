@@ -174,3 +174,71 @@ func TestMarkdownFrontDrivenClearsWhileStreamingPausedAndResumesWithoutRefade(t 
 		}
 	}
 }
+
+func TestMarkdownStreamEffectsWithDynamicThemeHeadingsAndTablesNeverPanic(t *testing.T) {
+	// 精确复现生产配置：启用动态 Options.Theme 回调（st.themeTick != nil，st.themeColor 返回响应式闭包），
+	// 流式输出一级/二级标题、列表内标题、引用与对齐表格，验证全部 5 种特效（重点 pixel_trail 与 decode）零 panic 且完整清尾落定。
+	sample := "# 项目巡检总览\n\n先检查核心服务状态与资源水位。\n\n## 一、关键发现\n\n- ### 列表内三级标题\n  详情与恢复建议如下。\n\n> 引用提示：所有指标均已核对完成。\n\n| 模块 | 耗时 | 状态 |\n| :--- | :---: | ---: |\n| 引擎 | 12ms | 正常 |\n| 网关 | 28ms | 正常 |\n"
+	for _, kind := range AllStreamEffects {
+		t.Run(string(kind), func(t *testing.T) {
+			cfg := DefaultStreamTextConfig()
+			cfg.Effect = kind
+			srcSig := ui.NewSignal("")
+			doneSig := ui.NewSignal(false)
+			darkSig := ui.NewSignal(false)
+			var viewEl *ViewElement
+			tt := ui.NewTester(func() {
+				opts := &Options{
+					Theme: func() *Theme {
+						if darkSig.Get() {
+							return DefaultTheme(ui.DarkTheme())
+						}
+						return DefaultTheme(ui.LightTheme())
+					},
+					Reveal: &Reveal{
+						CompleteTail: true,
+						StreamEffect: func() StreamTextConfig { return cfg },
+					},
+				}
+				ui.Box().Style(style.Width(480), style.Padding(12), style.Background(style.RGB(255, 255, 255))).Children(func() {
+					viewEl = Stream(srcSig, doneSig, opts)
+				})
+			}, 520, 420)
+			defer tt.Close()
+
+			// 分批流式送入标题、列表内标题、引用和表格，并在流式中切换一次明暗主题模拟动态主题响应。
+			chunks := []int{24, 72, 136, 210, len(sample)}
+			for idx, end := range chunks {
+				if end > len(sample) {
+					end = len(sample)
+				}
+				srcSig.Set(sample[:end])
+				if idx == 2 {
+					darkSig.Set(true)
+				}
+				tt.Advance(80 * time.Millisecond)
+				tt.Frame()
+			}
+			doneSig.Set(true)
+
+			settled := false
+			for i := 0; i < 160; i++ {
+				tt.Advance(25 * time.Millisecond)
+				tt.Frame()
+				if viewEl != nil && viewEl.Revealed() != nil && ui.Untrack(viewEl.Revealed().Get) {
+					settled = true
+					break
+				}
+			}
+			if !settled {
+				t.Fatalf("动态主题 + 标题/表格下，效果 %s 未在预期时间内完成清尾落定", kind)
+			}
+			if len(tt.Untracked()) > 0 {
+				t.Fatalf("效果 %s 存在未追踪信号: %v", kind, tt.Untracked())
+			}
+			if len(tt.StaticEffects()) > 0 {
+				t.Fatalf("效果 %s 存在静态 Effect: %v", kind, tt.StaticEffects())
+			}
+		})
+	}
+}

@@ -1,0 +1,384 @@
+// header_update_test.go 验证顶栏更新提示胶囊四态、轻盈进度浮层、双通道 Feed URL 映射、无说明不回退旧日志及 OnRelaunch 顺序安全。
+package updater
+
+import (
+	"context"
+	"image"
+	"math"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
+	"plume/internal/infra/locales"
+	"plume/internal/infra/platform/ota"
+	"plume/internal/ui/tokens/theme"
+)
+
+func TestResolveChannelFeedURL(t *testing.T) {
+	base := "https://github.com/wJiaaa/plume/releases/latest/download/update-darwin-arm64.json"
+	if got := ResolveChannelFeedURL(base, "stable"); got != base {
+		t.Fatalf("stable 通道应保持 latest 清单，got=%q", got)
+	}
+	wantBeta := "https://github.com/wJiaaa/plume/releases/download/ota-beta/update-darwin-arm64.json"
+	if got := ResolveChannelFeedURL(base, "beta"); got != wantBeta {
+		t.Fatalf("beta 通道应映射到 ota-beta 滚动清单，got=%q want=%q", got, wantBeta)
+	}
+	tmpl := "https://cdn.example.com/{channel}/update-darwin-arm64.json"
+	if got := ResolveChannelFeedURL(tmpl, "beta"); got != "https://cdn.example.com/beta/update-darwin-arm64.json" {
+		t.Fatalf("占位符模板应替换为对应渠道，got=%q", got)
+	}
+}
+
+func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
+	a := &state.App{Prefs: state.DefaultPreferences()}
+	a.RT = &state.Runtime{LifeCtx: context.Background()}
+	p := theme.Compute(false, theme.AccentBlue, 0.5)
+	p.Reduced = true
+
+	if w := HeaderUpdatePillReservedWidth(a); w != 0 {
+		t.Fatalf("无更新时顶栏预留宽度必须为 0，got=%v", w)
+	}
+
+	tester := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		BuildHeaderUpdatePillAt(a, nil, 8, 46)
+		ui.Show(func() bool {
+			a.Signals.Watch(kit.DomainOverlays)
+			return IsHeaderUpdatePopoverOpen(a)
+		}, func() {
+			BuildHeaderUpdatePopover(a, nil)
+		})
+		BuildUpdateDialog(a, nil)
+	}, 960, 680)
+	tester.Frame()
+	if tester.HasText("更新 v") {
+		t.Fatalf("空闲态不应渲染顶栏更新胶囊，texts=%q", tester.Texts())
+	}
+
+	// 1. Available 态：显示胶囊与非零预留宽；点击弹出轻浮层并展示增量节省徽标；点击查看更新日志进入主弹窗并关闭轻浮层。
+	a.Host.Upd = state.UpdateState{
+		Status:       state.UpdateAvailable,
+		Version:      "0.4.0",
+		IsDelta:      true,
+		DeltaSize:    4 * 1024 * 1024,
+		FullSize:     80 * 1024 * 1024,
+		SavedBytes:   76 * 1024 * 1024,
+		SavedPercent: 95,
+	}
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	if w := HeaderUpdatePillReservedWidth(a); w <= 0 {
+		t.Fatalf("Available 态应预留正向避让宽度，got=%v", w)
+	}
+	if !tester.HasText("更新 v0.4.0") {
+		t.Fatalf("Available 态应渲染顶栏更新胶囊，texts=%q", tester.Texts())
+	}
+	if err := tester.Click("更新 v0.4.0"); err != nil {
+		t.Fatalf("点击顶栏更新胶囊失败：%v", err)
+	}
+	tester.Frame()
+	if !IsHeaderUpdatePopoverOpen(a) {
+		t.Fatal("点击更新胶囊后轻盈进度浮层应打开")
+	}
+	if !tester.HasText("增量包 4.0 MB · 省 95%") || !tester.HasText("查看更新日志") {
+		t.Fatalf("轻浮层应展示增量节省与查看更新日志入口，texts=%q", tester.Texts())
+	}
+	if err := tester.Click("查看更新日志"); err != nil {
+		t.Fatalf("点击查看更新日志失败：%v", err)
+	}
+	tester.Frame()
+	if IsHeaderUpdatePopoverOpen(a) || !IsUpdateDialogOpen(a) {
+		t.Fatalf("打开更新对话框后应关闭轻浮层，pop=%v dlg=%v", IsHeaderUpdatePopoverOpen(a), IsUpdateDialogOpen(a))
+	}
+	if !tester.HasText(locales.In("zh-Hans").UpdaterDialogNoNotes()) {
+		t.Fatalf("远端新版本无更新说明时不应误回退旧版内置日志，texts=%q", tester.Texts())
+	}
+	CloseUpdateDialog(a)
+	tester.Frame()
+
+	// 2. Downloading & Paused & Ready 态文案核验。
+	a.Host.Upd.Status = state.UpdateDownloading
+	a.Host.Upd.Downloaded = 2 * 1024 * 1024
+	a.Host.Upd.Total = 4 * 1024 * 1024
+	a.Host.Upd.HeaderPopoverOpen = true
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	if !tester.HasText("更新中 50%") || !tester.HasText("暂停") {
+		t.Fatalf("Downloading 态胶囊与浮层应显示进度和暂停按钮，texts=%q", tester.Texts())
+	}
+
+	a.Host.Upd.Status = state.UpdatePaused
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	if !tester.HasText("已暂停 50%") || !tester.HasText("继续") {
+		t.Fatalf("Paused 态胶囊与浮层应显示已暂停与继续按钮，texts=%q", tester.Texts())
+	}
+
+	a.Host.Upd.Status = state.UpdateReady
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	if !tester.HasText("重启以更新") {
+		t.Fatalf("Ready 态胶囊应显示重启以更新，texts=%q", tester.Texts())
+	}
+	assertNoReactiveViolations(t, tester)
+}
+
+func TestOTAReleaseHandleOnRelaunchDisablesInstallerRelaunch(t *testing.T) {
+	pub, priv, _, _, err := ota.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair failed: %v", err)
+	}
+	var gotRelaunchArg bool
+	var installerCalled bool
+	var onRelaunchCalled int
+	fakeInst := &recordingInstaller{
+		onInstall: func(req ota.InstallRequest) error {
+			installerCalled = true
+			gotRelaunchArg = req.Relaunch
+			return nil
+		},
+	}
+	eng, err := ota.NewEngine(ota.EngineConfig{
+		CurrentVersion: "0.3.0",
+		CurrentAppPath: t.TempDir(),
+		ManifestURL:    "https://example.com/update.json",
+		PublicKey:      pub,
+		WorkDir:        t.TempDir(),
+		Installer:      fakeInst,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine failed: %v", err)
+	}
+	h := &otaReleaseHandle{
+		engine:     eng,
+		onRelaunch: func() { onRelaunchCalled++ },
+	}
+	pkgFile := t.TempDir() + "/pkg.tar.zst"
+	if err := writeDummyFile(pkgFile, []byte("payload")); err != nil {
+		t.Fatal(err)
+	}
+	sha, _, err := ota.FileSHA256(pkgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := ota.SignDigest(priv, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.prepared.Store(&ota.PreparedUpdate{
+		Version:          "0.4.0",
+		PackagePath:      pkgFile,
+		PackageFormat:    ota.FormatTarZstd,
+		PackageSHA256:    sha,
+		PackageSignature: sig,
+	})
+	if err := h.ApplyAndRelaunch(context.Background()); err != nil {
+		t.Fatalf("ApplyAndRelaunch failed: %v", err)
+	}
+	if !installerCalled {
+		t.Fatal("Installer.Install 未被调用")
+	}
+	if gotRelaunchArg {
+		t.Fatal("配置 OnRelaunch 时 Installer.Install 必须以 Relaunch=false 执行以避免单实例锁竞态")
+	}
+	if onRelaunchCalled != 1 {
+		t.Fatalf("OnRelaunch 应被调用 1 次，got=%d", onRelaunchCalled)
+	}
+}
+
+type recordingInstaller struct {
+	onInstall func(req ota.InstallRequest) error
+}
+
+func (r *recordingInstaller) Install(_ context.Context, req ota.InstallRequest) error {
+	if r.onInstall != nil {
+		return r.onInstall(req)
+	}
+	return nil
+}
+
+func (r *recordingInstaller) CleanupPendingOldFiles(string) error { return nil }
+
+func writeDummyFile(path string, data []byte) error {
+	return ota.WritePrivateKeyFile(path, data)
+}
+
+func samplePillAvgRGBA(img image.Image, r ui.Rect) [3]float64 {
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(math.Round(float64(r.X+4))))
+	y0 := max(b.Min.Y, int(math.Round(float64(r.Y+4))))
+	x1 := min(b.Max.X, int(math.Round(float64(r.X+r.W-4))))
+	y1 := min(b.Max.Y, int(math.Round(float64(r.Y+r.H-4))))
+	var sum [3]float64
+	var cnt float64
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			cr, cg, cb, _ := img.At(x, y).RGBA()
+			sum[0] += float64(cr >> 8)
+			sum[1] += float64(cg >> 8)
+			sum[2] += float64(cb >> 8)
+			cnt++
+		}
+	}
+	if cnt == 0 {
+		return [3]float64{}
+	}
+	return [3]float64{sum[0] / cnt, sum[1] / cnt, sum[2] / cnt}
+}
+
+func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
+	var retryHits atomic.Int32
+	fakeRel := &fakeRelease{
+		version:   "0.4.2",
+		notes:     "## 中文\n- 增强增量更新",
+		startedCh: make(chan struct{}, 4),
+		finishCh:  make(chan struct{}, 4),
+	}
+	uiQueue := make(chan func(), 64)
+	drainUI := func() {
+		for {
+			select {
+			case fn := <-uiQueue:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+	a := &state.App{
+		Prefs: state.DefaultPreferences(),
+		RT: state.NewRuntime(state.RuntimeOptions{
+			Dispatch: func(fn func()) {
+				uiQueue <- fn
+			},
+		}),
+	}
+	t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
+	p := theme.Compute(false, theme.AccentBlue, 0.5)
+	p.Reduced = false
+
+	tester := ui.NewTester(func() {
+		theme.Bind(ui.NewSignal(p))
+		ui.Current().Root().Style(s.Background(p.Shell))
+		BuildHeaderUpdatePillAt(a, nil, 8, 46)
+		ui.Show(func() bool {
+			a.Signals.Watch(kit.DomainOverlays)
+			return IsHeaderUpdatePopoverOpen(a)
+		}, func() {
+			BuildHeaderUpdatePopover(a, nil)
+		})
+	}, 960, 680)
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+
+	// 1. 后台静默检查失败（无已知新版本与 Release）时，顶栏胶囊必须保持 0px 彻底隐藏，绝不打扰。
+	a.Host.Upd = state.UpdateState{
+		Status:  state.UpdateError,
+		ErrText: "dial tcp timeout",
+	}
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	if w := HeaderUpdatePillReservedWidth(a); w != 0 {
+		t.Fatalf("无已知新版本的静默检查失败不应占位，got=%v", w)
+	}
+	if tester.HasText("更新失败") {
+		t.Fatalf("无已知新版本的静默检查失败不应渲染顶栏胶囊，texts=%q", tester.Texts())
+	}
+
+	// 2. Available 态：检验鼠标 Hover 进入与移出时的微交互零位移、零闪烁且背景色真实变化并还原。
+	a.Host.Upd = state.UpdateState{
+		Status:       state.UpdateAvailable,
+		Version:      "0.4.2",
+		Release:      fakeRel,
+		IsDelta:      true,
+		DeltaSize:    2 * 1024 * 1024,
+		FullSize:     64 * 1024 * 1024,
+		SavedBytes:   62 * 1024 * 1024,
+		SavedPercent: 97,
+	}
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	baseRect, ok := tester.Find("更新 v0.4.2")
+	if !ok {
+		t.Fatalf("Available 态未找到顶栏更新胶囊，texts=%q", tester.Texts())
+	}
+	restAvg := samplePillAvgRGBA(tester.Image(), baseRect)
+
+	// 指针移入胶囊中心并推进微交互过渡，检查几何纹丝不动、颜色发生明确 Hover 提亮/加深反馈。
+	cx, cy := baseRect.X+baseRect.W/2, baseRect.Y+baseRect.H/2
+	tester.MoveTo(ui.Point{X: cx, Y: cy})
+	for range 12 {
+		tester.Advance(16 * time.Millisecond)
+		tester.Frame()
+		curRect, okCur := tester.Find("更新 v0.4.2")
+		if !okCur {
+			t.Fatal("Hover 期间胶囊不得消失")
+		}
+		if math.Abs(float64(curRect.X-baseRect.X)) > 0.5 || math.Abs(float64(curRect.Y-baseRect.Y)) > 0.5 ||
+			math.Abs(float64(curRect.W-baseRect.W)) > 0.5 || math.Abs(float64(curRect.H-baseRect.H)) > 0.5 {
+			t.Fatalf("Hover 微交互期间胶囊出现位移或尺寸抖动：base=%+v cur=%+v", baseRect, curRect)
+		}
+	}
+	hoverAvg := samplePillAvgRGBA(tester.Image(), baseRect)
+	hoverDiff := math.Abs(hoverAvg[0]-restAvg[0]) + math.Abs(hoverAvg[1]-restAvg[1]) + math.Abs(hoverAvg[2]-restAvg[2])
+	if hoverDiff < 1.0 {
+		t.Fatalf("鼠标 Hover 进入胶囊应产生可见视觉反馈：rest=%v hover=%v", restAvg, hoverAvg)
+	}
+
+	// 指针移出至空白区，验证平滑恢复静息色且零位移。
+	tester.MoveTo(ui.Point{X: 120, Y: 320})
+	for range 12 {
+		tester.Advance(16 * time.Millisecond)
+		tester.Frame()
+	}
+	leaveAvg := samplePillAvgRGBA(tester.Image(), baseRect)
+	leaveDiff := math.Abs(leaveAvg[0]-restAvg[0]) + math.Abs(leaveAvg[1]-restAvg[1]) + math.Abs(leaveAvg[2]-restAvg[2])
+	if leaveDiff > 2.5 {
+		t.Fatalf("鼠标移出胶囊后应恢复静息底色：rest=%v leave=%v diff=%.2f", restAvg, leaveAvg, leaveDiff)
+	}
+
+	// 3. 已发现新版本后下载失败进入 UpdateError：顶栏胶囊与轻浮层保持可见、展示错误原因，且点击「重试」立刻拉起重新下载。
+	a.Host.Upd.Status = state.UpdateError
+	a.Host.Upd.ErrText = "unexpected EOF while downloading patch"
+	a.Host.Upd.HeaderPopoverOpen = true
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+
+	if w := HeaderUpdatePillReservedWidth(a); w <= 0 {
+		t.Fatalf("已发现新版本进入 UpdateError 时应保留正向占位宽，got=%v", w)
+	}
+	if !tester.HasText("更新失败") || !tester.HasText("unexpected EOF while downloading patch") || !tester.HasText("重试") {
+		t.Fatalf("UpdateError 态应渲染错误胶囊、错误框与重试按钮，texts=%q", tester.Texts())
+	}
+	if err := tester.Click("重试"); err != nil {
+		t.Fatalf("点击轻浮层重试按钮失败：%v", err)
+	}
+	tester.Frame()
+	if a.Host.Upd.Status != state.UpdateDownloading {
+		t.Fatalf("点击重试后应立即切回 UpdateDownloading，got=%v", a.Host.Upd.Status)
+	}
+	// 等待假下载协程启动后在主线程消费 UI 队列并取消，确保 -race 零竞态且 goroutine 干净退出。
+	select {
+	case <-fakeRel.startedCh:
+		retryHits.Add(1)
+	case <-time.After(2 * time.Second):
+		t.Fatal("点击重试后未触发下载协程启动")
+	}
+	drainUI()
+	tester.Frame()
+	CancelPendingUpdate(a)
+	drainUI()
+	tester.Frame()
+	if retryHits.Load() != 1 {
+		t.Fatalf("重试应触发 1 次下载启动，got=%d", retryHits.Load())
+	}
+	assertNoReactiveViolations(t, tester)
+}
+
+var _ = strings.TrimSpace

@@ -24,7 +24,10 @@ const (
 	SSHActionCancelTransfer                      = "cancel_transfer"
 	SSHActionRename                              = "rename"
 	SSHActionDelete                              = "delete"
+	SSHActionMkdir                               = "mkdir"
 	SSHActionSetMetricsActive                    = "set_metrics_active"
+	SSHActionListLocalConfig                     = "list_local_config"
+	SSHActionTestHost                            = "test_host"
 	TerminalSessionRPCState                      = "terminal_session.state"
 	TerminalSessionRPCConnect                    = "terminal_session.connect"
 	TerminalSessionRPCDisconnect                 = "terminal_session.disconnect"
@@ -57,7 +60,7 @@ type (
 		UpdatedAt      int64   `json:"updatedAt"`
 		Err            string  `json:"err,omitempty"`
 	}
-	// SSHHostView 描述面向插件与界面的脱敏主机视图，结构上彻底不含密码或私钥字段。
+	// SSHHostView 描述面向插件与界面的脱敏主机视图，结构上彻底不含密码、口令或私钥内容。
 	SSHHostView struct {
 		ID              string   `json:"id"`
 		Name            string   `json:"name"`
@@ -65,6 +68,10 @@ type (
 		Address         string   `json:"address"`
 		Port            int      `json:"port"`
 		User            string   `json:"user"`
+		AuthType        string   `json:"authType,omitempty"`
+		KeyPath         string   `json:"keyPath,omitempty"`
+		HasPassphrase   bool     `json:"hasPassphrase,omitempty"`
+		ProxyJump       string   `json:"proxyJump,omitempty"`
 		HasPassword     bool     `json:"hasPassword"`
 		Tags            []string `json:"tags,omitempty"`
 		Favorite        bool     `json:"favorite,omitempty"`
@@ -74,16 +81,20 @@ type (
 	}
 	// SSHHostSaveRequest 描述新建或更新主机的写入请求载荷（仅作写入入参，绝不作为响应出线）。
 	SSHHostSaveRequest struct {
-		ID       string   `json:"id,omitempty"`
-		Name     string   `json:"name"`
-		Group    string   `json:"group,omitempty"`
-		Address  string   `json:"address"`
-		Port     int      `json:"port,omitempty"`
-		User     string   `json:"user"`
-		Password string   `json:"password,omitempty"`
-		Tags     []string `json:"tags,omitempty"`
-		Favorite bool     `json:"favorite,omitempty"`
-		Notes    string   `json:"notes,omitempty"`
+		ID         string   `json:"id,omitempty"`
+		Name       string   `json:"name"`
+		Group      string   `json:"group,omitempty"`
+		Address    string   `json:"address"`
+		Port       int      `json:"port,omitempty"`
+		User       string   `json:"user"`
+		AuthType   string   `json:"authType,omitempty"`
+		Password   string   `json:"password,omitempty"`
+		KeyPath    string   `json:"keyPath,omitempty"`
+		Passphrase string   `json:"passphrase,omitempty"`
+		ProxyJump  string   `json:"proxyJump,omitempty"`
+		Tags       []string `json:"tags,omitempty"`
+		Favorite   bool     `json:"favorite,omitempty"`
+		Notes      string   `json:"notes,omitempty"`
 	}
 	// SSHHostListRequest 描述分页检索脱敏主机列表的请求载荷。
 	SSHHostListRequest struct {
@@ -112,14 +123,17 @@ type (
 	}
 	// SSHHostImportRow 描述批量导入主机时的单条写入行（仅作写入入参）。
 	SSHHostImportRow struct {
-		Name     string   `json:"name"`
-		Address  string   `json:"address"`
-		Port     int      `json:"port,omitempty"`
-		User     string   `json:"user"`
-		Password string   `json:"password,omitempty"`
-		Group    string   `json:"group,omitempty"`
-		Tags     []string `json:"tags,omitempty"`
-		Notes    string   `json:"notes,omitempty"`
+		Name      string   `json:"name"`
+		Address   string   `json:"address"`
+		Port      int      `json:"port,omitempty"`
+		User      string   `json:"user"`
+		AuthType  string   `json:"authType,omitempty"`
+		Password  string   `json:"password,omitempty"`
+		KeyPath   string   `json:"keyPath,omitempty"`
+		ProxyJump string   `json:"proxyJump,omitempty"`
+		Group     string   `json:"group,omitempty"`
+		Tags      []string `json:"tags,omitempty"`
+		Notes     string   `json:"notes,omitempty"`
 	}
 	// SSHHostImportResultRow 描述批量导入预览或结果中的单行脱敏回执，结构上绝不含密码字段。
 	SSHHostImportResultRow struct {
@@ -155,12 +169,13 @@ type (
 		Imported       int                      `json:"imported"`
 		Skipped        int                      `json:"skipped"`
 	}
-	// SSHTrustHostKeyRequest 描述 TOFU 首次核对后信任远端主机公钥指纹的请求载荷。
+	// SSHTrustHostKeyRequest 描述 TOFU 首次核对或显式替换已变更主机公钥指纹的请求载荷。
 	SSHTrustHostKeyRequest struct {
 		HostID      string `json:"hostId,omitempty"`
 		Addr        string `json:"addr"`
 		KeyType     string `json:"keyType"`
 		Fingerprint string `json:"fingerprint"`
+		Replace     bool   `json:"replace,omitempty"`
 	}
 	// SSHConnectionRef 描述单条活跃 SSH 连接的脱敏引用与最新主机监控快照。
 	SSHConnectionRef struct {
@@ -181,13 +196,15 @@ type (
 		Cols   int    `json:"cols,omitempty"`
 		Rows   int    `json:"rows,omitempty"`
 	}
-	// SSHConnectResponse 描述建连成功会话或 TOFU 未知公钥核验挑战的响应载荷。
+	// SSHConnectResponse 描述建连成功会话、TOFU 未知公钥挑战或指纹变更告警的响应载荷。
 	SSHConnectResponse struct {
-		Session        SSHConnectionRef `json:"session,omitempty"`
-		HostKeyUnknown bool             `json:"hostKeyUnknown,omitempty"`
-		Addr           string           `json:"addr,omitempty"`
-		KeyType        string           `json:"keyType,omitempty"`
-		Fingerprint    string           `json:"fingerprint,omitempty"`
+		Session             SSHConnectionRef `json:"session,omitempty"`
+		HostKeyUnknown      bool             `json:"hostKeyUnknown,omitempty"`
+		HostKeyMismatch     bool             `json:"hostKeyMismatch,omitempty"`
+		ExpectedFingerprint string           `json:"expectedFingerprint,omitempty"`
+		Addr                string           `json:"addr,omitempty"`
+		KeyType             string           `json:"keyType,omitempty"`
+		Fingerprint         string           `json:"fingerprint,omitempty"`
 	}
 	// SSHDisconnectRequest 描述断开指定 SSH 连接的请求载荷。
 	SSHDisconnectRequest struct {
@@ -326,6 +343,49 @@ type (
 		ConnectionID string `json:"connectionId"`
 		RemotePath   string `json:"remotePath"`
 		IsDir        bool   `json:"isDir,omitempty"`
+	}
+	// SSHMkdirRequest 描述在远端 SFTP 创建新目录的请求载荷。
+	SSHMkdirRequest struct {
+		ConnectionID string `json:"connectionId"`
+		RemotePath   string `json:"remotePath"`
+	}
+	// SSHLocalConfigHost 描述从本机 ~/.ssh/config 安全解析出的单条脱敏主机元数据（绝不含私钥正文）。
+	SSHLocalConfigHost struct {
+		Alias        string `json:"alias"`
+		HostName     string `json:"hostName"`
+		Port         int    `json:"port"`
+		User         string `json:"user"`
+		IdentityFile string `json:"identityFile,omitempty"`
+		ProxyJump    string `json:"proxyJump,omitempty"`
+		Duplicate    bool   `json:"duplicate,omitempty"`
+	}
+	// SSHLocalConfigListResponse 描述本机 ~/.ssh/config 解析出的脱敏主机列表响应载荷。
+	SSHLocalConfigListResponse struct {
+		Hosts []SSHLocalConfigHost `json:"hosts"`
+	}
+	// SSHTestHostRequest 描述非持久化测试单台主机连通性与认证状态的请求载荷。
+	SSHTestHostRequest struct {
+		HostID     string `json:"hostId,omitempty"`
+		Address    string `json:"address,omitempty"`
+		Port       int    `json:"port,omitempty"`
+		User       string `json:"user,omitempty"`
+		AuthType   string `json:"authType,omitempty"`
+		Password   string `json:"password,omitempty"`
+		KeyPath    string `json:"keyPath,omitempty"`
+		Passphrase string `json:"passphrase,omitempty"`
+		ProxyJump  string `json:"proxyJump,omitempty"`
+	}
+	// SSHTestHostResponse 描述主机连通性测试结果与可选 TOFU/指纹告警状态。
+	SSHTestHostResponse struct {
+		OK                  bool   `json:"ok"`
+		LatencyMs           int64  `json:"latencyMs,omitempty"`
+		Message             string `json:"message,omitempty"`
+		HostKeyUnknown      bool   `json:"hostKeyUnknown,omitempty"`
+		HostKeyMismatch     bool   `json:"hostKeyMismatch,omitempty"`
+		ExpectedFingerprint string `json:"expectedFingerprint,omitempty"`
+		Addr                string `json:"addr,omitempty"`
+		KeyType             string `json:"keyType,omitempty"`
+		Fingerprint         string `json:"fingerprint,omitempty"`
 	}
 	// SSHMetricsActiveRequest 描述按页面可见性与焦点状态启停远端指标轮询的请求载荷。
 	SSHMetricsActiveRequest struct {

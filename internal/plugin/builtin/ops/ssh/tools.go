@@ -42,13 +42,20 @@ type sshSessionsInput struct {
 }
 
 type sshSessionsToolOutput struct {
-	ActiveSessions []pluginapi.SSHConnectionRef `json:"activeSessions"`
-	SavedHosts     []pluginapi.SSHHostView      `json:"savedHosts"`
-	Groups         []string                     `json:"groups,omitempty"`
-	TotalHosts     int                          `json:"totalHosts"`
-	Offset         int                          `json:"offset"`
-	Limit          int                          `json:"limit"`
-	HasMoreHosts   bool                         `json:"hasMoreHosts"`
+	ActiveSessions   []pluginapi.SSHConnectionRef   `json:"activeSessions"`
+	SavedHosts       []pluginapi.SSHHostView        `json:"savedHosts"`
+	LocalConfigHosts []pluginapi.SSHLocalConfigHost `json:"localConfigHosts,omitempty"`
+	Groups           []string                       `json:"groups,omitempty"`
+	TotalHosts       int                            `json:"totalHosts"`
+	Offset           int                            `json:"offset"`
+	Limit            int                            `json:"limit"`
+	HasMoreHosts     bool                           `json:"hasMoreHosts"`
+}
+
+type sshConnectInput struct {
+	HostID      string `json:"host_id"`
+	Name        string `json:"name"`
+	ConfigAlias string `json:"config_alias"`
 }
 
 type sshRunInput struct {
@@ -164,14 +171,27 @@ func (p *sshPlugin) handleSessionsTool(ctx context.Context, run pluginsdk.ToolRu
 		}, nil
 	}
 
+	var localHosts []pluginapi.SSHLocalConfigHost
+	if localResp, lerr := sshCli.ListLocalConfig(ctx); lerr == nil {
+		q := strings.ToLower(strings.TrimSpace(in.Query))
+		for _, item := range localResp.Hosts {
+			if q == "" || strings.Contains(strings.ToLower(item.Alias), q) ||
+				strings.Contains(strings.ToLower(item.HostName), q) ||
+				strings.Contains(strings.ToLower(item.User), q) {
+				localHosts = append(localHosts, item)
+			}
+		}
+	}
+
 	payload := sshSessionsToolOutput{
-		ActiveSessions: sessResp.Sessions,
-		SavedHosts:     hostsResp.Items,
-		Groups:         hostsResp.Groups,
-		TotalHosts:     hostsResp.Total,
-		Offset:         hostsResp.Offset,
-		Limit:          hostsResp.Limit,
-		HasMoreHosts:   hostsResp.HasMore,
+		ActiveSessions:   sessResp.Sessions,
+		SavedHosts:       hostsResp.Items,
+		LocalConfigHosts: localHosts,
+		Groups:           hostsResp.Groups,
+		TotalHosts:       hostsResp.Total,
+		Offset:           hostsResp.Offset,
+		Limit:            hostsResp.Limit,
+		HasMoreHosts:     hostsResp.HasMore,
 	}
 	raw, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -184,16 +204,185 @@ func (p *sshPlugin) handleSessionsTool(ctx context.Context, run pluginsdk.ToolRu
 		}
 	}
 	details, _ := json.Marshal(map[string]any{
-		"activeSessions": len(payload.ActiveSessions),
-		"savedHosts":     len(payload.SavedHosts),
-		"totalHosts":     payload.TotalHosts,
-		"hasMoreHosts":   payload.HasMoreHosts,
+		"activeSessions":   len(payload.ActiveSessions),
+		"savedHosts":       len(payload.SavedHosts),
+		"localConfigHosts": len(payload.LocalConfigHosts),
+		"totalHosts":       payload.TotalHosts,
+		"hasMoreHosts":     payload.HasMoreHosts,
 	})
 	return pluginapi.ToolResult{
 		Content: string(raw),
-		Summary: fmt.Sprintf("%d active SSH sessions, %d/%d saved hosts", len(payload.ActiveSessions), len(payload.SavedHosts), payload.TotalHosts),
+		Summary: fmt.Sprintf("%d active SSH sessions, %d/%d saved hosts, %d ~/.ssh/config hosts", len(payload.ActiveSessions), len(payload.SavedHosts), payload.TotalHosts, len(payload.LocalConfigHosts)),
 		Details: details,
 	}, nil
+}
+
+func (p *sshPlugin) handleConnectTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
+	targetHost := p.resolveHost(run.Host)
+	if !p.isSSHAssistantSession(ctx, targetHost, run.Call.CallID, run.Call.SessionID) {
+		return pluginapi.ToolResult{
+			Content:    "ssh_connect is restricted to the dedicated SSH Ops Assistant session (owner=plume.ssh)",
+			IsError:    true,
+			Uneventful: true,
+		}, nil
+	}
+	var in sshConnectInput
+	if len(bytes.TrimSpace(run.Call.Input)) > 0 {
+		if err := json.Unmarshal(run.Call.Input, &in); err != nil {
+			return pluginapi.ToolResult{
+				Content:    "invalid ssh_connect arguments: " + err.Error(),
+				IsError:    true,
+				Uneventful: true,
+			}, nil
+		}
+	}
+	hostID := strings.TrimSpace(in.HostID)
+	aliasOrName := firstNonEmpty(in.ConfigAlias, in.Name)
+	if hostID == "" && aliasOrName == "" {
+		return pluginapi.ToolResult{
+			Content:    "host_id, name, or config_alias is required",
+			IsError:    true,
+			Uneventful: true,
+		}, nil
+	}
+
+	sshCli := run.SSH()
+	if hostID == "" {
+		resolvedID, errMsg := p.resolveOrImportHostForConnect(ctx, targetHost, sshCli, aliasOrName)
+		if errMsg != "" {
+			return pluginapi.ToolResult{Content: errMsg, IsError: true}, nil
+		}
+		hostID = resolvedID
+	}
+
+	// 若该主机已有活跃连接则直接复用并聚焦，避免重复建连。
+	if sessResp, err := sshCli.ListSessions(ctx); err == nil {
+		for _, ss := range sessResp.Sessions {
+			if ss.HostID == hostID && ss.Connected {
+				p.mu.Lock()
+				p.activeConnID = ss.ConnectionID
+				p.mu.Unlock()
+				_ = p.publishTerminalEvent(ctx, targetHost, eventFocusSession, map[string]any{
+					"activeConnectionId": ss.ConnectionID,
+					"refresh":            true,
+				})
+				raw, _ := json.MarshalIndent(map[string]any{
+					"status":           "connected",
+					"alreadyConnected": true,
+					"sessionId":        ss.ConnectionID,
+					"connectionId":     ss.ConnectionID,
+					"hostId":           ss.HostID,
+					"hostName":         ss.HostName,
+					"user":             ss.User,
+					"addr":             ss.Addr,
+				}, "", "  ")
+				return pluginapi.ToolResult{
+					Content: string(raw),
+					Summary: fmt.Sprintf("reused active SSH session %s (%s)", ss.HostName, ss.ConnectionID),
+					Details: raw,
+				}, nil
+			}
+		}
+	}
+
+	resp, err := p.rpcConnect(ctx, pluginapi.SSHConnectRequest{HostID: hostID, Cols: 100, Rows: 30}, targetHost)
+	if err != nil {
+		return pluginapi.ToolResult{
+			Content: "ssh_connect failed: " + err.Error(),
+			IsError: true,
+		}, nil
+	}
+	if resp.HostKeyUnknown {
+		raw, _ := json.MarshalIndent(map[string]any{
+			"status":      "host_key_unknown",
+			"hostId":      hostID,
+			"addr":        resp.Addr,
+			"keyType":     resp.KeyType,
+			"fingerprint": resp.Fingerprint,
+			"message":     "First-time connection requires operator TOFU fingerprint approval in the SSH UI dialog. Ask the operator to verify and trust the host key, then retry ssh_connect.",
+		}, "", "  ")
+		return pluginapi.ToolResult{
+			Content: string(raw),
+			Summary: fmt.Sprintf("awaiting TOFU approval for %s", resp.Addr),
+			Details: raw,
+		}, nil
+	}
+	raw, _ := json.MarshalIndent(map[string]any{
+		"status":       "connected",
+		"sessionId":    resp.Session.ConnectionID,
+		"connectionId": resp.Session.ConnectionID,
+		"hostId":       resp.Session.HostID,
+		"hostName":     resp.Session.HostName,
+		"user":         resp.Session.User,
+		"addr":         resp.Session.Addr,
+	}, "", "  ")
+	return pluginapi.ToolResult{
+		Content: string(raw),
+		Summary: fmt.Sprintf("connected SSH %s (%s)", resp.Session.HostName, resp.Session.ConnectionID),
+		Details: raw,
+	}, nil
+}
+
+func (p *sshPlugin) resolveOrImportHostForConnect(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	sshCli *pluginsdk.SSHClient,
+	query string,
+) (string, string) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if hostsResp, err := sshCli.ListHosts(ctx, pluginapi.SSHHostListRequest{Limit: pluginapi.MaxViewListLimit}); err == nil {
+		for _, h := range hostsResp.Items {
+			if strings.EqualFold(h.Name, q) || strings.EqualFold(h.Address, q) {
+				return h.ID, ""
+			}
+		}
+		for _, h := range hostsResp.Items {
+			if strings.Contains(strings.ToLower(h.Name), q) || strings.Contains(strings.ToLower(h.Address), q) {
+				return h.ID, ""
+			}
+		}
+	}
+	localResp, err := sshCli.ListLocalConfig(ctx)
+	if err != nil {
+		return "", "failed to inspect local ~/.ssh/config: " + err.Error()
+	}
+	var matched *pluginapi.SSHLocalConfigHost
+	for i := range localResp.Hosts {
+		h := &localResp.Hosts[i]
+		if strings.EqualFold(h.Alias, q) || strings.EqualFold(h.HostName, q) {
+			matched = h
+			break
+		}
+	}
+	if matched == nil {
+		for i := range localResp.Hosts {
+			h := &localResp.Hosts[i]
+			if strings.Contains(strings.ToLower(h.Alias), q) || strings.Contains(strings.ToLower(h.HostName), q) {
+				matched = h
+				break
+			}
+		}
+	}
+	if matched == nil {
+		return "", fmt.Sprintf("no saved host or ~/.ssh/config entry matched %q; call ssh_sessions to list available hosts or ask the operator to add it", query)
+	}
+	saved, err := p.rpcSaveHost(ctx, pluginapi.SSHHostSaveRequest{
+		Name:      matched.Alias,
+		Group:     "SSH Config",
+		Address:   matched.HostName,
+		Port:      matched.Port,
+		User:      matched.User,
+		AuthType:  "auto",
+		KeyPath:   matched.IdentityFile,
+		ProxyJump: matched.ProxyJump,
+	}, host)
+	if err != nil {
+		return "", "failed to import matched ~/.ssh/config host: " + err.Error()
+	}
+	return saved.ID, ""
 }
 
 func (p *sshPlugin) handleRunTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
@@ -371,8 +560,9 @@ func buildSSHModelContextPatch(sessions []pluginapi.SSHConnectionRef) ModelConte
 		{
 			ID:       promptSectionRoleID,
 			Category: "ssh",
-			Text: "You are Plume's SSH Operations Assistant. " +
-				"Always call `ssh_sessions` first to inspect active SSH sessions and saved hosts before calling `ssh_run`. " +
+			Text: "You are Plume's SSH Operations Assistant focused strictly on remote SSH hosts. " +
+				"Never run local shell/PowerShell commands to read ~/.ssh/config or connect via local ssh; instead, ALWAYS call `ssh_sessions` first to inspect active SSH sessions, saved hosts, and sanitized entries discovered from local ~/.ssh/config. " +
+				"When the operator asks to connect to a host (for example a saved host or an alias in ~/.ssh/config such as `nas`), call `ssh_connect` with `host_id`, `name`, or `config_alias`. " +
 				"Never ask for, store, or echo passwords or private keys. " +
 				"Every `ssh_run` invocation requires explicit human approval and the operator may edit the command before execution. " +
 				"If `ssh_run` returns `unknown: true` (timeout, disconnect, or truncated output), NEVER automatically retry; explain the uncertainty and ask the operator to verify remote state first.",

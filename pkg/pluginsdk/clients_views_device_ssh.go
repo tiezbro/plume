@@ -140,6 +140,12 @@ func normalizeTerminalSessionState(out *pluginapi.TerminalSessionStateResponse) 
 	}
 }
 
+func normalizeSSHLocalConfigList(out *pluginapi.SSHLocalConfigListResponse) {
+	if out.Hosts == nil {
+		out.Hosts = []pluginapi.SSHLocalConfigHost{}
+	}
+}
+
 // ListHosts 分页检索脱敏 SSH 主机列表与分组集合（ops.ssh/list_hosts）。
 func (c *SSHClient) ListHosts(ctx context.Context, req pluginapi.SSHHostListRequest) (pluginapi.SSHHostListResponse, error) {
 	return callSSH(ctx, c, pluginapi.SSHActionListHosts, req, normalizeSSHHostList)
@@ -236,6 +242,21 @@ func (c *SSHClient) Rename(ctx context.Context, req pluginapi.SSHRenameRequest) 
 // Delete 删除远端 SFTP 文件或空目录（ops.ssh/delete）。
 func (c *SSHClient) Delete(ctx context.Context, req pluginapi.SSHDeleteRequest) error {
 	return callSSHVoid(ctx, c, pluginapi.SSHActionDelete, req)
+}
+
+// Mkdir 在远端 SFTP 创建目录（ops.ssh/mkdir）。
+func (c *SSHClient) Mkdir(ctx context.Context, req pluginapi.SSHMkdirRequest) error {
+	return callSSHVoid(ctx, c, pluginapi.SSHActionMkdir, req)
+}
+
+// ListLocalConfig 安全只读解析本机 ~/.ssh/config 脱敏主机元数据（ops.ssh/list_local_config）。
+func (c *SSHClient) ListLocalConfig(ctx context.Context) (pluginapi.SSHLocalConfigListResponse, error) {
+	return callSSHNoReq(ctx, c, pluginapi.SSHActionListLocalConfig, normalizeSSHLocalConfigList)
+}
+
+// TestHost 测试指定已保存主机或临时连接参数的连通性与认证状态（ops.ssh/test_host）。
+func (c *SSHClient) TestHost(ctx context.Context, req pluginapi.SSHTestHostRequest) (pluginapi.SSHTestHostResponse, error) {
+	return callSSH[pluginapi.SSHTestHostRequest, pluginapi.SSHTestHostResponse](ctx, c, pluginapi.SSHActionTestHost, req, nil)
 }
 
 // SetMetricsActive 按页面可见性与焦点状态启停远端主机指标轮询（ops.ssh/set_metrics_active）。

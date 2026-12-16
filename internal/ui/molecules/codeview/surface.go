@@ -133,9 +133,11 @@ func renderLiveSpans(
 	rebuild func(cur theme.Palette) ([]ui.Span, []ui.Span),
 ) {
 	initP := r.Peek()
-	attrs := []s.Attr{s.LineHeight(lineHeight)}
+	attrs := []s.Attr{s.LineHeight(lineHeight), s.MinWidth(0)}
 	if grow {
-		attrs = append(attrs, s.Grow(1), s.MinWidth(0))
+		attrs = append(attrs, s.Grow(1))
+	} else {
+		attrs = append(attrs, s.Width(s.Fill))
 	}
 	if !theme.IsBound() {
 		if !clipped {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/egoist/mygo/ui/shader"
 
 	"plume/internal/ui/engines/markdown/syntax"
@@ -60,6 +61,8 @@ type streamOverlayState struct {
 	docSrc    string
 	spans     []ui.Span
 	paraStyle style.Attr
+	align     style.Alignment
+	noWrap    bool
 
 	canvas      *ui.Canvas
 	canvasW     int
@@ -105,6 +108,67 @@ func textColorDarkMix(c style.Color) float32 {
 	return t
 }
 
+// buildStaticOverlayTypography 仅从纯值主题与块元数据拼装常量排版样式供 ui.ShapeRichTextWith 使用，
+// 从类型上杜绝携带动态主题闭包的 style.Attr 流入常量样式解析器触发主线程 panic。
+func (st *viewState) buildStaticOverlayTypography(r *blockRow) (paraStyle style.Attr, align style.Alignment, noWrap bool, ink style.Color, fontSize float32, weight int) {
+	th := &st.th
+	ink = th.Text
+	if r.base.Color.A > 0 {
+		ink = r.base.Color
+	}
+	fontSize = th.FontSize
+	if r.base.Size > 0 {
+		fontSize = r.base.Size
+	}
+	weight = r.base.Weight
+	baseStyle := style.Of(
+		style.FontSize(th.FontSize),
+		style.LineHeight(th.LineHeight),
+		optAttr(th.Font != "", style.Font(th.Font)),
+		optAttr(th.LetterSpacing != 0, style.LetterSpacing(th.Em(th.LetterSpacing))),
+	)
+	if r.key.kind == parser.Heading {
+		lvl := r.key.level - 1
+		if lvl >= 0 && lvl < len(th.Headings) {
+			h := th.Headings[lvl]
+			if r.base.Color.A == 0 && h.Color.A > 0 {
+				ink = h.Color
+			}
+			if r.key.listDepth > 0 {
+				weight = 600
+				return style.Of(baseStyle, style.FontWeight(style.Weight(600))), 0, false, ink, fontSize, weight
+			}
+			size := th.Em(h.Size)
+			fontSize = size
+			if h.Weight > 0 {
+				weight = h.Weight
+			}
+			headingStyle := style.Of(
+				baseStyle,
+				style.FontSize(size),
+				optAttr(h.Weight > 0, style.FontWeight(style.Weight(h.Weight))),
+				optAttr(h.LineHeight != 0, style.LineHeight(h.LineHeight)),
+				optAttr(h.LetterSpacing != 0, style.LetterSpacing(size*h.LetterSpacing)),
+			)
+			return headingStyle, 0, false, ink, fontSize, weight
+		}
+	}
+	if r.cellStyle.isCell {
+		align = r.cellStyle.align
+		noWrap = r.cellStyle.noWrap
+		if r.cellStyle.header && weight == 0 {
+			weight = th.StrongWeight
+		}
+		cellStyle := style.Of(
+			baseStyle,
+			style.FontFeatures("tnum"),
+			optAttr(r.cellStyle.header && th.StrongWeight > 0, style.FontWeight(style.Weight(th.StrongWeight))),
+		)
+		return cellStyle, align, noWrap, ink, fontSize, weight
+	}
+	return baseStyle, 0, false, ink, fontSize, weight
+}
+
 func (st *viewState) syncParagraphStreamOverlay(r *blockRow, hasOverlay bool, cfg syntax.StreamTextConfig, darkMix float32) {
 	if !hasOverlay {
 		if r.overlay != nil && r.overlay.active {
@@ -122,26 +186,11 @@ func (st *viewState) syncParagraphStreamOverlay(r *blockRow, hasOverlay bool, cf
 	ov.active = true
 	ov.cfg = cfg
 	ov.darkMix = darkMix
-	ov.ink = st.th.Text
-	if r.base.Color.A > 0 {
-		ov.ink = r.base.Color
-	}
 	ov.front = st.reveal.FrontRunes()
 	ov.fontFam = st.th.Font
-	ov.fontSize = st.th.FontSize
-	if r.base.Size > 0 {
-		ov.fontSize = r.base.Size
-	}
-	ov.weight = r.base.Weight
 	ov.docSrc = st.doc.Source()
 	ov.spans = flattenParaSpans(&r.para, ov.spans[:0])
-	ov.paraStyle = style.Of(
-		style.FontSize(st.th.FontSize),
-		style.LineHeight(st.th.LineHeight),
-		optAttr(st.th.Font != "", style.Font(st.th.Font)),
-		optAttr(st.th.LetterSpacing != 0, style.LetterSpacing(st.th.Em(st.th.LetterSpacing))),
-		r.textStyle,
-	)
+	ov.paraStyle, ov.align, ov.noWrap, ov.ink, ov.fontSize, ov.weight = st.buildStaticOverlayTypography(r)
 	if r.textEl.Valid() {
 		r.textEl.Repaint()
 	}
@@ -230,7 +279,11 @@ func (st *viewState) attachParagraphStreamOverlay(r *blockRow, el ui.Element) {
 		if len(ov.spans) == 0 {
 			return
 		}
-		lay := ui.ShapeRichText(ov.spans, ov.paraStyle, rect.W)
+		shapeW := rect.W
+		if ov.noWrap {
+			shapeW = 0
+		}
+		lay := ui.ShapeRichTextWith(ov.spans, ov.paraStyle, ui.TextShape{Width: shapeW, Align: ov.align})
 		if lay == nil || len(lay.Lines) == 0 {
 			return
 		}

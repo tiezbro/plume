@@ -158,12 +158,27 @@ func TestSidebarTopNavLongPressRightClickAndHorizontalDrag(t *testing.T) {
 	if !a.Prefs.IsSidebarTopNavPinned(state.SidebarShortcutSSH) {
 		t.Fatal("恢复默认后 ssh 应回到顶部导航")
 	}
-	if err := tester.Click("上移 SSH 主机"); err != nil {
-		t.Fatalf("点击浮层内「上移 SSH 主机」失败: %v", err)
+	if _, legacyBtn := tester.Find("上移 SSH 主机"); legacyBtn {
+		t.Fatal("重做后的自定义浮层绝不应保留杂乱的常驻上移按钮")
 	}
+	// 在统一浮层内直接通过原生指针拖拽将「SSH 主机」拖到「定时任务」上方调序。
+	sshRow, okS := tester.AccessByRole(ui.RoleListItem, "SSH 主机")
+	schedRow, okT := tester.AccessByRole(ui.RoleListItem, "定时任务")
+	if !okS || !okT {
+		t.Fatalf("未找到浮层内可拖拽行：ssh=%v sched=%v", okS, okT)
+	}
+	dragStart := ui.Point{X: sshRow.Bounds.X + 48, Y: sshRow.Bounds.Y + sshRow.Bounds.H/2}
+	dragEnd := ui.Point{X: schedRow.Bounds.X + 48, Y: schedRow.Bounds.Y + 4}
+	tester.MoveTo(dragStart)
+	tester.Press(dragStart, 0)
+	tester.MoveTo(ui.Point{X: dragStart.X, Y: dragStart.Y - 10})
+	tester.Frame()
+	tester.MoveTo(dragEnd)
+	tester.Frame()
+	tester.Release(dragEnd)
 	tester.Frame()
 	if got := a.Prefs.ResolvedSidebarTopNav(); !slices.Equal(got, []string{stateprefs.SidebarTopNavHome, state.SidebarShortcutSSH, state.SidebarShortcutScheduled}) {
-		t.Fatalf("浮层内上移后顶部导航顺序不符：got=%v", got)
+		t.Fatalf("浮层内拖拽后顶部导航顺序不符：got=%v", got)
 	}
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()

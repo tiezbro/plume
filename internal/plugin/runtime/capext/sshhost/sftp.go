@@ -173,6 +173,17 @@ func (c *SFTPClient) ListDir(ctx context.Context, dir string) ([]SFTPEntry, erro
 			if e.Name == "." || e.Name == ".." {
 				continue
 			}
+			// 远端符号链接（S_IFLNK=0120000）补做一次 SSH_FXP_STAT，正确识别指向目录的软链以便 SFTP 直接双击进入。
+			if !e.IsDir && (e.Mode&0o170000) == 0o120000 {
+				if stType, stResp, stErr := c.roundTrip(ctx, fxpStat, appendStr(nil, e.Path), true); stErr == nil && stType == fxpAttrs {
+					if sz, mode, _, _, aerr := readAttrs(stResp, 0); aerr == nil {
+						e.IsDir = (mode & 0o170000) == 0o040000
+						if !e.IsDir && sz > 0 {
+							e.Size = sz
+						}
+					}
+				}
+			}
 			entries = append(entries, e)
 		}
 	}
@@ -271,7 +282,7 @@ func (c *SFTPClient) DownloadFile(ctx context.Context, remotePath, localDir stri
 	if err := ValidateRemotePath(remotePath); err != nil {
 		return "", err
 	}
-	rawBase := path.Base(strings.TrimRight(strings.TrimSpace(remotePath), "/"))
+	rawBase := sanitizeLocalDownloadFilename(path.Base(strings.TrimRight(strings.TrimSpace(remotePath), "/")))
 	if !IsSafeEntryName(rawBase) {
 		return "", fmt.Errorf("%w: %q", ErrUnsafePath, remotePath)
 	}
@@ -370,6 +381,23 @@ func (c *SFTPClient) Rename(ctx context.Context, oldPath, newPath string) error 
 	return parseStatusErr(resp, false)
 }
 
+// Mkdir 在远端 SFTP 创建目录（SSH_FXP_MKDIR）。
+func (c *SFTPClient) Mkdir(ctx context.Context, remotePath string) error {
+	if err := ValidateRemotePath(remotePath); err != nil {
+		return err
+	}
+	body := appendStr(nil, cleanRemotePath(remotePath))
+	body = binary.BigEndian.AppendUint32(body, 0)
+	typ, resp, err := c.roundTrip(ctx, fxpMkdir, body, true)
+	if err != nil {
+		return err
+	}
+	if typ != fxpStatus {
+		return fmt.Errorf("sshhost: sftp mkdir unexpected type %d", typ)
+	}
+	return parseStatusErr(resp, false)
+}
+
 // Delete 删除远端文件（REMOVE）或空目录（RMDIR）；非空目录返回 ErrNotEmptyDir，绝不递归删除。
 func (c *SFTPClient) Delete(ctx context.Context, remotePath string, isDir bool) error {
 	if err := ValidateRemotePath(remotePath); err != nil {
@@ -443,57 +471,78 @@ func openUniqueLocalFile(dir, filename string) (*os.File, string, error) {
 	return nil, "", errors.New("sshhost: sftp failed to allocate unique local file")
 }
 
-// SFTPHomeDir 校验租约并解析指定活跃连接的远端家目录。
+// SFTPHomeDir 校验租约并解析指定活跃连接的远端家目录（复用长连接 SFTP 通道）。
 func (s *Service) SFTPHomeDir(ctx context.Context, lease Lease, connectionID string) (string, error) {
-	cli, err := s.openAuthorizedSFTP(ctx, lease, connectionID)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = cli.Close() }()
-	return cli.HomeDir(ctx)
+	var out string
+	err := s.withSharedSFTP(ctx, lease, connectionID, func(cli *SFTPClient) error {
+		var herr error
+		out, herr = cli.HomeDir(ctx)
+		return herr
+	})
+	return out, err
 }
 
-// SFTPListDir 校验租约并列出指定活跃连接的远端目录条目。
+// SFTPListDir 校验租约并列出指定活跃连接的远端目录条目（复用长连接 SFTP 通道）。
 func (s *Service) SFTPListDir(ctx context.Context, lease Lease, connectionID, remoteDir string) ([]SFTPEntry, error) {
-	cli, err := s.openAuthorizedSFTP(ctx, lease, connectionID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = cli.Close() }()
-	return cli.ListDir(ctx, remoteDir)
+	var out []SFTPEntry
+	err := s.withSharedSFTP(ctx, lease, connectionID, func(cli *SFTPClient) error {
+		var lerr error
+		out, lerr = cli.ListDir(ctx, remoteDir)
+		return lerr
+	})
+	return out, err
 }
 
 // SFTPRename 校验租约并重命名远端文件或目录。
 func (s *Service) SFTPRename(ctx context.Context, lease Lease, connectionID, oldPath, newPath string) error {
-	cli, err := s.openAuthorizedSFTP(ctx, lease, connectionID)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = cli.Close() }()
-	return cli.Rename(ctx, oldPath, newPath)
+	return s.withSharedSFTP(ctx, lease, connectionID, func(cli *SFTPClient) error {
+		return cli.Rename(ctx, oldPath, newPath)
+	})
+}
+
+// SFTPMkdir 校验租约并在远端 SFTP 创建新目录。
+func (s *Service) SFTPMkdir(ctx context.Context, lease Lease, connectionID, remotePath string) error {
+	return s.withSharedSFTP(ctx, lease, connectionID, func(cli *SFTPClient) error {
+		return cli.Mkdir(ctx, remotePath)
+	})
 }
 
 // SFTPDelete 校验租约并删除远端文件或空目录（严禁递归删非空目录）。
 func (s *Service) SFTPDelete(ctx context.Context, lease Lease, connectionID, remotePath string, isDir bool) error {
-	cli, err := s.openAuthorizedSFTP(ctx, lease, connectionID)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = cli.Close() }()
-	return cli.Delete(ctx, remotePath, isDir)
+	return s.withSharedSFTP(ctx, lease, connectionID, func(cli *SFTPClient) error {
+		return cli.Delete(ctx, remotePath, isDir)
+	})
 }
 
-func (s *Service) openAuthorizedSFTP(ctx context.Context, lease Lease, connectionID string) (*SFTPClient, error) {
+func (s *Service) withSharedSFTP(ctx context.Context, lease Lease, connectionID string, fn func(*SFTPClient) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	normLease, err := s.requireActiveLease(lease)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ls, err := s.requireLiveSession(normLease, connectionID)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return ls.OpenSFTP(ctx)
+	ls.sftpMu.Lock()
+	defer ls.sftpMu.Unlock()
+	for attempt := 0; attempt < 2; attempt++ {
+		if ls.sftpCli == nil || ls.sftpCli.closed.Load() {
+			cli, derr := ls.OpenSFTP(ctx)
+			if derr != nil {
+				return derr
+			}
+			ls.sftpCli = cli
+		}
+		err = fn(ls.sftpCli)
+		if err == nil || !ls.sftpCli.closed.Load() || ctx.Err() != nil {
+			return err
+		}
+		// 复用通道若意外 EOF 或关闭则自动重建一次再重试。
+		_ = ls.sftpCli.Close()
+		ls.sftpCli = nil
+	}
+	return err
 }

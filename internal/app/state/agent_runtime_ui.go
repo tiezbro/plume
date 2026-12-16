@@ -527,33 +527,36 @@ type CleanupAppUpdater interface {
 
 // UpdateState 保存自动更新检查结果、增量体积对比、细粒度下载阶段、速率、后台预下载与弹窗状态（主线程独占）。
 type UpdateState struct {
-	Status           UpdateStatus
-	Phase            UpdatePhase
-	Version          string
-	Notes            string
-	Channel          string
-	ErrText          string
-	Downloaded       int64
-	Total            int64
-	SpeedBytesPerSec float64
-	IsDelta          bool
-	FullSize         int64
-	DeltaSize        int64
-	SavedBytes       int64
-	SavedPercent     float64
-	Resumed          bool
-	FallbackUsed     bool
-	FallbackReason   string
-	PreDownloaded    bool
-	AutoPreDownload  bool
-	CheckedAt        time.Time
-	Release          UpdateRelease
-	Cancel           context.CancelFunc
-	ActiveDone       chan struct{}
-	Paused           bool
-	OpGen            uint64
-	DialogOpen       bool
-	NotesScroll      *ui.ScrollState
+	Status                UpdateStatus
+	Phase                 UpdatePhase
+	Version               string
+	Notes                 string
+	Channel               string
+	ErrText               string
+	Downloaded            int64
+	Total                 int64
+	SpeedBytesPerSec      float64
+	IsDelta               bool
+	FullSize              int64
+	DeltaSize             int64
+	SavedBytes            int64
+	SavedPercent          float64
+	Resumed               bool
+	FallbackUsed          bool
+	FallbackReason        string
+	PreDownloaded         bool
+	AutoPreDownload       bool
+	CheckedAt             time.Time
+	Release               UpdateRelease
+	Cancel                context.CancelFunc
+	ActiveDone            chan struct{}
+	Paused                bool
+	OpGen                 uint64
+	DialogOpen            bool
+	HeaderPopoverOpen     bool
+	HeaderPopoverClosedAt time.Time
+	HeaderBtnHandle       ui.Element
+	NotesScroll           *ui.ScrollState
 }
 
 // EffectiveTotalBytes 返回用于进度计算的有效总字节数（优先实时 Total，回退至当前模式预期体积）。
