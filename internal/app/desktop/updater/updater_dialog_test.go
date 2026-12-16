@@ -52,6 +52,11 @@ func TestSelectReleaseNotesForLocaleAndCurrentVersion(t *testing.T) {
 	if !strings.Contains(zh020, "Arc UI") || !strings.Contains(zh020, "about:blank") || !strings.Contains(en020, "Redesigned Marketplace") || zh020 == en020 {
 		t.Fatalf("v0.2.0 中英文更新说明应分别返回对应语言内容：zh=%q en=%q", zh020, en020)
 	}
+	zh030 := CurrentVersionReleaseNotes("0.3.0", "zh-Hans")
+	en030 := CurrentVersionReleaseNotes("0.3.0", "en")
+	if !strings.Contains(zh030, "交互动效") || !strings.Contains(zh030, "可信来源") || !strings.Contains(en030, "Interaction Motion") || zh030 == en030 {
+		t.Fatalf("v0.3.0 中英文更新说明应分别返回对应语言内容：zh=%q en=%q", zh030, en030)
+	}
 }
 
 type dialogFakeRelease struct {
