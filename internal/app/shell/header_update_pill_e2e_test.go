@@ -14,6 +14,7 @@ import (
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskupdater "plume/internal/app/desktop/updater"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/llm"
@@ -142,13 +143,13 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 	// 2d. 顶栏高压挤占场景（窄窗 760px + 超长会话标题 + 6 个顶栏用量环）：
 	// 胶囊必须始终完整落在窗口可视区内，且与右侧面板切换按钮严格零重叠。
 	origMeters := h.app.sidebar.rail.RailMeters
-	h.app.sidebar.rail.RailMeters = func() []state.RailMeterItem {
-		out := make([]state.RailMeterItem, 0, 6)
+	h.app.sidebar.rail.RailMeters = func() []stateplugins.RailMeterItem {
+		out := make([]stateplugins.RailMeterItem, 0, 6)
 		for i := range 6 {
-			out = append(out, state.RailMeterItem{
+			out = append(out, stateplugins.RailMeterItem{
 				ID: "crowd-" + string(rune('a'+i)), PluginID: "com.test.crowd", Title: "Quota",
 				IconName: "openai", Order: i,
-				Rings: []state.RailMeterRing{{Label: "Weekly", RemainingPercent: 60}},
+				Rings: []stateplugins.RailMeterRing{{Label: "Weekly", RemainingPercent: 60}},
 			})
 		}
 		return out
