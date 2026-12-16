@@ -690,3 +690,150 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		}
 	})
 }
+
+// TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult 回归验证同一会话后续普通追问不会覆盖定时任务运行结果，
+// 同时覆盖「成功后追问失败」「失败后追问成功」「打开会话仅影响已读状态」以及「中途插话/清退来源后仍准确单次结算」。
+func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
+	newFollowUpHarness := func(t *testing.T) (*harness, string, string, int64) {
+		t.Helper()
+		h := newSplitE2EHarness(t)
+		_ = attachContractPluginsForCollabE2E(t, h)
+		projDir := t.TempDir()
+		h.app.Projects = []project.Project{{ID: "proj-sched", Name: "Sched", Path: projDir}}
+		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
+		h.app.ModelIdx = 0
+		h.app.Prefs.Model = ""
+		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+			return true
+		}
+
+		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+			Task: pluginapi.ScheduledTask{
+				Name: "会话隔离巡检", Prompt: "run check", ProjectID: "proj-sched", CWD: projDir,
+				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("SaveTask: %v", err)
+		}
+		ran, err := runScheduledNowWithHarness(t, h, saved.Task.ID)
+		if err != nil || ran.LastSessionID == "" {
+			t.Fatalf("runScheduledNowWithHarness: task=%+v err=%v", ran, err)
+		}
+		return h, saved.Task.ID, ran.LastSessionID, ran.LastRunAt
+	}
+
+	t.Run("success_then_manual_followup_failure", func(t *testing.T) {
+		h, taskID, sid, runAt := newFollowUpHarness(t)
+
+		h.app.publishTurnFinished(sid, "completed")
+		h.settle()
+
+		settled, ok := h.app.scheduledSched.Get(taskID)
+		if !ok || settled.LastStatus != pluginapi.ScheduledTaskStatusDone || settled.LastError != "" ||
+			settled.LastRunAt != runAt || settled.UnseenFailure {
+			t.Fatalf("scheduled success should settle to done: ok=%v task=%+v", ok, settled)
+		}
+		if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread != 0 {
+			t.Fatalf("scheduled success should have 0 unread notifications, got %d", unread)
+		}
+
+		// 在原会话中手动追问并失败：不得覆写定时任务的完成状态、执行时间或新增未读失败。
+		if v := h.app.Views[sid]; v != nil {
+			v.Messages = append(v.Messages, &state.ChatMessage{Mine: false, Failed: "manual followup provider error"})
+		}
+		h.app.publishTurnFinished(sid, "failed")
+		h.settle()
+
+		after, ok := h.app.scheduledSched.Get(taskID)
+		if !ok || after.LastStatus != pluginapi.ScheduledTaskStatusDone || after.LastError != "" ||
+			after.LastRunAt != runAt || after.UnseenFailure {
+			t.Fatalf("manual follow-up failure must not overwrite scheduled done record: got=%+v", after)
+		}
+		if got := len(h.app.scheduledSched.UnseenFailures()); got != 0 {
+			t.Fatalf("manual follow-up failure must not add unseen failures, got=%d", got)
+		}
+		if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread != 0 {
+			t.Fatalf("manual follow-up failure must not add unread badge, got=%d", unread)
+		}
+	})
+
+	t.Run("failure_then_manual_followup_success_and_open_mark_seen", func(t *testing.T) {
+		h, taskID, sid, runAt := newFollowUpHarness(t)
+
+		if v := h.app.Views[sid]; v != nil {
+			v.Messages = append(v.Messages, &state.ChatMessage{Mine: false, Failed: "scheduled run timeout"})
+		}
+		h.app.publishTurnFinished(sid, "failed")
+		h.settle()
+
+		failedSnap, ok := h.app.scheduledSched.Get(taskID)
+		if !ok || failedSnap.LastStatus != pluginapi.ScheduledTaskStatusFailed || failedSnap.LastError != "scheduled run timeout" ||
+			failedSnap.LastRunAt != runAt || !failedSnap.UnseenFailure {
+			t.Fatalf("scheduled failure should settle to failed with unseen alert: ok=%v task=%+v", ok, failedSnap)
+		}
+
+		// 未打开会话时同会话后续追问成功：既不得抹除失败记录，也不得清除未读标记。
+		h.app.publishTurnFinished(sid, "completed")
+		h.settle()
+
+		afterFollowUp, _ := h.app.scheduledSched.Get(taskID)
+		if afterFollowUp.LastStatus != pluginapi.ScheduledTaskStatusFailed || afterFollowUp.LastError != "scheduled run timeout" ||
+			afterFollowUp.LastRunAt != runAt || !afterFollowUp.UnseenFailure {
+			t.Fatalf("manual follow-up success must not overwrite scheduled failure or unseen flag: got=%+v", afterFollowUp)
+		}
+
+		// 单独验证打开会话触发的 MarkSeen：只清除 UnseenFailure，保留真实失败记录与错误原因。
+		h.app.sessions.OpenSession(sid)
+		waitSessionLoaded(t, h, sid)
+		h.settle()
+
+		afterOpen, _ := h.app.scheduledSched.Get(taskID)
+		if afterOpen.UnseenFailure || len(h.app.scheduledSched.UnseenFailures()) != 0 {
+			t.Fatalf("opening failed scheduled session should mark unseen failure seen: got=%+v", afterOpen)
+		}
+		if afterOpen.LastStatus != pluginapi.ScheduledTaskStatusFailed || afterOpen.LastError != "scheduled run timeout" ||
+			afterOpen.LastRunAt != runAt {
+			t.Fatalf("opening session must only clear UnseenFailure and preserve failure record: got=%+v", afterOpen)
+		}
+
+		// 打开并标已读后再追问成功，依然不得覆盖失败记录。
+		h.app.publishTurnFinished(sid, "completed")
+		h.settle()
+
+		afterSecondFollowUp, _ := h.app.scheduledSched.Get(taskID)
+		if afterSecondFollowUp.LastStatus != pluginapi.ScheduledTaskStatusFailed || afterSecondFollowUp.LastError != "scheduled run timeout" ||
+			afterSecondFollowUp.LastRunAt != runAt || afterSecondFollowUp.UnseenFailure {
+			t.Fatalf("follow-up after open must keep failure record intact: got=%+v", afterSecondFollowUp)
+		}
+	})
+
+	t.Run("promote_human_and_finish_cause_clear_still_settle_once", func(t *testing.T) {
+		h, taskID, sid, runAt := newFollowUpHarness(t)
+
+		// 模拟运行中人类插话（PromoteHuman）且后台先清退来源（FinishTurn），再进入 UI 收尾。
+		h.app.RT.Collab.Causes().PromoteHuman(sid)
+		h.app.RT.Collab.Causes().FinishTurn(sid)
+		if v := h.app.Views[sid]; v != nil {
+			v.Messages = append(v.Messages, &state.ChatMessage{Mine: false, Failed: "steered turn failure"})
+		}
+		h.app.publishTurnFinished(sid, "failed")
+		h.settle()
+
+		settled, _ := h.app.scheduledSched.Get(taskID)
+		if settled.LastStatus != pluginapi.ScheduledTaskStatusFailed || settled.LastError != "steered turn failure" ||
+			settled.LastRunAt != runAt || !settled.UnseenFailure {
+			t.Fatalf("scheduled turn must still settle once after PromoteHuman/FinishTurn: got=%+v", settled)
+		}
+
+		// 下一轮普通追问不得再覆写已结算结果。
+		h.app.publishTurnFinished(sid, "completed")
+		h.settle()
+
+		afterFollowUp, _ := h.app.scheduledSched.Get(taskID)
+		if afterFollowUp.LastStatus != pluginapi.ScheduledTaskStatusFailed || afterFollowUp.LastError != "steered turn failure" ||
+			afterFollowUp.LastRunAt != runAt || !afterFollowUp.UnseenFailure {
+			t.Fatalf("follow-up after steered scheduled turn must not overwrite settled result: got=%+v", afterFollowUp)
+		}
+	})
+}

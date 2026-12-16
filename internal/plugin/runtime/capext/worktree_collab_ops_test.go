@@ -615,6 +615,41 @@ func TestScheduledTaskSchedulerSingleFlightZeroSleepAndPluginIndependent(t *test
 	if resTask.LastStatus != pluginapi.ScheduledTaskStatusFailed || !resTask.UnseenFailure || resTask.AgentID != "codex" {
 		t.Fatalf("fast-fail status must not be overwritten to running: %+v", resTask)
 	}
+	// 快失败结算后重复送达完成通知不得覆盖既有失败状态、时间或错误原因。
+	fastFailChangedBefore := host.changedCnt.Load()
+	if _, matched, dupErr := sched.OnTurnFinished("sess-fastfail", false, ""); dupErr != nil || matched {
+		t.Fatalf("duplicate finish after fast-fail must be ignored: matched=%v err=%v", matched, dupErr)
+	}
+	if host.changedCnt.Load() != fastFailChangedBefore {
+		t.Fatalf("duplicate finish must not emit OnTasksChanged: before=%d after=%d", fastFailChangedBefore, host.changedCnt.Load())
+	}
+	afterDupFastFail, _ := sched.Get(taskID)
+	if afterDupFastFail.LastStatus != pluginapi.ScheduledTaskStatusFailed || afterDupFastFail.LastError != "provider down" ||
+		!afterDupFastFail.UnseenFailure || afterDupFastFail.LastRunAt != resTask.LastRunAt {
+		t.Fatalf("duplicate finish altered fast-fail record: got=%+v want=%+v", afterDupFastFail, resTask)
+	}
+
+	// 同会话 ID 复用且预登记+快失败时，commitRunStarted 仍不得把终态写回 running。
+	advance(time.Minute)
+	host.mu.Lock()
+	host.launchFn = func(_ context.Context, task pluginapi.ScheduledTask) (string, string, error) {
+		if _, err := sched.RecordRunStarted(task.ID, "sess-fastfail", "codex"); err != nil {
+			return "", "", err
+		}
+		if _, _, err := sched.OnTurnFinished("sess-fastfail", true, "reused sid fastfail"); err != nil {
+			return "", "", err
+		}
+		return "sess-fastfail", "codex", nil
+	}
+	host.mu.Unlock()
+	reusedRes, err := sched.RunNow(context.Background(), taskID)
+	if err != nil {
+		t.Fatalf("RunNow reused-session fast-fail: %v", err)
+	}
+	if reusedRes.LastStatus != pluginapi.ScheduledTaskStatusFailed || reusedRes.LastError != "reused sid fastfail" || !reusedRes.UnseenFailure {
+		t.Fatalf("reused-session fast-fail must not be overwritten to running: %+v", reusedRes)
+	}
+
 	cleared, err := sched.OnSessionDeleted("sess-fastfail")
 	if err != nil || cleared != 1 {
 		t.Fatalf("OnSessionDeleted: cleared=%d err=%v", cleared, err)
@@ -622,6 +657,128 @@ func TestScheduledTaskSchedulerSingleFlightZeroSleepAndPluginIndependent(t *test
 	afterDel, _ := sched.Get(taskID)
 	if afterDel.LastSessionID != "" || afterDel.AgentID != "codex" {
 		t.Fatalf("OnSessionDeleted must clear LastSessionID and keep AgentID: %+v", afterDel)
+	}
+
+	// 5. 同名任务再触发：上轮迟到结果与本轮重复通知均不得覆盖最近运行结果和未读提醒。
+	advance(time.Minute)
+	host.mu.Lock()
+	host.launchFn = func(_ context.Context, _ pluginapi.ScheduledTask) (string, string, error) {
+		return "sess-run-old", "codex", nil
+	}
+	host.mu.Unlock()
+	runOld, err := sched.RunNow(context.Background(), taskID)
+	if err != nil || runOld.LastSessionID != "sess-run-old" || runOld.LastStatus != pluginapi.ScheduledTaskStatusRunning {
+		t.Fatalf("RunNow old run unexpected: task=%+v err=%v", runOld, err)
+	}
+
+	advance(time.Minute)
+	host.mu.Lock()
+	host.launchFn = func(_ context.Context, _ pluginapi.ScheduledTask) (string, string, error) {
+		return "sess-run-new", "codex", nil
+	}
+	host.mu.Unlock()
+	runNew, err := sched.RunNow(context.Background(), taskID)
+	if err != nil || runNew.LastSessionID != "sess-run-new" || runNew.LastStatus != pluginapi.ScheduledTaskStatusRunning {
+		t.Fatalf("RunNow new run unexpected: task=%+v err=%v", runNew, err)
+	}
+
+	changedBeforeLate := host.changedCnt.Load()
+	if _, matched, lateErr := sched.OnTurnFinished("sess-run-old", true, "late old failure"); lateErr != nil || matched {
+		t.Fatalf("late finish from previous run must be ignored: matched=%v err=%v", matched, lateErr)
+	}
+	if host.changedCnt.Load() != changedBeforeLate {
+		t.Fatalf("late finish must not emit OnTasksChanged: before=%d after=%d", changedBeforeLate, host.changedCnt.Load())
+	}
+	midNew, _ := sched.Get(taskID)
+	if midNew.LastSessionID != "sess-run-new" || midNew.LastStatus != pluginapi.ScheduledTaskStatusRunning || midNew.LastRunAt != runNew.LastRunAt {
+		t.Fatalf("late finish corrupted current running task: got=%+v", midNew)
+	}
+
+	doneNew, matched, finErr := sched.OnTurnFinished("sess-run-new", false, "")
+	if finErr != nil || !matched || doneNew.LastStatus != pluginapi.ScheduledTaskStatusDone || doneNew.UnseenFailure {
+		t.Fatalf("current run finish should settle once to done: task=%+v matched=%v err=%v", doneNew, matched, finErr)
+	}
+	changedBeforeDup := host.changedCnt.Load()
+	if _, dupMatched, dupErr := sched.OnTurnFinished("sess-run-new", true, "duplicate late error"); dupErr != nil || dupMatched {
+		t.Fatalf("duplicate finish for settled run must be ignored: matched=%v err=%v", dupMatched, dupErr)
+	}
+	if host.changedCnt.Load() != changedBeforeDup {
+		t.Fatalf("duplicate finish must not emit OnTasksChanged: before=%d after=%d", changedBeforeDup, host.changedCnt.Load())
+	}
+	afterDupNew, _ := sched.Get(taskID)
+	if afterDupNew.LastStatus != pluginapi.ScheduledTaskStatusDone || afterDupNew.LastError != "" ||
+		afterDupNew.UnseenFailure || afterDupNew.LastRunAt != runNew.LastRunAt {
+		t.Fatalf("duplicate finish altered settled run: got=%+v", afterDupNew)
+	}
+
+	// 6. 任务运行中被删除后，迟到收尾通知必须安全忽略，不得复活任务或新增未读失败。
+	advance(time.Minute)
+	host.mu.Lock()
+	host.launchFn = func(_ context.Context, _ pluginapi.ScheduledTask) (string, string, error) {
+		return "sess-before-delete", "codex", nil
+	}
+	host.mu.Unlock()
+	if _, err := sched.RunNow(context.Background(), taskID); err != nil {
+		t.Fatalf("RunNow before delete: %v", err)
+	}
+	if err := sched.RemoveTask(taskID); err != nil {
+		t.Fatalf("RemoveTask: %v", err)
+	}
+	changedBeforePostDel := host.changedCnt.Load()
+	if _, matched, delFinErr := sched.OnTurnFinished("sess-before-delete", true, "after delete"); delFinErr != nil || matched {
+		t.Fatalf("finish after task deletion must be ignored: matched=%v err=%v", matched, delFinErr)
+	}
+	if host.changedCnt.Load() != changedBeforePostDel {
+		t.Fatalf("finish after delete must not emit OnTasksChanged: before=%d after=%d", changedBeforePostDel, host.changedCnt.Load())
+	}
+	if _, exists := sched.Get(taskID); exists || len(sched.UnseenFailures()) != 0 {
+		t.Fatalf("finish after delete must not resurrect task or unseen failure: unseen=%d", len(sched.UnseenFailures()))
+	}
+
+	// 7. 模拟重启重载磁盘遗留 running 状态：旧进程会话的后续轮次不得误结算，重启后新发起的调度仍可正常单次结算。
+	restartDir := t.TempDir()
+	restartHost := &stubScheduledHost{busy: map[string]bool{}}
+	preRestart, err := NewScheduledTaskScheduler(restartDir, restartHost, ScheduledSchedulerOptions{Clock: nowFn})
+	if err != nil {
+		t.Fatalf("NewScheduledTaskScheduler preRestart: %v", err)
+	}
+	savedRestart, err := preRestart.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		Task: pluginapi.ScheduledTask{
+			Name: "重启隔离验证", Prompt: "check", Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 15, Enabled: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveTask restart: %v", err)
+	}
+	restartHost.mu.Lock()
+	restartHost.launchFn = func(_ context.Context, _ pluginapi.ScheduledTask) (string, string, error) {
+		return "sess-pre-restart", "codex", nil
+	}
+	restartHost.mu.Unlock()
+	if _, err := preRestart.RunNow(context.Background(), savedRestart.Task.ID); err != nil {
+		t.Fatalf("RunNow preRestart: %v", err)
+	}
+	postRestart, err := NewScheduledTaskScheduler(restartDir, restartHost, ScheduledSchedulerOptions{Clock: nowFn})
+	if err != nil {
+		t.Fatalf("NewScheduledTaskScheduler postRestart: %v", err)
+	}
+	if _, matched, err := postRestart.OnTurnFinished("sess-pre-restart", true, "manual after restart"); err != nil || matched {
+		t.Fatalf("stale running task reloaded from disk must not settle on post-restart turn: matched=%v err=%v", matched, err)
+	}
+	reloadedSnap, _ := postRestart.Get(savedRestart.Task.ID)
+	if reloadedSnap.UnseenFailure || reloadedSnap.LastError != "" || reloadedSnap.LastStatus != pluginapi.ScheduledTaskStatusRunning {
+		t.Fatalf("post-restart turn altered stale reloaded task: %+v", reloadedSnap)
+	}
+	restartHost.mu.Lock()
+	restartHost.launchFn = func(_ context.Context, _ pluginapi.ScheduledTask) (string, string, error) {
+		return "sess-post-restart", "codex", nil
+	}
+	restartHost.mu.Unlock()
+	if _, err := postRestart.RunNow(context.Background(), savedRestart.Task.ID); err != nil {
+		t.Fatalf("RunNow postRestart: %v", err)
+	}
+	if settled, matched, err := postRestart.OnTurnFinished("sess-post-restart", false, ""); err != nil || !matched || settled.LastStatus != pluginapi.ScheduledTaskStatusDone {
+		t.Fatalf("fresh post-restart run should settle once: task=%+v matched=%v err=%v", settled, matched, err)
 	}
 
 	sched.Stop()

@@ -481,11 +481,18 @@ func ScheduledTasksStorePath(dataDir string) string {
 	return ""
 }
 
-// storedScheduledTask 在持久化任务配置上附带宿主私有周期起算锚点 AnchorAt，
-// 使停用再启用、修改调度计划与应用重启后的下次展示时间与到期触发始终依据同一锚点。
+// storedScheduledTask 在持久化任务配置上附带宿主私有周期起算锚点 AnchorAt 与仅内存态的未结算执行代次 activeRunSeq。
+// activeRunSeq 不落盘，重启归零，用于确保只有本进程当前调度发起且仍在运行中的那一轮能结算任务状态。
 type storedScheduledTask struct {
 	pluginapi.ScheduledTask
-	AnchorAt int64 `json:"anchorAt,omitempty"`
+	AnchorAt     int64 `json:"anchorAt,omitempty"`
+	activeRunSeq uint64
+}
+
+// scheduledLaunchRecord 追踪单次 triggerTask 飞行中是否已通过 RecordRunStarted 预登记本轮会话。
+type scheduledLaunchRecord struct {
+	preRecorded bool
+	sessionID   string
 }
 
 func mergeSavedScheduledEntry(
@@ -500,6 +507,7 @@ func mergeSavedScheduledEntry(
 		scheduleChanged := prev.Kind != entry.Kind || prev.DailyTime != entry.DailyTime || prev.IntervalMinutes != entry.IntervalMinutes
 		entry.CreatedAt, entry.LastRunAt, entry.LastSessionID = prev.CreatedAt, prev.LastRunAt, prev.LastSessionID
 		entry.LastStatus, entry.LastError, entry.UnseenFailure = prev.LastStatus, prev.LastError, prev.UnseenFailure
+		entry.activeRunSeq = prev.activeRunSeq
 		entry.AgentID = cmp.Or(entry.AgentID, prev.AgentID)
 		if entry.ProjectID == "" && entry.CWD == prev.CWD {
 			entry.ProjectID = prev.ProjectID
@@ -588,4 +596,53 @@ func countScheduledUnseenFailures(tasks []pluginapi.ScheduledTask) int {
 		}
 	}
 	return unseen
+}
+
+func applyScheduledRunStart(e *storedScheduledTask, sid, aid string, ts int64, keepPreRecorded bool, runSeq uint64) bool {
+	// 因为宿主已在启动 Turn 前预登记本轮会话，所以保留分支只补齐新增 AgentID，
+	// 严禁把快失败已结算的状态覆写回 running 或重新激活 activeRunSeq。
+	if keepPreRecorded {
+		if aid != "" && e.AgentID != aid {
+			e.AgentID = aid
+			return true
+		}
+		return false
+	}
+	e.LastRunAt = ts
+	e.AnchorAt = ts
+	e.LastSessionID = sid
+	e.LastStatus = pluginapi.ScheduledTaskStatusRunning
+	e.LastError = ""
+	e.activeRunSeq = runSeq
+	e.AgentID = cmp.Or(aid, e.AgentID)
+	return true
+}
+
+func applyScheduledTurnFinish(e *storedScheduledTask, sid string, failed bool, errMsg string) bool {
+	// 仅允许当前调度绑定且仍在运行中的未结算代次完成单次结算，
+	// 拦截同会话普通追问、重复通知、旧轮迟到结果与重启残留 running 态。
+	if e.LastSessionID != sid || e.activeRunSeq == 0 || e.LastStatus != pluginapi.ScheduledTaskStatusRunning {
+		return false
+	}
+	e.activeRunSeq = 0
+	e.LastStatus = pluginapi.ScheduledTaskStatusDone
+	e.LastError = ""
+	e.UnseenFailure = failed
+	if failed {
+		e.LastStatus = pluginapi.ScheduledTaskStatusFailed
+		e.LastError = strings.TrimSpace(errMsg)
+	}
+	return true
+}
+
+func applyScheduledSessionDelete(e *storedScheduledTask, sid string) bool {
+	if e.LastSessionID != sid {
+		return false
+	}
+	e.LastSessionID = ""
+	e.activeRunSeq = 0
+	if e.LastStatus == pluginapi.ScheduledTaskStatusRunning {
+		e.LastStatus = pluginapi.ScheduledTaskStatusIdle
+	}
+	return true
 }

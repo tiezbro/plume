@@ -23,10 +23,11 @@ import (
 
 // ScheduledTaskStore 并发安全地管理持久化定时任务，经 jsonstore 原子落盘并在写盘失败时回滚内存。
 type ScheduledTaskStore struct {
-	mu    sync.RWMutex
-	path  string
-	clock func() time.Time
-	tasks map[string]storedScheduledTask
+	mu         sync.RWMutex
+	path       string
+	clock      func() time.Time
+	tasks      map[string]storedScheduledTask
+	nextRunSeq uint64
 }
 
 // NewScheduledTaskStore 打开或初始化 <dataDir>/plugins/plume.scheduled/tasks.json（空目录为纯内存，忽略损坏条目）。
@@ -320,7 +321,7 @@ type ScheduledTaskScheduler struct {
 	running   bool
 	cancel    context.CancelFunc
 	done      chan struct{}
-	launching map[string]bool
+	launching map[string]*scheduledLaunchRecord
 }
 
 var _ ScheduledTaskOps = (*ScheduledTaskScheduler)(nil)
@@ -338,7 +339,7 @@ func NewScheduledTaskScheduler(dataDir string, host ScheduledTurnHost, opts Sche
 	if opts.AfterFunc == nil {
 		opts.AfterFunc = func(d time.Duration, fn func()) ScheduledTimerStopper { return time.AfterFunc(d, fn) }
 	}
-	return &ScheduledTaskScheduler{ScheduledTaskStore: store, host: host, opts: opts, launching: map[string]bool{}}, nil
+	return &ScheduledTaskScheduler{ScheduledTaskStore: store, host: host, opts: opts, launching: map[string]*scheduledLaunchRecord{}}, nil
 }
 
 // IsRunning 报告后台调度循环当前是否处于活跃状态。
@@ -516,10 +517,23 @@ func (s *ScheduledTaskScheduler) RecordRunStarted(taskID, sessionID, agentID str
 	if s == nil || s.ScheduledTaskStore == nil {
 		return pluginapi.ScheduledTask{}, ErrScheduledHostUnavailable
 	}
-	return s.commitRunStarted(taskID, sessionID, agentID, false, s.Now())
+	task, err := s.commitRunStarted(taskID, sessionID, agentID, false, s.Now())
+	if err == nil {
+		key, sid := strings.TrimSpace(taskID), strings.TrimSpace(sessionID)
+		if key != "" && sid != "" {
+			// 在存储事务提交后再标记本次启动已预登记，避免持有双锁且保证失败回滚时不误标。
+			s.mu.Lock()
+			if launch := s.launching[key]; launch != nil {
+				launch.preRecorded = true
+				launch.sessionID = sid
+			}
+			s.mu.Unlock()
+		}
+	}
+	return task, err
 }
 
-// OnTurnFinished 在会话轮次结束时更新关联定时任务状态与未查看失败标记。
+// OnTurnFinished 在会话轮次结束时仅对当前调度仍在运行中的未结算执行做单次结算。
 func (s *ScheduledTaskScheduler) OnTurnFinished(sessionID string, failed bool, errMsg string) (pluginapi.ScheduledTask, bool, error) {
 	sid := strings.TrimSpace(sessionID)
 	if s == nil || s.ScheduledTaskStore == nil || sid == "" {
@@ -527,14 +541,7 @@ func (s *ScheduledTaskScheduler) OnTurnFinished(sessionID string, failed bool, e
 	}
 	now := s.Now()
 	updated, count, err := s.mutateMatching(now, true, func(e *storedScheduledTask) bool {
-		if e.LastSessionID != sid {
-			return false
-		}
-		e.LastStatus, e.LastError, e.UnseenFailure = pluginapi.ScheduledTaskStatusDone, "", failed
-		if failed {
-			e.LastStatus, e.LastError = pluginapi.ScheduledTaskStatusFailed, strings.TrimSpace(errMsg)
-		}
-		return true
+		return applyScheduledTurnFinish(e, sid, failed, errMsg)
 	})
 	if count > 0 && err == nil {
 		s.notifyChanged()
@@ -543,21 +550,14 @@ func (s *ScheduledTaskScheduler) OnTurnFinished(sessionID string, failed bool, e
 	return pluginapi.ScheduledTask{}, count > 0, err
 }
 
-// OnSessionDeleted 在会话被删除时清理引用该会话的 LastSessionID（独立保留任务绑定 AgentID）。
+// OnSessionDeleted 在会话被删除时清理引用该会话的 LastSessionID 与未结算运行代次（独立保留任务绑定 AgentID）。
 func (s *ScheduledTaskScheduler) OnSessionDeleted(sessionID string) (int, error) {
 	sid := strings.TrimSpace(sessionID)
 	if s == nil || s.ScheduledTaskStore == nil || sid == "" {
 		return 0, nil
 	}
 	_, count, err := s.mutateMatching(s.Now(), false, func(e *storedScheduledTask) bool {
-		if e.LastSessionID != sid {
-			return false
-		}
-		e.LastSessionID = ""
-		if e.LastStatus == pluginapi.ScheduledTaskStatusRunning {
-			e.LastStatus = pluginapi.ScheduledTaskStatusIdle
-		}
-		return true
+		return applyScheduledSessionDelete(e, sid)
 	})
 	if count > 0 && err == nil {
 		s.notifyChanged()
@@ -568,18 +568,15 @@ func (s *ScheduledTaskScheduler) OnSessionDeleted(sessionID string) (int, error)
 func (s *ScheduledTaskScheduler) commitRunStarted(taskID, sessionID, agentID string, keepPreRecorded bool, at time.Time) (pluginapi.ScheduledTask, error) {
 	sid, aid := strings.TrimSpace(sessionID), strings.TrimSpace(agentID)
 	updated, _, err := s.updateOne(taskID, at, func(e *storedScheduledTask, ts int64) bool {
-		// 若宿主已在启动 Turn 前预登记本轮新会话，避免覆写快失败已结算的状态，仅补齐新增 AgentID。
-		if keepPreRecorded && sid != "" && e.LastSessionID == sid {
-			changed := aid != "" && e.AgentID != aid
-			if changed {
-				e.AgentID = aid
+		var runSeq uint64
+		if !keepPreRecorded {
+			s.ScheduledTaskStore.nextRunSeq++
+			if s.ScheduledTaskStore.nextRunSeq == 0 {
+				s.ScheduledTaskStore.nextRunSeq = 1
 			}
-			return changed
+			runSeq = s.ScheduledTaskStore.nextRunSeq
 		}
-		e.LastRunAt, e.AnchorAt, e.LastSessionID = ts, ts, sid
-		e.LastStatus, e.LastError = pluginapi.ScheduledTaskStatusRunning, ""
-		e.AgentID = cmp.Or(aid, e.AgentID)
-		return true
+		return applyScheduledRunStart(e, sid, aid, ts, keepPreRecorded, runSeq)
 	})
 	if err != nil {
 		return pluginapi.ScheduledTask{}, err
@@ -592,16 +589,19 @@ func (s *ScheduledTaskScheduler) triggerTask(ctx context.Context, id string, now
 	if taskID == "" {
 		return pluginapi.ScheduledTask{}, ErrScheduledTaskNotFound
 	}
+	launch := &scheduledLaunchRecord{}
 	s.mu.Lock()
-	if s.launching[taskID] {
+	if s.launching[taskID] != nil {
 		s.mu.Unlock()
 		return pluginapi.ScheduledTask{}, ErrScheduledTaskAlreadyRunning
 	}
-	s.launching[taskID] = true
+	s.launching[taskID] = launch
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		delete(s.launching, taskID)
+		if s.launching[taskID] == launch {
+			delete(s.launching, taskID)
+		}
 		s.mu.Unlock()
 	}()
 
@@ -624,7 +624,7 @@ func (s *ScheduledTaskScheduler) triggerTask(ctx context.Context, id string, now
 		}
 		failedSnap, _, recErr := s.updateOne(entry.ID, now, func(e *storedScheduledTask, ts int64) bool {
 			e.LastRunAt, e.AnchorAt, e.LastStatus = ts, ts, pluginapi.ScheduledTaskStatusFailed
-			e.LastError, e.UnseenFailure = strings.TrimSpace(err.Error()), true
+			e.LastError, e.UnseenFailure, e.activeRunSeq = strings.TrimSpace(err.Error()), true, 0
 			return true
 		})
 		if recErr == nil {
@@ -632,7 +632,10 @@ func (s *ScheduledTaskScheduler) triggerTask(ctx context.Context, id string, now
 		}
 		return withScheduledNextRunAt(failedSnap, now), err
 	}
-	updated, recErr := s.commitRunStarted(entry.ID, sessionID, agentID, strings.TrimSpace(sessionID) != entry.LastSessionID, now)
+	s.mu.Lock()
+	preRecorded := launch.preRecorded && launch.sessionID == strings.TrimSpace(sessionID)
+	s.mu.Unlock()
+	updated, recErr := s.commitRunStarted(entry.ID, sessionID, agentID, preRecorded, now)
 	if recErr == nil {
 		s.notifyChanged()
 	}
