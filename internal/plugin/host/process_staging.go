@@ -40,6 +40,7 @@ const (
 	defaultPromptSubTimeoutMs        = 500
 	defaultMentionTimeoutMs          = 200
 	defaultProviderTimeoutMs         = 2000
+	defaultProviderTokenTimeoutMs    = 30000
 	defaultCommandTimeoutMs          = pluginapi.DefaultToolTimeoutMs
 	defaultResourceTimeoutMs         = 5000
 	defaultServiceTimeoutMs          = 5000

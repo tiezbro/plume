@@ -12,7 +12,6 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
-	"plume/internal/core/providers"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
@@ -146,9 +145,9 @@ func computeModelValidation(d *state.ModelEditorModalState, id, ctxRaw, outRaw s
 		v.pricesOK = v.pricesOK && v.priceValid[i]
 		v.pricingEmpty = v.pricingEmpty && strings.TrimSpace(raw) == ""
 	}
-	isChatGPT := d.ProviderID == providers.ChatGPTProviderID
+	isZeroPricedPlan := d.Route == llm.ProviderRouteChatGPTPlan
 	v.pricingComplete = v.parsed[0] != nil && v.parsed[1] != nil
-	pricingOK := isChatGPT || (v.pricesOK && (v.pricingComplete || v.pricingEmpty))
+	pricingOK := isZeroPricedPlan || (v.pricesOK && (v.pricingComplete || v.pricingEmpty))
 	limitsOK := imageOut || (v.ctxOK && v.outOK)
 	v.ready = v.trimmedID != "" && limitsOK && pricingOK
 	v.stored = d.StoredPricing

@@ -18,7 +18,10 @@ import (
 	"plume/internal/core/providers"
 )
 
-const defaultProviderRPCTimeout = 5 * time.Second
+const (
+	defaultProviderRPCTimeout      = 5 * time.Second
+	defaultProviderTokenRPCTimeout = 30 * time.Second
+)
 
 // ProviderInvoker 是外部插件模型供应商源 RPC 的解耦执行后端（与 pluginhost.Host 签名精确对齐）。
 type ProviderInvoker interface {
@@ -26,6 +29,7 @@ type ProviderInvoker interface {
 	SaveProvider(ctx context.Context, pluginID string, req pluginapi.ProviderSaveRequest) (json.RawMessage, error)
 	RemoveProvider(ctx context.Context, pluginID string, req pluginapi.ProviderRemoveRequest) error
 	NotifyProviderFailed(ctx context.Context, pluginID string, req pluginapi.ProviderFailedRequest) error
+	FetchProviderToken(ctx context.Context, pluginID string, req pluginapi.ProviderTokenRequest) (pluginapi.ProviderTokenResponse, error)
 }
 
 // 编译期断言 PluginProviderSource 实现本体托管供应商源及终局暂停回调契约。
@@ -103,9 +107,38 @@ func (s *PluginProviderSource) list(ctx context.Context) ([]llm.ProviderConfig, 
 	}
 	out := make([]llm.ProviderConfig, len(resp.Providers))
 	for i, info := range resp.Providers {
-		out[i] = providerInfoToConfig(s.pluginID, info)
+		cfg := providerInfoToConfig(s.pluginID, info)
+		if cfg.ID != "" && (cfg.HasKey || cfg.Route == llm.ProviderRouteChatGPTPlan) {
+			pid := cfg.ID
+			cfg.TokenSource = func(c context.Context) (string, error) {
+				return s.FetchToken(c, pid)
+			}
+		}
+		out[i] = cfg
 	}
 	return out, nil
+}
+
+// FetchToken 经 provider.token 向外部插件按需拉取运行期有效认证令牌（不缓存、不落盘）。
+func (s *PluginProviderSource) FetchToken(ctx context.Context, providerID string) (string, error) {
+	id := strings.TrimSpace(providerID)
+	if id == "" {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "providerId is required")
+	}
+	var resp pluginapi.ProviderTokenResponse
+	err := s.withCallTimeout(ctx, defaultProviderTokenRPCTimeout, func(c context.Context) error {
+		var callErr error
+		resp, callErr = s.invoker.FetchProviderToken(c, s.pluginID, pluginapi.ProviderTokenRequest{ProviderID: id})
+		return callErr
+	})
+	if err != nil {
+		return "", err
+	}
+	tok := strings.TrimSpace(resp.Token)
+	if tok == "" {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidResult, "provider.token returned empty token")
+	}
+	return tok, nil
 }
 
 // Save 实现 providers.ProviderSource，将宿主侧配置修改脱敏后转发给插件后端持久化。
@@ -157,13 +190,17 @@ func (s *PluginProviderSource) OnFailure(providerID string, failure llm.Failure)
 }
 
 func (s *PluginProviderSource) withCall(ctx context.Context, fn func(context.Context) error) error {
+	return s.withCallTimeout(ctx, defaultProviderRPCTimeout, fn)
+}
+
+func (s *PluginProviderSource) withCallTimeout(ctx context.Context, timeout time.Duration, fn func(context.Context) error) error {
 	if s == nil || s.invoker == nil || s.pluginID == "" {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "provider invoker unavailable")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	callCtx, cancel := context.WithTimeout(ctx, defaultProviderRPCTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return fn(callCtx)
 }

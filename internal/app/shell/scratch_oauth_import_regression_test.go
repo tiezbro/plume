@@ -101,13 +101,10 @@ func TestChatGPTOAuthEntryAndVaultBannerAndLegacyImportPreview(t *testing.T) {
 	}
 	_ = os.RemoveAll(credPath)
 
-	// 2. 验证 ChatGPT 订阅模型编辑弹窗锁定手动价格且免填价格即可保存。
-	src := setproviders.EnsureChatGPTSource(&h.app.App)
-	if src == nil || src.OAuth() == nil {
-		t.Fatal("ensureChatGPTSource 不应返回 nil")
-	}
+	// 2. 验证订阅套餐路由模型编辑弹窗锁定手动价格且免填价格即可保存。
 	h.app.Settings.SettingsModels.OpenModelModal(llm.ProviderConfig{
 		ID:      providers.ChatGPTProviderID,
+		Route:   llm.ProviderRouteChatGPTPlan,
 		BaseURL: providers.ChatGPTBaseURL,
 	}, nil)
 	h.tester.Frame()

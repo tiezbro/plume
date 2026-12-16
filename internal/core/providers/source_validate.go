@@ -31,7 +31,8 @@ func normalizeManagedProvider(src ProviderSource, raw llm.ProviderConfig) (llm.P
 		return llm.ProviderConfig{}, err
 	}
 	clean.ManagedBy = src.ID()
-	clean.HasKey = strings.TrimSpace(clean.APIKey) != ""
+	// 托管供应商常将凭据留在插件侧并通过 TokenSource 按需拉取，不可用空 APIKey 覆写 HasKey。
+	clean.HasKey = strings.TrimSpace(clean.APIKey) != "" || raw.HasKey || clean.TokenSource != nil
 
 	if clean.Route == llm.ProviderRouteChatGPTPlan {
 		if clean.API != llm.APIOpenAIResponses {

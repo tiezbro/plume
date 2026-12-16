@@ -12,7 +12,6 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/llm/ops"
 	"plume/internal/core/providers"
-	"plume/internal/infra/locales"
 )
 
 const MagpieVirtualProviderID = "magpie"
@@ -23,7 +22,6 @@ func (a *view) loadProviders() error {
 	if store == nil {
 		return nil
 	}
-	a.refreshChatGPTProviders()
 	loaded, err := store.Load()
 	if loaded != nil || err == nil {
 		*a.providers = loaded
@@ -38,13 +36,11 @@ func (a *view) persistProviders(list []llm.ProviderConfig) error {
 	return nil
 }
 
-// allDisplayProviders 返回设置页左侧展示的全部供应商：用户自有供应商 + ChatGPT 订阅通道 + 外部插件托管供应商 + Magpie 网关。
+// allDisplayProviders 返回设置页左侧展示的全部供应商：用户自有供应商 + 外部插件托管供应商 + Magpie 网关。
 func (a *view) allDisplayProviders() []llm.ProviderConfig {
-	chatgptList := a.chatgptDisplayProviders()
-	pluginList := a.uniquePluginProviders(chatgptList)
-	out := make([]llm.ProviderConfig, 0, len(*a.providers)+len(chatgptList)+len(pluginList)+1)
+	pluginList := a.uniquePluginProviders()
+	out := make([]llm.ProviderConfig, 0, len(*a.providers)+len(pluginList)+1)
 	out = append(out, (*a.providers)...)
-	out = append(out, chatgptList...)
 	out = append(out, pluginList...)
 	if a.gateway.Connected || *a.gatewayError != "" {
 		models := make([]llm.ProviderModel, 0, len(a.gateway.Models))
@@ -83,7 +79,7 @@ func (a *view) allDisplayProviders() []llm.ProviderConfig {
 	return out
 }
 
-// rebuildModels 单向合成直连真 API 供应商模型（含 ChatGPT、真 API 插件与 Magpie 网关）及 AgentRegistry 外部引擎模型到全局 a.Models。
+// rebuildModels 单向合成直连真 API 供应商模型（含外部插件供应商与 Magpie 网关）及 AgentRegistry 外部引擎模型到全局 a.Models。
 func (a *view) rebuildModels() {
 	*a.models = nil
 	seen := make(map[string]struct{})
@@ -101,10 +97,8 @@ func (a *view) rebuildModels() {
 			*a.models = append(*a.models, m)
 		}
 	}
-	chatgptList := a.chatgptDisplayProviders()
 	appendAll(buildDirectProviderComposerModels(*a.providers, hostCaps, hostTools))
-	appendAll(buildDirectProviderComposerModels(chatgptList, hostCaps, hostTools))
-	appendAll(buildDirectProviderComposerModels(a.uniquePluginProviders(chatgptList), hostCaps, hostTools))
+	appendAll(buildDirectProviderComposerModels(a.uniquePluginProviders(), hostCaps, hostTools))
 	appendAll(buildMagpieComposerModels(*a.gateway, hostCaps, hostTools))
 	extModels, extPending := a.collectExternalEngineModels()
 	appendAll(extModels)
@@ -149,12 +143,7 @@ func (a *view) createTurnModel(model state.ComposerModel) agent.Model {
 		Route:   model.Route,
 		Enabled: true,
 	}
-	if model.ProviderID == providers.ChatGPTProviderID && model.ManagedBy == providers.ChatGPTPluginID &&
-		model.Route == llm.ProviderRouteChatGPTPlan && strings.TrimRight(strings.TrimSpace(model.BaseURL), "/") == providers.ChatGPTBaseURL {
-		if src := a.ensureChatGPTSource(); src != nil {
-			cfg.TokenSource = src.OAuth().EnsureAccessToken
-		}
-	}
+	a.attachManagedTokenSource(&cfg, model.ManagedBy)
 	return ops.NewProviderClient(cfg, model.ModelID, model.MaxOutputTokens, a.providerHTTPClient())
 }
 
@@ -205,12 +194,9 @@ func (a *view) addProvider(name, baseURL string, api llm.APIFormat, apiKey strin
 }
 
 func (a *view) updateProvider(id string, mutate func(*llm.ProviderConfig)) {
-	if id == providers.ChatGPTProviderID {
-		a.updateChatGPTProvider(mutate)
-		return
-	}
 	idx := a.findUserProviderIndex(id)
 	if idx < 0 {
+		a.updateManagedProvider(id, mutate)
 		return
 	}
 	prev := (*a.providers)[idx]
@@ -236,12 +222,9 @@ func (a *view) updateProvider(id string, mutate func(*llm.ProviderConfig)) {
 }
 
 func (a *view) deleteProvider(id string) {
-	if id == providers.ChatGPTProviderID {
-		a.deleteChatGPTProvider()
-		return
-	}
 	idx := a.findUserProviderIndex(id)
 	if idx < 0 {
+		a.deleteManagedProvider(id)
 		return
 	}
 	providers := append([]llm.ProviderConfig(nil), (*a.providers)[:idx]...)
@@ -261,12 +244,9 @@ func (a *view) deleteProvider(id string) {
 }
 
 func (a *view) saveProviderModel(providerID string, next llm.ProviderModel, origModelID string) string {
-	if providerID == providers.ChatGPTProviderID {
-		return a.saveChatGPTModel(next, origModelID)
-	}
 	idx := a.findUserProviderIndex(providerID)
 	if idx < 0 {
-		return locales.ProviderNotFound()
+		return a.saveManagedProviderModel(providerID, next, origModelID)
 	}
 	cand := (*a.providers)[idx]
 	models := append([]llm.ProviderModel(nil), cand.Models...)
@@ -315,12 +295,12 @@ func (a *view) saveProviderModel(providerID string, next llm.ProviderModel, orig
 }
 
 func (a *view) deleteProviderModels(providerID string, modelIDs []string) {
-	if providerID == providers.ChatGPTProviderID {
-		a.deleteChatGPTModels(modelIDs)
+	idx := a.findUserProviderIndex(providerID)
+	if idx < 0 {
+		a.deleteManagedProviderModels(providerID, modelIDs)
 		return
 	}
-	idx := a.findUserProviderIndex(providerID)
-	if idx < 0 || len(modelIDs) == 0 {
+	if len(modelIDs) == 0 {
 		return
 	}
 	drop := make(map[string]bool, len(modelIDs))

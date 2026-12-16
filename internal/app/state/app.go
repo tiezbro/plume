@@ -30,26 +30,25 @@ type App struct {
 	Signals kit.UISignals
 
 	// 数据目录、偏好与模型网关（主线程独占）
-	DataDir, ErrorText, GatewayError, ChatgptAccountLabel string
-	AgentRuntime                                          AgentRuntimeState
-	NewModel                                              ModelFactory
-	PendingToasts                                         []ui.Toast
-	ToastCounts                                           map[string]int
-	ToastCountGen                                         map[string]int
-	Prefs                                                 Preferences
-	Gateway                                               magpie.Gateway
-	MagpieFallback                                        providers.MagpieFallbackTracker
-	Providers, ChatgptProviders, PluginProviders          []llm.ProviderConfig
-	ProviderRegistry                                      *providers.Registry
-	ProviderStore                                         *providers.Store
-	ChatgptSource                                         *providers.ChatGPTSource
-	ProviderHTTPClient                                    *http.Client
-	OpenExternalURL                                       func(string) error
-	NewProviderModel                                      func(ComposerModel) agent.Model
-	Models                                                []ComposerModel
-	ModelCatalogGen                                       uint64
-	ProjectModelOverrideFor                               func(cwd string) ProjectModelOverride
-	ModelIdx                                              int
+	DataDir, ErrorText, GatewayError string
+	AgentRuntime                     AgentRuntimeState
+	NewModel                         ModelFactory
+	PendingToasts                    []ui.Toast
+	ToastCounts                      map[string]int
+	ToastCountGen                    map[string]int
+	Prefs                            Preferences
+	Gateway                          magpie.Gateway
+	MagpieFallback                   providers.MagpieFallbackTracker
+	Providers, PluginProviders       []llm.ProviderConfig
+	ProviderRegistry                 *providers.Registry
+	ProviderStore                    *providers.Store
+	ProviderHTTPClient               *http.Client
+	OpenExternalURL                  func(string) error
+	NewProviderModel                 func(ComposerModel) agent.Model
+	Models                           []ComposerModel
+	ModelCatalogGen                  uint64
+	ProjectModelOverrideFor          func(cwd string) ProjectModelOverride
+	ModelIdx                         int
 
 	// 会话列表、视图缓存与导航历史
 	Sessions              []session.Summary

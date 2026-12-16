@@ -36,12 +36,13 @@ type CommandListHandler func(context.Context, *Host) ([]pluginapi.CommandDecl, e
 // MentionHandler 处理输入框 @ 提及候选查询（mention.query）。
 type MentionHandler func(context.Context, pluginapi.MentionQueryRequest, *Host) (pluginapi.MentionQueryResponse, error)
 
-// ProviderHandlers 汇总模型供应商源的双向同步与终局失败处理函数。
+// ProviderHandlers 汇总模型供应商源的双向同步、终局失败通知与运行期按需取令牌处理函数。
 type ProviderHandlers struct {
 	List   func(context.Context, *Host) ([]pluginapi.ProviderInfo, error)
 	Save   func(context.Context, pluginapi.ProviderSaveRequest, *Host) error
 	Remove func(context.Context, pluginapi.ProviderRemoveRequest, *Host) error
 	Failed func(context.Context, pluginapi.ProviderFailedRequest, *Host) error
+	Token  func(context.Context, pluginapi.ProviderTokenRequest, *Host) (pluginapi.ProviderTokenResponse, error)
 }
 
 // ResourceHandlers 汇总单个自定义 scheme:// 只读资源的列举与读取处理函数。

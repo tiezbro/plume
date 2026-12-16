@@ -190,6 +190,16 @@ func (h *Host) NotifyProviderFailed(ctx context.Context, pluginID string, req pl
 	return err
 }
 
+// FetchProviderToken 在工具通道向指定插件按需获取模型供应商的运行期认证令牌（provider.token）。
+func (h *Host) FetchProviderToken(ctx context.Context, pluginID string, req pluginapi.ProviderTokenRequest) (pluginapi.ProviderTokenResponse, error) {
+	return dispatchChannelRPC(
+		h, ctx, pluginID, slotTool, defaultProviderTokenTimeoutMs, "prvt",
+		func(c context.Context, inst *runningInstance) (pluginapi.ProviderTokenResponse, error) {
+			return inst.transport.FetchProviderToken(c, req)
+		},
+	)
+}
+
 // ListResources 在界面与事件通道枚举指定插件暴露的只读自定义资源（resource.list）。
 func (h *Host) ListResources(ctx context.Context, pluginID string, req pluginapi.ResourceListRequest) (pluginapi.ResourceListResponse, error) {
 	return dispatchChannelRPC(

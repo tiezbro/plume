@@ -156,6 +156,9 @@ func TestServerAllV2HandlersAndShutdown(t *testing.T) {
 		Save:   func(_ context.Context, _ pluginapi.ProviderSaveRequest, _ *Host) error { return nil },
 		Remove: func(_ context.Context, _ pluginapi.ProviderRemoveRequest, _ *Host) error { return nil },
 		Failed: func(_ context.Context, _ pluginapi.ProviderFailedRequest, _ *Host) error { return nil },
+		Token: func(_ context.Context, req pluginapi.ProviderTokenRequest, _ *Host) (pluginapi.ProviderTokenResponse, error) {
+			return pluginapi.ProviderTokenResponse{Token: "tok:" + req.ProviderID, ExpiresAt: 1700000000}, nil
+		},
 	}))
 	mustNoErr(t, srv.OnResource("note", ResourceHandlers{
 		List: func(_ context.Context, _ pluginapi.ResourceListRequest, _ *Host) ([]pluginapi.ResourceEntry, error) {
@@ -341,10 +344,19 @@ func TestServerAllV2HandlersAndShutdown(t *testing.T) {
 	waitChan(t, syncGot, "state.sync")
 	waitChan(t, unmountGot, "ui.unmount")
 
+	// 5.5 provider.token 动态按需取令牌。
+	h.send(pluginapi.Envelope{
+		V: 2, Kind: pluginapi.KindRequest, ID: "h:18", Op: pluginapi.OpProviderToken, TimeoutMs: 1000,
+		Body: json.RawMessage(`{"providerId":"p1","model":"gpt-5.4"}`),
+	})
+	if r := h.read(); r.ID != "h:18" || !*r.OK || !strings.Contains(string(r.Body), `"tok:p1"`) {
+		t.Fatalf("provider.token failed: %+v", r)
+	}
+
 	// 6. shutdown 优雅退出。
-	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindRequest, ID: "h:18", Op: pluginapi.OpShutdown, TimeoutMs: 1000, Body: json.RawMessage(`{}`)})
+	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindRequest, ID: "h:19", Op: pluginapi.OpShutdown, TimeoutMs: 1000, Body: json.RawMessage(`{}`)})
 	shut := h.read()
-	if shut.ID != "h:18" || !*shut.OK {
+	if shut.ID != "h:19" || !*shut.OK {
 		t.Fatalf("shutdown resp unexpected: %+v", shut)
 	}
 	select {

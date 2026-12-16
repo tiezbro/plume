@@ -68,7 +68,7 @@ func (p *peer) executeRequestOp(reqCtx context.Context, env pluginapi.Envelope) 
 		return p.execHookIntercept(reqCtx, env)
 	case pluginapi.OpMentionQuery:
 		return p.execMentionQuery(reqCtx, env)
-	case pluginapi.OpProviderList, pluginapi.OpProviderSave, pluginapi.OpProviderRemove, pluginapi.OpProviderFailed:
+	case pluginapi.OpProviderList, pluginapi.OpProviderSave, pluginapi.OpProviderRemove, pluginapi.OpProviderFailed, pluginapi.OpProviderToken:
 		return p.execProviderOp(reqCtx, env)
 	case pluginapi.OpResourceList, pluginapi.OpResourceRead:
 		return p.execResourceOp(reqCtx, env)
@@ -323,6 +323,27 @@ func (p *peer) execProviderOp(reqCtx context.Context, env pluginapi.Envelope) (j
 			return nil, mapHandlerError(reqCtx, err)
 		}
 		return json.RawMessage(`{}`), nil
+
+	case pluginapi.OpProviderToken:
+		if h.Token == nil {
+			return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "provider.token handler not registered")
+		}
+		var req pluginapi.ProviderTokenRequest
+		if err := decodeStrictStruct(env.Body, &req); err != nil || req.ProviderID == "" {
+			return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid provider.token request")
+		}
+		resp, err := h.Token(ctx, req, p.host)
+		if err != nil {
+			return nil, mapHandlerError(reqCtx, err)
+		}
+		if resp.Token == "" {
+			return nil, pluginapi.NewError(pluginapi.CodeInvalidResult, "provider.token returned empty token")
+		}
+		encoded, err := json.Marshal(resp)
+		if err != nil {
+			return nil, pluginapi.NewError(pluginapi.CodeInvalidResult, "failed to encode provider token response")
+		}
+		return encoded, nil
 
 	default:
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "unsupported provider operation")

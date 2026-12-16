@@ -24,6 +24,9 @@ type fakeProviderInvoker struct {
 	removedIDs   []string
 	failedReqs   []pluginapi.ProviderFailedRequest
 	failErr      map[string]error
+	tokens       map[string]string
+	tokenErr     map[string]error
+	tokenReqs    []pluginapi.ProviderTokenRequest
 	disableOnErr bool
 }
 
@@ -32,6 +35,8 @@ func newFakeProviderInvoker() *fakeProviderInvoker {
 		providers: make(map[string][]pluginapi.ProviderInfo),
 		listErr:   make(map[string]error),
 		failErr:   make(map[string]error),
+		tokens:    make(map[string]string),
+		tokenErr:  make(map[string]error),
 	}
 }
 
@@ -106,6 +111,19 @@ func (f *fakeProviderInvoker) NotifyProviderFailed(_ context.Context, pluginID s
 	return nil
 }
 
+func (f *fakeProviderInvoker) FetchProviderToken(_ context.Context, pluginID string, req pluginapi.ProviderTokenRequest) (pluginapi.ProviderTokenResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokenReqs = append(f.tokenReqs, req)
+	if err := f.tokenErr[req.ProviderID]; err != nil {
+		return pluginapi.ProviderTokenResponse{}, err
+	}
+	if err := f.tokenErr[pluginID]; err != nil {
+		return pluginapi.ProviderTokenResponse{}, err
+	}
+	return pluginapi.ProviderTokenResponse{Token: f.tokens[req.ProviderID]}, nil
+}
+
 func TestPluginProviderSourceLifecycleAndRegistryValidation(t *testing.T) {
 	inv := newFakeProviderInvoker()
 	inv.disableOnErr = true
@@ -176,6 +194,26 @@ func TestPluginProviderSourceLifecycleAndRegistryValidation(t *testing.T) {
 	}
 	if planCfg.Route != llm.ProviderRouteChatGPTPlan || !planCfg.ReadOnlyConnection {
 		t.Fatalf("expected read-only chatgpt-plan route, got %+v", planCfg)
+	}
+	if !planCfg.HasKey || planCfg.TokenSource == nil {
+		t.Fatalf("expected chatgpt-plan provider to retain HasKey and TokenSource: %+v", planCfg)
+	}
+	if !normalCfg.HasKey || normalCfg.TokenSource == nil {
+		t.Fatalf("expected hasKey plugin provider to retain HasKey and TokenSource: %+v", normalCfg)
+	}
+	inv.mu.Lock()
+	inv.tokens["ext-plan"] = "oauth-bearer-1"
+	inv.mu.Unlock()
+	lookedUp, ok := reg.Provider("ext-plan")
+	if !ok || lookedUp.TokenSource == nil {
+		t.Fatalf("Registry.Provider(ext-plan) missing TokenSource: ok=%v cfg=%+v", ok, lookedUp)
+	}
+	tok, err := lookedUp.TokenSource(context.Background())
+	if err != nil || tok != "oauth-bearer-1" {
+		t.Fatalf("TokenSource failed: tok=%q err=%v", tok, err)
+	}
+	if _, err := normalCfg.TokenSource(context.Background()); err == nil {
+		t.Fatal("expected empty token response from provider.token to fail")
 	}
 	if len(planCfg.Models) != 1 || planCfg.Models[0].Pricing == nil || planCfg.Models[0].Pricing.Input != 0 {
 		t.Fatalf("expected zero pricing for chatgpt-plan model, got %+v", planCfg.Models)

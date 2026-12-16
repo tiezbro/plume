@@ -300,24 +300,6 @@ func (a *view) buildEmptyProvidersPane(m locales.Messages) {
 						a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 					},
 				})
-				action.Button(action.ButtonSpec{
-					Key: "models-connect-chatgpt-empty",
-					Label: func() string {
-						_ = a.signals.Watch(kit.DomainSettings)
-						if a.settings.SettingsModels.ChatgptAuthorizing {
-							return m.ProviderChatGPTConnecting()
-						}
-						return m.ProviderChatGPTConnect()
-					},
-					Icon: icons.Sparkles,
-					Tone: action.ToneOutline,
-					Size: action.SizeLG,
-					Disabled: func() bool {
-						_ = a.signals.Watch(kit.DomainSettings)
-						return a.chatGPTBusy()
-					},
-					OnClick: func() { a.startChatGPTOAuth() },
-				})
 			})
 		},
 	})

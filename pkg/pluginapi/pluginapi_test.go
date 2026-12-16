@@ -155,8 +155,9 @@ func TestV2ConstantsAndSignatureDomain(t *testing.T) {
 		V2_1Range != (VersionRange{Major: 2, MinMinor: 0, MaxMinor: 1}) ||
 		V2_2Range != (VersionRange{Major: 2, MinMinor: 0, MaxMinor: 2}) ||
 		V2_3Range != (VersionRange{Major: 2, MinMinor: 0, MaxMinor: 3}) ||
-		HostAPIRange != V2_3Range {
-		t.Fatalf("unexpected v2 ranges: V2_0Range=%+v V2_1Range=%+v V2_2Range=%+v V2_3Range=%+v HostAPIRange=%+v", V2_0Range, V2_1Range, V2_2Range, V2_3Range, HostAPIRange)
+		V2_4Range != (VersionRange{Major: 2, MinMinor: 0, MaxMinor: 4}) ||
+		HostAPIRange != V2_4Range {
+		t.Fatalf("unexpected v2 ranges: V2_0Range=%+v V2_1Range=%+v V2_2Range=%+v V2_3Range=%+v V2_4Range=%+v HostAPIRange=%+v", V2_0Range, V2_1Range, V2_2Range, V2_3Range, V2_4Range, HostAPIRange)
 	}
 	if ManifestSignatureDomainV2 != "plume.plugin.manifest.v2\x00" {
 		t.Fatalf("unexpected signature domain: %q", ManifestSignatureDomainV2)
@@ -406,7 +407,7 @@ func TestWireV2ReadWriteAndBodyDecoders(t *testing.T) {
 		OpToolCall, OpToolProgress, OpToolsSync,
 		OpHookEvent, OpHookIntercept, OpCapabilityRequest,
 		OpCommandList, OpCommandExec, OpMentionQuery,
-		OpProviderList, OpProviderSave, OpProviderRemove, OpProviderFailed, OpProviderChanged,
+		OpProviderList, OpProviderSave, OpProviderRemove, OpProviderFailed, OpProviderChanged, OpProviderToken,
 		OpResourceList, OpResourceRead, OpServiceCall, OpSessionEvent,
 		OpUIMount, OpUIUnmount, OpUIRPC, OpUIPublish, OpUIAction, OpUIHostAction,
 	}

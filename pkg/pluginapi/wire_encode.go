@@ -134,6 +134,19 @@ type ProviderChangedBody struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// ProviderTokenRequest 是 provider.token 按需取令牌请求载荷。
+type ProviderTokenRequest struct {
+	ProviderID string `json:"providerId"`
+	Model      string `json:"model,omitempty"`
+	Force      bool   `json:"force,omitempty"`
+}
+
+// ProviderTokenResponse 是 provider.token 响应载荷（敏感令牌仅在运行期内存中短暂使用，绝不落盘或透传前端）。
+type ProviderTokenResponse struct {
+	Token     string `json:"token"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+}
+
 // ResourceEntry 描述插件暴露的单条自定义资源元信息。
 type ResourceEntry struct {
 	URI         string `json:"uri"`

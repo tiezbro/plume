@@ -274,8 +274,7 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 				Tone:     action.IconToneDangerHover,
 				Disabled: func() bool {
 					_ = a.signals.Watch(kit.DomainSettings)
-					cur := a.findDisplayProvider(providerID)
-					return cur != nil && cur.Route == llm.ProviderRouteChatGPTPlan && a.chatGPTBusy()
+					return a.managedProviderBusy(providerID)
 				},
 				OnClick: func() {
 					cur := a.findDisplayProvider(providerID)

@@ -587,3 +587,33 @@ func TestHarnessPublishUIMountSeqRoundtrip(t *testing.T) {
 		}
 	}
 }
+
+func TestHarnessFetchProviderToken(t *testing.T) {
+	srv := pluginsdk.New(pluginapi.Identity{
+		ID:      "com.example.token-provider",
+		Version: "1.0.0",
+		API:     pluginapi.V2_4Range,
+	})
+	if err := srv.OnProvider(pluginsdk.ProviderHandlers{
+		List: func(_ context.Context, _ *pluginsdk.Host) ([]pluginapi.ProviderInfo, error) {
+			return []pluginapi.ProviderInfo{{ID: "p1", Name: "P1"}}, nil
+		},
+		Token: func(_ context.Context, req pluginapi.ProviderTokenRequest, _ *pluginsdk.Host) (pluginapi.ProviderTokenResponse, error) {
+			if req.ProviderID == "empty" {
+				return pluginapi.ProviderTokenResponse{}, nil
+			}
+			return pluginapi.ProviderTokenResponse{Token: "dyn-" + req.ProviderID, ExpiresAt: 1800000000}, nil
+		},
+	}); err != nil {
+		t.Fatalf("OnProvider failed: %v", err)
+	}
+
+	h := plugintest.New(t, srv)
+	resp, err := h.FetchProviderToken(pluginapi.ProviderTokenRequest{ProviderID: "p1", Model: "gpt-5.4"})
+	if err != nil || resp.Token != "dyn-p1" || resp.ExpiresAt != 1800000000 {
+		t.Fatalf("FetchProviderToken failed: resp=%+v err=%v", resp, err)
+	}
+	if _, err := h.FetchProviderToken(pluginapi.ProviderTokenRequest{ProviderID: "empty"}); err == nil {
+		t.Fatal("expected empty token response to be rejected")
+	}
+}

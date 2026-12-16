@@ -56,6 +56,22 @@ func (h *Harness) FailProvider(req pluginapi.ProviderFailedRequest) error {
 	return err
 }
 
+// FetchProviderToken 调用插件 provider.token 按需获取动态认证令牌。
+func (h *Harness) FetchProviderToken(req pluginapi.ProviderTokenRequest) (pluginapi.ProviderTokenResponse, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return pluginapi.ProviderTokenResponse{}, err
+	}
+	ctx, cancel := h.defaultTimeoutCtx()
+	defer cancel()
+	respBody, err := h.sendRequest(ctx, pluginapi.OpProviderToken, body)
+	if err != nil {
+		return pluginapi.ProviderTokenResponse{}, err
+	}
+	var out pluginapi.ProviderTokenResponse
+	return out, json.Unmarshal(respBody, &out)
+}
+
 // ListResources 调用插件 resource.list。
 func (h *Harness) ListResources(req pluginapi.ResourceListRequest) (pluginapi.ResourceListResponse, error) {
 	if req.SessionID == "" {

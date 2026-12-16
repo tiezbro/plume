@@ -42,12 +42,11 @@ func (a *view) readProviderTestSnap(providerID string) providerTestSnap {
 }
 
 type readOnlyConnSnap struct {
-	account     string
-	baseURL     string
-	api         llm.APIFormat
-	authorizing bool
-	deleting    bool
-	test        providerTestSnap
+	managedBy string
+	baseURL   string
+	api       llm.APIFormat
+	busy      bool
+	test      providerTestSnap
 }
 
 func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages) {
@@ -65,12 +64,11 @@ func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages
 				return readOnlyConnSnap{}
 			}
 			return readOnlyConnSnap{
-				account:     a.chatgptAccountLabel(),
-				baseURL:     cur.BaseURL,
-				api:         cur.API,
-				authorizing: st.ChatgptAuthorizing,
-				deleting:    st.ChatgptDeleting,
-				test:        a.readProviderTestSnap(cur.ID),
+				managedBy: cur.ManagedBy,
+				baseURL:   cur.BaseURL,
+				api:       cur.API,
+				busy:      a.managedProviderBusy(cur.ID),
+				test:      a.readProviderTestSnap(cur.ID),
 			}
 		}, func(snap readOnlyConnSnap) {
 			cur := a.findDisplayProvider(providerID)
