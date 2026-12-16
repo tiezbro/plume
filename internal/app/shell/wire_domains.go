@@ -151,6 +151,7 @@ func (a *app) wireSettingsHosts() {
 
 func (a *app) wirePanelHosts() {
 	s := &a.App
+	s.Host.HasActiveTerminals = func() bool { return panelterminal.HasAnyLiveTerminal(&a.panels.terminal) }
 	notifyPopout := func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) }
 	editorTheme, replyMdTheme := bind2R(s, chatmd.PlumeEditorTheme), bind1R(s, chatmd.PreviewMarkdownTheme)
 	docMdTheme := bind1R(s, chatmd.DocumentMarkdownTheme)

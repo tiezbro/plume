@@ -109,8 +109,8 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	a.Host.Upd.HeaderPopoverOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	if !tester.HasText("更新中 50%") || !tester.HasText("暂停") {
-		t.Fatalf("Downloading 态胶囊与浮层应显示进度和暂停按钮，texts=%q", tester.Texts())
+	if !tester.HasText("50%") || !tester.HasText("暂停") {
+		t.Fatalf("Downloading 态胶囊与浮层应显示紧凑百分比进度和暂停按钮，texts=%q", tester.Texts())
 	}
 
 	a.Host.Upd.Status = state.UpdatePaused
@@ -123,8 +123,8 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	a.Host.Upd.Status = state.UpdateReady
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	if !tester.HasText("重启以更新") {
-		t.Fatalf("Ready 态胶囊应显示重启以更新，texts=%q", tester.Texts())
+	if !tester.HasText("重启后更新") {
+		t.Fatalf("Ready 态胶囊应显示重启后更新，texts=%q", tester.Texts())
 	}
 	assertNoReactiveViolations(t, tester)
 }

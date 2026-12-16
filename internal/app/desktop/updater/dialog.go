@@ -23,7 +23,11 @@ func (a *view) openUpdateDialog() {
 	if a.appHost == nil {
 		return
 	}
+	a.cancelHeaderHoverClose()
 	a.appHost.Upd.HeaderPopoverOpen = false
+	a.appHost.Upd.HeaderPopoverHoverOpen = false
+	a.appHost.Upd.HeaderPillHovered = false
+	a.appHost.Upd.HeaderPopoverHovered = false
 	a.appHost.Upd.DialogOpen = true
 	kit.EnsureScroll(&a.appHost.Upd.NotesScroll).ScrollTo(0, 0)
 	if a.appHost.Upd.Status == state.UpdateIdle {
@@ -38,12 +42,13 @@ func (a *view) closeUpdateDialog() {
 		return
 	}
 	a.appHost.Upd.DialogOpen = false
+	a.appHost.Upd.RelaunchConfirmOpen = false
 	a.signals.Notify(kit.DomainOverlays)
 	a.rt.Dispatch(func() {})
 }
 
 func (a *view) isUpdateDialogOpen() bool {
-	return a.appHost != nil && a.appHost.Upd.DialogOpen
+	return a.appHost != nil && (a.appHost.Upd.DialogOpen || a.appHost.Upd.RelaunchConfirmOpen)
 }
 
 func (a *view) targetVersion(curVer string) string {
@@ -62,6 +67,12 @@ func (a *view) buildUpdateDialog() {
 		return a.appHost.Upd.DialogOpen
 	}, func() {
 		a.buildUpdateDialogContent()
+	})
+	ui.Show(func() bool {
+		a.signals.Watch(kit.DomainOverlays)
+		return a.appHost.Upd.RelaunchConfirmOpen
+	}, func() {
+		a.buildRelaunchConfirmDialog()
 	})
 }
 
@@ -183,18 +194,15 @@ func (a *view) buildUpdateDialogContent() {
 								TopInset:    4,
 								BottomInset: func() float32 { return 4 },
 							}, func() {
-								ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(6)).Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(8)).Children(func() {
 									primitive.Text(primitive.TextSpec{
-										Size:   primitive.SizeCaption,
-										Weight: theme.WeightSemibold,
-										Tone:   primitive.TextInk,
+										Size:   primitive.SizeLabel,
+										Weight: theme.WeightMedium,
+										Tone:   primitive.TextMuted,
 										Value:  func() string { return msgsFn().UpdaterDialogWhatsNew() },
 									})
-									primitive.Text(primitive.TextSpec{
-										Size:       primitive.SizeSmall,
-										Tone:       primitive.TextMuted,
-										LineHeight: 1.55,
-										Value:      notesMemo.Get,
+									ui.DynamicOn(notesMemo.Get, func(md string) {
+										a.buildReleaseNotesMarkdown("upd-dialog-notes-md", md)
 									})
 								})
 							})

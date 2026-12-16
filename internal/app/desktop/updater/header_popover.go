@@ -20,15 +20,27 @@ import (
 )
 
 func (a *view) isHeaderUpdatePopoverOpen() bool {
-	return a.appHost != nil && a.appHost.Upd.HeaderPopoverOpen && a.hasHeaderUpdatePill()
+	return a.appHost != nil && (a.appHost.Upd.HeaderPopoverOpen || a.appHost.Upd.HeaderPopoverHoverOpen) && a.hasHeaderUpdatePill()
 }
 
 func (a *view) closeHeaderUpdatePopover() {
-	if a.appHost == nil || !a.appHost.Upd.HeaderPopoverOpen {
+	if a.appHost == nil {
 		return
 	}
-	a.appHost.Upd.HeaderPopoverOpen = false
-	a.appHost.Upd.HeaderPopoverClosedAt = time.Now()
+	u := &a.appHost.Upd
+	if !u.HeaderPopoverOpen && !u.HeaderPopoverHoverOpen {
+		return
+	}
+	wasPinned := u.HeaderPopoverOpen
+	pillHovered := u.HeaderPillHovered
+	a.cancelHeaderHoverClose()
+	u.HeaderPopoverOpen = false
+	u.HeaderPopoverHoverOpen = false
+	u.HeaderPopoverHovered = false
+	// Hover 预览态下直接点击药丸时，OnPressOutside 先于 OnClick 触发；此时不写入重弹冷却，让紧随其后的点击平滑升级为固定展开。
+	if wasPinned || !pillHovered {
+		u.HeaderPopoverClosedAt = time.Now()
+	}
 	a.signals.Notify(kit.DomainOverlays)
 }
 
@@ -57,6 +69,7 @@ func (a *view) buildHeaderUpdatePopover() {
 		Role:        ui.RoleDialog,
 		Label:       func() string { return msgsFn().UpdaterDialogTitle() },
 		OnClose:     a.closeHeaderUpdatePopover,
+		OnCard:      func(card ui.Element) { card.OnHover(a.setHeaderPopoverHovered) },
 	}
 	if !spec.Anchor.Valid() {
 		winW := c.Size().Peek().Width
@@ -80,7 +93,7 @@ func (a *view) buildHeaderUpdatePopover() {
 }
 
 func (a *view) buildHeaderPopoverTopRow(r ui.Reader[theme.Palette], curVer string, msgsFn func() locales.Messages) {
-	ui.Row().Key("header-upd-pop-head").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Row().Key("header-upd-pop-head").Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			primitive.Text(primitive.TextSpec{
 				Key:        "header-upd-pop-title",
@@ -201,6 +214,11 @@ func (a *view) buildHeaderPopoverStatus(
 			Radius:    primitive.RadiusBtn,
 			FillWidth: true,
 			Padding:   s.Padding(8, 10),
+			ExtraStyle: []s.Attr{
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					return s.Background(cur.Danger.Alpha(theme.Lerp(0.06, 0.12, cur.DarkMix)))
+				}),
+			},
 			Children: func() {
 				ui.Text(func() string {
 					a.signals.Watch(kit.DomainOverlays)

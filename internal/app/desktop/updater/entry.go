@@ -34,6 +34,7 @@ type view struct {
 	savePreferences func()
 	pushToast       func(ui.Toast)
 	closePopovers   func()
+	hasActiveTasks  func() bool
 }
 
 func newView(a *state.App, h *Host) *view {
@@ -51,6 +52,7 @@ func newView(a *state.App, h *Host) *view {
 		savePreferences: a.SavePreferences,
 		pushToast:       a.PushToast,
 		closePopovers:   func() { a.MainWindow().CloseTransientPopovers() },
+		hasActiveTasks:  a.HasActiveUpdateTasks,
 	}
 }
 
@@ -114,9 +116,24 @@ func OpenAboutAndCheckUpdates(a *state.App) {
 	newView(a, nil).openAboutAndCheckUpdates()
 }
 
-// RelaunchForUpdate 对已就绪的更新包执行复验安装并热重启应用。
+// RelaunchForUpdate 弹出「重启后更新」二次确认弹窗，由用户明确确认后再执行安装与热重启。
 func RelaunchForUpdate(a *state.App) {
 	newView(a, nil).relaunchForUpdate()
+}
+
+// ConfirmRelaunchForUpdate 在用户确认二次弹窗后，对已就绪更新包执行最终替换与热重启。
+func ConfirmRelaunchForUpdate(a *state.App) {
+	newView(a, nil).confirmRelaunchForUpdate()
+}
+
+// CloseRelaunchConfirm 关闭「重启后更新」二次确认弹窗（保留已就绪更新状态）。
+func CloseRelaunchConfirm(a *state.App) {
+	newView(a, nil).closeRelaunchConfirm()
+}
+
+// IsRelaunchConfirmOpen 报告「重启后更新」二次确认弹窗当前是否处于打开状态。
+func IsRelaunchConfirmOpen(a *state.App) bool {
+	return newView(a, nil).isRelaunchConfirmOpen()
 }
 
 // ToggleOpenAtLogin 切换系统开机自启设置并同步托盘菜单。

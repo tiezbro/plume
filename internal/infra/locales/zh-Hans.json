@@ -365,7 +365,7 @@
   "settingsAboutButtonChecking": "检查中…",
   "settingsAboutButtonInstall": "下载并安装",
   "settingsAboutButtonCancel": "取消下载",
-  "settingsAboutButtonRelaunch": "立即重启",
+  "settingsAboutButtonRelaunch": "重启后更新",
   "settingsAboutButtonCheck": "检查更新",
   "settingsAboutNotesTitle": "v{version} 更新内容",
   "@settingsAboutNotesTitle": {
@@ -8665,7 +8665,7 @@
   "updaterButtonResume": "继续",
   "updaterButtonClose": "关闭",
   "updaterButtonRetry": "重试",
-  "updaterButtonRelaunchApply": "立即重启完成更新",
+  "updaterButtonRelaunchApply": "重启后更新",
   "updaterDeltaBadge": "增量更新",
   "updaterDeltaSavings": "增量更新 {delta}（全量 {full}，节省 {percent}%）",
   "@updaterDeltaSavings": {
@@ -9352,7 +9352,7 @@
       }
     }
   },
-  "updaterHeaderDownloading": "更新中 {percent}%",
+  "updaterHeaderDownloading": "{percent}%",
   "@updaterHeaderDownloading": {
     "placeholders": {
       "percent": {
@@ -9370,8 +9370,33 @@
       }
     }
   },
-  "updaterHeaderReady": "重启以更新",
+  "updaterHeaderReady": "重启后更新",
   "updaterHeaderError": "更新失败",
+  "updaterErrTimeout": "连接更新服务器超时，请检查网络或系统代理设置后重试",
+  "updaterErrNetwork": "无法连接更新服务器，请检查网络连接或系统代理设置后重试",
+  "updaterErrServer": "更新服务器暂时不可用，请稍后重试",
+  "updaterErrNotFound": "暂未找到当前平台的更新清单，请稍后重试",
+  "updaterErrVerify": "更新包安全校验未通过，已自动拦截安装，请重试",
+  "updaterErrPermission": "当前安装目录无写入权限，请确认应用位于可写目录后重试",
+  "updaterErrTranslocation": "应用当前运行于只读或临时目录，请先拖入「应用程序」文件夹后再更新",
+  "updaterErrGeneric": "检查或下载更新失败，请检查网络后重试",
+  "updaterRelaunchConfirmTitle": "确认重启后更新？",
+  "updaterRelaunchConfirmDetail": "Plume 将从 v{current} 升级至 v{target}，并立即重启应用以完成安装。",
+  "@updaterRelaunchConfirmDetail": {
+    "placeholders": {
+      "current": {
+        "type": "String",
+        "example": "0.3.1"
+      },
+      "target": {
+        "type": "String",
+        "example": "0.3.2"
+      }
+    }
+  },
+  "updaterRelaunchConfirmActiveWarning": "当前仍有正在运行的对话或活跃终端任务，重启将会中断它们。",
+  "updaterRelaunchConfirmLater": "稍后再说",
+  "updaterRelaunchConfirmAction": "确认重启并更新",
   "updaterHeaderTooltip": "软件更新：v{version}",
   "@updaterHeaderTooltip": {
     "placeholders": {

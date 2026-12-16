@@ -529,11 +529,19 @@ func TestUpdaterOpenAtLoginAndRecentSessionsTray(t *testing.T) {
 	}
 	h.applyUntil("下载安装完成", func() bool { return h.app.Host.Upd.Status == state.UpdateReady })
 	h.settle()
-	if err := h.tester.Click("立即重启"); err != nil {
+	if err := h.tester.Click("重启后更新"); err != nil {
 		t.Fatal(err)
 	}
+	h.settle()
+	if !deskupdater.IsRelaunchConfirmOpen(&h.app.App) || fu.relaunched {
+		t.Fatalf("点击重启后更新应先弹二次确认且尚未重启：confirm=%v relaunched=%v", deskupdater.IsRelaunchConfirmOpen(&h.app.App), fu.relaunched)
+	}
+	if err := h.tester.Click("确认重启并更新"); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
 	if !fu.relaunched {
-		t.Fatal("点击立即重启应触发 updater.Relaunch")
+		t.Fatal("确认二次弹窗后应触发 updater.Relaunch")
 	}
 
 	// 2. 常规设置页滚动到底部切换「开机时启动」，联动刷新托盘菜单。

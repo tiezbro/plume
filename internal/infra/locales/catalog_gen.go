@@ -2181,13 +2181,13 @@ func (msgs Messages) SettingsAboutButtonCancel() string {
 	return Catalog.Format(msgs.locale, "settingsAboutButtonCancel", nil)
 }
 
-// SettingsAboutButtonRelaunch says "立即重启"
+// SettingsAboutButtonRelaunch says "重启后更新"
 // in the language the app shows.
 func SettingsAboutButtonRelaunch() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsAboutButtonRelaunch() })
 }
 
-// SettingsAboutButtonRelaunch says "立即重启"
+// SettingsAboutButtonRelaunch says "重启后更新"
 // in the language of msgs.
 func (msgs Messages) SettingsAboutButtonRelaunch() string {
 	return Catalog.Format(msgs.locale, "settingsAboutButtonRelaunch", nil)
@@ -43309,13 +43309,13 @@ func (msgs Messages) UpdaterButtonRetry() string {
 	return Catalog.Format(msgs.locale, "updaterButtonRetry", nil)
 }
 
-// UpdaterButtonRelaunchApply says "立即重启完成更新"
+// UpdaterButtonRelaunchApply says "重启后更新"
 // in the language the app shows.
 func UpdaterButtonRelaunchApply() string {
 	return i18n.Say(func(l string) string { return In(l).UpdaterButtonRelaunchApply() })
 }
 
-// UpdaterButtonRelaunchApply says "立即重启完成更新"
+// UpdaterButtonRelaunchApply says "重启后更新"
 // in the language of msgs.
 func (msgs Messages) UpdaterButtonRelaunchApply() string {
 	return Catalog.Format(msgs.locale, "updaterButtonRelaunchApply", nil)
@@ -47725,13 +47725,13 @@ func (msgs Messages) UpdaterHeaderAvailable(version string) string {
 	return Catalog.Format(msgs.locale, "updaterHeaderAvailable", map[string]any{"version": version})
 }
 
-// UpdaterHeaderDownloading says "更新中 {percent}%"
+// UpdaterHeaderDownloading says "{percent}%"
 // in the language the app shows.
 func UpdaterHeaderDownloading(percent int) string {
 	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderDownloading(percent) })
 }
 
-// UpdaterHeaderDownloading says "更新中 {percent}%"
+// UpdaterHeaderDownloading says "{percent}%"
 // in the language of msgs.
 func (msgs Messages) UpdaterHeaderDownloading(percent int) string {
 	return Catalog.Format(msgs.locale, "updaterHeaderDownloading", map[string]any{"percent": percent})
@@ -47749,13 +47749,13 @@ func (msgs Messages) UpdaterHeaderPaused(percent int) string {
 	return Catalog.Format(msgs.locale, "updaterHeaderPaused", map[string]any{"percent": percent})
 }
 
-// UpdaterHeaderReady says "重启以更新"
+// UpdaterHeaderReady says "重启后更新"
 // in the language the app shows.
 func UpdaterHeaderReady() string {
 	return i18n.Say(func(l string) string { return In(l).UpdaterHeaderReady() })
 }
 
-// UpdaterHeaderReady says "重启以更新"
+// UpdaterHeaderReady says "重启后更新"
 // in the language of msgs.
 func (msgs Messages) UpdaterHeaderReady() string {
 	return Catalog.Format(msgs.locale, "updaterHeaderReady", nil)
@@ -47771,6 +47771,162 @@ func UpdaterHeaderError() string {
 // in the language of msgs.
 func (msgs Messages) UpdaterHeaderError() string {
 	return Catalog.Format(msgs.locale, "updaterHeaderError", nil)
+}
+
+// UpdaterErrTimeout says "连接更新服务器超时，请检查网络或系统代理设置后重试"
+// in the language the app shows.
+func UpdaterErrTimeout() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterErrTimeout() })
+}
+
+// UpdaterErrTimeout says "连接更新服务器超时，请检查网络或系统代理设置后重试"
+// in the language of msgs.
+func (msgs Messages) UpdaterErrTimeout() string {
+	return Catalog.Format(msgs.locale, "updaterErrTimeout", nil)
+}
+
+// UpdaterErrNetwork says "无法连接更新服务器，请检查网络连接或系统代理设置后重试"
+// in the language the app shows.
+func UpdaterErrNetwork() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterErrNetwork() })
+}
+
+// UpdaterErrNetwork says "无法连接更新服务器，请检查网络连接或系统代理设置后重试"
+// in the language of msgs.
+func (msgs Messages) UpdaterErrNetwork() string {
+	return Catalog.Format(msgs.locale, "updaterErrNetwork", nil)
+}
+
+// UpdaterErrServer says "更新服务器暂时不可用，请稍后重试"
+// in the language the app shows.
+func UpdaterErrServer() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterErrServer() })
+}
+
+// UpdaterErrServer says "更新服务器暂时不可用，请稍后重试"
+// in the language of msgs.
+func (msgs Messages) UpdaterErrServer() string {
+	return Catalog.Format(msgs.locale, "updaterErrServer", nil)
+}
+
+// UpdaterErrNotFound says "暂未找到当前平台的更新清单，请稍后重试"
+// in the language the app shows.
+func UpdaterErrNotFound() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterErrNotFound() })
+}
+
+// UpdaterErrNotFound says "暂未找到当前平台的更新清单，请稍后重试"
+// in the language of msgs.
+func (msgs Messages) UpdaterErrNotFound() string {
+	return Catalog.Format(msgs.locale, "updaterErrNotFound", nil)
+}
+
+// UpdaterErrVerify says "更新包安全校验未通过，已自动拦截安装，请重试"
+// in the language the app shows.
+func UpdaterErrVerify() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterErrVerify() })
+}
+
+// UpdaterErrVerify says "更新包安全校验未通过，已自动拦截安装，请重试"
+// in the language of msgs.
+func (msgs Messages) UpdaterErrVerify() string {
+	return Catalog.Format(msgs.locale, "updaterErrVerify", nil)
+}
+
+// UpdaterErrPermission says "当前安装目录无写入权限，请确认应用位于可写目录后重试"
+// in the language the app shows.
+func UpdaterErrPermission() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterErrPermission() })
+}
+
+// UpdaterErrPermission says "当前安装目录无写入权限，请确认应用位于可写目录后重试"
+// in the language of msgs.
+func (msgs Messages) UpdaterErrPermission() string {
+	return Catalog.Format(msgs.locale, "updaterErrPermission", nil)
+}
+
+// UpdaterErrTranslocation says "应用当前运行于只读或临时目录，请先拖入「应用程序」文件夹后再更新"
+// in the language the app shows.
+func UpdaterErrTranslocation() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterErrTranslocation() })
+}
+
+// UpdaterErrTranslocation says "应用当前运行于只读或临时目录，请先拖入「应用程序」文件夹后再更新"
+// in the language of msgs.
+func (msgs Messages) UpdaterErrTranslocation() string {
+	return Catalog.Format(msgs.locale, "updaterErrTranslocation", nil)
+}
+
+// UpdaterErrGeneric says "检查或下载更新失败，请检查网络后重试"
+// in the language the app shows.
+func UpdaterErrGeneric() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterErrGeneric() })
+}
+
+// UpdaterErrGeneric says "检查或下载更新失败，请检查网络后重试"
+// in the language of msgs.
+func (msgs Messages) UpdaterErrGeneric() string {
+	return Catalog.Format(msgs.locale, "updaterErrGeneric", nil)
+}
+
+// UpdaterRelaunchConfirmTitle says "确认重启后更新？"
+// in the language the app shows.
+func UpdaterRelaunchConfirmTitle() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterRelaunchConfirmTitle() })
+}
+
+// UpdaterRelaunchConfirmTitle says "确认重启后更新？"
+// in the language of msgs.
+func (msgs Messages) UpdaterRelaunchConfirmTitle() string {
+	return Catalog.Format(msgs.locale, "updaterRelaunchConfirmTitle", nil)
+}
+
+// UpdaterRelaunchConfirmDetail says "Plume 将从 v{current} 升级至 v{target}，并立即重启应用以完成安装。"
+// in the language the app shows.
+func UpdaterRelaunchConfirmDetail(current string, target string) string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterRelaunchConfirmDetail(current, target) })
+}
+
+// UpdaterRelaunchConfirmDetail says "Plume 将从 v{current} 升级至 v{target}，并立即重启应用以完成安装。"
+// in the language of msgs.
+func (msgs Messages) UpdaterRelaunchConfirmDetail(current string, target string) string {
+	return Catalog.Format(msgs.locale, "updaterRelaunchConfirmDetail", map[string]any{"current": current, "target": target})
+}
+
+// UpdaterRelaunchConfirmActiveWarning says "当前仍有正在运行的对话或活跃终端任务，重启将会中断它们。"
+// in the language the app shows.
+func UpdaterRelaunchConfirmActiveWarning() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterRelaunchConfirmActiveWarning() })
+}
+
+// UpdaterRelaunchConfirmActiveWarning says "当前仍有正在运行的对话或活跃终端任务，重启将会中断它们。"
+// in the language of msgs.
+func (msgs Messages) UpdaterRelaunchConfirmActiveWarning() string {
+	return Catalog.Format(msgs.locale, "updaterRelaunchConfirmActiveWarning", nil)
+}
+
+// UpdaterRelaunchConfirmLater says "稍后再说"
+// in the language the app shows.
+func UpdaterRelaunchConfirmLater() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterRelaunchConfirmLater() })
+}
+
+// UpdaterRelaunchConfirmLater says "稍后再说"
+// in the language of msgs.
+func (msgs Messages) UpdaterRelaunchConfirmLater() string {
+	return Catalog.Format(msgs.locale, "updaterRelaunchConfirmLater", nil)
+}
+
+// UpdaterRelaunchConfirmAction says "确认重启并更新"
+// in the language the app shows.
+func UpdaterRelaunchConfirmAction() string {
+	return i18n.Say(func(l string) string { return In(l).UpdaterRelaunchConfirmAction() })
+}
+
+// UpdaterRelaunchConfirmAction says "确认重启并更新"
+// in the language of msgs.
+func (msgs Messages) UpdaterRelaunchConfirmAction() string {
+	return Catalog.Format(msgs.locale, "updaterRelaunchConfirmAction", nil)
 }
 
 // UpdaterHeaderTooltip says "软件更新：v{version}"
