@@ -178,7 +178,7 @@ func (t *HostTransport) RemoveProvider(ctx context.Context, req pluginapi.Provid
 	if err != nil {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "failed to encode provider.remove")
 	}
-	budget := EffectiveBudgetMs(ctx, defaultProviderBudgetMs)
+	budget := EffectiveBudgetMs(ctx, defaultProviderRemoveBudgetMs)
 	if budget <= 0 {
 		return pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "provider.remove deadline exceeded")
 	}

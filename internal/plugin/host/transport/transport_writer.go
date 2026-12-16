@@ -18,16 +18,17 @@ const (
 	hostMaxInboundInflight    = 16
 	hostTombstoneCapacity     = 128
 
-	handshakeBudgetMs            = 3000
-	defaultPingBudgetMs          = 2000
-	defaultShutdownBudgetMs      = 2000
-	defaultSyncHookBudgetMs      = 2000
-	defaultProviderBudgetMs      = 5000
-	defaultProviderTokenBudgetMs = 30000
-	defaultResourceBudgetMs      = 10000
-	defaultServiceBudgetMs       = 10000
-	defaultUIBudgetMs            = 5000
-	defaultUIRPCBudgetMs         = 30000
+	handshakeBudgetMs             = 3000
+	defaultPingBudgetMs           = 2000
+	defaultShutdownBudgetMs       = 2000
+	defaultSyncHookBudgetMs       = 2000
+	defaultProviderBudgetMs       = 5000
+	defaultProviderRemoveBudgetMs = 25000
+	defaultProviderTokenBudgetMs  = 30000
+	defaultResourceBudgetMs       = 10000
+	defaultServiceBudgetMs        = 10000
+	defaultUIBudgetMs             = 5000
+	defaultUIRPCBudgetMs          = 30000
 )
 
 type hostTombstones struct {

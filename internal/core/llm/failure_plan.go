@@ -1,4 +1,4 @@
-// failure_plan.go 识别 ChatGPT 订阅通道（chatgpt-plan）的 7 个终局错误码，确保优先于 429 限流直接判终局。
+// failure_plan.go 识别 ChatGPT 订阅通道（chatgpt-plan）的终局错误码及 v2 兼容别名，确保优先于 429 限流直接判终局。
 package llm
 
 import (
@@ -28,20 +28,42 @@ type chatGPTPlanFatalRule struct {
 var chatGPTPlanFatalRules = []chatGPTPlanFatalRule{
 	{rawCode: "subscription_sharing_usage_limit_exceeded", normCode: FailureCodeProviderUsageLimit, useQuota: true},
 	{rawCode: "subscription_sharing_user_not_eligible", normCode: FailureCodeProviderNotEligible, useAuth: true},
+	{rawCode: "subscription_sharing_v2_user_not_eligible", normCode: FailureCodeProviderNotEligible, useAuth: true},
 	{rawCode: "subscription_sharing_unsupported_capability", normCode: "subscription_sharing_unsupported_capability"},
 	{rawCode: "subscription_sharing_route_not_supported", normCode: "subscription_sharing_route_not_supported"},
+	{rawCode: "subscription_sharing_v2_route_not_supported", normCode: "subscription_sharing_route_not_supported"},
 	{rawCode: "subscription_sharing_invalid_user", normCode: "subscription_sharing_invalid_user", useAuth: true},
+	{rawCode: "subscription_sharing_v2_invalid_user", normCode: "subscription_sharing_invalid_user", useAuth: true},
+	{rawCode: "subscription_sharing_v2_client_not_enabled", normCode: "subscription_sharing_v2_client_not_enabled", useAuth: true},
 	{rawCode: "chatpass_v2_scope_not_authorized", normCode: "chatpass_v2_scope_not_authorized", useAuth: true},
 	{rawCode: "chatpass_v2_invalid_authorization_context", normCode: "chatpass_v2_invalid_authorization_context", useAuth: true},
 }
 
-// classifyChatGPTPlanFailure 优先匹配 7 个订阅通道终局错误码。
-// 503 subscription_sharing_usage_unavailable 属于临时不可用，刻意不在表中，保留可重试语义。
+var chatGPTPlanRetryableCodes = []string{
+	"subscription_sharing_usage_unavailable",
+	"subscription_sharing_user_unavailable",
+	"subscription_sharing_v2_user_unavailable",
+}
+
+// classifyChatGPTPlanFailure 优先匹配订阅通道终局错误码与可重试临时不可用码（含官方 v2 兼容别名）。
+// usage_unavailable / user_unavailable 无论携带何种 HTTP 状态码均显式归为可重试 FailureUpstream。
 func classifyChatGPTPlanFailure(errCode, checkText, detail string, statusCode int) (Failure, bool) {
 	codeLower := strings.ToLower(strings.TrimSpace(errCode))
 	textLower := strings.ToLower(checkText)
-	if codeLower == "subscription_sharing_usage_unavailable" || strings.Contains(textLower, "subscription_sharing_usage_unavailable") {
-		return Failure{}, false
+	for _, retryable := range chatGPTPlanRetryableCodes {
+		if codeLower == retryable || strings.Contains(textLower, retryable) {
+			summary := locales.LlmStreamInterrupted()
+			if statusCode > 0 {
+				summary = locales.LlmUnavailable(statusCode)
+			}
+			return Failure{
+				Kind:       FailureUpstream,
+				Code:       retryable,
+				Summary:    summary,
+				Detail:     detail,
+				StatusCode: statusCode,
+			}, true
+		}
 	}
 	for _, rule := range chatGPTPlanFatalRules {
 		if codeLower == rule.rawCode || strings.Contains(textLower, rule.rawCode) {

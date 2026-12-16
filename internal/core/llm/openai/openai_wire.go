@@ -156,7 +156,7 @@ func encodeOpenAIResponsesInputCompat(
 	codec *llm.ToolNameCodec,
 ) ([]map[string]any, error) {
 	lifted := strings.EqualFold(strings.TrimSpace(imageMode), "lifted")
-	var out []map[string]any
+	out := make([]map[string]any, 0, len(history))
 	for _, msg := range llm.SanitizeHistory(history) {
 		switch msg.Role {
 		case llm.RoleUser:
@@ -363,7 +363,7 @@ func resolveResponsesBearer(ctx context.Context, staticKey string, source func(c
 			return "", ctx.Err()
 		}
 		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
+		if errors.As(err, &urlErr) || errors.Is(err, context.DeadlineExceeded) {
 			return "", llm.ClassifyTransportError(err)
 		}
 		var statusErr httpStatusCoder

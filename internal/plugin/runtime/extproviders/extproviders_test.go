@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -313,6 +314,81 @@ func TestPluginProviderSourceLifecycleAndRegistryValidation(t *testing.T) {
 	hub.OnProviderChanged(pluginID, pluginapi.ProviderChangedBody{Reason: "late"})
 	if len(hubChanged) != 1 {
 		t.Fatalf("unregistered plugin notification must be ignored, got %v", hubChanged)
+	}
+}
+
+func TestPluginProviderSourceTransientTokenErrorAndOnFailurePauseAccuracy(t *testing.T) {
+	inv := newFakeProviderInvoker()
+	const pluginID = "com.example.chatgpt"
+	inv.providers[pluginID] = []pluginapi.ProviderInfo{{
+		ID:      "chatgpt",
+		Name:    "ChatGPT",
+		Kind:    string(llm.APIOpenAIResponses),
+		BaseURL: providers.ChatGPTBaseURL,
+		Models:  []string{"gpt-5.4"},
+		Config:  json.RawMessage(`{"route":"chatgpt-plan","enabled":true,"hasKey":true}`),
+	}}
+
+	src := NewPluginProviderSource(pluginID, inv)
+
+	// 1. 插件返回 CodeBusy（可重试）或 CodeDeadlineExceeded 时，FetchToken 必须包装出 HTTP 5xx 接口供下游识别可重试，而非被误判为 401。
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{"busy", pluginapi.NewError(pluginapi.CodeBusy, "jwks temporarily unavailable"), http.StatusServiceUnavailable},
+		{"deadline", pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "rpc deadline"), http.StatusGatewayTimeout},
+		{"ctx-deadline", context.DeadlineExceeded, http.StatusGatewayTimeout},
+	} {
+		inv.mu.Lock()
+		inv.tokenErr["chatgpt"] = tc.err
+		inv.mu.Unlock()
+		_, err := src.FetchToken(context.Background(), "chatgpt")
+		var statusErr interface{ HTTPStatusCode() int }
+		if !errors.As(err, &statusErr) || statusErr.HTTPStatusCode() != tc.wantCode {
+			t.Fatalf("%s: expected HTTPStatusCode()==%d, got %T (%v)", tc.name, tc.wantCode, err, err)
+		}
+	}
+
+	// CodePermissionDenied 不可重试，不得包装为 5xx。
+	inv.mu.Lock()
+	inv.tokenErr["chatgpt"] = pluginapi.NewError(pluginapi.CodePermissionDenied, "reauth required")
+	inv.mu.Unlock()
+	_, err := src.FetchToken(context.Background(), "chatgpt")
+	var statusErr interface{ HTTPStatusCode() int }
+	if errors.As(err, &statusErr) {
+		t.Fatalf("permission_denied must not wrap transient HTTPStatusCode: %v", err)
+	}
+
+	// 2. 插件忽略 provider.failed（保持 enabled=true）时，OnFailure 必须返回 handled=false，绝不误报已自动暂停。
+	inv.disableOnErr = false
+	handled, err := src.OnFailure("chatgpt", llm.Failure{
+		Kind:   llm.FailureFatal,
+		Code:   "subscription_sharing_unsupported_capability",
+		Detail: "unsupported tool",
+	})
+	if err != nil || handled {
+		t.Fatalf("ignored provider.failed must return handled=false, got handled=%v err=%v", handled, err)
+	}
+
+	// 仅当插件实际将供应商暂停（enabled=false）后，OnFailure 才返回 handled=true；再次触发已暂停供应商返回 false。
+	inv.disableOnErr = true
+	handled, err = src.OnFailure("chatgpt", llm.Failure{
+		Kind:   llm.FailureFatal,
+		Code:   llm.FailureCodeProviderUsageLimit,
+		Detail: "usage limit exceeded",
+	})
+	if err != nil || !handled {
+		t.Fatalf("paused provider.failed must return handled=true, got handled=%v err=%v", handled, err)
+	}
+	handled, err = src.OnFailure("chatgpt", llm.Failure{
+		Kind:   llm.FailureFatal,
+		Code:   llm.FailureCodeProviderUsageLimit,
+		Detail: "already paused",
+	})
+	if err != nil || handled {
+		t.Fatalf("already-paused provider must not report newly handled pause, got handled=%v err=%v", handled, err)
 	}
 }
 

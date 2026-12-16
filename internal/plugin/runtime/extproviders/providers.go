@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -19,9 +20,40 @@ import (
 )
 
 const (
-	defaultProviderRPCTimeout      = 5 * time.Second
-	defaultProviderTokenRPCTimeout = 30 * time.Second
+	defaultProviderRPCTimeout       = 5 * time.Second
+	defaultProviderRemoveRPCTimeout = 25 * time.Second
+	defaultProviderTokenRPCTimeout  = 30 * time.Second
 )
+
+// transientTokenError 将跨进程插件返回的可重试错误映射为带 HTTP 瞬态状态码的错误，
+// 使下游 core/llm 在不引入 pluginapi 依赖的前提下正确识别可重试故障而非误判 401 终局失效。
+type transientTokenError struct {
+	status int
+	err    error
+}
+
+func (e *transientTokenError) Error() string       { return e.err.Error() }
+func (e *transientTokenError) Unwrap() error       { return e.err }
+func (e *transientTokenError) HTTPStatusCode() int { return e.status }
+
+func wrapTransientTokenError(ctx context.Context, err error) error {
+	if err == nil || (ctx != nil && ctx.Err() != nil) {
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &transientTokenError{status: http.StatusGatewayTimeout, err: err}
+	}
+	var perr *pluginapi.Error
+	if errors.As(err, &perr) {
+		switch {
+		case perr.Code == pluginapi.CodeDeadlineExceeded:
+			return &transientTokenError{status: http.StatusGatewayTimeout, err: err}
+		case perr.Retryable || perr.Code == pluginapi.CodeBusy || perr.Code == pluginapi.CodeCircuitOpen:
+			return &transientTokenError{status: http.StatusServiceUnavailable, err: err}
+		}
+	}
+	return err
+}
 
 // ProviderInvoker 是外部插件模型供应商源 RPC 的解耦执行后端（与 pluginhost.Host 签名精确对齐）。
 type ProviderInvoker interface {
@@ -132,7 +164,7 @@ func (s *PluginProviderSource) FetchToken(ctx context.Context, providerID string
 		return callErr
 	})
 	if err != nil {
-		return "", err
+		return "", wrapTransientTokenError(ctx, err)
 	}
 	tok := strings.TrimSpace(resp.Token)
 	if tok == "" {
@@ -159,7 +191,7 @@ func (s *PluginProviderSource) Remove(providerID string) error {
 	if id == "" {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "providerId is required")
 	}
-	return s.withCall(context.Background(), func(c context.Context) error {
+	return s.withCallTimeout(context.Background(), defaultProviderRemoveRPCTimeout, func(c context.Context) error {
 		return s.invoker.RemoveProvider(c, s.pluginID, pluginapi.ProviderRemoveRequest{ProviderID: id})
 	})
 }
@@ -175,18 +207,44 @@ func (s *PluginProviderSource) NotifyFailed(ctx context.Context, providerID, mod
 }
 
 // OnFailure 实现 providers.ProviderSource，将不可恢复终局故障经 provider.failed 投递给插件执行暂停。
+// 仅当目标供应商在回调后确实从启用转为停用或下线时才返回 handled=true，避免插件忽略非额度类错误时误报「已自动暂停」。
 func (s *PluginProviderSource) OnFailure(providerID string, failure llm.Failure) (bool, error) {
 	id := strings.TrimSpace(providerID)
 	if id == "" || (failure.Kind != llm.FailureFatal && failure.Code != llm.FailureCodeProviderUsageLimit && failure.Code != llm.FailureCodeProviderNotEligible) {
 		return false, nil
 	}
+	beforeEnabled, beforeKnown := s.lookupProviderEnabled(context.Background(), id)
 	req := pluginapi.ProviderFailedRequest{ProviderID: id, Code: strings.TrimSpace(failure.Code), Message: sanitizeReason(failure.Detail, failure.Summary, failure.Code)}
 	err := s.withCall(context.Background(), func(c context.Context) error { return s.invoker.NotifyProviderFailed(c, s.pluginID, req) })
 	var perr *pluginapi.Error
 	if errors.As(err, &perr) && perr.Code == pluginapi.CodeUnsupported {
 		return false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	afterEnabled, afterKnown := s.lookupProviderEnabled(context.Background(), id)
+	if !afterKnown {
+		return false, nil
+	}
+	if beforeKnown && !beforeEnabled {
+		return false, nil
+	}
+	return !afterEnabled, nil
+}
+
+func (s *PluginProviderSource) lookupProviderEnabled(ctx context.Context, providerID string) (enabled bool, known bool) {
+	items, err := s.list(ctx)
+	if err != nil {
+		return false, false
+	}
+	for _, item := range items {
+		if item.ID == providerID {
+			return item.Enabled, true
+		}
+	}
+	// 插件已将目标供应商从列表下线时按未启用（已生效）处理。
+	return false, true
 }
 
 func (s *PluginProviderSource) withCall(ctx context.Context, fn func(context.Context) error) error {

@@ -174,9 +174,9 @@ func (h *Host) SaveProvider(ctx context.Context, pluginID string, req pluginapi.
 	})
 }
 
-// RemoveProvider 在同步钩子通道请求指定插件移除模型供应商（provider.remove）。
+// RemoveProvider 在同步钩子通道请求指定插件移除模型供应商（provider.remove，含远端令牌吊销重试预算）。
 func (h *Host) RemoveProvider(ctx context.Context, pluginID string, req pluginapi.ProviderRemoveRequest) error {
-	_, err := dispatchChannelRPC(h, ctx, pluginID, slotHook, defaultProviderTimeoutMs, "prvr", func(c context.Context, inst *runningInstance) (struct{}, error) {
+	_, err := dispatchChannelRPC(h, ctx, pluginID, slotHook, defaultProviderRemoveTimeoutMs, "prvr", func(c context.Context, inst *runningInstance) (struct{}, error) {
 		return struct{}{}, inst.transport.RemoveProvider(c, req)
 	})
 	return err

@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +16,10 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 )
+
+// errResponsesStreamDone 用于在收到终态 SSE 事件（response.completed/incomplete）后立即停止读取，
+// 避免上游在终态事件后关闭或重置连接把已成功回复误判为流中断。
+var errResponsesStreamDone = errors.New("responses stream done")
 
 // OpenAIResponsesConfig 描述一个 OpenAI Responses 协议端点。
 type OpenAIResponsesConfig struct {
@@ -129,6 +136,18 @@ func (o *OpenAIResponses) streamOnce(
 	if client == nil {
 		client = llm.DefaultStreamHTTPClient
 	}
+	route := strings.TrimSpace(opts.Route)
+	if route == "" {
+		route = strings.TrimSpace(o.config.Route)
+	}
+	if route == llm.ProviderRouteChatGPTPlan && client.CheckRedirect == nil {
+		// 因为 chatgpt-plan 携带 OAuth Bearer 令牌与对话正文，所以浅拷贝客户端并禁止自动跟随重定向，防止凭据外泄且不影响全局中转客户端。
+		cloned := *client
+		cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = &cloned
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return failed(llm.ClassifyTransportError(err))
@@ -137,6 +156,17 @@ func (o *OpenAIResponses) streamOnce(
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		return failed(llm.ClassifyHTTPFailure(resp.StatusCode, resp.Status, resp.Header, string(body)))
+	}
+	if ct := strings.TrimSpace(resp.Header.Get("content-type")); ct != "" {
+		mediaType, _, parseErr := mime.ParseMediaType(ct)
+		if parseErr != nil || !strings.EqualFold(mediaType, "text/event-stream") {
+			return failed(llm.Failure{
+				Kind:       llm.FailureUpstream,
+				Summary:    locales.LlmServiceError(),
+				Detail:     fmt.Sprintf("unexpected responses content-type: %s", ct),
+				StatusCode: resp.StatusCode,
+			})
+		}
 	}
 
 	status, incompleteReason := "", ""
@@ -147,7 +177,11 @@ func (o *OpenAIResponses) streamOnce(
 		}
 		var ev openAIResponsesEvent
 		if err := json.Unmarshal(data, &ev); err != nil {
-			return nil
+			return llm.Failure{
+				Kind:    llm.FailureUpstream,
+				Summary: locales.LlmStreamInterrupted(),
+				Detail:  "invalid JSON in SSE event",
+			}
 		}
 		evType := ev.Type
 		if evType == "" {
@@ -271,6 +305,7 @@ func (o *OpenAIResponses) streamOnce(
 					status = "completed"
 				}
 			}
+			return errResponsesStreamDone
 		case "response.failed":
 			if ev.Response != nil && ev.Response.Error != nil {
 				e := ev.Response.Error
@@ -301,7 +336,7 @@ func (o *OpenAIResponses) streamOnce(
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errResponsesStreamDone) {
 		return failed(err)
 	}
 	if refusalBuf.Len() > 0 && textBuf.Len() == 0 && len(toolOrder) == 0 {
@@ -309,6 +344,18 @@ func (o *OpenAIResponses) streamOnce(
 	}
 	if status == "incomplete" && incompleteReason == "content_filter" {
 		return failed(llm.Failure{Kind: llm.FailureFatal, Summary: locales.LlmServiceError(), Detail: "content_filter"})
+	}
+	if status == "incomplete" && incompleteReason != "max_output_tokens" {
+		detail := strings.TrimSpace(incompleteReason)
+		if detail == "" {
+			detail = "response incomplete"
+		}
+		return failed(llm.Failure{
+			Kind:    llm.FailureUpstream,
+			Code:    "response_incomplete",
+			Summary: locales.LlmStreamInterrupted(),
+			Detail:  detail,
+		})
 	}
 	if status == "" {
 		return failed(llm.Failure{Kind: llm.FailureUpstream, Summary: locales.LlmDisconnectedNoStop()})
