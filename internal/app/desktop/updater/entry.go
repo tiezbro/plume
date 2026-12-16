@@ -71,7 +71,7 @@ func SetUpdateChannel(a *state.App, channel string) {
 	newView(a, nil).setUpdateChannel(channel)
 }
 
-// HasUpdateIndicator 报告侧栏底部是否应展示更新提醒角标。
+// HasUpdateIndicator 报告当前是否处于可向用户展示顶栏更新胶囊的活跃更新状态。
 func HasUpdateIndicator(a *state.App) bool {
 	return newView(a, nil).hasUpdateIndicator()
 }
@@ -171,9 +171,14 @@ func BuildUpdateDialog(a *state.App, h *Host) {
 	newView(a, h).buildUpdateDialog()
 }
 
-// HeaderUpdatePillReservedWidth 返回顶栏更新提示胶囊在 macOS 顶行右侧需要预留的稳定避让宽度（无更新时为 0）。
+// HeaderUpdatePillReservedWidth 返回顶栏更新提示胶囊在顶行右侧需要预留的精确稳定宽度（无更新时为 0）。
 func HeaderUpdatePillReservedWidth(a *state.App) float32 {
 	return newView(a, nil).headerUpdatePillReservedWidth()
+}
+
+// HeaderUpdatePillReservedWidthFor 按显式界面语言返回顶栏更新提示胶囊的精确稳定宽度（供响应式布局在切换语言时零误差联动）。
+func HeaderUpdatePillReservedWidthFor(a *state.App, locale string) float32 {
+	return newView(a, nil).headerUpdatePillReservedWidthFor(locale)
 }
 
 // BuildHeaderUpdatePill 在 Windows/Linux 顶栏流式行内渲染克制主题色更新提示胶囊（无更新时零渲染）。

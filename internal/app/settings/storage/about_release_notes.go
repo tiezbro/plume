@@ -16,6 +16,27 @@ import (
 )
 
 var aboutEmbeddedNotes = map[string]string{
+	"0.3.3": `<!-- lang:zh-Hans -->
+### 更新交互与视觉精简
+- **唯一更新入口**：移除侧栏左下角重复的「应用更新」圆钮，统一收敛至顶栏右上角更新胶囊与「设置 › 关于」。
+- **胶囊稳宽与点击弹出**：取消按压缩放与悬停自动弹浮层，改为悬停柔和反馈与原生提示气泡、点击展开浮层（点下载后自动收起）；同语言同版本五态恒定宽度，数字刷新零抖动。
+- **极简浮层与单行排版**：去除重复标题与冗余灰底横条，保留顶行版本演进与右齐「查看更新日志」；下载/暂停态采用细进度条与严格单行紧凑进度及操作按钮，长数字亦不换行。
+- **顶栏防遮挡与深色对比度**：全平台顶栏加装外层裁剪护栏，消除分屏与面板展开下的双倍留白；优化双主题全态胶囊混色与深色进度条底槽，确保全态清晰易读。
+
+### 发版流水线与下载指引
+- **六平台 CI/CD 提速**：拆分轻量规划节点让三端打包与校验并行，macOS 双架构统一使用 Apple Silicon 运行器并复用预编译差分工具，移除冗余 zip 包并并行生成 DMG 与 OTA 产物。
+- **新版 Release 下载指南**：按实际产物动态生成中英直链下载表、真实文件体积、系统架构识别方法与独立双语更新日志，同时保持 OTA 清单文案纯净。
+
+<!-- lang:en -->
+### Update UI & Visual Polish
+- **Single update entry**: Removed the duplicate bottom-left sidebar update button, keeping the top-right update pill and **Settings › About** as the only entry points.
+- **Stable-width pill & click-to-open**: Removed press scaling and hover-triggered popovers; hovering shows subtle tint feedback and a native tooltip while clicking toggles the popover (auto-closing on download). Width stays locked across all five states with tabular numerals.
+- **Minimal single-line popover**: Dropped the redundant heading and gray banner, aligning **Release notes** flush with actions below. Downloading and paused states use a slim bar above a strict single-line transfer summary and buttons with zero wrapping.
+- **Top-bar clipping & dark contrast**: Added structural clipping across macOS, Windows, and Linux headers, fixed double right padding in split/panel views, and tuned Oklab pill colors plus dark progress tracks for clear contrast across every state.
+
+### Release Pipeline & Download Guide
+- **Faster 6-platform CI/CD**: Split a lightweight plan job so builds run in parallel with verification, moved both macOS architectures to Apple Silicon runners with a prebuilt delta tool, removed redundant zip archives, and parallelized DMG and OTA generation.
+- **Dynamic Release download guide**: Renders bilingual direct-download tables with verified file sizes, OS architecture tips, and split changelogs from actual artifacts while keeping OTA manifest notes clean.`,
 	"0.3.2": `<!-- lang:zh-Hans -->
 ### 在线更新体验升级
 - **顶栏更新胶囊与实时进度浮层**：下载态精简为轻量进度底槽与实时百分比（如 ` + "`42%`" + `），鼠标悬停胶囊即刻展开进度浮层，跨入浮层平滑保活不闪关；点击可固定展开以便暂停、继续或查看更新日志。
@@ -110,7 +131,7 @@ func CurrentVersionAboutNotes(version, locale string) string {
 	clean := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	raw := aboutEmbeddedNotes[clean]
 	if raw == "" {
-		raw = aboutEmbeddedNotes["0.3.2"]
+		raw = aboutEmbeddedNotes["0.3.3"]
 	}
 	return SelectAboutReleaseNotes(raw, locale)
 }

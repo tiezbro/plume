@@ -382,17 +382,14 @@ func TestSidebarShortcutsNarrowWindowAutoClosesDrawer(t *testing.T) {
 	assertCleanRailSignals(t, tester)
 }
 
-func TestSidebarFooterToolsNotifySkinAndUpdate(t *testing.T) {
+func TestSidebarFooterToolsNotifySkinAndNoDuplicateUpdate(t *testing.T) {
 	skinHits := 0
-	updateHits := 0
 	a := &state.App{SidebarOpen: true}
 	a.Host.Upd.Status = state.UpdateReady
 	a.Host.Upd.Version = "2.5.0"
 	h := &Host{
 		Sessions:                &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
-		HasUpdateIndicator:      func() bool { return true },
 		OpenSkinStudio:          func() { skinHits++ },
-		OpenUpdateDialog:        func() { updateHits++ },
 		UnreadNotificationCount: func() int { return 2 },
 	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
@@ -440,11 +437,8 @@ func TestSidebarFooterToolsNotifySkinAndUpdate(t *testing.T) {
 		t.Fatal("再次点击通知按钮应关闭通知中心浮层")
 	}
 
-	if err := tester.Click(m.RailUpdateLabel()); err != nil {
-		t.Fatalf("点击左下角更新按钮失败: %v", err)
-	}
-	if updateHits != 1 {
-		t.Fatalf("点击左下角更新按钮应打开独立更新弹窗，实际=%d", updateHits)
+	if _, hasDup := tester.Find("应用更新"); hasDup {
+		t.Fatal("更新就绪态下侧栏左下角底栏不得再渲染重复的「应用更新」按钮")
 	}
 	assertCleanRailSignals(t, tester)
 }

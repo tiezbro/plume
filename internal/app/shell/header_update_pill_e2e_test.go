@@ -16,6 +16,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
+	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 )
 
@@ -54,7 +55,7 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 	h.app.Host.Upd = state.UpdateState{
 		Status:       state.UpdateAvailable,
 		Version:      "0.4.2",
-		Notes:        "<!-- lang:zh-Hans -->\n### 在线更新体验升级\n- **顶栏实时进度浮层**：下载中显示 `42%` 与进度底槽，鼠标悬停即刻预览。\n- **安全二次确认**：就绪后统一「重启后更新」，保护进行中的对话与终端。\n<!-- lang:en -->\n### Update Upgrades\n- **Live hover progress**: Compact `42%` pill with hover bridge.\n- **Safe confirmation**: Unified Restart to Update dialog.",
+		Notes:        "<!-- lang:zh-Hans -->\n### 在线更新体验升级\n- **顶栏实时进度浮层**：下载中显示 `42%` 与进度底槽，点击胶囊即可展开进度浮层。\n- **安全二次确认**：就绪后统一「重启后更新」，保护进行中的对话与终端。\n<!-- lang:en -->\n### Update Upgrades\n- **Live click progress**: Compact `42%` pill with click popover.\n- **Safe confirmation**: Unified Restart to Update dialog.",
 		IsDelta:      true,
 		DeltaSize:    3800 * 1024,
 		FullSize:     76 * 1024 * 1024,
@@ -76,11 +77,11 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 		}
 	}
 
-	// 2b. Hover Bridge 与抑制重复 Tooltip 实测：
-	// - Hover 移入胶囊应零坐标抖动、立刻展开轻浮层，并抑制重复 Tooltip；
-	// - 穿缝移入浮层保持展开不闪关；
-	// - 同时移出胶囊与浮层后约 220ms 自动收起；
-	// - Hover 展开态下点击胶囊升级为 Pinned 固定展开，移出鼠标后保持打开。
+	if _, hasDupFooter := h.tester.Find("应用更新"); hasDupFooter {
+		t.Fatal("侧栏左下角底栏不得再渲染重复的「应用更新」圆钮")
+	}
+
+	// 2b. 纯 Hover 不弹 Popover + 原生 Tooltip 校验（点击才弹出精简浮层，弹出后抑制 Tooltip）：
 	h.tester.MoveTo(ui.Point{X: pillRect.X + pillRect.W/2, Y: pillRect.Y + pillRect.H/2})
 	for range 8 {
 		h.tester.Advance(100 * time.Millisecond)
@@ -90,44 +91,18 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 	if !okHover || math.Abs(float64(hoverRect.X-pillRect.X)) > 0.5 || math.Abs(float64(hoverRect.W-pillRect.W)) > 0.5 {
 		t.Fatalf("顶栏更新胶囊 Hover 时不得发生坐标或宽度抖动：rest=%+v hover=%+v", pillRect, hoverRect)
 	}
-	if !deskupdater.IsHeaderUpdatePopoverOpen(&h.app.App) || !h.tester.HasText("发现新版本 v0.4.2") {
-		t.Fatalf("Hover 顶栏更新胶囊应自动展开轻浮层，open=%v texts=%q", deskupdater.IsHeaderUpdatePopoverOpen(&h.app.App), h.tester.Texts())
-	}
-	if _, okTip := h.tester.AccessByRole(ui.RoleTooltip, ""); okTip {
-		t.Fatal("轻浮层已展开时应抑制顶栏更新胶囊的重复 Tooltip")
-	}
-	dumpHeaderUpdateShot(t, h, "h01b_available_hover_popover_light")
-
-	// 模拟鼠标离开胶囊穿过呼吸缝（80ms 内）进入轻浮层，浮层应保活不闪关。
-	popRect, okPop := h.tester.Find("发现新版本 v0.4.2")
-	if !okPop {
-		t.Fatal("应能定位已展开轻浮层内容区域")
-	}
-	h.tester.MoveTo(ui.Point{X: pillRect.X + pillRect.W/2, Y: pillRect.Y + pillRect.H + 3})
-	h.tester.Advance(80 * time.Millisecond)
-	h.tester.Frame()
-	if !deskupdater.IsHeaderUpdatePopoverOpen(&h.app.App) {
-		t.Fatal("鼠标穿缝 80ms 内 Hover Bridge 应保持轻浮层展开不得闪关")
-	}
-	h.tester.MoveTo(ui.Point{X: popRect.X + popRect.W/2, Y: popRect.Y + popRect.H/2})
-	h.tester.Advance(300 * time.Millisecond)
-	h.tester.Frame()
-	if !deskupdater.IsHeaderUpdatePopoverOpen(&h.app.App) {
-		t.Fatal("鼠标进入轻浮层后应持续保活不关闭")
-	}
-
-	// 移出至空白区：100ms 内宽限保持，超过 220ms 后自动收起。
-	h.tester.MoveTo(ui.Point{X: 300, Y: 300})
-	h.tester.Advance(100 * time.Millisecond)
-	h.tester.Frame()
-	if !deskupdater.IsHeaderUpdatePopoverOpen(&h.app.App) {
-		t.Fatal("离开浮层仅 100ms 时应在 220ms Hover Bridge 宽限期内保持打开")
-	}
-	h.tester.Advance(160 * time.Millisecond)
-	h.tester.Frame()
 	if deskupdater.IsHeaderUpdatePopoverOpen(&h.app.App) {
-		t.Fatal("离开胶囊与浮层超过 220ms 后 Hover 预览浮层应自动收起")
+		t.Fatal("仅 Hover 顶栏更新胶囊不得自动弹出浮层")
 	}
+	tipInfo, okTip := h.tester.AccessByRole(ui.RoleTooltip, "")
+	if !okTip {
+		t.Fatalf("Hover 停留后顶栏更新胶囊应渲染原生 Tooltip，texts=%q", h.tester.Texts())
+	}
+	if tipInfo.Bounds.X+tipInfo.Bounds.W > 1240.5 {
+		t.Fatalf("顶栏更新胶囊 Tooltip 不得超出窗口右边界 1240px：bounds=%+v", tipInfo.Bounds)
+	}
+	dumpHeaderUpdateShot(t, h, "h01b_available_hover_tooltip_light")
+	h.tester.MoveTo(ui.Point{X: 300, Y: 300})
 	h.settle()
 
 	// 2c. 开启双分屏（Split View）模式：验证双分屏顶栏下胶囊依然零重叠。
@@ -143,11 +118,70 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 				t.Fatalf("双分屏模式下胶囊不得与右侧面板按钮重叠：pill=%+v toggle=%+v", pillSplit, toggleRect)
 			}
 		}
+		if closeLabel := locales.In("zh-Hans").SplitClosePane(); closeLabel != "" {
+			var rightmostClose ui.Rect
+			for _, info := range h.tester.AccessAll() {
+				if info.Name == closeLabel && info.Bounds.W > 0 && info.Bounds.X >= rightmostClose.X {
+					rightmostClose = info.Bounds
+				}
+			}
+			if rightmostClose.W > 0 {
+				gap := pillSplit.X - (rightmostClose.X + rightmostClose.W)
+				if gap < 4 || gap > 20 {
+					t.Fatalf("双分屏右屏关闭钮与更新胶囊间距异常（不得出现双倍留白）：gap=%.1f close=%+v pill=%+v", gap, rightmostClose, pillSplit)
+				}
+				t.Logf("h01c split close->pill gap=%.1fpx", gap)
+			}
+		}
 		dumpHeaderUpdateShot(t, h, "h01c_available_split_light")
 		h.app.Composer.Panes.ClosePane(pane.SecondaryID)
 		h.app.Signals.Notify(kit.DomainLayout, kit.DomainChat)
 		h.settle()
 	}
+
+	// 2d. 顶栏高压挤占场景（窄窗 760px + 超长会话标题 + 6 个顶栏用量环）：
+	// 胶囊必须始终完整落在窗口可视区内，且与右侧面板切换按钮严格零重叠。
+	origMeters := h.app.sidebar.rail.RailMeters
+	h.app.sidebar.rail.RailMeters = func() []state.RailMeterItem {
+		out := make([]state.RailMeterItem, 0, 6)
+		for i := range 6 {
+			out = append(out, state.RailMeterItem{
+				ID: "crowd-" + string(rune('a'+i)), PluginID: "com.test.crowd", Title: "Quota",
+				IconName: "openai", Order: i,
+				Rings: []state.RailMeterRing{{Label: "Weekly", RemainingPercent: 60}},
+			})
+		}
+		return out
+	}
+	longSess := seedTestSession(t, h, "这是一个极其冗长用来压测顶栏防遮挡裁切能力与右侧更新胶囊不可压缩保护的会话标题_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", []llm.Message{
+		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "压测超长标题顶栏裁切与胶囊避让"}}, Timestamp: time.Now().UnixMilli() - 1000},
+	})
+	h.app.sessions.OpenSession(longSess.ID)
+	h.applyUntil("加载超长标题会话完成", func() bool {
+		v := h.app.Views[longSess.ID]
+		return v != nil && !v.Loading && len(v.Messages) == 1
+	})
+	h.tester.Resize(760, 640)
+	h.app.Signals.Notify(kit.DomainLayout, kit.DomainPlugins, kit.DomainChat)
+	h.settle()
+	crowdPill, okCrowd := h.tester.Find("更新 v0.4.2")
+	if !okCrowd {
+		t.Fatal("高压挤占窄窗下顶栏更新胶囊必须保持可见")
+	}
+	if crowdPill.X < 0 || crowdPill.X+crowdPill.W > 760.5 {
+		t.Fatalf("高压挤占下顶栏更新胶囊不得被挤出窗口可视区：pill=%+v", crowdPill)
+	}
+	if toggleRect, okToggle := h.tester.Find(toggleLabel); okToggle {
+		if crowdPill.X+crowdPill.W > toggleRect.X+1 {
+			t.Fatalf("高压挤占下胶囊不得与面板切换按钮重叠：pill=%+v toggle=%+v", crowdPill, toggleRect)
+		}
+	}
+	dumpHeaderUpdateShot(t, h, "h01d_crowded_topbar_narrow_light")
+	h.app.sessions.OpenSession("")
+	h.app.sidebar.rail.RailMeters = origMeters
+	h.tester.Resize(1240, 760)
+	h.app.Signals.Notify(kit.DomainLayout, kit.DomainPlugins)
+	h.settle()
 
 	// 3. 展开右侧面板时胶囊仍保持可见且零重叠。
 	if err := h.tester.Click(toggleLabel); err != nil {
@@ -164,8 +198,22 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 			t.Fatalf("右侧面板展开时胶囊不得与面板关闭钮重叠：pill=%+v toggle=%+v", pillPanelOpen, toggleRect)
 		}
 	}
+	var rightmostPanelBtn ui.Rect
+	for _, info := range h.tester.AccessAll() {
+		b := info.Bounds
+		if info.Role == ui.RoleButton && b.W > 0 && b.Y < kit.MainToolbarHeight && b.X+b.W <= pillPanelOpen.X+1 && b.X >= rightmostPanelBtn.X {
+			rightmostPanelBtn = b
+		}
+	}
+	if rightmostPanelBtn.W > 0 {
+		gap := pillPanelOpen.X - (rightmostPanelBtn.X + rightmostPanelBtn.W)
+		if gap < 4 || gap > 20 {
+			t.Fatalf("右侧面板展开时顶栏最右操作钮与更新胶囊间距异常（不得出现双倍留白）：gap=%.1f btn=%+v pill=%+v", gap, rightmostPanelBtn, pillPanelOpen)
+		}
+		t.Logf("h02 panel btn->pill gap=%.1fpx", gap)
+	}
 
-	// 4. 切至独立页（插件市场）：无面板切换钮时胶囊贴右自然落位；先 Hover 展开再点击胶囊，验证平滑升级为 Pinned 固定态。
+	// 4. 切至独立页（插件市场）：点击胶囊展开精简浮层，确认无重复标题与冗长灰条，且 Hover 胶囊不再叠出 Tooltip。
 	h.app.AgentRuntime.SidebarNav.SwitchTo("extensions")
 	h.app.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)
 	h.settle()
@@ -173,55 +221,83 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 	if !okExtPill {
 		t.Fatal("独立页下顶栏更新胶囊应可见")
 	}
-	h.tester.MoveTo(ui.Point{X: extPill.X + extPill.W/2, Y: extPill.Y + extPill.H/2})
-	h.settle()
 	if err := h.tester.Click("更新 v0.4.2"); err != nil {
-		t.Fatalf("Hover 展开态下点击顶栏更新胶囊升级固定态失败：%v", err)
+		t.Fatalf("独立页点击顶栏更新胶囊失败：%v", err)
 	}
 	h.settle()
-	h.tester.MoveTo(ui.Point{X: 300, Y: 300})
-	h.tester.Advance(300 * time.Millisecond)
-	h.tester.Frame()
-	if !h.app.Host.Upd.HeaderPopoverOpen || !h.tester.HasText("查看更新日志") {
-		t.Fatalf("点击更新胶囊后应固定展开轻盈进度浮层，移走鼠标不得关闭：open=%v texts=%q", h.app.Host.Upd.HeaderPopoverOpen, h.tester.Texts())
+	if !h.app.Host.Upd.HeaderPopoverOpen || !h.tester.HasText("查看更新日志") || h.tester.HasText("发现新版本 v0.4.2") {
+		t.Fatalf("点击更新胶囊后应打开精简浮层且不重复显示发现新版本标题：open=%v texts=%q", h.app.Host.Upd.HeaderPopoverOpen, h.tester.Texts())
+	}
+	if _, okTip := h.tester.AccessByRole(ui.RoleTooltip, ""); okTip {
+		t.Fatal("浮层已展开时应抑制胶囊 Tooltip")
 	}
 	dumpHeaderUpdateShot(t, h, "h03_available_popover_standalone_light")
+	// 再次验证全量包（无增量）态同样简洁无灰底大横条。
+	h.app.Host.Upd.IsDelta = false
+	h.app.Host.Upd.FullSize = 337 * 1024 * 1024 / 10
+	h.app.Signals.Notify(kit.DomainOverlays)
+	h.settle()
+	if !h.tester.HasText("完整包 33.7 MB") {
+		t.Fatalf("全量包态应显示极简完整包体积，texts=%q", h.tester.Texts())
+	}
+	dumpHeaderUpdateShot(t, h, "h03b_available_full_popover_light")
+	h.app.Host.Upd.IsDelta = true
 
-	// 4b. 模拟下载中 0% -> 42% -> 75% -> Paused -> Error(浅/深) -> Ready(深色) 全状态推进。
+	// 4b. 模拟下载中 4% -> 86% -> 极限长数字(中/英) -> Paused -> Error(浅/深) -> Ready(深色) 全状态推进。
 	h.app.Host.Upd.Status = state.UpdateDownloading
-	h.app.Host.Upd.Downloaded = 0
-	h.app.Host.Upd.Total = 3800 * 1024
-	h.app.Host.Upd.SpeedBytesPerSec = 0
+	h.app.Host.Upd.Total = 337 * 1024 * 1024 / 10
+	h.app.Host.Upd.Downloaded = 14 * 1024 * 1024 / 10 // ~4%
+	h.app.Host.Upd.SpeedBytesPerSec = 871.9 * 1024
 	h.app.Signals.Notify(kit.DomainOverlays)
 	h.settle()
-	if !h.tester.HasText("0%") {
-		t.Fatalf("Downloading 0%% 态胶囊应显示紧凑百分比 0%%，texts=%q", h.tester.Texts())
+	if !h.tester.HasText("4%") {
+		t.Fatalf("Downloading 4%% 态胶囊应显示 4%%，texts=%q", h.tester.Texts())
 	}
+	dumpHeaderUpdateShot(t, h, "h04_downloading_4_popover_light")
 
-	h.app.Host.Upd.Downloaded = 1596 * 1024 // 42%
-	h.app.Host.Upd.SpeedBytesPerSec = 1400 * 1024
+	h.app.Host.Upd.Downloaded = 29 * 1024 * 1024 // ~86%
+	h.app.Host.Upd.SpeedBytesPerSec = 1.2 * 1024 * 1024
 	h.app.Signals.Notify(kit.DomainOverlays)
 	h.settle()
-	if !h.tester.HasText("42%") {
-		t.Fatalf("Downloading 42%% 态胶囊应显示 42%%，texts=%q", h.tester.Texts())
+	if !h.tester.HasText("86%") {
+		t.Fatalf("Downloading 86%% 态胶囊应显示 86%%，texts=%q", h.tester.Texts())
 	}
-	dumpHeaderUpdateShot(t, h, "h04_downloading_42_popover_light")
+	if p86, ok := h.tester.Find("86%"); !ok || math.Abs(float64(p86.W-extPill.W)) > 0.5 {
+		t.Fatalf("86%% 下载态胶囊宽度应与 Available 态保持恒定：avail=%+v dl=%+v", extPill, p86)
+	}
+	dumpHeaderUpdateShot(t, h, "h04b_downloading_86_popover_light")
 
-	h.app.Host.Upd.Downloaded = 2850 * 1024
-	h.app.Host.Upd.SpeedBytesPerSec = 2200 * 1024
+	// 英文 + 极限长数字，实测单行零换行零重叠。
+	h.app.Host.Upd.Downloaded = 1284 * 1024 * 1024 / 10
+	h.app.Host.Upd.Total = 1337 * 1024 * 1024 / 10
+	h.app.Host.Upd.SpeedBytesPerSec = 12.8 * 1024 * 1024
+	h.tester.SetLocale("en")
 	h.app.Signals.Notify(kit.DomainOverlays)
 	h.settle()
-	dumpHeaderUpdateShot(t, h, "h04b_downloading_75_popover_light")
+	dumpHeaderUpdateShot(t, h, "h04c_downloading_long_en_light")
 
+	h.tester.SetDark(true)
+	h.settle()
+	dumpHeaderUpdateShot(t, h, "h04d_downloading_long_en_dark")
+
+	h.tester.SetLocale("zh-Hans")
+	h.tester.SetDark(false)
 	h.app.Host.Upd.Status = state.UpdatePaused
+	h.app.Host.Upd.Downloaded = 29 * 1024 * 1024
+	h.app.Host.Upd.Total = 337 * 1024 * 1024 / 10
 	h.app.Host.Upd.SpeedBytesPerSec = 0
 	h.app.Signals.Notify(kit.DomainOverlays)
 	h.settle()
-	if !h.tester.HasText("已暂停 75%") || !h.tester.HasText("继续") {
-		t.Fatalf("Paused 态应显示已暂停 75%% 与继续按钮，texts=%q", h.tester.Texts())
+	if !h.tester.HasText("已暂停 86%") || !h.tester.HasText("继续") {
+		t.Fatalf("Paused 态应显示已暂停 86%% 与继续按钮，texts=%q", h.tester.Texts())
 	}
-	dumpHeaderUpdateShot(t, h, "h04c_paused_popover_light")
+	dumpHeaderUpdateShot(t, h, "h04e_paused_popover_light")
 
+	h.tester.SetDark(true)
+	h.settle()
+	dumpHeaderUpdateShot(t, h, "h04h_paused_popover_dark")
+
+	h.tester.SetDark(false)
 	h.app.Host.Upd.Status = state.UpdateError
 	h.app.Host.Upd.ErrText = "连接远端校验清单超时，请检查网络后重试"
 	h.app.Signals.Notify(kit.DomainOverlays)
@@ -229,11 +305,11 @@ func TestHeaderUpdatePillShellLayoutAvoidsOverlapAndOpensPopover(t *testing.T) {
 	if !h.tester.HasText("更新失败") || !h.tester.HasText("重试") {
 		t.Fatalf("Error 态应保留错误胶囊与轻浮层重试入口，texts=%q", h.tester.Texts())
 	}
-	dumpHeaderUpdateShot(t, h, "h04d_error_popover_light")
+	dumpHeaderUpdateShot(t, h, "h04f_error_popover_light")
 
 	h.tester.SetDark(true)
 	h.settle()
-	dumpHeaderUpdateShot(t, h, "h04e_error_popover_dark")
+	dumpHeaderUpdateShot(t, h, "h04g_error_popover_dark")
 
 	h.app.Host.Upd.Status = state.UpdateReady
 	h.app.Host.Upd.ErrText = ""

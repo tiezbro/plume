@@ -3,6 +3,13 @@ name: CI
 on:
   pull_request:
   push:
+    tags-ignore:
+      - 'v*'
+      - 'pkg/v*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -10,7 +17,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GOWORK: "off"
-      GOMAXPROCS: "2"
       PLUME_CHECK_FULL: "1"
       PLUME_NO_CACHE: "1"
     steps:
@@ -34,6 +40,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -41,4 +49,18 @@ jobs:
           go-version-file: go.mod
 
       - name: Race tests on macOS
-        run: make race
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] || [ "$REF_NAME" = "main" ]; then
+            make race
+          else
+            BASE="$BEFORE_SHA"
+            if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=50 origin main || true
+              BASE="origin/main"
+            fi
+            PLUME_FAST_BASE="$BASE" bash scripts/ci/race-changed.sh
+          fi

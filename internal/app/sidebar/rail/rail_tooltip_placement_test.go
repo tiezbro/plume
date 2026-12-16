@@ -49,7 +49,6 @@ func TestSidebarAndTopToolbarTooltipPlacement(t *testing.T) {
 			Sessions:           &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 			ToggleCmdK:         func() {},
 			ToggleSidebarClean: func() {},
-			HasUpdateIndicator: func() bool { return true },
 		}
 		p := kit.PlumePalette(dark, state.AccentPresets[0].Color, 0.5)
 		p.Reduced = true

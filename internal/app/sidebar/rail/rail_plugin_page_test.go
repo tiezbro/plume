@@ -66,8 +66,7 @@ func TestTopToolbarOrderAndSearchClick(t *testing.T) {
 func TestSidebarBottomLeftSettingsOpensModal(t *testing.T) {
 	a := &state.App{SidebarOpen: true}
 	h := &Host{
-		Sessions:           &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
-		HasUpdateIndicator: func() bool { return true },
+		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true

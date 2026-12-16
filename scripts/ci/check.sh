@@ -42,11 +42,15 @@ detect_cpus() {
 
 CPUS="$(detect_cpus)"
 if [ -n "${CI:-}" ]; then
-	export GOMAXPROCS="${GOMAXPROCS:-2}"
-	TEST_P="${PLUME_TEST_P:-2}"
-	SHELL_SHARDS="${PLUME_SHELL_SHARDS:-2}"
-	P1_JOBS="${PLUME_P1_JOBS:-4}"
-	PARALLEL_WIN="${PLUME_PARALLEL_WIN:-0}"
+	# CI Runner 独占宿主资源，按实际核数适度并发并开启 Windows 交叉编译并行，避免 4 核机器硬锁 2 核空转。
+	CI_P="$CPUS"
+	[ "$CI_P" -lt 2 ] && CI_P=2
+	[ "$CI_P" -gt 4 ] && CI_P=4
+	export GOMAXPROCS="${GOMAXPROCS:-$CPUS}"
+	TEST_P="${PLUME_TEST_P:-$CI_P}"
+	SHELL_SHARDS="${PLUME_SHELL_SHARDS:-$CI_P}"
+	P1_JOBS="${PLUME_P1_JOBS:-$(( CI_P > 4 ? CI_P : 4 ))}"
+	PARALLEL_WIN="${PLUME_PARALLEL_WIN:-1}"
 else
 	# 本地按核数保守切分并发槽，避免多会话或日常使用期间卡顿发烫。
 	DEFAULT_P=$(( CPUS / 4 ))
