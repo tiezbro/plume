@@ -30,7 +30,12 @@ on:
         default: false
         type: boolean
       publish_release:
-        description: '手动触发时同步发布为 GitHub Pre-release（未勾选仅上传 Actions Artifacts）'
+        description: '手动触发时同步发布 GitHub Release（未勾选仅上传 Actions Artifacts）'
+        required: false
+        default: false
+        type: boolean
+      stable_release:
+        description: '手动触发发布时标记为正式 Latest Release（默认 false 为 Pre-release）'
         required: false
         default: false
         type: boolean
@@ -47,7 +52,7 @@ env:
 jobs:
   verify:
     name: Release Plan, Key Safety & Verification Gate
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     outputs:
       app_ver: ${{ steps.plan.outputs.app_ver }}
       release_tag: ${{ steps.plan.outputs.release_tag }}
@@ -72,6 +77,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_STABLE_RELEASE: ${{ inputs.stable_release }}
           GITHUB_SHA_SHORT: ${{ github.sha }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -97,7 +103,8 @@ jobs:
 
           release_tag = "v" + app_ver
           is_pkg_tag = ref_name.startswith("pkg/")
-          is_prerelease = (event == "workflow_dispatch") or ("-" in app_ver)
+          stable_dispatch = os.environ.get("INPUT_STABLE_RELEASE", "").strip().lower() == "true"
+          is_prerelease = ((event == "workflow_dispatch") and not stable_dispatch) or ("-" in app_ver)
           ota_channel = "beta" if is_prerelease else "stable"
 
           macos_all = [
@@ -171,6 +178,8 @@ jobs:
       - name: Run full CI check and plugin SDK cold-build
         if: github.event_name != 'workflow_dispatch' || !inputs.skip_verify
         run: |
+          git config --global user.name "Plume CI"
+          git config --global user.email "ci@plume.local"
           bash scripts/ci/check.sh
           bash scripts/ci/check-plugin-sdk.sh
 
@@ -790,13 +799,13 @@ jobs:
           draft: false
           generate_release_notes: true
           files: all-artifacts/*
-      - name: Create GitHub Pre-release (workflow_dispatch)
+      - name: Create GitHub Release (workflow_dispatch)
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.release_tag }}
-          name: Plume ${{ needs.verify.outputs.release_tag }} (Preview)
-          prerelease: true
+          name: ${{ inputs.stable_release && format('Plume {0}', needs.verify.outputs.release_tag) || format('Plume {0} (Preview)', needs.verify.outputs.release_tag) }}
+          prerelease: ${{ !inputs.stable_release }}
           draft: false
           generate_release_notes: true
           files: all-artifacts/*
