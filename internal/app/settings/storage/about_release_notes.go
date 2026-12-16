@@ -16,6 +16,23 @@ import (
 )
 
 var aboutEmbeddedNotes = map[string]string{
+	"0.3.4": `<!-- lang:zh-Hans -->
+### 插件运行与外部引擎升级
+- **单轨受控启动与干净升级**：外部插件统一收口至受控启动链路，按插件短名命名运行副本并自动清理升级遗留旧文件；模型目录改为首次安装拉取后按需手动刷新，避免后台反复探测。
+- **外部引擎续聊与生命周期加固**：续聊时精准补发未受理的用户消息与附件且不重复生成气泡，隔离告警事件避免干扰续跑判断；完善插件启停、页面关闭与设备服务回收隔离，修复插件详情页首次打开配置与引擎区不刷新问题。
+
+### 阅读排版与日常修复
+- **全宽代码块顶栏与全套皮肤对比度**：优化行内代码胶囊比例、全宽代码块轻顶栏及全部内置皮肤字色对比度；精简「设置 › 关于」页，移除冗余运行环境展示项。
+- **定时任务与内置浏览器修复**：统一定时任务调度规则与周期锚点，批量核对会话存在性并消除重复刷新；修复 macOS Chrome v124+ 未分区 Cookie 误判为分区导致同步为 0 的问题。
+
+<!-- lang:en -->
+### Plugin Runtime & External Engines
+- **Unified controlled launch & clean upgrades**: Consolidated external plugins onto a single controlled launch path with short-name staging binaries and automatic stale-copy cleanup; engine model catalogs now load on first install and refresh manually on demand.
+- **Resilient continuation & lifecycle isolation**: Continuation accurately replays unaccepted user prompts and attachments without duplicating bubbles while isolating warning events; hardened plugin/view/device teardown isolation and fixed external plugin detail tabs not refreshing on first open.
+
+### Typography & Everyday Fixes
+- **Full-width code block headers & skin contrast**: Refined inline code capsule proportions, full-width code block top bars, and text contrast across all built-in skins; simplified **Settings › About** by removing redundant runtime environment rows.
+- **Scheduled tasks & in-app browser fixes**: Unified scheduled task rules and period anchors with batched session existence checks to eliminate redundant refreshes; fixed macOS Chrome v124+ unpartitioned cookies being misclassified as partitioned and syncing zero entries.`,
 	"0.3.3": `<!-- lang:zh-Hans -->
 ### 更新交互与视觉精简
 - **唯一更新入口**：移除侧栏左下角重复的「应用更新」圆钮，统一收敛至顶栏右上角更新胶囊与「设置 › 关于」。
@@ -131,7 +148,7 @@ func CurrentVersionAboutNotes(version, locale string) string {
 	clean := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	raw := aboutEmbeddedNotes[clean]
 	if raw == "" {
-		raw = aboutEmbeddedNotes["0.3.3"]
+		raw = aboutEmbeddedNotes["0.3.4"]
 	}
 	return SelectAboutReleaseNotes(raw, locale)
 }
