@@ -548,3 +548,83 @@ func TestBrowserUserNavigateNonBlockingAndChromeSyncRecovery(t *testing.T) {
 		t.Fatalf("expected RetryOrSync to clear Paused and restart polling, status=%+v polling=%v", svc.ChromeSyncer().Status(), svc.ChromeSyncer().IsPolling())
 	}
 }
+
+type selectiveCookieSink struct {
+	setFn func(SyncCookie) error
+	saved map[string]SyncCookie
+}
+
+func (s *selectiveCookieSink) SetCookie(c SyncCookie) error {
+	if s.setFn != nil {
+		if err := s.setFn(c); err != nil {
+			return err
+		}
+	}
+	if s.saved == nil {
+		s.saved = map[string]SyncCookie{}
+	}
+	s.saved[c.Key()] = c
+	return nil
+}
+
+func (s *selectiveCookieSink) DeleteCookie(c SyncCookie) error {
+	delete(s.saved, c.Key())
+	return nil
+}
+
+func TestChromeSyncSkipsIncompatibleCookieWithoutPausing(t *testing.T) {
+	for _, raw := range []error{
+		errors.New("mygo: cookies: invalid value"),
+		errors.New("mygo: cookies: invalid SameSite=None without Secure"),
+		errors.New("mygo: cookies: Set could not construct NSHTTPCookie"),
+		errors.New("mygo: cookies: Set made NSHTTPCookie {} of {}"),
+	} {
+		if !errors.Is(normalizeSetCookieErr(raw), errSkipInvalidCookie) {
+			t.Fatalf("expected %q normalized to errSkipInvalidCookie", raw)
+		}
+	}
+	for _, fatal := range []error{
+		ErrDriverUnavailable,
+		errors.New("mygo: cookies: requires macOS 10.15 or newer"),
+		errors.New("unexpected sink failure"),
+	} {
+		if errors.Is(normalizeSetCookieErr(fatal), errSkipInvalidCookie) {
+			t.Fatalf("fatal error %q must not be normalized to errSkipInvalidCookie", fatal)
+		}
+	}
+
+	reader := &fakeChromeSyncReader{
+		cookies: []SyncCookie{
+			{Domain: ".good.example.com", Path: "/", Name: "sid", Value: "ok-token", Secure: true},
+			{Domain: ".bad.example.com", Path: "/", Name: "quirky", Value: "bad;val"},
+		},
+	}
+	sink := &selectiveCookieSink{
+		setFn: func(c SyncCookie) error {
+			if c.Name == "quirky" {
+				return normalizeSetCookieErr(errors.New("mygo: cookies: invalid value"))
+			}
+			return nil
+		},
+	}
+	syncer := NewChromeSyncer(reader, sink)
+	if err := syncer.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce should skip single incompatible cookie without error, got %v", err)
+	}
+	st := syncer.Status()
+	if st.Paused || st.SyncedCount != 1 {
+		t.Fatalf("expected Paused=false and SyncedCount=1, got %+v", st)
+	}
+
+	// 致命驱动错误仍必须触发暂停并暴露错误，绝不静默吞错。
+	fatalSink := &selectiveCookieSink{
+		setFn: func(SyncCookie) error { return ErrDriverUnavailable },
+	}
+	fatalSyncer := NewChromeSyncer(reader, fatalSink)
+	if err := fatalSyncer.SyncOnce(context.Background()); !errors.Is(err, ErrDriverUnavailable) {
+		t.Fatalf("expected ErrDriverUnavailable on fatal sink failure, got %v", err)
+	}
+	if !fatalSyncer.Status().Paused {
+		t.Fatalf("expected Paused=true on fatal sink failure, got %+v", fatalSyncer.Status())
+	}
+}
