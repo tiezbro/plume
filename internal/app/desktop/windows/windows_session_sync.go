@@ -222,15 +222,23 @@ func (a *view) clearSessionWindowInput(sw *state.SessionPopoutWindow, setText fu
 	draft.Ac.SlashWasActive = false
 	draft.InputHistoryCursor = -1
 	draft.InputHistoryBackup = ""
+	draft.PendingDraft = ""
+	draft.PendingDraftFromMain = false
+	draft.PendingDraftFromPopout = false
 	if setText != nil {
+		draft.PendingDraftSet = false
 		setText("")
 	} else {
-		draft.PendingDraft = ""
 		draft.PendingDraftSet = true
 	}
 	draft.Input = ""
 	sw.InputDirty = true
-	a.syncSessionWindowDraftWithMedia(sw, true)
+	// 因为独立窗清空输入（尤其 setText==nil 写入 PendingDraftSet=true）在主窗未打开同会话时不会由跨窗同步发出信号，
+	// 所以须在 Batch 内合并通知 DomainComposer/DomainOverlays，确保编辑器当场消费清空指令而不残留冲掉后续新输入。
+	a.signals.Batch(func() {
+		a.syncSessionWindowDraftWithMedia(sw, true)
+		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	})
 }
 
 // --- 会话可见性与侧栏高亮 ---

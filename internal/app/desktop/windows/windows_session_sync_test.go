@@ -271,6 +271,63 @@ func TestClearSessionWindowInputClearsMediaAndPushSyncsSameLengthReplacement(t *
 	}
 }
 
+func TestClearSessionWindowInputNotifiesComposerAndClearsStalePendingDraft(t *testing.T) {
+	a := &state.App{
+		CurrentID:      "other-main-session",
+		RT:             &state.Runtime{Agent: &agent.Kernel{}},
+		Views:          map[string]*state.SessionView{"s-pop-only": {Id: "s-pop-only"}},
+		SessionWindows: map[string]*state.SessionPopoutWindow{},
+	}
+	sw := &state.SessionPopoutWindow{SessionID: "s-pop-only"}
+	cp := sw.EnsurePane()
+	cp.Composer.Input = "/review main.go"
+	a.SessionWindows["s-pop-only"] = sw
+
+	var pendingDone func(string, commands.Delivery, string)
+	h := &Host{
+		SessionTurnHost: SessionTurnHost{
+			ModelForSession: func(string) (state.ComposerModel, bool) { return state.ComposerModel{Id: "m1"}, true },
+			ExpandComposerForSessionAsync: func(_ string, _ string, onDone func(string, commands.Delivery, string)) (string, commands.Delivery, string, bool) {
+				pendingDone = onDone
+				return "", "", "", true
+			},
+			SendMessageToViewWithDelivery: func(*state.SessionView, bool, string, []state.PendingAttachment, []state.DraftQuote, commands.Delivery, bool) bool {
+				return true
+			},
+		},
+	}
+
+	// 1. 主窗未打开同会话（main == nil）时，异步发送成功后清空输入必须立即通知 DomainComposer/DomainOverlays，
+	// 防止 PendingDraftSet=true 悬空残留并在下次展开刷新时冲掉新输入。
+	beforeComposer := a.Signals.Signal(kit.DomainComposer).Peek()
+	beforeOverlays := a.Signals.Signal(kit.DomainOverlays).Peek()
+	SubmitSessionWindowComposer(a, h, sw, "/review main.go", false, nil)
+	pendingDone("expanded", "", "")
+	if got := a.Signals.Signal(kit.DomainComposer).Peek(); got <= beforeComposer {
+		t.Fatalf("主窗未打开同会话时，独立窗清空输入必须递增 DomainComposer 信号：before=%d after=%d", beforeComposer, got)
+	}
+	if got := a.Signals.Signal(kit.DomainOverlays).Peek(); got <= beforeOverlays {
+		t.Fatalf("独立窗清空输入必须递增 DomainOverlays 信号：before=%d after=%d", beforeOverlays, got)
+	}
+
+	// 2. 同步清空传入 setText 时须同时清除遗留的 PendingDraft 标记，避免信号回流把旧文本重新写回。
+	cp.Composer.Input = "sync text"
+	cp.Composer.PendingDraft = "stale-from-main"
+	cp.Composer.PendingDraftSet = true
+	cp.Composer.PendingDraftFromMain = true
+	h.ExpandComposerForSessionAsync = func(_ string, raw string, _ func(string, commands.Delivery, string)) (string, commands.Delivery, string, bool) {
+		return raw, "", "", false
+	}
+	clearedBySetText := false
+	SubmitSessionWindowComposer(a, h, sw, "sync text", false, func(s string) {
+		clearedBySetText = s == ""
+	})
+	if !clearedBySetText || cp.Composer.PendingDraftSet || cp.Composer.PendingDraft != "" || cp.Composer.PendingDraftFromMain {
+		t.Fatalf("同步 setText 清空后不得残留 PendingDraft 标记：setText=%v pendingSet=%v pending=%q fromMain=%v",
+			clearedBySetText, cp.Composer.PendingDraftSet, cp.Composer.PendingDraft, cp.Composer.PendingDraftFromMain)
+	}
+}
+
 func TestSessionWindowDraftSyncAndSubmitQuoteComparisonContracts(t *testing.T) {
 	q1 := state.DraftQuote{Id: "q-1", Text: "quote A", From: "user"}
 	q2 := state.DraftQuote{Id: "q-2", Text: "quote B", From: "assistant"}
