@@ -437,7 +437,7 @@ func (a *app) sidebarRailPluginSlots() sidebarrail.PluginSlotsHost {
 			return a.extUI.SessionBadges(req, m)
 		},
 		InterceptSidebarClick: func(sessionID string, mods ui.Modifiers) bool { return a.extUI.InterceptSessionClick(sessionID, mods) },
-		RailMeters:            func() []state.RailMeterItem { return a.extUI.RailMeters() },
+		RailMeters:            func() []stateplugins.RailMeterItem { return a.extUI.RailMeters() },
 	}
 }
 
