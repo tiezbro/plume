@@ -539,6 +539,7 @@ type UpdateState struct {
 	Paused                bool
 	OpGen                 uint64
 	DialogOpen            bool
+	RelaunchConfirmOpen   bool
 	HeaderPopoverOpen     bool
 	HeaderPopoverClosedAt time.Time
 	HeaderBtnHandle       ui.Element

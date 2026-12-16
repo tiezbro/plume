@@ -151,6 +151,7 @@ func (a *app) wireSettingsHosts() {
 
 func (a *app) wirePanelHosts() {
 	s := &a.App
+	s.Host.HasActiveTerminals = func() bool { return panelterminal.HasAnyLiveTerminal(&a.panels.terminal) }
 	notifyPopout := func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) }
 	editorTheme, replyMdTheme := bind2R(s, chatmd.PlumeEditorTheme), bind1R(s, chatmd.PreviewMarkdownTheme)
 	docMdTheme := bind1R(s, chatmd.DocumentMarkdownTheme)
@@ -351,19 +352,16 @@ func (a *app) wireSidebarHosts() {
 		Sessions:                      &a.sidebar.sessions,
 		PluginSlotsHost:               a.sidebarRailPluginSlots(),
 		HasModalBackdropOpen:          func() bool { return deskbridge.HasModalBackdropOpen(s, &a.desktop.bridge) },
-		HasUpdateIndicator:            bind0R(s, deskupdater.HasUpdateIndicator),
 		IsSessionHighlightedInSidebar: bind1R(s, deskwin.IsSessionHighlightedInSidebar),
 		OpenPluginSettings:            bind1H(s, &a.settings.dialog, setdialog.OpenPluginSettings),
 		OpenSession:                   a.sessions.OpenSession,
 		OpenSkinStudio:                func() { panelskinstudio.OpenSkinStudio(s, &a.panels.skinstudio) },
-		OpenUpdateDialog:              bind0(s, deskupdater.OpenUpdateDialog),
 		Worktree:                      a.worktreeCoord,
 		SessionWorktreeMark:           a.worktreeCoord.SessionMark,
 		StepHistory:                   a.sessions.StepHistory,
 		ToggleCmdK:                    bind0(s, deskoverlays.ToggleCmdK),
 		ToggleSidebarClean:            bind0(s, deskbridge.ToggleSidebarClean),
 		UnreadNotificationCount:       func() int { return deskoverlays.UnreadNotificationCount(s, &a.desktop.overlays) },
-		UpdateProgressRatio:           bind0R(s, deskupdater.UpdateProgressRatio),
 	}
 	a.sessions.SidebarProj = &a.sidebar.projects
 	a.sessions.SidebarSess = &a.sidebar.sessions

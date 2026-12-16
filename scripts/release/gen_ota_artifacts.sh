@@ -12,5 +12,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+if [ -n "${PLUME_OTAGEN_BIN:-}" ] && [ -x "$PLUME_OTAGEN_BIN" ]; then
+	exec "$PLUME_OTAGEN_BIN" "$@"
+fi
 cd "$REPO_ROOT"
 exec env GOWORK=off CGO_ENABLED=0 go run ./internal/infra/platform/ota/otagen "$@"

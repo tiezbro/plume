@@ -3,6 +3,9 @@
 package storage
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -127,7 +130,7 @@ func TestAboutPageDisplaysDeltaSavingsSpeedFallbackPreDownloadAndLocaleZeroRebui
 		t.Fatalf("回退全量时关于页应展示回退提示，实际：\n%s", fbAll)
 	}
 
-	// 5. 后台预下载就绪态：展示预下载就绪提示与「立即重启完成更新」，点击触发重启。
+	// 5. 后台预下载就绪态：展示预下载就绪提示与「重启后更新」，点击触发重启确认回调。
 	a.Host.Upd.Status = state.UpdateReady
 	a.Host.Upd.Phase = state.UpdatePhaseReady
 	a.Host.Upd.PreDownloaded = true
@@ -137,11 +140,11 @@ func TestAboutPageDisplaysDeltaSavingsSpeedFallbackPreDownloadAndLocaleZeroRebui
 	tester.Frame()
 
 	readyAll := strings.Join(tester.Texts(), "\n")
-	if !strings.Contains(readyAll, "已后台就绪") || !strings.Contains(readyAll, "立即重启完成更新") {
-		t.Fatalf("预下载就绪时关于页应展示一键重启闭环，实际：\n%s", readyAll)
+	if !strings.Contains(readyAll, "已后台就绪") || !strings.Contains(readyAll, "重启后更新") {
+		t.Fatalf("预下载就绪时关于页应展示重启后更新闭环，实际：\n%s", readyAll)
 	}
-	if err := tester.Click("立即重启完成更新"); err != nil {
-		t.Fatalf("点击立即重启完成更新失败：%v", err)
+	if err := tester.Click("重启后更新"); err != nil {
+		t.Fatalf("点击重启后更新失败：%v", err)
 	}
 	if relaunchClicked.Load() != 1 {
 		t.Fatalf("RelaunchForUpdate 应被调用 1 次，实际=%d", relaunchClicked.Load())
@@ -160,5 +163,103 @@ func TestAboutPageDisplaysDeltaSavingsSpeedFallbackPreDownloadAndLocaleZeroRebui
 		}
 	}
 	_ = switchedChannel
+	assertCleanSignals(t, tester)
+}
+
+func dumpAboutShot(t *testing.T, tester *ui.Tester, name string) {
+	t.Helper()
+	dir := os.Getenv("PLUME_DUMP_HEADER_UPDATE_SHOTS")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("创建关于页截图目录失败: %v", err)
+	}
+	f, err := os.Create(filepath.Join(dir, name+".png"))
+	if err != nil {
+		t.Fatalf("创建关于页截图失败: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := png.Encode(f, tester.Image()); err != nil {
+		t.Fatalf("编码关于页截图失败: %v", err)
+	}
+}
+
+func TestAboutPageCheckingStateNoDuplicateTextAndMarkdownNotes(t *testing.T) {
+	a := &state.App{
+		DataDir: t.TempDir(),
+		Prefs:   state.DefaultPreferences(),
+	}
+	a.Host.Upd = state.UpdateState{
+		Status: state.UpdateChecking,
+	}
+	host := &Host{
+		AppVersionString: func() string { return "0.3.2" },
+		CheckForUpdates:  func(bool) {},
+	}
+
+	darkSig := ui.NewSignal(false)
+	tester := ui.NewTester(func() {
+		pal := ui.NewMemo(func() theme.Palette {
+			p := theme.Compute(darkSig.Get(), theme.AccentBlue, 0.5)
+			p.Reduced = true
+			return p
+		})
+		theme.ApplyContextWithFont(ui.Untrack(pal.Get), "")
+		theme.Bind(pal)
+		ui.Watch(pal.Get, func(cur, _ theme.Palette) {
+			theme.ApplyContextWithFont(cur, "")
+		})
+		ui.Current().Root().Style(theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+			return s.Background(cur.Shell)
+		}))
+		ui.ScrollView().Key("about-check-scroll").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(16)).Children(func() {
+				BuildAboutPage(a, host, locales.In("zh-Hans"))
+			})
+		})
+	}, 960, 1280)
+	tester.SetLocale("zh-Hans")
+	t.Cleanup(func() { tester.SetLocale("") })
+	tester.Frame()
+
+	checkingAll := strings.Join(tester.Texts(), "\n")
+	if strings.Contains(checkingAll, "正在检查更新") {
+		t.Fatalf("检查中时左侧版本副标题不得重复显示「正在检查更新」，实际画面：\n%s", checkingAll)
+	}
+	if !strings.Contains(checkingAll, "v0.3.2 (mygo 原生版)") || !strings.Contains(checkingAll, "检查中…") {
+		t.Fatalf("检查中时应保留基础版本号并在右侧按钮显示检查中…，实际画面：\n%s", checkingAll)
+	}
+	// 当前版本更新日志经 Markdown 引擎渲染：包含小标题和正文，且不泄露原始 Markdown 语法符号。
+	if !strings.Contains(checkingAll, "在线更新体验升级") || strings.Contains(checkingAll, "### ") || strings.Contains(checkingAll, "**顶栏更新胶囊") {
+		t.Fatalf("关于页当前版本更新日志应经原生 Markdown 渲染而非裸露源码，实际画面：\n%s", checkingAll)
+	}
+	dumpAboutShot(t, tester, "a01_about_checking_and_md_notes_light")
+
+	// 切至发现新版本带单语注释标记的 Markdown 说明卡：必须剥离 <!-- lang:... --> 且经 Markdown 渲染。
+	a.Host.Upd.Status = state.UpdateAvailable
+	a.Host.Upd.Version = "0.3.3"
+	a.Host.Upd.IsDelta = true
+	a.Host.Upd.DeltaSize = 3_900_000
+	a.Host.Upd.FullSize = 76_000_000
+	a.Host.Upd.SavedPercent = 94.8
+	a.Host.Upd.Notes = "<!-- lang:zh-Hans -->\n### 核心改进\n- **增量更新提速**：补丁体积极致压缩，支持 `42%` 实时悬浮进度。\n- **安全重启保护**：点击重启前自动检测活跃任务。"
+	a.Signals.Notify(kit.DomainSettings)
+	tester.Frame()
+
+	availAll := strings.Join(tester.Texts(), "\n")
+	if strings.Contains(availAll, "<!--") {
+		t.Fatalf("发现新版本说明卡不得裸露 HTML 语种注释标签，实际画面：\n%s", availAll)
+	}
+	if !strings.Contains(availAll, "核心改进") || strings.Contains(availAll, "### 核心改进") || strings.Contains(availAll, "**增量更新提速**") {
+		t.Fatalf("发现新版本说明卡应经原生 Markdown 渲染，实际画面：\n%s", availAll)
+	}
+	dumpAboutShot(t, tester, "a02_about_available_md_notes_light")
+
+	darkSig.Set(true)
+	tester.SetDark(true)
+	tester.Frame()
+	tester.Frame()
+	dumpAboutShot(t, tester, "a03_about_available_md_notes_dark")
 	assertCleanSignals(t, tester)
 }

@@ -14,6 +14,46 @@ const (
 
 // embeddedReleaseNotes 按版本号（不含前导 v）保存应用内置双语更新说明，供关于页与更新弹窗常驻展示。
 var embeddedReleaseNotes = map[string]string{
+	"0.3.3": `<!-- lang:zh-Hans -->
+### 更新交互与视觉精简
+- **唯一更新入口**：移除侧栏左下角重复的「应用更新」圆钮，统一收敛至顶栏右上角更新胶囊与「设置 › 关于」。
+- **胶囊稳宽与点击弹出**：取消按压缩放与悬停自动弹浮层，改为悬停柔和反馈与原生提示气泡、点击展开浮层（点下载后自动收起）；同语言同版本五态恒定宽度，数字刷新零抖动。
+- **极简浮层与单行排版**：去除重复标题与冗余灰底横条，保留顶行版本演进与右齐「查看更新日志」；下载/暂停态采用细进度条与严格单行紧凑进度及操作按钮，长数字亦不换行。
+- **顶栏防遮挡与深色对比度**：全平台顶栏加装外层裁剪护栏，消除分屏与面板展开下的双倍留白；优化双主题全态胶囊混色与深色进度条底槽，确保全态清晰易读。
+
+### 发版流水线与下载指引
+- **六平台 CI/CD 提速**：拆分轻量规划节点让三端打包与校验并行，macOS 双架构统一使用 Apple Silicon 运行器并复用预编译差分工具，移除冗余 zip 包并并行生成 DMG 与 OTA 产物。
+- **新版 Release 下载指南**：按实际产物动态生成中英直链下载表、真实文件体积、系统架构识别方法与独立双语更新日志，同时保持 OTA 清单文案纯净。
+
+<!-- lang:en -->
+### Update UI & Visual Polish
+- **Single update entry**: Removed the duplicate bottom-left sidebar update button, keeping the top-right update pill and **Settings › About** as the only entry points.
+- **Stable-width pill & click-to-open**: Removed press scaling and hover-triggered popovers; hovering shows subtle tint feedback and a native tooltip while clicking toggles the popover (auto-closing on download). Width stays locked across all five states with tabular numerals.
+- **Minimal single-line popover**: Dropped the redundant heading and gray banner, aligning **Release notes** flush with actions below. Downloading and paused states use a slim bar above a strict single-line transfer summary and buttons with zero wrapping.
+- **Top-bar clipping & dark contrast**: Added structural clipping across macOS, Windows, and Linux headers, fixed double right padding in split/panel views, and tuned Oklab pill colors plus dark progress tracks for clear contrast across every state.
+
+### Release Pipeline & Download Guide
+- **Faster 6-platform CI/CD**: Split a lightweight plan job so builds run in parallel with verification, moved both macOS architectures to Apple Silicon runners with a prebuilt delta tool, removed redundant zip archives, and parallelized DMG and OTA generation.
+- **Dynamic Release download guide**: Renders bilingual direct-download tables with verified file sizes, OS architecture tips, and split changelogs from actual artifacts while keeping OTA manifest notes clean.`,
+	"0.3.2": `<!-- lang:zh-Hans -->
+### 在线更新体验升级
+- **顶栏更新胶囊与实时进度浮层**：下载态精简为轻量进度底槽与实时百分比（如 ` + "`42%`" + `），鼠标悬停胶囊即刻展开进度浮层，跨入浮层平滑保活不闪关；点击可固定展开以便暂停、继续或查看更新日志。
+- **统一「重启后更新」与二次确认保护**：更新就绪后全站入口统一展示「重启后更新」，点击前必须经过二次确认弹窗；若检测到正在运行的 AI 对话、后台任务或活跃终端，会醒目提醒避免误中断。
+- **标准 Markdown 更新日志**：独立更新弹窗与「设置 › 关于」页面全面升级为原生 Markdown 渲染，支持小标题、加粗、列表、行内代码与外链点击，并同步推送完整双语更新说明。
+
+### 网络与细节优化
+- **系统代理与弱网自愈**：OTA 检查与下载自动继承 macOS / Windows 系统代理设置，遇瞬时网络波动或失效代理时自动重试与安全直连回落；底层超时及网络报错统一转为清晰友好的中文提示。
+- **设置页去重**：修复「设置 › 关于」检查更新时左侧版本号与右侧按钮同时显示「检查中」的重复提示。
+
+<!-- lang:en -->
+### Update Experience Upgrades
+- **Top-bar update pill & live hover progress**: Downloading now shows a compact progress fill with live percentage (e.g. ` + "`42%`" + `). Hovering the pill smoothly opens the progress popover with a hover bridge so moving into the popover never flickers closed; clicking pins it for pause, resume, or changelog access.
+- **Unified "Restart to Update" with confirmation guard**: Ready-to-apply actions across the app now consistently say **Restart to Update** and always ask for confirmation first, warning clearly when an active AI turn, background job, or live terminal is running.
+- **Native Markdown release notes**: Both the standalone update dialog and **Settings › About** now render release notes with Plume's native Markdown engine (headings, bold, lists, inline code, and clickable links), backed by full bilingual release notes in OTA manifests.
+
+### Networking & Polish
+- **System proxy & resilient retries**: OTA manifest checks and downloads automatically follow macOS / Windows system proxy settings, retry transient failures, and safely fall back to direct connections when a stale proxy fails, while translating raw network/timeout errors into clear user-friendly messages.
+- **About page cleanup**: Removed the duplicate "Checking for updates..." subtitle next to the version label while the button already indicates progress.`,
 	"0.3.1": `<!-- lang:zh-Hans -->
 - 跨平台 OTA 二进制增量更新与顶栏极简更新胶囊：macOS / Windows / Linux 全端接入 Ed25519 验签差分更新、断点续传与失败自动降级全量包，主窗口顶栏新增克制主题色更新胶囊与 320px 轻浮层（覆盖发现新版本、实时进度底槽、暂停/继续、失败一键重试与重启应用全态）。
 - SSH 远程主机管理生产级升级：支持一键导入本机 ~/.ssh/config、四类认证与跳板机测试连接、双端 ssh-agent 与保活终端、SFTP 增强传输与 AI 运维助手 ssh_connect 闭环体验。
@@ -60,7 +100,7 @@ var embeddedReleaseNotes = map[string]string{
 - Built-in update checker with live download progress and a standalone update dialog.`,
 }
 
-const defaultEmbeddedVersion = "0.3.1"
+const defaultEmbeddedVersion = "0.3.3"
 
 var (
 	langCommentRe = regexp.MustCompile(`(?i)^\s*<!--\s*(?:lang\s*:\s*)?(zh(?:-hans|-cn|-sg)?|en(?:-[a-z]+)?)\s*-->\s*$`)
@@ -95,19 +135,19 @@ func SelectReleaseNotesForLocale(raw, locale string) string {
 	}
 	want := NormalizeReleaseLocale(locale)
 
-	if sec, ok := splitByLangMarkers(text, langCommentRe, want); ok {
+	if sec, ok := splitByLangMarkers(text, langCommentRe, want, 1); ok {
 		return sec
 	}
-	if sec, ok := splitByLangMarkers(text, langHeadingRe, want); ok {
+	if sec, ok := splitByLangMarkers(text, langHeadingRe, want, 2); ok {
 		return sec
 	}
 	if sec, ok := splitByHorizontalRule(text, want); ok {
 		return sec
 	}
-	return text
+	return stripLangComments(text)
 }
 
-func splitByLangMarkers(text string, re *regexp.Regexp, want string) (string, bool) {
+func splitByLangMarkers(text string, re *regexp.Regexp, want string, minMarkers int) (string, bool) {
 	lines := strings.Split(text, "\n")
 	sections := map[string][]string{}
 	curLang := ""
@@ -123,7 +163,7 @@ func splitByLangMarkers(text string, re *regexp.Regexp, want string) (string, bo
 			sections[curLang] = append(sections[curLang], line)
 		}
 	}
-	if found < 2 {
+	if found < minMarkers {
 		return "", false
 	}
 	if picked := strings.TrimSpace(strings.Join(sections[want], "\n")); picked != "" {
@@ -137,6 +177,18 @@ func splitByLangMarkers(text string, re *regexp.Regexp, want string) (string, bo
 		return fallback, true
 	}
 	return "", false
+}
+
+func stripLangComments(text string) string {
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if langCommentRe.MatchString(line) {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
 func splitByHorizontalRule(text, want string) (string, bool) {

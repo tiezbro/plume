@@ -63,18 +63,15 @@ type Host struct {
 	PluginSlotsHost
 
 	HasModalBackdropOpen          func() bool
-	HasUpdateIndicator            func() bool
 	IsSessionHighlightedInSidebar func(sessionID string) bool
 	OpenPluginSettings            func(pluginID string)
 	OpenSession                   func(sessionID string)
 	OpenSkinStudio                func()
-	OpenUpdateDialog              func()
 	SessionWorktreeMark           func(sessionID string) (branch string, detached bool, conflict bool, ok bool)
 	StepHistory                   func(delta int)
 	ToggleCmdK                    func()
 	ToggleSidebarClean            func()
 	UnreadNotificationCount       func() int
-	UpdateProgressRatio           func() float32
 }
 
 func (h *Host) orEmpty() *Host {
@@ -111,7 +108,6 @@ type view struct {
 	sessionList             *state.SessionListState
 	agentRuntime            *state.AgentRuntimeState
 	pluginSurfaces          *pluginsurface.State
-	hostBridge              *state.HostBridgeState
 	settings                *state.SettingsUIState
 	skinStudio              *state.SkinStudioState
 	workspace               *state.WorkspaceUIState
@@ -183,7 +179,6 @@ func newView(a *state.App, h *Host) *view {
 		sessionList:             &a.SessionList,
 		agentRuntime:            &a.AgentRuntime,
 		pluginSurfaces:          a.PluginSurfaces,
-		hostBridge:              &a.Host,
 		settings:                &a.Settings,
 		skinStudio:              &a.SkinStudio,
 		workspace:               &a.Workspace,

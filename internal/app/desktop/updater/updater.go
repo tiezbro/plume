@@ -68,7 +68,7 @@ func (a *view) appVersionString() string {
 	if v := mygo.App.Version(); v != "" {
 		return v
 	}
-	return "0.3.1"
+	return "0.3.3"
 }
 
 func (a *view) hasUpdateIndicator() bool {
@@ -178,7 +178,7 @@ func (a *view) checkForUpdates(manual bool) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(a.lifecycleContext(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(a.lifecycleContext(), 30*time.Second)
 	a.appHost.Upd.OpGen++
 	gen := a.appHost.Upd.OpGen
 	a.appHost.Upd.Cancel = cancel
@@ -218,11 +218,13 @@ func (a *view) checkForUpdates(manual bool) {
 					a.appHost.Upd.ErrText = ""
 					return
 				}
+				m := a.currentMessages()
+				friendly := FormatFriendlyUpdateError(m, err)
 				a.appHost.Upd.Status = state.UpdateError
 				a.appHost.Upd.Phase = state.UpdatePhaseNone
-				a.appHost.Upd.ErrText = err.Error()
+				a.appHost.Upd.ErrText = friendly
 				if manual {
-					a.pushToast(ui.Toast{Title: locales.UpdaterCheckFailedToast(err.Error()), Type: "error"})
+					a.pushToast(ui.Toast{Title: m.UpdaterCheckFailedToast(friendly), Type: "error"})
 				}
 				return
 			}
@@ -573,10 +575,12 @@ func (a *view) finishPendingDownload(err error, background bool) {
 			u.ErrText = ""
 			return
 		}
+		m := a.currentMessages()
+		friendly := FormatFriendlyUpdateError(m, err)
 		u.Status = state.UpdateError
 		u.Phase = state.UpdatePhaseNone
-		u.ErrText = err.Error()
-		a.pushToast(ui.Toast{Title: locales.UpdaterDownloadFailedToast(err.Error()), Type: "error"})
+		u.ErrText = friendly
+		a.pushToast(ui.Toast{Title: m.UpdaterDownloadFailedToast(friendly), Type: "error"})
 		return
 	}
 	u.Paused = false
@@ -606,28 +610,5 @@ func (a *view) finishPendingDownload(err error, background bool) {
 }
 
 func (a *view) relaunchForUpdate() {
-	if deltaRel, ok := a.appHost.Upd.Release.(state.DeltaUpdateRelease); ok {
-		if a.appHost.Upd.Phase == state.UpdatePhaseInstalling {
-			return
-		}
-		a.appHost.Upd.Phase = state.UpdatePhaseInstalling
-		a.appHost.Upd.ErrText = ""
-		a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
-		rt := a.rt
-		ctx := a.lifecycleContext()
-		go func() {
-			err := deltaRel.ApplyAndRelaunch(ctx)
-			if err != nil {
-				rt.PostUI(func() {
-					a.appHost.Upd.Status = state.UpdateError
-					a.appHost.Upd.Phase = state.UpdatePhaseNone
-					a.appHost.Upd.ErrText = err.Error()
-					a.pushToast(ui.Toast{Title: locales.UpdaterInstallFailedToast(err.Error()), Type: "error"})
-					a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
-				})
-			}
-		}()
-		return
-	}
-	a.resolvedUpdater().Relaunch()
+	a.requestRelaunchConfirm()
 }
