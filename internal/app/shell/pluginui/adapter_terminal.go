@@ -451,25 +451,60 @@ func (a *ExternalUIAdapter) buildDeclarativeSlotExcludingNative(
 func (a *ExternalUIAdapter) renderNativeSettingsSection(
 	pluginID string, nativeSlots []ExternalSlotEntry, nativeDocs []pluginsurface.Surface,
 ) {
-	if len(nativeDocs) > 0 && a.cfg.Surfaces != nil {
-		if pluginID != "" {
-			a.cfg.Surfaces.BuildNativeSettings(pluginID)
-		} else {
-			seen := make(map[string]struct{}, len(nativeDocs))
-			for _, doc := range nativeDocs {
-				if _, dup := seen[doc.Owner]; dup {
-					continue
-				}
-				seen[doc.Owner] = struct{}{}
-				a.cfg.Surfaces.BuildNativeSettings(doc.Owner)
-			}
+	if a.cfg.Surfaces == nil {
+		if len(nativeSlots) > 0 {
+			feedback.SkeletonCard("ext-native-settings-loading-"+pluginID, 2)
 		}
 		return
 	}
-	if len(nativeSlots) == 0 {
+	if pluginID != "" {
+		if len(nativeSlots) == 0 && len(nativeDocs) == 0 {
+			return
+		}
+		// 始终挂载响应式的 BuildNativeSettings；文档尚未首推时同步展示 SkeletonCard，
+		// 插件异步响应 MountUI 推入文档后由 Surfaces.Rev 原地切出表单，避免首开空白或滞留骨架屏。
+		a.cfg.Surfaces.BuildNativeSettings(pluginID)
+		if len(nativeSlots) > 0 {
+			ui.Show(func() bool {
+				_ = a.cfg.Surfaces.Rev()
+				docs := a.filterDeclarativeSurfaces(pluginapi.UISlotNativeSettings, a.cfg.Surfaces.NativeSettingsFor(pluginID))
+				return len(docs) == 0
+			}, func() {
+				feedback.SkeletonCard("ext-native-settings-loading-"+pluginID, 2)
+			})
+		}
 		return
 	}
-	feedback.SkeletonCard("ext-native-settings-loading-"+pluginID, 2)
+	seen := make(map[string]struct{}, len(nativeSlots)+len(nativeDocs))
+	for _, slot := range nativeSlots {
+		if slot.PluginID == "" {
+			continue
+		}
+		if _, dup := seen[slot.PluginID]; dup {
+			continue
+		}
+		seen[slot.PluginID] = struct{}{}
+		a.cfg.Surfaces.BuildNativeSettings(slot.PluginID)
+	}
+	for _, doc := range nativeDocs {
+		if doc.Owner == "" {
+			continue
+		}
+		if _, dup := seen[doc.Owner]; dup {
+			continue
+		}
+		seen[doc.Owner] = struct{}{}
+		a.cfg.Surfaces.BuildNativeSettings(doc.Owner)
+	}
+	if len(nativeSlots) > 0 {
+		ui.Show(func() bool {
+			_ = a.cfg.Surfaces.Rev()
+			docs := a.filterDeclarativeSurfaces(pluginapi.UISlotNativeSettings, a.cfg.Surfaces.SurfacesForSlot(uischema.SlotNativeSettings))
+			return len(docs) == 0
+		}, func() {
+			feedback.SkeletonCard("ext-native-settings-loading-"+pluginID, 2)
+		})
+	}
 }
 
 // SettingsNavEntries 返回预编译只读的已启用外部插件设置左侧导航条目（已排序去重）；调用方不得修改返回切片。

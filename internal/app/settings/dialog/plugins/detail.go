@@ -131,20 +131,33 @@ func buildPluginDetailPage(m locales.Messages, st *State, host Host, item statep
 		buildPluginDetailDirectTrustSection(m, st, host, id, liveItem)
 		buildPluginEnginesSection(m, st, host, item, true)
 
-		// 3. 插件配置主体（仅按 disabledHint 变化切替，不随 pageRev 误拆重建；无设置槽位的直跑插件跳过此区）
-		if item.HasSettings && host.BuildSettingsBody != nil {
-			ui.Column().Key("plugin-settings-"+id).Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Padding(0, theme.Space2)).Children(func() {
-					ui.Icon(icons.Sliders).Style(s.Width(13), s.Height(13), s.TextColor(inkMuted))
-					ui.Text(m.SettingsPluginsConfigTitle()).Style(s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted))
-				})
-				ui.DynamicOn(func() bool {
-					_ = st.pageRev.Get()
-					cur := liveItem()
-					return cur.Source == stateplugins.SourceBuiltin && !cur.DesiredEnabled
-				}, func(disabledHint bool) {
-					if disabledHint {
-						buildPluginDetailDisabledHint(m, item)
+		// 3. 插件配置主体（按 hasSettings / builtinDisabled / enabled 三态切替，不随无关 pageRev 误拆重建；
+		// 外部插件从待授信或停用切换为 StatusEnabled 时 key 变化会自动重挂配置体，不再需要二次进页）
+		type pluginSettingsBodyKey struct {
+			hasSettings  bool
+			disabledHint bool
+			enabled      bool
+		}
+		if host.BuildSettingsBody != nil {
+			ui.DynamicOn(func() pluginSettingsBodyKey {
+				_ = st.pageRev.Get()
+				cur := liveItem()
+				return pluginSettingsBodyKey{
+					hasSettings:  cur.HasSettings,
+					disabledHint: cur.Source == stateplugins.SourceBuiltin && !cur.DesiredEnabled,
+					enabled:      cur.Status == stateplugins.StatusEnabled,
+				}
+			}, func(k pluginSettingsBodyKey) {
+				if !k.hasSettings {
+					return
+				}
+				ui.Column().Key("plugin-settings-"+id).Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Padding(0, theme.Space2)).Children(func() {
+						ui.Icon(icons.Sliders).Style(s.Width(13), s.Height(13), s.TextColor(inkMuted))
+						ui.Text(m.SettingsPluginsConfigTitle()).Style(s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted))
+					})
+					if k.disabledHint {
+						buildPluginDetailDisabledHint(m, liveItem())
 						return
 					}
 					host.BuildSettingsBody(id, m)

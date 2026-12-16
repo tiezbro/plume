@@ -821,3 +821,76 @@ func TestBuiltinRailPagesAndPanelSpecsEnglishLocaleNoChineseResidual(t *testing.
 		}
 	}
 }
+
+func TestBuildPluginSettingsBodyReactiveMountFromEmptyToPublished(t *testing.T) {
+	mgr, rt, _ := newTestHarness(t)
+	surfaces := pluginsurface.NewState(nil)
+	slots := []ExternalSlotEntry{{
+		PluginID:    "com.demo.acp",
+		DisplayName: "ACP CLI Engines",
+		Generation:  "gen1",
+		Slot:        pluginapi.UISlotDecl{Kind: pluginapi.UISlotNativeSettings, ID: "acp-settings", Title: "ACP CLI Engines"},
+	}}
+	adapter := NewExternalUIAdapter(ExternalUIAdapterConfig{
+		Manager:   mgr,
+		Surfaces:  surfaces,
+		CatalogFn: func() []ExternalSlotEntry { return slots },
+	})
+
+	buildCalls := 0
+	tester := ui.NewTester(func() {
+		buildCalls++
+		p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+		theme.With(p, func() {
+			adapter.BuildPluginSettingsBody("com.demo.acp")
+		})
+	}, 820, 640)
+	defer tester.Close()
+
+	// 1. 首次打开配置页时插件尚未首推文档：应发出 MountUI 并展示骨架占位。
+	tester.Frame()
+	select {
+	case req := <-rt.mountCh:
+		if req.Kind != pluginapi.UISlotNativeSettings || req.SlotID != "acp-settings" {
+			t.Fatalf("unexpected native_settings MountUI: %+v", req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for native_settings MountUI")
+	}
+	if tester.HasText("CLI 路径配置") {
+		t.Fatalf("文档未到达前不应出现表单文本，texts=%v", tester.Texts())
+	}
+
+	// 2. 插件异步响应 MountUI 发布文档后，无需二次点击或重建外层即可原地切出配置表单。
+	surfaces.SetSurfaces([]pluginsurface.Surface{{
+		Owner:      "com.demo.acp",
+		OwnerName:  "ACP CLI Engines",
+		Generation: "gen1",
+		SurfaceID:  "ext:com.demo.acp:acp-settings",
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotNativeSettings,
+			ID:            "acp-settings",
+			Title:         "CLI 路径配置",
+			Nodes: []uischema.Node{
+				{Kind: uischema.NodeText, Text: "Antigravity CLI 可执行路径"},
+			},
+		},
+	}})
+	tester.Frame()
+	if !tester.HasText("CLI 路径配置") || !tester.HasText("Antigravity CLI 可执行路径") {
+		t.Fatalf("首开后异步到达的 native_settings 文档应原地渲染，texts=%v", tester.Texts())
+	}
+	if buildCalls != 1 {
+		t.Fatalf("文档到达应由响应式列表原地更新，不应重建整棵测试根视图：buildCalls=%d", buildCalls)
+	}
+	if got := tester.Untracked(); len(got) > 0 {
+		t.Fatalf("unexpected Untracked reads: %v", got)
+	}
+	if got := tester.OwnedWrites(); len(got) > 0 {
+		t.Fatalf("unexpected OwnedWrites: %v", got)
+	}
+	if got := tester.StaticEffects(); len(got) > 0 {
+		t.Fatalf("unexpected StaticEffects: %v", got)
+	}
+}

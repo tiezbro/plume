@@ -1152,3 +1152,95 @@ func TestBuildPageSharesCatalogSnapshotPerPageRev(t *testing.T) {
 	}
 	assertNoReactiveIssues(t, tester)
 }
+
+func TestPluginsSettingsDetailActivatesSettingsAndEnginesAfterApproval(t *testing.T) {
+	m := locales.In("zh-Hans")
+	st := NewState()
+	st.SelectedPluginID = "com.plumeai.acp"
+
+	approved := false
+	buildBodyCalls := 0
+	host := Host{
+		Reduced: true,
+		Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+			status := stateplugins.StatusUnavailable
+			phase := "degraded"
+			trustSource := ""
+			var engines []stateplugins.PluginEngineOverview
+			if approved {
+				status = stateplugins.StatusEnabled
+				phase = "ready"
+				trustSource = "local_fingerprint"
+				engines = []stateplugins.PluginEngineOverview{
+					{AgentID: "eng-acp-agy", EngineID: "antigravity", DisplayName: "Antigravity (ACP)", Status: "ready", ModelCount: 8, CommandCount: 14},
+					{AgentID: "eng-acp-gemini", EngineID: "gemini", DisplayName: "Gemini CLI (ACP)", Status: "idle"},
+				}
+			}
+			return []stateplugins.PluginOverview{{
+				ID:                "com.plumeai.acp",
+				Name:              "ACP CLI Engines",
+				Version:           "0.3.0",
+				Source:            stateplugins.SourceExternal,
+				Origin:            "local",
+				Runtime:           "native-bin",
+				Execution:         "direct",
+				TrustSource:       trustSource,
+				LocalTrustPending: !approved,
+				Status:            status,
+				DesiredEnabled:    true,
+				Phase:             phase,
+				CanDisable:        true,
+				HasSettings:       true,
+				Engines:           engines,
+			}}
+		},
+		BuildSettingsBody: func(pluginID string, _ locales.Messages) bool {
+			buildBodyCalls++
+			// 镜像真实 extUI：外部插件未处于 enabled 态时不暴露配置槽位。
+			if !approved {
+				return false
+			}
+			ui.Text("ACP分组配置表单-"+pluginID).Key("acp-body-"+pluginID).Style(s.FontSize(theme.FontCaption), s.TextColor(theme.Peek().Ink))
+			return true
+		},
+		ApproveLocalDirect: func(string) error {
+			approved = true
+			return nil
+		},
+	}
+
+	tester := ui.NewTester(func() {
+		p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+		theme.With(p, func() {
+			ui.ScrollView().Key("detail-approve-scroll").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				BuildPage(m, st, host)
+			})
+		})
+	}, 820, 860)
+
+	// 1. 待授信态：展示授信按钮，尚未出现外部表单与引擎列表。
+	tester.Frame()
+	if !tester.HasText(m.SettingsPluginsDirectTrustApprove()) {
+		t.Fatalf("待授信详情页应展示审批按钮，texts=%v", tester.Texts())
+	}
+	if tester.HasText("ACP分组配置表单-com.plumeai.acp") || tester.HasText("Antigravity (ACP)") {
+		t.Fatalf("待授信态不应渲染已启用表单或引擎，texts=%v", tester.Texts())
+	}
+
+	// 2. 点击「信任并允许直跑」后无需二次进页，StatusUnavailable -> StatusEnabled 触发重挂并即刻渲染引擎列表与配置表单。
+	if err := tester.Click(m.SettingsPluginsDirectTrustApprove()); err != nil {
+		t.Fatalf("点击审批按钮失败：%v", err)
+	}
+	tester.Frame()
+	if buildBodyCalls != 2 || !tester.HasText("ACP分组配置表单-com.plumeai.acp") || !tester.HasText("Antigravity (ACP)") {
+		t.Fatalf("授信生效后应立即重挂并渲染引擎与配置体，buildBodyCalls=%d texts=%v", buildBodyCalls, tester.Texts())
+	}
+
+	// 3. 稳态下无关 pageRev 通知不得误拆重建配置体。
+	st.Notify()
+	tester.Frame()
+	if buildBodyCalls != 2 {
+		t.Fatalf("稳态 pageRev 刷新不得重复重建配置体，got=%d", buildBodyCalls)
+	}
+	assertNoReactiveIssues(t, tester)
+}
