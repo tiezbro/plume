@@ -67,6 +67,11 @@ func TestSelectReleaseNotesForLocaleAndCurrentVersion(t *testing.T) {
 	if !strings.Contains(zh034, "单轨受控启动") || !strings.Contains(zh034, "全宽代码块顶栏") || !strings.Contains(en034, "Unified controlled launch") || zh034 == en034 {
 		t.Fatalf("v0.3.4 中英文更新说明应分别返回对应语言内容：zh=%q en=%q", zh034, en034)
 	}
+	zh036 := CurrentVersionReleaseNotes("0.3.6", "zh-Hans")
+	en036 := CurrentVersionReleaseNotes("0.3.6", "en")
+	if !strings.Contains(zh036, "阅读排版") || !strings.Contains(zh036, "防误触") || !strings.Contains(en036, "Reading & Typography") || zh036 == en036 {
+		t.Fatalf("v0.3.6 中英文更新说明应分别返回对应语言内容：zh=%q en=%q", zh036, en036)
+	}
 }
 
 type dialogFakeRelease struct {

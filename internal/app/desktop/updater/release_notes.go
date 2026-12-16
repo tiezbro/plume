@@ -14,6 +14,27 @@ const (
 
 // embeddedReleaseNotes 按版本号（不含前导 v）保存应用内置双语更新说明，供关于页与更新弹窗常驻展示。
 var embeddedReleaseNotes = map[string]string{
+	"0.3.6": `<!-- lang:zh-Hans -->
+### 阅读排版与 Markdown 渲染
+- **新增「设置 › 阅读排版」**：内置通透（默认）、清雅、纯净、紧凑与自定义 5 套预设，支持实时浅/深与三场景预览、拖动草稿预览及折叠进阶参数。
+- **全站统一排版与暖底保护**：统一接入对话、文档、气泡、思考区与更新日志；暖色皮肤行内代码按前景柔化并保障 >= 4.5:1 合成对比度。
+- **代码块风格与外观收口**：支持顶栏卡片、悬浮极简、无框轻底、终端风格及空语言藏顶栏；「外观」页收口行内代码项并保留快捷入口。
+- **换肤工坊与 AI 提示词**：皮肤清单新增可选 markdown 排版建议字段，补齐代码合成对比度校验、12 套内置皮肤微调与 AI 换肤提示词升级。
+
+### 交互修复
+- **更新浮层防误触**：下载中与已暂停态左侧按钮改为轻权重「关闭」，仅收起浮层不中断下载；取消下载保留在「设置 › 关于」与更新弹窗。
+- **修复新发消息按钮消失**：新发用户消息落盘回填序号后，撤销、编辑与分支操作按钮原地响应式出现，不再需要切换会话或重启。
+
+<!-- lang:en -->
+### Reading & Markdown Typography
+- **Reading & Typography settings**: Added 5 presets (Airy, Crisp, Minimal, Compact, Custom) with live preview, draft dragging, and advanced controls.
+- **Unified rendering & contrast guard**: Unified chat, docs, bubbles, thinking, and release notes with warm-canvas tint softening and >= 4.5:1 contrast.
+- **Code block styles & Appearance**: Added Card, Floating, Borderless, and Terminal styles; moved inline code styling behind a shortcut in Appearance.
+- **Skin Studio & AI prompts**: Added optional markdown suggestions in skin manifests, code-token contrast checks, preset tuning, and updated AI prompts.
+
+### Interaction Fixes
+- **Safer update popover**: Changed Downloading/Paused popover cancel to a subtle Close button that keeps downloads running; cancel stays in About/dialog.
+- **New message actions fix**: Revert, edit, and fork buttons now mount reactively after a newly sent user message persists its sequence number.`,
 	"0.3.5": `<!-- lang:zh-Hans -->
 ### 更新胶囊与顶栏布局优化
 - **自然宽度与紧凑文案**：取消顶栏更新胶囊的固定底宽，改为由图标与文字自然撑开并保持右缘贴齐；下载态文案升级为「下载中 65%」，搭配等宽数字彻底消除左右大片空白与刷新抖动。
@@ -134,7 +155,7 @@ var embeddedReleaseNotes = map[string]string{
 - Built-in update checker with live download progress and a standalone update dialog.`,
 }
 
-const defaultEmbeddedVersion = "0.3.5"
+const defaultEmbeddedVersion = "0.3.6"
 
 var (
 	langCommentRe = regexp.MustCompile(`(?i)^\s*<!--\s*(?:lang\s*:\s*)?(zh(?:-hans|-cn|-sg)?|en(?:-[a-z]+)?)\s*-->\s*$`)
