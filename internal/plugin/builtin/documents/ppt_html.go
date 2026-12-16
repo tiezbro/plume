@@ -1,4 +1,4 @@
-// ppt_html.go 实现纯 Go PPTX / PPTM / PPSX / PPSM / POTX / POTM 静态安全 HTML 渲染：按 sldSz 等比分页、内联媒体、禁宏外链。
+// ppt_html.go 实现纯 Go PPTX / PPTM / PPSX / PPSM / POTX / POTM 静态安全 HTML 渲染：还原版式背景、定位图形与按视口懒渲染。
 package documents
 
 import (
@@ -8,27 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"math"
 	"strconv"
 	"strings"
 )
 
-const maxPreviewSlides = 120
-
-type pptSlideRenderer struct {
-	st       *htmlRenderState
-	out      strings.Builder
-	paraBuf  strings.Builder
-	runBuf   strings.Builder
-	inTbl    bool
-	inPara   bool
-	inRun    bool
-	inRPr    bool
-	inT      bool
-	bold     bool
-	italic   bool
-	runHref  string
-	firstPar bool
-}
+const (
+	maxPreviewSlides = 120
+	pptEagerSlides   = 3
+)
 
 func parsePPTHTML(ctx context.Context, name string, raw []byte) (*Preview, error) {
 	za, err := openZipSafe(ctx, raw)
@@ -39,7 +27,7 @@ func parsePPTHTML(ctx context.Context, name string, raw []byte) (*Preview, error
 		return nil, err
 	}
 
-	aspectW, aspectH, slidePaths := parsePPTPresentation(za)
+	aspectW, aspectH, slideWEMU, slideHEMU, slidePaths := parsePPTPresentation(za)
 	if len(slidePaths) == 0 {
 		slidePaths = collectMatchingEntries(za, "ppt/slides/slide", ".xml")
 	}
@@ -53,6 +41,7 @@ func parsePPTHTML(ctx context.Context, name string, raw []byte) (*Preview, error
 		truncatedSlides = true
 	}
 
+	deck := newPPTDeckContext(za, slideWEMU, slideHEMU)
 	st := &htmlRenderState{
 		ctx:         ctx,
 		za:          za,
@@ -61,12 +50,13 @@ func parsePPTHTML(ctx context.Context, name string, raw []byte) (*Preview, error
 	}
 
 	ratioCSS := fmt.Sprintf("%.4f / %.4f", aspectW, aspectH)
+	intrinsicH := int(math.Round(820.0*aspectH/max(aspectW, 0.4))) + 30
 	if err := st.write(`<div class="deck">`); err != nil {
 		return nil, err
 	}
 
 	for idx, sp := range slidePaths {
-		if err := renderSlideSection(ctx, st, sp, idx+1, totalSlides, ratioCSS); err != nil {
+		if err := renderSlideSection(ctx, st, deck, sp, idx+1, totalSlides, ratioCSS, intrinsicH); err != nil {
 			return nil, err
 		}
 	}
@@ -91,7 +81,15 @@ func parsePPTHTML(ctx context.Context, name string, raw []byte) (*Preview, error
 	}, nil
 }
 
-func renderSlideSection(ctx context.Context, st *htmlRenderState, slidePath string, slideNo, totalSlides int, ratioCSS string) error {
+func renderSlideSection(
+	ctx context.Context,
+	st *htmlRenderState,
+	deck *pptDeckContext,
+	slidePath string,
+	slideNo, totalSlides int,
+	ratioCSS string,
+	intrinsicH int,
+) error {
 	if err := checkCtx(ctx); err != nil {
 		return err
 	}
@@ -99,15 +97,87 @@ func renderSlideSection(ctx context.Context, st *htmlRenderState, slidePath stri
 	if err != nil {
 		return nil
 	}
-	st.rels = parseOOXMLRels(st.za, relPathForEntry(slidePath))
-	slideBody, err := renderPPTSlideContent(st, data)
-	if err != nil {
-		return err
+	slideRels := parseOOXMLRels(st.za, relPathForEntry(slidePath))
+	st.rels = slideRels
+	layout := deck.layoutForSlide(slideRels)
+	env := pptParseEnv{
+		theme:   layout.effectiveTheme(deck.defaultTheme),
+		clrMap:  layout.effectiveClrMap(),
+		baseDir: "ppt/slides",
+		rels:    slideRels,
 	}
-	notesText := extractSlideNotes(st.za, st.rels)
+	parsed := parsePPTSlideXML(data, env)
+	if len(parsed.clrMap) > 0 {
+		env.clrMap = parsed.clrMap
+	}
+	bg := layout.resolveBackground(parsed.bg)
+	lazySlide := slideNo > pptEagerSlides
+
+	slideStyle, bgImgHTML, darkBG := buildSlideArticleSurface(st, ratioCSS, bg, lazySlide)
+	var (
+		canvasBuf strings.Builder
+		flowBuf   strings.Builder
+	)
+	if bgImgHTML != "" {
+		canvasBuf.WriteString(bgImgHTML)
+	}
+	// 先绘制母版与版式的非占位符装饰背景层，再绘制当前页元素，还原真实层叠顺序。
+	if layout != nil && layout.master != nil {
+		for _, sh := range layout.master.decorShapes {
+			if htmlFrag := renderPPTShapeHTML(st, deck, layout, sh, lazySlide, darkBG); htmlFrag != "" {
+				canvasBuf.WriteString(htmlFrag)
+			}
+		}
+	}
+	if layout != nil {
+		for _, sh := range layout.decorShapes {
+			if htmlFrag := renderPPTShapeHTML(st, deck, layout, sh, lazySlide, darkBG); htmlFrag != "" {
+				canvasBuf.WriteString(htmlFrag)
+			}
+		}
+	}
+	for _, sh := range parsed.shapes {
+		positioned := sh.rect.valid
+		if !positioned && (sh.phType != "" || sh.phIdx != "") {
+			if ph, ok := layout.lookupPlaceholder(sh.phType, sh.phIdx); ok && ph.rect.valid {
+				positioned = true
+			}
+		}
+		htmlFrag := renderPPTShapeHTML(st, deck, layout, sh, lazySlide, darkBG)
+		if htmlFrag == "" {
+			continue
+		}
+		if positioned {
+			canvasBuf.WriteString(htmlFrag)
+		} else {
+			flowBuf.WriteString(htmlFrag)
+		}
+	}
+
+	var body strings.Builder
+	if canvasBuf.Len() > 0 {
+		body.WriteString(`<div class="slide-canvas">` + canvasBuf.String() + `</div>`)
+	}
+	if flowBuf.Len() > 0 {
+		body.WriteString(`<div class="slide-flow">` + flowBuf.String() + `</div>`)
+	}
+	if body.Len() == 0 {
+		body.WriteString(`<div class="slide-empty">（空白页）</div>`)
+	}
+
+	notesText := extractSlideNotes(st.za, slideRels)
+	wrapAttr := `class="slide-wrap"`
+	if lazySlide {
+		estH := intrinsicH
+		if notesText != "" {
+			estH += 44
+		}
+		wrapAttr = fmt.Sprintf(`class="slide-wrap slide-lazy" style="contain-intrinsic-size:auto 820px %dpx"`, estH)
+	}
+
 	card := fmt.Sprintf(
-		`<section class="slide-wrap"><div class="slide-meta">%d / %d</div><article class="slide" style="aspect-ratio:%s">%s</article>`,
-		slideNo, totalSlides, ratioCSS, slideBody,
+		`<section %s data-slide="%d"><div class="slide-meta">%d / %d</div><article class="slide" style="%s">%s</article>`,
+		wrapAttr, slideNo, slideNo, totalSlides, slideStyle, body.String(),
 	)
 	if notesText != "" {
 		card += `<div class="slide-notes"><strong>备注：</strong>` + html.EscapeString(notesText) + `</div>`
@@ -116,12 +186,46 @@ func renderSlideSection(ctx context.Context, st *htmlRenderState, slidePath stri
 	return st.write(card)
 }
 
-func parsePPTPresentation(za *zipArchive) (aspectW, aspectH float64, slides []string) {
+func buildSlideArticleSurface(st *htmlRenderState, ratioCSS string, bg pptBackground, lazyImg bool) (styleAttr, bgImgHTML string, darkBG bool) {
+	styleAttr = "aspect-ratio:" + ratioCSS
+	if !bg.hasFill() {
+		return styleAttr, "", false
+	}
+	switch bg.fill.kind {
+	case "solid":
+		styleAttr += ";background:" + bg.fill.color
+		if bg.darkHint {
+			styleAttr += ";color:#F8FAFC"
+		}
+		return styleAttr, "", bg.darkHint
+	case "grad":
+		styleAttr += ";background:" + bg.fill.gradient
+		if bg.darkHint {
+			styleAttr += ";color:#F8FAFC"
+		}
+		return styleAttr, "", bg.darkHint
+	case "image":
+		uri := resolveSafeEmbeddedImageFrom(st, bg.fill.imgBaseDir, bg.fill.imgRels, bg.fill.imgEmbed)
+		if uri != "" {
+			attrs := `decoding="async"`
+			if lazyImg {
+				attrs = `loading="lazy" decoding="async"`
+			}
+			bgImgHTML = `<img class="slide-bg-img" ` + attrs + ` src="` + uri + `" alt="">`
+		}
+		return styleAttr, bgImgHTML, bg.darkHint
+	default:
+		return styleAttr, "", false
+	}
+}
+
+func parsePPTPresentation(za *zipArchive) (aspectW, aspectH, slideW, slideH float64, slides []string) {
 	aspectW, aspectH = 16, 9
+	slideW, slideH = defaultPPTSlideWEMU, defaultPPTSlideHEMU
 	rels := parseOOXMLRels(za, "ppt/_rels/presentation.xml.rels")
 	data, err := za.readEntry("ppt/presentation.xml", 4*1024*1024)
 	if err != nil {
-		return aspectW, aspectH, nil
+		return aspectW, aspectH, slideW, slideH, nil
 	}
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	for {
@@ -135,8 +239,8 @@ func parsePPTPresentation(za *zipArchive) (aspectW, aspectH float64, slides []st
 		}
 		switch se.Name.Local {
 		case "sldSz":
-			if w, h, ok := parseSlideAspectRatio(se.Attr); ok {
-				aspectW, aspectH = w, h
+			if w, h, cx, cy, ok := parseSlideSizeAndAspect(se.Attr); ok {
+				aspectW, aspectH, slideW, slideH = w, h, cx, cy
 			}
 		case "sldId":
 			if target, ok := resolveSlideRelTarget(se.Attr, rels); ok {
@@ -144,11 +248,10 @@ func parsePPTPresentation(za *zipArchive) (aspectW, aspectH float64, slides []st
 			}
 		}
 	}
-	return aspectW, aspectH, slides
+	return aspectW, aspectH, slideW, slideH, slides
 }
 
-func parseSlideAspectRatio(attrs []xml.Attr) (float64, float64, bool) {
-	var cx, cy float64
+func parseSlideSizeAndAspect(attrs []xml.Attr) (aspectW, aspectH, cx, cy float64, ok bool) {
 	for _, a := range attrs {
 		switch a.Name.Local {
 		case "cx":
@@ -158,14 +261,14 @@ func parseSlideAspectRatio(attrs []xml.Attr) (float64, float64, bool) {
 		}
 	}
 	if cx <= 0 || cy <= 0 {
-		return 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	// 归一化宽高比，防止异常极端尺寸撑破布局。
 	r := cx / cy
 	if r < 0.4 || r > 4.0 {
-		return 0, 0, false
+		return 0, 0, 0, 0, false
 	}
-	return r, 1, true
+	return r, 1, cx, cy, true
 }
 
 func resolveSlideRelTarget(attrs []xml.Attr, rels map[string]ooxmlRel) (string, bool) {
@@ -178,193 +281,6 @@ func resolveSlideRelTarget(attrs []xml.Attr, rels map[string]ooxmlRel) (string, 
 		}
 	}
 	return "", false
-}
-
-func renderPPTSlideContent(st *htmlRenderState, data []byte) (string, error) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	r := &pptSlideRenderer{st: st, firstPar: true}
-	for tokCnt := 1; ; tokCnt++ {
-		if tokCnt&4095 == 0 {
-			if err := checkCtx(st.ctx); err != nil {
-				return "", err
-			}
-		}
-		tok, err := dec.Token()
-		if err != nil {
-			break
-		}
-		r.handleToken(tok)
-	}
-	if r.out.Len() == 0 {
-		return `<div class="slide-empty">（空白页）</div>`, nil
-	}
-	return r.out.String(), nil
-}
-
-func (r *pptSlideRenderer) handleToken(tok xml.Token) {
-	switch t := tok.(type) {
-	case xml.StartElement:
-		r.onStart(t)
-	case xml.EndElement:
-		r.onEnd(t.Name.Local)
-	case xml.CharData:
-		if r.inRun && r.inT {
-			r.runBuf.WriteString(html.EscapeString(string(t)))
-		}
-	}
-}
-
-func (r *pptSlideRenderer) onStart(se xml.StartElement) {
-	switch se.Name.Local {
-	case "tbl":
-		r.inTbl = true
-		r.out.WriteString(`<table><tbody>`)
-	case "tr":
-		if r.inTbl {
-			r.out.WriteString(`<tr>`)
-		}
-	case "tc":
-		if r.inTbl {
-			r.out.WriteString(`<td>`)
-		}
-	case "p":
-		r.inPara = true
-		r.paraBuf.Reset()
-	case "r":
-		r.startRun()
-	case "rPr":
-		r.startRunProps(se.Attr)
-	case "hlinkClick":
-		r.applyHyperlink(se.Attr)
-	case "t":
-		if r.inRun {
-			r.inT = true
-		}
-	case "br":
-		if r.inPara {
-			r.paraBuf.WriteString("<br>")
-		}
-	case "blip":
-		r.writeBlipImage(se.Attr)
-	}
-}
-
-func (r *pptSlideRenderer) onEnd(local string) {
-	switch local {
-	case "t":
-		r.inT = false
-	case "rPr":
-		r.inRPr = false
-	case "r":
-		if r.inRun {
-			r.flushRun()
-			r.inRun = false
-		}
-	case "p":
-		r.flushParagraph()
-	case "tc":
-		if r.inTbl {
-			r.out.WriteString(`</td>`)
-		}
-	case "tr":
-		if r.inTbl {
-			r.out.WriteString(`</tr>`)
-		}
-	case "tbl":
-		if r.inTbl {
-			r.out.WriteString(`</tbody></table>`)
-			r.inTbl = false
-		}
-	}
-}
-
-func (r *pptSlideRenderer) startRun() {
-	if !r.inPara {
-		return
-	}
-	r.inRun = true
-	r.bold, r.italic, r.runHref = false, false, ""
-	r.runBuf.Reset()
-}
-
-func (r *pptSlideRenderer) startRunProps(attrs []xml.Attr) {
-	if !r.inRun {
-		return
-	}
-	r.inRPr = true
-	for _, a := range attrs {
-		isTrue := a.Value == "1" || strings.EqualFold(a.Value, "true")
-		if a.Name.Local == "b" && isTrue {
-			r.bold = true
-		} else if a.Name.Local == "i" && isTrue {
-			r.italic = true
-		}
-	}
-}
-
-func (r *pptSlideRenderer) applyHyperlink(attrs []xml.Attr) {
-	if !r.inRPr && !r.inRun {
-		return
-	}
-	for _, a := range attrs {
-		if a.Name.Local != "id" {
-			continue
-		}
-		if rel, ok := r.st.rels[a.Value]; ok {
-			r.runHref = safeHyperlink(rel.Target)
-		}
-	}
-}
-
-func (r *pptSlideRenderer) writeBlipImage(attrs []xml.Attr) {
-	embedID := ""
-	for _, a := range attrs {
-		if a.Name.Local == "embed" {
-			embedID = a.Value
-		}
-	}
-	if uri := resolveSafeEmbeddedImage(r.st, embedID); uri != "" {
-		r.out.WriteString(`<img class="slide-img" src="` + uri + `" alt="">`)
-	}
-}
-
-func (r *pptSlideRenderer) flushRun() {
-	if r.runBuf.Len() == 0 {
-		return
-	}
-	s := r.runBuf.String()
-	r.runBuf.Reset()
-	if r.bold {
-		s = "<strong>" + s + "</strong>"
-	}
-	if r.italic {
-		s = "<em>" + s + "</em>"
-	}
-	if r.runHref != "" {
-		s = `<a href="` + html.EscapeString(r.runHref) + `">` + s + `</a>`
-	}
-	r.paraBuf.WriteString(s)
-}
-
-func (r *pptSlideRenderer) flushParagraph() {
-	if !r.inPara {
-		return
-	}
-	r.inPara = false
-	content := strings.TrimSpace(r.paraBuf.String())
-	if content == "" {
-		return
-	}
-	if r.inTbl {
-		r.out.WriteString("<p>" + content + "</p>")
-		return
-	}
-	if r.firstPar {
-		r.out.WriteString(`<h2 class="slide-title">` + content + `</h2>`)
-		r.firstPar = false
-		return
-	}
-	r.out.WriteString(`<p class="slide-p">` + content + `</p>`)
 }
 
 func extractSlideNotes(za *zipArchive, rels map[string]ooxmlRel) string {
@@ -412,21 +328,33 @@ func extractNotesSlideXML(data []byte) string {
 }
 
 const pptBaseCSS = `
-:root{color-scheme:light dark;--bg:#f2f3f6;--card:#ffffff;--ink:#1b1d21;--muted:#646a74;--line:#dfe2e8;--accent:#2563eb;}
-@media(prefers-color-scheme:dark){:root{--bg:#121316;--card:#1b1d22;--ink:#e7e9ee;--muted:#98a0ad;--line:#2d3039;--accent:#60a5fa;}}
+:root{color-scheme:light dark;--bg:#eceff4;--slide-bg:#ffffff;--slide-ink:#1b1d21;--muted:#646a74;--line:#d8dde6;--accent:#2563eb;--shadow:0 3px 14px rgba(15,23,42,0.08);}
+@media(prefers-color-scheme:dark){:root{--bg:#121316;--slide-bg:#ffffff;--slide-ink:#1b1d21;--muted:#98a0ad;--line:#2d3039;--accent:#60a5fa;--shadow:0 4px 18px rgba(0,0,0,0.42);}}
 *{box-sizing:border-box;}
-body{margin:0;padding:20px;background:var(--bg);color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-.deck{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:20px;}
-.slide-wrap{display:flex;flex-direction:column;gap:6px;}
+body{margin:0;padding:20px;background:var(--bg);color:var(--slide-ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+.deck{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:22px;}
+.slide-wrap{display:flex;flex-direction:column;gap:6px;contain:layout style;}
+.slide-lazy{content-visibility:auto;}
 .slide-meta{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;}
-.slide{width:100%;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:28px 34px;overflow:auto;display:flex;flex-direction:column;gap:8px;}
-.slide-title{margin:0 0 8px;font-size:1.35em;font-weight:600;line-height:1.35;}
-.slide-p{margin:2px 0;}
-.slide-img{max-width:100%;max-height:360px;object-fit:contain;border-radius:4px;margin:8px 0;}
+.slide{position:relative;width:100%;background:var(--slide-bg);color:var(--slide-ink);border:1px solid var(--line);border-radius:8px;overflow:hidden;box-shadow:var(--shadow);container-type:inline-size;contain:layout style paint;}
+.slide-canvas{position:absolute;inset:0;overflow:hidden;}
+.slide-bg-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;}
+.slide-el{position:absolute;overflow:hidden;}
+.slide-shape{display:flex;flex-direction:column;justify-content:flex-start;padding:0.6cqw 0.9cqw;}
+.slide-shape-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;}
+.slide-tx{position:relative;z-index:1;width:100%;word-break:break-word;}
+.slide-pic img{display:block;width:100%;height:100%;object-fit:contain;}
+.slide-line{pointer-events:none;transform-origin:center;}
+.slide-flow{position:relative;z-index:2;padding:4% 5%;display:flex;flex-direction:column;gap:8px;height:100%;overflow:auto;}
+.slide-flow-block{width:100%;}
+.slide-p{margin:0.15em 0;line-height:1.35;}
+.slide-bullet{display:inline-block;margin-right:0.35em;}
+.slide-img{max-width:100%;max-height:360px;object-fit:contain;border-radius:4px;margin:8px 0;display:block;}
+.slide-tbl-wrap{overflow:auto;}
+.slide-tbl{width:100%;height:100%;border-collapse:collapse;font-size:12px;font-size:clamp(8px,1.4cqw,22px);}
+.slide-tbl td,.slide-tbl th{padding:0.45cqw 0.65cqw;border:1px solid rgba(148,163,184,0.35);vertical-align:middle;text-align:left;}
 .slide-notes{font-size:12px;color:var(--muted);padding:6px 10px;border-left:2px solid var(--line);}
-.slide-empty{margin:auto;color:var(--muted);}
+.slide-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);}
 .deck-note{text-align:center;font-size:12px;color:var(--muted);padding:8px 0;}
 a{color:var(--accent);text-decoration:underline;}
-table{width:100%;border-collapse:collapse;margin:8px 0;font-size:13px;}
-td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;}
 `

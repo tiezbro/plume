@@ -20,6 +20,7 @@ type htmlRenderState struct {
 	baseDir     string
 	rels        map[string]ooxmlRel
 	imgBytes    int
+	imgCache    map[string]string
 	out         strings.Builder
 	outputLimit int
 }
@@ -70,23 +71,39 @@ func parseOOXMLRels(za *zipArchive, relPath string) map[string]ooxmlRel {
 }
 
 func resolveSafeEmbeddedImage(st *htmlRenderState, relID string) string {
-	if relID == "" || st.imgBytes >= maxTotalInlineImgBytes {
+	return resolveSafeEmbeddedImageFrom(st, st.baseDir, st.rels, relID)
+}
+
+func resolveSafeEmbeddedImageFrom(st *htmlRenderState, baseDir string, rels map[string]ooxmlRel, relID string) string {
+	if st == nil || relID == "" || st.imgBytes >= maxTotalInlineImgBytes {
 		return ""
 	}
-	rel, ok := st.rels[relID]
+	rel, ok := rels[relID]
 	if !ok || rel.External {
 		// 严禁加载任何外链媒体资源。
 		return ""
 	}
-	entryPath := resolveOOXMLTarget(st.baseDir, rel.Target)
-	raw, err := st.za.readEntry(entryPath, maxInlineImageBytes)
-	if err != nil {
+	entryPath := resolveOOXMLTarget(baseDir, rel.Target)
+	if entryPath == "" {
 		return ""
 	}
-	uri, ok := inlineImageDataURI(entryPath, raw)
-	if !ok {
-		return ""
+	uri, cached := st.imgCache[entryPath]
+	if !cached {
+		raw, err := st.za.readEntry(entryPath, maxInlineImageBytes)
+		if err != nil {
+			return ""
+		}
+		var valid bool
+		uri, valid = inlineImageDataURI(entryPath, raw)
+		if !valid {
+			return ""
+		}
+		if st.imgCache == nil {
+			st.imgCache = make(map[string]string, 16)
+		}
+		st.imgCache[entryPath] = uri
 	}
+	// 即使命中编码缓存，仍按实际写入 HTML 的 data URI 长度扣减全局图片预算，防超限膨胀。
 	if st.imgBytes+len(uri) > maxTotalInlineImgBytes {
 		return ""
 	}
