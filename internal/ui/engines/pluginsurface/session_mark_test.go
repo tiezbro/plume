@@ -217,3 +217,44 @@ func TestSessionRowDecorationPriorityAndNoPillSpec(t *testing.T) {
 		t.Fatalf("session_mark update must alter fingerprint: %d", fp3)
 	}
 }
+
+func TestSetSurfacesWithChangeDetectsRailMeterAndNoopEmpty(t *testing.T) {
+	st := NewState(nil)
+
+	// 1. 空 -> 空：不得标记任何变更，避免无谓通知 DomainPlugins。
+	if ch := st.SetSurfacesWithChange(nil); ch.SessionMarkChanged || ch.StartPaneChanged || ch.AnySurfaceChanged {
+		t.Fatalf("empty -> empty must not report change, got %+v", ch)
+	}
+
+	// 2. 推送 rail_meter：不扰动 session_mark / start_pane，但必须标记 AnySurfaceChanged。
+	meterRev1 := Surface{
+		Owner: "com.plumeai.codex", Generation: "g1", SurfaceID: "codex-quota", Revision: 1,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotRailMeter,
+			ID:            "codex-quota",
+			Title:         "Codex CLI",
+			Nodes:         []uischema.Node{{Kind: uischema.NodeProgress, Label: "5h", Value: 80, Max: 100}},
+		},
+	}
+	ch1 := st.SetSurfacesWithChange([]Surface{meterRev1})
+	if ch1.SessionMarkChanged || ch1.StartPaneChanged || !ch1.AnySurfaceChanged {
+		t.Fatalf("rail_meter insert must set only AnySurfaceChanged, got %+v", ch1)
+	}
+
+	// 3. 更新 rail_meter 与清空：均必须标记 AnySurfaceChanged。
+	meterRev2 := meterRev1
+	meterRev2.Revision = 2
+	meterRev2.Document.Nodes = []uischema.Node{{Kind: uischema.NodeProgress, Label: "5h", Value: 55, Max: 100}}
+	ch2 := st.SetSurfacesWithChange([]Surface{meterRev2})
+	if ch2.SessionMarkChanged || ch2.StartPaneChanged || !ch2.AnySurfaceChanged {
+		t.Fatalf("rail_meter update must set only AnySurfaceChanged, got %+v", ch2)
+	}
+	chClear := st.SetSurfacesWithChange(nil)
+	if chClear.SessionMarkChanged || chClear.StartPaneChanged || !chClear.AnySurfaceChanged {
+		t.Fatalf("rail_meter clear must set only AnySurfaceChanged, got %+v", chClear)
+	}
+	if chIdle := st.SetSurfacesWithChange(nil); chIdle.AnySurfaceChanged {
+		t.Fatalf("subsequent empty -> empty must stay idle, got %+v", chIdle)
+	}
+}

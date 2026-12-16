@@ -63,6 +63,7 @@ func TestBuildEngineSystemPromptAppendOrderingAndPlanMode(t *testing.T) {
 		"Report back concisely",
 		"In-flight subagents (1 active)",
 		"/tmp/scratch/sess-top/plans",
+		"```choices",
 	} {
 		if !strings.Contains(topOut, want) {
 			t.Fatalf("SystemPromptAppend missing %q in:\n%s", want, topOut)
@@ -72,7 +73,7 @@ func TestBuildEngineSystemPromptAppendOrderingAndPlanMode(t *testing.T) {
 		t.Fatalf("PromptHookContext mismatch: %+v", subHook.seenCtx)
 	}
 
-	// 2. 子会话 + 默认语气：不重复拼接默认 friendly 语气，也不注入顶层 Plan 规划段。
+	// 2. 子会话 + 默认语气：不重复拼接默认 friendly 语气，也不注入顶层 Plan 规划段与 ```choices 选择卡协议。
 	childOut := turnengine.BuildSystemPromptAppend(ag, agent.TurnRequest{
 		SessionID: "sess-child",
 		Scope:     workspace.Scope{CWD: "/ws/app"},
@@ -88,6 +89,9 @@ func TestBuildEngineSystemPromptAppendOrderingAndPlanMode(t *testing.T) {
 	}
 	if strings.Contains(childOut, "/tmp/scratch/sess-child/plans") {
 		t.Fatalf("subsession must not include top-level Plan section: %s", childOut)
+	}
+	if strings.Contains(childOut, "```choices") {
+		t.Fatalf("subsession must not include top-level Choices section: %s", childOut)
 	}
 	if !subHook.seenCtx.IsChild || subHook.seenCtx.ParentID != "sess-top" {
 		t.Fatalf("child PromptHookContext mismatch: %+v", subHook.seenCtx)

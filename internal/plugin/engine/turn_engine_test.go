@@ -16,6 +16,7 @@ import (
 
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/prompt"
+	"plume/internal/core/agent/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
@@ -520,8 +521,20 @@ func TestExternalUserPresetFilteringAndDynamicMCPToolsPrompt(t *testing.T) {
 		SessionID: "sess-builtin-default",
 		Prompt:    agent.PromptConfig{Tone: prompt.ToneFriendly},
 	}, false)
-	if defaultOut != "" {
-		t.Fatalf("unmodified builtin preset + friendly tone must produce empty prompt append, got %q", defaultOut)
+	if defaultOut != strings.TrimSpace(workflow.ChoicesPrompt) {
+		t.Fatalf("unmodified builtin preset + friendly tone on top-level session must yield only ChoicesPrompt, got %q", defaultOut)
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  agent.PromptConfig
+	}{
+		{name: "subsession", cfg: agent.PromptConfig{Tone: prompt.ToneFriendly, IsSubsession: true}},
+		{name: "sidechat", cfg: agent.PromptConfig{Tone: prompt.ToneFriendly, IsSidechat: true}},
+		{name: "stewarded", cfg: agent.PromptConfig{Tone: prompt.ToneFriendly, IsStewarded: true}},
+	} {
+		if got := BuildSystemPromptAppend(k, agent.TurnRequest{SessionID: "sess-" + tc.name, Prompt: tc.cfg}, false); got != "" {
+			t.Fatalf("%s session with unmodified builtin preset + friendly tone must produce empty prompt append, got %q", tc.name, got)
+		}
 	}
 
 	customItem, err := presets.Save(prompt.SavePresetInput{

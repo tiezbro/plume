@@ -48,7 +48,7 @@ func ResolveEffectiveTurnReadOnly(ctx context.Context, store *session.Store, tur
 }
 
 // BuildSystemPromptAppend 按固定顺序收集外部引擎应遵循的宿主上下文增量：
-// 用户自建/覆写预设 + 自定义指令 + 非默认语气 -> 活跃 SessionPromptHook -> 顶层 Plan 规划指引。
+// 用户自建/覆写预设 + 自定义指令 + 非默认语气 -> 活跃 SessionPromptHook -> 顶层 Plan 规划指引 -> 顶层非代管决策选择卡指引。
 // 绝不将 Plume 未修改的内置默认预设系统提示词灌给外部执行引擎。
 func BuildSystemPromptAppend(turnAgent *agent.Kernel, req agent.TurnRequest, effReadOnly bool) string {
 	var parts []string
@@ -110,6 +110,13 @@ func BuildSystemPromptAppend(turnAgent *agent.Kernel, req agent.TurnRequest, eff
 		}
 		if planText := strings.TrimSpace(prompt.PlanModePrompt(plansDir)); planText != "" {
 			parts = append(parts, planText)
+		}
+	}
+	// 因为决策选择卡（```choices）渲染与点击发送对所有引擎通用，所以这里与内置 Harness 保持同一门控：
+	// 仅顶层非代管会话注入 ChoicesPrompt，子会话、侧边栏对话与代管会话不注入。
+	if isTopLevel && !req.Prompt.IsStewarded {
+		if choicesText := strings.TrimSpace(workflow.ChoicesPrompt); choicesText != "" {
+			parts = append(parts, choicesText)
 		}
 	}
 	if len(parts) == 0 {

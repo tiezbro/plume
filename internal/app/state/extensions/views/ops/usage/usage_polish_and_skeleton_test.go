@@ -303,3 +303,62 @@ func TestUsageInteractiveDonutBidirectionalHoverAndHeatmapPopover(t *testing.T) 
 
 	assertCleanReactive(t, tester)
 }
+
+func TestUsageReopenAfterHideSilentlyRefreshesReport(t *testing.T) {
+	type pendingCall struct {
+		req  queryRPCRequest
+		done func(json.RawMessage, error)
+	}
+	var calls []pendingCall
+	shownSig := ui.NewSignal(true)
+	view := pluginsurface.View{
+		PluginID:  "plume.usage",
+		SlotID:    "usage",
+		SurfaceID: "ext:plume.usage:usage",
+		MountSeq:  23,
+		Shown:     shownSig,
+		Call: func(method string, args json.RawMessage, done func(json.RawMessage, error)) {
+			if method != rpcMethodQuery {
+				return
+			}
+			var req queryRPCRequest
+			_ = json.Unmarshal(args, &req)
+			calls = append(calls, pendingCall{req: req, done: done})
+		},
+	}
+
+	tester, _, _ := mountUsageTester(t, view, Deps{}, 960, 1600)
+	defer tester.Close()
+	tester.Frame()
+	if len(calls) != 1 {
+		t.Fatalf("首屏期望触发 1 次查询，got=%d", len(calls))
+	}
+	firstRep := makeRichReport(calls[0].req.Filter)
+	firstRep.KPI.TotalTokens = 2800
+	calls[0].done(encodeQueryResponse(t, firstRep), nil)
+	tester.Frame()
+	if !tester.HasText("2.8K") {
+		t.Fatalf("首屏应展示 2.8K，texts=%v", tester.Texts())
+	}
+
+	// 关闭设置页隐藏视图后再重新打开（定时刷新保持关闭）：应静默重拉最新账本，不闪骨架并刷新 KPI。
+	shownSig.Set(false)
+	tester.Frame()
+	shownSig.Set(true)
+	tester.Frame()
+	if len(calls) != 2 {
+		t.Fatalf("重新切回使用统计页应静默触发重查，期望 calls=2，got=%d", len(calls))
+	}
+	if hasUsageStatusNode(tester) {
+		t.Fatal("重新切回使用统计页的静默刷新不得闪回骨架屏")
+	}
+
+	updatedRep := makeRichReport(calls[1].req.Filter)
+	updatedRep.KPI.TotalTokens = 9400
+	calls[1].done(encodeQueryResponse(t, updatedRep), nil)
+	tester.Frame()
+	if !tester.HasText("9.4K") {
+		t.Fatalf("重开静默刷新返回后 KPI 应更新为 9.4K，texts=%v", tester.Texts())
+	}
+	assertCleanReactive(t, tester)
+}
