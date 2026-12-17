@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestChatVisualSnapshots(t *testing.T) {
 		if themeMode == "dark" {
 			h.replaceTester(func() *ui.Tester { return ui.NewTesterWith(h.app.view, 1240, 760, ui.TesterOptions{Dark: true}) })
 		}
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		chatmodelmenu.ChooseModel(&h.app.App, &h.app.chat.modelmenu, 0)
 		flushSettle := func() {
 			h.tester.Frame()
@@ -302,7 +303,7 @@ func TestChatPhase1ReadOnlyShellStreamArgsAndRunningThinkingProgress(t *testing.
 	}
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 	s := seedTestSession(t, h, "思考与失败去重", []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "检查思考态和失败去重"}}, Timestamp: now - 10_000},
@@ -356,7 +357,7 @@ func TestChatPhase1ReadOnlyShellStreamArgsAndRunningThinkingProgress(t *testing.
 // 栏宽小于正文上限加两侧 48 时（旧做法里输入框固定左右 24 会和正文错开 12～24px）也一样。
 func TestChatTranscriptAndComposerAlignAtEveryColumnWidth(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 	// 回复要长到折行，文字框才铺满正文列，左右边就是正文列的左右边。
 	reply := strings.Repeat("这一段回复要足够长才能把正文列铺满，", 12)

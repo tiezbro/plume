@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	deskmedia "plume/internal/app/desktop/media"
+	"plume/internal/plugin/runtime/capext"
 )
 
 // ImageGenMediaSessionID 是未指定会话的图像生成结果默认归属媒体槽。
@@ -250,6 +251,27 @@ func (m PluginMediaStore) ResolveMediaFile(mediaRef string) (string, string, err
 		return "", "", os.ErrPermission
 	}
 	return m.resolveSegmentFile(refSID, fileName)
+}
+
+// ResolveAuthorizedDeviceMediaFile 先经 capext.ValidateClipboardMediaRef 校验跨会话授权与图片扩展名白名单，
+// 再解析为受控目录内的本地常规文件绝对路径。
+func (m PluginMediaStore) ResolveAuthorizedDeviceMediaFile(callerSID, mediaRef string) (string, error) {
+	canonicalRef, err := capext.ValidateClipboardMediaRef(callerSID, mediaRef)
+	if err != nil {
+		return "", err
+	}
+	absPath, _, err := m.ResolveMediaFile(canonicalRef)
+	return absPath, err
+}
+
+// ReadBoundedDeviceMediaBytes 在读盘前经 os.Stat 校验文件大小不超过 MaxPluginMediaBytes（16 MiB）后返回字节内容。
+func ReadBoundedDeviceMediaBytes(absPath string) ([]byte, error) {
+	if info, err := os.Stat(absPath); err != nil {
+		return nil, err
+	} else if info.Size() > MaxPluginMediaBytes {
+		return nil, errors.New("media object exceeds 16 MiB limit")
+	}
+	return os.ReadFile(absPath)
 }
 
 func (m PluginMediaStore) resolveSegmentFile(targetSID, fileName string) (string, string, error) {

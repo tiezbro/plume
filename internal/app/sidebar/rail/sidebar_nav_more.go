@@ -374,7 +374,7 @@ func (a *view) prepareNavActivation() {
 	win.CloseTransientPopovers()
 	a.sessionList.Shortcuts.ExitAllEditModes()
 	a.closeSettings()
-	win.CmdK.Open, a.skinStudio.DialogOpen = false, false
+	win.CmdK.Open = false
 	win.SyncCmdKSignals()
 }
 

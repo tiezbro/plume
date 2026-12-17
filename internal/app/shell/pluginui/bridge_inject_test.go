@@ -100,6 +100,22 @@ func TestBuildPaletteCSSAndUIPrimitivesSkeletonTokens(t *testing.T) {
 	if !strings.Contains(lightCSS, "--plume-surface-card: #ffffff;") {
 		t.Fatalf("浅色 BuildPaletteCSS 的 --plume-surface-card 必须精确对齐设置页卡片 #ffffff:\n%s", lightCSS)
 	}
+	mintSkinPal := theme.ApplySkin(theme.Compute(false, s.Hex("#0c875d"), 0.6), theme.SkinOverride{
+		Key:      "light-mint",
+		Dark:     false,
+		Shell:    s.Hex("#f6fbf8"),
+		Sidebar:  s.Hex("#eef7f1"),
+		Card:     s.Hex("#edf6f0"),
+		LineSoft: s.Hex("#dcece2"),
+		Accent:   s.Hex("#0c875d"),
+	})
+	mintCSS := BuildPaletteCSS(mintSkinPal)
+	if !strings.Contains(mintCSS, "--plume-settings-bg: #f6fbf8;") {
+		t.Fatalf("浅色皮肤 BuildPaletteCSS 的 --plume-settings-bg 必须跟随皮肤 Shell #f6fbf8:\n%s", mintCSS)
+	}
+	if !strings.Contains(mintCSS, "--plume-surface-card: #edf6f0;") {
+		t.Fatalf("浅色皮肤 BuildPaletteCSS 的 --plume-surface-card 必须跟随皮肤 Card #edf6f0:\n%s", mintCSS)
+	}
 	if lightCSS == darkCSS {
 		t.Fatal("浅色与深色 BuildPaletteCSS 骨架屏语义色应随 DarkMix 独立计算")
 	}

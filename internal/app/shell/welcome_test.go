@@ -3,6 +3,7 @@ package shell
 import (
 	"image/color"
 	"math"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestWelcomeGreetingPromptLocalizedByTimeOfDay(t *testing.T) {
 
 func TestWelcomeMinimalLayoutLogoAndBottomComposer(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	// 已移除旧副标题、4 个快捷建议按钮、输入框顶部「聊天」条与底栏「计划」按钮。
@@ -226,7 +227,7 @@ func TestWelcomeMinimalLayoutLogoAndBottomComposer(t *testing.T) {
 
 func TestWelcomeSendAndReturnToNewChat(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "off"
 	h.settle()
 
@@ -286,7 +287,7 @@ func TestWelcomeSendAndReturnToNewChat(t *testing.T) {
 
 func TestWelcomeScrollAndReduceMotion(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.SetPreferences(ui.Preferences{ReduceMotion: true})
 	// 很矮的窗口 + 多行草稿：欢迎页可滚动，滚到底部发送按钮完整可见。
 	h.tester.Resize(1000, 320)
@@ -318,7 +319,7 @@ func TestWelcomeScrollAndReduceMotion(t *testing.T) {
 
 func TestComposerInteractiveStatesAndPopovers(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	// 1. 空草稿时正圆发送按钮为柔和灰禁用态；输入草稿后转为高对比实心深色可发态。
@@ -416,7 +417,7 @@ func colorDiff(a, b color.RGBA) int {
 
 func TestWelcomeExternalWelcomeLineSlotAndToggle(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	// 1. 未安装任何占用 welcome_line 的外部插件时，欢迎页保持极简空白且不冒出旧副标题。
@@ -502,7 +503,7 @@ func TestWelcomeComposerFirstFrameNoVerticalJump(t *testing.T) {
 		t.Helper()
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			h.app.setGateway(testGateway)
+			setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 			h.app.Prefs.Theme = string(mygo.ThemeDark)
 			h.app.Prefs.ReduceMotion = reduceMotion
 

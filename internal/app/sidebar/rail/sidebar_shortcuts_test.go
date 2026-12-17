@@ -382,14 +382,19 @@ func TestSidebarShortcutsNarrowWindowAutoClosesDrawer(t *testing.T) {
 	assertCleanRailSignals(t, tester)
 }
 
-func TestSidebarFooterToolsNotifySkinAndNoDuplicateUpdate(t *testing.T) {
-	skinHits := 0
+func TestSidebarFooterToolsNotifyPluginSlotAndNoDuplicateUpdate(t *testing.T) {
+	slotHits := 0
 	a := &state.App{SidebarOpen: true}
 	a.Host.Upd.Status = state.UpdateReady
 	a.Host.Upd.Version = "2.5.0"
 	h := &Host{
-		Sessions:                &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
-		OpenSkinStudio:          func() { skinHits++ },
+		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: PluginSlotsHost{
+			BuildFooterPluginButtons: func(keyPrefix string) {
+				btn := ui.ButtonBase().Key(keyPrefix+"footer-plugin-demo").Style(s.Width(30), s.Height(30)).Label("插件外观")
+				btn.OnClick(func() { slotHits++ })
+			},
+		},
 		UnreadNotificationCount: func() int { return 2 },
 	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
@@ -406,20 +411,14 @@ func TestSidebarFooterToolsNotifySkinAndNoDuplicateUpdate(t *testing.T) {
 	tester.Frame()
 
 	m := locales.In("zh-Hans")
-	skinRect, ok := tester.Find(m.SkinStudioTitle())
-	if !ok {
-		t.Fatal("左下角底栏应包含换肤工坊图标按钮")
+	if _, ok := tester.Find("插件外观"); !ok {
+		t.Fatal("左下角底栏右侧插槽应渲染外部插件注入的图标按钮")
 	}
-	tester.MoveTo(ui.Point{X: skinRect.X + skinRect.W/2, Y: skinRect.Y + skinRect.H/2})
-	tester.Frame()
-	if !a.SkinStudio.RailHovered {
-		t.Fatal("悬停左下角换肤工坊按钮应置位 SkinStudio.RailHovered 以触发快捷换肤浮层")
+	if err := tester.Click("插件外观"); err != nil {
+		t.Fatalf("点击左下角插件插槽按钮失败: %v", err)
 	}
-	if err := tester.Click(m.SkinStudioTitle()); err != nil {
-		t.Fatalf("点击左下角换肤工坊按钮失败: %v", err)
-	}
-	if skinHits != 1 {
-		t.Fatalf("点击换肤工坊按钮应触发 OpenSkinStudio，实际=%d", skinHits)
+	if slotHits != 1 {
+		t.Fatalf("点击插件底栏插槽按钮应触发回调，实际=%d", slotHits)
 	}
 
 	if err := tester.Click(m.RailNotifications()); err != nil {

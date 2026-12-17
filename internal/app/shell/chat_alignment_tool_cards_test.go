@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"math"
 	"os"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ import (
 
 func TestToolOutputCopyButtonClearsScrollbarAndReadWraps(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 
 	// 1. 准备超长命令输出（触发 300px 竖向滚动条）与带超长行的 read 文件输出。
@@ -209,7 +210,7 @@ func TestToolOutputCopyButtonClearsScrollbarAndReadWraps(t *testing.T) {
 func TestToolCallDetailHasNoBackgroundFill(t *testing.T) {
 	runCase := func(t *testing.T, themeMode string, dark bool) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		h.app.Prefs.Theme = themeMode
 		h.tester.SetDark(dark)
 		h.tester.Resize(1240, 860)
@@ -451,7 +452,7 @@ func TestToolCallLabelAlignsLegacyPlume(t *testing.T) {
 
 	// 端到端 UI 验证：工具组展开行与单独一次调用均直接显示 description，不带「运行」前缀。
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 	bashDesc2, _ := json.Marshal(map[string]any{
 		"command":     "sed -n '1,60p' chat_tools.go",

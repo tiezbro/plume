@@ -16,6 +16,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -769,7 +770,7 @@ func (p *perfPTYConn) Close() error {
 func setupPerfFullShellEnv(t *testing.T) (*harness, *pluginruntime.Runtime) {
 	t.Helper()
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "on"
 
 	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
@@ -783,13 +784,13 @@ func setupPerfFullShellEnv(t *testing.T) (*harness, *pluginruntime.Runtime) {
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
-		t.Fatalf("initPluginUIManager failed: %v", err)
-	}
-	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+	if err := h.app.bootstrapBuiltinPlugins(pluginRT, h.app.DataDir); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
 	}
-	unreg := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	unreg, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unreg)
 
 	h.tester.SetLocale("zh-Hans")
@@ -877,7 +878,7 @@ func TestBuiltinViewsPerfT10(t *testing.T) {
 // 场景 1：1,000 项列表连续滚动（高负载 30s×3 轮）。
 func benchScroll1000Items(t *testing.T, cfg perfBenchConfig) perfScenarioReport {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = true
 	h.tester.Resize(1440, 900)
 	h.tester.SetLocale("zh-Hans")
@@ -1156,7 +1157,7 @@ func benchGallery1000ThumbsZoom(t *testing.T, cfg perfBenchConfig) perfScenarioR
 
 	v := pluginsurface.View{
 		PluginID:  opsimage.PluginID,
-		SlotID:    imageGallerySlotID,
+		SlotID:    "gallery",
 		SurfaceID: "ext:plume.image:gallery",
 		WindowID:  "main",
 		Call: func(method string, args json.RawMessage, done func(json.RawMessage, error)) {
@@ -1346,7 +1347,7 @@ func benchGallery1000ThumbsZoom(t *testing.T, cfg perfBenchConfig) perfScenarioR
 // 场景 4：1,000 张工具卡中单卡变更（常规 5–10s ≥ 600 帧 × 3 轮）。
 func benchToolcards1000SingleUpdate(t *testing.T, cfg perfBenchConfig) perfScenarioReport {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.tester.Resize(1440, 900)
 	h.tester.SetLocale("zh-Hans")
@@ -1646,7 +1647,7 @@ func benchPRDiff200FilesLazy(t *testing.T, cfg perfBenchConfig) perfScenarioRepo
 // 场景 6：子对话流式更新（常规 5–10s ≥ 600 帧 × 3 轮）。
 func benchSubsessionStreamingUpdate(t *testing.T, cfg perfBenchConfig) perfScenarioReport {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Resize(1240, 760)
 	h.tester.SetLocale("zh-Hans")
 
@@ -2516,7 +2517,7 @@ func TestBuiltinViewsMemoryAndResourceReclaim(t *testing.T) {
 					viewworktree.BuildChip(makeTrackedView(vcsworktree.PluginID, vcsworktree.ComposerChipSlotID, fmt.Sprintf("t11-wt-%d", r), r), viewworktree.Deps{})
 					viewscheduled.BuildPage(makeTrackedView(scheduledplugin.PluginID, scheduledplugin.RailPageID, fmt.Sprintf("t11-sched-%d", r), r))
 					viewspr.BuildPage(makeTrackedView(vcspr.PluginID, vcspr.RailPageID, fmt.Sprintf("t11-pr-%d", r), r), viewspr.Deps{})
-					viewsimage.BuildGallery(makeTrackedView(opsimage.PluginID, imageGallerySlotID, fmt.Sprintf("t11-img-%d", r), r), viewsimage.Deps{})
+					viewsimage.BuildGallery(makeTrackedView(opsimage.PluginID, "gallery", fmt.Sprintf("t11-img-%d", r), r), viewsimage.Deps{})
 					viewspreview.BuildPanel(makeTrackedView(webpreview.PluginID, webpreview.PanelSlotID, fmt.Sprintf("t11-pv-%d", r), r), viewspreview.Deps{
 						BuildViewport:    func(string) {},
 						WebViewAvailable: func() bool { return true },
@@ -2801,7 +2802,7 @@ func TestBuiltinViewsMemoryAndResourceReclaim(t *testing.T) {
 		activeNative := len(h.app.pluginUIMgr.ActiveNativeSurfaces(""))
 		totalWeb, _, _ := h.app.pluginUIMgr.ActiveCounts()
 		webBindings := totalWeb
-		if webSvc := h.app.webHost.Load(); webSvc != nil {
+		if webSvc := h.app.web.Service(); webSvc != nil {
 			ps := webSvc.PoolStats()
 			webBindings += ps.ActiveChatCards + ps.ActivePanels
 			if bm := webSvc.BrowserManager(); bm != nil {
@@ -2811,7 +2812,7 @@ func TestBuiltinViewsMemoryAndResourceReclaim(t *testing.T) {
 
 		ptyReaders := countActivePTYRelayGoroutines()
 		sshApprovalLeases := 0
-		if sshSvc := h.app.sshHost.Load(); sshSvc != nil {
+		if sshSvc := h.app.ssh.Service(); sshSvc != nil {
 			ptyReaders += len(sshSvc.Pool().ListSnapshots())
 			sshApprovalLeases = len(sshSvc.ApprovalEventLeases())
 		}

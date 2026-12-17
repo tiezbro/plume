@@ -3,6 +3,7 @@ package shell
 
 import (
 	"context"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 
@@ -206,7 +207,7 @@ func TestSplitPaneChildPaneAnchorModelAndThinkingWriteDoesNotPolluteMainSession(
 
 func TestSplitPaneModelForSessionWithoutExplicitModelDoesNotLeakActiveModelIdx(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.Model = ""
 	h.app.Gateway.DefaultModel = "company/a" // Models[0]
 
@@ -231,7 +232,7 @@ func TestSplitPaneModelForSessionWithoutExplicitModelDoesNotLeakActiveModelIdx(t
 func TestSplitPaneConfirmModelSwitchResendDoesNotCorruptOtherActivePaneModelIdx(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	s1, err := h.store.Create(ctx)
 	if err != nil {

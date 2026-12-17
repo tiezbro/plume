@@ -107,6 +107,22 @@ func ApplySkin(base Palette, skin SkinOverride) Palette {
 	if skin.LineFloat.A == 0 {
 		out.LineFloat = out.Ink.Alpha(0.12)
 	}
+	// 皮肤模式下设置页壳层、导航栏与分组卡片统一跟随皮肤色板，避免浅色皮肤退回默认冷灰白。
+	out.SettingsBg = out.Shell
+	out.SettingsNav = out.Sidebar
+	out.SettingsCard = out.Card
+	out.SettingsBorder = out.LineSoft
+	out.SettingsCardBorder = out.LineSoft
+	out.SettingsNavHover = out.CardHover
+	if skin.Dark {
+		out.SettingsNavActive = out.CardHover
+	} else if out.Shell != out.Sidebar {
+		out.SettingsNavActive = out.Shell
+	} else if out.Float != out.Sidebar {
+		out.SettingsNavActive = out.Float
+	} else {
+		out.SettingsNavActive = out.CardHover
+	}
 	if skin.Dark {
 		out.BubbleUserBg = out.Shell.Mix(out.Ink, 0.05)
 		out.ComposerTray = out.Ink.Alpha(0.06)

@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/shell/appearancehost"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit/pane"
 )
@@ -17,11 +18,18 @@ import (
 func TestBackdropLayerPrecedesForegroundAndSplitsPerPane(t *testing.T) {
 	h := newHarness(t)
 
-	// 1. 像素级真渲染验证：将 new_chat 背景层涂成纯红，若背景层错挂在前景之后会盖住欢迎页深色/白色控件；
-	// 正确前置到底层后，输入框卡片（白色/卡片底色）中心像素保持卡片色而非被纯红盖掉。
+	if h.app.chat.transcript.BuildBackdropLayer == nil || h.app.desktop.windows.BuildBackdropLayer == nil {
+		t.Fatal("chat.transcript 与 desktop.windows 的 BuildBackdropLayer 必须已绑定到 appearancehost.BuildBackdropLayer")
+	}
+
+	// 1. 像素级真渲染验证：启用外圈磨砂层走真实 appearancehost.BuildBackdropLayer("outer")，
+	// 并将 new_chat 背景层涂成纯红；若背景层错挂在前景之后会盖住欢迎页控件，
+	// 正确前置到底层后，输入框卡片中心像素保持卡片色而非被纯红盖掉。
+	h.app.Prefs.Grain = "grain"
 	var scopes []string
-	h.app.buildBackdropLayer = func(scope string) {
+	h.app.chat.transcript.BuildBackdropLayer = func(scope string) {
 		scopes = append(scopes, scope)
+		appearancehost.BuildBackdropLayer(&h.app.App, &h.app.appearanceHost, scope)
 		if scope == "new_chat" {
 			ui.Box().Key("spy-backdrop-"+scope).Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.Background(s.RGB(230, 30, 30))).IgnoreInput(true)
 		}
@@ -35,8 +43,8 @@ func TestBackdropLayerPrecedesForegroundAndSplitsPerPane(t *testing.T) {
 	})
 	h.settle()
 
-	if len(scopes) < 2 || scopes[0] != "outer" || scopes[1] != "new_chat" {
-		t.Fatalf("期望先挂 outer 再挂 new_chat，实际调用顺序=%v", scopes)
+	if len(scopes) < 1 || scopes[0] != "new_chat" {
+		t.Fatalf("期望首帧对话区挂 new_chat 背景层，实际调用顺序=%v", scopes)
 	}
 	inputRect, ok := h.tester.Find("消息")
 	if !ok || inputRect.W <= 0 || inputRect.H <= 0 {
@@ -52,8 +60,9 @@ func TestBackdropLayerPrecedesForegroundAndSplitsPerPane(t *testing.T) {
 
 	// 2. 双分屏按单窗格独立判定作用域：左屏空会话 -> new_chat，右屏有消息 -> in_chat。
 	scopes = nil
-	h.app.buildBackdropLayer = func(scope string) {
+	h.app.chat.transcript.BuildBackdropLayer = func(scope string) {
 		scopes = append(scopes, scope)
+		appearancehost.BuildBackdropLayer(&h.app.App, &h.app.appearanceHost, scope)
 	}
 	h.app.CurrentID = "empty-sess"
 	h.app.Views["empty-sess"] = &state.SessionView{Id: "empty-sess"}

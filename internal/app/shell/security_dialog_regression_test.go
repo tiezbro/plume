@@ -4,6 +4,7 @@ package shell
 import (
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	"strings"
 	"testing"
@@ -121,7 +122,7 @@ func TestPhase1ReviewStorageAndArchivedBatchConfirmDialogs(t *testing.T) {
 
 func TestPhase1ReviewModelSwitchResendPreservesImageAndNoDuplicate(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	s := seedTestSession(t, h, "重发测试", []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.Content{
 			{Type: "text", Text: "分析这张截图"},

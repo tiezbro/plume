@@ -22,20 +22,20 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// settingsCanvasColor 返回与设置弹窗右侧画布（settings.go）像素级一致的连续明暗混合底色，
-// 浅色为 #fafbfc，深色平滑过渡至 p.Shell，消除隔离 WebView 与设置页之间的白色矩形边界。
+// settingsCanvasColor 返回与设置弹窗右侧画布（settings.go）像素级一致的底色，
+// 默认浅色为 #fafbfc，深色、皮肤与自定义基底色平滑跟随 Palette.SettingsBg，消除隔离 WebView 与设置页之间的边界割裂。
 func settingsCanvasColor(p theme.Palette) s.Color {
-	return s.RGB(250, 251, 252).Mix(p.Shell, p.DarkMix)
+	return p.SettingsBg
 }
 
-// surfaceCardColor 返回与设置页原生卡片（table/section.go）一致的连续明暗混合卡片底色。
+// surfaceCardColor 返回与设置页原生卡片（table/section.go）一致的卡片底色。
 func surfaceCardColor(p theme.Palette) s.Color {
-	return s.RGB(255, 255, 255).Mix(p.Card, p.DarkMix)
+	return p.SettingsCard
 }
 
 // surfaceBorderColor 返回与设置页原生卡片一致的柔和低对比度细边框色。
 func surfaceBorderColor(p theme.Palette) s.Color {
-	return s.RGBA(15, 23, 42, 0.055).Mix(p.LineSoft, p.DarkMix)
+	return p.SettingsCardBorder
 }
 
 func surfaceBgColorForSlot(slot uischema.SlotKind, shellBg, settingsBg string) string {

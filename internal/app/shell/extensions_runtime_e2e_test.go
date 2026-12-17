@@ -3,6 +3,7 @@ package shell
 import (
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestPhase6EndToEndWiring(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	bundle := h.app.RT.Ext.ExtBundle

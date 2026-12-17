@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -29,7 +30,7 @@ import (
 // 3) HostActionDraftInSession 支持通过 attachMediaRefs 将截屏 media:// 附件插入当前会话草稿。
 func TestExternalComposerIconButtonDynamicSettingsNavAndMediaDraft(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.PermissionMode = string(agent.PermissionFull)
 
 	gestureMgr := pluginui.NewManager(pluginui.ManagerConfig{})
@@ -163,13 +164,30 @@ func TestExternalComposerIconButtonDynamicSettingsNavAndMediaDraft(t *testing.T)
 		t.Fatalf("save capture media failed: %v", err)
 	}
 	h.app.Settings.SettingsOpen = false
-	h.app.handleDraftInSessionHostAction("", "", uischema.HostAction{
-		Kind: uischema.HostActionDraftInSession,
-		Payload: map[string]any{
-			"append":          true,
-			"attachMediaRefs": []any{mediaRef},
-		},
+	actErrCh := make(chan error, 1)
+	go func() {
+		_, actErr := h.app.actions.Handle(context.Background(), "com.plumeai.screenshot", uischema.HostAction{
+			Kind:         uischema.HostActionDraftInSession,
+			GestureToken: gotAction.GestureToken,
+			Payload: map[string]any{
+				"append":          true,
+				"attachMediaRefs": []any{mediaRef},
+			},
+		})
+		actErrCh <- actErr
+	}()
+	var draftErr error
+	h.applyUntil("HostActionDraftInSession 插入截屏图片附件", func() bool {
+		select {
+		case draftErr = <-actErrCh:
+			return true
+		default:
+			return false
+		}
 	})
+	if draftErr != nil {
+		t.Fatalf("HostActionDraftInSession 失败: %v", draftErr)
+	}
 	if len(h.app.Composer.Attachments) != 1 {
 		t.Fatalf("attachMediaRefs 应插入 1 个图片附件到当前输入框，got=%d", len(h.app.Composer.Attachments))
 	}

@@ -3,6 +3,7 @@ package shell
 
 import (
 	"context"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,7 +58,7 @@ func (m *steerBoundaryModel) StreamWithOptions(_ context.Context, history []llm.
 
 func TestPhase3CSteerBoundaryPromotionTranscriptAndColdUnsteer(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	bm := &steerBoundaryModel{
 		step1Entered: make(chan struct{}),
@@ -176,7 +177,7 @@ func TestPhase3CSteerSingleFooterQueueInvariantAndLastNilResumeRow(t *testing.T)
 
 	// 2. prependToQueue 维护队首 [0, steeredCount) 不变量，且 persistQueueItem 回写不覆写 Steered。
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	s, err := h.store.Create(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +216,7 @@ func TestPhase3CSteerSingleFooterQueueInvariantAndLastNilResumeRow(t *testing.T)
 
 	// 3. 末条是用户消息（last==nil）且带持久化 LastStop 时，真渲染必须绘制 ResumeRow 而非空白。
 	h2 := newHarness(t)
-	h2.app.setGateway(testGateway)
+	setproviders.SetGateway(&h2.app.App, &h2.app.settings.providers, testGateway)
 	sStop, err := h2.store.Create(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +240,7 @@ func TestPhase3CSteerSingleFooterQueueInvariantAndLastNilResumeRow(t *testing.T)
 
 func TestPhase3CSteeredQueueClearedOnStopAndTurnEndNoDuplicateSend(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	blockCh := make(chan struct{})
 	enteredCh := make(chan struct{})
 	var callCount atomic.Int32
@@ -320,7 +321,7 @@ func (m *blockOnceModel) StreamWithOptions(ctx context.Context, _ []llm.Message,
 
 func TestPhase3CIdleCompactionHotCacheForkAndPreemptCancel(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	ctx := context.Background()
 	s, err := h.store.Create(ctx)
 	if err != nil {
@@ -479,7 +480,7 @@ func (m *sendNowInterruptCaptureModel) StreamWithOptions(ctx context.Context, hi
 
 func TestSendNowInterruptInjectsPrevAndRedirectContext(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	ctx := context.Background()
 	s1, err := h.store.Create(ctx)
 	if err != nil {
@@ -548,7 +549,7 @@ func TestSendNowInterruptInjectsPrevAndRedirectContext(t *testing.T) {
 
 func TestIdleCompactionUsesPricingTierThreshold(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	ctx := context.Background()
 	s1, err := h.store.Create(ctx)
 	if err != nil {

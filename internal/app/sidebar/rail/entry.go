@@ -46,12 +46,13 @@ const (
 
 // PluginSlotsHost 定义侧栏与活动栏访问插件页面、自定义侧栏、行角标、点击拦截与环形指标所需的最小槽位回调。
 type PluginSlotsHost struct {
-	RailPages             func(m locales.Messages) []stateplugins.RailPageSpec
-	HasRailPageSidebar    func(pageID string) bool
-	BuildRailPageSidebar  func(m locales.Messages, req stateplugins.PageSidebarReq)
-	SidebarBadges         func(req stateplugins.SidebarSessionReq, m locales.Messages) []stateplugins.SidebarBadge
-	InterceptSidebarClick func(sessionID string, mods ui.Modifiers) bool
-	RailMeters            func() []stateplugins.RailMeterItem
+	RailPages                func(m locales.Messages) []stateplugins.RailPageSpec
+	HasRailPageSidebar       func(pageID string) bool
+	BuildRailPageSidebar     func(m locales.Messages, req stateplugins.PageSidebarReq)
+	SidebarBadges            func(req stateplugins.SidebarSessionReq, m locales.Messages) []stateplugins.SidebarBadge
+	InterceptSidebarClick    func(sessionID string, mods ui.Modifiers) bool
+	RailMeters               func() []stateplugins.RailMeterItem
+	BuildFooterPluginButtons func(keyPrefix string)
 }
 
 // Host 定义侧栏外壳、顶部自定义快捷区、底栏工具与顶行导航区所需的最小跨大域回调与子 Host。
@@ -66,7 +67,6 @@ type Host struct {
 	IsSessionHighlightedInSidebar func(sessionID string) bool
 	OpenPluginSettings            func(pluginID string)
 	OpenSession                   func(sessionID string)
-	OpenSkinStudio                func()
 	SessionWorktreeMark           func(sessionID string) (branch string, detached bool, conflict bool, ok bool)
 	StepHistory                   func(delta int)
 	ToggleCmdK                    func()
@@ -90,7 +90,7 @@ func (h *Host) metersHostFor(a *state.App) *railmeters.Host {
 			if a.Host.IsWindowFocused != nil && !a.Host.IsWindowFocused() {
 				return true
 			}
-			return a.Settings.SettingsOpen || a.SkinStudio.DialogOpen || win.CmdK.Open ||
+			return a.Settings.SettingsOpen || win.CmdK.Open ||
 				win.Lightbox.Active != nil || win.NotifyOpen || a.SessionList.Menu != nil ||
 				a.Workspace.ProjectMenu != nil || a.SessionList.ProjectSortMenuOpen ||
 				win.HasAnyPanePopoverOpen() || (a.Host.IsPanelAddMenuOpen != nil && a.Host.IsPanelAddMenuOpen())
@@ -109,7 +109,6 @@ type view struct {
 	agentRuntime            *state.AgentRuntimeState
 	pluginSurfaces          *pluginsurface.State
 	settings                *state.SettingsUIState
-	skinStudio              *state.SkinStudioState
 	workspace               *state.WorkspaceUIState
 	sidebarResizer          *kit.EdgeResizerState
 	sidebarOpen             *bool
@@ -180,7 +179,6 @@ func newView(a *state.App, h *Host) *view {
 		agentRuntime:            &a.AgentRuntime,
 		pluginSurfaces:          a.PluginSurfaces,
 		settings:                &a.Settings,
-		skinStudio:              &a.SkinStudio,
 		workspace:               &a.Workspace,
 		sidebarResizer:          &a.SidebarResizer,
 		sidebarOpen:             &a.SidebarOpen,

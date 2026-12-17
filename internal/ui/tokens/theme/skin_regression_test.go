@@ -91,3 +91,60 @@ func TestApplyContextWithFontUpdatesAllCustomChannels(t *testing.T) {
 			applied, next.CardHover, next.Elevated, next.Line, next.InkMuted, next.OnAccent)
 	}
 }
+
+func TestSettingsSurfaceTokensFollowLightSkinAndCustomColors(t *testing.T) {
+	// 1. 默认浅色保持 Airy Light 像素基线（#fafbfc / #f3f4f7 / #ffffff）。
+	defLight := Compute(false, AccentBlue, 0.6)
+	if defLight.SettingsBg != s.RGB(250, 251, 252) ||
+		defLight.SettingsNav != s.RGB(243, 244, 247) ||
+		defLight.SettingsCard != s.RGB(255, 255, 255) {
+		t.Fatalf("默认浅色设置表面色偏离基线：bg=%+v nav=%+v card=%+v", defLight.SettingsBg, defLight.SettingsNav, defLight.SettingsCard)
+	}
+
+	// 2. 浅色皮肤（如 Mint Morning）必须将设置页画布、左导航与卡片跟随皮肤色值，不能停留在默认浅色。
+	mint := SkinOverride{
+		Key:      "light-mint",
+		Dark:     false,
+		Shell:    s.Hex("#F6FBF8"),
+		Sidebar:  s.Hex("#EEF7F1"),
+		Card:     s.Hex("#EDF6F0"),
+		Float:    s.Hex("#FFFFFF"),
+		LineSoft: s.Hex("#DCECE2"),
+		Accent:   s.Hex("#0C875D"),
+	}
+	mintPal := ApplySkin(Compute(false, mint.Accent, 0.6), mint)
+	if mintPal.SettingsBg != mint.Shell ||
+		mintPal.SettingsNav != mint.Sidebar ||
+		mintPal.SettingsCard != mint.Card ||
+		mintPal.SettingsBorder != mint.LineSoft ||
+		mintPal.SettingsCardBorder != mint.LineSoft ||
+		mintPal.SettingsNavActive != mint.Shell {
+		t.Fatalf("浅色皮肤设置表面未跟随皮肤色板：got=(bg=%+v nav=%+v active=%+v card=%+v border=%+v)",
+			mintPal.SettingsBg, mintPal.SettingsNav, mintPal.SettingsNavActive, mintPal.SettingsCard, mintPal.SettingsBorder)
+	}
+
+	// 3. 当浅色皮肤的 Shell 与 Sidebar 同色时，导航选中态应回退到 Float 或 CardHover 保持可区分。
+	flat := mint
+	flat.Sidebar = flat.Shell
+	flatPal := ApplySkin(Compute(false, flat.Accent, 0.6), flat)
+	if flatPal.SettingsNavActive == flatPal.SettingsNav {
+		t.Fatalf("同底浅色皮肤的导航选中态应与导航栏区分：active=%+v nav=%+v", flatPal.SettingsNavActive, flatPal.SettingsNav)
+	}
+
+	// 4. Oklab 过渡中段应连续插值，不在过渡末帧突变。
+	mid := Mix(defLight, mintPal, 0.5)
+	if mid.SettingsBg == defLight.SettingsBg || mid.SettingsBg == mintPal.SettingsBg {
+		t.Fatalf("默认浅色到浅色皮肤过渡中段 SettingsBg 应连续插值：mid=%+v", mid.SettingsBg)
+	}
+
+	// 5. 自定义浅色基底色应同步更新设置表面；仅自定义深色基底时浅色模式仍保持默认浅色表面。
+	customLight := ComputeWithColors(false, AccentBlue, 0.6, BaseColors{LightBg: s.Hex("#F8F4EC"), LightFg: s.Hex("#2C2A29")})
+	if customLight.SettingsBg != s.Hex("#F8F4EC") || customLight.SettingsNav != customLight.Sidebar || customLight.SettingsCard != customLight.Card {
+		t.Fatalf("自定义浅色基底未应用到设置表面：bg=%+v nav=%+v card=%+v", customLight.SettingsBg, customLight.SettingsNav, customLight.SettingsCard)
+	}
+	darkOnlyCustom := ComputeWithColors(false, AccentBlue, 0.6, BaseColors{DarkBg: s.Hex("#121614")})
+	if darkOnlyCustom.SettingsBg != defLight.SettingsBg || darkOnlyCustom.SettingsCard != defLight.SettingsCard {
+		t.Fatalf("仅自定义深色基底不应改动浅色模式默认设置表面：got=(%+v,%+v) want=(%+v,%+v)",
+			darkOnlyCustom.SettingsBg, darkOnlyCustom.SettingsCard, defLight.SettingsBg, defLight.SettingsCard)
+	}
+}

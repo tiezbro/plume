@@ -100,3 +100,64 @@ func TestPluginMediaStoreSessionNamespaceSecurityAndRange(t *testing.T) {
 		t.Fatal("expected > 16 MiB file ReadRange to fail")
 	}
 }
+
+func TestResolveAuthorizedDeviceMediaFileAndBoundedRead(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store := PluginMediaStore{DataDir: dataDir}
+
+	pngPayload := []byte("\x89PNG\r\n\x1a\nfake-image-payload")
+	ownRef, err := store.Save(ctx, "sess-a", "image/png", pngPayload)
+	if err != nil {
+		t.Fatalf("Save own png: %v", err)
+	}
+	otherRef, err := store.Save(ctx, "sess-b", "image/png", pngPayload)
+	if err != nil {
+		t.Fatalf("Save other png: %v", err)
+	}
+	txtRef, err := store.Save(ctx, "sess-a", "text/plain", []byte("plain text"))
+	if err != nil {
+		t.Fatalf("Save own txt: %v", err)
+	}
+	genRef, err := store.Save(ctx, ImageGenMediaSessionID, "image/png", pngPayload)
+	if err != nil {
+		t.Fatalf("Save _imagegen png: %v", err)
+	}
+
+	// 1. 本会话与共享 _imagegen 图片引用均允许解析并有界读取。
+	for _, ref := range []string{ownRef, genRef} {
+		absPath, err := store.ResolveAuthorizedDeviceMediaFile("sess-a", ref)
+		if err != nil {
+			t.Fatalf("ResolveAuthorizedDeviceMediaFile(%q) failed: %v", ref, err)
+		}
+		got, err := ReadBoundedDeviceMediaBytes(absPath)
+		if err != nil || !bytes.Equal(got, pngPayload) {
+			t.Fatalf("ReadBoundedDeviceMediaBytes(%q) mismatch: len=%d err=%v", absPath, len(got), err)
+		}
+	}
+
+	// 2. 跨会话、非图片扩展名与路径穿越引用均必须拒绝。
+	for _, bad := range []string{otherRef, txtRef, "media://sess-a/../escape.png", "file:///etc/passwd"} {
+		if _, err := store.ResolveAuthorizedDeviceMediaFile("sess-a", bad); err == nil {
+			t.Fatalf("expected ResolveAuthorizedDeviceMediaFile to reject %q", bad)
+		}
+	}
+
+	// 3. 超过 MaxPluginMediaBytes（16 MiB）或不存在的文件在 ReadBoundedDeviceMediaBytes 中必须拒收。
+	oversize := filepath.Join(dataDir, "oversize.png")
+	f, err := os.Create(oversize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(MaxPluginMediaBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if _, err := ReadBoundedDeviceMediaBytes(oversize); err == nil {
+		t.Fatal("expected ReadBoundedDeviceMediaBytes to reject > 16 MiB file")
+	}
+	if _, err := ReadBoundedDeviceMediaBytes(filepath.Join(dataDir, "missing.png")); err == nil {
+		t.Fatal("expected ReadBoundedDeviceMediaBytes to fail on missing file")
+	}
+}

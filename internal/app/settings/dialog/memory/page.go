@@ -104,9 +104,7 @@ func buildSwitchesCard(r ui.Reader[theme.Palette], st *State, host Host) {
 	ui.Column().Key("memory-switches-card").Style(
 		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg := s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
-			bd := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
-			return s.Of(s.Radius(14), s.Background(bg), s.BorderColor(bd), theme.CardShadowAttr(cur.DarkMix))
+			return s.Of(s.Radius(cur.RCard), s.Background(cur.SettingsCard), s.BorderColor(cur.SettingsCardBorder), theme.CardShadowAttr(cur.DarkMix))
 		}),
 	).Children(func() {
 		buildSwitchRow(r, "memory-sw-user", locales.MemSwitchUserTitle, locales.MemSwitchUserDetail, "", st.userEnabledSig, false, func(on bool) {

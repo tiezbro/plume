@@ -7,7 +7,7 @@ import (
 	readingview "plume/internal/app/settings/dialog/reading"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
+	coreappearance "plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/codetheme"
 	"plume/internal/ui/tokens/theme"
@@ -63,11 +63,11 @@ func (a *view) readingHost() readingview.Host {
 		ReadUIFont: func(dark bool) string {
 			return a.prefs.UiFontStackFor(dark)
 		},
-		ReadSkinView: func() skinstudio.View {
-			if a.skinStudioView != nil {
-				return a.skinStudioView()
+		ReadSkinView: func() coreappearance.View {
+			if a.appearanceView != nil {
+				return a.appearanceView()
 			}
-			return skinstudio.View{}
+			return coreappearance.View{}
 		},
 		InitialDark: func() bool {
 			return theme.Peek().Dark

@@ -295,10 +295,14 @@ func TestSidebarFullChromeRowsVerticalCentering(t *testing.T) {
 	a.Prefs.SidebarTopNav = &topNav
 	a.Prefs.SidebarShortcuts = &shortcuts
 	sessHost := &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }}
+	slotsHost := fx.pluginSlotsHost()
+	slotsHost.BuildFooterPluginButtons = func(keyPrefix string) {
+		ui.ButtonBase().Key(keyPrefix+"footer-plugin-probe").Style(s.Width(30), s.Height(30)).Label("插件底栏项")
+	}
 	h := &Host{
 		Projects:                      &projects.Host{Sessions: sessHost},
 		Sessions:                      sessHost,
-		PluginSlotsHost:               fx.pluginSlotsHost(),
+		PluginSlotsHost:               slotsHost,
 		IsSessionHighlightedInSidebar: func(string) bool { return false },
 	}
 	pal := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
@@ -366,12 +370,12 @@ func TestSidebarFullChromeRowsVerticalCentering(t *testing.T) {
 		assertCenteredInRow(t, "项目分组头悬停态", label, projSecBtn, findAccessByRoleAndName(t, tester, ui.RoleButton, label), tol)
 	}
 
-	// 4. 底部设置行与通知/换肤按钮垂直居中对齐。
+	// 4. 底部设置行与通知/插件底栏按钮垂直居中对齐。
 	settingsBtn := findAccessByRoleAndName(t, tester, ui.RoleButton, locales.SettingsTitle())
 	notifyBtn := findAccessByRoleAndName(t, tester, ui.RoleButton, locales.RailNotifications())
-	skinBtn := findAccessByRoleAndName(t, tester, ui.RoleButton, locales.SkinStudioTitle())
+	pluginFooterBtn := findAccessByRoleAndName(t, tester, ui.RoleButton, "插件底栏项")
 	assertCenteredInRow(t, "底部控制栏", "通知按钮", settingsBtn, notifyBtn, tol)
-	assertCenteredInRow(t, "底部控制栏", "换肤按钮", settingsBtn, skinBtn, tol)
+	assertCenteredInRow(t, "底部控制栏", "插件底栏按钮", settingsBtn, pluginFooterBtn, tol)
 
 	assertCleanRailSignals(t, tester)
 }

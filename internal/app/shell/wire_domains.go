@@ -1,16 +1,10 @@
-// wire_domains.go 在壳层装配各垂直业务域的局部 Host 结构体，彻底取代全局 state.Bus。
+// wire_domains.go 在壳层装配设置、面板与侧栏三大垂直业务域的局部 Host 结构体，彻底取代全局 state.Bus。
 package shell
 
 import (
-	"cmp"
-	"context"
-	"errors"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
-	"github.com/egoist/mygo/ui"
-	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	chatcomposer "plume/internal/app/chat/composer"
 	chatmd "plume/internal/app/chat/markdown"
@@ -27,13 +21,13 @@ import (
 	panelgit "plume/internal/app/panel/git"
 	panelplan "plume/internal/app/panel/plan"
 	panelpreview "plume/internal/app/panel/preview"
-	panelskinstudio "plume/internal/app/panel/skinstudio"
 	panelterminal "plume/internal/app/panel/terminal"
 	setappearance "plume/internal/app/settings/appearance"
 	setdialog "plume/internal/app/settings/dialog"
 	setmodels "plume/internal/app/settings/models"
 	setproviders "plume/internal/app/settings/providers"
 	setstorage "plume/internal/app/settings/storage"
+	"plume/internal/app/shell/appearancehost"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
@@ -44,13 +38,9 @@ import (
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
-	"plume/internal/core/commands"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
-	vcsworktree "plume/internal/plugin/builtin/vcs/worktree"
-	pluginruntime "plume/internal/plugin/runtime"
-	"plume/internal/plugin/runtime/extproviders"
 )
 
 func (a *app) wireSettingsHosts() {
@@ -59,7 +49,7 @@ func (a *app) wireSettingsHosts() {
 	a.settings.providers = setproviders.Host{
 		EffectiveProjectImageModel:        func(cwd string) string { return sidebarproj.EffectiveProjectConfigFor(s, cwd).Effective.ImageModel },
 		NotifyPopoutWindows:               func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
-		SetGateway:                        a.setGateway,
+		SetGateway:                        bind1H(s, &a.settings.providers, setproviders.SetGateway),
 		SyncSessionModelAndEffortOnSwitch: syncModelEffort,
 		ExternalEngines: &setproviders.ExternalEngineSource{
 			CatalogVersion: func() uint64 { return 0 },
@@ -72,22 +62,22 @@ func (a *app) wireSettingsHosts() {
 		ToggleModelStar: bind1(s, chatmodelmenu.ToggleModelStar),
 		Providers:       &a.settings.providers,
 	}
+	a.appearanceHost = appearancehost.Host{
+		NotifyPopoutWindows: func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
+		ResolvedDarkTarget:  bind0R(s, appearancehost.ResolvedDarkTarget),
+		SetThemeSource:      bind1H(s, &a.appearanceHost, appearancehost.SetThemeSource),
+	}
 	a.settings.appearance = setappearance.Host{
-		ActiveSkinOverride: bind0R(s, panelskinstudio.ActiveSkinOverride),
-		ActiveStudioSkinInfo: func(m locales.Messages) (string, string, bool) {
-			skin, ok := panelskinstudio.ActiveStudioSkin(s)
-			if !ok {
-				return "", "", false
-			}
-			return panelskinstudio.SkinStudioDisplayName(m, skin), skin.Base, true
+		ActiveSkinOverride:   bind0R(s, appearancehost.ActiveSkinOverride),
+		ActiveStudioSkinInfo: func(m locales.Messages) (string, string, bool) { return appearancehost.ActiveSkinDisplayInfo(s, m) },
+		ApplySkinStudioID: func(id *string) bool {
+			return appearancehost.ApplyOrClearSkinID(s, &a.appearanceHost, id)
 		},
-		ApplySkinStudioID:          func(id *string) bool { return panelskinstudio.ApplySkinStudioID(s, &a.panels.skinstudio, id) },
 		NotifyPopoutWindows:        func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
-		OpenSkinStudio:             func() { panelskinstudio.OpenSkinStudio(s, &a.panels.skinstudio) },
-		ResolvedDarkTarget:         a.resolvedDarkTarget,
-		SetFontSmoothingPreference: a.setFontSmoothingPreference,
-		SetThemeSource:             a.setThemeSource,
-		SetWindowVibrancy:          a.setWindowVibrancy,
+		ResolvedDarkTarget:         bind0R(s, appearancehost.ResolvedDarkTarget),
+		SetFontSmoothingPreference: bind2(s, appearancehost.SetFontSmoothingPreference),
+		SetThemeSource:             bind1H(s, &a.appearanceHost, appearancehost.SetThemeSource),
+		SetWindowVibrancy:          bind1(s, appearancehost.SetWindowVibrancy),
 	}
 	a.settings.storage = setstorage.Host{
 		AppVersionString:          bind0R(s, deskupdater.AppVersionString),
@@ -115,7 +105,7 @@ func (a *app) wireSettingsHosts() {
 		ChangeLocale:                 bind1(s, deskbridge.ChangeLocale),
 		CurrentChosenLocale:          bind0R(s, deskbridge.CurrentChosenLocale),
 		HasBlockingNavModal:          bind2HR(s, &a.desktop.bridge, deskbridge.HasBlockingNavModal),
-		HasSkinStudioDialog:          bind0R(s, panelskinstudio.HasSkinStudioDialog),
+		HasPluginModalOpen:           func() bool { return a.extUI != nil && a.extUI.HasNativeModalOpen() },
 		InvalidateAutocompleteCaches: bind0(s, chatcomposer.InvalidateAutocompleteCaches),
 		IsOpenAtLogin:                bind0R(s, deskupdater.IsOpenAtLogin),
 		MemorySummarizeDisabledReason: func() string {
@@ -136,13 +126,13 @@ func (a *app) wireSettingsHosts() {
 		RefreshPendingHooks:         bind1(s, turnhost.RefreshPendingHooksForWorkspace),
 		RequestPermissionModeChange: func(mode agent.PermissionMode) { chattools.RequestPermissionModeChange(s, &a.chat.tools, mode) },
 		SetSessionArchived:          func(id string, archived bool) { sidebarsess.SetSessionArchived(s, &a.sidebar.sessions, id, archived) },
-		SetSideChatDefaultModel:     a.setSideChatDefaultModel,
+		SetSideChatDefaultModel:     a.collab.SetSideChatDefaultModel,
 		SetSplitViewEnabled: func(on bool) {
 			if a.stage != nil {
 				a.stage.SetEnabled(on)
 			}
 		},
-		SideChatDefaultModel:              a.sideChatDefaultModel,
+		SideChatDefaultModel:              a.collab.SideChatDefaultModel,
 		SyncSessionModelAndEffortOnSwitch: syncModelEffort,
 		ToggleCmdK:                        bind0(s, deskoverlays.ToggleCmdK),
 		ToggleOpenAtLogin:                 bind1(s, deskupdater.ToggleOpenAtLogin),
@@ -167,7 +157,7 @@ func (a *app) wirePanelHosts() {
 	}
 	a.panels.preview = panelpreview.Host{
 		ConfigureDocumentMarkdownOptions: docMdOpts,
-		OpenURL:                          a.openURL,
+		OpenURL:                          a.actions.OpenURL,
 		PlumeEditorTheme:                 editorTheme,
 		ReplyMarkdownTheme:               replyMdTheme,
 		RequestDeliveryUndo:              func(sid, cwd, tk, sp string, ids []string) { turnhost.RequestDeliveryUndo(s, sid, cwd, tk, sp, ids) },
@@ -191,11 +181,16 @@ func (a *app) wirePanelHosts() {
 		LoadBranchesFor:             func(cwd string) { sidebarproj.LoadBranchesFor(s, &a.sidebar.projects, cwd) },
 		PlumeEditorTheme:            editorTheme,
 		RefreshGitStatusFor:         bind2(s, sidebarproj.RefreshGitStatusFor),
-		ResolveComposerModelPricing: a.resolveComposerModelPricing,
-		RunOneshotText:              a.runOneshotText,
-		SendDiffCommentsToAgent:     a.sendDiffCommentsToSession,
-		SwitchGitBranch:             func(cwd, target string) { sidebarproj.SwitchGitBranch(s, &a.sidebar.projects, cwd, target) },
-		NotifyPopoutWindows:         notifyPopout,
+		ResolveComposerModelPricing: bind1HR(s, &a.settings.providers, setproviders.ResolveComposerModelPricing),
+		RunOneshotText:              a.turns.RunOneshotText,
+		SendDiffCommentsToAgent: func(sessionID, prompt string, fromPopout bool) {
+			if fromPopout && s.Host.FocusMainWindow != nil {
+				s.Host.FocusMainWindow()
+			}
+			_ = a.turns.SendDiffCommentsToSession(sessionID, prompt)
+		},
+		SwitchGitBranch:     func(cwd, target string) { sidebarproj.SwitchGitBranch(s, &a.sidebar.projects, cwd, target) },
+		NotifyPopoutWindows: notifyPopout,
 	}
 	a.panels.plan = panelplan.Host{
 		ConfigureDocumentMarkdownOptions: docMdOpts,
@@ -210,7 +205,7 @@ func (a *app) wirePanelHosts() {
 		FocusPreviewPanel:     func() { panelpreview.FocusPreviewPanel(s, &a.panels.preview) },
 		HasBlockingNavModal:   bind2HR(s, &a.desktop.bridge, deskbridge.HasBlockingNavModal),
 		OpenFilePreviewAtLine: openPreviewLine,
-		OpenURL:               a.openURL,
+		OpenURL:               a.actions.OpenURL,
 		ToggleSidebarClean:    bind0(s, deskbridge.ToggleSidebarClean),
 		NotifyPopoutWindows:   notifyPopout,
 		RunInTerminal: func(req stateplugins.TerminalRunReq) (bool, error) {
@@ -219,15 +214,6 @@ func (a *app) wirePanelHosts() {
 			}
 			return a.extUI.RunInTerminal(req)
 		},
-	}
-	a.panels.skinstudio = panelskinstudio.Host{
-		AppendComposerPrompt: a.sessions.AppendComposerPrompt,
-		ClosePanelAddMenu:    func() { a.panelCtrl.CloseAddMenu() },
-		HasModalBackdropOpen: func() bool { return deskbridge.HasModalBackdropOpen(s, &a.desktop.bridge) },
-		HasPanelAddMenuOpen:  func() bool { return a.panelCtrl.HasAddMenuOpen() },
-		NotifyPopoutWindows:  notifyPopout,
-		ResolvedDarkTarget:   a.resolvedDarkTarget,
-		SetThemeSource:       a.setThemeSource,
 	}
 	a.panels.frame = panelframe.Host{
 		Files: &a.panels.files, Git: &a.panels.git, Plan: &a.panels.plan, Preview: &a.panels.preview, Terminal: &a.panels.terminal,
@@ -240,30 +226,31 @@ func (a *app) wirePanelHosts() {
 		OnPopoutSessionAdopted:   func(oldSID, newSID string) { deskwin.UpdatePopoutSessionOwner(&a.desktop.windows, oldSID, newSID) },
 		SyncStageGeometry:        a.syncStageGeometryForCurrentSession,
 		OnPanelTabMountSeq:       a.onPanelTabMountSeq,
-		UpdateExtraLeafOwner: func(kind state.PanelTabKind, tabID int, owner statewf.PanelOwnerKey) {
-			if kind == state.PanelTabKind("skinstudio") {
-				panelskinstudio.UpdateTabOwner(&a.panels.skinstudio, tabID, owner)
-			}
+		UpdateExtraLeafOwner:     func(state.PanelTabKind, int, statewf.PanelOwnerKey) {},
+		SessionTitleByID:         a.sessions.SessionTitleByID, StopSession: a.turns.StopSession,
+		OpenURL: a.actions.OpenURL, OpenFilePreview: openPreview,
+		OpenPlanPanel: func(sid, reqID, title, filePath, md string) {
+			turnhost.OpenPlanPanel(s, a.panelCtrl, &a.panels.plan, sid, reqID, title, filePath, md)
 		},
-		SessionTitleByID: a.sessions.SessionTitleByID, StopSession: a.turns.StopSession,
-		OpenBrowserOmnibox: a.openBrowserOmnibox, OpenURL: a.openURL, OpenFilePreview: openPreview, OpenPlanPanel: a.openPlanPanel,
 		OpenImagesLightbox: func(imgs []llm.Content, idx int) { deskoverlays.OpenContentImagesLightbox(s, imgs, idx) },
 		OpenPluginMarket: func() {
 			s.OpenPluginMarket()
 			s.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)
 		},
-		OpenRailPage: a.openRailPage, CollectStartPanePlugins: a.collectStartPanePlugins,
-		OpenPullRequest:  func(prKey string) { a.openDevicePullRequestSlot(prKey) },
-		OpenSubagentTask: a.openSubagentTask, OpenSideChatSession: a.openSideChatSession,
-		OpenPreviewArtifact: a.openPreviewArtifact, OpenSession: a.sessions.OpenSession, OpenPluginSlot: a.openPluginSlot,
+		OpenRailPage:            a.actions.OpenRailPage,
+		CollectStartPanePlugins: a.actions.CollectStartPanePlugins,
+		OpenPullRequest:         a.actions.OpenDevicePullRequestSlot,
+		OpenSubagentTask:        a.collab.OpenSubagentTask,
+		OpenSideChatSession:     a.collab.OpenSideChatSession,
+		OpenSession:             a.sessions.OpenSession,
+		OpenPluginSlot:          a.actions.OpenPluginSlot,
 	}
 	a.panelCtrl = panelframe.NewController(s, &a.panels.frame)
-	a.panelCtrl.RegisterLeaf(state.PanelTabKind("skinstudio"), panelskinstudio.NewLeaf(s, &a.panels.skinstudio))
 }
 
 func (a *app) wireSidebarHosts() {
 	s := &a.App
-	syncOpenPanels := a.makeSyncOpenPanelsWithBarrier()
+	syncOpenPanels := a.turns.MakeSyncOpenPanelsWithBarrier(a.panelCtrl.SyncOpenPanelsWorkspace, a.sessions.NotifyBranchWorkspaceMutated)
 	syncModelEffort := s.SyncSessionModelAndEffortOnSwitch
 	a.sidebar.sessions = sidebarsess.Host{
 		AllDisplayProviders:          bind0R(s, setproviders.AllDisplayProviders),
@@ -275,32 +262,12 @@ func (a *app) wireSidebarHosts() {
 		HasAnyOverlayOpen:            a.hasAnyOverlayOpen,
 		HasPendingApprovalForSession: bind1R(s, chattools.HasPendingApprovalForSession),
 		MoveSessionToProject:         func(sid, pid string) { sidebarproj.MoveSessionToProject(s, &a.sidebar.projects, sid, pid) },
-		OnSessionArchivedOrDeleted: func(sid string, deleted, wasArchived bool) {
-			if deleted {
-				turnhost.OnSessionDeletedUI(s, sid)
-				a.turns.SyncBarrier().ForgetSessionOnUI(sid)
-				a.panels.subagentTabs.ClearSessionBindings(sid, func(tabID int) string {
-					if ref, ok := a.panelCtrl.TabByID(tabID); ok {
-						return ref.Owner.SessionID
-					}
-					return ""
-				}, a.RT.Collab.Tasks())
-			} else if !wasArchived {
-				turnhost.OnSessionArchivedRuntime(s, sid)
-			}
-			deskwin.OnSessionArchivedOrDeleted(s, &a.desktop.windows, sid, deleted, wasArchived)
-			if a.stage != nil {
-				if deleted {
-					a.stage.OnSessionDeleted(sid)
-				} else if !wasArchived {
-					a.stage.OnSessionArchived(sid, true)
-				}
-			}
-			a.publishSessionArchiveOrDelete(sid, deleted, wasArchived)
+		OnSessionArchivedOrDeleted:   a.sessions.OnSessionArchivedOrDeleted,
+		PublishSessionLifecycle:      a.sessions.PublishSidebarSessionLifecycle,
+		SidebarMenuItems: func(req stateplugins.SidebarSessionReq, m locales.Messages) []stateplugins.SidebarMenuItem {
+			return a.extUI.SessionMenuItems(req, m)
 		},
-		PublishSessionLifecycle: a.publishSidebarSessionLifecycle,
-		SidebarMenuItems:        a.sidebarSessionMenuItems,
-		OpenSessionWindow:       func(sid string) { deskwin.OpenSessionWindow(s, &a.desktop.windows, sid) },
+		OpenSessionWindow: func(sid string) { deskwin.OpenSessionWindow(s, &a.desktop.windows, sid) },
 		OpenSplitSession: func(sid string) {
 			if a.stage != nil {
 				a.stage.OpenSplit(sid)
@@ -312,7 +279,7 @@ func (a *app) wireSidebarHosts() {
 		SetAllProjectsCollapsed:  bind1(s, sidebarproj.SetAllProjectsCollapsed),
 		SetGlobalProjectSortMode: bind1(s, sidebarproj.SetGlobalProjectSortMode),
 		Worktree:                 a.worktreeCoord,
-		WorktreeDeleteWarning:    a.worktreeDeleteWarning,
+		WorktreeDeleteWarning:    a.actions.WorktreeDeleteWarning,
 	}
 	a.sidebar.projects = sidebarproj.Host{
 		Sessions: &a.sidebar.sessions,
@@ -328,7 +295,7 @@ func (a *app) wireSidebarHosts() {
 		SessionHasWorktree:           a.worktreeCoord.HasActiveWorktree,
 		WorktreePickForProject:       a.worktreeCoord.PickForProject,
 		SetWorktreePickForProject:    a.worktreeCoord.SetPickForProject,
-		IsPluginEnabled:              a.isPluginEnabled,
+		IsPluginEnabled:              a.actions.IsPluginEnabled,
 		DisposeSessionView:           a.sessions.DisposeSessionView,
 		InvalidateAutocompleteCaches: bind0(s, chatcomposer.InvalidateAutocompleteCaches),
 		NotifyPopoutWindows:          func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
@@ -345,7 +312,7 @@ func (a *app) wireSidebarHosts() {
 		ShowSession:                       a.sessions.ShowSession,
 		SyncOpenPanelsWorkspace:           syncOpenPanels,
 		SyncSessionModelAndEffortOnSwitch: syncModelEffort,
-		OnWorkspaceMutated:                func(cwd string, paths ...string) { a.notifyWorkspaceMutated(cwd, paths...) },
+		OnWorkspaceMutated:                a.sessions.NotifyWorkspaceMutated,
 	}
 	a.sidebar.rail = sidebarrail.Host{
 		Projects:                      &a.sidebar.projects,
@@ -355,7 +322,6 @@ func (a *app) wireSidebarHosts() {
 		IsSessionHighlightedInSidebar: bind1R(s, deskwin.IsSessionHighlightedInSidebar),
 		OpenPluginSettings:            bind1H(s, &a.settings.dialog, setdialog.OpenPluginSettings),
 		OpenSession:                   a.sessions.OpenSession,
-		OpenSkinStudio:                func() { panelskinstudio.OpenSkinStudio(s, &a.panels.skinstudio) },
 		Worktree:                      a.worktreeCoord,
 		SessionWorktreeMark:           a.worktreeCoord.SessionMark,
 		StepHistory:                   a.sessions.StepHistory,
@@ -368,102 +334,6 @@ func (a *app) wireSidebarHosts() {
 	a.turns.SidebarSess = &a.sidebar.sessions
 }
 
-func (a *app) runOneshotText(ctx context.Context, model state.ComposerModel, sessionID, cwd, systemPrompt, userPrompt string) (string, pluginapi.EngineTurnUsage, error) {
-	if a == nil || a.turns == nil {
-		return "", pluginapi.EngineTurnUsage{}, errors.New("turn controller unavailable")
-	}
-	ctx = cmp.Or(ctx, context.Background())
-	var store *session.Store
-	var turnAgent *agent.Kernel
-	if a.RT != nil {
-		store, turnAgent = a.RT.Data.Store, a.RT.Agent
-	}
-	var turnModel agent.Model
-	var pricing *llm.ModelPricing
-	if !model.EngineMeta().IsExternalEngine() {
-		if !a.RT.CallUI(ctx, func() {
-			turnModel = setproviders.CreateTurnModel(&a.App, model)
-			pricing = a.resolveComposerModelPricing(model)
-		}) {
-			return "", pluginapi.EngineTurnUsage{}, cmp.Or(ctx.Err(), errors.New("ui thread unavailable"))
-		}
-	}
-	eng := a.turns.TurnEngineFor(model, store, turnAgent, turnModel, pricing, nil)
-	return eng.RunOneshotText(ctx, sessionID, cwd, model.ModelID, systemPrompt, userPrompt)
-}
-
-func (a *app) engineSlashCommands(agentID, cwd string) []commands.Entry {
-	if a == nil {
-		return nil
-	}
-	if rt := a.pluginRT.Load(); rt != nil {
-		return mapEngineSlashCommands(rt.EngineSlashCommandsForCWD(agentID, cwd))
-	}
-	return nil
-}
-
-func (a *app) bindExternalEngineModels(pluginRT *pluginruntime.Runtime) {
-	if pluginRT != nil {
-		a.bindAgentRegistryModels(pluginRT.AgentRegistry(), pluginRT.CatalogVersion)
-	}
-}
-
-func (a *app) bindAgentRegistryModels(reg *extproviders.AgentRegistry, catalogVersion func() uint64) {
-	rt := a.RT
-	if reg == nil {
-		return
-	}
-	a.settings.providers.ExternalEngines = &setproviders.ExternalEngineSource{
-		CatalogVersion: catalogVersion,
-		RegistryGen:    reg.Generation,
-		WarmupAll:      func() { _ = reg.AllEngineModels() },
-		Snapshot: func() (out []setproviders.ExternalEngineModel, unloaded bool) {
-			for _, ag := range reg.ListAgents() {
-				if ag.Builtin || ag.ModelMode == pluginapi.EngineModelModeHostModels {
-					continue
-				}
-				for _, em := range reg.CachedModelsForAgent(ag.ID) {
-					out = append(out, setproviders.ExternalEngineModel{
-						AgentID: em.AgentID, PluginID: em.PluginID, EngineID: em.EngineID, AgentName: em.AgentName, Icon: em.Icon,
-						ModelMode: em.ModelMode, Capabilities: em.Capabilities, NativeTools: em.NativeTools, Model: em.Model,
-					})
-				}
-			}
-			// 以插件级 catalogGen 与错误态综合判定待预热状态，避免多引擎插件的 0 模型空槽位常驻 unloaded。
-			return out, reg.HasPendingModelLoad()
-		},
-	}
-	reg.OnChanged(func(_ string) {
-		rt.Dispatch(func() { setproviders.OnExternalEnginesChanged(&a.App, &a.settings.providers) })
-	})
-}
-
-func (a *app) makeSyncOpenPanelsWithBarrier() func(bool) {
-	s := &a.App
-	lastBranch := map[string]string{}
-	return func(force bool) {
-		a.panelCtrl.SyncOpenPanelsWorkspace(force)
-		cwd := s.CurrentSessionCWD()
-		if cur := s.Workspace.BranchCache[cwd].Current; cwd != "" && cur != "" {
-			if prev, seen := lastBranch[cwd]; seen && prev != cur {
-				a.notifyBranchWorkspaceMutated(cwd)
-			}
-			lastBranch[cwd] = cur
-		}
-		turnhost.OnWorkspaceOrSessionChanged(s, s.CurrentID, cwd)
-	}
-}
-
-func (a *app) executeDeliveryUndoWithBarrier() { turnhost.ExecuteDeliveryUndo(&a.App, &a.turnHost) }
-func (a *app) executeRevertWithFilesWithBarrier(undoFiles bool) {
-	turnhost.ExecuteRevertWithFiles(&a.App, &a.turnHost, undoFiles, a.turns.StartTurn)
-}
-func (a *app) notifyWorkspaceMutated(cwd string, paths ...string) {
-	if a != nil && a.turns != nil && strings.TrimSpace(cwd) != "" {
-		a.turns.SyncBarrier().OnWorkspaceMutated(cwd, paths...)
-	}
-}
-func (a *app) notifyBranchWorkspaceMutated(cwd string) { a.notifyWorkspaceMutated(cwd, ".git/HEAD") }
 func (a *app) wirePlanPanelCallbacks(h *panelplan.Host, openPreview func(string)) {
 	s, carryOn := &a.App, func(sid, p string) {
 		if a.turns != nil {
@@ -479,165 +349,6 @@ func (a *app) wirePlanPanelCallbacks(h *panelplan.Host, openPreview func(string)
 	}
 	h.OnKeepPlanning = func() { turnhost.TriggerPlanDecision(s, &a.turnHost, panelplan.ResolveSessionID(s, h), false) }
 	h.OnApprovePlan = func() { turnhost.TriggerPlanDecision(s, &a.turnHost, panelplan.ResolveSessionID(s, h), true) }
-	h.OnOpenTask = a.openSubagentTask
-	h.OnOpenSubagent = func(id string) { a.openSubagentTask(panelplan.ResolveSessionID(s, h), id) }
-}
-
-func (a *app) worktreeDeleteWarning(sessionID string) (uncommitted []string, unmerged int, branch string, ok bool) {
-	if a == nil || a.extUI == nil {
-		return nil, 0, "", false
-	}
-	var (
-		note    stateplugins.SessionDeleteNote
-		hasNote bool
-	)
-	if a.worktreeCoord != nil {
-		// 调用方已先直连 worktreeCoord 完成单源实时探测，此处跳过 plume.worktree 避免冗余 git 与 RPC。
-		note, hasNote = a.extUI.SessionDeleteNoteExcluding(sessionID, vcsworktree.PluginID)
-	} else {
-		note, hasNote = a.extUI.SessionDeleteNote(sessionID)
-	}
-	if !hasNote {
-		return nil, 0, "", false
-	}
-	if len(note.Uncommitted) > 0 || note.Unmerged > 0 || strings.TrimSpace(note.Branch) != "" {
-		seen := map[string]bool{}
-		for _, f := range note.Uncommitted {
-			if f != "" && !seen[f] {
-				seen[f] = true
-				uncommitted = append(uncommitted, f)
-			}
-		}
-		return uncommitted, note.Unmerged, strings.TrimSpace(note.Branch), true
-	}
-	if label, detail := cmp.Or(strings.TrimSpace(note.Title), strings.TrimSpace(note.PluginID)), strings.TrimSpace(note.Detail); label != "" || detail != "" {
-		if detail != "" {
-			uncommitted = []string{detail}
-		}
-		return uncommitted, 0, label, true
-	}
-	return nil, 0, "", false
-}
-
-// sendDiffCommentsToSession 将 Git 面板聚合的行内 Diff 评论直连投递至目标会话，不依赖 plume.worktree 启用状态。
-func (a *app) sendDiffCommentsToSession(sessionID, prompt string, fromPopout bool) {
-	if a == nil {
-		return
-	}
-	text := strings.TrimSpace(prompt)
-	if text == "" {
-		return
-	}
-	sid := cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(a.CurrentID))
-	if fromPopout && a.Host.FocusMainWindow != nil {
-		a.Host.FocusMainWindow()
-	}
-	count := panelgit.CountDiffCommentsInPrompt(text)
-	hasDraft := func(target string) bool {
-		if target == "" {
-			return strings.TrimSpace(a.Composer.Input) != "" || len(a.Composer.Attachments) > 0 || len(a.Composer.Quotes) > 0
-		}
-		return a.SnapshotSessionDraft(target).HasContent()
-	}
-	appendDraft := func() {
-		a.sessions.ApplyComposerDraft(sid, text, true, nil)
-		a.PushToast(ui.Toast{Title: locales.GitP8CommentsAppendedToast(count), Type: "info"})
-	}
-	if hasDraft(sid) {
-		appendDraft()
-		return
-	}
-	if sid != "" && sid != a.CurrentID {
-		a.sessions.OpenSession(sid)
-	}
-	if hasDraft(sid) {
-		appendDraft()
-		return
-	}
-	submit := a.chat.composer.SubmitComposer
-	if submit == nil && a.turns != nil {
-		submit = a.turns.SubmitComposer
-	}
-	if submit != nil && (sid == "" || sid == a.CurrentID) {
-		submit(text, false, func(next string) {
-			a.Composer.Input, a.Composer.PendingDraft, a.Composer.PendingDraftSet = next, next, true
-		})
-		a.PushToast(ui.Toast{Title: locales.GitP8CommentsSentToast(count), Type: "success"})
-		return
-	}
-	appendDraft()
-}
-
-func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload, res map[string]any) (bool, error) {
-	if a == nil {
-		return false, nil
-	}
-	strField := func(keys ...string) string {
-		for _, k := range keys {
-			if v, _ := payload[k].(string); strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v)
-			}
-		}
-		return ""
-	}
-	if a.handleCollabSubsessionOpenPanelAction(pluginID, panelTarget, payload, res) {
-		return true, nil
-	}
-	if a.handleSideChatOpenPanelAction(pluginID, panelTarget, payload, res) {
-		return true, nil
-	}
-	if strings.EqualFold(panelTarget, "settings") {
-		switch strings.ToLower(strField("section")) {
-		case "worktree":
-			a.OpenSettings(state.SecWorktree)
-			a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
-			res["panel"], res["section"] = "settings", string(state.SecWorktree)
-			return true, nil
-		case "hosting":
-			a.OpenSettings(state.SecHosting)
-			a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
-			res["panel"], res["section"] = "settings", string(state.SecHosting)
-			return true, nil
-		}
-		if pid := strings.TrimSpace(pluginID); pid != "" {
-			setdialog.OpenPluginSettings(&a.App, &a.settings.dialog, pid)
-			a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
-			res["panel"], res["pluginId"] = "settings", pid
-			return true, nil
-		}
-	}
-	pid, pageID := strings.TrimSpace(pluginID), cmp.Or(strings.TrimSpace(panelTarget), strField("pageId"))
-	if pid == "" || pageID == "" {
-		return false, nil
-	}
-	extKey := pageID
-	if strings.HasPrefix(pageID, "ext:") {
-		if !strings.HasPrefix(pageID, "ext:"+pid+":") {
-			return false, nil
-		}
-	} else {
-		extKey = "ext:" + pid + ":" + pageID
-	}
-	if a.extUI == nil || !a.extUI.HasRailPage(extKey) {
-		return false, nil
-	}
-	openKey := extKey
-	a.CloseSettings()
-	mainWin := a.MainWindow()
-	mainWin.CmdK.Open, mainWin.NotifyOpen = false, false
-	mainWin.CloseTransientPopovers()
-	a.openRailPage(openKey)
-	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins)
-	res["panel"], res["page"] = openKey, openKey
-	return true, nil
-}
-
-func webPayloadStr(m map[string]any, key string) string {
-	s, _ := m[key].(string)
-	return strings.TrimSpace(s)
-}
-
-func webPayloadBool(m map[string]any, key string) bool {
-	b, _ := m[key].(bool)
-	return b
+	h.OnOpenTask = a.collab.OpenSubagentTask
+	h.OnOpenSubagent = func(id string) { a.collab.OpenSubagentTask(panelplan.ResolveSessionID(s, h), id) }
 }

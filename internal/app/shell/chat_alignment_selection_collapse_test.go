@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 
 func TestSelectionQuotePopoverAnchoringAndLifecycle(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.SetPreferences(ui.Preferences{ReduceMotion: true})
 
 	now := time.Now().UnixMilli()
@@ -233,7 +234,7 @@ func TestSelectionQuotePopoverAnchoringAndLifecycle(t *testing.T) {
 
 func TestTranscriptRepeatedCollapseNoOverflow(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	now := time.Now().UnixMilli()
 	readIn1, _ := json.Marshal(map[string]any{"path": "internal/agent/agent.go"})
@@ -346,7 +347,7 @@ func TestTranscriptRepeatedCollapseNoOverflow(t *testing.T) {
 
 func TestTranscriptBottomCollapseHoldsPlaceAndClearsSlack(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	now := time.Now().UnixMilli()
 	readIn, _ := json.Marshal(map[string]any{"path": "desktop.go"})

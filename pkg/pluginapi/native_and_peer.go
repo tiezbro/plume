@@ -40,8 +40,11 @@ func validateUISlotPresentation(s UISlotDecl) error {
 			return fmt.Errorf("uiSlot %q (html) requires html entry", s.ID)
 		}
 	}
-	if s.Kind == UISlotStartPaneItem && s.Entry != "" {
-		return fmt.Errorf("uiSlot %q (start_pane_item) must not declare html entry", s.ID)
+	switch s.Kind {
+	case UISlotStartPaneItem, UISlotSidebarFooter, UISlotModal:
+		if s.Entry != "" {
+			return fmt.Errorf("uiSlot %q (%s) must not declare html entry", s.ID, s.Kind)
+		}
 	}
 	return nil
 }

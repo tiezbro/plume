@@ -164,7 +164,7 @@ func TestModelMenuVirtualizationAndKeyboardNavigation(t *testing.T) {
 			Context: 200000,
 		})
 	}
-	h.app.setGateway(magpie.Gateway{
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, magpie.Gateway{
 		Connected:    true,
 		DefaultModel: gwModels[0].ID,
 		Models:       gwModels,

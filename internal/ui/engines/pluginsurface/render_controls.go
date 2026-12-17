@@ -11,6 +11,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
@@ -21,12 +22,17 @@ func (st *State) renderButtonNodeReactive(key string, ms *mountedSurface, initNo
 		size = action.SizeSM
 	}
 	styleMemo := ui.NewMemo(func() uischema.ActionStyle { return nodeFn().EffectiveStyle() })
+	var icon *ui.SVG
+	if initNode.Icon != "" {
+		icon = resolveSurfaceIcon(initNode.Icon)
+	}
 	ui.DynamicOn(styleMemo.Get, func(actStyle uischema.ActionStyle) {
 		guard := newActionPressGuard()
 		actionIDFn := func() string { return initNode.ID }
 		btn := action.Button(action.ButtonSpec{
 			Key:   key + "-btn-" + initNode.ID,
 			Label: func() string { return nodeFn().Label },
+			Icon:  icon,
 			Tooltip: func() string {
 				n := nodeFn()
 				if n.Tooltip != "" {
@@ -308,6 +314,12 @@ func (st *State) renderSelectNodeReactive(key string, ms *mountedSurface, initNo
 		errFn = errSig.Get
 	}
 
+	commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
+	if initNode.Presentation == "segmented" {
+		st.renderSegmentedSelectNode(key, ms, initNode, nodeFn, valSig, errFn, disabledFn, commitField)
+		return
+	}
+
 	optIDs := ui.NewMemoFunc(func() []string {
 		opts := nodeFn().Options
 		if len(opts) == 0 {
@@ -320,7 +332,6 @@ func (st *State) renderSelectNodeReactive(key string, ms *mountedSurface, initNo
 		return out
 	}, slices.Equal)
 
-	commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
 	renderReactiveField(
 		key+"-fld-"+initNode.ID,
 		func() string { return nodeFn().Label },
@@ -345,6 +356,72 @@ func (st *State) renderSelectNodeReactive(key string, ms *mountedSurface, initNo
 						},
 					)
 				})
+			})
+		},
+	)
+}
+
+func (st *State) renderSegmentedSelectNode(
+	key string,
+	ms *mountedSurface,
+	initNode uischema.Node,
+	nodeFn func() uischema.Node,
+	valSig *ui.Signal[string],
+	errFn func() string,
+	disabledFn func() bool,
+	commitField func(),
+) {
+	initOpts := ui.Untrack(nodeFn).Options
+	findIdx := func(id string) int {
+		opts := ui.Untrack(nodeFn).Options
+		for i, opt := range opts {
+			if opt.ID == id {
+				return i
+			}
+		}
+		return -1
+	}
+	segSig := ui.NewSignal(findIdx(valSig.Peek()))
+	firstWatch := true
+	ui.Watch(valSig.Get, func(next, _ string) {
+		if firstWatch {
+			firstWatch = false
+			return
+		}
+		if want := findIdx(next); segSig.Peek() != want {
+			segSig.Set(want)
+		}
+	})
+	segOpts := make([]form.SegmentedOption, len(initOpts))
+	for i := range initOpts {
+		idx := i
+		segOpts[i] = form.SegmentedOption{
+			Label: func() string {
+				opts := nodeFn().Options
+				if idx < len(opts) {
+					return opts[idx].Label
+				}
+				return ""
+			},
+		}
+	}
+	renderReactiveField(
+		key+"-fld-"+initNode.ID,
+		func() string { return nodeFn().Label },
+		func() bool { return nodeFn().Required },
+		func() string { return nodeFn().Tooltip },
+		errFn,
+		func() {
+			form.SegmentedOptions(key+"-seg-"+initNode.ID, segSig, segOpts, false, func(idx int) {
+				if ui.Untrack(disabledFn) || ms.draft == nil {
+					return
+				}
+				opts := ui.Untrack(nodeFn).Options
+				if idx < 0 || idx >= len(opts) {
+					return
+				}
+				valSig.Set(opts[idx].ID)
+				commitField()
 			})
 		},
 	)

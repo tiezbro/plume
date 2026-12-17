@@ -27,10 +27,23 @@ var surfaceIconMap = map[string]*ui.SVG{
 	"file": icons.FileText, "globe": icons.Globe, "sparkles": icons.Sparkles,
 	"wrench": icons.Wrench, "house": icons.House, "home": icons.House,
 	"server": icons.Server, "images": icons.Images,
+	"palette": icons.Palette, "paintbrush": icons.Paintbrush,
+	"clipboard-paste": icons.ClipboardPaste, "copy": icons.Copy,
+	"trash": icons.Trash2, "trash-2": icons.Trash2, "plus": icons.Plus,
+	"puzzle": icons.Puzzle, "file-image": icons.FileImage, "image": icons.Image,
+	"info": icons.Info, "check": icons.Check, "close": icons.Close, "x": icons.Close,
+	"sun": icons.Sun, "moon": icons.Moon, "monitor": icons.Monitor,
+	"sliders": icons.Sliders, "layers": icons.Layers, "upload": icons.CloudUpload,
+	"chevron-right": icons.Chevron, "refresh": icons.RefreshCw,
 }
 
 func resolveSurfaceIcon(name string) *ui.SVG {
 	return cmp.Or(surfaceIconMap[strings.ToLower(strings.TrimSpace(name))], icons.Puzzle)
+}
+
+// ResolveSurfaceIcon 将声明式图标名解析为宿主共享 SVG 图标（未知名称回退为 Puzzle）。
+func ResolveSurfaceIcon(name string) *ui.SVG {
+	return resolveSurfaceIcon(name)
 }
 
 func isIconOnlySurface(doc uischema.Document) bool {

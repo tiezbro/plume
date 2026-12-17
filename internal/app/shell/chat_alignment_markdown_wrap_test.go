@@ -3,6 +3,7 @@ package shell
 
 import (
 	"os"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ import (
 
 func TestMarkdownTableWidthAndWrapTogglePlacement(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 
 	// 准备一张窄表（不溢出，复现「旁路：配置与状态」场景）和一张宽表（必然横向溢出）。
@@ -235,7 +236,7 @@ func TestChatTranscriptWrapsWithinNarrowColumnWithWideContent(t *testing.T) {
 	// 正文严格在栏宽内折行，表格正常进入横向滚动并在悬停时显示「自动换行」按钮。
 	t.Run("narrow_initial_medium_table", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		h.tester.Resize(840, 760)
 		h.tester.Frame()
 		now := time.Now().UnixMilli()
@@ -269,7 +270,7 @@ func TestChatTranscriptWrapsWithinNarrowColumnWithWideContent(t *testing.T) {
 	// 2. 宽窗（不溢出）拖窄到 840（溢出）：正文和表格同步收窄，不卡死在非横滚态。
 	t.Run("wide_to_narrow_medium_table", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		now := time.Now().UnixMilli()
 		s := seedTestSession(t, h, "宽窗拖窄表格", []llm.Message{
 			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "介绍一下架构"}}, Timestamp: now - 5_000},
@@ -301,7 +302,7 @@ func TestChatTranscriptWrapsWithinNarrowColumnWithWideContent(t *testing.T) {
 	// 3. 无表格、同消息含超长无断行标识符：后续普通段落不被撑宽到 maxW。
 	t.Run("narrow_long_unbreakable_token", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		h.tester.Resize(840, 760)
 		h.tester.Frame()
 		now := time.Now().UnixMilli()
@@ -323,7 +324,7 @@ func TestChatTranscriptWrapsWithinNarrowColumnWithWideContent(t *testing.T) {
 	// 4. 宽屏模式关闭（1120 -> 864）时 buildUnifiedFrame 自动补帧，位于两档之间的表格直接切入横向滚动。
 	t.Run("widechat_toggle_refreshes_table_overflow", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		h.app.Prefs.WideChat = true
 		h.tester.Resize(1450, 760)
 		h.tester.Frame()

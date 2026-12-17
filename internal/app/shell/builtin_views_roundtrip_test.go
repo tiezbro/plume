@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	chattools "plume/internal/app/chat/tools"
+	sshops "plume/internal/app/shell/pluginops/ssh"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
@@ -92,7 +94,10 @@ func (e *roundTripEnv) startRuntime(enabledFn func(string) bool) {
 	if err := e.h.app.bootstrapBuiltinPlugins(pluginRT, e.h.app.DataDir); err != nil {
 		e.t.Fatalf("bootstrapBuiltinPlugins 失败: %v", err)
 	}
-	unwire := e.h.app.wirePluginRuntimeV2(pluginRT, e.h.store)
+	unwire, err := e.h.app.wirePluginRuntimeV2(pluginRT, e.h.store)
+	if err != nil {
+		e.t.Fatalf("wirePluginRuntimeV2 失败: %v", err)
+	}
 	e.pluginRT = pluginRT
 	e.unwire = unwire
 	e.closed = false
@@ -125,16 +130,28 @@ func (e *roundTripEnv) stopRuntime() {
 		e.h.app.screenHost.CloseAll()
 		e.h.app.screenHost = nil
 	}
-	if svc := e.h.app.sshHost.Swap(nil); svc != nil {
-		svc.Close()
+	if e.h.app.ssh != nil {
+		e.h.app.ssh.Close()
 	}
-	e.h.app.closeWebHost()
+	if e.h.app.web != nil {
+		e.h.app.web.Close()
+	}
 	e.h.drainUpdates()
 }
 
 func (e *roundTripEnv) restartRuntime() {
 	e.t.Helper()
 	e.stopRuntime()
+	// 因为 ssh/web 宿主 Close 后不再允许重建底层服务，所以模拟冷重启前重建干净的宿主实例。
+	e.h.app.ssh = sshops.New(sshops.Deps{
+		App:           &e.h.app.App,
+		RT:            e.h.app.RT,
+		DataDir:       e.h.app.DataDir,
+		PluginRuntime: e.h.app.pluginRT.Load,
+	})
+	e.h.app.wireWebHost()
+	e.h.app.turns.AdoptDraftPanel = e.h.app.web.AdoptDraftPanel
+	e.h.app.turns.SnapshotBrowserPanelContext = e.h.app.web.SnapshotBrowserPanelContext
 	e.startRuntime(func(string) bool { return true })
 }
 
@@ -315,6 +332,13 @@ func TestBuiltinViewRoundTrip(t *testing.T) {
 			if cnt := queryTableCount(t, eng, tbl, sum.ID); cnt == 0 {
 				t.Fatalf("删除前表 %s 应有至少 1 行属于 %s 的记录", tbl, sum.ID)
 			}
+		}
+		fkBefore, err := eng.QueryRowsRO(ctx, "PRAGMA foreign_key_check")
+		if err != nil {
+			t.Fatalf("删除前 PRAGMA foreign_key_check 失败: %v", err)
+		}
+		if len(fkBefore.Values) != 0 {
+			t.Fatalf("删除前 PRAGMA foreign_key_check 必须返回 0 行，实际 %d 行: %v", len(fkBefore.Values), fkBefore.Values)
 		}
 
 		// 3. 永久删除父会话后逐表断言级联清零且 PRAGMA foreign_key_check 返回 0 行。
@@ -1390,7 +1414,7 @@ func TestBuiltinViewRoundTrip(t *testing.T) {
 			return false
 		})
 		// 为会话注入可立即收尾的测试网关与模型，支撑后续 /side 与 queue 转侧聊动作真实闭环。
-		env.h.app.setGateway(testGateway)
+		setproviders.SetGateway(&env.h.app.App, &env.h.app.settings.providers, testGateway)
 		close(env.h.model.next)
 		sCard := seedTestSession(t, env.h, "W32 状态卡片与命令回归会话", nil)
 		env.h.app.sessions.OpenSession(sCard.ID)
@@ -1459,7 +1483,7 @@ func TestBuiltinViewRoundTrip(t *testing.T) {
 
 		// 3. 真实经 CommandHub 执行代表性斜杠命令（/review、/side）。
 		env.h.applyUntil("等待 /review 与 /side 插件斜杠命令加载完成", func() bool {
-			return env.h.app.hasPluginSlashCommand("review") && env.h.app.hasPluginSlashCommand("side")
+			return env.h.app.actions.Commands().HasSlashCommand("review") && env.h.app.actions.Commands().HasSlashCommand("side")
 		})
 		var revResp pluginapi.CommandExecResponse
 		var revFound bool
@@ -1915,9 +1939,9 @@ func TestBuiltinViewRoundTrip(t *testing.T) {
 				tapMu.Lock()
 				tapCounts[pluginID+"|"+body.SurfaceID]++
 				tapMu.Unlock()
-				env.h.app.handlePluginHTMLPublishEvent(pluginID, instanceGen, body)
+				env.h.app.actions.Publish(pluginID, instanceGen, body)
 			})
-			defer env.pluginRT.SetUIHTMLPublishCallback(env.h.app.handlePluginHTMLPublishEvent)
+			defer env.pluginRT.SetUIHTMLPublishCallback(env.h.app.actions.Publish)
 			tapCount := func(pid, surfID string) int {
 				tapMu.Lock()
 				defer tapMu.Unlock()

@@ -171,6 +171,21 @@ func (h *Host) PublishUI(ctx context.Context, body pluginapi.UIPublishBody) erro
 
 // PublishDocument 校验并发布一份 v2 原生轻槽位声明式文档快照。
 func (h *Host) PublishDocument(ctx context.Context, revision uint64, doc uischema.Document) error {
+	surfaceID := doc.ID
+	slotID := string(doc.Slot)
+	if scope := scopeFromContext(ctx); scope != nil && scope.active.Load() {
+		if scope.surfaceID != "" {
+			surfaceID = scope.surfaceID
+		}
+		if scope.slotID != "" {
+			slotID = scope.slotID
+		}
+	}
+	return h.PublishDocumentForSurface(ctx, surfaceID, slotID, revision, doc)
+}
+
+// PublishDocumentForSurface 向指定已挂载表面定向校验并发布原生轻槽位文档快照（支持从工具处理器等跨表面协程刷新 UI）。
+func (h *Host) PublishDocumentForSurface(ctx context.Context, surfaceID, slotID string, revision uint64, doc uischema.Document) error {
 	if revision < 1 || revision > uischema.MaxRevision {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "revision must be in 1..2^53-1")
 	}
@@ -181,18 +196,15 @@ func (h *Host) PublishDocument(ctx context.Context, revision uint64, doc uischem
 	if err != nil {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "failed to marshal ui document")
 	}
-	if len(rawDoc) > uischema.MaxDocumentBytes {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "ui document exceeds 64 KiB limit")
+	maxBytes := uischema.MaxDocumentBytesForSlot(doc.Slot)
+	if len(rawDoc) > maxBytes {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "ui document exceeds slot size limit")
 	}
-	surfaceID := doc.ID
-	slotID := string(doc.Slot)
-	if scope := scopeFromContext(ctx); scope != nil && scope.active.Load() {
-		if scope.surfaceID != "" {
-			surfaceID = scope.surfaceID
-		}
-		if scope.slotID != "" {
-			slotID = scope.slotID
-		}
+	if surfaceID == "" {
+		surfaceID = doc.ID
+	}
+	if slotID == "" {
+		slotID = string(doc.Slot)
 	}
 	return h.PublishUI(ctx, pluginapi.UIPublishBody{
 		SurfaceID: surfaceID,
@@ -408,6 +420,9 @@ func (h *Host) Clipboard() *ClipboardClient { return &ClipboardClient{host: h} }
 
 // FilesExport 返回绑定到当前 Host 的用户授权目录受控导出客户端（files.export）。
 func (h *Host) FilesExport() *FilesExportClient { return &FilesExportClient{host: h} }
+
+// Appearance 返回绑定到当前 Host 的运行期外观读写客户端（appearance.read / appearance.write）。
+func (h *Host) Appearance() *AppearanceClient { return &AppearanceClient{host: h} }
 
 func (h *Host) callCapabilityJSON(ctx context.Context, cap pluginapi.Capability, action, callID, sessionID string, reqVal any, respDst any) error {
 	var rawReq json.RawMessage

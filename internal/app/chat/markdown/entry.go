@@ -15,8 +15,8 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	"plume/internal/core/appearance"
 	"plume/internal/core/session"
-	"plume/internal/core/skinstudio"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/theme"
 )
@@ -60,7 +60,7 @@ type view struct {
 	dataDir                    string
 	hasOpenExternalURL         func() bool
 	resolvedCodeFont           func() string
-	skinStudioView             func() skinstudio.View
+	appearanceView             func() appearance.View
 	reduceMotion               func() bool
 	nativeUIEnabled            func() bool
 	activeSessionID            func() string
@@ -110,7 +110,7 @@ func newView(a *state.App, h *Host) *view {
 		dataDir:            a.DataDir,
 		hasOpenExternalURL: func() bool { return a.OpenExternalURL != nil },
 		resolvedCodeFont:   a.ResolvedCodeFont,
-		skinStudioView:     func() skinstudio.View { return a.SkinStudio.View },
+		appearanceView:     func() appearance.View { return a.Appearance.View },
 		reduceMotion:       a.ReduceMotion,
 		nativeUIEnabled:    a.NativeUIEnabled,
 		activeSessionID:    a.ActiveSessionID,

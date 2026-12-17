@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func TestPhase5EndToEndWiring(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	if h.app.RT.Ext.BgJobs == nil || h.app.RT.Ext.Wakeups == nil || h.app.RT.Data.Diagnostics == nil {

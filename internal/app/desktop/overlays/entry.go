@@ -66,8 +66,7 @@ type OverlayBuilders struct {
 	BuildFileCandidatesPopover           func(win *state.WindowScope)
 	BuildModelSwitchConfirmDialog        func(win *state.WindowScope)
 	BuildRailMeterPopover                func()
-	BuildSkinStudioOverlay               func()
-	BuildSkinStudioDialogs               func()
+	BuildPluginNativeOverlays            func()
 	BuildSidebarHoverCard                func(topInset float32)
 	BuildSidebarCarriedPill              func()
 }
@@ -81,7 +80,6 @@ type OverlayCoreHost struct {
 	NotifyPopoutWindows         func()
 	OpenFilePreview             func(filePath string)
 	OpenLightboxAnnotate        func(srcPath string, fromBubble bool, sessionID string)
-	OpenSkinStudio              func()
 	OpenURL                     func(rawURL, sessionID string, forceExternal bool) error
 }
 
@@ -184,7 +182,6 @@ type view struct {
 	chatSplit    *state.ChatSplitState
 	agentRuntime *state.AgentRuntimeState
 	sessionList  *state.SessionListState
-	skinStudio   *state.SkinStudioState
 
 	currentID                 func() string
 	sessions                  func() []session.Summary
@@ -261,7 +258,6 @@ func newView(a *state.App, h *Host) *view {
 	v.chatSplit = &a.ChatSplit
 	v.agentRuntime = &a.AgentRuntime
 	v.sessionList = &a.SessionList
-	v.skinStudio = &a.SkinStudio
 	v.currentID = func() string { return a.CurrentID }
 	v.sessions = func() []session.Summary { return a.Sessions }
 	v.projects = func() []project.Project { return a.Projects }

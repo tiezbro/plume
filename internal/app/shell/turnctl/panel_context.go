@@ -21,15 +21,6 @@ const (
 	canonicalBrowserPanelKind  = "ext:plume.browser:browser-panel"
 )
 
-// BrowserPanelTabSnapshot 是暴露给 turnctl 的内置浏览器网页标签只读值快照。
-type BrowserPanelTabSnapshot = turnhost.BrowserPanelTabSnapshot
-
-// WorkspacePanelTabSnapshot 描述单个工作区面板标签页在发轮前采样的只读摘要。
-type WorkspacePanelTabSnapshot = turnhost.WorkspacePanelTabSnapshot
-
-// WorkspacePanelStateSnapshot 描述指定会话右侧工作区面板与关联弹出窗的只读聚合快照。
-type WorkspacePanelStateSnapshot = turnhost.WorkspacePanelStateSnapshot
-
 var sensitiveQueryKeySubstrings = []string{
 	"token", "auth", "key", "secret", "password", "passwd", "pwd",
 	"session", "sid", "cookie", "sig", "signature", "jwt", "credential", "code",
@@ -145,7 +136,7 @@ func isBrowserPanelKind(kind state.PanelTabKind) bool {
 	return k == "browser" || k == canonicalBrowserPanelKind
 }
 
-func formatBrowserTabLines(webTabs []BrowserPanelTabSnapshot) []string {
+func formatBrowserTabLines(webTabs []turnhost.BrowserPanelTabSnapshot) []string {
 	if len(webTabs) == 0 {
 		return nil
 	}
@@ -185,7 +176,7 @@ func formatBrowserTabLines(webTabs []BrowserPanelTabSnapshot) []string {
 	return lines
 }
 
-func describePanelTabLine(tab WorkspacePanelTabSnapshot, webTabs []BrowserPanelTabSnapshot) (string, []string) {
+func describePanelTabLine(tab turnhost.WorkspacePanelTabSnapshot, webTabs []turnhost.BrowserPanelTabSnapshot) (string, []string) {
 	var badges []string
 	if tab.Active {
 		badges = append(badges, "active")
@@ -273,18 +264,18 @@ func (t *Controller) captureWorkspacePanelContextOnUI(_ *state.App, sessionID st
 		return ""
 	}
 	sid := strings.TrimSpace(sessionID)
-	var snap WorkspacePanelStateSnapshot
+	var snap turnhost.WorkspacePanelStateSnapshot
 	if t.SnapshotWorkspacePanelState != nil {
 		snap = t.SnapshotWorkspacePanelState(sid)
 	}
-	var webTabs []BrowserPanelTabSnapshot
+	var webTabs []turnhost.BrowserPanelTabSnapshot
 	if t.SnapshotBrowserPanelContext != nil {
 		webTabs = t.SnapshotBrowserPanelContext(sid)
 	}
 	return formatWorkspacePanelContext(snap, webTabs)
 }
 
-func formatWorkspacePanelContext(snap WorkspacePanelStateSnapshot, webTabs []BrowserPanelTabSnapshot) string {
+func formatWorkspacePanelContext(snap turnhost.WorkspacePanelStateSnapshot, webTabs []turnhost.BrowserPanelTabSnapshot) string {
 	if !snap.Open && len(snap.Tabs) == 0 && len(snap.PopoutTabs) == 0 && len(webTabs) == 0 {
 		return ""
 	}
@@ -306,11 +297,11 @@ func formatWorkspacePanelContext(snap WorkspacePanelStateSnapshot, webTabs []Bro
 	totalListed := 0
 	var itemLines []string
 	browserEmitted := false
-	appendTab := func(tab WorkspacePanelTabSnapshot) {
+	appendTab := func(tab turnhost.WorkspacePanelTabSnapshot) {
 		if totalListed >= maxPanelContextTabs {
 			return
 		}
-		var passWeb []BrowserPanelTabSnapshot
+		var passWeb []turnhost.BrowserPanelTabSnapshot
 		if isBrowserPanelKind(tab.Kind) && !browserEmitted {
 			passWeb = webTabs
 			browserEmitted = true

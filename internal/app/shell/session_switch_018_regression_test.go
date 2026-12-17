@@ -5,6 +5,7 @@ package shell
 
 import (
 	"fmt"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ import (
 func setup018WideProjectHarness(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "off"
 	h.app.Prefs.EnvironmentCard = &envview.Prefs{Open: true}
 	h.setPanelOpen(false)

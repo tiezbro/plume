@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/appearancehost"
 	"strings"
 	"testing"
 	"time"
@@ -91,7 +93,7 @@ func assertCheckerboardAlternates(t *testing.T, img *image.RGBA, x0, y0 int) {
 
 func TestPreviewImageCheckerboardControlBarAndZoomInteractions(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.app.Prefs.PanelWidth = 640
 	h.tester.Resize(1200, 760)
@@ -166,7 +168,7 @@ func TestPreviewImageCheckerboardControlBarAndZoomInteractions(t *testing.T) {
 	assertCheckerboardAlternates(t, darkImg, sampleX, sampleY)
 
 	// 2. 切浅色主题验证浅色棋盘格同样有明暗交替且无硬切报错。
-	h.app.setThemeSource(mygo.ThemeLight)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 	h.tester.SetDark(false)
 	for range 25 {
 		h.tester.Advance(16 * time.Millisecond)
@@ -307,7 +309,7 @@ func TestPreviewImageCheckerboardControlBarAndZoomInteractions(t *testing.T) {
 
 func TestPreviewHeaderDropdownFileTreePopoverAndShortWindow(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.app.Prefs.PanelWidth = 520
 
@@ -421,7 +423,7 @@ func TestPreviewHeaderDropdownFileTreePopoverAndShortWindow(t *testing.T) {
 
 func TestPreviewCodeRevealLineHighlightFadeAndReduceMotion(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.app.Prefs.PanelWidth = 560
 	h.tester.Resize(1200, 760)
@@ -517,7 +519,7 @@ func TestPreviewCodeRevealLineHighlightFadeAndReduceMotion(t *testing.T) {
 
 func TestPreviewZeroFDAutoRefreshOnDiskChange(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.app.Prefs.PanelWidth = 560
 	h.tester.Resize(1200, 760)

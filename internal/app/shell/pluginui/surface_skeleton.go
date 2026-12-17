@@ -256,10 +256,9 @@ func renderSurfaceLoadingSkeletonWithOpacity(
 func renderUsageNativeSkeleton(r ui.Reader[theme.Palette], prefix string) {
 	cardStyle := theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 		// 骨架卡片略微提清浅色边框对比度，使 5 张 KPI 骨架卡与趋势卡轮廓清晰利落、与真实卡片 1:1 对齐。
-		borderCol := s.RGBA(15, 23, 42, 0.075).Mix(cur.LineSoft, cur.DarkMix)
 		return s.Of(
 			s.Background(surfaceCardColor(cur)),
-			s.BorderColor(borderCol),
+			s.BorderColor(cur.SettingsBorder),
 			s.Radius(cur.RCard),
 		)
 	})

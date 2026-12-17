@@ -5,14 +5,13 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	statewf "plume/internal/app/state/workflow"
+	"plume/internal/core/appearance"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
-	"plume/internal/core/skinstudio"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/ui/tokens/theme"
 )
@@ -219,42 +218,17 @@ type TerminalRenameState struct {
 	FocusPending bool
 }
 
-// SkinStudioState 保存换肤工坊主题存储、覆写缓存、弹窗及左侧栏快捷悬停浮层状态（主线程独占）。
-type SkinStudioState struct {
-	Store     *skinstudio.Store
-	View      skinstudio.View
-	LoadErr   error
-	ActionErr error
-
-	OverrideKey string
-	OverrideRev int
-	OverrideVal *theme.SkinOverride
-
-	DialogOpen            bool
-	SuppressBackdropPress bool
-	RailBtnHandle         ui.Element
-	RailHovered           bool
-	RailHoverSig          *ui.Signal[bool]
-	QuickPopoverOpen      bool
-	QuickSuppressed       bool
-	QuickHoverSince       time.Time
-	QuickLeaveSince       time.Time
-	QuickScroll           *ui.ScrollState
-	Scroll                *ui.ScrollState
-	SaveDialogOpen        bool
-	SaveName              string
-	SaveInputHandle       ui.Element
-	SaveFocusPending      bool
-	ImportDialogOpen      bool
-	ImportSource          string
-	ImportInputHandle     ui.Element
-	ImportFocusPend       bool
-	RemoveConfirm         *skinstudio.StudioSkin
-}
-
-// DismissQuickPopover 立即关闭左侧栏换肤工坊悬停快捷浮层并清零悬停计时。
-func (s *SkinStudioState) DismissQuickPopover() {
-	s.QuickPopoverOpen, s.QuickHoverSince, s.QuickLeaveSince = false, time.Time{}, time.Time{}
+// AppearanceState 保存宿主本体的薄外观服务句柄、不可变视图快照与主线程色板覆写缓存（主线程独占，零互斥锁）。
+type AppearanceState struct {
+	Service        *appearance.Service
+	View           appearance.View
+	LastRevision   uint64
+	OverrideSource appearance.OverrideSourceKind
+	OverrideOwner  string
+	OverrideSkinID string
+	OverrideRev    uint64
+	OverrideKey    string
+	OverrideVal    *theme.SkinOverride
 }
 
 // OpenImageLightboxFor 在指定窗格所属窗口的 WindowScope 中打开全屏图片灯箱并关闭该窗口内的临时弹层。

@@ -87,7 +87,6 @@ func newNarrowSettingsHost() *Host {
 		CurrentChosenLocale:               func() string { return "" },
 		ChangeLocale:                      func(string) {},
 		HasBlockingNavModal:               func(bool, bool) bool { return false },
-		HasSkinStudioDialog:               func() bool { return false },
 		NotifyPopoutWindows:               func() {},
 		SyncSessionModelAndEffortOnSwitch: func() {},
 		RequestPermissionModeChange:       func(agent.PermissionMode) {},

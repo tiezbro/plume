@@ -18,6 +18,7 @@ type Validator struct {
 	capabilities  map[string]struct{}
 	slots         map[string]struct{}
 	pages         map[string]struct{}
+	modals        map[string]struct{}
 	boundSidebars map[string]struct{}
 }
 
@@ -34,6 +35,7 @@ func NewValidator() *Validator {
 		capabilities:  make(map[string]struct{}),
 		slots:         make(map[string]struct{}),
 		pages:         make(map[string]struct{}),
+		modals:        make(map[string]struct{}),
 		boundSidebars: make(map[string]struct{}),
 	}
 }
@@ -169,12 +171,22 @@ func (v *Validator) UISlot(
 	if v.err == nil && kind == "page" {
 		v.pages[id] = struct{}{}
 	}
+	if v.err == nil && kind == "modal" {
+		v.modals[id] = struct{}{}
+	}
 }
 
 // UISlotPageSidebar 校验单个 page_sidebar 槽位对 pageId 的绑定关系。
 func (v *Validator) UISlotPageSidebar(kind, id, pageID, entry string) {
 	if v.err == nil {
 		v.check(CheckUISlotPageSidebar(kind, id, pageID, entry, v.pages, v.boundSidebars))
+	}
+}
+
+// UISlotSidebarFooter 校验 sidebar_footer_item 槽位对可选 modalSlotId 的引用约束及非底栏槽位禁写规则。
+func (v *Validator) UISlotSidebarFooter(kind, id, modalSlotID, entry string) {
+	if v.err == nil {
+		v.check(CheckUISlotSidebarFooter(kind, id, modalSlotID, entry, v.modals))
 	}
 }
 

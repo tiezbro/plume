@@ -256,8 +256,8 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 							cur := r.Get()
 							sel, hasSkin := resolveSelection()
 							selected := sel == source
-							cardBg := s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
-							borderCol := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
+							cardBg := cur.SettingsCard
+							borderCol := cur.SettingsCardBorder
 							if selected {
 								borderCol = cur.Accent.Alpha(theme.Lerp(0.62, 0.78, cur.DarkMix))
 								cardBg = cardBg.Mix(cur.Accent, theme.Lerp(0.032, 0.07, cur.DarkMix))
@@ -322,7 +322,7 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 											return s.Of(
 												s.Background(cur.Accent),
 												s.BorderWidth(1.5),
-												s.BorderColor(s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)),
+												s.BorderColor(cur.SettingsCard),
 											)
 										}),
 									).Children(func() {

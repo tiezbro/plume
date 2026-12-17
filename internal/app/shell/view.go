@@ -16,8 +16,7 @@ import (
 	deskoverlays "plume/internal/app/desktop/overlays"
 	deskupdater "plume/internal/app/desktop/updater"
 	panelframe "plume/internal/app/panel/frame"
-	panelskinstudio "plume/internal/app/panel/skinstudio"
-	"plume/internal/app/shell/turnctl"
+	"plume/internal/app/shell/appearancehost"
 	"plume/internal/app/shell/turnhost"
 	sidebarrail "plume/internal/app/sidebar/rail"
 	"plume/internal/app/state/anim"
@@ -90,7 +89,7 @@ func (a *app) view() {
 	mainWin.BindOverlaysDomainBridge()
 	anim.BindWindowScrollClaim(c)
 	anim.BindWindowLightboxOwnership(c)
-	palRes := panelskinstudio.NewThemeResolver(&a.App, &a.panels.skinstudio)
+	palRes := appearancehost.NewThemeResolver(&a.App, &a.appearanceHost)
 	a.BindWindowAppearance(palRes)
 	theme.BindPointerCursor(ui.NewMemo(func() bool {
 		a.Signals.Watch(kit.DomainSettings)
@@ -131,7 +130,6 @@ func (a *app) view() {
 	a.buildShellBody(palRes, vs)
 	deskoverlays.BuildGlobalOverlaysLive(&a.App, &a.desktop.overlays, func() float32 { return vs.layoutMemo.Get().topInsetH })
 	deskonboarding.BuildOnboardingLayer(&a.desktop.onboarding, &a.onboarding)
-	panelskinstudio.BuildSkinStudioQuickPopover(&a.App, &a.panels.skinstudio)
 }
 
 func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy ui.Reader[bool]) *shellViewState {
@@ -155,7 +153,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		inlineOpen := a.SidebarOpen && !narrowDrawer
 		sidebarW, maxSidebarW := sidebarrail.SidebarWidthFor(&a.App, winW)
 		panelW, minPanelW, maxPanelW := panelframe.PanelWidthFor(&a.App, &a.panels.frame, winW, sidebarW*boolToFloat32(inlineOpen))
-		inExtensions, railPageID := a.AgentRuntime.SidebarNav.IsExtensions(), a.resolveActiveRailPageID()
+		inExtensions, railPageID := a.AgentRuntime.SidebarNav.IsExtensions(), a.actions.ResolveActiveRailPageID()
 		topBase, navStartX := kit.MainToolbarHeight, float32(86)
 		if hasHeaderBar {
 			topBase = kit.NativeHeaderHeight
@@ -429,11 +427,9 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 		})
 	}
 	outerBackdrop := func() {
-		if a.buildBackdropLayer != nil {
-			ui.Box().Key("backdrop-host-outer").Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.ZIndex(-1)).IgnoreInput(true).Children(func() {
-				a.buildBackdropLayer("outer")
-			})
-		}
+		ui.Box().Key("backdrop-host-outer").Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.ZIndex(-1)).IgnoreInput(true).Children(func() {
+			appearancehost.BuildBackdropLayer(&a.App, &a.appearanceHost, "outer")
+		})
 	}
 	framePad := s.Padding(func() s.Edges { return s.Pad(0, kit.CardInset, kit.CardInset, vs.geomMemo.Get().leftInset) })
 	buildPanelToggle := func() {
@@ -622,11 +618,11 @@ func (a *app) panelTabMeta(tabID int, kind string, m locales.Messages) (stateplu
 	if a == nil {
 		return stateplugins.PanelTabMeta{}, false
 	}
-	if kind == prefs.CanonicalPanelKindSubagents && a.isPluginEnabled(collabsubagents.PluginID) {
+	if kind == prefs.CanonicalPanelKindSubagents && a.actions.IsPluginEnabled(collabsubagents.PluginID) {
 		return turnhost.SubagentPanelTabMeta(&a.App, a.panelCtrl, a.panels.subagentTabs, tabID, m), true
 	}
-	if kind == a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID) && a.isPluginEnabled(webbrowser.PluginID) {
-		meta := turnhost.BrowserPanelTabMeta(&a.App, a.panelCtrl, a.panels.browserCtrl, a.webHost.Load(), tabID, m, a.startBrowserNewBlankTab)
+	if a.web != nil && kind == a.web.PanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID) && a.actions.IsPluginEnabled(webbrowser.PluginID) {
+		meta := a.web.BrowserPanelTabMeta(tabID, m)
 		if len(meta.InlineTabs) == 0 && a.extUI != nil {
 			if extMeta, ok := a.extUI.PanelTabMeta(tabID, kind, m); ok && strings.TrimSpace(extMeta.Title) != "" {
 				meta.Title = strings.TrimSpace(extMeta.Title)
@@ -640,9 +636,9 @@ func (a *app) panelTabMeta(tabID int, kind string, m locales.Messages) (stateplu
 	return stateplugins.PanelTabMeta{}, false
 }
 
-func (a *app) snapshotWorkspacePanelState(sessionID string) turnctl.WorkspacePanelStateSnapshot {
+func (a *app) snapshotWorkspacePanelState(sessionID string) turnhost.WorkspacePanelStateSnapshot {
 	if a == nil {
-		return turnctl.WorkspacePanelStateSnapshot{}
+		return turnhost.WorkspacePanelStateSnapshot{}
 	}
 	return turnhost.SnapshotWorkspacePanelState(sessionID, turnhost.PanelSnapshotHosts{
 		Frame: a.panelCtrl, Files: &a.panels.files, Git: &a.panels.git, Preview: &a.panels.preview, Terminal: &a.panels.terminal, Windows: &a.desktop.windows,

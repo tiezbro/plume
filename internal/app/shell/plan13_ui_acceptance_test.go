@@ -15,6 +15,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ import (
 
 	deskoverlays "plume/internal/app/desktop/overlays"
 	panelframe "plume/internal/app/panel/frame"
+	"plume/internal/app/shell/pluginops/collab"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
@@ -114,7 +116,7 @@ func newPlan13HarnessWithPrefs(t *testing.T, dataDir string, initialPrefs state.
 			h.tester.SetDark(true)
 		}
 	}
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.SetLocale("zh-Hans")
 	t.Cleanup(func() { h.tester.SetLocale("") })
 	return h
@@ -156,8 +158,8 @@ func TestPlan13LegacyPluginSettingsMigrationAndDiskStripping(t *testing.T) {
 		t.Fatalf("LoadPreferences failed: %v", err)
 	}
 	var probe map[string]any
-	if ok, decErr := loaded.DecodeLegacyPluginSetting("vendor.legacy-mig", &probe); decErr != nil || !ok || probe["customFlag"] != "migrated-ok" {
-		t.Fatalf("DecodeLegacyPluginSetting 应保留加载期旧配置供迁移：ok=%v err=%v probe=%+v", ok, decErr, probe)
+	if decErr := json.Unmarshal(loaded.LegacyPluginSettings()["vendor.legacy-mig"], &probe); decErr != nil || probe["customFlag"] != "migrated-ok" {
+		t.Fatalf("LegacyPluginSettings 应保留加载期旧配置供迁移：err=%v probe=%+v", decErr, probe)
 	}
 
 	h := newPlan13HarnessWithPrefs(t, dataDir, loaded)
@@ -237,7 +239,7 @@ func TestPlan13SettingsPluginsAll14HotToggleMatrix(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	h.tester.SetLocale("zh-Hans")
 	t.Cleanup(func() { h.tester.SetLocale("") })
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Resize(1280, 820)
 	_ = attachContractPluginsForCollabE2E(t, h)
 	h.settle()
@@ -276,7 +278,7 @@ func TestPlan13SettingsPluginsAll14HotToggleMatrix(t *testing.T) {
 			t.Fatalf("热停用插件 %s 失败: %v", id, err)
 		}
 		h.applyUntil("等待插件 "+id+" 热停用落稳", func() bool {
-			return !h.app.isPluginEnabled(id) && !h.app.Prefs.PluginEnabled(id, true)
+			return !h.app.actions.IsPluginEnabled(id) && !h.app.Prefs.PluginEnabled(id, true)
 		})
 		h.tester.Frame()
 	}
@@ -297,12 +299,12 @@ func TestPlan13SettingsPluginsAll14HotToggleMatrix(t *testing.T) {
 			t.Fatalf("热启用插件 %s 失败: %v", id, err)
 		}
 		h.applyUntil("等待插件 "+id+" 热启用落稳", func() bool {
-			return h.app.isPluginEnabled(id) && h.app.Prefs.PluginEnabled(id, false)
+			return h.app.actions.IsPluginEnabled(id) && h.app.Prefs.PluginEnabled(id, false)
 		})
 		h.tester.Frame()
 	}
 	h.applyUntil("全量热启用后预编译槽位与目录恢复", func() bool {
-		return h.app.extUI.HasRailPage(scheduledRailPageKey) &&
+		return h.app.extUI.HasRailPage(collab.ScheduledRailPageKey) &&
 			h.app.extUI.HasPanelKind(prefs.CanonicalPanelKindSideChat) &&
 			len(h.app.settings.dialog.Plugins.Catalog(m)) == len(plan13BuiltinContractPluginIDs)
 	})
@@ -320,7 +322,7 @@ func TestPlan13CmdKAndStartPaneNavigationRegression(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	h.tester.SetLocale("zh-Hans")
 	t.Cleanup(func() { h.tester.SetLocale("") })
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Resize(1280, 820)
 	_ = attachContractPluginsForCollabE2E(t, h)
 	h.settle()
@@ -372,8 +374,8 @@ func TestPlan13CmdKAndStartPaneNavigationRegression(t *testing.T) {
 	}
 	scheduledEntry.Run()
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduledRailPageKey {
-		t.Fatalf("通过 Cmd+K 导航应打开定时任务独立页 %q，实际=%q", scheduledRailPageKey, h.app.MainWindow().ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != collab.ScheduledRailPageKey {
+		t.Fatalf("通过 Cmd+K 导航应打开定时任务独立页 %q，实际=%q", collab.ScheduledRailPageKey, h.app.MainWindow().ActivePluginRailPage)
 	}
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
@@ -384,28 +386,28 @@ func TestPlan13CmdKAndStartPaneNavigationRegression(t *testing.T) {
 	// 2. 验证开始页快照收集纯契约独立页列表，以及 openPluginSlot 精确路由面板与独立页两类目标。
 	panelframe.OpenPanel(&h.app.App, &h.app.panels.frame)
 	h.settle()
-	startSnap := h.app.collectStartPanePlugins(s1.ID, "", m)
+	startSnap := h.app.actions.CollectStartPanePlugins(s1.ID, "", m)
 	foundScheduledInStart := false
 	for _, rp := range startSnap.RailPages {
-		if rp.ID == scheduledRailPageKey {
+		if rp.ID == collab.ScheduledRailPageKey {
 			foundScheduledInStart = true
 			break
 		}
 	}
 	if !foundScheduledInStart {
-		t.Fatalf("StartPanePluginSnapshot 应包含纯契约独立页 %q，实际=%+v", scheduledRailPageKey, startSnap.RailPages)
+		t.Fatalf("StartPanePluginSnapshot 应包含纯契约独立页 %q，实际=%+v", collab.ScheduledRailPageKey, startSnap.RailPages)
 	}
 
-	h.app.openPluginSlot("plume.side-chat", "side-chat")
+	h.app.actions.OpenPluginSlot("plume.side-chat", "side-chat")
 	h.settle()
 	if tab, ok := h.activePanelTab(); !ok || tab.Kind != string(prefs.CanonicalPanelKindSideChat) {
 		t.Fatalf("openPluginSlot(side-chat) 应打开右侧侧边聊天面板，实际=%+v (ok=%v)", tab, ok)
 	}
 
-	h.app.openPluginSlot("plume.scheduled", "scheduled")
+	h.app.actions.OpenPluginSlot("plume.scheduled", "scheduled")
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduledRailPageKey {
-		t.Fatalf("openPluginSlot(scheduled) 应打开独立页 %q，实际=%q", scheduledRailPageKey, h.app.MainWindow().ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != collab.ScheduledRailPageKey {
+		t.Fatalf("openPluginSlot(scheduled) 应打开独立页 %q，实际=%q", collab.ScheduledRailPageKey, h.app.MainWindow().ActivePluginRailPage)
 	}
 	assertPlan13DiagnosticsClean(t, "场景3-CmdK与开始页导航", h.tester)
 }
@@ -435,7 +437,7 @@ func TestPlan13All14PlusExternal120FPSFrameBudget(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	h.tester.SetLocale("zh-Hans")
 	t.Cleanup(func() { h.tester.SetLocale("") })
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "on"
 	h.tester.SetPreferences(ui.Preferences{ReduceMotion: true})
 	h.tester.Resize(1360, 860)
@@ -483,7 +485,7 @@ func TestPlan13All14PlusExternal120FPSFrameBudget(t *testing.T) {
 	}
 	h.applyUntil("全部 14 内置 + 1 扩展插件就绪", func() bool {
 		return len(pluginRT.CatalogSnapshot()) == len(plan13BuiltinContractPluginIDs)+1 &&
-			h.app.isPluginEnabled(extID) &&
+			h.app.actions.IsPluginEnabled(extID) &&
 			h.app.extUI.HasRailPage("ext:"+extID+":board") &&
 			h.app.extUI.HasPanelKind("ext:"+extID+":inspector") &&
 			h.app.extUI.MatchToolCard(stateplugins.ToolCardReq{ToolName: "plan13_probe"})

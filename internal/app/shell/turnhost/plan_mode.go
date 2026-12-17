@@ -1,4 +1,4 @@
-// plan_mode.go 编排 /plan 斜杠命令、顶层会话与未建会话草稿的计划模式开关持久化。
+// plan_mode.go 编排 /plan 斜杠命令、计划面板打开与顶层会话/草稿的计划模式开关持久化。
 package turnhost
 
 import (
@@ -13,6 +13,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	deskwin "plume/internal/app/desktop/windows"
+	panelframe "plume/internal/app/panel/frame"
+	panelplan "plume/internal/app/panel/plan"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -431,4 +433,24 @@ func TriggerPlanStepAction(a *state.App, sid, stepID string, skip bool, carryOn 
 	if carryOn != nil {
 		carryOn(sid, prompt)
 	}
+}
+
+// OpenPlanPanel 打开或复用目标会话的右侧计划面板标签页；若目标为当前活跃会话且主面板作用域未同步，先激活对应作用域。
+func OpenPlanPanel(
+	a *state.App,
+	panelCtrl *panelframe.Controller,
+	planHost *panelplan.Host,
+	sid, reqID, title, filePath, md string,
+) {
+	if a == nil {
+		return
+	}
+	targetSID := strings.TrimSpace(sid)
+	if targetSID == "" {
+		targetSID = a.CurrentID
+	}
+	if panelCtrl != nil && a.CurrentID != "" && targetSID == a.CurrentID && panelCtrl.CurrentScope().SessionID != a.CurrentID {
+		panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: a.CurrentID})
+	}
+	panelplan.OpenPlanPanel(a, planHost, sid, reqID, title, filePath, md)
 }

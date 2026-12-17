@@ -247,7 +247,7 @@ func TestPanelBrowserContextSendBuiltinMultiSessionSplitPopoutAndHistory(t *test
 	h.app.sessions.OpenSession(sessB.ID)
 	waitSessionLoaded(t, h, sessB.ID)
 
-	browserKind := state.PanelTabKind(h.app.webPanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID))
+	browserKind := state.PanelTabKind(h.app.web.PanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID))
 
 	// 1. 会话甲打开文件面板 + 浏览器面板和两张网页（选中第二张，含凭据与敏感 query/fragment）。
 	scopeA := statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: sessA.ID}
@@ -442,7 +442,7 @@ func TestPanelBrowserContextSendDraftAdoptAndSwitchedAway(t *testing.T) {
 
 	_, svc := attachWebSurfacesRuntime(t, h, drv)
 	mgr := svc.BrowserManager()
-	browserKind := state.PanelTabKind(h.app.webPanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID))
+	browserKind := state.PanelTabKind(h.app.web.PanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID))
 
 	// 1. 草稿态（sid == ""）预开浏览器面板与网页标签，首轮发送时直接带入草稿网页并自动转正。
 	draftScope := statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: ""}
@@ -520,10 +520,10 @@ func TestPanelBrowserContextSendDraftAdoptAndSwitchedAway(t *testing.T) {
 	if h.app.CurrentID != otherSess.ID {
 		t.Fatalf("后台草稿转正不得抢夺主窗焦点: cur=%q want=%q", h.app.CurrentID, otherSess.ID)
 	}
-	if got := h.app.snapshotBrowserPanelContext(promotedSess.ID); len(got) != 1 || got[0].TabID != switchedDraftTab.Info.ID {
+	if got := h.app.web.SnapshotBrowserPanelContext(promotedSess.ID); len(got) != 1 || got[0].TabID != switchedDraftTab.Info.ID {
 		t.Fatalf("主窗切走后草稿浏览器标签仍须过继到正式会话: got=%+v", got)
 	}
-	if gotDraft := h.app.snapshotBrowserPanelContext(""); len(gotDraft) != 0 {
+	if gotDraft := h.app.web.SnapshotBrowserPanelContext(""); len(gotDraft) != 0 {
 		t.Fatalf("后台转正后草稿池应清空，实际残留 %+v", gotDraft)
 	}
 }
@@ -571,7 +571,7 @@ func TestPanelBrowserContextSendExternalEngine(t *testing.T) {
 
 	scopeX := statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: sessX.ID}
 	h.app.panelCtrl.ActivateScope(scopeX)
-	browserKind := state.PanelTabKind(h.app.webPanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID))
+	browserKind := state.PanelTabKind(h.app.web.PanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID))
 	if _, ok := h.app.panelCtrl.Open(panelframe.OpenRequest{Kind: browserKind, Scope: scopeX, OpenPanel: true}); !ok {
 		t.Fatal("外部引擎会话打开浏览器面板失败")
 	}

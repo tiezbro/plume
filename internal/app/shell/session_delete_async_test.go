@@ -133,7 +133,7 @@ func TestPluginHostActionMetadataDoesNotDeadlockUIThread(t *testing.T) {
 	}
 	for _, act := range actions {
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-		_, err := h.app.handlePluginHostAction(ctx, pluginID, act)
+		_, err := h.app.actions.Handle(ctx, pluginID, act)
 		cancel()
 		if err != nil {
 			t.Fatalf("UI 线程阻塞期间执行并发安全元数据动作 %s 不应死锁超时: %v", act.Kind, err)
@@ -154,7 +154,7 @@ func TestSideChatPanelCloseCheckAndConfirmNonBlockingAndDeletesChild(t *testing.
 	h.app.sessions.OpenSession(parentSum.ID)
 	h.settle()
 
-	h.app.openPluginSlot("plume.side-chat", "side-chat")
+	h.app.actions.OpenPluginSlot("plume.side-chat", "side-chat")
 	var (
 		tabID       int
 		sideChildID string

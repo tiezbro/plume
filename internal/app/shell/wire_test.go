@@ -10,6 +10,7 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	"plume/internal/app/shell/pluginops/actions"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
@@ -126,7 +127,7 @@ func TestWiringCompleteOnNewApp(t *testing.T) {
 	assertAllFuncFieldsWired(t, "panel.git.Host", reflect.ValueOf(a.panels.git))
 	assertAllFuncFieldsWired(t, "panel.plan.Host", reflect.ValueOf(a.panels.plan))
 	assertAllFuncFieldsWired(t, "panel.terminal.Host", reflect.ValueOf(a.panels.terminal))
-	assertAllFuncFieldsWired(t, "panel.skinstudio.Host", reflect.ValueOf(a.panels.skinstudio))
+	assertAllFuncFieldsWired(t, "appearancehost.Host", reflect.ValueOf(a.appearanceHost))
 	assertAllFuncFieldsWired(t, "panel.frame.Host", reflect.ValueOf(a.panels.frame))
 	assertAllFuncFieldsWired(t, "sidebar.sessions.Host", reflect.ValueOf(a.sidebar.sessions))
 	assertAllFuncFieldsWired(t, "sidebar.projects.Host", reflect.ValueOf(a.sidebar.projects))
@@ -147,7 +148,7 @@ func TestWiringCompleteOnNewApp(t *testing.T) {
 	assertAllFuncFieldsWired(t, "chat.transcript.Host", reflect.ValueOf(a.chat.transcript))
 	assertAllFuncFieldsWired(t, "turnhost.Host", reflect.ValueOf(a.turnHost))
 
-	if a.sessions.PublishSessionLifecycle == nil || a.turns.OnTurnStarted == nil ||
+	if a.sessions.PublishLifecycleHook == nil || a.sessions.PublishObservation == nil || a.turns.OnTurnStarted == nil ||
 		a.turns.OnTurnFinished == nil || a.turns.OnSessionOpened == nil ||
 		a.turns.HasPluginSlashCommand == nil || a.turns.ExecutePluginSlashCommand == nil ||
 		a.turns.HasPluginDollarCommand == nil || a.turns.ExecutePluginDollarCommand == nil ||
@@ -307,7 +308,7 @@ func TestPluginEngineRunnerAndSlashCommandsWiring(t *testing.T) {
 	if got := a.chat.composer.EngineSlashCommands("prov", "/ws"); len(got) != 0 {
 		t.Fatalf("无 pluginRT 时 EngineSlashCommands 应返回空切片，got=%+v", got)
 	}
-	mapped := mapEngineSlashCommands([]pluginapi.EngineSlashCommand{
+	mapped := actions.MapEngineSlashCommands([]pluginapi.EngineSlashCommand{
 		{EngineID: "e1", Name: "review", Description: "Code review", ArgumentHint: "<path>"},
 	})
 	if len(mapped) != 1 || mapped[0].Name != "review" || mapped[0].Description != "Code review" || mapped[0].ArgumentHint != "<path>" {

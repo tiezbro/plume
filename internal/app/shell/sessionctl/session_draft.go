@@ -44,10 +44,11 @@ func (s *Controller) ApplyComposerDraft(sessionID, text string, appendMode bool,
 	if sessionID == "" {
 		sessionID = s.App.ActiveSessionID()
 	}
-	s.applyComposerDraft(s.App.DraftTarget(sessionID), text, appendMode, attachPaths)
+	s.ApplyDraftToTarget(s.App.DraftTarget(sessionID), text, appendMode, attachPaths)
 }
 
-func (s *Controller) applyComposerDraft(target state.DraftTarget, text string, appendMode bool, attachPaths []string) {
+// ApplyDraftToTarget 在主线程写入发起时定位的草稿，跨项目切换后仍使用原空白页。
+func (s *Controller) ApplyDraftToTarget(target state.DraftTarget, text string, appendMode bool, attachPaths []string) {
 	app := s.App
 	if editor := app.DraftPane(target); editor != nil {
 		composer := editor.EnsureComposer()

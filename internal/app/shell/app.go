@@ -2,18 +2,12 @@
 package shell
 
 import (
-	"cmp"
-	"context"
 	"errors"
-	"slices"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	chatcomposer "plume/internal/app/chat/composer"
 	chatfilelink "plume/internal/app/chat/filelink"
@@ -24,7 +18,6 @@ import (
 	chattranscript "plume/internal/app/chat/transcript"
 	deskannotate "plume/internal/app/desktop/annotate"
 	deskbridge "plume/internal/app/desktop/bridge"
-	deskweb "plume/internal/app/desktop/bridge/web"
 	deskonboarding "plume/internal/app/desktop/onboarding"
 	deskoverlays "plume/internal/app/desktop/overlays"
 	deskstage "plume/internal/app/desktop/stage"
@@ -35,13 +28,18 @@ import (
 	panelgit "plume/internal/app/panel/git"
 	panelplan "plume/internal/app/panel/plan"
 	panelpreview "plume/internal/app/panel/preview"
-	panelskinstudio "plume/internal/app/panel/skinstudio"
 	panelterminal "plume/internal/app/panel/terminal"
 	setappearance "plume/internal/app/settings/appearance"
 	setdialog "plume/internal/app/settings/dialog"
 	setmodels "plume/internal/app/settings/models"
 	setproviders "plume/internal/app/settings/providers"
 	setstorage "plume/internal/app/settings/storage"
+	"plume/internal/app/shell/appearancehost"
+	"plume/internal/app/shell/pluginops/actions"
+	"plume/internal/app/shell/pluginops/capabilities"
+	"plume/internal/app/shell/pluginops/collab"
+	sshops "plume/internal/app/shell/pluginops/ssh"
+	webops "plume/internal/app/shell/pluginops/web"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/screenhost"
 	"plume/internal/app/shell/sessionctl"
@@ -56,20 +54,12 @@ import (
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/tools"
-	"plume/internal/core/llm"
-	"plume/internal/core/llm/anthropic"
-	"plume/internal/core/llm/ops"
-	"plume/internal/core/providers"
-	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
-	"plume/internal/core/skinstudio"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/infra/locales"
 	"plume/internal/infra/platform"
-	opsusage "plume/internal/plugin/builtin/ops/usage"
+	collabsidechat "plume/internal/plugin/builtin/collab/sidechat"
 	pluginruntime "plume/internal/plugin/runtime"
-	"plume/internal/plugin/runtime/capext"
-	"plume/internal/plugin/runtime/capext/sshhost"
 	"plume/internal/ui/engines/pluginsurface"
 )
 
@@ -79,10 +69,8 @@ type panelHosts struct {
 	git          panelgit.Host
 	plan         panelplan.Host
 	terminal     panelterminal.Host
-	skinstudio   panelskinstudio.Host
 	frame        panelframe.Host
 	subagentTabs *turnhost.SubagentTabBinder
-	browserCtrl  *turnhost.BrowserPanelController
 }
 
 type settingsHosts struct {
@@ -120,58 +108,39 @@ type chatHosts struct {
 	transcript chattranscript.Host
 }
 
-// app 值嵌入共享状态内核 state.App，并组合无窗口依赖的会话控制器 sessions 与轮次控制器 turns。
+// app 值嵌入共享状态内核 state.App，并作为唯一组合根持有各业务控制器与五个插件宿主句柄。
 type app struct {
 	state.App
-	sessions               *sessionctl.Controller
-	turns                  *turnctl.Controller
-	stage                  *deskstage.Controller
-	panelCtrl              *panelframe.Controller
-	overlayBuilders        deskoverlays.OverlayBuilders
-	settings               settingsHosts
-	panels                 panelHosts
-	sidebar                sidebarHosts
-	desktop                desktopHosts
-	onboarding             deskonboarding.State
-	chat                   chatHosts
-	turnHost               turnhost.Host
-	pluginUIMgr            *pluginui.Manager
-	extUI                  *pluginui.ExternalUIAdapter
-	cmdBridge              *externalCommandMentionBridge
-	pluginPersistReady     atomic.Bool
-	closing                atomic.Bool
-	screenHost             *screenhost.Service
-	sshHost                atomic.Pointer[sshhost.Service]
-	webHost                atomic.Pointer[deskweb.Service]
-	webInspectCancels      sync.Map
-	visiblePluginCards     map[string]map[string]struct{}
-	frameVisibleCodeBlocks map[string]map[string]struct{}
-	pluginRT               atomic.Pointer[pluginruntime.Runtime]
-	mainWin                atomic.Pointer[mygo.Window]
-	worktreeCoord          *wt.Coordinator
-	scheduledSched         *capext.ScheduledTaskScheduler
-	scheduledEnabled       atomic.Bool
-	scheduledRunning       sync.Map
-	buildBackdropLayer     func(scope string)
-	claimStewardFn         func(pluginID string) error
-	stopStewardFn          func()
-	startTurnFn            func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment) bool
+	sessions           *sessionctl.Controller
+	turns              *turnctl.Controller
+	stage              *deskstage.Controller
+	panelCtrl          *panelframe.Controller
+	overlayBuilders    deskoverlays.OverlayBuilders
+	settings           settingsHosts
+	panels             panelHosts
+	sidebar            sidebarHosts
+	desktop            desktopHosts
+	onboarding         deskonboarding.State
+	chat               chatHosts
+	turnHost           turnhost.Host
+	appearanceHost     appearancehost.Host
+	pluginUIMgr        *pluginui.Manager
+	extUI              *pluginui.ExternalUIAdapter
+	actions            *actions.Host
+	collab             *collab.Host
+	ssh                *sshops.Host
+	web                *webops.Host
+	steward            *capabilities.Steward
+	pluginPersistReady atomic.Bool
+	closing            atomic.Bool
+	screenHost         *screenhost.Service
+	pluginRT           atomic.Pointer[pluginruntime.Runtime]
+	unregPluginV2      atomic.Pointer[func()]
+	mainWin            atomic.Pointer[mygo.Window]
+	worktreeCoord      *wt.Coordinator
 }
 
-func (a *app) startTurn(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) bool {
-	if a == nil {
-		return false
-	}
-	if a.startTurnFn != nil {
-		return a.startTurnFn(view, text, imgs, isContinue, mdl, files...)
-	}
-	if a.turns != nil {
-		return a.turns.StartTurn(view, text, imgs, isContinue, mdl, files...)
-	}
-	return false
-}
-
-// newApp 构造停在新对话上的主应用，并一次性建齐并发安全 Runtime、全部协作句柄与串行落盘队列。
+// newApp 构造停在新对话上的主应用，并一次性建齐并发安全 Runtime、各业务控制器与插件宿主句柄。
 func newApp(dataDir string, store *session.Store, pref state.Preferences, update func(fn func())) *app {
 	pref.SidebarWidth = state.NormalizeSidebarWidth(pref.SidebarWidth)
 	pref.PanelWidth = state.NormalizePanelWidth(pref.PanelWidth)
@@ -199,7 +168,7 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 	a = &app{App: state.App{
 		RT:          rt,
 		DataDir:     dataDir,
-		NewModel:    anthropicModel,
+		NewModel:    setproviders.AnthropicModel,
 		Prefs:       pref,
 		Views:       map[string]*state.SessionView{},
 		History:     []string{""},
@@ -228,6 +197,7 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 		},
 		PluginSurfaces: pluginsurface.NewState(nil),
 	}}
+	rt.Ext.ShutdownPlugins = a.shutdownPluginsAndDevices
 	if pref.PreMagpieModel != "" {
 		a.MagpieFallback.Restore(setproviders.ParseModelRefString(pref.PreMagpieModel))
 	}
@@ -249,12 +219,9 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 	a.sessions = sessionctl.New(&a.App)
 	a.turns = turnctl.New(&a.App, a.sessions)
 	a.panels.subagentTabs = turnhost.NewSubagentTabBinder()
-	a.panels.browserCtrl = turnhost.NewBrowserPanelController()
-	a.claimStewardFn = func(string) error { return errors.New("plugin runtime unavailable") }
-	a.stopStewardFn = func() { a.AgentRuntime.Steward = state.StewardBannerState{} }
-	a.initCollabWorktreeServices()
+	a.worktreeCoord = a.sessions.InitWorktree(dataDir)
 	a.wireHosts()
-	panelskinstudio.InitSkinStudio(&a.App, &a.panels.skinstudio)
+	appearancehost.Init(&a.App, &a.appearanceHost)
 	deskupdater.CleanupOldFilesAsync(&a.App)
 	if store != nil {
 		reg := agent.NewRegistry()
@@ -263,7 +230,6 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 		reg.RegisterHook(agent.NewNativeUIHook(rt.Data.NativeUIDiags, func() bool {
 			return rt.Config().NativeUIEnabled()
 		}))
-		skinstudio.RegisterTool(reg, a.SkinStudio.Store)
 		rt.Agent = agent.NewKernel(store, reg)
 		rt.Agent.SetSessionToolFilter(agent.NativeUISessionToolFilter(
 			func() bool { return rt.Config().NativeUIEnabled() },
@@ -273,7 +239,7 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 		rt.Agent.SetPresetStore(rt.Data.PromptPresets)
 		rt.Agent.SetScratchManager(rt.Data.ScratchMgr)
 		rt.Agent.SetFileChangesManager(rt.Data.FileChanges)
-		a.wireCollabHub()
+		a.collab.WireCollabHub()
 		turnhost.InitJobsRuntime(&a.App, reg, &a.panels.terminal, func(sid, payload string) {
 			if sid != "" && payload != "" {
 				sourceID, _ := delivery.ExtractBackgroundSourceID(payload)
@@ -292,29 +258,12 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 			})
 		}
 		turnhost.InitExtensionsRuntime(&a.App, &a.turnHost, reg)
-		fcStore, lifeCtx := rt.Data.FileChanges.Store, rt.LifeCtx
-		rt.Spawn(func() {
-			if lifeCtx != nil && lifeCtx.Err() != nil {
-				return
-			}
-			list, err := store.List(context.Background())
-			if err != nil {
-				return
-			}
-			alive := make([]string, 0, len(list))
-			for _, s := range list {
-				if s.ID != "" {
-					alive = append(alive, s.ID)
-				}
-			}
-			_ = fcStore.Prune(alive)
-			turnhost.PruneOrphanDiagnostics(rt, alive)
-		})
+		turnhost.PruneStartupOrphansAsync(rt)
 	}
 	return a
 }
 
-// close 幂等回收全部运行中会话、更新任务、OAuth 流程、面板终端及后台串行写盘队列。
+// close 幂等回收全部运行中会话、更新任务、OAuth 流程、面板终端、后台串行写盘队列与全部设备宿主服务。
 func (a *app) close() {
 	if a == nil || a.RT == nil {
 		return
@@ -334,12 +283,9 @@ func (a *app) close() {
 	}, func() {
 		deskwin.CloseAllSessionTerminals(&a.App, &a.desktop.windows)
 	})
-	// 兜底幂等回收设备宿主服务：RT.Close 内已按「插件运行时 → UI 管理器 → 设备服务」顺序执行 ShutdownPlugins，
-	// 此处放在 RT.Close 之后保证未装配 ShutdownPlugins 的精简单测路径也能干净收尾且绝不倒置停机顺序。
-	a.closeDeviceServices()
 }
 
-// closeDeviceServices 幂等回收全部桌面设备宿主服务（全局热键/采集/贴图、协作定时服务、SSH 与 WebView 宿主）。
+// closeDeviceServices 按稳定逆序幂等回收全局热键/采屏、协作定时调度、SSH、WebView 与动作宿主。
 func (a *app) closeDeviceServices() {
 	if a == nil {
 		return
@@ -348,31 +294,18 @@ func (a *app) closeDeviceServices() {
 	if a.screenHost != nil {
 		a.screenHost.CloseAll()
 	}
-	a.closeCollabWorktreeServices()
-	if svc := a.sshHost.Swap(nil); svc != nil {
-		svc.Close()
+	if a.collab != nil {
+		a.collab.Close()
 	}
-	a.closeWebHost()
-}
-
-func anthropicModel(gateway magpie.Gateway, modelID string) agent.Model {
-	gm := magpie.Model{ID: modelID}
-	for _, item := range gateway.Models {
-		if item.ID == modelID {
-			gm = item
-			break
-		}
+	if a.ssh != nil {
+		a.ssh.Close()
 	}
-	maxOut := providers.ResolveMagpieProviderModel(gateway.BaseURL, gm).MaxOutputTokens
-	if api := llm.APIFormat(gateway.API); api == llm.APIOpenAIResponses || api == llm.APIOpenAIChat {
-		return ops.NewProviderClient(llm.ProviderConfig{
-			ID: "magpie", Name: "Magpie", API: api, BaseURL: gateway.BaseURL, APIKey: gateway.APIKey, Enabled: true,
-		}, modelID, maxOut, nil)
+	if a.web != nil {
+		a.web.Close()
 	}
-	// Magpie 的网关替 Chat Completions、Responses、Anthropic Messages 都做翻译，默认走 Messages 协议。
-	return anthropic.NewAnthropic(anthropic.AnthropicConfig{
-		BaseURL: gateway.BaseURL, APIKey: gateway.APIKey, Model: modelID, Provider: "magpie", MaxTokens: maxOut,
-	})
+	if a.actions != nil {
+		a.actions.Close()
+	}
 }
 
 func installScrollGestureBridge() func() {
@@ -395,22 +328,39 @@ func installScrollGestureBridge() func() {
 	}
 }
 
-// bootstrapBuiltinPlugins 按两步装配全部 26 个内置原生视图与 14 个内置清单，并执行启动期绑定全量核验。
+// bootstrapBuiltinPlugins 在取得设备服务前完成文件读取、设置导入与整批注册；失败时仅撤销本次 UI 绑定。
 func (a *app) bootstrapBuiltinPlugins(pluginRT *pluginruntime.Runtime, dataDir string) error {
+	if pluginRT == nil || pluginRT.IsClosed() {
+		return errors.New("plugin runtime unavailable")
+	}
+	seeds, err := capabilities.LoadStartupSeeds(dataDir, collabsidechat.PluginID)
+	if err != nil {
+		return err
+	}
+	if _, err := capabilities.ImportStartupPluginSettings(&a.App, pluginRT); err != nil {
+		return err
+	}
 	if err := a.initPluginUIManager(pluginRT, dataDir); err != nil {
 		return err
 	}
-	regErr := RegisterBuiltinContractPlugins(&a.App, pluginRT)
-	bindErr := a.validateBuiltinViewBindings(pluginRT)
-	return errors.Join(regErr, bindErr)
+	if err := RegisterBuiltinContractPlugins(pluginRT, a.pluginUIMgr, seeds); err != nil {
+		a.rollbackPluginUIManager(pluginRT)
+		return err
+	}
+	a.ssh.EnsureService(dataDir)
+	a.web.EnsureService()
+	a.initScreenHost(pluginRT, dataDir)
+	return nil
 }
 
-// validateBuiltinViewBindings 汇总全部内置插件清单（含用户停用项）并交由 pluginui.Manager 核验双向完备性。
-func (a *app) validateBuiltinViewBindings(pluginRT *pluginruntime.Runtime) error {
-	if a == nil || a.pluginUIMgr == nil || pluginRT == nil {
-		return errors.New("builtin view binding validation requires initialized manager and runtime")
-	}
+// validateBuiltinViewBindings 对现有目录及即将提交的全部清单（含停用项）做双向核验。
+func validateBuiltinViewBindings(manager *pluginui.Manager, pluginRT *pluginruntime.Runtime, specs []pluginruntime.BuiltinContractSpec) error {
 	var catalog []pluginui.ExternalSlotEntry
+	for _, spec := range specs {
+		for _, slot := range spec.Manifest.UISlots {
+			catalog = append(catalog, pluginui.ExternalSlotEntry{PluginID: spec.Manifest.ID, Origin: "builtin", Slot: slot})
+		}
+	}
 	for _, e := range pluginRT.CatalogSnapshot() {
 		if e.Origin != "builtin" {
 			continue
@@ -422,212 +372,7 @@ func (a *app) validateBuiltinViewBindings(pluginRT *pluginruntime.Runtime) error
 			})
 		}
 	}
-	return a.pluginUIMgr.ValidateBuiltinViewBindings(catalog)
-}
-
-// startPluginSessionStatusObserver 在 UI 主线程基于 a.Signals 变化（零轮询、零锁）追踪各会话状态摘要并推送 "session.status"。
-func (a *app) startPluginSessionStatusObserver(pluginRT *pluginruntime.Runtime) (syncReady func(), stop func()) {
-	emitter := pluginruntime.NewSessionStatusEmitter(pluginRT, a.collectSessionStatusSnaps())
-	var disposed atomic.Bool
-	firstSync := true
-	ui.Watch(func() [4]uint64 {
-		if disposed.Load() {
-			return [4]uint64{}
-		}
-		return [4]uint64{a.Signals.Watch(kit.DomainSidebar), a.Signals.Watch(kit.DomainOverlays), a.Signals.Watch(kit.DomainChat), a.Signals.Watch(kit.DomainLayout)}
-	}, func(_, _ [4]uint64) {
-		// 因为 ui.Watch 挂载时会同步跑一次 apply，初态已播种给 emitter，所以跳过首帧避免重复广播。
-		if disposed.Load() || firstSync {
-			firstSync = false
-			return
-		}
-		emitter.SyncDiff(a.collectSessionStatusSnaps(), func(sid string) (int64, int64) { return turnhost.SessionViewTimestamps(a.Views[sid], false) })
-	})
-	syncReady = func() {
-		if !disposed.Load() {
-			emitter.SyncReady(a.collectSessionStatusSnaps)
-		}
-	}
-	return syncReady, func() { disposed.Store(true) }
-}
-
-func (a *app) collectSessionStatusSnaps() map[string]pluginruntime.SessionStatusSnapshot {
-	out := map[string]pluginruntime.SessionStatusSnapshot{}
-	for _, sid := range slices.Concat([]string{a.CurrentID}, a.Composer.Panes.VisibleSessionIDs(), a.VisibleStageSessionIDs()) {
-		if sid != "" {
-			st := out[sid]
-			st.Active = true
-			out[sid] = st
-		}
-	}
-	for _, pa := range a.AgentRuntime.Approvals {
-		if pa != nil && pa.Req.SessionID != "" {
-			st := out[pa.Req.SessionID]
-			st.WaitingCount++
-			out[pa.Req.SessionID] = st
-		}
-	}
-	for sid, act := range a.SessionList.Activity {
-		if sid != "" && act == state.ActivityDone {
-			st := out[sid]
-			st.Done = true
-			out[sid] = st
-		}
-	}
-	for sid, v := range a.Views {
-		if sid != "" && v != nil {
-			st, exists := out[sid]
-			if v.Cancel != nil || exists {
-				st.Running = v.Cancel != nil
-				st.StartedAtMs, st.FinishedAtMs = turnhost.SessionViewTimestamps(v, st.Running)
-				out[sid] = st
-			}
-		}
-	}
-	return out
-}
-
-type webInspectPollerEntry struct {
-	pluginID    string
-	instanceGen uint64
-	surfaceID   string
-	mountSeq    uint64
-	tabID       string
-	cancel      context.CancelFunc
-	done        chan struct{}
-}
-
-func (a *app) cancelWebInspectPoller(sid string) {
-	if a != nil {
-		if prev, loaded := a.webInspectCancels.LoadAndDelete(sid); loaded {
-			if cur, ok := webInspectEntryMeta(prev); ok && cur.Cancel != nil {
-				cur.Cancel()
-			}
-		}
-	}
-}
-
-func (a *app) cancelWebInspectPollersMatching(match func(turnhost.WebInspectPollerMeta) bool) {
-	if a != nil {
-		turnhost.CancelWebInspectPollersMatching(&a.webInspectCancels, match, webInspectEntryMeta)
-	}
-}
-
-func webInspectEntryMeta(raw any) (turnhost.WebInspectPollerMeta, bool) {
-	e, ok := raw.(*webInspectPollerEntry)
-	if !ok || e == nil {
-		return turnhost.WebInspectPollerMeta{}, false
-	}
-	return turnhost.WebInspectPollerMeta{
-		PluginID: e.pluginID, InstanceGen: e.instanceGen, SurfaceID: e.surfaceID, MountSeq: e.mountSeq, Cancel: e.cancel,
-	}, true
-}
-func (a *app) cancelWebInspectPollerIfMatching(sid, pluginID string, instanceGen, mountSeq uint64) {
-	if a != nil {
-		turnhost.CancelWebInspectPollerIfMatching(&a.webInspectCancels, sid, pluginID, instanceGen, mountSeq, webInspectEntryMeta)
-	}
-}
-func (a *app) cancelWebInspectPollersByPluginBefore(pluginID string, maxInstanceGen uint64) {
-	if pid := strings.TrimSpace(pluginID); pid != "" {
-		a.cancelWebInspectPollersMatching(func(e turnhost.WebInspectPollerMeta) bool {
-			return e.PluginID == pid && e.InstanceGen <= maxInstanceGen
-		})
-	}
-}
-func (a *app) cancelWebInspectPollersByInstance(pluginID string, instanceGen uint64) {
-	if pid := strings.TrimSpace(pluginID); pid != "" && instanceGen > 0 {
-		a.cancelWebInspectPollersMatching(func(e turnhost.WebInspectPollerMeta) bool { return e.PluginID == pid && e.InstanceGen == instanceGen })
-	}
-}
-func (a *app) bindWebInspectPoller(sid string, entry *webInspectPollerEntry) bool {
-	rt := a.pluginRT.Load()
-	reg := func() bool {
-		return rt == nil || (entry.instanceGen > 0 &&
-			rt.RegisterInstanceCleanup(entry.pluginID, entry.instanceGen, "web.inspect:"+sid, func() {
-				a.cancelWebInspectPollersByInstance(entry.pluginID, entry.instanceGen)
-			}))
-	}
-	if !reg() {
-		return abortWebInspectEntry(entry)
-	}
-	if !turnhost.CompareAndInstallWebInspectPoller(&a.webInspectCancels, sid, entry, webInspectEntryMeta) {
-		return abortWebInspectEntry(entry)
-	}
-	if !reg() {
-		a.webInspectCancels.CompareAndDelete(sid, entry)
-		return abortWebInspectEntry(entry)
-	}
-	return true
-}
-func (a *app) cancelWebInspectPollersBySurface(surfaceIDs ...string) {
-	a.cancelWebInspectPollersMatching(func(e turnhost.WebInspectPollerMeta) bool { return slices.Contains(surfaceIDs, e.SurfaceID) })
-}
-func (a *app) cancelAllWebInspectPollers() {
-	a.cancelWebInspectPollersMatching(func(turnhost.WebInspectPollerMeta) bool { return true })
-}
-
-func (a *app) pushErrorToast(msg string) {
-	if msg = strings.TrimSpace(msg); msg == "" || a == nil || a.RT == nil || !a.RT.HasDispatch() {
-		return
-	}
-	a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) })
-}
-
-func (a *app) pickUsageExportDir(done func(string, error)) {
-	if done == nil {
-		return
-	}
-	dlg, screenHost, rt := a.Host.OpenDirDialog, a.screenHost, a.RT
-	if dlg == nil {
-		err := errors.New("directory dialog unavailable")
-		a.pushErrorToast(err.Error())
-		done("", err)
-		return
-	}
-	run := func() {
-		paths, err := dlg(mygo.OpenDialogOptions{Title: cmp.Or(strings.TrimSpace(locales.UsageExportCSV()), "Select Directory"), Directory: true})
-		picked := ""
-		if err == nil && len(paths) > 0 {
-			picked = strings.TrimSpace(paths[0])
-		}
-		if err == nil && picked != "" && screenHost != nil {
-			err = screenHost.AllowExportDir(opsusage.PluginID, picked)
-		}
-		if err != nil {
-			picked = ""
-			a.pushErrorToast(err.Error())
-		}
-		done(picked, err)
-	}
-	if rt != nil {
-		rt.Spawn(run)
-	} else {
-		go run()
-	}
-}
-
-func (a *app) isScheduledSessionTracked(sid string) bool {
-	if a == nil || sid == "" {
-		return false
-	}
-	_, tracked := a.scheduledRunning.Load(sid)
-	return tracked
-}
-
-func (a *app) scheduledSessionLiveStateOnUI(sid string) (running, waiting bool) {
-	if a == nil {
-		return false, false
-	}
-	return sessionctl.ScheduledSessionLiveStateOnUI(&a.App, a.isScheduledSessionTracked, sid)
-}
-
-func (a *app) inspectScheduledTaskSessions(ctx context.Context, sessionIDs []string) map[string]pluginapi.ScheduledTaskSessionStatus {
-	if a == nil {
-		return nil
-	}
-	return sessionctl.InspectScheduledSessions(ctx, &a.App, a.isScheduledSessionTracked, sessionIDs, func(err error) {
-		logCollabErr("scheduled inspect sessions", "", err)
-	})
+	return manager.ValidateBuiltinViewBindings(catalog)
 }
 
 func (a *app) runAsyncUI(bg func() func()) bool {

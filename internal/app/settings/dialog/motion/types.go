@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/motion"
 )
@@ -29,7 +29,7 @@ type Host struct {
 	ReadReduceMotion func() string
 	SaveReduceMotion func(string)
 	EffectiveReduced func() bool
-	ReadSkinView     func() skinstudio.View
+	ReadSkinView     func() appearance.View
 	SetDraft         func(prefs.MotionDraftSnap)
 	PushToast        func(ui.Toast)
 }
@@ -75,11 +75,11 @@ func (st *State) readPref() prefs.InteractionMotionPref {
 	return prefs.DefaultInteractionMotion()
 }
 
-func (st *State) readSkinView() skinstudio.View {
+func (st *State) readSkinView() appearance.View {
 	if st.host.ReadSkinView != nil {
 		return st.host.ReadSkinView()
 	}
-	return skinstudio.View{}
+	return appearance.View{}
 }
 
 func (st *State) readEffectiveReduced() bool {

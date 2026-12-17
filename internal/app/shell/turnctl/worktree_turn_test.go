@@ -227,4 +227,46 @@ func TestTurnCtlPrepareWorktreeAbortsOnInitCreateOrCancel(t *testing.T) {
 	if view3.LastStop == nil || view3.LastStop.Reason != session.StopReasonAborted || reply3.Failed != "" || !reply3.Stopped {
 		t.Fatalf("canceled context should finish as StopReasonAborted without Failed, stop=%+v failed=%q stopped=%v", view3.LastStop, reply3.Failed, reply3.Stopped)
 	}
+
+	// 4. 工作树已建但会话库写盘失败时严禁吞错：阻断本轮且绝不伪造侧栏摘要。
+	sum4, err := st.CreateWithOptions(ctx, session.CreateOptions{ProjectID: "p4", CWD: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Sessions = []session.Summary{sum4}
+	execQueueTriggerSQL(t, st.Path(), `
+		CREATE TRIGGER fail_session_cwd_update
+		BEFORE UPDATE ON sessions
+		BEGIN
+			SELECT RAISE(ABORT, 'disk_full_session_cwd');
+		END;
+	`)
+	defer execQueueTriggerSQL(t, st.Path(), `DROP TRIGGER IF EXISTS fail_session_cwd_update;`)
+	view4 := &state.SessionView{Id: sum4.ID}
+	reply4 := tc.NewMessage(false, "", time.Now())
+	var cwdNotified string
+	snap4 := turnLaunchSnapshot{
+		rt:                  a.RT,
+		UpdateAndNotify:     func(fn func()) { fn() },
+		view:                view4,
+		reply:               reply4,
+		scopeSnap:           workspace.Scope{CWD: repo},
+		worktreeCoord:       coord,
+		onWorktreeCWDChange: func(_, _, newCWD string) { cwdNotified = newCWD },
+		worktreeProjectID:   "p4",
+		worktreeProjectRoot: repo,
+		worktreeSelected:    &sel,
+	}
+	if tc.prepareTurnWorkspaceForTurn(ctx, &snap4, st, sum4.ID, reply4) {
+		t.Fatal("persist error during PrepareTurnWorkspace must abort turn")
+	}
+	if !strings.Contains(reply4.Failed, "disk_full_session_cwd") {
+		t.Fatalf("expected FinishReply to surface persist error, got %q", reply4.Failed)
+	}
+	if cwdNotified == "" || cwdNotified == repo {
+		t.Fatalf("created worktree directory should still notify onWorktreeCWDChange, got %q", cwdNotified)
+	}
+	if gotSum, ok := a.FindSession(sum4.ID); !ok || gotSum.CWD != repo {
+		t.Fatalf("persist failure must not forge session summary CWD: ok=%v sum=%+v", ok, gotSum)
+	}
 }

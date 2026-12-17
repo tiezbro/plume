@@ -461,6 +461,17 @@ func (a *ExternalUIAdapter) CmdKEntries(sessionID string, _ locales.Messages) (o
 			})
 		}
 	}
+	if a.cfg.OpenModalFn != nil {
+		for _, e := range a.slotsByKind(pluginapi.UISlotModal, "") {
+			entry, title := e, firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.Slot.ID)
+			out = append(out, stateplugins.PluginCmdKEntry{
+				ID: "ext-modal:" + entry.PluginID + ":" + entry.Slot.ID, Group: firstNonEmptyStr(entry.DisplayName, entry.PluginID),
+				Title: title, Subtitle: entry.PluginID, Keywords: []string{entry.Slot.ID, title, entry.DisplayName, entry.PluginID, "modal"},
+				Icon: resolveSlotIcon(entry.Slot.Icon),
+				Run:  func() { a.cfg.OpenModalFn(entry.PluginID, entry.Slot.ID) },
+			})
+		}
+	}
 	return out
 }
 

@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func assertNear(t *testing.T, name string, got, want float32) {
 
 func TestPopoverComposerAnchoringAndNoOverlap(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	// 准备 Git 仓库项目与收紧配置，顺带验证项目选择、分支切换与权限菜单。
 	repo := initTempGitRepo(t)
@@ -157,7 +158,7 @@ func TestPopoverComposerAnchoringAndNoOverlap(t *testing.T) {
 
 func TestPopoverRailSidebarAndPointAnchors(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	projDir := filepath.Join(t.TempDir(), "side-proj")
 	if err := os.MkdirAll(projDir, 0o755); err != nil {
@@ -322,7 +323,7 @@ func TestPopoverFlipAndColumnBounds(t *testing.T) {
 
 	// 2. 右侧边面板打开时，输入框弹层应受主对话列边界约束，不溢进右侧面板。
 	h := newHarness(t)
-	h.app.setGateway(magpie.Gateway{
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, magpie.Gateway{
 		Connected: true,
 		BaseURL:   "http://127.0.0.1:1",
 		APIKey:    "k",
@@ -364,7 +365,7 @@ func TestPopoverFlipAndColumnBounds(t *testing.T) {
 
 func TestSessionMoveSubmenuRightPlacementAndInteraction(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	projA := filepath.Join(t.TempDir(), "alpha-proj")
 	projB := filepath.Join(t.TempDir(), "beta-proj")
@@ -539,7 +540,7 @@ func TestSessionMoveSubmenuRightPlacementAndInteraction(t *testing.T) {
 
 func TestPopoverCloseDoesNotFocusComposer(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	repo := initTempGitRepo(t)
 	runTempGit(t, repo, "branch", "feature-focus")

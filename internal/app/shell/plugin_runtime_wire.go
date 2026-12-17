@@ -1,18 +1,15 @@
-// plugin_runtime_wire.go 提供零 *state.App 耦合的纯后端插件装配入口 wirePluginBackendRuntime，
-// 并将双层 UI 槽位、工具行规则、命令/提及、HostAction 与供应商 UI 刷新接入桌面壳层。
+// plugin_runtime_wire.go 负责 14 个纯契约内置插件的静态登记、UI 管理器装配、
+// 单次提交的能力宿主绑定（capabilities.Bind）以及幂等 LIFO 反注册。
 package shell
 
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
+	"io"
 	"log"
 	"slices"
-	"strings"
+	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -20,99 +17,73 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	chattools "plume/internal/app/chat/tools"
-	panelframe "plume/internal/app/panel/frame"
-	panelpreview "plume/internal/app/panel/preview"
+	deskbridge "plume/internal/app/desktop/bridge"
 	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/appearancehost"
+	"plume/internal/app/shell/pluginops/capabilities"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	mcpstore "plume/internal/core/agent/runtime/mcp/store"
-	"plume/internal/core/commands"
+	"plume/internal/core/agent"
 	"plume/internal/core/providers"
 	"plume/internal/core/session"
-	"plume/internal/core/skinstudio"
 	collabreview "plume/internal/plugin/builtin/collab/review"
 	collabsessions "plume/internal/plugin/builtin/collab/sessions"
+	collabsidechat "plume/internal/plugin/builtin/collab/sidechat"
+	collabspawnsession "plume/internal/plugin/builtin/collab/spawnsession"
+	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
+	opsimage "plume/internal/plugin/builtin/ops/image"
 	opsessioncards "plume/internal/plugin/builtin/ops/sessioncards"
+	opsssh "plume/internal/plugin/builtin/ops/ssh"
 	opsusage "plume/internal/plugin/builtin/ops/usage"
+	scheduledplugin "plume/internal/plugin/builtin/scheduled"
+	vcspr "plume/internal/plugin/builtin/vcs/pullrequests"
+	vcsworktree "plume/internal/plugin/builtin/vcs/worktree"
+	webbrowser "plume/internal/plugin/builtin/web/browser"
+	webpreview "plume/internal/plugin/builtin/web/preview"
 	turnengine "plume/internal/plugin/engine"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/plugin/runtime/capext"
 	"plume/internal/ui/engines/pluginsurface"
 )
 
-// RegisterBuiltinContractPlugins 将全部纯契约内置插件经 InMemoryTransport 注册进插件微内核。
-// 首次激活时读取旧 Prefs 配置作为种子并导入插件 KV，仅在全部确认保存后才消费清理旧字段。
-func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) error {
-	if rt == nil {
-		return nil
+// RegisterBuiltinContractPlugins 静态登记 14 个内置契约。桌面启动时先核对完整槽位集合，再一次发布。
+func RegisterBuiltinContractPlugins(rt *pluginruntime.Runtime, manager *pluginui.Manager, seeds capabilities.StartupSeeds) error {
+	var specs []pluginruntime.BuiltinContractSpec
+	register := func(manifest pluginapi.Manifest, run func(context.Context, io.Reader, io.Writer) error) {
+		specs = append(specs, pluginruntime.BuiltinContractSpec{Manifest: manifest, RunStream: run})
 	}
-	var errs []error
-	var cardsSeed *opsessioncards.Settings
-	var reviewSeed *collabreview.Settings
-	if a != nil {
-		var savedCards opsessioncards.Settings
-		if ok, err := a.Prefs.DecodeLegacyPluginSetting(opsessioncards.PluginID, &savedCards); err == nil && ok &&
-			(savedCards.ShowTimer != nil || savedCards.ClearDoneOnView != nil) {
-			cardsSeed = &savedCards
-		}
-		var savedReview collabreview.Settings
-		if ok, err := a.Prefs.DecodeLegacyPluginSetting(collabreview.PluginID, &savedReview); err == nil && ok &&
-			strings.TrimSpace(string(savedReview.DefaultEffort)) != "" {
-			reviewSeed = &savedReview
-		}
+	sideSeed := &collabsidechat.Settings{SeedBindingsJSON: seeds.Bindings, SeedMarksJSON: seeds.Marks}
+	register(opsessioncards.ContractSpec(pluginapi.Identity{ID: opsessioncards.PluginID, Version: "1.0.0"}, nil))
+	register(opsusage.ContractSpec(pluginapi.Identity{ID: opsusage.PluginID, Version: "1.0.0"}))
+	register(collabreview.ContractSpec(pluginapi.Identity{ID: collabreview.PluginID, Version: "1.0.0"}, nil))
+	register(collabsessions.ContractSpec(pluginapi.Identity{ID: collabsessions.PluginID, Version: "1.0.0"}))
+	register(vcsworktree.ContractSpec(pluginapi.Identity{ID: vcsworktree.PluginID, Version: vcsworktree.DefaultVersion}))
+	register(scheduledplugin.ContractSpec(pluginapi.Identity{ID: scheduledplugin.PluginID, Version: scheduledplugin.DefaultVersion}))
+	register(collabspawnsession.ContractSpec(pluginapi.Identity{ID: collabspawnsession.PluginID, Version: collabspawnsession.DefaultVersion}))
+	register(collabsidechat.ContractSpec(pluginapi.Identity{ID: collabsidechat.PluginID, Version: collabsidechat.DefaultVersion}, sideSeed))
+	register(collabsubagents.ContractSpec(pluginapi.Identity{ID: collabsubagents.PluginID, Version: collabsubagents.DefaultVersion}))
+	register(vcspr.ContractSpec(pluginapi.Identity{ID: vcspr.PluginID, Version: "1.0.0"}))
+	register(opsimage.ContractSpec(pluginapi.Identity{ID: opsimage.PluginID, Version: "1.0.0"}, opsimage.ParseLegacyGallerySeed(seeds.Gallery)...))
+	register(opsssh.ContractSpec(pluginapi.Identity{ID: opsssh.PluginID, Version: "1.0.0"}))
+	register(webpreview.ContractSpec(pluginapi.Identity{ID: webpreview.PluginID, Version: "1.0.0"}))
+	register(webbrowser.ContractSpec(pluginapi.Identity{ID: webbrowser.PluginID, Version: "1.0.0"}))
+
+	if err := validateBuiltinViewBindings(manager, rt, specs); err != nil {
+		return err
 	}
-	register := func(spec pluginruntime.BuiltinContractSpec) {
-		if err := rt.RegisterBuiltinContractPlugin(spec); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	cardsManifest, cardsRun := opsessioncards.ContractSpec(
-		pluginapi.Identity{ID: opsessioncards.PluginID, Version: "1.0.0"},
-		cardsSeed,
-	)
-	register(pluginruntime.BuiltinContractSpec{Manifest: cardsManifest, RunStream: cardsRun})
-	usageManifest, usageRun := opsusage.ContractSpec(
-		pluginapi.Identity{ID: opsusage.PluginID, Version: "1.0.0"},
-	)
-	register(pluginruntime.BuiltinContractSpec{Manifest: usageManifest, RunStream: usageRun})
-	reviewManifest, reviewRun := collabreview.ContractSpec(
-		pluginapi.Identity{ID: collabreview.PluginID, Version: "1.0.0"},
-		reviewSeed,
-	)
-	register(pluginruntime.BuiltinContractSpec{Manifest: reviewManifest, RunStream: reviewRun})
-	sessionsManifest, sessionsRun := collabsessions.ContractSpec(
-		pluginapi.Identity{ID: collabsessions.PluginID, Version: "1.0.0"},
-	)
-	register(pluginruntime.BuiltinContractSpec{Manifest: sessionsManifest, RunStream: sessionsRun})
-	if err := registerCollabWorktreeContractPlugins(rt); err != nil {
-		errs = append(errs, err)
-	}
-	if err := registerCollabSubsessionContractPlugins(a, rt); err != nil {
-		errs = append(errs, err)
-	}
-	if err := registerDeviceSurfaceContractPlugins(resolveAppDataDir(a), rt); err != nil {
-		errs = append(errs, err)
-	}
-	if a != nil {
-		if legacy := a.Prefs.LegacyPluginSettings(); len(legacy) > 0 {
-			if _, err := rt.ImportLegacyPluginSettings(legacy); err != nil {
-				errs = append(errs, err)
-			} else {
-				a.Prefs.ConsumeLegacyPluginSettings()
-				a.SavePreferences()
-			}
-		}
-	}
-	return errors.Join(errs...)
+	return rt.RegisterBuiltinContractPlugin(specs...)
 }
 
-// initPluginUIManager 构造隔离 HTML/原生视图管理器、登记全部 26 个内置原生视图并绑定停用卸载回调。
+// initPluginUIManager 构造隔离 HTML/原生视图管理器、登记全部 27 项内置原生视图并绑定停用卸载回调。
 func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir string) error {
 	mediaStore := sessionops.PluginMediaStore{DataDir: dataDir}
 	a.pluginUIMgr = pluginui.NewManager(pluginui.ManagerConfig{
-		Runtime: pluginRT, HostActionFn: a.handlePluginHostAction, ResolveRequestFn: a.resolvePluginUIRequest,
+		Runtime:            pluginRT,
+		HostActionFn:       a.actions.Handle,
+		ResolveRequestFn:   a.steward.ResolvePluginUIRequest,
 		ResolveMediaFileFn: func(_, _, mediaRef string) (string, string, error) { return mediaStore.ResolveMediaFile(mediaRef) },
 		SessionIDFn:        a.RT.CurrentSessionID,
 		OnInvalidate: func() {
@@ -122,18 +93,11 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		OnErrorToast: func(msg string) { a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) }) },
 	})
 	a.pluginUIMgr.SetOnPanelMetaInvalidate(func() { a.RT.Dispatch(func() { a.Signals.Notify(kit.DomainPanel) }) })
-	a.ensureSSHHost(dataDir)
-	a.ensureWebHost(dataDir)
-	a.initScreenHost(pluginRT, dataDir)
-	for _, reg := range []func(*pluginui.Manager) error{
-		a.registerWorktreeScheduledNativeViews,
-		a.registerCollabNativeViews,
-		a.registerDeviceSurfacesAndSSHNativeViews,
-		a.registerWebAndUsageNativeViews,
-	} {
-		if err := reg(a.pluginUIMgr); err != nil {
-			return err
-		}
+	a.ssh.BindManager(a.pluginUIMgr)
+	a.web.BindPluginUIManager(a.pluginUIMgr)
+	if err := a.bindBuiltinNativeViews(a.pluginUIMgr); err != nil {
+		a.rollbackPluginUIManager(pluginRT)
+		return err
 	}
 	a.pluginUIMgr.BindProtocol()
 	if a.PluginSurfaces != nil {
@@ -144,7 +108,7 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 	pluginRT.SetHostActionGestureVerifier(func(pluginID, generation, surfaceID, actionID, targetID, token string) bool {
 		return a.pluginUIMgr.VerifyHostActionGesture(pluginID, generation, surfaceID, actionID, targetID, token)
 	})
-	pluginRT.SetUIHTMLPublishCallback(a.handlePluginHTMLPublishEvent)
+	pluginRT.SetUIHTMLPublishCallback(a.actions.Publish)
 	pluginRT.SetHTMLStateSyncCallback(func(pluginID, topic string, payload any) {
 		if a.pluginUIMgr != nil {
 			a.pluginUIMgr.DispatchHTMLEvent(pluginID, "", topic, payload)
@@ -157,13 +121,11 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 			if a.screenHost != nil {
 				a.screenHost.ClosePlugin(ev.PluginID)
 			}
-			a.onCollabWorktreePluginDisabled(ev.PluginID)
+			a.collab.Scheduled().OnPluginDisabled(ev.PluginID)
 		}
-		if svc := a.sshHost.Load(); svc != nil {
-			svc.RevokePluginBefore(ev.PluginID, ev.CutoffInstanceGen, stillDisabled)
-		}
-		a.revokeWebPluginBefore(ev.PluginID, ev.CutoffInstanceGen)
-		a.syncBrowserSearchRunner()
+		a.ssh.RevokePluginBefore(ev.PluginID, ev.CutoffInstanceGen, stillDisabled)
+		a.web.RevokePluginBefore(ev.PluginID, ev.CutoffInstanceGen)
+		a.web.SyncBrowserSearchRunner()
 		a.RT.Dispatch(func() {
 			if a.extUI != nil {
 				a.extUI.CleanupPlugin(ev.PluginID, ev.CutoffMountSeq)
@@ -171,7 +133,7 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 				a.pluginUIMgr.UnmountPlugin(ev.PluginID, ev.CutoffMountSeq)
 			}
 			if pluginRT.PluginStateEpoch(ev.PluginID) == ev.StateEpoch && !pluginRT.IsPluginEnabled(ev.PluginID) {
-				a.closeCollabSubsessionPanelsOnUI(ev.PluginID)
+				a.collab.CloseSubsessionPanelsOnUI(ev.PluginID)
 			}
 		})
 	})
@@ -186,103 +148,61 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 	return nil
 }
 
-func (a *app) registerPluginInstanceCleanup(pluginID string, instanceGen uint64, name string, cleanup func()) bool {
+// rollbackPluginUIManager 在启动装配中途失败时按逆序摘除运行时 UI 回调、解绑宿主并关闭 pluginUIMgr。
+func (a *app) rollbackPluginUIManager(pluginRT *pluginruntime.Runtime) {
 	if a == nil {
-		return false
+		return
 	}
-	rt := a.pluginRT.Load()
-	return rt == nil || rt.RegisterInstanceCleanup(pluginID, instanceGen, name, cleanup)
-}
-
-func (a *app) syncPanelWebMount(pluginID, surfaceID string, minSeq uint64, winID string, popout bool, newWV func(mygo.WebViewOptions) *mygo.WebView) {
-	turnhost.SyncWebHostSurfaceMount(a.webHost.Load(), a.webLease(pluginID), a.registerPluginInstanceCleanup, surfaceID, true, minSeq, winID, popout, newWV)
-}
-
-// pluginBackendWireDeps 汇集外部插件纯后端运行时装配所需的底座句柄，编译期严禁持有 *app 或 *state.App。
-type pluginBackendWireDeps struct {
-	RT          *state.Runtime
-	PluginRT    *pluginruntime.Runtime
-	Store       *session.Store
-	DataDir     string
-	ProviderReg *providers.Registry
-}
-
-// wirePluginBackendRuntime 装配外部插件纯后端能力宿主、动态 MCP、供应商注册表、观察流转发与会话删除清理，返回幂等反注册闭包。
-func wirePluginBackendRuntime(deps pluginBackendWireDeps) func() {
-	pluginRT := deps.PluginRT
-	if pluginRT == nil {
-		return func() {}
+	if pluginRT != nil {
+		pluginRT.SetOnInstanceStoppedCallback(nil)
+		pluginRT.SetOnPluginDisabledCallback(nil)
+		pluginRT.SetMountSeqProvider(nil)
+		pluginRT.SetHTMLStateSyncCallback(nil)
+		pluginRT.SetUIHTMLPublishCallback(nil)
+		pluginRT.SetHostActionGestureVerifier(nil)
 	}
-	rt := deps.RT
-	store := deps.Store
-	if store == nil && rt != nil && rt.Data != nil {
-		store = rt.Data.Store
+	if a.PluginSurfaces != nil {
+		a.PluginSurfaces.SetGestureIssuer(nil)
 	}
-	dataDir := strings.TrimSpace(deps.DataDir)
-	if dataDir == "" && rt != nil && rt.Data != nil {
-		dataDir = strings.TrimSpace(rt.Data.DataDir)
+	if a.screenHost != nil {
+		a.screenHost.CloseAll()
+		a.screenHost = nil
 	}
-	if rt != nil && rt.Ext != nil {
-		rt.Ext.DynamicMCPServers = pluginRT.DynamicMCPServers
-		if rt.Ext.ExtBundle != nil && rt.Ext.ExtBundle.MCP != nil {
-			rt.Ext.ExtBundle.MCP.SetPluginTransportFactory(pluginRT.PluginMCPTransport)
-		}
-		rt.Ext.PluginMCPDirs = func() []mcpstore.PluginDir {
-			var dirs []mcpstore.PluginDir
-			for _, entry := range pluginRT.CatalogSnapshot() {
-				// 因为内置契约插件没有外部落盘目录，过滤空 Dir 可避免误读当前工作目录下的 .mcp.json。
-				if entry.Status == "enabled" && strings.TrimSpace(entry.Dir) != "" {
-					dirs = append(dirs, mcpstore.PluginDir{Name: entry.ID, Dir: entry.Dir})
-				}
-			}
-			return dirs
-		}
+	if a.web != nil {
+		a.web.BindPluginUIManager(nil)
 	}
-	if rt != nil && rt.Agent != nil {
-		pluginRT.BindMCPBridgeAgent(rt.Agent)
+	if a.ssh != nil {
+		a.ssh.BindManager(nil)
 	}
-	if deps.ProviderReg != nil {
-		pluginRT.BindProviderRegistry(deps.ProviderReg)
-	}
-	unsubStore := func() {}
-	unregisterStoreCleanup := func() {}
-	if cr := pluginRT.CapRouter(); store != nil && cr != nil {
-		unsubStore = store.OnDeleted(func(sessionID string) {
-			pluginRT.DeleteSessionMCPBridge(sessionID)
-			if err := cr.DeleteSessionData(sessionID); err != nil {
-				log.Printf("plugin session data cleanup %s warning: %v", sessionID, err)
-			}
-		})
-		if rt != nil {
-			unregisterStoreCleanup = rt.OnClose(unsubStore)
-		}
-	}
-	backendHost := newCapextBackendHost(rt, pluginRT, store, dataDir, deps.ProviderReg)
-	pluginRT.BindExtendedCapabilities(backendHost.buildCapextDeps())
-	pluginRT.BindHostServices(backendHost.hostServices())
-	var cleaned atomic.Bool
-	return func() {
-		if !cleaned.CompareAndSwap(false, true) {
-			return
-		}
-		unregisterStoreCleanup()
-		unsubStore()
+	if mgr := a.pluginUIMgr; mgr != nil {
+		a.pluginUIMgr = nil
+		mgr.Close()
 	}
 }
 
-// wirePluginRuntimeV2 在纯后端插件装配之上叠加双层 UI、工具行求值、命令/提及、HostAction 与 UI 能力桥接，返回幂等反注册闭包。
-func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *session.Store) func() {
+// wirePluginRuntimeV2 将双层 UI 槽位、工具行规则、能力宿主（单次提交）、协作与网页运行时订阅接入桌面壳层；
+// 重复调用时先幂等摘除旧接线；任一步失败时按 LIFO 逆序回收本次已登记的全部资源并返回错误，成功则返回幂等反注册闭包。
+func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *session.Store) (func(), error) {
 	if a == nil || pluginRT == nil {
-		return func() {}
+		return func() {}, nil
+	}
+	if prev := a.unregPluginV2.Swap(nil); prev != nil && *prev != nil {
+		(*prev)()
 	}
 	rt := a.RT
-	unregBackend := wirePluginBackendRuntime(pluginBackendWireDeps{
-		RT:          rt,
-		PluginRT:    pluginRT,
-		Store:       store,
-		DataDir:     a.DataDir,
-		ProviderReg: a.ProviderRegistry,
-	})
+	var cleanups []func()
+	addCleanup := func(fn func()) {
+		if fn != nil {
+			cleanups = append(cleanups, fn)
+		}
+	}
+	rollback := func(err error) (func(), error) {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+		return func() {}, err
+	}
+
 	extUI := pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
 		Manager: a.pluginUIMgr, Surfaces: a.PluginSurfaces, WindowFn: a.mainWin.Load, CatalogVersionFn: pluginRT.CatalogVersion,
 		RunAsyncUI: a.runAsyncUI,
@@ -306,6 +226,15 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		},
 	})
 	a.extUI = extUI
+	addCleanup(func() {
+		if a.extUI == extUI {
+			a.extUI = nil
+		}
+	})
+	extUI.BindNativeSlotsForApp(&a.App, pluginRT, func() bool {
+		return deskbridge.HasModalBackdropOpen(&a.App, &a.desktop.bridge)
+	})
+	appearancehost.BindPluginSurfaceMedia(&a.App, &a.appearanceHost, extUI.IsNativeSlotSurfaceAlive)
 	if a.PluginSurfaces != nil {
 		pluginRT.SetActionResultCallback(func(owner, generation, surfaceID, sessionID, docID string, revision uint64, success bool) {
 			ack := func() {
@@ -331,36 +260,132 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 				a.Signals.Notify(kit.DomainPlugins)
 			}
 		})
+		addCleanup(func() {
+			pluginRT.SetActionResultCallback(nil)
+			pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
+		})
 	}
-	statusEmitter, unwatchStatus := a.startPluginSessionStatusObserver(pluginRT)
-	cmdBridge := &externalCommandMentionBridge{app: a, rt: rt, pluginRT: pluginRT}
-	a.cmdBridge = cmdBridge
+	backend := capabilities.NewBackend(capabilities.BackendDeps{
+		RT:          rt,
+		PluginRT:    pluginRT,
+		Store:       store,
+		DataDir:     a.DataDir,
+		ProviderReg: a.ProviderRegistry,
+	})
+	desktop := capabilities.NewDesktop(backend, capabilities.DesktopDeps{
+		App:                &a.App,
+		Steward:            a.steward,
+		SendToSession:      a.turns.SendToSession,
+		ApplyComposerDraft: a.sessions.ApplyComposerDraft,
+		StopSession:        a.turns.StopSession,
+		CompactSession: func(sid, inst string) {
+			a.turns.ExecuteCompactForSession(sid, inst, nil, a.PushToast)
+		},
+		ReloadSessions: a.sessions.ReloadSessions,
+		OpenPlanPanel: func(sid, reqID, title, filePath, md string) {
+			turnhost.OpenPlanPanel(&a.App, a.panelCtrl, &a.panels.plan, sid, reqID, title, filePath, md)
+		},
+		FormatModels: setproviders.FormatCapextModels,
+		ResolveTurnModel: func(want string) (agent.Model, string) {
+			return setproviders.ResolveTurnModel(&a.App, want)
+		},
+		RunTextCompletion: setproviders.RunTextCompletion,
+		ResolveImageEndpoint: func(want string) (string, string, string) {
+			return setproviders.ResolveImageModelEndpoint(&a.App, &a.settings.providers, want)
+		},
+	})
+	unregCapabilities, bindErr := capabilities.Bind(capabilities.BindOptions{
+		Backend: backend,
+		Desktop: desktop,
+		Steward: a.steward,
+		ExtraDeps: func(deps *capext.Deps) error {
+			deps.DesktopOps = a.screenHost
+			deps.WorktreeOps = a.sessions.WorktreeOps(store)
+			a.collab.BindCapextDeps(deps, store)
+			deps.SSHHost = a.ssh.EnsureService(a.DataDir)
+			deps.WebHost = a.web
+			deps.Appearance = appearancehost.NewCapextDeps(&a.App, &a.appearanceHost)
+			deps.TrashFn = func(_ context.Context, path string) error { return mygo.Shell.TrashItem(path) }
+			return nil
+		},
+		OnExternalEnginesBound: func(bridge capabilities.ExternalEngineBridge) error {
+			a.applyExternalEngineBridge(bridge)
+			return nil
+		},
+		OnExternalEnginesChanged: func() {
+			setproviders.OnExternalEnginesChanged(&a.App, &a.settings.providers)
+		},
+	})
+	if bindErr != nil {
+		return rollback(bindErr)
+	}
+	addCleanup(unregCapabilities)
+	addCleanup(func() { a.settings.providers.ExternalEngines = nil })
+	if rt != nil && rt.Agent != nil {
+		pluginRT.BindAgent(rt.Agent.Registry())
+	}
+	addCleanup(a.collab.AttachRuntime(pluginRT, store))
+	addCleanup(a.web.AttachRuntime(store))
+
+	statusEmitter, unwatchStatus := capabilities.StartSessionStatusObserver(&a.App, pluginRT)
+	addCleanup(unwatchStatus)
 	pluginRT.SetOnPluginStateChangedCallback(a.handlePluginStateChanged)
+	addCleanup(func() { pluginRT.SetOnPluginStateChangedCallback(nil) })
+
 	dataDir := a.DataDir
-	var catalogDispatchPending atomic.Bool
+	var (
+		catalogDispatchPending atomic.Bool
+		catalogClosed          atomic.Bool
+		mcpSyncWG              sync.WaitGroup
+	)
+	mcpGate := make(chan struct{}, 1)
 	pluginRT.SetOnCatalogChangedCallback(func() {
-		cmdBridge.invalidate()
+		a.actions.Commands().Invalidate()
 		extUI.InvalidateCatalogCache()
-		a.syncScheduledSchedulerState(pluginRT)
-		a.syncBrowserSearchRunner()
-		// 因为目录变更回调可能由 UI 线程按需激活同步触发，所以把 MCP 同步放入受控后台协程避免阻塞主线程。
+		a.collab.Scheduled().SyncEnabledState(pluginRT)
+		a.web.SyncBrowserSearchRunner()
+		// 因为目录变更回调可能由 UI 线程按需激活同步触发，所以把 MCP 同步放入受控后台协程避免阻塞主线程；
+		// 通过无锁单槽门控与 WaitGroup 确保卸载期先等在途 MCP 同步退出再还原 rt.Ext 钩子。
 		if rt != nil {
-			rt.Spawn(func() { turnhost.SyncMCPServersForRuntime(rt, dataDir, "", false) })
+			mcpGate <- struct{}{}
+			if !catalogClosed.Load() {
+				mcpSyncWG.Add(1)
+				<-mcpGate
+				rt.Spawn(func() {
+					defer mcpSyncWG.Done()
+					turnhost.SyncMCPServersForRuntime(rt, dataDir, "", false)
+				})
+			} else {
+				<-mcpGate
+			}
 		}
 		// 因为单次热启停会连续触发多次目录/阶段通知，所以合批折叠为单次待执行的 UI 刷新。
 		if rt != nil && catalogDispatchPending.CompareAndSwap(false, true) {
 			rt.Dispatch(func() {
 				catalogDispatchPending.Store(false)
+				if catalogClosed.Load() {
+					return
+				}
 				turnhost.InvalidateExtensionsHubCache(&a.App)
 				a.panelCtrl.ReconcileCatalog()
+				extUI.ReconcileNativeSlots()
+				appearancehost.ReconcileFromRuntime(&a.App, &a.appearanceHost, pluginRT.CatalogSnapshot())
 				statusEmitter()
 				a.Signals.Notify(kit.DomainPlugins, kit.DomainSidebar, kit.DomainSettings, kit.DomainPanel)
 			})
 		}
 	})
+	addCleanup(func() {
+		a.pluginPersistReady.Store(false)
+		pluginRT.SetOnCatalogChangedCallback(nil)
+		mcpGate <- struct{}{}
+		catalogClosed.Store(true)
+		<-mcpGate
+		mcpSyncWG.Wait()
+	})
 	statusEmitter()
-	a.bindPluginRuntimeToAgent(pluginRT)
 	a.pluginPersistReady.Store(true)
+
 	pluginRT.AttachToolLineRules(func(owner string, rules []uischema.ToolLineRule) {
 		if copied := slices.Clone(rules); rt != nil {
 			rt.PostUI(func() {
@@ -370,18 +395,7 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		}
 	})
 	pluginRT.AttachSkinManifests(func(owner string, skins []uischema.SkinManifest) {
-		if a.SkinStudio.Store == nil {
-			return
-		}
-		var converted []skinstudio.StudioSkin
-		for _, sm := range skins {
-			if items, err := skinstudio.ConvertPluginSkinManifest(owner, sm); err != nil {
-				log.Printf("plugin skin %s/%s rejected: %v", owner, sm.ID, err)
-			} else {
-				converted = append(converted, items...)
-			}
-		}
-		a.SkinStudio.Store.SetExternalSkins(owner, converted)
+		appearancehost.ApplyExternalSkinManifests(&a.App, owner, skins)
 		if rt != nil {
 			rt.PostUI(func() {
 				a.ReconcileSkinMotionOwner(owner)
@@ -405,30 +419,49 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		}
 		return ev.Verb, cmp.Or(ev.Target, ev.Path), ev.Detail, expand, hit
 	})
-	pluginRT.SetHostActionBridge(a.handlePluginHostAction)
-	roleStore := &collabRolePolicyStore{}
-	a.bindPluginExtendedCapabilitiesWithRoleStore(pluginRT, store, roleStore)
-	unregCollabWT := a.attachCollabWorktreeRuntime(pluginRT)
-	unregCollabSub := a.attachCollabSubsessionsRuntime(pluginRT, store, roleStore)
-	unregDeviceWeb := a.attachDeviceWebRuntime(store)
-	return func() {
-		unregDeviceWeb()
-		unregCollabSub()
-		unregCollabWT()
-		unwatchStatus()
-		pluginRT.SetOnPluginStateChangedCallback(nil)
-		pluginRT.SetActionResultCallback(nil)
-		if a.PluginSurfaces != nil {
-			pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
-		}
-		if a.cmdBridge == cmdBridge {
-			a.cmdBridge = nil
-		}
-		if a.extUI == extUI {
-			a.extUI = nil
-		}
-		unregBackend()
+	addCleanup(func() {
 		chattools.SetToolLineEvaluator(nil)
+		pluginRT.AttachReplyTransformRules(nil)
+		pluginRT.AttachSkinManifests(nil)
+		pluginRT.AttachToolLineRules(nil)
+	})
+	pluginRT.SetHostActionBridge(a.actions.Handle)
+	addCleanup(func() { pluginRT.SetHostActionBridge(nil) })
+
+	var released atomic.Bool
+	var unregFn func()
+	unregFn = func() {
+		if !released.CompareAndSwap(false, true) {
+			return
+		}
+		a.unregPluginV2.CompareAndSwap(&unregFn, nil)
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}
+	a.unregPluginV2.Store(&unregFn)
+	return unregFn, nil
+}
+
+func (a *app) applyExternalEngineBridge(bridge capabilities.ExternalEngineBridge) {
+	a.settings.providers.ExternalEngines = &setproviders.ExternalEngineSource{
+		CatalogVersion: bridge.CatalogVersion,
+		RegistryGen:    bridge.RegistryGen,
+		WarmupAll:      bridge.WarmupAll,
+		Snapshot: func() ([]setproviders.ExternalEngineModel, bool) {
+			snaps, unloaded := bridge.Snapshot()
+			if len(snaps) == 0 {
+				return nil, unloaded
+			}
+			out := make([]setproviders.ExternalEngineModel, len(snaps))
+			for i, em := range snaps {
+				out[i] = setproviders.ExternalEngineModel{
+					AgentID: em.AgentID, PluginID: em.PluginID, EngineID: em.EngineID, AgentName: em.AgentName, Icon: em.Icon,
+					ModelMode: em.ModelMode, Capabilities: em.Capabilities, NativeTools: em.NativeTools, Model: em.Model,
+				}
+			}
+			return out, unloaded
+		},
 	}
 }
 
@@ -443,208 +476,10 @@ func (a *app) wirePluginProviders(pluginRT *pluginruntime.Runtime) {
 			rt.Dispatch(func() { setproviders.SyncPluginProviders(&a.App, &a.settings.providers) })
 		})
 		pluginRT.SetEngineCommandsChangedCallback(func(_ string) { rt.Dispatch(func() {}) })
-		if rt.Agent != nil {
-			pluginRT.BindMCPBridgeAgent(rt.Agent)
-		}
 	}
 	pluginRT.BindProviderRegistry(provReg)
 	if a.turns != nil {
 		a.turns.EngineRunner = turnengine.NewRuntimeRunner(pluginRT)
 	}
 	setproviders.SyncPluginProviders(&a.App, &a.settings.providers)
-}
-
-// handlePluginHostAction 统一处理隔离 HTML 视图与原生槽位的宿主动作；并发安全的元数据动作直接执行，其余 UI 状态访问经 RT.CallUI 切回主线程。
-func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act uischema.HostAction) (json.RawMessage, error) {
-	if a == nil || a.RT == nil {
-		return nil, errors.New("host runtime unavailable")
-	}
-	if err := act.Validate(); err != nil {
-		return nil, err
-	}
-	pstr := func(keys ...string) string {
-		for _, k := range keys {
-			if s, _ := act.Payload[k].(string); strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
-			}
-		}
-		return ""
-	}
-	if act.Kind == uischema.HostActionPickDirectory {
-		var dlg func(mygo.OpenDialogOptions) ([]string, error)
-		if !a.RT.CallUI(ctx, func() { dlg = a.Host.OpenDirDialog }) {
-			return nil, uiDispatchErr(ctx)
-		}
-		if dlg == nil {
-			return nil, errors.New("directory dialog unavailable")
-		}
-		paths, err := dlg(mygo.OpenDialogOptions{Title: cmp.Or(pstr("title"), "Select Directory"), Directory: true})
-		if err != nil {
-			return nil, err
-		}
-		var picked string
-		if len(paths) > 0 && paths[0] != "" {
-			picked = paths[0]
-			if a.screenHost != nil {
-				if err := a.screenHost.AllowExportDir(pluginID, picked); err != nil {
-					return nil, err
-				}
-			}
-			if svc := a.sshHost.Load(); svc != nil {
-				if err := svc.AuthorizeLocalDir(pluginID, picked); err != nil {
-					return nil, err
-				}
-			}
-		}
-		return marshalHostActionJSON(map[string]any{"path": picked, "paths": paths, "cancelled": picked == ""})
-	}
-	target := strings.TrimSpace(act.Target)
-	// 元数据更新内部已由 pluginUIMgr 互斥锁加异步派发保护，直接执行避免同步 UI RPC（如 panel.beforeClose）期间互等死锁。
-	switch act.Kind {
-	case uischema.HostActionSetBadge:
-		cnt := parseHostBadgeCount(act.Payload)
-		if a.pluginUIMgr != nil {
-			a.pluginUIMgr.SetSlotBadge(pluginID, target, cnt)
-		}
-		return marshalHostActionJSON(map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "count": cnt})
-	case uischema.HostActionSetTitle:
-		title := pstr("title", "text", "label")
-		if a.pluginUIMgr != nil {
-			a.pluginUIMgr.SetSlotTitle(pluginID, target, title)
-		}
-		return marshalHostActionJSON(map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "title": title})
-	case uischema.HostActionSetUnread:
-		unread := parseHostBool(act.Payload, "unread", "value")
-		if a.pluginUIMgr != nil {
-			a.pluginUIMgr.SetSlotUnread(pluginID, target, unread)
-		}
-		return marshalHostActionJSON(map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "unread": unread})
-	case uischema.HostActionResize:
-		return marshalHostActionJSON(map[string]any{"ok": true, "kind": string(act.Kind)})
-	}
-	res, actErr := map[string]any{"ok": true}, error(nil)
-	if !a.RT.CallUI(ctx, func() {
-		sid := cmp.Or(target, pstr("sessionId"))
-		switch act.Kind {
-		case uischema.HostActionNotify:
-			t := map[string]string{"success": "success", "warning": "warning", "warn": "warning", "error": "error"}[strings.ToLower(pstr("type", "level"))]
-			a.PushToast(ui.Toast{Title: cmp.Or(pstr("title", "message"), target, pluginID), Description: pstr("body", "description"), Type: cmp.Or(t, "info")})
-		case uischema.HostActionOpenSession:
-			a.sessions.OpenSession(sid)
-			res["sessionId"] = sid
-		case uischema.HostActionOpenExternal:
-			rawURL := cmp.Or(target, pstr("url"))
-			actErr, res["url"] = a.openURL(rawURL, pstr("sessionId"), true), rawURL
-		case uischema.HostActionOpenPanel:
-			panelTarget := cmp.Or(target, pstr("panel", "kind"))
-			if handled, hErr := a.handleCollabOpenPanelAction(pluginID, panelTarget, act.Payload, res); handled {
-				actErr = hErr
-				break
-			}
-			if strings.EqualFold(panelTarget, "file_preview") {
-				rawPath := pstr("path", "targetPath")
-				if rawPath == "" {
-					actErr = errors.New("file_preview requires non-empty path")
-					break
-				}
-				resolvedPath, err := a.resolveHostFilePreviewPath(pstr("sessionId"), rawPath)
-				if err != nil {
-					actErr = err
-					break
-				}
-				panelpreview.OpenFilePreview(&a.App, &a.panels.preview, resolvedPath)
-				res["panel"], res["path"] = "file_preview", resolvedPath
-				break
-			}
-			if a.openHostRailPageIfRegistered(pluginID, panelTarget) {
-				res["panel"] = panelTarget
-				break
-			}
-			kind := a.resolveHostPanelKind(pluginID, panelTarget)
-			if kind == "" {
-				actErr = fmt.Errorf("panel target %q not registered for plugin %q", panelTarget, pluginID)
-				break
-			}
-			panelframe.LaunchPanelKind(&a.App, &a.panels.frame, kind)
-			res["panel"] = string(kind)
-		case uischema.HostActionClosePanel:
-			a.closeHostPanelTargetWithPayload(pluginID, cmp.Or(target, pstr("panel", "kind")), act.Payload)
-		case uischema.HostActionDraftInSession:
-			a.handleDraftInSessionHostAction(sid, pstr("text"), act)
-			res["sessionId"] = sid
-		case uischema.HostActionSend:
-			if text := pstr("text"); text == "" {
-				actErr = errors.New("send requires non-empty text")
-			} else {
-				var turnID string
-				turnID, actErr = a.sendToSessionOnUI(sid, text, commands.DeliveryDefault)
-				res["sessionId"], res["turnId"] = sid, turnID
-			}
-		default:
-			actErr = fmt.Errorf("unsupported host action %q", act.Kind)
-		}
-	}) {
-		return nil, uiDispatchErr(ctx)
-	}
-	if actErr != nil {
-		return nil, actErr
-	}
-	return marshalHostActionJSON(res)
-}
-func (a *app) sendToSessionOnUI(sessionID, text string, deliver commands.Delivery) (string, error) {
-	if a == nil || a.turns == nil || a.RT == nil || a.RT.Agent == nil {
-		return "", errors.New("turn controller unavailable")
-	}
-	if strings.TrimSpace(text) == "" {
-		return "", errors.New("message text must not be empty")
-	}
-	sid := strings.TrimSpace(sessionID)
-	v, allowCreate := a.CurrentView(), sid == ""
-	if sid == "" {
-		sid = a.CurrentID
-	} else if v = a.Views[sid]; v == nil {
-		if a.Views == nil {
-			a.Views = map[string]*state.SessionView{}
-		}
-		v = &state.SessionView{Id: sid, GroupExpanded: map[string]bool{}, QnavHovered: -1}
-		a.Views[sid] = v
-	}
-	if _, ok := a.ModelForSession(sid); !ok {
-		return "", errors.New("no available model for target session")
-	}
-	if fc := a.AgentRuntime.Workflow.FileChanges; (v != nil && (v.Loading || v.Truncating || v.Compacting)) || (fc != nil && fc.Lock.IsUndoing()) {
-		return "", errors.New("target session is busy and cannot accept message")
-	}
-	before := snapshotSendView(v)
-	a.turns.SendMessageToViewWithDelivery(v, allowCreate, text, nil, nil, deliver, deliver == commands.DeliveryFollowUp)
-	if v == nil && allowCreate {
-		v = a.Draft
-	}
-	if !before.accepted(v) {
-		return "", errors.New("target session rejected message delivery")
-	}
-	if len(v.Messages) > 0 {
-		return fmt.Sprintf("turn-%s-%d", cmp.Or(v.Id, sid), v.Messages[len(v.Messages)-1].Id), nil
-	}
-	return fmt.Sprintf("turn-%s-%d", cmp.Or(v.Id, sid), time.Now().UnixNano()), nil
-}
-
-// resolveHostPanelKind 仅放行归属当前 pluginID 且已在启用目录注册的面板槽位，杜绝跨插件伪造或越权拉起核心面板。
-func (a *app) resolveHostPanelKind(pluginID, target string) state.PanelTabKind {
-	pid, tgt := strings.TrimSpace(pluginID), strings.TrimSpace(target)
-	if a == nil || a.extUI == nil || pid == "" || tgt == "" {
-		return ""
-	}
-	ext := tgt
-	if strings.HasPrefix(tgt, "ext:") {
-		if !strings.HasPrefix(tgt, "ext:"+pid+":") {
-			return ""
-		}
-	} else {
-		ext = "ext:" + pid + ":" + tgt
-	}
-	if a.extUI.HasPanelKind(ext) {
-		return state.PanelTabKind(ext)
-	}
-	return ""
 }

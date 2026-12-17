@@ -162,7 +162,9 @@ func (a *view) settingsFooterRow(keyPrefix string) {
 		})
 
 		a.buildFooterNotifyButton(r, keyPrefix)
-		a.buildFooterSkinButton(r, keyPrefix)
+		if a.host.BuildFooterPluginButtons != nil {
+			a.host.BuildFooterPluginButtons(keyPrefix)
+		}
 	})
 }
 
@@ -177,32 +179,6 @@ func (a *view) buildFooterIconButton(r ui.Reader[theme.Palette], key string, lab
 			}
 			return s.Of(s.TextColor(fg), s.Hover(s.TextColor(cur.Ink)), s.Pressed(s.TextColor(cur.Ink)))
 		})},
-	})
-}
-
-func (a *view) buildFooterSkinButton(r ui.Reader[theme.Palette], keyPrefix string) {
-	skinBtn := a.buildFooterIconButton(r, keyPrefix+"footer-skin-studio", locales.SkinStudioTitle, func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		return a.skinStudio.DialogOpen || a.skinStudio.QuickPopoverOpen
-	}, &a.skinStudio.RailBtnHandle)
-	theme.ApplyPressMotion(skinBtn)
-	skinBtn.Children(func() {
-		kit.AnimatedIconGroup(keyPrefix+"footer-skin-studio-anim", icons.Palette, 15.5, s.Color{})
-	})
-	skinBtn.OnHover(func(in bool) {
-		a.skinStudio.RailHovered = in
-		a.signals.Notify(kit.DomainOverlays)
-	})
-	skinBtn.OnPress(func(down bool) {
-		if down {
-			a.skinStudio.RailHovered = false
-			a.signals.Notify(kit.DomainOverlays)
-		}
-	})
-	skinBtn.OnClick(func() {
-		if a.host.OpenSkinStudio != nil {
-			a.host.OpenSkinStudio()
-		}
 	})
 }
 

@@ -515,6 +515,11 @@ func (rt *Runtime) suppressedCatalogCount() int32 {
 	return rt.suppressHostCatalog
 }
 
+// IsClosed 报告运行时是否已为空或进入已关闭状态（无锁读取基础上下文取消态）。
+func (rt *Runtime) IsClosed() bool {
+	return rt == nil || (rt.baseCtx != nil && rt.baseCtx.Err() != nil)
+}
+
 // Close 在应用退出前有界关闭宿主与合批器，按「阻断新调度 → 停宿主并触发实例租约撤销 → 兜底清残余租约 → 关内部子系统」顺序幂等回收。
 func (rt *Runtime) Close(ctx context.Context) error {
 	if rt == nil || rt.host == nil {

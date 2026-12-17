@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"time"
 
 	"plume/internal/core/llm"
@@ -148,6 +150,39 @@ func (s *Store) Dequeue(ctx context.Context, sessionID string) (QueueItem, bool,
 func (s *Store) RemoveQueueItem(ctx context.Context, sessionID, itemID string) error {
 	return s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
 		if _, err := rw.Execute(ctx, "DELETE FROM queue WHERE id = ? AND session_id = ?", itemID, sessionID); err != nil {
+			return locales.Wrap(locales.SessionErrDeleteQueue(err.Error()), err)
+		}
+		return nil
+	})
+}
+
+// SameQueuedMessage 按转交内容复核消息身份，插话和排序调整不改变消息，已受理待补存的记录归恢复流程。
+func (q QueueItem) SameQueuedMessage(accepted QueueItem) bool {
+	return !q.AcceptedPendingPersist && q.ID == accepted.ID && q.CreatedAt == accepted.CreatedAt &&
+		q.Text == accepted.Text && q.DisplayText == accepted.DisplayText && slices.Equal(q.FileRefs, accepted.FileRefs) &&
+		(len(q.Attachments) == 0 && len(accepted.Attachments) == 0 || reflect.DeepEqual(q.Attachments, accepted.Attachments))
+}
+
+// RemoveTransferredQueueItem 在写队列内复核原消息，防止转交重试误删同 ID 的新项。
+func (s *Store) RemoveTransferredQueueItem(ctx context.Context, sessionID string, accepted QueueItem) error {
+	return s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
+		rows, err := rw.Query(ctx, "SELECT body FROM queue WHERE session_id = ? AND id = ? AND created_at = ?", sessionID, accepted.ID, accepted.CreatedAt)
+		if err != nil || len(rows.Values) == 0 {
+			return err
+		}
+		body, ok := sqlitedb.RowOf(rows.Values[0]).Raw(0).(string)
+		if !ok {
+			return errors.New(locales.SessionErrParseQueue("invalid queue row"))
+		}
+		var item QueueItem
+		if err := json.Unmarshal([]byte(body), &item); err != nil {
+			return locales.Wrap(locales.SessionErrParseQueue(err.Error()), err)
+		}
+		if !item.SameQueuedMessage(accepted) {
+			return nil
+		}
+		_, err = rw.Execute(ctx, "DELETE FROM queue WHERE id = ? AND session_id = ? AND body = ?", accepted.ID, sessionID, body)
+		if err != nil {
 			return locales.Wrap(locales.SessionErrDeleteQueue(err.Error()), err)
 		}
 		return nil

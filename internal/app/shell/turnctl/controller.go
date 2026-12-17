@@ -3,6 +3,7 @@
 package turnctl
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -56,8 +57,9 @@ type Controller struct {
 	ExecutePluginDollarCommand  func(sessionID, name, args string) bool
 	OnSessionOpened             func(sessionID string)
 	AdoptDraftPanel             func(newSessionID string)
-	SnapshotWorkspacePanelState func(sessionID string) WorkspacePanelStateSnapshot
-	SnapshotBrowserPanelContext func(sessionID string) []BrowserPanelTabSnapshot
+	SnapshotWorkspacePanelState func(sessionID string) turnhost.WorkspacePanelStateSnapshot
+	SnapshotBrowserPanelContext func(sessionID string) []turnhost.BrowserPanelTabSnapshot
+	ResolveComposerModelPricing func(model state.ComposerModel) *llm.ModelPricing
 	NotifyPopoutWindows         func()
 	OnTurnStarted               func(sessionID, parentID, cwd string)
 	OnTurnFinished              func(sessionID, outcome string)
@@ -65,6 +67,7 @@ type Controller struct {
 	draftAdoptTimeout           time.Duration
 	EngineRunner                turnengine.Runner
 	activeEngines               sync.Map
+	pendingTransfers            sync.Map
 
 	engineOnce      sync.Once
 	sessionSyncOnce sync.Once
@@ -86,6 +89,13 @@ func (t *Controller) approvalTimeout() time.Duration {
 		return t.ApprovalTimeout
 	}
 	return DefaultApprovalTimeout
+}
+
+func (t *Controller) resolveModelPricing(model state.ComposerModel) *llm.ModelPricing {
+	if t != nil && t.ResolveComposerModelPricing != nil {
+		return t.ResolveComposerModelPricing(model)
+	}
+	return sidebarsess.ResolveComposerModelPricing(t.App, t.SidebarSess, model)
 }
 
 func (t *Controller) draftAdoptWait() time.Duration {
@@ -356,19 +366,28 @@ func (t *Controller) prepareTurnWorkspaceForTurn(
 			return initErr
 		}
 	}
-	wsRes, err := sessionops.PrepareTurnWorkspace(ctx, snap.worktreeCoord, wsReq)
-	if (wsRes.Created || wsRes.Restored || wsRes.FellBack) && strings.TrimSpace(wsRes.CWD) != "" {
-		targetProjID := snap.worktreeProjectID
-		if targetProjID == "" {
-			targetProjID = strings.TrimSpace(wsRes.Record.Project)
+	wsRes, updatedSum, err := sessionops.PrepareTurnWorkspace(ctx, snap.worktreeCoord, store, wsReq)
+	newCWD := strings.TrimSpace(wsRes.CWD)
+	dirChanged := (wsRes.Created || wsRes.Restored || wsRes.FellBack) && newCWD != ""
+	if updatedSum != nil || dirChanged {
+		targetProjID := cmp.Or(strings.TrimSpace(snap.worktreeProjectID), strings.TrimSpace(wsRes.Record.Project))
+		var (
+			updatedCopy session.Summary
+			hasUpdated  = updatedSum != nil
+		)
+		if hasUpdated {
+			updatedCopy = *updatedSum
+			// 仅当目录落库成功时采用数据库返回的真实项目归属，失败时严禁伪造摘要。
+			targetProjID = strings.TrimSpace(updatedCopy.ProjectID)
+			if newCWD == "" {
+				newCWD = strings.TrimSpace(updatedCopy.CWD)
+			}
 		}
-		newCWD := strings.TrimSpace(wsRes.CWD)
-		updated, hasUpdated := sessionops.PersistTurnWorkspaceCWD(context.WithoutCancel(ctx), store, sessionID, targetProjID, newCWD)
 		snap.UpdateAndNotify(func() {
 			if hasUpdated {
-				sidebarsess.ReplaceSessionSummary(t.App, updated)
+				sidebarsess.ReplaceSessionSummary(t.App, updatedCopy)
 			}
-			if snap.onWorktreeCWDChange != nil {
+			if newCWD != "" && snap.onWorktreeCWDChange != nil {
 				snap.onWorktreeCWDChange(sessionID, targetProjID, newCWD)
 			}
 			t.App.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays)
@@ -385,8 +404,8 @@ func (t *Controller) prepareTurnWorkspaceForTurn(
 		})
 		return false
 	}
-	if strings.TrimSpace(wsRes.CWD) != "" {
-		snap.scopeSnap.CWD = strings.TrimSpace(wsRes.CWD)
+	if newCWD != "" {
+		snap.scopeSnap.CWD = newCWD
 	}
 	return true
 }

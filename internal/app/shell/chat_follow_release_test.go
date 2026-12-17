@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 	"math"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ type followMetrics struct {
 // 返回开始滚动以后、还在输出时的相邻帧速度差均值、变向占比、停住（< 0.1px/帧）占比及速度标准差。
 func streamFollowMetrics(t *testing.T, h *harness, chunk func(i int) string, gapAt func(i int) time.Duration, total int, atEnd func()) followMetrics {
 	t.Helper()
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Frame()
 	h.sendByEnter("写长一点")
 	h.applyUntil("会话建好", func() bool { return h.app.CurrentID != "" })
@@ -231,7 +232,7 @@ func TestFollowReleaseSmoothsSlowLineOutput(t *testing.T) {
 // 3. 回复完成并过尾窗后再缩放窗口，不再重播追赶动画，当帧一步到位。
 func TestFollowReleasePinsHeightOnNewLineArrival(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Frame()
 	h.sendByEnter("写长一点")
 	h.applyUntil("会话建好", func() bool { return h.app.CurrentID != "" })
@@ -360,7 +361,7 @@ func TestFollowReleasePinsHeightOnNewLineArrival(t *testing.T) {
 // 操作栏当帧就在。
 func TestFollowReleaseOpensFinishedReplyAtFullHeight(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Frame()
 	h.sendByEnter("写长一点")
 	h.applyUntil("会话建好", func() bool { return h.app.CurrentID != "" })
@@ -435,7 +436,7 @@ func TestFollowReleaseCatchesUpBurstAndFinishQuickly(t *testing.T) {
 	}
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Frame()
 	h.sendByEnter("慢速后再出一段代码")
 	h.applyUntil("会话建好", func() bool { return h.app.CurrentID != "" })

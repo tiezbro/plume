@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"slices"
 	"strings"
 	"testing"
@@ -83,7 +84,7 @@ func newPerfHarness(tb testing.TB, winW, winH int) *perfHarness {
 		opts.ShellIntegration = false
 		return terminal.New(opts)
 	}
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	tb.Cleanup(func() { panelframe.CloseAll(&h.app.App, &h.app.panels.frame) })
 	tb.Cleanup(h.app.close)
 	h.tester = ui.NewTester(func() {

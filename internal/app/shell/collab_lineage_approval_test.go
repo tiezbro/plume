@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/ui/tokens/theme"
 	"slices"
 	"strings"
@@ -142,7 +143,7 @@ func (p *m2CollabCardProbe) BuildDeliveryRow(_ locales.Messages, req stateplugin
 
 func TestCollabM2LineageScratchDirsTurnCauseWaitersAndStop(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	ctx := context.Background()
 
 	parent, err := h.store.Create(ctx)

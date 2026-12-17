@@ -2,6 +2,7 @@
 package sessionops
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"plume/internal/core/session"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/scratch"
+	"plume/internal/plugin/runtime/capext"
 )
 
 // SessionLinksFromSummaries 将存活会话摘要切片转换为 scratch.LineageDirs 所需的血缘连接列表。
@@ -246,55 +248,161 @@ func PrepareSessionSwitch(a *state.App, sessionID string) {
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainLayout, kit.DomainChat, kit.DomainPlugins)
 }
 
-// PrepareTurnWorkspace 通过宿主 *wt.Coordinator 协调本轮工作目录（新会话按勾选建树，已有会话缺失原处检出或回落），
-// 严禁吞掉任何错误：上下文取消明确返回 context.Canceled，建树或初始化脚本失败原样返回非 nil 错误阻断发送。
+// PrepareTurnWorkspace 统一协调本轮或恢复阶段的工作目录准备与会话库落盘：
+// 1) 上下文已取消时直接返回原取消错误；
+// 2) 若先前建树已落盘但写库失败，重试时先重读协调器复用既有工作树，绝不重复建树；
+// 3) 只要文件系统已新建、恢复或回落出有效目录（即便随后初始化脚本失败），均使用脱离取消的上下文完成写库收尾；
+// 4) 无目录变化时返回 nil 摘要；准备错误与持久化错误经 errors.Join 独立保留，互不掩盖。
 func PrepareTurnWorkspace(
 	ctx context.Context,
 	coord *wt.Coordinator,
+	store *session.Store,
 	req wt.TurnWorkspaceRequest,
-) (wt.TurnWorkspaceResult, error) {
+) (wt.TurnWorkspaceResult, *session.Summary, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		if errors.Is(err, context.Canceled) {
-			return wt.TurnWorkspaceResult{CWD: req.FallbackCWD}, context.Canceled
+			return wt.TurnWorkspaceResult{CWD: req.FallbackCWD}, nil, context.Canceled
 		}
-		return wt.TurnWorkspaceResult{CWD: req.FallbackCWD}, err
+		return wt.TurnWorkspaceResult{CWD: req.FallbackCWD}, nil, err
 	}
 	if coord == nil {
-		return wt.TurnWorkspaceResult{CWD: req.FallbackCWD}, nil
+		return wt.TurnWorkspaceResult{CWD: req.FallbackCWD}, nil, nil
 	}
-	res, err := coord.PrepareTurnWorkspace(ctx, req)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-			return res, context.Canceled
+
+	sid := strings.TrimSpace(req.SessionID)
+	if req.IsNewSession && sid != "" && hasExistingActiveWorktree(coord, sid) {
+		// 因为先前建树已在协调器落盘但会话库写入失败，重试时消费项目勾选并切换为既有会话路径以复用同一工作树。
+		if pid := strings.TrimSpace(req.ProjectID); pid != "" {
+			if req.WorktreeSelected != nil {
+				coord.SetPickForProject(pid, false)
+			} else {
+				_ = coord.ConsumePickForProject(pid)
+			}
 		}
-		return res, err
+		req.IsNewSession = false
 	}
-	if strings.TrimSpace(res.CWD) == "" {
+
+	res, prepErr := coord.PrepareTurnWorkspace(ctx, req)
+	if prepErr != nil && (errors.Is(prepErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)) {
+		prepErr = context.Canceled
+	}
+	if prepErr == nil && strings.TrimSpace(res.CWD) == "" {
 		res.CWD = req.FallbackCWD
 	}
-	return res, nil
+
+	var summary *session.Summary
+	var persistErr error
+	newCWD := strings.TrimSpace(res.CWD)
+	fsChanged := res.Created || res.Restored || res.FellBack
+	if newCWD != "" && store != nil && sid != "" && (fsChanged || (res.HasRecord && prepErr == nil)) {
+		persistCtx := context.WithoutCancel(ctx)
+		needPersist := fsChanged
+		if !needPersist {
+			// 重试复用已有工作树时先重读会话库：仅当库中目录尚未追平工作树目录才补写。
+			cur, getErr := store.Get(persistCtx, sid)
+			if getErr != nil {
+				persistErr = getErr
+			} else if strings.TrimSpace(cur.CWD) != newCWD {
+				needPersist = true
+			}
+		}
+		if needPersist {
+			targetProj := cmp.Or(strings.TrimSpace(req.ProjectID), strings.TrimSpace(res.Record.Project))
+			updated, changed, pErr := PersistTurnWorkspaceCWD(persistCtx, store, sid, targetProj, newCWD)
+			if pErr != nil {
+				persistErr = pErr
+			} else if changed {
+				summary = &updated
+			}
+		}
+	}
+
+	if prepErr != nil && persistErr != nil {
+		return res, summary, errors.Join(prepErr, persistErr)
+	}
+	if prepErr != nil {
+		return res, summary, prepErr
+	}
+	if persistErr != nil {
+		return res, summary, persistErr
+	}
+	return res, summary, nil
 }
 
-// PersistTurnWorkspaceCWD 在工作树新建、恢复或回落产生新目录时将最新 CWD 落盘到会话库。
-func PersistTurnWorkspaceCWD(ctx context.Context, store *session.Store, sessionID, projectID, newCWD string) (session.Summary, bool) {
+func hasExistingActiveWorktree(coord *wt.Coordinator, sessionID string) bool {
+	if coord == nil || sessionID == "" {
+		return false
+	}
+	if eng := coord.Engine(); eng != nil && eng.Store() != nil {
+		if rec, ok, err := eng.Store().GetSession(sessionID); err == nil && ok && rec.HasActiveWorktree() {
+			return true
+		}
+	}
+	return coord.HasActiveWorktree(sessionID)
+}
+
+// PersistTurnWorkspaceCWD 在工作树产生有效目录变化时将最新 CWD 落盘到会话库：
+// 明确区分无目录变化/无需写入（false, nil）、写入成功（true, nil，优先 MoveToProject 失败回退 SetCWD 保留库中真实项目）
+// 与写入失败（false, err），严禁将持久化错误压缩为布尔值。
+func PersistTurnWorkspaceCWD(
+	ctx context.Context,
+	store *session.Store,
+	sessionID, projectID, newCWD string,
+) (session.Summary, bool, error) {
 	sid := strings.TrimSpace(sessionID)
 	cwd := strings.TrimSpace(newCWD)
+	pid := strings.TrimSpace(projectID)
 	if store == nil || sid == "" || cwd == "" {
-		return session.Summary{}, false
+		return session.Summary{}, false, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if pid := strings.TrimSpace(projectID); pid != "" {
-		if updated, err := store.MoveToProject(ctx, sid, pid, cwd); err == nil {
-			return updated, true
+	if err := ctx.Err(); err != nil {
+		return session.Summary{}, false, err
+	}
+	if cur, err := store.Get(ctx, sid); err == nil {
+		if strings.TrimSpace(cur.CWD) == cwd && (pid == "" || strings.TrimSpace(cur.ProjectID) == pid) {
+			return session.Summary{}, false, nil
 		}
 	}
-	if updated, err := store.SetCWD(ctx, sid, cwd); err == nil {
-		return updated, true
+	if pid != "" {
+		updated, moveErr := store.MoveToProject(ctx, sid, pid, cwd)
+		if moveErr == nil {
+			return updated, true, nil
+		}
+		// 项目迁移失败时回退仅更新目录，并保留数据库返回的真实项目归属。
+		updated, setErr := store.SetCWD(ctx, sid, cwd)
+		if setErr == nil {
+			return updated, true, nil
+		}
+		return session.Summary{}, false, errors.Join(moveErr, setErr)
 	}
-	return session.Summary{}, false
+	updated, err := store.SetCWD(ctx, sid, cwd)
+	if err != nil {
+		return session.Summary{}, false, err
+	}
+	return updated, true, nil
+}
+
+// AutoCleanArchivedWorktrees 基于会话库查询当前活跃会话集合后执行闲置干净工作树自动清理；
+// 会话库缺失或查询失败时立即中止并返回错误，严禁用空活跃集误清仍在使用的工作树。
+func AutoCleanArchivedWorktrees(ctx context.Context, coord *wt.Coordinator, store *session.Store) (wt.CleanResult, error) {
+	if coord == nil {
+		return wt.CleanResult{}, nil
+	}
+	if store == nil {
+		return wt.CleanResult{}, errors.New("worktree auto-clean requires session store")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, activeIDs, err := capext.CollectWorktreeSessionSets(ctx, store)
+	if err != nil {
+		return wt.CleanResult{}, err
+	}
+	return coord.AutoClean(ctx, activeIDs, false)
 }

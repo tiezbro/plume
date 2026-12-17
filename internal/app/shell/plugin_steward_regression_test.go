@@ -12,6 +12,8 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
 
+	"plume/internal/app/shell/pluginops/capabilities"
+	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	statewf "plume/internal/app/state/workflow"
@@ -82,7 +84,28 @@ func TestSessionStewardGateAndTrustedPersistence(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	runtime.BindExtendedCapabilities(h.app.buildCapextDeps(h.store))
+	backend := capabilities.NewBackend(capabilities.BackendDeps{
+		RT:       h.app.RT,
+		PluginRT: runtime,
+		Store:    h.store,
+		DataDir:  h.app.DataDir,
+	})
+	desktop := capabilities.NewDesktop(backend, capabilities.DesktopDeps{
+		App:            &h.app.App,
+		Steward:        h.app.steward,
+		SendToSession:  h.app.turns.SendToSession,
+		StopSession:    h.app.turns.StopSession,
+		ReloadSessions: h.app.sessions.ReloadSessions,
+	})
+	unregCap, err := capabilities.Bind(capabilities.BindOptions{
+		Backend: backend,
+		Desktop: desktop,
+		Steward: h.app.steward,
+	})
+	if err != nil {
+		t.Fatalf("capabilities.Bind failed: %v", err)
+	}
+	t.Cleanup(unregCap)
 	caller := capgate.CallerIdentity{PluginID: "com.example.fixture", Manage: pluginapi.StewardManageSessions, Capabilities: []pluginapi.CapabilityGrant{{Name: pluginapi.CapSessionsSubsession}, {Name: pluginapi.CapSessionManage}}}
 	gate := capgate.NewGate(runtime.CapRouter(), capgate.QuotaConfig{})
 	gate.SetSessionSteward(func(ctx context.Context, pid, sid string) bool {
@@ -161,7 +184,28 @@ func TestHostPlanServiceUsesStoredPlanAndOpensPanel(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	h.app.bindPluginExtendedCapabilities(rt, h.store)
+	backend := capabilities.NewBackend(capabilities.BackendDeps{
+		RT:       h.app.RT,
+		PluginRT: rt,
+		Store:    h.store,
+		DataDir:  h.app.DataDir,
+	})
+	desktop := capabilities.NewDesktop(backend, capabilities.DesktopDeps{
+		App:     &h.app.App,
+		Steward: h.app.steward,
+		OpenPlanPanel: func(sid, reqID, title, filePath, md string) {
+			turnhost.OpenPlanPanel(&h.app.App, h.app.panelCtrl, &h.app.panels.plan, sid, reqID, title, filePath, md)
+		},
+	})
+	unregCap, err := capabilities.Bind(capabilities.BindOptions{
+		Backend: backend,
+		Desktop: desktop,
+		Steward: h.app.steward,
+	})
+	if err != nil {
+		t.Fatalf("capabilities.Bind failed: %v", err)
+	}
+	t.Cleanup(unregCap)
 	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
 		Manifest: pluginapi.Manifest{
 			ManifestVersion: pluginapi.ManifestVersion,
@@ -302,12 +346,7 @@ func TestSessionAndGlobalStewardStopIndependently(t *testing.T) {
 func TestProtectedApprovalAndStewardBlockMustAskHuman(t *testing.T) {
 	h := newHarness(t)
 	h.app.RT.BindDispatch(func(fn func()) { fn() })
-	steward := capextStewardOps{&capextHost{
-		app:     h.app,
-		rt:      h.app.RT,
-		store:   h.store,
-		dataDir: h.app.DataDir,
-	}}
+	steward := h.app.steward
 	ctx := context.Background()
 
 	mustAskCh := make(chan agent.ApprovalDecision, 1)
@@ -338,16 +377,16 @@ func TestProtectedApprovalAndStewardBlockMustAskHuman(t *testing.T) {
 		t.Fatalf("被拦截的 MustAskHuman 审批绝不可被结算：respLen=%d pending=%d", len(mustAskCh), len(h.app.AgentRuntime.Approvals))
 	}
 
-	if !h.app.isProtectedPluginApproval(mustAskPA) {
-		t.Fatal("isProtectedPluginApproval 必须拦截 MustAskHuman=true 的非提权审批")
+	if !h.app.steward.IsProtectedPluginApproval(mustAskPA) {
+		t.Fatal("IsProtectedPluginApproval 必须拦截 MustAskHuman=true 的非提权审批")
 	}
 	for _, dec := range []string{"allow_once", "always_allow"} {
-		if _, rErr := h.app.resolvePluginApprovalDecision(mustAskPA, dec, nil); !errors.Is(rErr, os.ErrPermission) {
-			t.Fatalf("resolvePluginApprovalDecision(%q) on MustAskHuman got err=%v, want os.ErrPermission", dec, rErr)
+		if _, rErr := h.app.steward.ResolvePluginApprovalDecision(mustAskPA, dec, nil); !errors.Is(rErr, os.ErrPermission) {
+			t.Fatalf("ResolvePluginApprovalDecision(%q) on MustAskHuman got err=%v, want os.ErrPermission", dec, rErr)
 		}
 	}
-	if got, rErr := h.app.resolvePluginApprovalDecision(mustAskPA, "deny", nil); rErr != nil || got != agent.DecisionDeny {
-		t.Fatalf("resolvePluginApprovalDecision(deny) on MustAskHuman got (%q, %v), want DecisionDeny", got, rErr)
+	if got, rErr := h.app.steward.ResolvePluginApprovalDecision(mustAskPA, "deny", nil); rErr != nil || got != agent.DecisionDeny {
+		t.Fatalf("ResolvePluginApprovalDecision(deny) on MustAskHuman got (%q, %v), want DecisionDeny", got, rErr)
 	}
 
 	normalPA := &state.PendingApproval{
@@ -360,7 +399,7 @@ func TestProtectedApprovalAndStewardBlockMustAskHuman(t *testing.T) {
 			AllowAlways: true,
 		},
 	}
-	if h.app.isProtectedPluginApproval(normalPA) {
-		t.Fatal("普通非受保护审批不应被 isProtectedPluginApproval 误拦")
+	if h.app.steward.IsProtectedPluginApproval(normalPA) {
+		t.Fatal("普通非受保护审批不应被 IsProtectedPluginApproval 误拦")
 	}
 }

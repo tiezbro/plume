@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -264,7 +265,7 @@ func TestToolDoneDoesNotFlickerRenderedFileLinks(t *testing.T) {
 
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	replyText := "进度小结：入口 `main.go` 与 `internal/app/shell/run.go`，核心状态目录 `internal/app/state`，稍后新增 `internal/app/shell/added.go`。\n\n后续锚点段落"
 	now := time.Now().UnixMilli()

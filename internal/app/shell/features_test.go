@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"runtime"
 	"strings"
 	"sync"
@@ -260,7 +261,7 @@ func TestCodeBlockRunInTerminal(t *testing.T) {
 
 func TestThinkingBlockRetryContextMeterAndContinue(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	chatmodelmenu.ChooseModel(&h.app.App, &h.app.chat.modelmenu, 0) // 模型 A，400K 上下文
 	h.app.Prefs.ThinkingEffort = string(llm.ThinkingMedium)
 	h.app.Prefs.ShowThinking = true
@@ -353,7 +354,7 @@ func TestThinkingBlockRetryContextMeterAndContinue(t *testing.T) {
 
 func TestEditRevertForkAndQuote(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 	s := seedTestSession(t, h, "操作会话", []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "原始问题"}}, Timestamp: now - 2000},
@@ -404,7 +405,7 @@ func TestEditRevertForkAndQuote(t *testing.T) {
 
 func TestQueueAutoDrainAndSendNow(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	ch1 := make(chan string, 2)
 	ch2 := make(chan string, 2)
@@ -456,7 +457,7 @@ func TestQueueAutoDrainAndSendNow(t *testing.T) {
 
 func TestAttachmentsPerSessionDraftAndInputHistory(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "草稿会话一", []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "历史问一"}}, Timestamp: now - 3000},
@@ -538,7 +539,7 @@ func TestCmdKNotificationsSettingsAndDeepLink(t *testing.T) {
 	}
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "命令面板目标会话", []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "1"}}, Timestamp: now - 2000}})
 	sArch1 := seedTestSession(t, h, "旧归档阿尔法", []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "a"}}, Timestamp: now - 4000}})

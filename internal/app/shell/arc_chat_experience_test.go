@@ -8,6 +8,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/appearancehost"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +48,7 @@ func saveArcCheckPNG(t *testing.T, dir, name string, tester *ui.Tester) {
 func TestArcChatBrandThinkingToolPillCodeBlockAndVersions(t *testing.T) {
 	outDir := strings.TrimSpace(os.Getenv("PLUME_ARC_VISUAL_DIR"))
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ShowThinking = true
 	h.app.SidebarOpen = false
@@ -207,7 +209,7 @@ func TestArcChatBrandThinkingToolPillCodeBlockAndVersions(t *testing.T) {
 
 	// 1d. 移开指针避免停在复制按钮上，暗黑与浅色双主题保存完整交互展开态截图（含思考展开 + 工具展开 + 全宽代码块 + 底部操作栏）。
 	h.tester.MoveTo(ui.Point{X: 8, Y: 8})
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.SetDark(true)
 	for range 20 {
 		h.tester.Advance(16 * time.Millisecond)
@@ -235,7 +237,7 @@ func TestArcChatBrandThinkingToolPillCodeBlockAndVersions(t *testing.T) {
 	}
 	saveArcCheckPNG(t, outDir, "01b_dark_arc_compact", h.tester)
 
-	h.app.setThemeSource(mygo.ThemeLight)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 	h.tester.SetDark(false)
 	for range 20 {
 		h.tester.Advance(16 * time.Millisecond)
@@ -316,7 +318,7 @@ func TestArcChatBrandThinkingToolPillCodeBlockAndVersions(t *testing.T) {
 func TestArcPolishModelLogoToolOrderApprovalQueueAndTodo(t *testing.T) {
 	outDir := strings.TrimSpace(os.Getenv("PLUME_ARC_VISUAL_DIR"))
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ShowThinking = true
 	h.app.Prefs.TodoPosition = "transcript"
@@ -491,7 +493,7 @@ func TestArcPolishModelLogoToolOrderApprovalQueueAndTodo(t *testing.T) {
 	h.tester.Frame()
 	saveArcCheckPNG(t, outDir, "07_light_arc_approval_card", h.tester)
 
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.SetDark(true)
 	for range 20 {
 		h.tester.Advance(16 * time.Millisecond)

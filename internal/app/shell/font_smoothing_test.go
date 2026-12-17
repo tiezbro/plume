@@ -2,6 +2,7 @@ package shell
 
 import (
 	"encoding/json"
+	"plume/internal/app/shell/appearancehost"
 	"runtime"
 	"slices"
 	"testing"
@@ -39,12 +40,12 @@ func TestSetFontSmoothingPreferenceIdempotent(t *testing.T) {
 	h.app.PendingToasts = nil
 
 	// 初始默认为开启，再次传入 true 应为幂等空操作，不重复回调或弹 Toast。
-	h.app.setFontSmoothingPreference(true, "重启后生效")
+	appearancehost.SetFontSmoothingPreference(&h.app.App, true, "重启后生效")
 	if len(calls) != 0 || len(h.app.PendingToasts) != 0 {
 		t.Fatalf("重复设置相同值不应触发回调或 Toast：calls=%v toasts=%v", calls, h.app.PendingToasts)
 	}
 
-	h.app.setFontSmoothingPreference(false, "重启后生效")
+	appearancehost.SetFontSmoothingPreference(&h.app.App, false, "重启后生效")
 	if !slices.Equal(calls, []bool{false}) {
 		t.Fatalf("setFontSmoothing 回调 = %v, want [false]", calls)
 	}
@@ -127,7 +128,7 @@ func TestSettingsAppearanceFontSmoothingSwitch(t *testing.T) {
 	waitPref(false, true)
 
 	// 先开启再点恢复默认，验证恢复外观默认对齐 Electron 将字体平滑恢复为关闭并同步宿主回调。
-	h.app.setFontSmoothingPreference(true, "")
+	appearancehost.SetFontSmoothingPreference(&h.app.App, true, "")
 	h.settle()
 	// 向下滚动外观设置页确保「恢复默认」按钮位于可视区域内。
 	h.tester.Scroll(ui.Point{X: 700, Y: 400}, 0, 600)

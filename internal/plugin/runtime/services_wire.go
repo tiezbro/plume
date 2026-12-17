@@ -159,6 +159,17 @@ func (rt *Runtime) BindExtendedCapabilities(deps capext.Deps) {
 	if deps.RegisterInstanceCleanup == nil {
 		deps.RegisterInstanceCleanup = rt.registerLeaseCleanupUnique
 	}
+	if deps.Appearance != nil {
+		if deps.Appearance.DataDir == "" {
+			deps.Appearance.DataDir = deps.DataDir
+		}
+		if deps.Appearance.VerifyGesture == nil {
+			deps.Appearance.VerifyGesture = rt.VerifyGesture
+		}
+		if deps.Appearance.ReadStagedAsset == nil {
+			deps.Appearance.ReadStagedAsset = rt.readStagedAppearanceAsset
+		}
+	}
 	if deps.Store != nil {
 		lookup := func(ctx context.Context, pluginID, sid string) bool {
 			summary, err := deps.Store.Get(ctx, sid)

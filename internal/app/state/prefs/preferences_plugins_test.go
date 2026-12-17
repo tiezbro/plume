@@ -4,6 +4,7 @@ package prefs
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -215,9 +216,8 @@ func TestLegacyPluginSettingsConsumeAndEdgeCases(t *testing.T) {
 		if remaining := p.LegacyPluginSettings(); len(remaining) != 0 {
 			t.Fatalf("消费后 LegacyPluginSettings 必须为空: %+v", remaining)
 		}
-		var dst map[string]any
-		if found, err := p.DecodeLegacyPluginSetting("plume.side-chat", &dst); err != nil || found {
-			t.Fatalf("消费后 DecodeLegacyPluginSetting 应返回 (false, nil): found=%v err=%v", found, err)
+		if _, found := p.legacyPluginSettings["plume.side-chat"]; found {
+			t.Fatal("消费后内存中仍保留侧聊设置")
 		}
 		if !p.PluginEnabled("plume.side-chat", false) || p.PluginEnabled("plume.mem-enabled", true) {
 			t.Fatalf("消费后应完整保留显式启停状态: %+v", p.Plugins)
@@ -262,41 +262,27 @@ func TestLegacyPluginSettingsConsumeAndEdgeCases(t *testing.T) {
 			},
 		}
 
-		// 空值与 null 不应出现在 LegacyPluginSettings 中，也不应覆盖调用方默认值。
 		legacy := p.LegacyPluginSettings()
-		for _, skipped := range []string{"plume.empty", "plume.whitespace", "plume.null", "plume.null-ws"} {
+		for _, skipped := range []string{"plume.empty", "plume.whitespace", "plume.null", "plume.null-ws", "   ", "plume.missing"} {
 			if _, exists := legacy[skipped]; exists {
-				t.Fatalf("空或 null 设置 %q 不应出现在 LegacyPluginSettings: %+v", skipped, legacy)
+				t.Fatalf("不应包含空设置或未知键 %q: %+v", skipped, legacy)
 			}
-			out := struct {
-				V int `json:"v"`
-			}{V: 42}
-			if found, err := p.DecodeLegacyPluginSetting(skipped, &out); err != nil || found || out.V != 42 {
-				t.Fatalf("解码空/null 设置 %q 异常: found=%v out=%+v err=%v", skipped, found, out, err)
-			}
-		}
-
-		// dst == nil、空白 ID、未命中 ID 与非法 JSON 载荷错误校验。
-		if found, err := p.DecodeLegacyPluginSetting("plume.padded", nil); err == nil || found {
-			t.Fatalf("dst==nil 必须返回错误: found=%v err=%v", found, err)
 		}
 		var dst struct {
 			V int `json:"v"`
 		}
-		if found, err := p.DecodeLegacyPluginSetting("   ", &dst); err != nil || found {
-			t.Fatalf("空白插件 ID 应返回 (false, nil): found=%v err=%v", found, err)
+		for _, id := range []string{"plume.malformed", "plume.wrong-type"} {
+			raw, found := legacy[id]
+			if !found || json.Unmarshal(raw, &dst) == nil {
+				t.Fatalf("错误载荷 %q 应原样交给导入入口并在解码时报错", id)
+			}
 		}
-		if found, err := p.DecodeLegacyPluginSetting("plume.missing", &dst); err != nil || found {
-			t.Fatalf("不存在插件 ID 应返回 (false, nil): found=%v err=%v", found, err)
+		if err := json.Unmarshal(legacy["plume.padded"], &dst); err != nil || dst.V != 7 {
+			t.Fatalf("带空格键名的内存夹具应可解码: dst=%+v err=%v", dst, err)
 		}
-		if found, err := p.DecodeLegacyPluginSetting("plume.malformed", &dst); err == nil || found {
-			t.Fatalf("非法 JSON 载荷必须返回反序列化错误: found=%v err=%v", found, err)
-		}
-		if found, err := p.DecodeLegacyPluginSetting("plume.wrong-type", &dst); err == nil || found {
-			t.Fatalf("类型不匹配 JSON 载荷必须返回反序列化错误: found=%v err=%v", found, err)
-		}
-		if found, err := p.DecodeLegacyPluginSetting("plume.padded", &dst); err != nil || !found || dst.V != 7 {
-			t.Fatalf("带空格键名的内存夹具应可解码: found=%v dst=%+v err=%v", found, dst, err)
+		saved, err := json.Marshal(p)
+		if err != nil || strings.Contains(string(saved), "plume.malformed") || !strings.Contains(string(saved), "plume.padded") {
+			t.Fatalf("无效 JSON 不能污染待导入设置的保存: err=%v", err)
 		}
 	})
 }

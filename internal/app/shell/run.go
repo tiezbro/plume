@@ -1,48 +1,40 @@
-// Package shell 是 Plume 桌面端应用主壳层（ADR-0005），负责应用装配、状态总线接线、窗口主视图与会话轮次编排。
-// 本包仅被根目录 main.go 调用，内部组合 state/panel/settings/desktop/sidebar/chat 垂直原子域，生产文件严格 ≤ 12。
-// run.go 负责桌面端主进程的启动编排、单实例锁、存储/插件/网关初始化、主窗口创建与后台监听拉起。
+// Package shell 是 Plume 桌面端应用主壳层（ADR-0005），作为唯一组合根负责应用启动退出、主窗装配与跨模块依赖注入。
+// 本包仅被根目录 main.go 调用，内部组合 state/panel/settings/desktop/sidebar/chat 垂直原子域与 pluginops/* 宿主，生产文件严格 ≤ 12。
+// run.go 负责桌面端主进程的启动编排、单实例锁、存储/插件/网关初始化、协议注册、主窗口创建与停机收尾。
 package shell
 
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskweb "plume/internal/app/desktop/bridge/web"
+	deskmedia "plume/internal/app/desktop/media"
 	deskonboarding "plume/internal/app/desktop/onboarding"
+	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/appearancehost"
 	"plume/internal/app/shell/turnhost"
-	"plume/internal/app/shell/turnhost/sessionops"
+	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/commands/market"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
-	"plume/internal/core/workspace/gitutil"
 	"plume/internal/core/workspace/project"
 	"plume/internal/core/workspace/sandbox"
 	"plume/internal/infra/locales"
 	"plume/internal/infra/platform"
 	"plume/internal/infra/storage/applog"
-	"plume/internal/plugin/runtime"
-	"plume/internal/plugin/runtime/capext"
-
-	deskmedia "plume/internal/app/desktop/media"
-	panelskinstudio "plume/internal/app/panel/skinstudio"
-	setproviders "plume/internal/app/settings/providers"
-	"plume/internal/app/state"
-	statewf "plume/internal/app/state/workflow"
+	pluginruntime "plume/internal/plugin/runtime"
 )
 
 // Run 启动 Plume 桌面端主进程：完成单实例检测、数据目录与偏好加载、SQLite 会话库打开、
@@ -90,7 +82,7 @@ func Run() {
 	}
 	// 生产启动先声明异步 UI 模式，防止内置插件在主窗绑定前把 UI 回调内联到后台协程执行。
 	a.RT.ExpectAsyncDispatch()
-	panelskinstudio.SyncNativeAppearance(&a.App)
+	appearancehost.SyncNativeAppearance(&a.App)
 	if runtime.GOOS == "darwin" {
 		a.Host.SetFontSmoothing = platform.ApplyMacFontSmoothing
 	}
@@ -102,44 +94,30 @@ func Run() {
 	a.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
 	builtinInitErr := a.bootstrapBuiltinPlugins(pluginRT, dataDir)
-	a.bindPluginRuntimeToAgent(pluginRT)
+	if builtinInitErr == nil {
+		_, builtinInitErr = a.wirePluginRuntimeV2(pluginRT, store)
+		if builtinInitErr == nil {
+			a.RT.Ext.ExtBundle.LSP.SetTypeScriptNodeResolver(pluginRT.NodeRuntime().Resolver())
+		}
+	}
 	if builtinInitErr != nil {
+		// 插件装配失败时撤销该实例，桌面主窗仍可显示错误并处理普通会话。
 		log.Printf("builtin plugins init error: %v", builtinInitErr)
 		a.ErrorText = cmp.Or(a.ErrorText, builtinInitErr.Error())
-	}
-	a.RT.Ext.ExtBundle.LSP.SetTypeScriptNodeResolver(pluginRT.NodeRuntime().Resolver())
-	unregPluginV2 := a.wirePluginRuntimeV2(pluginRT, store)
-	defer unregPluginV2()
-	pluginRT.SetStewardSummaryCallback(func(active bool, pluginID, displayName, relayNotice string) {
-		a.RT.Dispatch(func() {
-			a.AgentRuntime.Steward = state.StewardBannerState{
-				Active:      active,
-				PluginID:    pluginID,
-				DisplayName: displayName,
-				RelayNotice: relayNotice,
-			}
-			a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainOverlays)
-		})
-	})
-	a.RT.Ext.IsStewardActiveFn = func() bool {
-		return pluginRT.StewardState().Active
-	}
-	a.RT.Ext.ShutdownPlugins = a.shutdownPluginsAndDevices
-	a.claimStewardFn = func(pluginID string) error {
-		_, err := pluginRT.ClaimSteward(pluginID)
-		return err
-	}
-	a.stopStewardFn = func() {
-		pluginRT.StopSteward()
+		a.pluginRT.Store(nil)
+		a.PluginSurfaces.SetActionCallback(nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := pluginRT.Close(ctx); err != nil {
+			log.Printf("plugin runtime close warning: %v", err)
+		}
+		cancel()
+		a.rollbackPluginUIManager(pluginRT)
+		a.collab.Scheduled().Close()
+		a.ssh.Close()
+		a.web.Close()
+		pluginRT = nil
 	}
 	linkBundledPluginCLI(dataDir)
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if closeErr := a.shutdownPluginsAndDevices(ctx); closeErr != nil {
-			log.Printf("plugin runtime close warning: %v", closeErr)
-		}
-	}()
 	if projects, projErr := project.Load(dataDir); projErr != nil {
 		a.ErrorText = projErr.Error()
 	} else {
@@ -166,17 +144,8 @@ func Run() {
 		a.ErrorText = err.Error()
 	}
 	a.Sessions = sessions
-	if a.RT.Data.PromptPresets != nil {
-		alive := make(map[string]bool, len(sessions))
-		for _, s := range sessions {
-			alive[s.ID] = true
-		}
-		presets := a.RT.Data.PromptPresets
-		a.RT.Spawn(func() {
-			presets.KeepOnly(alive)
-		})
-	}
-	// LIFO 清理顺序：先取消全局监听与后台任务、刷完偏好/项目写盘，再关闭 SQLite 与插件运行时。
+	turnhost.PruneStartupPresetsAsync(a.RT, sessions)
+	// 先取消全局监听，再由 Runtime 关闭插件并排空写队列，最后关闭 SQLite。
 	var stopScrollMonitor func()
 	defer func() {
 		if stopScrollMonitor != nil {
@@ -223,14 +192,7 @@ func Run() {
 			})
 		}
 		// 窗口就绪后立即拉取一次 Steward 状态，防止窗口创建前发生的代管切换丢失。
-		if st := pluginRT.StewardState(); st.Active {
-			a.AgentRuntime.Steward = state.StewardBannerState{
-				Active:      st.Active,
-				PluginID:    st.PluginID,
-				DisplayName: st.DisplayName,
-				RelayNotice: st.RelayNotice(),
-			}
-		}
+		a.steward.SyncBannerFromRuntime()
 		if runtime.GOOS == "darwin" {
 			a.Host.SetVibrancy = func(on bool) {
 				if on {
@@ -244,21 +206,23 @@ func Run() {
 		_ = deskbridge.SetupDesktopBridge(win, &a.App, &a.desktop.bridge, pluginRT, deepLinks)
 		deskmedia.GarbageCollectMediaAsync(&a.App)
 		deskmedia.PruneOrphanScratchAsync(&a.App)
-		pluginRT.StartAsync(appCtx)
-		pluginsDir := filepath.Join(dataDir, "plugins")
-		localPluginsDir := filepath.Join(dataDir, "local-plugins")
-		if mkErr := os.MkdirAll(pluginsDir, 0o700); mkErr != nil {
-			log.Printf("create plugins dir warning: %v", mkErr)
-		}
-		if mkErr := os.MkdirAll(localPluginsDir, 0o700); mkErr != nil {
-			log.Printf("create local-plugins dir warning: %v", mkErr)
-		}
-		watchDirs := append([]string{pluginsDir, localPluginsDir}, filepath.SplitList(os.Getenv("PLUME_PLUGIN_PATHS"))...)
-		pluginRT.WatchPluginDirs(appCtx, watchDirs, func() {
-			a.RT.Dispatch(func() {
-				turnhost.InvalidateExtensionsHubCache(&a.App)
+		if pluginRT != nil {
+			pluginRT.StartAsync(appCtx)
+			pluginsDir := filepath.Join(dataDir, "plugins")
+			localPluginsDir := filepath.Join(dataDir, "local-plugins")
+			if mkErr := os.MkdirAll(pluginsDir, 0o700); mkErr != nil {
+				log.Printf("create plugins dir warning: %v", mkErr)
+			}
+			if mkErr := os.MkdirAll(localPluginsDir, 0o700); mkErr != nil {
+				log.Printf("create local-plugins dir warning: %v", mkErr)
+			}
+			watchDirs := append([]string{pluginsDir, localPluginsDir}, filepath.SplitList(os.Getenv("PLUME_PLUGIN_PATHS"))...)
+			pluginRT.WatchPluginDirs(appCtx, watchDirs, func() {
+				a.RT.Dispatch(func() {
+					turnhost.InvalidateExtensionsHubCache(&a.App)
+				})
 			})
-		})
+		}
 		if a.RT.Ext.MarketClient != nil && a.RT.Ext.MarketStore != nil {
 			autoUpd := market.NewAutoUpdater(market.AutoUpdaterConfig{
 				Client:        a.RT.Ext.MarketClient,
@@ -266,22 +230,7 @@ func Run() {
 				Interval:      market.DefaultAutoUpdateInterval,
 				RetryInterval: market.DefaultAutoUpdateRetryInterval,
 				Enabled:       a.Prefs.MarketAutoUpdateEnabled(),
-				IsIdle: func() bool {
-					idleCtx, idleCancel := context.WithTimeout(appCtx, 2*time.Second)
-					defer idleCancel()
-					idle := true
-					if !a.RT.CallUI(idleCtx, func() {
-						for _, v := range a.Views {
-							if v != nil && v.Cancel != nil {
-								idle = false
-								break
-							}
-						}
-					}) {
-						return false
-					}
-					return idle
-				},
+				IsIdle:        func() bool { return turnhost.IsAppIdleOnUI(appCtx, &a.App) },
 				OnUpdated: func(sum market.UpdateAllSummary) {
 					a.RT.Dispatch(func() {
 						turnhost.SyncMarketAutoUpdateResult(&a.App, &a.turnHost, sum)
@@ -298,7 +247,7 @@ func Run() {
 				return
 			}
 			a.GatewayError = ""
-			a.setGateway(gateway)
+			setproviders.SetGateway(&a.App, &a.settings.providers, gateway)
 		})
 		go sandbox.PrimeLoginEnv(false)
 		setproviders.StartModelCatalogSync(&a.App, &a.settings.providers, appCtx)
@@ -374,261 +323,6 @@ func watchGateway(ctx context.Context, dataDir string, rt *state.Runtime, apply 
 	}
 }
 
-func uiDispatchErr(ctx context.Context) error {
-	if ctx != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return errors.New("ui dispatch unavailable")
-}
-
-func marshalHostActionJSON(v any) (json.RawMessage, error) {
-	b, err := json.Marshal(v)
-	return json.RawMessage(b), err
-}
-
-type capextGitOps struct{}
-
-func (capextGitOps) Status(ctx context.Context, cwd string) (any, error) {
-	return gitutil.Inspect(ctx, cwd)
-}
-func (capextGitOps) Log(ctx context.Context, cwd string, limit int) (any, error) {
-	return gitutil.Log(ctx, cwd, limit)
-}
-func (capextGitOps) Diff(ctx context.Context, cwd string, staged bool, path string) (string, error) {
-	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv"}
-	if staged {
-		args = append(args, "--cached")
-	}
-	if strings.TrimSpace(path) != "" {
-		args = append(args, "--", path)
-	}
-	return gitutil.RunSafeReadLimited(ctx, cwd, 1<<20, args...)
-}
-
-func (a *app) resolveHostFilePreviewPath(sessionID, rawPath string) (string, error) {
-	trimmed := strings.TrimSpace(rawPath)
-	if trimmed == "" || !utf8.ValidString(trimmed) {
-		return "", errors.New("file_preview requires a valid path")
-	}
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f {
-			return "", errors.New("file_preview path contains control characters")
-		}
-	}
-	if hasParentDirSegment(trimmed) {
-		return "", errors.New("file_preview path must not traverse parent directories")
-	}
-	sid := cmp.Or(strings.TrimSpace(sessionID), a.ActiveSessionID(), a.CurrentID)
-	if strings.HasPrefix(trimmed, "media://") {
-		if _, _, err := capext.ValidateAuthorizedMediaRef(sid, trimmed); err != nil {
-			return "", err
-		}
-		absPath, _, err := (sessionops.PluginMediaStore{DataDir: resolveAppDataDir(&a.App)}).ResolveMediaFile(trimmed)
-		return absPath, err
-	}
-	scratchBase := a.hostScratchBaseDir()
-	scratchDir := ""
-	if scratchBase != "" && sid != "" && !strings.ContainsAny(sid, `/\`) && sid != "." && sid != ".." {
-		scratchDir = filepath.Clean(filepath.Join(scratchBase, sid))
-	}
-	cwd := strings.TrimSpace(a.SessionCWD(sid))
-	if cwd == "" {
-		cwd = strings.TrimSpace(a.CurrentSessionCWD())
-	}
-	native := filepath.FromSlash(trimmed)
-	if filepath.IsAbs(native) {
-		cleanAbs := filepath.Clean(native)
-		// 因为 file_preview 可由任意具备 ui.host_action 的插件触发，绝对路径仅放行当前会话 scratchDir 或工作区 cwd，严禁放行跨会话 scratchBase。
-		if isSafePathWithinAny(cleanAbs, scratchDir, cwd) {
-			return cleanAbs, nil
-		}
-		return "", errors.New("file_preview absolute path is outside allowed session roots")
-	}
-	slashRel := strings.ReplaceAll(trimmed, `\`, "/")
-	if strings.HasPrefix(slashRel, "/") || strings.Contains(slashRel, ":") {
-		return "", errors.New("file_preview relative path is invalid")
-	}
-	scratchCand := joinSafeRelativePreviewPath(scratchDir, slashRel)
-	cwdCand := joinSafeRelativePreviewPath(cwd, slashRel)
-	// 先对所有候选强制做软链/祖先软链/悬空软链逃逸检查，任一候选逃逸直接拒绝，防止不存在文件或悬空软链经兜底分支绕过。
-	if scratchCand != "" && !isSafePathWithinAny(scratchCand, scratchDir) {
-		return "", errors.New("file_preview target escapes scratch root")
-	}
-	if cwdCand != "" && !isSafePathWithinAny(cwdCand, cwd) {
-		return "", errors.New("file_preview target escapes workspace root")
-	}
-	if scratchCand != "" {
-		if _, err := os.Stat(scratchCand); err == nil {
-			return scratchCand, nil
-		}
-	}
-	if cwdCand != "" {
-		if _, err := os.Stat(cwdCand); err == nil {
-			return cwdCand, nil
-		}
-	}
-	if strings.HasPrefix(slashRel, "review/") && scratchCand != "" {
-		return scratchCand, nil
-	}
-	if cwdCand != "" {
-		return cwdCand, nil
-	}
-	if scratchCand != "" {
-		return scratchCand, nil
-	}
-	return "", errors.New("file_preview cannot resolve relative path without session workspace")
-}
-
-func (a *app) hostScratchBaseDir() string {
-	if a != nil && a.RT != nil && a.RT.Data != nil && a.RT.Data.ScratchMgr != nil {
-		if root := strings.TrimSpace(a.RT.Data.ScratchMgr.Root()); root != "" {
-			return filepath.Clean(root)
-		}
-	}
-	if a == nil {
-		return ""
-	}
-	dataDir := strings.TrimSpace(a.DataDir)
-	if dataDir == "" && a.RT != nil && a.RT.Data != nil {
-		dataDir = strings.TrimSpace(a.RT.Data.DataDir)
-	}
-	if dataDir == "" {
-		return ""
-	}
-	return filepath.Clean(filepath.Join(dataDir, "scratch"))
-}
-
-func hasParentDirSegment(raw string) bool {
-	for _, seg := range strings.Split(strings.ReplaceAll(raw, `\`, "/"), "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func joinSafeRelativePreviewPath(base, slashRel string) string {
-	base = strings.TrimSpace(base)
-	if base == "" {
-		return ""
-	}
-	for _, seg := range strings.Split(slashRel, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return ""
-		}
-	}
-	cleanBase := filepath.Clean(base)
-	joined := filepath.Clean(filepath.Join(cleanBase, filepath.FromSlash(slashRel)))
-	if !relPathWithin(cleanBase, joined) {
-		return ""
-	}
-	return joined
-}
-
-func isSafePathWithinAny(target string, bases ...string) bool {
-	realTarget, err := resolveSymlinkTargetStrict(target)
-	if err != nil {
-		return false
-	}
-	for _, base := range bases {
-		base = strings.TrimSpace(base)
-		if base == "" {
-			continue
-		}
-		realBase, err := resolveSymlinkTargetStrict(base)
-		if err != nil {
-			continue
-		}
-		if relPathWithin(realBase, realTarget) {
-			return true
-		}
-	}
-	return false
-}
-
-func relPathWithin(base, target string) bool {
-	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
-	if err != nil {
-		return false
-	}
-	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-}
-
-func resolveExistingSymlinkPath(p string) string {
-	if resolved, err := resolveSymlinkTargetStrict(p); err == nil {
-		return resolved
-	}
-	return filepath.Clean(p)
-}
-
-// resolveSymlinkTargetStrict 沿路径逐段展开已存在的软链（含祖先软链与悬空软链）以暴露真实落点；
-// 遇软链循环或 Lstat 失败返回错误以便调用方默认拒绝。
-func resolveSymlinkTargetStrict(p string) (string, error) {
-	cur := filepath.Clean(p)
-	if !filepath.IsAbs(cur) {
-		abs, err := filepath.Abs(cur)
-		if err != nil {
-			return "", err
-		}
-		cur = filepath.Clean(abs)
-	}
-	const maxSymlinkHops = 40
-	for hops := 0; hops <= maxSymlinkHops; hops++ {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Clean(resolved), nil
-		}
-		expanded, didExpand, err := expandFirstExistingSymlink(cur)
-		if err != nil {
-			return "", err
-		}
-		if !didExpand {
-			return cur, nil
-		}
-		cur = expanded
-	}
-	return "", errors.New("symlink loop detected")
-}
-
-func expandFirstExistingSymlink(absClean string) (string, bool, error) {
-	vol := filepath.VolumeName(absClean)
-	sep := string(filepath.Separator)
-	trimmed := strings.TrimPrefix(strings.TrimPrefix(absClean, vol), sep)
-	if trimmed == "" {
-		return absClean, false, nil
-	}
-	parts := strings.Split(trimmed, sep)
-	cur := vol + sep
-	for i, part := range parts {
-		if part == "" {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		info, err := os.Lstat(cur)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return absClean, false, nil
-			}
-			return "", false, err
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			continue
-		}
-		linkTarget, err := os.Readlink(cur)
-		if err != nil {
-			return "", false, err
-		}
-		resolved := filepath.Clean(linkTarget)
-		if !filepath.IsAbs(linkTarget) {
-			resolved = filepath.Clean(filepath.Join(filepath.Dir(cur), linkTarget))
-		}
-		if i+1 < len(parts) {
-			resolved = filepath.Clean(filepath.Join(append([]string{resolved}, parts[i+1:]...)...))
-		}
-		return resolved, true, nil
-	}
-	return absClean, false, nil
-}
-
 // shutdownPluginsAndDevices 按「插件运行时 → UI 挂载管理器 → 设备宿主服务」唯一顺序幂等收尾，
 // 保证 PluginLease 撤销时设备服务尚存活，随后再统一销毁残留视图与设备句柄。
 func (a *app) shutdownPluginsAndDevices(ctx context.Context) error {
@@ -638,6 +332,9 @@ func (a *app) shutdownPluginsAndDevices(ctx context.Context) error {
 	var closeErr error
 	if rt := a.pluginRT.Load(); rt != nil {
 		closeErr = rt.Close(ctx)
+	}
+	if unreg := a.unregPluginV2.Swap(nil); unreg != nil {
+		(*unreg)()
 	}
 	if a.pluginUIMgr != nil {
 		a.pluginUIMgr.Close()

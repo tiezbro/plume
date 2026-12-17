@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ import (
 
 func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Resize(1280, 860)
 
 	sess, err := h.app.RT.Data.Store.Create(context.Background())
@@ -323,7 +324,7 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 
 func TestAutoModeTodoWriteSkipsDraftAndDefaultsCollapsed006And018(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Resize(1200, 820)
 
 	sess, err := h.app.RT.Data.Store.Create(context.Background())
@@ -396,7 +397,7 @@ func TestAutoModeTodoWriteSkipsDraftAndDefaultsCollapsed006And018(t *testing.T) 
 
 func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Resize(1280, 820)
 
 	tmpDir := t.TempDir()
@@ -460,7 +461,7 @@ func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 	if _, ok := h.findPanelTab(state.PanelPlan); !h.app.panelCtrl.IsPanelOpen() || !ok {
 		t.Fatal("主动点击顶栏详情按钮应打开右侧计划面板")
 	}
-	h.app.openPlanPanel(sess.ID, reqID, payload.Title, "/tmp/orig-plan.md", "# 原始方案")
+	turnhost.OpenPlanPanel(&h.app.App, h.app.panelCtrl, &h.app.panels.plan, sess.ID, reqID, payload.Title, "/tmp/orig-plan.md", "# 原始方案")
 	if _, ok := h.findPanelTab(state.PanelPlan); !ok {
 		t.Fatal("显式调用 openPlanPanel 应能打开计划面板")
 	}

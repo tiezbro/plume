@@ -40,14 +40,17 @@ const (
 	HostActionSetTitle       HostActionKind = "setTitle"
 	HostActionSetUnread      HostActionKind = "setUnread"
 	HostActionResize         HostActionKind = "resize"
+	HostActionOpenModal      HostActionKind = "openModal"
+	HostActionCloseModal     HostActionKind = "closeModal"
 )
 
-// Valid 报告宿主动作类型是否属于 v2 支持的 12 类白名单动作。
+// Valid 报告宿主动作类型是否属于 v2 支持的白名单动作。
 func (k HostActionKind) Valid() bool {
 	switch k {
 	case HostActionNotify, HostActionOpenPanel, HostActionClosePanel, HostActionOpenSession,
 		HostActionOpenExternal, HostActionDraftInSession, HostActionSend, HostActionPickDirectory,
-		HostActionSetBadge, HostActionSetTitle, HostActionSetUnread, HostActionResize:
+		HostActionSetBadge, HostActionSetTitle, HostActionSetUnread, HostActionResize,
+		HostActionOpenModal, HostActionCloseModal:
 		return true
 	default:
 		return false
@@ -58,7 +61,7 @@ func (k HostActionKind) Valid() bool {
 func (k HostActionKind) RequiresGesture() bool {
 	switch k {
 	case HostActionOpenPanel, HostActionOpenSession, HostActionOpenExternal,
-		HostActionDraftInSession, HostActionSend, HostActionPickDirectory:
+		HostActionDraftInSession, HostActionSend, HostActionPickDirectory, HostActionOpenModal:
 		return true
 	default:
 		return false
@@ -123,7 +126,7 @@ func validateHostActionSemantics(a HostAction) error {
 				}
 			}
 		}
-	case HostActionOpenPanel, HostActionOpenSession:
+	case HostActionOpenPanel, HostActionOpenSession, HostActionOpenModal:
 		if a.Target == "" {
 			return fmt.Errorf("host action %q requires non-empty target", a.Kind)
 		}

@@ -20,8 +20,11 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	deskweb "plume/internal/app/desktop/bridge/web"
+	webops "plume/internal/app/shell/pluginops/web"
 	"plume/internal/app/state"
+	"plume/internal/core/session"
 	opsssh "plume/internal/plugin/builtin/ops/ssh"
+	scheduledplugin "plume/internal/plugin/builtin/scheduled"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
 	"plume/internal/plugin/runtime/capext"
 	"plume/internal/plugin/runtime/capext/sshhost"
@@ -111,9 +114,9 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 	drv.setPage("https://boundary.test/p1", "Boundary P1", "BODY_P1")
 	drv.setPage("https://boundary.test/p2", "Boundary P2", "BODY_P2")
 	pluginRT, webSvc := attachWebSurfacesRuntime(t, h, drv)
-	sshSvc := h.app.sshHost.Load()
+	sshSvc := h.app.ssh.Service()
 	if sshSvc == nil {
-		t.Fatal("expected initialized sshHost")
+		t.Fatal("expected initialized ssh service")
 	}
 
 	sess := seedTestSession(t, h, "插件职责边界联动验证", nil)
@@ -121,11 +124,19 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 	waitSessionLoaded(t, h, sess.ID)
 	sid := sess.ID
 
+	sshSession, err := h.store.CreateWithOptions(context.Background(), session.CreateOptions{ParentID: sid, Owner: opsssh.PluginID})
+	if err != nil {
+		t.Fatal(err)
+	}
 	hasDialogToolPrefix := func(pluginID string) bool {
 		reg := h.app.RT.Agent.Registry()
-		filter := h.app.combineSessionToolFilter(pluginRT)
+		filter := h.app.RT.Agent.SessionToolFilter()
+		target := sid
+		if pluginID == opsssh.PluginID {
+			target = sshSession.ID
+		}
 		prefix := pluginID + "/"
-		for _, def := range reg.DefinitionsForSession(sid, true, filter) {
+		for _, def := range reg.DefinitionsForSession(target, target == sid, filter) {
 			if strings.HasPrefix(def.Name, prefix) {
 				return true
 			}
@@ -142,18 +153,18 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 	}
 
 	// 1. 浏览器与 SSH 初始均启用，且目录快照、IsPluginEnabled 与对话可用工具三者一致。
-	if catalogStatus(webbrowser.PluginID) != "enabled" || !h.app.isPluginEnabled(webbrowser.PluginID) || !hasDialogToolPrefix(webbrowser.PluginID) {
+	if catalogStatus(webbrowser.PluginID) != "enabled" || !h.app.actions.IsPluginEnabled(webbrowser.PluginID) || !hasDialogToolPrefix(webbrowser.PluginID) {
 		t.Fatalf("browser initial state mismatch: catalog=%q enabled=%v tool=%v",
-			catalogStatus(webbrowser.PluginID), h.app.isPluginEnabled(webbrowser.PluginID), hasDialogToolPrefix(webbrowser.PluginID))
+			catalogStatus(webbrowser.PluginID), h.app.actions.IsPluginEnabled(webbrowser.PluginID), hasDialogToolPrefix(webbrowser.PluginID))
 	}
-	if catalogStatus(opsssh.PluginID) != "enabled" || !h.app.isPluginEnabled(opsssh.PluginID) || !hasDialogToolPrefix(opsssh.PluginID) {
+	if catalogStatus(opsssh.PluginID) != "enabled" || !h.app.actions.IsPluginEnabled(opsssh.PluginID) || !hasDialogToolPrefix(opsssh.PluginID) {
 		t.Fatalf("ssh initial state mismatch: catalog=%q enabled=%v tool=%v",
-			catalogStatus(opsssh.PluginID), h.app.isPluginEnabled(opsssh.PluginID), hasDialogToolPrefix(opsssh.PluginID))
+			catalogStatus(opsssh.PluginID), h.app.actions.IsPluginEnabled(opsssh.PluginID), hasDialogToolPrefix(opsssh.PluginID))
 	}
 
 	// 2. 关闭单页仅清理单页挂载与该页检视，不影响插件启用态、对话工具与已有连接。
 	browserPanelSurfID := "ext:" + webbrowser.PluginID + ":" + webbrowser.PanelSlotID
-	if err := h.app.routeOpenURL("https://boundary.test/p1", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://boundary.test/p1", sid, false); err != nil {
 		t.Fatalf("routeOpenURL p1: %v", err)
 	}
 	var seq1 uint64
@@ -172,14 +183,14 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, toggleArgs); err != nil {
 		t.Fatalf("toggle_inspect(p1): %v", err)
 	}
-	var inspectEntry *webInspectPollerEntry
+	var inspectDone <-chan struct{}
 	h.applyUntil("等待检视轮询就绪", func() bool {
-		raw, ok := h.app.webInspectCancels.Load(sid)
-		if !ok {
+		_, done, ok := h.app.web.InspectPollerSnapshot(sid)
+		if !ok || done == nil {
 			return false
 		}
-		inspectEntry, _ = raw.(*webInspectPollerEntry)
-		return inspectEntry != nil
+		inspectDone = done
+		return true
 	})
 
 	// 关闭单页（经 panelCtrl.Close 触发真实 cleanupPanelTab -> 取消单页检视 + UnmountNativeView）：不关闭插件、不移除对话工具。
@@ -195,11 +206,11 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 		return h.app.pluginUIMgr.NativeViewMountSeq(browserPanelSurfID) != seq1
 	})
 	select {
-	case <-inspectEntry.done:
+	case <-inspectDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("关闭单页后归属该页的检视轮询必须退出")
 	}
-	if !h.app.isPluginEnabled(webbrowser.PluginID) || !hasDialogToolPrefix(webbrowser.PluginID) {
+	if !h.app.actions.IsPluginEnabled(webbrowser.PluginID) || !hasDialogToolPrefix(webbrowser.PluginID) {
 		t.Fatal("关闭单页不得停用插件或移除对话工具")
 	}
 
@@ -283,7 +294,7 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 
 	// 3. 重新打开浏览器面板后停用整插件（含重复停用幂等）：目录、设置页偏好、对话工具、页面与设备资源全部清空，
 	// 且停用窗口内 ClearNativeMounts -> watchUI 必须命中实时 CatalogVersion 绝不误重挂（MountSeq 不得前进）。
-	if err := h.app.routeOpenURL("https://boundary.test/p1", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://boundary.test/p1", sid, false); err != nil {
 		t.Fatalf("re-open browser panel before disable: %v", err)
 	}
 	h.applyUntil("等待停用前浏览器原生面板提交挂载", func() bool {
@@ -309,12 +320,12 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 		h.tester.Frame()
 		_, _, _, _, browserMounted := h.app.pluginUIMgr.ActiveSurfaceIdentity(browserPanelSurfID)
 		return catalogStatus(webbrowser.PluginID) == "disabled" &&
-			!h.app.isPluginEnabled(webbrowser.PluginID) &&
+			!h.app.actions.IsPluginEnabled(webbrowser.PluginID) &&
 			!hasDialogToolPrefix(webbrowser.PluginID) &&
 			!h.app.Prefs.PluginEnabled(webbrowser.PluginID, true) &&
 			!browserMounted &&
 			catalogStatus(opsssh.PluginID) == "disabled" &&
-			!h.app.isPluginEnabled(opsssh.PluginID) &&
+			!h.app.actions.IsPluginEnabled(opsssh.PluginID) &&
 			!hasDialogToolPrefix(opsssh.PluginID) &&
 			!ls2.Snapshot().Connected &&
 			len(webSvc.BrowserManager().ListTabs(sid)) == 0
@@ -335,14 +346,14 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 	}
 	h.applyUntil("重新启用后目录、偏好与对话工具恢复一致", func() bool {
 		return catalogStatus(webbrowser.PluginID) == "enabled" &&
-			h.app.isPluginEnabled(webbrowser.PluginID) &&
+			h.app.actions.IsPluginEnabled(webbrowser.PluginID) &&
 			hasDialogToolPrefix(webbrowser.PluginID) &&
 			h.app.Prefs.PluginEnabled(webbrowser.PluginID, false) &&
 			catalogStatus(opsssh.PluginID) == "enabled" &&
-			h.app.isPluginEnabled(opsssh.PluginID) &&
+			h.app.actions.IsPluginEnabled(opsssh.PluginID) &&
 			hasDialogToolPrefix(opsssh.PluginID)
 	})
-	if err := h.app.routeOpenURL("https://boundary.test/p2", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://boundary.test/p2", sid, false); err != nil {
 		t.Fatalf("重新启用后打开浏览器页失败: %v", err)
 	}
 	var liveGen uint64
@@ -361,7 +372,7 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 	// 4b. 只读 capext.IsLeaseRevoked 不得向 deskweb.activeLeases 泄露无 PluginLease 兜底的新租约；
 	// 且插件处于启用但无活跃实例（InstanceGen == 0）间隙时，旧代际控制事件与零代际检视轮询必须被拦截。
 	readOnlyProbe := capext.WebLease{PluginID: webbrowser.PluginID, InstanceGen: liveGen + 99}
-	if h.app.capextWebHost(h.app.DataDir).IsLeaseRevoked(readOnlyProbe) {
+	if h.app.web.IsLeaseRevoked(readOnlyProbe) {
 		t.Fatal("fresh read-only probe lease should not be revoked")
 	}
 	if webSvc.IsLeaseActive(deskweb.Lease{PluginID: readOnlyProbe.PluginID, InstanceGen: readOnlyProbe.InstanceGen}) {
@@ -376,63 +387,65 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 		return cur > liveGen
 	})
 	h.app.Settings.SettingsOpen = false
-	h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, fmt.Sprintf("inst:%s:%d", webbrowser.PluginID, liveGen), pluginapi.UIPublishBody{
+	h.app.actions.Publish(webbrowser.PluginID, fmt.Sprintf("inst:%s:%d", webbrowser.PluginID, liveGen), pluginapi.UIPublishBody{
 		SurfaceID: browserPanelSurfID, Event: "web_surface.open_settings",
 	})
 	h.tester.Frame()
 	if h.app.Settings.SettingsOpen && h.app.Settings.SettingsSection == state.SecBrowser {
 		t.Fatal("stopped gen unmounted control event must be rejected after instance rotation")
 	}
-	zeroCtx, zeroCancel := context.WithCancel(context.Background())
-	zeroEntry := &webInspectPollerEntry{
-		pluginID: webbrowser.PluginID, instanceGen: 0, surfaceID: browserPanelSurfID, tabID: "tab-zero",
-		cancel: zeroCancel, done: make(chan struct{}),
+	if gotZeroGen := pluginRT.InstanceGen(scheduledplugin.PluginID); gotZeroGen != 0 {
+		t.Fatalf("expected cold enabled plugin %s instanceGen == 0, got %d", scheduledplugin.PluginID, gotZeroGen)
 	}
-	if h.app.bindWebInspectPoller("sess-zero-gen", zeroEntry) {
-		t.Fatal("bindWebInspectPoller must refuse instanceGen==0 when pluginRT is active")
-	}
-	if zeroCtx.Err() == nil {
-		t.Fatal("rejected zero-gen inspect poller must cancel context")
-	}
-	select {
-	case <-zeroEntry.done:
-	default:
-		t.Fatal("rejected zero-gen inspect poller must close done channel")
-	}
-	if _, leaked := h.app.webInspectCancels.Load("sess-zero-gen"); leaked {
-		t.Fatal("rejected zero-gen inspect poller must not remain in webInspectCancels")
+	h.app.web.StartInspectPoller(scheduledplugin.PluginID, 0, "ext:"+scheduledplugin.PluginID+":"+scheduledplugin.RailPageID, 0, "sess-zero-gen", "tab-zero")
+	if _, _, leaked := h.app.web.InspectPollerSnapshot("sess-zero-gen"); leaked {
+		t.Fatal("rejected zero-gen inspect poller must not remain in web inspectCancels")
 	}
 	liveGen = pluginRT.InstanceGen(webbrowser.PluginID)
 
-	// 4c. Codex #10: bindWebInspectPoller 单调 CAS 必须拒绝旧代际/旧序号覆写高代际活跃检视轮询。
-	freshCtx, freshCancel := context.WithCancel(context.Background())
-	freshEntry := &webInspectPollerEntry{
-		pluginID: webbrowser.PluginID, instanceGen: liveGen, surfaceID: browserPanelSurfID, mountSeq: 10, tabID: "tab-fresh",
-		cancel: freshCancel, done: make(chan struct{}),
+	// 4c. Codex #10: CompareAndInstallWebInspectPoller 单调 CAS 必须拒绝旧代际/旧序号覆写高代际活跃检视轮询。
+	var casMap sync.Map
+	metaFn := func(raw any) (webops.WebInspectPollerMeta, bool) {
+		m, ok := raw.(*webops.WebInspectPollerMeta)
+		if !ok || m == nil {
+			return webops.WebInspectPollerMeta{}, false
+		}
+		return *m, true
 	}
-	if !h.app.bindWebInspectPoller("sess-cas-gen", freshEntry) {
-		t.Fatal("bindWebInspectPoller must accept liveGen poller")
+	freshCtx, freshCancel := context.WithCancel(context.Background())
+	defer freshCancel()
+	freshMeta := &webops.WebInspectPollerMeta{
+		PluginID: webbrowser.PluginID, InstanceGen: liveGen, SurfaceID: browserPanelSurfID, MountSeq: 10, Cancel: freshCancel,
+	}
+	if !webops.CompareAndInstallWebInspectPoller(&casMap, "sess-cas-gen", freshMeta, metaFn) {
+		t.Fatal("CompareAndInstallWebInspectPoller must accept liveGen poller")
 	}
 	staleCtx, staleCancel := context.WithCancel(context.Background())
-	staleEntry := &webInspectPollerEntry{
-		pluginID: webbrowser.PluginID, instanceGen: liveGen, surfaceID: browserPanelSurfID, mountSeq: 9, tabID: "tab-stale",
-		cancel: staleCancel, done: make(chan struct{}),
+	staleMeta := &webops.WebInspectPollerMeta{
+		PluginID: webbrowser.PluginID, InstanceGen: liveGen, SurfaceID: browserPanelSurfID, MountSeq: 9, Cancel: staleCancel,
 	}
-	if h.app.bindWebInspectPoller("sess-cas-gen", staleEntry) {
-		t.Fatal("bindWebInspectPoller must reject lower mountSeq overwriting newer active poller")
+	if webops.CompareAndInstallWebInspectPoller(&casMap, "sess-cas-gen", staleMeta, metaFn) {
+		t.Fatal("CompareAndInstallWebInspectPoller must reject lower mountSeq overwriting newer active poller")
 	}
+	staleCancel()
 	if staleCtx.Err() == nil || freshCtx.Err() != nil {
-		t.Fatalf("rejected stale poller must cancel itself without touching live poller: staleErr=%v freshErr=%v", staleCtx.Err(), freshCtx.Err())
+		t.Fatalf("rejected stale poller must not cancel live poller: staleErr=%v freshErr=%v", staleCtx.Err(), freshCtx.Err())
 	}
-	h.app.cancelWebInspectPoller("sess-cas-gen")
+	webops.CancelWebInspectPollerIfMatching(&casMap, "sess-cas-gen", webbrowser.PluginID, liveGen, 9, metaFn)
+	if freshCtx.Err() != nil {
+		t.Fatal("lower mountSeq cancel must not kill higher mountSeq poller")
+	}
+	webops.CancelWebInspectPollerIfMatching(&casMap, "sess-cas-gen", webbrowser.PluginID, liveGen, 10, metaFn)
+	if freshCtx.Err() == nil {
+		t.Fatal("matching mountSeq cancel must cancel active poller")
+	}
 
-	// 5. 生产真实退出入口 h.app.close() 必须先撤销 PluginLease 再关闭设备宿主，且关闭后 capextWebHost 绝不重建 webHost。
-	h.app.RT.Ext.ShutdownPlugins = h.app.shutdownPluginsAndDevices
+	// 5. 生产真实退出入口 h.app.close() 必须先撤销 PluginLease 再关闭设备宿主，且关闭后 web 宿主绝不重建 Service。
 	var webAliveDuringLeaseRevoke atomic.Bool
 	var sshAliveDuringLeaseRevoke atomic.Bool
 	if !pluginRT.RegisterInstanceCleanup(webbrowser.PluginID, liveGen, "exit.order.probe", func() {
-		webAliveDuringLeaseRevoke.Store(h.app.webHost.Load() != nil)
-		sshAliveDuringLeaseRevoke.Store(h.app.sshHost.Load() != nil)
+		webAliveDuringLeaseRevoke.Store(h.app.web.Service() != nil)
+		sshAliveDuringLeaseRevoke.Store(h.app.ssh.Service() != nil)
 	}) {
 		t.Fatal("expected exit order probe lease registration")
 	}
@@ -442,16 +455,16 @@ func TestPluginLifecycleBoundaryReloadDisableReEnableAndExit(t *testing.T) {
 		t.Fatalf("真实 app.close() 退出时必须先撤销 PluginLease 再关闭设备宿主: webAlive=%v sshAlive=%v",
 			webAliveDuringLeaseRevoke.Load(), sshAliveDuringLeaseRevoke.Load())
 	}
-	if h.app.webHost.Load() != nil || h.app.sshHost.Load() != nil {
-		t.Fatal("退出完成后 webHost 与 sshHost 句柄必须已回收置空")
+	if h.app.web.Service() != nil || h.app.ssh.Service() != nil {
+		t.Fatal("退出完成后 web 与 ssh 服务句柄必须已回收置空")
 	}
 	// 关闭后调用 RevokeLease / IsLeaseRevoked 严禁重建新的 deskweb.Service。
-	wh := h.app.capextWebHost(h.app.DataDir)
+	wh := h.app.web
 	wh.RevokeLease(capext.WebLease{PluginID: webbrowser.PluginID, InstanceGen: liveGen})
 	if !wh.IsLeaseRevoked(capext.WebLease{PluginID: webbrowser.PluginID, InstanceGen: liveGen + 1}) {
-		t.Fatal("closing app must report IsLeaseRevoked=true without recreating webHost")
+		t.Fatal("closing app must report IsLeaseRevoked=true without recreating web service")
 	}
-	if h.app.webHost.Load() != nil {
-		t.Fatal("capextWebHost calls after close must never recreate webHost")
+	if h.app.web.Service() != nil {
+		t.Fatal("web host calls after close must never recreate deskweb.Service")
 	}
 }

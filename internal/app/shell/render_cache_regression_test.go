@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 	chatcomposer "plume/internal/app/chat/composer"
 	chatmd "plume/internal/app/chat/markdown"
-	panelskinstudio "plume/internal/app/panel/skinstudio"
+	"plume/internal/app/shell/appearancehost"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
@@ -161,7 +162,7 @@ func TestComposerToolbarMinThreeColumn760pxNoOverflow(t *testing.T) {
 	}
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.PermissionMode = string(agent.PermissionFull)
 	h.app.Models = []state.ComposerModel{{
 		Id:               "deepseek/deepseek-reasoner-extremely-long",
@@ -223,7 +224,7 @@ func TestMarkdownTableMeasureCacheInvalidatesOnCodeSizeImageRevAndCWD(t *testing
 			codeSize := codeSizeSig.Get()
 			cwd := cwdSig.Get()
 			imageRev := imageRevSig.Get()
-			p := panelskinstudio.ResolvedThemePalette(&h.app.App, &h.app.panels.skinstudio)
+			p := appearancehost.ResolvedThemePalette(&h.app.App, &h.app.appearanceHost)
 			th := chatmd.ReplyMarkdownTheme(&h.app.App, p)
 			th.CodeSize = codeSize
 			var opts markdown.Options

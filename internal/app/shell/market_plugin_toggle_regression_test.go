@@ -56,12 +56,15 @@ func TestMarketPluginDetailToggleWiring(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugin failed: %v", err)
 	}
-	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	unregV2, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unregV2)
 
 	h.app.SyncSideChatSettingsSignal("", true)
 	h.applyUntil("插件就绪并处于启用态", func() bool {
-		return h.app.isPluginEnabled(demoID)
+		return h.app.actions.IsPluginEnabled(demoID)
 	})
 
 	// 打开扩展中心 -> 插件市场 -> 插件详情页，走真实 shell -> turnhost.BuildExtensionsHubPage 视图链。
@@ -104,7 +107,7 @@ func TestMarketPluginDetailToggleWiring(t *testing.T) {
 		t.Fatalf("插件市场详情页停用插件不应报错，got=%q", hub.ActionError)
 	}
 	h.applyUntil("停用后运行时、偏好与侧边聊天信号同步为关闭", func() bool {
-		return !h.app.isPluginEnabled(demoID) &&
+		return !h.app.actions.IsPluginEnabled(demoID) &&
 			!h.app.Prefs.PluginEnabled(demoID, true) &&
 			!h.app.SettingsSignals().SideChatEnabled.Peek()
 	})
@@ -119,7 +122,7 @@ func TestMarketPluginDetailToggleWiring(t *testing.T) {
 		t.Fatalf("插件市场详情页重新启用插件不应报错，got=%q", hub.ActionError)
 	}
 	h.applyUntil("重新启用后运行时、偏好与侧边聊天信号同步为开启", func() bool {
-		return h.app.isPluginEnabled(demoID) &&
+		return h.app.actions.IsPluginEnabled(demoID) &&
 			h.app.Prefs.PluginEnabled(demoID, false) &&
 			h.app.SettingsSignals().SideChatEnabled.Peek()
 	})

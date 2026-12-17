@@ -65,7 +65,7 @@ func (s *Controller) ReloadSessions() {
 }
 
 func (s *Controller) publishSessionMetaEvent(kind, sessionID, paneID string) {
-	if s == nil || s.PublishSessionLifecycle == nil || sessionID == "" {
+	if s == nil || sessionID == "" {
 		return
 	}
 	s.PublishSessionLifecycle(kind, sessionID, paneID)

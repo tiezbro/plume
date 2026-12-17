@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"plume/internal/app/shell/appearancehost"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestT2ShellFontSyncAccentAndZeroRebuildAcrossTransitions(t *testing.T) {
 	chatX, chatY := int(kit.RailWidth+kit.SidebarDefaultWidth)+60, 140
 	lightPx := h.tester.Image().RGBAAt(chatX, chatY)
 
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.Advance(64 * time.Millisecond)
 	midPx := h.tester.Image().RGBAAt(chatX, chatY)
 	if pixelLuma(midPx) >= pixelLuma(lightPx)-20 {
@@ -62,7 +63,7 @@ func TestT2ShellFontSyncAccentAndZeroRebuildAcrossTransitions(t *testing.T) {
 	}
 
 	// 64ms 折返浅色
-	h.app.setThemeSource(mygo.ThemeLight)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 	h.tester.Advance(64 * time.Millisecond)
 	revPx := h.tester.Image().RGBAAt(chatX, chatY)
 	if pixelLuma(revPx) <= pixelLuma(midPx)+8 {
@@ -70,7 +71,7 @@ func TestT2ShellFontSyncAccentAndZeroRebuildAcrossTransitions(t *testing.T) {
 	}
 
 	// 落定深色
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.Advance(240 * time.Millisecond)
 	h.tester.Frame()
 	darkPx := h.tester.Image().RGBAAt(chatX, chatY)
@@ -98,7 +99,7 @@ func TestT2ShellFontSyncAccentAndZeroRebuildAcrossTransitions(t *testing.T) {
 	h.app.Prefs.ReduceMotion = "on"
 	h.app.Signals.Notify(kit.DomainTheme, kit.DomainSettings)
 	h.tester.Frame()
-	h.app.setThemeSource(mygo.ThemeLight)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 	h.tester.Frame()
 	snapPx := h.tester.Image().RGBAAt(chatX, chatY)
 	if snapPx.R != lightPx.R || snapPx.G != lightPx.G || snapPx.B != lightPx.B {
@@ -151,7 +152,7 @@ func TestT2ShellAppearanceThemedBoxCardsStayIsolated(t *testing.T) {
 	}
 
 	// 切换主窗为深色并失焦再恢复，同时切换 UI 字体：浅色预览卡仍亮、深色预览卡仍暗。
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.Advance(240 * time.Millisecond)
 	h.tester.Frame()
 	h.tester.SetWindowActive(false)

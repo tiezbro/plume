@@ -6,27 +6,43 @@ import (
 	"path/filepath"
 	"testing"
 
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/ui/tokens/motion"
 )
 
 func TestInteractionMotionPriorityPluginAndAutoFallback(t *testing.T) {
 	activeID := "ext:vendor.paper:paper:light"
-	skins := []skinstudio.StudioSkin{
-		{
-			ID:             activeID,
-			PluginID:       "vendor.paper",
-			ManifestSkinID: "paper",
-			Name:           "Paper",
-			Base:           "light",
-			Motion: &skinstudio.MotionSuggestion{
-				Preset:        "focus",
-				SpeedPercent:  112,
-				SurfaceRhythm: "quick",
+	motionSug := &appearance.MotionSuggestion{
+		Preset:        "focus",
+		SpeedPercent:  112,
+		SurfaceRhythm: "quick",
+	}
+	skin := appearance.ResolvedSkin{
+		ID:             activeID,
+		PluginID:       "vendor.paper",
+		ManifestSkinID: "paper",
+		Name:           "Paper",
+		Base:           "light",
+		Motion:         motionSug,
+	}
+	skinView := appearance.View{
+		Active: appearance.ActiveState{
+			Source:        appearance.SourceStatic,
+			OwnerPluginID: "vendor.paper",
+			Revision:      1,
+			Skin:          &skin,
+		},
+		StaticSkins: []appearance.StaticSkin{
+			{
+				ID:             activeID,
+				PluginID:       "vendor.paper",
+				ManifestSkinID: "paper",
+				Name:           "Paper",
+				Base:           "light",
+				Skin:           skin,
 			},
 		},
 	}
-	skinView := skinstudio.View{Skins: skins, ActiveID: &activeID}
 
 	// 1. 缺省为「清透」（即使激活了带 motion 的皮肤，默认也不静默跟随）。
 	p := DefaultPreferences()
@@ -66,7 +82,7 @@ func TestInteractionMotionPriorityPluginAndAutoFallback(t *testing.T) {
 		t.Fatalf("unrelated owner sync must not clear vendor.paper ref")
 	}
 	// 卸载 vendor.paper 后，立即回退至 LocalSource（breathe）并清除 Plugin 引用。
-	emptyView := skinstudio.View{}
+	emptyView := appearance.View{}
 	if changed := p.ReconcileMotionPluginOwner("vendor.paper", emptyView); !changed {
 		t.Fatalf("removing vendor.paper must reconcile and return changed=true")
 	}

@@ -2,6 +2,7 @@
 package turnctl
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -14,11 +15,58 @@ import (
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 )
+
+type composerSubmitOutcome uint8
+
+const (
+	composerSubmitRejected composerSubmitOutcome = iota
+	composerSubmitAccepted
+	composerSubmitAsyncPending
+)
+
+func isRuntimeClosed(rt *state.Runtime) bool {
+	if rt == nil {
+		return false
+	}
+	if ch := rt.Closed(); ch != nil {
+		select {
+		case <-ch:
+			return true
+		default:
+		}
+	}
+	return false
+}
+
+func composerDraftText(d *pane.ComposerDraftState) string {
+	if d == nil {
+		return ""
+	}
+	if d.PendingDraftSet {
+		return d.PendingDraft
+	}
+	return d.Input
+}
+
+func composerDraftMatches(
+	d *pane.ComposerDraftState,
+	wantText string,
+	wantAtts []state.PendingAttachment,
+	wantQuotes []state.DraftQuote,
+) bool {
+	if d == nil {
+		return false
+	}
+	return composerDraftText(d) == wantText &&
+		slices.Equal(d.Attachments, wantAtts) &&
+		state.DraftQuotesEqual(d.Quotes, wantQuotes)
+}
 
 // Send 以纯文本发送一条当前会话消息。
 func (t *Controller) Send(text string) { t.SendMessage(text, nil, "") }
@@ -34,28 +82,36 @@ func (t *Controller) SendMessage(rawText string, atts []state.PendingAttachment,
 
 // SubmitComposer 统一处理回车与发送按钮：本地内置命令免模型校验，普通消息按可用态放行。
 func (t *Controller) SubmitComposer(raw string, later bool, setText func(string)) {
+	_ = t.submitComposerWithCallback(raw, later, setText, nil)
+}
+
+func (t *Controller) submitComposerWithCallback(raw string, later bool, setText func(string), onAccepted func()) composerSubmitOutcome {
+	if t == nil || t.App == nil || isRuntimeClosed(t.App.RT) {
+		return composerSubmitRejected
+	}
 	a := t.App
 	trimmed := strings.TrimSpace(raw)
 	if kit.IsLocalBuiltinSlashCommand(trimmed) || turnhost.IsCompactCommandInput(trimmed) {
-		t.SendFromComposerCore(raw, later, setText)
-		return
+		return t.sendFromComposerCore(raw, later, setText, onAccepted)
 	}
 	if inv, ok := commands.ParseInvocation(trimmed); ok {
 		hasSlash := inv.Trigger == '/' && t.HasPluginSlashCommand != nil && t.HasPluginSlashCommand(inv.Name)
 		hasDollar := inv.Trigger == '$' && ((t.HasPluginDollarCommand != nil && t.HasPluginDollarCommand(inv.Name)) ||
 			(t.HasPluginDollarCommand == nil && t.ChatComposer != nil && t.ChatComposer.HasPluginDollarCommand(inv.Name)))
 		if hasSlash || hasDollar {
-			t.SendFromComposerCore(raw, later, setText)
-			return
+			return t.sendFromComposerCore(raw, later, setText, onAccepted)
 		}
 	}
 	view := a.CurrentView()
-	loading := view != nil && view.Loading
 	draft := &a.ActivePane().EnsureComposer().ComposerDraftState
-	if loading || a.RT == nil || a.RT.Agent == nil || draft.HasLoadingAttachments() || (trimmed == "" && len(draft.Attachments) == 0 && len(draft.Quotes) == 0) {
-		return
+	if (view != nil && (view.Loading || view.Disposed || view.Truncating)) ||
+		a.RT == nil || a.RT.Agent == nil ||
+		draft.HasLoadingAttachments() ||
+		(trimmed == "" && len(draft.Attachments) == 0 && len(draft.Quotes) == 0) {
+		draft.ComposerFlightPending = false
+		return composerSubmitRejected
 	}
-	t.SendFromComposerCore(raw, later, setText)
+	return t.sendFromComposerCore(raw, later, setText, onAccepted)
 }
 
 // SendFromComposer 以默认立即/插话模式发送输入框内容。
@@ -68,29 +124,37 @@ func (t *Controller) SendFromComposerWithMode(text string, later bool) {
 
 // SendFromComposerCore 路由内置斜杠命令、异步命令/技能扩展以及最终消息投递。
 func (t *Controller) SendFromComposerCore(text string, later bool, setText func(string)) {
+	_ = t.sendFromComposerCore(text, later, setText, nil)
+}
+
+func (t *Controller) sendFromComposerCore(text string, later bool, setText func(string), onAccepted func()) composerSubmitOutcome {
+	if t == nil || t.App == nil || isRuntimeClosed(t.App.RT) {
+		return composerSubmitRejected
+	}
 	a := t.App
 	if inv, ok := commands.ParseInvocation(strings.TrimSpace(text)); ok && inv.Trigger == '/' {
 		switch inv.Name {
 		case "clear":
 			chatcomposer.ExecuteBuiltinClear(a, t.ChatComposer, inv.Rest, setText)
-			return
+			return composerSubmitAccepted
 		case "commands":
 			chatcomposer.ExecuteBuiltinManage(a, t.ChatComposer, inv.Rest, setText)
-			return
+			return composerSubmitAccepted
 		case "compact":
 			t.ExecuteBuiltinCompact(inv.Rest, setText)
-			return
+			return composerSubmitAccepted
 		case "plan":
+			outcome := composerSubmitAccepted
 			turnhost.ExecuteSlashPlan(a, inv.Rest, setText, func(fn func(string)) {
 				chatcomposer.ClearComposerDraft(a, t.ChatComposer, fn)
 			}, func(task string) {
-				t.SendFromComposerCore(task, later, setText)
+				outcome = t.sendFromComposerCore(task, later, setText, onAccepted)
 			})
-			return
+			return outcome
 		default:
 			if t.ExecutePluginSlashCommand != nil && t.ExecutePluginSlashCommand(a.ActiveSessionID(), inv.Name, inv.Rest) {
 				chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
-				return
+				return composerSubmitAccepted
 			}
 		}
 	}
@@ -101,31 +165,34 @@ func (t *Controller) SendFromComposerCore(text string, later bool, setText func(
 		}
 		if execDollar != nil && execDollar(a.ActiveSessionID(), inv.Name, inv.Rest) {
 			chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
-			return
+			return composerSubmitAccepted
 		}
 	}
 	if note, ok := turnhost.ParseAtCompactCommand(strings.TrimSpace(text)); ok {
 		t.ExecuteBuiltinCompact(note, setText)
-		return
+		return composerSubmitAccepted
 	}
-	composer := a.ActivePane().EnsureComposer()
+	originPane := a.ActivePane()
+	composer := originPane.EnsureComposer()
 	ac := &composer.Ac
-	if ac.Expanding {
-		return
-	}
 	draft := &composer.ComposerDraftState
-	if draft.HasLoadingAttachments() || !a.CanSubmitToSession(a.CurrentID) {
-		return
+	if ac.Expanding || draft.HasLoadingAttachments() || a.RT == nil || a.RT.Agent == nil || !a.CanSubmitToSession(a.CurrentID) {
+		draft.ComposerFlightPending = false
+		return composerSubmitRejected
 	}
-	if curView := a.CurrentView(); curView != nil && curView.Compacting {
+	curView := a.CurrentView()
+	if curView != nil && (curView.Loading || curView.Disposed || curView.Truncating) {
+		draft.ComposerFlightPending = false
+		return composerSubmitRejected
+	}
+	if curView != nil && curView.Compacting {
+		draft.ComposerFlightPending = false
 		a.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
-		return
+		return composerSubmitRejected
 	}
-	initialInput := draft.Input
-	atts := make([]state.PendingAttachment, len(draft.Attachments))
-	copy(atts, draft.Attachments)
-	qs := make([]state.DraftQuote, len(draft.Quotes))
-	copy(qs, draft.Quotes)
+	initialInput := composerDraftText(draft)
+	atts := slices.Clone(draft.Attachments)
+	qs := slices.Clone(draft.Quotes)
 
 	if text != "" {
 		snap, needsIO := chatcomposer.CaptureComposerExpandSnapshot(a, text)
@@ -133,37 +200,124 @@ func (t *Controller) SendFromComposerCore(text string, later bool, setText func(
 			ac.Expanding = true
 			rt := a.RT
 			originAc := ac
+			originDraft := draft
 			targetID := a.CurrentID
-			targetView := a.CurrentView()
+			targetView := curView
 			savedRaw := text
 			rt.Spawn(func() {
 				res := chatcomposer.ExpandComposerTextWithSnapshot(savedRaw, snap)
 				rt.Dispatch(func() {
-					chatcomposer.FinishAsyncComposerSend(a, t.ChatComposer, originAc, snap.ExtKey, targetID, targetView, initialInput, atts, qs, later, res)
+					t.finishAsyncComposerSend(
+						originPane, originAc, originDraft,
+						snap.ExtKey, targetID, targetView,
+						initialInput, atts, qs, later, setText, res, onAccepted,
+					)
 				})
 			})
-			return
+			return composerSubmitAsyncPending
 		}
 		res := chatcomposer.ExpandComposerTextWithSnapshot(text, snap)
 		if res.Scanned {
 			chatcomposer.ApplyScannedLocalExtensions(a, snap.ExtKey, res.Cmds, res.Skills)
 		}
 		if res.ErrMsg != "" {
-			a.PushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
-			return
-		}
-		// 因为本轮可能因文件撤销或压缩等前置守卫拒启，所以确认受理成功后再清空原草稿，避免丢失未展开输入与附件引用。
-		if t.sendMessageToViewWithDeliveryCore(a.CurrentView(), true, res.Text, atts, qs, res.Deliver, later, true, nil) {
-			chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
-		} else {
 			draft.ComposerFlightPending = false
+			a.PushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
+			return composerSubmitRejected
+		}
+		// 因为本轮可能因文件撤销或压缩等前置守卫拒启，所以确认受理成功后再清空原草稿并触发一次成功提示，避免丢失未展开输入与附件引用。
+		if t.sendMessageToViewWithDeliveryCore(curView, true, res.Text, atts, qs, res.Deliver, later, true, nil) {
+			chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
+			if onAccepted != nil {
+				onAccepted()
+			}
+			return composerSubmitAccepted
+		}
+		draft.ComposerFlightPending = false
+		return composerSubmitRejected
+	}
+	if t.sendMessageToViewWithDeliveryCore(curView, true, "", atts, qs, commands.DeliveryDefault, later, true, nil) {
+		chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
+		if onAccepted != nil {
+			onAccepted()
+		}
+		return composerSubmitAccepted
+	}
+	draft.ComposerFlightPending = false
+	return composerSubmitRejected
+}
+
+// finishAsyncComposerSend 在主线程接收异步命令展开结果：先解除发起端 Expanding，
+// 校验运行态未关闭、来源窗格、目标会话与完整草稿快照后直接走本控制器受理链路，
+// 仅在确认受理后清稿并触发一次 onAccepted，拒绝或目标变化时完整保留原有输入、附件与引用。
+func (t *Controller) finishAsyncComposerSend(
+	originPane *state.ChatPane,
+	originAc *state.ComposerAutocompleteState,
+	originDraft *pane.ComposerDraftState,
+	extKey, targetID string,
+	targetView *state.SessionView,
+	initialInput string,
+	atts []state.PendingAttachment,
+	qs []state.DraftQuote,
+	later bool,
+	setText func(string),
+	res chatcomposer.ComposerExpandResult,
+	onAccepted func(),
+) {
+	if originAc != nil {
+		originAc.Expanding = false
+	}
+	a := t.App
+	if a == nil || isRuntimeClosed(a.RT) {
+		if originDraft != nil {
+			originDraft.ComposerFlightPending = false
 		}
 		return
 	}
-	if t.sendMessageToViewWithDeliveryCore(a.CurrentView(), true, "", atts, qs, commands.DeliveryDefault, later, true, nil) {
+	if res.Scanned {
+		chatcomposer.ApplyScannedLocalExtensions(a, extKey, res.Cmds, res.Skills)
+	}
+	if res.ErrMsg != "" {
+		if originDraft != nil {
+			originDraft.ComposerFlightPending = false
+		}
+		a.PushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
+		return
+	}
+	curPane := a.ActivePane()
+	curDraft := &curPane.EnsureComposer().ComposerDraftState
+	curID := a.CurrentID
+	samePane := originPane == nil || curPane == originPane
+	sameSession := curID == targetID || (targetID == "" && targetView != nil && targetView.Id != "" && curID == targetView.Id && a.Views[targetView.Id] == targetView)
+	if !samePane || !sameSession || a.CurrentView() != targetView || !composerDraftMatches(curDraft, initialInput, atts, qs) {
+		if originDraft != nil {
+			originDraft.ComposerFlightPending = false
+		}
+		return
+	}
+	if targetView != nil && (targetView.Disposed || targetView.Loading || targetView.Truncating) {
+		curDraft.ComposerFlightPending = false
+		return
+	}
+	if targetView != nil && targetView.Compacting {
+		curDraft.ComposerFlightPending = false
+		a.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+		return
+	}
+	if curDraft.HasLoadingAttachments() || a.RT == nil || a.RT.Agent == nil || !a.CanSubmitToSession(curID) {
+		curDraft.ComposerFlightPending = false
+		return
+	}
+	// 因为目标会话可能在异步展开期间进入文件撤销锁定或引擎失效，所以确认本控制器受理后再清稿并触发一次成功提示。
+	if !t.sendMessageToViewWithDeliveryCore(targetView, true, res.Text, atts, qs, res.Deliver, later, true, nil) {
+		curDraft.ComposerFlightPending = false
+		return
+	}
+	if composerDraftMatches(curDraft, initialInput, atts, qs) {
 		chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
-	} else {
-		draft.ComposerFlightPending = false
+	}
+	if onAccepted != nil {
+		onAccepted()
 	}
 }
 

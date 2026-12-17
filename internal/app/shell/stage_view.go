@@ -1,15 +1,10 @@
-// stage_view.go 负责主窗口对话舞台宽度计算、多窗格分屏顶栏/内容渲染器、
-// 对话流可见插件卡片视口同步与协作子会话无锁角色策略表。
+// stage_view.go 负责主窗口对话舞台宽度计算与多窗格分屏顶栏/内容渲染器。
 package shell
 
 import (
 	"cmp"
-	"context"
 	"math"
 	"runtime"
-	"slices"
-	"strings"
-	"sync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -19,29 +14,18 @@ import (
 	deskstage "plume/internal/app/desktop/stage"
 	deskupdater "plume/internal/app/desktop/updater"
 	panelframe "plume/internal/app/panel/frame"
-	"plume/internal/app/shell/pluginui"
-	"plume/internal/app/shell/turnhost"
 	sidebarrail "plume/internal/app/sidebar/rail"
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
-	"plume/internal/app/state/prefs"
-	"plume/internal/core/agent"
-	"plume/internal/core/agent/prompt"
-	"plume/internal/core/session"
-	collabsidechat "plume/internal/plugin/builtin/collab/sidechat"
-	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
-	"plume/internal/plugin/runtime/capext"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
-const collabRolePolicyHookName = "plume.collab.role-policy"
-
 func snapSplitProgress(raw float32, open bool) (float32, bool) {
 	return panelframe.SnapSplitProgress(raw, open)
 }
+
 func (a *app) computeStageWidth(winW, curSidebarW, curPanelW, leftInset float32) float32 {
 	if winW <= 0 {
 		return 1
@@ -126,6 +110,7 @@ func (a *app) topTitleKey() topTitleKey {
 	}
 	return topTitleKey{true, hasStage, isWS, sid, title, projID, projName, wsCWD, plugs}
 }
+
 func (a *app) stageColumnSigSlot(stageActive bool) float32 {
 	base, split := a.ChatMaxWidth(), a.Composer.Panes.IsSplit()
 	if !stageActive && !split {
@@ -135,6 +120,7 @@ func (a *app) stageColumnSigSlot(stageActive bool) float32 {
 	share := cmp.Or(a.ChatSplit.Share, float32(0.5))
 	return base + mode + float32(math.Round(float64(share)*1000))
 }
+
 func (a *app) buildStageBodySlot(palRes ui.Reader[theme.Palette], baseStageW func() float32, freeze func() bool, maxProgress func() float32, content func()) {
 	panelframe.BuildFrozenStageSlot(
 		"main-stage-clip", "main-stage-inner", baseStageW, freeze, freeze, maxProgress,
@@ -344,6 +330,7 @@ func (a *app) resolveStagePane(req deskstage.PaneRenderReq) *pane.ChatPane {
 	cp.StageW, cp.StageH = cmp.Or(req.Width, cp.StageW), cmp.Or(req.Height, cp.StageH)
 	return cp
 }
+
 func (a *app) buildStagePaneTitleControls(palRes ui.Reader[theme.Palette], req deskstage.StagePaneTopRowReq) {
 	cp, keySuffix := a.resolveStagePane(deskstage.PaneRenderReq{PaneID: req.PaneID, SessionID: req.SessionID}), cmp.Or(req.PaneID, req.Side)
 	a.sessions.BuildChatTitleControlForPane(req.SessionID, cp)
@@ -364,6 +351,7 @@ func (a *app) buildStagePaneTitleControls(palRes ui.Reader[theme.Palette], req d
 		})
 	}
 }
+
 func (a *app) makeStageTitleRenderer(palRes ui.Reader[theme.Palette]) func(deskstage.StagePaneTopRowReq) {
 	return func(req deskstage.StagePaneTopRowReq) {
 		ui.Row().Key("split-"+req.PaneID+"-top-full").Style(
@@ -372,6 +360,7 @@ func (a *app) makeStageTitleRenderer(palRes ui.Reader[theme.Palette]) func(desks
 		).DragWindow().Children(func() { a.buildStagePaneTitleControls(palRes, req) })
 	}
 }
+
 func (a *app) makeStagePaneRenderer(palRes ui.Reader[theme.Palette], rightPad float32) func(deskstage.PaneRenderReq) {
 	lineFloat := theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.LineFloat })
 	return func(req deskstage.PaneRenderReq) {
@@ -419,231 +408,4 @@ func (a *app) makeStagePaneRenderer(palRes ui.Reader[theme.Palette], rightPad fl
 			})
 		})
 	}
-}
-
-func (a *app) recordVisiblePluginCodeBlock(paneID, blockID string) {
-	if a == nil || blockID == "" {
-		return
-	}
-	paneKey := cmp.Or(paneID, "primary")
-	if a.frameVisibleCodeBlocks == nil {
-		a.frameVisibleCodeBlocks = map[string]map[string]struct{}{}
-	}
-	if a.frameVisibleCodeBlocks[paneKey] == nil {
-		a.frameVisibleCodeBlocks[paneKey] = map[string]struct{}{}
-	}
-	a.frameVisibleCodeBlocks[paneKey][blockID] = struct{}{}
-}
-
-// syncVisiblePluginCards 根据本帧对话流虚拟列表实际渲染的调用、投递、对话富卡与代码块集合同步卡片 WebView 视口可见态，驱动离屏回收。
-func (a *app) syncVisiblePluginCards(paneID, sessionID string, visible chattranscript.VisiblePluginCards) {
-	if a.pluginUIMgr == nil {
-		return
-	}
-	paneKey := cmp.Or(paneID, "primary")
-	var codeBlocks map[string]struct{}
-	if a.frameVisibleCodeBlocks != nil {
-		codeBlocks = a.frameVisibleCodeBlocks[paneKey]
-		delete(a.frameVisibleCodeBlocks, paneKey)
-	}
-	cur := map[string]struct{}{}
-	hasAny := len(visible.CallIDs) > 0 || len(visible.DeliverySeqs) > 0 || len(visible.ConversationCardIDs) > 0 || len(codeBlocks) > 0
-	if rt := a.pluginRT.Load(); rt != nil && hasAny {
-		for _, e := range rt.CatalogSnapshot() {
-			if e.Status == "enabled" {
-				pluginui.CollectVisibleCardSurfaceIDs(e.ID, e.UISlots, sessionID, visible.CallIDs, visible.DeliverySeqs, visible.ConversationCardIDs, codeBlocks, cur)
-			}
-		}
-	}
-	for sid := range cur {
-		a.pluginUIMgr.MarkCardVisible(sid, true)
-	}
-	if a.visiblePluginCards == nil && len(cur) == 0 {
-		return
-	}
-	if a.visiblePluginCards == nil {
-		a.visiblePluginCards = map[string]map[string]struct{}{}
-	}
-	prev := a.visiblePluginCards[paneKey]
-	if len(cur) == 0 {
-		delete(a.visiblePluginCards, paneKey)
-	} else {
-		a.visiblePluginCards[paneKey] = cur
-	}
-	for oldID := range prev {
-		if _, still := cur[oldID]; still {
-			continue
-		}
-		if !hasVisibleCardElsewhere(a.visiblePluginCards, paneKey, oldID) {
-			a.pluginUIMgr.MarkCardVisible(oldID, false)
-		}
-	}
-}
-
-func hasVisibleCardElsewhere(all map[string]map[string]struct{}, skipPane, surfaceID string) bool {
-	for pane, set := range all {
-		if _, ok := set[surfaceID]; pane != skipPane && ok {
-			return true
-		}
-	}
-	return false
-}
-
-// collabRolePolicyStore 以纯 string 键 sync.Map 维护子会话角色工具边界与附加系统提示词（零互斥锁、无 UI 指针键）。
-type collabRolePolicyStore struct {
-	policies sync.Map // sessionID(string) -> capext.RoleToolPolicy
-}
-
-func (s *collabRolePolicyStore) Apply(policy capext.RoleToolPolicy) {
-	if sid := strings.TrimSpace(policy.SessionID); s != nil && sid != "" {
-		policy.SessionID = sid
-		s.policies.Store(sid, policy)
-	}
-}
-
-func (s *collabRolePolicyStore) Clear(sessionID string) {
-	if sid := strings.TrimSpace(sessionID); s != nil && sid != "" {
-		s.policies.Delete(sid)
-	}
-}
-
-func (s *collabRolePolicyStore) ApplyErr(_ context.Context, policy capext.RoleToolPolicy) error {
-	s.Apply(policy)
-	return nil
-}
-func (s *collabRolePolicyStore) ClearErr(_ context.Context, sessionID string) error {
-	s.Clear(sessionID)
-	return nil
-}
-func (s *collabRolePolicyStore) Lookup(sessionID string) (capext.RoleToolPolicy, bool) {
-	if sid := strings.TrimSpace(sessionID); s != nil && sid != "" {
-		if raw, ok := s.policies.Load(sid); ok {
-			pol, valid := raw.(capext.RoleToolPolicy)
-			return pol, valid
-		}
-	}
-	return capext.RoleToolPolicy{}, false
-}
-
-func (s *collabRolePolicyStore) WrapToolFilter(base agent.SessionToolFilter, store *session.Store) agent.SessionToolFilter {
-	return func(sessionID string, t agent.Tool) bool {
-		if (base != nil && !base(sessionID, t)) || (t != nil && !collabOwnerScopedToolAllowed(store, sessionID, t)) {
-			return false
-		}
-		pol, ok := s.Lookup(sessionID)
-		if t == nil || !ok {
-			return true
-		}
-		name := strings.ToLower(strings.TrimSpace(t.Definition().Name))
-		shortName := name[strings.LastIndex(name, "/")+1:]
-		if matchesPolicyToolList(pol.ToolDenylist, name, shortName) ||
-			(len(pol.ToolAllowlist) > 0 && !matchesPolicyToolList(pol.ToolAllowlist, name, shortName)) {
-			return false
-		}
-		return !pol.ReadOnly || t.ReadOnly() || shortName == collabsubagents.ToolYield || shortName == "todo_write"
-	}
-}
-
-func matchesPolicyToolList(list []string, fullName, shortName string) bool {
-	return slices.ContainsFunc(list, func(item string) bool {
-		n := strings.ToLower(strings.TrimSpace(item))
-		return n != "" && (n == fullName || n == shortName)
-	})
-}
-
-type rolePolicyPromptHook struct{ store *collabRolePolicyStore }
-
-func (h rolePolicyPromptHook) StaticPromptSections(ctx agent.PromptHookContext) []prompt.Section {
-	pol, ok := h.store.Lookup(ctx.SessionID)
-	if !ok || strings.TrimSpace(pol.SystemPromptAppend) == "" {
-		return nil
-	}
-	return []prompt.Section{{
-		ID:       "collab:role-policy:" + cmp.Or(strings.TrimSpace(pol.Role), "subagent"),
-		Category: "role", Text: strings.TrimSpace(pol.SystemPromptAppend),
-	}}
-}
-
-func (rolePolicyPromptHook) DynamicPromptSections(agent.PromptHookContext) []prompt.Section {
-	return nil
-}
-
-func (s *collabRolePolicyStore) AgentHook() agent.Hook {
-	return agent.Hook{
-		Name: collabRolePolicyHookName, Order: 15, PromptHook: rolePolicyPromptHook{store: s},
-		SessionReadOnly: func(sessionID string) bool {
-			pol, ok := s.Lookup(sessionID)
-			return ok && pol.ReadOnly
-		},
-	}
-}
-
-// collabOwnerScopedToolAllowed 对专属隐藏会话归属工具执行双向隔离（fail-closed）：
-// 1) plume.side-chat 与 plume.ssh 插件工具仅允许在其对应 Owner 会话内暴露；
-// 2) plume.ssh 远端运维会话屏蔽本机 bash/powershell，避免助手绕过 SSH 插件访问本机 Shell。
-func collabOwnerScopedToolAllowed(store *session.Store, sessionID string, t agent.Tool) bool {
-	name := strings.ToLower(strings.TrimSpace(t.Definition().Name))
-	shortName, pluginID := name[strings.LastIndex(name, "/")+1:], ""
-	if mt, ok := t.(interface{ Meta() prompt.ToolMeta }); ok {
-		pluginID = strings.ToLower(strings.TrimSpace(mt.Meta().Plugin))
-	}
-	wantOwner := ""
-	switch {
-	case pluginID == collabsidechat.PluginID || strings.HasPrefix(name, collabsidechat.PluginID+"/"),
-		pluginID == "" && slices.Contains([]string{
-			collabsidechat.ToolReadMainChat, collabsidechat.ToolControlMain,
-			collabsidechat.ToolDispatchTask, collabsidechat.ToolSendToSession,
-		}, shortName):
-		wantOwner = collabsidechat.PluginID
-	case pluginID == "plume.ssh" || strings.HasPrefix(name, "plume.ssh/"),
-		pluginID == "" && slices.Contains([]string{"ssh_sessions", "ssh_connect", "ssh_run"}, shortName):
-		wantOwner = "plume.ssh"
-	}
-	sid := strings.TrimSpace(sessionID)
-	if wantOwner != "" {
-		if store == nil || sid == "" {
-			return false
-		}
-		sum, err := store.Get(context.Background(), sid)
-		return err == nil && strings.EqualFold(strings.TrimSpace(sum.Owner), wantOwner)
-	}
-	if store != nil && sid != "" && pluginID == "" && (shortName == "bash" || shortName == "powershell") {
-		if sum, err := store.Get(context.Background(), sid); err == nil && strings.EqualFold(strings.TrimSpace(sum.Owner), "plume.ssh") {
-			return false
-		}
-	}
-	return true
-}
-
-func collabModelHarnessID(m state.ComposerModel) string {
-	if !m.EngineMeta().IsExternalEngine() {
-		return ""
-	}
-	return cmp.Or(strings.TrimSpace(m.AgentID), strings.TrimSpace(m.PluginID), strings.TrimSpace(m.ProviderID))
-}
-
-func (a *app) toggleSubagentPanel() {
-	turnhost.ToggleSubagentPanel(
-		&a.App, a.panelCtrl, a.panels.subagentTabs,
-		func(k state.PanelTabKind) { panelframe.TogglePanelKindShortcut(&a.App, &a.panels.frame, k) },
-		a.openSubagentTask,
-	)
-}
-
-func (a *app) handleCollabPanelShortcuts(_ string) bool {
-	if a == nil {
-		return false
-	}
-	if a.isPluginEnabled(collabsubagents.PluginID) {
-		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyU, a.toggleSubagentPanel)
-	}
-	if a.isPluginEnabled(collabsidechat.PluginID) {
-		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyS, func() {
-			kind := state.PanelTabKind(prefs.CanonicalPanelKindSideChat)
-			if strings.TrimSpace(a.ActiveSessionID()) != "" || len(a.panelCtrl.MainTabIDsByKind(kind)) > 0 {
-				panelframe.TogglePanelKindShortcut(&a.App, &a.panels.frame, kind)
-			}
-		})
-	}
-	return false
 }

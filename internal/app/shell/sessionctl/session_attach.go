@@ -66,7 +66,7 @@ func (s *Controller) AddAttachmentsFromDialogFor(cp *state.ChatPane) {
 				s.AttachFilePathsFor(cp, paths)
 				return
 			}
-			s.applyComposerDraft(target, "", true, paths)
+			s.ApplyDraftToTarget(target, "", true, paths)
 		})
 	}()
 }

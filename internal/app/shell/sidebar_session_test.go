@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	"runtime"
 	"slices"
@@ -388,7 +389,7 @@ func (m failingModel) Stream(_ context.Context, _ []llm.Message, _ func(string))
 
 func TestSidebarNoActiveSectionAndStatusMarks(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	sOther := seedTestSession(t, h, "对照会话", []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "占位"}}, Timestamp: time.Now().UnixMilli() - 10_000},
 	})

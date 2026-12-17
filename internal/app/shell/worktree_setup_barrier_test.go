@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	setproviders "plume/internal/app/settings/providers"
 	"sync/atomic"
 	"testing"
 
@@ -35,7 +36,7 @@ func TestFirstTurnRespectsWorktreeInitialization(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.app.setGateway(testGateway)
+			setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 			autoTitle := false
 			h.app.Prefs.AutoTitle = &autoTitle
 			h.app.Projects = []project.Project{{ID: "project", Name: "Project", Path: initTempGitRepo(t)}}

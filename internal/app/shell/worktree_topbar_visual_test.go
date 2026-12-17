@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	panelskinstudio "plume/internal/app/panel/skinstudio"
+	"plume/internal/app/shell/appearancehost"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/gitutil"
@@ -74,7 +75,7 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	repo := initTopbarTestRepo(t)
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	_ = attachContractPluginsForCollabE2E(t, h)
 	h.app.Prefs.Theme = string(mygo.ThemeLight)
 	h.tester.SetDark(false)
@@ -99,7 +100,7 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	barTester := ui.NewTester(func() {
 		// 因为主壳通过 theme.Bind 响应明暗切换而不会重建顶栏子树，所以这里同样绑定 ThemeResolver
 		// 并传 nil 窗格（由 BuildComposerWorkspaceBarFor 内部按信号读取 ActivePane），避免切暗黑时重建销毁 Popover 状态。
-		palRes := panelskinstudio.NewThemeResolver(&h.app.App, &h.app.panels.skinstudio)
+		palRes := appearancehost.NewThemeResolver(&h.app.App, &h.app.appearanceHost)
 		theme.Bind(palRes)
 		ui.Column().Style(
 			s.Width(s.Fill),
@@ -236,7 +237,7 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	h.app.Workspace.GitStatusPath = wtCWD
 	h.app.Workspace.GitStatus = &wtEntry.GitStatus
 	h.app.Signals.Notify()
-	h.app.publishSessionOpened(wtSID)
+	h.app.sessions.PublishSessionOpened(wtSID)
 
 	waitBar("原生工作树芯片展示分支与 ↑1 ↓1", func() bool {
 		joined := strings.Join(barTester.Texts(), "\n")
@@ -269,7 +270,7 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	saveTopbarCropPNG(t, outDir, "03_light_wt_menu", barTester.Image())
 
 	// 切换暗黑模式再采一帧，确认无硬切/无暗黑破损且菜单保持可见。
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	barTester.SetDark(true)
 	for range 25 {
 		drainUpdates()
@@ -296,10 +297,10 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	}
 	barTester.MoveTo(ui.Point{X: 10, Y: 10})
 	h.app.CurrentID = failSID
-	h.app.setThemeSource(mygo.ThemeLight)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 	h.app.Signals.Notify()
 	barTester.SetDark(false)
-	h.app.publishSessionOpened(failSID)
+	h.app.sessions.PublishSessionOpened(failSID)
 
 	failTitle := locales.WtFailedTitle()
 	waitBar("建树失败芯片与常规分支签并存", func() bool {

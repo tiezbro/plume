@@ -21,7 +21,7 @@ func (a *view) hasModalBackdropOpen() bool {
 	mainWorkflowConfirm := (a.agentRuntime.Workflow.RevertModal != nil && mainWin.OwnsSharedConfirm(a.agentRuntime.Workflow.RevertModal.WindowID)) ||
 		(a.agentRuntime.Workflow.UndoConfirm != nil && mainWin.OwnsSharedConfirm(a.agentRuntime.Workflow.UndoConfirm.WindowID))
 	return mainWin.OnboardingOpen || a.settings.SettingsOpen || mainWin.Lightbox.Active != nil || mainWin.CmdK.Open ||
-		mainWin.HasSessionDialog() || a.hasProjectDialog() || callBool(a.host.HasSkinStudioDialog) || callBool(a.host.HasMainGitDialog) ||
+		mainWin.HasSessionDialog() || a.hasProjectDialog() || callBool(a.host.HasPluginModalOpen) || callBool(a.host.HasMainGitDialog) ||
 		mainWin.EnvCard.GitWork.ConfirmDefault != nil ||
 		(a.settings.SettingsOpen && a.settings.SettingsSection == state.SecModels && a.hasSettingsModelsOverlay()) ||
 		callBool(a.host.HasSettingsCommandsOverlay) ||
@@ -48,7 +48,8 @@ func (a *view) hasBlockingNavModal(allowSettings, allowCmdK bool) bool {
 	}
 	mainWorkflowConfirm := (a.agentRuntime.Workflow.RevertModal != nil && mainWin.OwnsSharedConfirm(a.agentRuntime.Workflow.RevertModal.WindowID)) ||
 		(a.agentRuntime.Workflow.UndoConfirm != nil && mainWin.OwnsSharedConfirm(a.agentRuntime.Workflow.UndoConfirm.WindowID))
-	if mainWin.Lightbox.Active != nil || mainWin.HasSessionDialog() || a.hasProjectDialog() || callBool(a.host.HasSkinStudioDialog) || callBool(a.host.HasMainGitDialog) ||
+	if mainWin.Lightbox.Active != nil || mainWin.HasSessionDialog() || a.hasProjectDialog() ||
+		callBool(a.host.HasPluginModalOpen) || callBool(a.host.HasMainGitDialog) ||
 		mainWin.EnvCard.GitWork.ConfirmDefault != nil ||
 		mainWin.Confirms.FullAccess || mainWin.Confirms.Revert != nil || a.retryConfirmationInWindow(mainWin.Confirms.Retry, "") ||
 		mainWorkflowConfirm ||

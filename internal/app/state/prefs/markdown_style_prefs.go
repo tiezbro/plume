@@ -8,7 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/ui/tokens/codetheme"
 	"plume/internal/ui/tokens/markdownstyle"
 )
@@ -172,7 +172,7 @@ func (s MarkdownStyleSnapshot) ToPref() MarkdownStylePref {
 }
 
 // ParametersFromSkinMarkdown 将皮肤的轻量阅读排版建议转换为宿主合法 Parameters。
-func ParametersFromSkinMarkdown(spec skinstudio.MarkdownSuggestion) (markdownstyle.Parameters, bool) {
+func ParametersFromSkinMarkdown(spec appearance.MarkdownSuggestion) (markdownstyle.Parameters, bool) {
 	if !spec.Valid() {
 		return markdownstyle.Parameters{}, false
 	}
@@ -198,7 +198,7 @@ func ParametersFromSkinMarkdown(spec skinstudio.MarkdownSuggestion) (markdownsty
 
 // ResolveMarkdownStyleSnapshot 按「用户自定义 > 显式内置/插件方案 > 跟随当前皮肤 > 默认通透」
 // 解析当前窗口的运行时 markdownstyle.Profile 与来源元数据；失效来源平滑回退至 LocalSource。
-func ResolveMarkdownStyleSnapshot(snap MarkdownStyleSnapshot, skinView skinstudio.View) (markdownstyle.Profile, MarkdownStyleEffectiveMeta) {
+func ResolveMarkdownStyleSnapshot(snap MarkdownStyleSnapshot, skinView appearance.View) (markdownstyle.Profile, MarkdownStyleEffectiveMeta) {
 	p := snap.ToPref()
 	localParams := markdownstyle.Preset(p.Preset)
 	localMeta := MarkdownStyleEffectiveMeta{
@@ -353,7 +353,7 @@ func (p *Preferences) ResetMarkdownStyle() {
 
 // ReconcileMarkdownPluginOwner 在外部插件皮肤热同步/停用/卸载后对账：
 // 若用户正显式选用该插件的阅读排版预设且已移除，则自动回退至 LocalSource 并清除失效引用。
-func (p *Preferences) ReconcileMarkdownPluginOwner(owner string, skinView skinstudio.View) bool {
+func (p *Preferences) ReconcileMarkdownPluginOwner(owner string, skinView appearance.View) bool {
 	if p == nil || p.MarkdownStyle == nil {
 		return false
 	}
@@ -408,7 +408,7 @@ func normalizeRawMarkdownStyle(raw []byte, p *Preferences) {
 func BindWindowMarkdownStyle(
 	readSnap func() MarkdownStyleSnapshot,
 	readDraft func() MarkdownStyleDraftSnap,
-	readSkinView func() skinstudio.View,
+	readSkinView func() appearance.View,
 ) {
 	profMemo := ui.NewMemo(func() markdownstyle.Profile {
 		if readDraft != nil {
@@ -420,7 +420,7 @@ func BindWindowMarkdownStyle(
 		if readSnap != nil {
 			snap = readSnap()
 		}
-		var skinView skinstudio.View
+		var skinView appearance.View
 		if readSkinView != nil {
 			skinView = readSkinView()
 		}

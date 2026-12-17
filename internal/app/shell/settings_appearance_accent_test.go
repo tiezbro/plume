@@ -7,10 +7,11 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	chatmd "plume/internal/app/chat/markdown"
-	panelskinstudio "plume/internal/app/panel/skinstudio"
 	setdialog "plume/internal/app/settings/dialog"
+	"plume/internal/app/shell/appearancehost"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/core/appearance"
 )
 
 func TestBatch3AccentHexCompatPresetsAndFonts(t *testing.T) {
@@ -83,22 +84,39 @@ func TestBatch3AppearanceThemeColorPopoverAndSkinReadOnly(t *testing.T) {
 		t.Fatalf("点击外侧后应关闭取色浮层，实际 key=%q", h.app.Settings.ColorPickerKey)
 	}
 
-	// 激活换肤工坊内置皮肤后，配色区应进入只读态并展示当前皮肤名，且保留用户原偏好。
-	if len(h.app.SkinStudio.View.Skins) > 0 {
-		skinID := h.app.SkinStudio.View.Skins[0].ID
-		if !panelskinstudio.ApplySkinStudioID(&h.app.App, &h.app.panels.skinstudio, &skinID) {
-			t.Fatal("激活皮肤失败")
-		}
-		h.settle()
-		if !h.tester.HasText("当前皮肤") {
-			t.Fatal("皮肤激活时预设行应切换为「当前皮肤」只读展示")
-		}
-		if h.app.Prefs.AccentHexFor(true) != "#3ECF8E" {
-			t.Fatalf("激活皮肤不应覆写用户原有自定义强调色，实际=%q", h.app.Prefs.AccentHexFor(true))
-		}
-		panelskinstudio.ApplySkinStudioID(&h.app.App, &h.app.panels.skinstudio, nil)
-		h.settle()
+	// 激活插件外观覆写后，配色区应进入只读态并展示当前皮肤名，且保留用户原偏好。
+	view, err := h.app.Appearance.Service.SetRuntimeOverride("com.plumeai.skin-studio", appearance.ResolvedSkin{
+		ID:   "dark-clawd",
+		Name: "Clawd 深色",
+		Base: "dark",
+		Colors: map[string]string{
+			"root":       "#1E1E1C",
+			"shell":      "#262624",
+			"sidebar":    "#1F1F1D",
+			"card":       "#2E2E2B",
+			"ink":        "#EDEBE6",
+			"ink-muted":  "#ABA9A2",
+			"ink-faint":  "#7A7872",
+			"accent":     "#DA7756",
+			"accent-dim": "#472C22",
+			"line":       "#3A3A36",
+		},
+	})
+	if err != nil {
+		t.Fatalf("激活运行期皮肤覆写失败：%v", err)
 	}
+	appearancehost.CommitView(&h.app.App, &h.app.appearanceHost, view, true)
+	h.settle()
+	if !h.tester.HasText("当前皮肤") {
+		t.Fatal("皮肤激活时预设行应切换为「当前皮肤」只读展示")
+	}
+	if h.app.Prefs.AccentHexFor(true) != "#3ECF8E" {
+		t.Fatalf("激活皮肤不应覆写用户原有自定义强调色，实际=%q", h.app.Prefs.AccentHexFor(true))
+	}
+	if err := appearancehost.ClearSkinOverride(&h.app.App, &h.app.appearanceHost); err != nil {
+		t.Fatalf("清除皮肤覆写失败：%v", err)
+	}
+	h.settle()
 
 	// 自定义代码字体应同步进入 Markdown 主题。
 	h.app.Prefs.CodeFont = `"JetBrains Mono", ui-monospace, Menlo, monospace`

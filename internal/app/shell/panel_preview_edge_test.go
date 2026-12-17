@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func parsePreviewZoomPct(texts []string) (int, bool) {
 
 func TestPreviewImageResizeConvergesWithoutRepaintLoop(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.app.Prefs.PanelWidth = 520
 	h.app.Prefs.ReduceMotion = "on"
@@ -109,7 +110,7 @@ func TestPreviewImageResizeConvergesWithoutRepaintLoop(t *testing.T) {
 
 func TestPreviewRevealHighlightClearsOnTailSlice(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.app.Prefs.PanelWidth = 560
 	h.tester.Resize(1200, 760)
@@ -171,7 +172,7 @@ func TestPreviewRevealHighlightClearsOnTailSlice(t *testing.T) {
 
 func TestPreviewHeaderTreeSearchAbortReopenRecovers(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.app.Prefs.PanelWidth = 520
 	h.tester.Resize(1200, 760)
@@ -245,7 +246,7 @@ func TestPreviewHeaderTreeSearchAbortReopenRecovers(t *testing.T) {
 
 func TestPreviewMarkdownAutoRefreshAndNoSpuriousReload(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.app.Prefs.PanelWidth = 560
 	h.tester.Resize(1200, 760)

@@ -8,13 +8,14 @@ import (
 )
 
 // DecodeDocument 严格解析并校验一份 v2 原生轻槽位 UI 文档。
-// 分配前校验长度（<= 64 KiB），拒绝无效 UTF-8、重复键、尾随值、未知字段、null 字段与非 v2 版本号。
+// 分配前先按全局上限 128 KiB 拦截，解出 slot 后按 MaxDocumentBytesForSlot(slot) 复核（SlotModal 128 KiB，其余 64 KiB），
+// 拒绝无效 UTF-8、重复键、尾随值、未知字段、null 字段与非 v2 版本号。
 func DecodeDocument(raw []byte) (Document, error) {
 	if len(raw) == 0 {
 		return Document{}, fmt.Errorf("ui document is empty")
 	}
-	if len(raw) > MaxDocumentBytes {
-		return Document{}, fmt.Errorf("ui document exceeds 64 KiB limit")
+	if len(raw) > MaxModalDocumentBytes {
+		return Document{}, fmt.Errorf("ui document exceeds %d byte limit", MaxModalDocumentBytes)
 	}
 	root, err := strictjson.Parse(raw, MaxJSONDepth)
 	if err != nil {
@@ -39,6 +40,9 @@ func DecodeDocument(raw []byte) (Document, error) {
 		"nodes":         false,
 		"sessionMark":   false,
 		"startPaneItem": false,
+		"footer":        false,
+		"modal":         false,
+		"subDialog":     false,
 	}
 	for _, f := range root.Fields {
 		if _, ok := allowed[f.Key]; !ok {
@@ -73,12 +77,15 @@ func DecodeDocument(raw []byte) (Document, error) {
 		Slot:          SlotKind(slotStr),
 		ID:            idStr,
 	}
+	if maxBytes := MaxDocumentBytesForSlot(doc.Slot); len(raw) > maxBytes {
+		return Document{}, fmt.Errorf("ui document for slot %q exceeds %d byte limit", doc.Slot, maxBytes)
+	}
 	if err := decodeDocumentMeta(root, &doc); err != nil {
 		return Document{}, err
 	}
+	nodeSt := &nodeDecodeState{}
 	if nn := root.Get("nodes"); nn != nil {
-		st := &nodeDecodeState{}
-		nodes, err := decodeNodeList(nn, 1, st)
+		nodes, err := decodeNodeList(nn, 1, nodeSt)
 		if err != nil {
 			return Document{}, fmt.Errorf("nodes: %w", err)
 		}
@@ -97,6 +104,27 @@ func DecodeDocument(raw []byte) (Document, error) {
 			return Document{}, fmt.Errorf("startPaneItem: %w", err)
 		}
 		doc.StartPaneItem = sp
+	}
+	if fn := root.Get("footer"); fn != nil {
+		f, err := decodeFooterSpec(fn)
+		if err != nil {
+			return Document{}, fmt.Errorf("footer: %w", err)
+		}
+		doc.Footer = f
+	}
+	if mn := root.Get("modal"); mn != nil {
+		m, err := decodeModalSpec(mn, nodeSt)
+		if err != nil {
+			return Document{}, fmt.Errorf("modal: %w", err)
+		}
+		doc.Modal = m
+	}
+	if sdn := root.Get("subDialog"); sdn != nil {
+		sd, err := decodeSubDialogSpec(sdn, nodeSt)
+		if err != nil {
+			return Document{}, fmt.Errorf("subDialog: %w", err)
+		}
+		doc.SubDialog = sd
 	}
 	if err := doc.Validate(); err != nil {
 		return Document{}, err
@@ -309,6 +337,15 @@ func (d Document) Validate() error {
 	} else if d.Slot == SlotStartPaneItem {
 		return fmt.Errorf("start_pane_item document requires startPaneItem")
 	}
+	if d.Footer != nil && d.Slot != SlotSidebarFooter {
+		return fmt.Errorf("footer is only valid for sidebar_footer_item slot, got %q", d.Slot)
+	}
+	if d.Modal != nil && d.Slot != SlotModal {
+		return fmt.Errorf("modal is only valid for modal slot, got %q", d.Slot)
+	}
+	if d.SubDialog != nil && d.Slot != SlotModal {
+		return fmt.Errorf("subDialog is only valid for modal slot, got %q", d.Slot)
+	}
 	if d.Slot == SlotNativeSettings {
 		if d.Title == "" {
 			return fmt.Errorf("native_settings document requires title")
@@ -317,10 +354,29 @@ func (d Document) Validate() error {
 			return fmt.Errorf("native_settings document requires at least one node")
 		}
 	}
-	if d.Title == "" && d.Badge == "" && d.Icon == "" && len(d.Nodes) == 0 && d.SessionMark == nil && d.StartPaneItem == nil {
-		return fmt.Errorf("document must provide at least title, badge, icon, nodes, sessionMark, or startPaneItem")
+	if d.Title == "" && d.Badge == "" && d.Icon == "" && len(d.Nodes) == 0 &&
+		d.SessionMark == nil && d.StartPaneItem == nil && d.Footer == nil && d.Modal == nil && d.SubDialog == nil {
+		return fmt.Errorf("document must provide at least title, badge, icon, nodes, sessionMark, startPaneItem, footer, modal, or subDialog")
 	}
 
 	st := &docValidateState{controlIDs: make(map[string]struct{})}
-	return validateNodeSlice(d.Nodes, 1, "nodes", st)
+	if err := validateNodeSlice(d.Nodes, 1, "nodes", st); err != nil {
+		return err
+	}
+	if d.Footer != nil {
+		if err := validateFooterSpec(d.Footer, st); err != nil {
+			return err
+		}
+	}
+	if d.Modal != nil {
+		if err := validateModalSpec(d.Modal, st); err != nil {
+			return err
+		}
+	}
+	if d.SubDialog != nil {
+		if err := validateSubDialogSpec(d.SubDialog, st); err != nil {
+			return err
+		}
+	}
+	return nil
 }

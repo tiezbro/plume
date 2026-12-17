@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestComposerAutocompleteSlashAtDollarAndExpand(t *testing.T) {
 	}
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	// 准备带文件、自定义命令、本地技能的临时项目。
 	workDir := t.TempDir()
@@ -393,7 +394,7 @@ func (w *fakePopoutWindow) Close() {
 
 func TestPopoutSessionAndPanelWindows(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	var created []*fakePopoutWindow
 	mainFocused := 0
@@ -749,7 +750,7 @@ func TestMediaBitmapAsyncLoadAndLRUEviction(t *testing.T) {
 
 func TestComposerExpandEmptyCacheAvoidsRescanAndAsyncSessionRef(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	cwd := t.TempDir()
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, cwd)
 

@@ -182,9 +182,6 @@ func TestCmdKPanelActionsLeaveStandalonePages(t *testing.T) {
 		Sessions:  []session.Summary{{ID: "s1", CWD: dir}},
 	}
 	h := &Host{
-		OverlayCoreHost: OverlayCoreHost{
-			OpenSkinStudio: func() { called["skin"] = true },
-		},
 		SessionActionsHost: SessionActionsHost{
 			ProjectNameForSession: func(session.Summary) string { return "" },
 		},
@@ -215,21 +212,7 @@ func TestCmdKPanelActionsLeaveStandalonePages(t *testing.T) {
 				id, a.AgentRuntime.SidebarNav.IsExtensions(), a.MainWindow().ActivePluginRailPage)
 		}
 	}
-	skinEntry, ok := byID["act-skin-studio"]
-	if !ok {
-		t.Fatal("Cmd+K 缺少预期动作 act-skin-studio")
-	}
-	if skinEntry.Group != "去处" {
-		t.Fatalf("换肤工坊改为弹窗后应归入去处分组，实际=%q", skinEntry.Group)
-	}
-	a.AgentRuntime.SidebarNav.SwitchTo("extensions")
-	a.MainWindow().ActivePluginRailPage = "usage"
-	skinEntry.Run()
-	if !a.AgentRuntime.SidebarNav.IsExtensions() || a.MainWindow().ActivePluginRailPage != "usage" {
-		t.Fatalf("打开换肤工坊弹窗不应强制离开当前独立页：ext=%v rail=%q",
-			a.AgentRuntime.SidebarNav.IsExtensions(), a.MainWindow().ActivePluginRailPage)
-	}
-	for _, k := range []string{"term", "files", "git", "skin"} {
+	for _, k := range []string{"term", "files", "git"} {
 		if !called[k] {
 			t.Fatalf("Cmd+K 动作 %q 未触发对应回调", k)
 		}

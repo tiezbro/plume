@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +31,7 @@ func TestComposerClearInheritsProjectManagePreservesAttachmentsAndAsyncAbort(t *
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	dirA := t.TempDir()
 	dirB := t.TempDir()
 	projA := sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, dirA)
@@ -181,7 +182,7 @@ func TestComposerQueueOrderStoppedConsecutiveSteerAndResend(t *testing.T) {
 	releaseAll := func() { releaseOnce.Do(func() { close(om.release) }) }
 	t.Cleanup(releaseAll)
 	h.app.NewModel = func(gateway magpie.Gateway, modelID string) agent.Model { return om }
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	s1 := seedTestSession(t, h, "队列顺序会话", nil)
 	h.app.sessions.OpenSession(s1.ID)
@@ -388,7 +389,7 @@ func TestPopoutSessionWindowSlashCommands(t *testing.T) {
 	}
 
 	// 3. 接上网关后：不可读命令失败保原稿；自定义命令展开发送；忙时支持 steer 与 ⌘+Enter 排队。
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	if os.Geteuid() != 0 {
 		brokenPath := writeTestCommandFile(t, cmdDirB, "broken.md", "secret")
 		if err := os.Chmod(brokenPath, 0o000); err != nil {

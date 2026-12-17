@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +50,7 @@ func (m *systemPromptCaptureModel) StreamWithOptions(_ context.Context, _ []llm.
 
 func TestTask53StewardHidesChoicesPromptUIAndSend(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.tester.Resize(1080, 760)
 	ctx := context.Background()
@@ -142,7 +143,7 @@ func TestTask53StewardHidesChoicesPromptUIAndSend(t *testing.T) {
 
 func TestTask53MemorySummaryHintShowsInLatestSessionAndOpensPreview(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.tester.Resize(1080, 760)
 

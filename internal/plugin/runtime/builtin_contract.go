@@ -16,16 +16,17 @@ type BuiltinContractSpec struct {
 	RunStream func(ctx context.Context, in io.Reader, out io.Writer) error
 }
 
-// RegisterBuiltinContractPlugin 将编译期内置契约插件注册进插件微内核，并立即同步目录与全部运行子系统。
-func (rt *Runtime) RegisterBuiltinContractPlugin(spec BuiltinContractSpec) error {
+// RegisterBuiltinContractPlugin 将编译期内置契约插件一次登记进插件微内核，整批成功后只同步一次目录及运行子系统。
+func (rt *Runtime) RegisterBuiltinContractPlugin(specs ...BuiltinContractSpec) error {
 	if rt == nil || rt.host == nil {
 		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
 	}
+	plugins := make([]pluginhost.InProcessPluginSpec, len(specs))
+	for i, spec := range specs {
+		plugins[i] = pluginhost.InProcessPluginSpec(spec)
+	}
 	if err := rt.withHostCatalogSuppressed(true, func() error {
-		return rt.host.RegisterInProcessPlugin(pluginhost.InProcessPluginSpec{
-			Manifest:  spec.Manifest,
-			RunStream: spec.RunStream,
-		})
+		return rt.host.RegisterInProcessPlugin(plugins...)
 	}); err != nil {
 		return err
 	}

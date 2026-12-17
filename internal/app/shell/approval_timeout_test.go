@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	setproviders "plume/internal/app/settings/providers"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func (m *approvalTestModel) StreamWithOptions(_ context.Context, _ []llm.Message
 
 func TestApprovalTimeoutAutoDeniesAndPrioritizesNotifications(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.PermissionMode = string(agent.PermissionAsk)
 
 	s1 := seedTestSession(t, h, "待批准会话", nil)

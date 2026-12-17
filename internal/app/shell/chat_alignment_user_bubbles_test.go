@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +71,7 @@ func saveTesterPNG(t *testing.T, dir, name string, tester *ui.Tester) {
 
 func TestChatUserBubbleLayoutFoldInlineEditRevertAndFork(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 
 	var longLines []string
@@ -202,7 +203,7 @@ func TestChatUserBubbleLayoutFoldInlineEditRevertAndFork(t *testing.T) {
 
 func TestChatQuestionNavLeftHoverPreviewAndJump(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 
 	var msgs []llm.Message
@@ -285,7 +286,7 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 	// 2. 已有会话发送新消息：首帧即处 0.92x 起点，下一帧（+16ms）立刻推进无停滞，中段微弹，450ms 落定，切回不重播。
 	t.Run("existing_session_zero_stall_overshoot_and_no_replay", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		now := time.Now().UnixMilli()
 		s1 := seedTestSession(t, h, "气泡动画主会话", []llm.Message{
 			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "第一句"}}, Timestamp: now - 30_000},
@@ -387,7 +388,7 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 	// 3. 欢迎页发出的新对话首句不播气泡动画，且 adoptDraft 拿到正式 ID 后列表不重建不重播。
 	t.Run("welcome_first_turn_no_bubble_arrive_and_adopt_stable", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		h.tester.Frame()
 
 		h.sendByEnter("新对话第一句")
@@ -427,7 +428,7 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 	// 4. 发送瞬间鼠标悬停在随发送消失的顶部附件缩略图上（同帧多 pass），气泡动画不得被吞掉。
 	t.Run("same_frame_multipass_unhover_does_not_eat_animation", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		now := time.Now().UnixMilli()
 		s := seedTestSession(t, h, "多 pass 防吞动画", []llm.Message{
 			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "前置问题"}}, Timestamp: now - 20_000},
@@ -475,7 +476,7 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 	t.Run("reduce_motion_three_state_override", func(t *testing.T) {
 		runMode := func(sysReduce bool, appMode string, wantAnimate bool) {
 			h := newHarness(t)
-			h.app.setGateway(testGateway)
+			setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 			h.app.Prefs.ReduceMotion = appMode
 			h.tester.SetPreferences(ui.Preferences{ReduceMotion: sysReduce, TextScale: 1})
 			now := time.Now().UnixMilli()
@@ -518,7 +519,7 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 	// 6. 独立会话窗口：新开窗时已有刚发消息不重播，窗口内接着发出的新气泡照常播放微弹入场。
 	t.Run("popout_session_window_bubble_arrive", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		now := time.Now().UnixMilli()
 		s := seedTestSession(t, h, "独立窗口气泡动画", []llm.Message{
 			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "历史问题"}}, Timestamp: now - 20_000},

@@ -4,6 +4,8 @@ package shell
 import (
 	"fmt"
 	"math"
+	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/appearancehost"
 	"testing"
 	"time"
 
@@ -46,7 +48,7 @@ func seedZeroRebuildLongSession(t testing.TB, h *harness) string {
 // 触发 190ms 浅→深 Oklab 动画与 zh-Hans ↔ en 语言切换全程 0 节点重建、焦点不丢、菜单不关、滚动位不变且无信号违规。
 func TestP8RootZeroRebuildPreservesFocusMenuAndScrollAcrossThemeAndLocale(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.Theme = string(mygo.ThemeLight)
 	h.app.Prefs.ReduceMotion = "off"
 	h.app.Signals.Notify(kit.DomainTheme, kit.DomainSettings)
@@ -92,7 +94,7 @@ func TestP8RootZeroRebuildPreservesFocusMenuAndScrollAcrossThemeAndLocale(t *tes
 	lightCorner := h.tester.Image().RGBAAt(12, 12)
 
 	// 1. 触发 190ms 浅 → 深 Oklab 渐变，逐帧断言 0 重建、保焦、保菜单、保滚位。
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	for step := 0; step < 18; step++ {
 		h.tester.Advance(16 * time.Millisecond)
 		if vp.ListEl != initListEl {
@@ -169,7 +171,7 @@ func runThemeTransition190msZeroRebuild(tb testing.TB) frameLatencyStats {
 
 	// 预热 2 帧，随后触发浅 → 深 190ms Oklab 渐变并记录全部 16 帧耗时。
 	h.tester.Frame()
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	samples := make([]time.Duration, 0, 16)
 	for i := 0; i < 16; i++ {
 		t0 := time.Now()

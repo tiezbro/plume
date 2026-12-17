@@ -4,6 +4,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"sync"
 	"testing"
@@ -34,7 +35,7 @@ import (
 
 func TestTask52DraftModelResetsOnClearAndProjectSwitch(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	if len(h.app.Models) < 2 {
 		t.Fatalf("测试需要至少 2 个模型，got=%d", len(h.app.Models))
 	}
@@ -83,7 +84,7 @@ func TestTask52DraftModelResetsOnClearAndProjectSwitch(t *testing.T) {
 
 func TestTask52CompactingSendPreservesDraftAttachmentsAndQuotes(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	s := seedTestSession(t, h, "压缩期防丢稿", []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "hi"}}, Timestamp: time.Now().UnixMilli() - 2000},
 		{Role: llm.RoleAssistant, Content: []llm.Content{{Type: "text", Text: "ok"}}, StopReason: llm.StopDone, Timestamp: time.Now().UnixMilli() - 1000},
@@ -130,7 +131,7 @@ func TestTask52CompactingSendPreservesDraftAttachmentsAndQuotes(t *testing.T) {
 
 func TestTask52ReplyForkButtonAndMultiVersionGuard(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.tester.Resize(1080, 760)
 	s := seedTestSession(t, h, "回复分叉与多版本", []llm.Message{
@@ -214,7 +215,7 @@ func TestTask52ReplyForkButtonAndMultiVersionGuard(t *testing.T) {
 func TestTask52AutocompleteAndCmdKFilterHiddenSubsessionsAndShowAgentAvatars(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	pluginRT := attachContractPluginsForCollabE2E(t, h)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 	h.app.Sessions = []session.Summary{
 		{ID: "top-1", Title: "普通顶层会话", UpdatedAt: now},
@@ -365,7 +366,7 @@ func TestTask52AutocompleteAndCmdKFilterHiddenSubsessionsAndShowAgentAvatars(t *
 
 func TestTask52SideChatOriginPersistsAndRendersDedicatedBadge(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.NewModel = func(magpie.Gateway, string) agent.Model { return compactStubModel{} }
 	h.app.SidebarOpen = false
 	h.tester.Resize(1080, 760)
@@ -555,7 +556,7 @@ func TestTask52RichInputDoesNotIndentOnBracketAndPopoutDoesNotStepMainHistory(t 
 
 	// 2. 验证独立会话窗输入框聚焦时按 Cmd+[/] 既不切换主窗历史栈，也不缩进独立窗段落。
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	s1 := seedTestSession(t, h, "主历史一", []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "one"}}, Timestamp: time.Now().UnixMilli() - 2000},
 		{Role: llm.RoleAssistant, Content: []llm.Content{{Type: "text", Text: "ok1"}}, StopReason: llm.StopDone, Timestamp: time.Now().UnixMilli() - 1500},

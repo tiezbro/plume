@@ -12,24 +12,24 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// usageCardBg 返回与设置页原生卡片一致的连续明暗混合卡片底色（浅色纯白，深色平滑过渡至 cur.Card）。
+// usageCardBg 返回与设置页原生卡片一致的卡片底色（默认浅色纯白，深色/皮肤/自定义基底跟随 SettingsCard）。
 func usageCardBg(cur theme.Palette) s.Color {
-	return s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
+	return cur.SettingsCard
 }
 
 // usageCardBorder 返回与设置页原生卡片一致的柔和低对比度细边框色。
 func usageCardBorder(cur theme.Palette) s.Color {
-	return s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
+	return cur.SettingsCardBorder
 }
 
 // usageSkeletonCardBorder 略微提清浅色骨架卡片轮廓，使骨架屏与真实卡片边界清晰对齐。
 func usageSkeletonCardBorder(cur theme.Palette) s.Color {
-	return s.RGBA(15, 23, 42, 0.075).Mix(cur.LineSoft, cur.DarkMix)
+	return cur.SettingsBorder
 }
 
-// usageSettingsCanvasBg 返回与设置弹窗右侧画布一致的连续明暗混合底色，供骨架淡出层无缝融底。
+// usageSettingsCanvasBg 返回与设置弹窗右侧画布一致的底色，供骨架淡出层无缝融底。
 func usageSettingsCanvasBg(cur theme.Palette) s.Color {
-	return s.RGB(250, 251, 252).Mix(cur.Shell, cur.DarkMix)
+	return cur.SettingsBg
 }
 
 func usageCardStyle(r ui.Reader[theme.Palette]) s.Attr {

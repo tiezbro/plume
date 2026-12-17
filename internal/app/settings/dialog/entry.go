@@ -25,9 +25,9 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
+	coreappearance "plume/internal/core/appearance"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
-	"plume/internal/core/skinstudio"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -56,7 +56,7 @@ type Host struct {
 	ChangeLocale                      func(tag string)
 	CurrentChosenLocale               func() string
 	HasBlockingNavModal               func(allowSettings, allowCmdK bool) bool
-	HasSkinStudioDialog               func() bool
+	HasPluginModalOpen                func() bool
 	InvalidateAutocompleteCaches      func()
 	IsOpenAtLogin                     func() bool
 	MemorySummarizeDisabledReason     func() string
@@ -253,7 +253,7 @@ type view struct {
 	globalProjectSnapshot           func() project.GlobalSnapshot
 	chatWorkspaceRoot               func() string
 	validateChatWorkspaceRoot       func(string) (string, error)
-	skinStudioView                  func() skinstudio.View
+	appearanceView                  func() coreappearance.View
 
 	buildAppearancePage func(locales.Messages)
 	buildModelsPage     func(locales.Messages)
@@ -313,7 +313,7 @@ func newView(a *state.App, h *Host) *view {
 		globalProjectSnapshot:           a.GlobalProjectSnapshot,
 		chatWorkspaceRoot:               a.ChatWorkspaceRoot,
 		validateChatWorkspaceRoot:       a.ValidateChatWorkspaceRoot,
-		skinStudioView:                  func() skinstudio.View { return a.SkinStudio.View },
+		appearanceView:                  func() coreappearance.View { return a.Appearance.View },
 
 		buildAppearancePage: func(m locales.Messages) { appearance.BuildAppearancePage(a, host.Appearance, m) },
 		buildModelsPage:     func(m locales.Messages) { models.BuildModelsPage(a, host.Models, m) },
@@ -495,13 +495,6 @@ func settingsDialogBounds(winW, winH float32) (w, h float32) {
 type archivedProjectGroup struct {
 	key, label string
 	sessions   []session.Summary
-}
-
-type archivedFlatRow struct {
-	key, groupKey, label string
-	isHeader, first      bool
-	count                int
-	summary              session.Summary
 }
 
 type archivedViewData struct {

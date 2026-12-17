@@ -21,6 +21,7 @@ import (
 	corediag "plume/internal/core/agent/runtime/diagnostics"
 	"plume/internal/core/agent/runtime/wakeups"
 	toolsruntime "plume/internal/core/agent/tools/runtime"
+	"plume/internal/core/session"
 	corescripts "plume/internal/core/workspace/project/scripts"
 	"plume/internal/infra/locales"
 )
@@ -152,6 +153,71 @@ func InitJobsRuntime(s *state.App, reg *agent.Registry, termHost *panelterminal.
 			}
 		}))
 	}
+}
+
+// PruneStartupOrphansAsync 在启动期后台异步清理已删除会话遗留的文件变更记录与诊断库记录（仅依赖并发安全 *state.Runtime）。
+func PruneStartupOrphansAsync(rt *state.Runtime) {
+	if rt == nil || rt.Data == nil || rt.Data.Store == nil {
+		return
+	}
+	store := rt.Data.Store
+	fcStore := rt.Data.FileChanges.Store
+	lifeCtx := rt.LifeCtx
+	rt.Spawn(func() {
+		if lifeCtx != nil && lifeCtx.Err() != nil {
+			return
+		}
+		list, err := store.List(context.Background())
+		if err != nil {
+			return
+		}
+		alive := make([]string, 0, len(list))
+		for _, s := range list {
+			if s.ID != "" {
+				alive = append(alive, s.ID)
+			}
+		}
+		if fcStore != nil {
+			_ = fcStore.Prune(alive)
+		}
+		PruneOrphanDiagnostics(rt, alive)
+	})
+}
+
+// PruneStartupPresetsAsync 在启动期后台异步按存活会话集裁剪提示词预设存储。
+func PruneStartupPresetsAsync(rt *state.Runtime, sessions []session.Summary) {
+	if rt == nil || rt.Data == nil || rt.Data.PromptPresets == nil {
+		return
+	}
+	alive := make(map[string]bool, len(sessions))
+	for _, s := range sessions {
+		alive[s.ID] = true
+	}
+	presets := rt.Data.PromptPresets
+	rt.Spawn(func() {
+		presets.KeepOnly(alive)
+	})
+}
+
+// IsAppIdleOnUI 在有界超时内切回主线程检测当前是否无运行中会话，供后台市场自动更新空闲门控使用。
+func IsAppIdleOnUI(parentCtx context.Context, a *state.App) bool {
+	if a == nil || a.RT == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 2*time.Second)
+	defer cancel()
+	idle := true
+	if !a.RT.CallUI(ctx, func() {
+		for _, v := range a.Views {
+			if v != nil && v.Cancel != nil {
+				idle = false
+				break
+			}
+		}
+	}) {
+		return false
+	}
+	return idle
 }
 
 // PruneOrphanDiagnostics 在应用启动期异步清理 diagnostics.db 中孤儿会话的残留记录（只接并发安全的 *state.Runtime）。

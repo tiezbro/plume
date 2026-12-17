@@ -6,6 +6,8 @@ import (
 	"image/png"
 	"math"
 	"os"
+	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/appearancehost"
 	"testing"
 	"time"
 
@@ -46,7 +48,7 @@ func regionMeanLuma(img *image.RGBA, x0, y0, x1, y1 int) float64 {
 
 func TestPhase1MotionFramesThemeTransitionMonotonic(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = true
 	h.app.Prefs.Theme = string(mygo.ThemeLight)
 	h.notifyAll()
@@ -65,7 +67,7 @@ func TestPhase1MotionFramesThemeTransitionMonotonic(t *testing.T) {
 		t.Fatalf("浅色稳态主画布亮度偏低：got=%.1f", startLuma)
 	}
 
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.SetDark(true)
 	prev := startLuma
 	maxSingleStep := 0.0
@@ -89,7 +91,7 @@ func TestPhase1MotionFramesThemeTransitionMonotonic(t *testing.T) {
 	}
 
 	// 再测深→浅单调递增且无闪黑帧。
-	h.app.setThemeSource(mygo.ThemeLight)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 	h.tester.SetDark(false)
 	prev = regionMeanLuma(h.tester.Image(), cx0, cy0, cx1, cy1)
 	for frame := 0; frame < 32; frame++ {
@@ -108,7 +110,7 @@ func TestPhase1MotionFramesThemeTransitionMonotonic(t *testing.T) {
 
 func TestPhase1MotionFramesSidebarStickyAndToastStability(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = true
 
 	projDir := t.TempDir()
@@ -165,7 +167,7 @@ func TestPhase1MotionFramesTerminalSyncWithTheme(t *testing.T) {
 
 	// 2. 在打开设置外观页 + 侧栏 + 右侧面板的完整窗口上推进 60fps 浅→深过渡，采样左/中/右三区亮度同步单调平滑。
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = true
 	h.setPanelOpen(true)
 	h.app.Settings.SettingsOpen = true
@@ -178,7 +180,7 @@ func TestPhase1MotionFramesTerminalSyncWithTheme(t *testing.T) {
 		h.tester.Frame()
 	}
 
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.SetDark(true)
 	b := h.tester.Image().Bounds()
 	prevL := regionMeanLuma(h.tester.Image(), 20, b.Dy()/2, 160, b.Dy()/2+80)

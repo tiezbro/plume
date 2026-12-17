@@ -26,7 +26,6 @@ func TestDispatchFileDropHitsTargetPaneRect(t *testing.T) {
 
 	var attached []string
 	h := &Host{
-		HasSkinStudioDialog:        func() bool { return false },
 		HasMainGitDialog:           func() bool { return false },
 		HasSettingsCommandsOverlay: func() bool { return false },
 		FocusPane: func(target *state.ChatPane) {
@@ -80,7 +79,6 @@ func TestDispatchFileDropRoutesToChildPaneAndBlocksReadOnlySubagents(t *testing.
 		ActivePanelDropTarget: func() (bool, ui.Rect, state.PanelTabKind, int) {
 			return panelOpen, panelRect, panelKind, panelTabID
 		},
-		HasSkinStudioDialog:        func() bool { return false },
 		HasMainGitDialog:           func() bool { return false },
 		HasSettingsCommandsOverlay: func() bool { return false },
 		AttachFilePaths: func(cp *state.ChatPane, paths []string) {

@@ -5,11 +5,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/shell/pluginops/collab"
 	"plume/internal/app/state"
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/core/llm"
@@ -38,11 +40,11 @@ func dumpShortcutShot(t *testing.T, h *harness, name string) {
 func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	_ = attachContractPluginsForCollabE2E(t, h)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = true
 	// 画廊、拉取请求与 SSH 已迁入纯契约运行时，按外部独立页槽位 ID 装配默认导航以验证双导航交互全链路。
 	const (
-		extScheduledPageID = scheduledRailPageKey
+		extScheduledPageID = collab.ScheduledRailPageKey
 		extGalleryPageID   = "ext:plume.image:gallery"
 		extPRPageID        = "ext:plume.pull-requests:pull-requests"
 		extSSHPageID       = "ext:plume.ssh:ssh"

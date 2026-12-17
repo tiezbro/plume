@@ -34,7 +34,7 @@ func (w *focusablePopoutWindow) IsFocused() bool { return w.isFocused }
 // P1-6 & P1-7：StopAborted 不续发队列；删除运行中会话/切项目弃置草稿后 finishReply 绝不启幽灵 turn；adoptDraft 拒绝 disposed 草稿。
 func TestFinishReplyStoppedAndDisposedOrphanNeverRestartsTurn(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	// 1. StopAborted 不得自动续发队列。
 	s1 := seedTestSession(t, h, "停止不续发", nil)
@@ -125,7 +125,7 @@ func TestPopoutGitDialogIsolatedFromMainModalGuard(t *testing.T) {
 // P1-14：断开 Magpie 后必须退出连接态并清零旧测速结果。
 func TestDisconnectMagpieClearsSetupExpandedAndTestResult(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Settings.SettingsModels.ProviderTestResults = map[string]llm.ProviderTestResult{
 		state.MagpieVirtualProviderID: {OK: true},
 	}
@@ -202,7 +202,7 @@ func TestSettingsModelsAPIKeyEscapeClearsBufferAndBaseURLDraft(t *testing.T) {
 // P1-16：独立会话窗加载中不吞字、主窗草稿同步到独立窗、Toast 路由与关窗迁回、无归属草稿面板收回不污染正式会话。
 func TestSessionWindowLoadingNoSwallowBidirectionalDraftToastAndDock(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	var popouts []*focusablePopoutWindow
 	h.app.Host.NewPopoutWindow = func(opts mygo.WindowOptions) state.PopoutWindow {
 		fw := &focusablePopoutWindow{fakePopoutWindow: &fakePopoutWindow{opts: opts}}
@@ -338,7 +338,7 @@ func TestSessionSpendPreferredAndTruncateRollbackOnStoreError(t *testing.T) {
 
 	// 2. truncateAndRunTurn 写库失败时必须回滚内存中的 view.messages。
 	h := newHarness(t)
-	h.app.setGateway(magpie.Gateway{})
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, magpie.Gateway{})
 	brokenStore, err := session.Open(context.Background(), filepath.Join(t.TempDir(), "broken.db"))
 	if err != nil {
 		t.Fatal(err)

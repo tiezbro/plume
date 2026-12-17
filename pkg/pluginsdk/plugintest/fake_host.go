@@ -44,6 +44,7 @@ type fakeBackend struct {
 	subsessionSeq int
 	procSeq       int
 	defaultCWD    string
+	appearance    pluginapi.AppearanceStateResponse
 
 	approveFn       func(context.Context, pluginsdk.ApproveRequest) (pluginsdk.ApproveResult, error)
 	askHumanFn      func(context.Context, pluginsdk.AskHumanRequest) (pluginsdk.AskHumanResult, error)
@@ -71,8 +72,13 @@ func newFakeBackend() *fakeBackend {
 		artifactCount: make(map[string]int),
 		media:         make(map[string]pluginsdk.MediaObject),
 		sessions:      make(map[string]pluginsdk.SessionSummary),
-		serviceFns:    make(map[string]func(context.Context, pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)),
-		capFns:        make(map[pluginapi.Capability]func(context.Context, pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error)),
+		defaultCWD:    "",
+		appearance: pluginapi.AppearanceStateResponse{
+			ThemeSource: "system",
+			Source:      "none",
+		},
+		serviceFns: make(map[string]func(context.Context, pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)),
+		capFns:     make(map[pluginapi.Capability]func(context.Context, pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error)),
 	}
 }
 
@@ -121,6 +127,8 @@ func (b *fakeBackend) handleCapability(ctx context.Context, req pluginapi.Capabi
 		return b.handleModel(ctx, req)
 	case pluginapi.CapMediaRW:
 		return b.handleMedia(req)
+	case pluginapi.CapAppearanceRead, pluginapi.CapAppearanceWrite:
+		return b.handleAppearance(req)
 	default:
 		return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, fmt.Sprintf("capability %q has no fake backend", req.Capability))
 	}
@@ -323,5 +331,86 @@ func (b *fakeBackend) handleProcessStdio(ctx context.Context, req pluginapi.Capa
 		return marshalCapData(pluginsdk.ProcessKillResult{OK: true, Exited: true, ExitCode: 0})
 	default:
 		return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "unknown process.stdio action")
+	}
+}
+
+func (b *fakeBackend) handleAppearance(req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch req.Action {
+	case pluginapi.AppearanceActionGetState:
+		return marshalCapData(b.appearance)
+	case pluginapi.AppearanceActionListStaticSkins:
+		return marshalCapData(pluginapi.AppearanceListStaticSkinsResponse{StaticSkins: b.appearance.StaticSkins})
+	case pluginapi.AppearanceActionApplyOverride:
+		var in pluginapi.AppearanceOverrideRequest
+		if err := json.Unmarshal(req.Payload, &in); err != nil || in.Skin.ID == "" {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid apply_override payload")
+		}
+		cp := in.Skin
+		b.appearance.Source = "runtime"
+		b.appearance.Revision++
+		b.appearance.ActiveSkin = &cp
+		b.appearance.ResolvedDark = cp.Base == "dark"
+		return marshalCapData(b.appearance)
+	case pluginapi.AppearanceActionClearOverride:
+		b.appearance.Source = "none"
+		b.appearance.OwnerPluginID = ""
+		b.appearance.ActiveSkin = nil
+		b.appearance.Revision++
+		return marshalCapData(b.appearance)
+	case pluginapi.AppearanceActionSelectStaticSkin:
+		var in pluginapi.AppearanceSelectStaticSkinRequest
+		if err := json.Unmarshal(req.Payload, &in); err != nil || in.SkinID == "" {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid select_static_skin payload")
+		}
+		for _, sk := range b.appearance.StaticSkins {
+			if sk.ID == in.SkinID {
+				b.appearance.Source = "static"
+				b.appearance.OwnerPluginID = sk.PluginID
+				b.appearance.Revision++
+				b.appearance.ActiveSkin = &pluginapi.AppearanceResolvedSkin{
+					ID: sk.ID, Name: sk.Name, Base: sk.Base, Colors: sk.Colors,
+					BackdropFrom: sk.BackdropFrom, BackdropTo: sk.BackdropTo, Motion: sk.Motion,
+				}
+				b.appearance.ResolvedDark = sk.Base == "dark"
+				return marshalCapData(b.appearance)
+			}
+		}
+		return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeNotFound, "static skin not found")
+	case pluginapi.AppearanceActionSetBackdrop:
+		var in pluginapi.AppearanceBackdropRequest
+		if err := json.Unmarshal(req.Payload, &in); err != nil {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid set_backdrop payload")
+		}
+		if in.Clear || in.Backdrop == nil {
+			b.appearance.GlobalBackdrop = nil
+		} else {
+			cp := *in.Backdrop
+			b.appearance.GlobalBackdrop = &cp
+		}
+		b.appearance.Revision++
+		return marshalCapData(b.appearance)
+	case pluginapi.AppearanceActionSetGrain:
+		var in pluginapi.AppearanceGrainRequest
+		if err := json.Unmarshal(req.Payload, &in); err != nil {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid set_grain payload")
+		}
+		b.appearance.Grain = in.Grain
+		b.appearance.Revision++
+		return marshalCapData(b.appearance)
+	case pluginapi.AppearanceActionSetSystemTheme:
+		var in pluginapi.AppearanceSystemThemeRequest
+		if err := json.Unmarshal(req.Payload, &in); err != nil || in.GestureToken == "" {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "set_system_theme requires gestureToken")
+		}
+		b.appearance.ThemeSource = in.ThemeSource
+		b.appearance.ResolvedDark = in.ThemeSource == "dark"
+		b.appearance.Source = "none"
+		b.appearance.ActiveSkin = nil
+		b.appearance.Revision++
+		return marshalCapData(b.appearance)
+	default:
+		return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "unknown appearance action")
 	}
 }

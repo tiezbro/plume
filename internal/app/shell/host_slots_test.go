@@ -1,6 +1,7 @@
 package shell
 
 import (
+	setproviders "plume/internal/app/settings/providers"
 	"sync"
 	"testing"
 	"time"
@@ -67,13 +68,17 @@ func attachHostSlotTestHooks(a *app, h *hostSlotTestHarness) {
 		})
 		return false
 	}
-	origPublish := a.sessions.PublishSessionLifecycle
-	a.sessions.PublishSessionLifecycle = func(kind, sessionID, paneID string) {
+	origPublishObs := a.sessions.PublishObservation
+	a.sessions.PublishObservation = func(topic, sessionID string, payload any) {
+		paneID := ""
+		if m, ok := payload.(map[string]any); ok {
+			paneID, _ = m["paneId"].(string)
+		}
 		h.mu.Lock()
-		h.focusEvents = append(h.focusEvents, struct{ kind, sid, paneID string }{kind: kind, sid: sessionID, paneID: paneID})
+		h.focusEvents = append(h.focusEvents, struct{ kind, sid, paneID string }{kind: topic, sid: sessionID, paneID: paneID})
 		h.mu.Unlock()
-		if origPublish != nil {
-			origPublish(kind, sessionID, paneID)
+		if origPublishObs != nil {
+			origPublishObs(topic, sessionID, payload)
 		}
 	}
 	a.Signals.Notify()
@@ -81,7 +86,7 @@ func attachHostSlotTestHooks(a *app, h *hostSlotTestHarness) {
 
 func TestHostSlotsSidebarMenuClickCmdKAndShortcuts(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	slots := &hostSlotTestHarness{}
 	attachHostSlotTestHooks(h.app, slots)
 
@@ -154,7 +159,7 @@ func TestHostSlotsSidebarMenuClickCmdKAndShortcuts(t *testing.T) {
 
 func TestHostSlotsStageLayoutTakeoverAndFallback(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.SetLocale("zh-Hans")
 	h.tester.Resize(1280, 760)
 	h.settle()
@@ -215,7 +220,7 @@ func TestHostSlotsStageLayoutTakeoverAndFallback(t *testing.T) {
 
 func TestOpenSessionSplitFocusSwapAndBlankAutoCollapse(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	slots := &hostSlotTestHarness{}
 	attachHostSlotTestHooks(h.app, slots)
 

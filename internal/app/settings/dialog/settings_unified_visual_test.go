@@ -2,6 +2,8 @@
 package dialog
 
 import (
+	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -116,5 +119,94 @@ func TestSettingsUnifiedSystemSnapshots(t *testing.T) {
 
 	if len(tt.Untracked()) > 0 || len(tt.OwnedWrites()) > 0 || len(tt.StaticEffects()) > 0 {
 		t.Fatalf("统一设置页渲染发现响应式异常: untracked=%v owned=%v static=%v", tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects())
+	}
+}
+
+func TestSettingsDialogBackgroundFollowsLightSkin(t *testing.T) {
+	app := newNarrowSettingsApp(t)
+	app.Prefs.ReduceMotion = "on"
+	app.Settings.SettingsSection = state.SecGeneral
+	skinSig := ui.NewSignal[*theme.SkinOverride](nil)
+	host := newNarrowSettingsHost()
+	host.Appearance.ResolvedDarkTarget = func() bool { return false }
+	host.Appearance.ActiveSkinOverride = func() *theme.SkinOverride { return skinSig.Peek() }
+
+	tt := ui.NewTester(func() {
+		pal := ui.NewMemo(func() theme.Palette {
+			base := theme.Compute(false, s.RGB(59, 130, 246), 0.6)
+			if sk := skinSig.Get(); sk != nil {
+				return theme.ApplySkin(base, *sk)
+			}
+			return base
+		})
+		theme.ApplyContextWithFont(ui.Untrack(pal.Get), "")
+		theme.Bind(pal)
+		ui.Watch(pal.Get, func(cur, _ theme.Palette) {
+			theme.ApplyContextWithFont(cur, "")
+		})
+		ui.Current().Root().Style(theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+			return s.Background(cur.Shell)
+		}))
+		BuildSettingsOverlay(app, host)
+	}, 1180, 860)
+	defer tt.Close()
+
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	dlg, ok := tt.AccessByRole(ui.RoleDialog, locales.In("zh-Hans").SettingsTitle())
+	if !ok || dlg.Bounds.W <= 300 || dlg.Bounds.H <= 200 {
+		t.Fatalf("未找到有效的设置弹窗 Dialog 节点: ok=%v bounds=%+v", ok, dlg.Bounds)
+	}
+	// 1180×860 宽窗下左侧导航固定宽 240 DIP，右侧内容区最大宽 740 DIP 居中，两端留白可稳定采样背景像素。
+	navPt := image.Pt(int(dlg.Bounds.X+120), int(dlg.Bounds.Y+dlg.Bounds.H-12))
+	rightPt := image.Pt(int(dlg.Bounds.X+dlg.Bounds.W-16), int(dlg.Bounds.Y+dlg.Bounds.H-16))
+
+	expectPixelNear := func(stage string, got color.RGBA, want s.Color) {
+		t.Helper()
+		absDiff := func(a, b uint8) int {
+			if a > b {
+				return int(a - b)
+			}
+			return int(b - a)
+		}
+		if absDiff(got.R, want.R) > 2 || absDiff(got.G, want.G) > 2 || absDiff(got.B, want.B) > 2 {
+			t.Fatalf("%s 像素不符: got=rgb(%d,%d,%d) want=rgb(%d,%d,%d)", stage, got.R, got.G, got.B, want.R, want.G, want.B)
+		}
+	}
+
+	// 1. 默认浅色保持云灰左导航 #f3f4f7 与珍珠白画布 #fafbfc。
+	imgDefault := tt.Image()
+	expectPixelNear("默认浅色左导航", imgDefault.RGBAAt(navPt.X, navPt.Y), s.RGB(243, 244, 247))
+	expectPixelNear("默认浅色右侧画布", imgDefault.RGBAAt(rightPt.X, rightPt.Y), s.RGB(250, 251, 252))
+
+	// 2. 切换浅色皮肤（模拟 Peach Cream）后，左导航与右侧画布像素必须跟随皮肤 Sidebar/Shell。
+	peach := &theme.SkinOverride{
+		Key:      "light-peach",
+		Dark:     false,
+		Shell:    s.RGB(255, 248, 246),
+		Sidebar:  s.RGB(253, 238, 236),
+		Card:     s.RGB(252, 238, 235),
+		LineSoft: s.RGB(243, 221, 216),
+		Accent:   s.RGB(201, 66, 106),
+	}
+	skinSig.Set(peach)
+	tt.Frame()
+	tt.Frame()
+	imgPeach := tt.Image()
+	expectPixelNear("浅色皮肤左导航", imgPeach.RGBAAt(navPt.X, navPt.Y), peach.Sidebar)
+	expectPixelNear("浅色皮肤右侧画布", imgPeach.RGBAAt(rightPt.X, rightPt.Y), peach.Shell)
+
+	// 3. 撤下皮肤后平滑恢复默认浅色背景。
+	skinSig.Set(nil)
+	tt.Frame()
+	tt.Frame()
+	imgRestored := tt.Image()
+	expectPixelNear("恢复默认浅色左导航", imgRestored.RGBAAt(navPt.X, navPt.Y), s.RGB(243, 244, 247))
+	expectPixelNear("恢复默认浅色右侧画布", imgRestored.RGBAAt(rightPt.X, rightPt.Y), s.RGB(250, 251, 252))
+
+	if len(tt.Untracked()) > 0 || len(tt.OwnedWrites()) > 0 || len(tt.StaticEffects()) > 0 {
+		t.Fatalf("浅色皮肤切换存在响应式异常: untracked=%v owned=%v static=%v", tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects())
 	}
 }

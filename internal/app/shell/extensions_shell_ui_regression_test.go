@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"runtime"
 	"slices"
 	"strings"
@@ -130,7 +131,7 @@ func TestPhase5EndToEndWiring_Wave4BScriptsArchiveAndWorktree(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	cwd := t.TempDir()
@@ -278,7 +279,7 @@ func TestPhase6EndToEndWiring_Wave4BApproverCronAndElicitation(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	cwd := t.TempDir()
@@ -434,7 +435,7 @@ func TestPhase6EndToEndWiring_Wave4BExtensionsNavModalsComposer(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	cwd := t.TempDir()
@@ -622,7 +623,7 @@ func TestPhase6EndToEndWiring_Wave6ExtensionsNarrowDrawerShortcutsAndWelcomeElic
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	cwd := t.TempDir()

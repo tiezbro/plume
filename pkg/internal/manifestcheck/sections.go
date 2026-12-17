@@ -311,6 +311,29 @@ func CheckUISlotPageSidebar(kind, id, pageID, entry string, pages, bound map[str
 	return nil
 }
 
+// CheckUISlotSidebarFooter 校验 sidebar_footer_item 槽位对可选 modalSlotId 的合法引用与非底栏槽位禁写约束。
+func CheckUISlotSidebarFooter(kind, id, modalSlotID, entry string, modals map[string]struct{}) error {
+	if kind != "sidebar_footer_item" {
+		if modalSlotID != "" {
+			return fmt.Errorf("uiSlot %q (%s) must not declare modalSlotId", id, kind)
+		}
+		return nil
+	}
+	if entry != "" {
+		return fmt.Errorf("uiSlot %q (sidebar_footer_item) must not declare entry", id)
+	}
+	if modalSlotID == "" {
+		return nil
+	}
+	if !IsValidTagName(modalSlotID) {
+		return fmt.Errorf("uiSlot %q (sidebar_footer_item) has invalid modalSlotId %q", id, modalSlotID)
+	}
+	if _, ok := modals[modalSlotID]; !ok {
+		return fmt.Errorf("uiSlot %q (sidebar_footer_item) references unknown modalSlotId %q", id, modalSlotID)
+	}
+	return nil
+}
+
 // CheckEventHook 校验单条异步事件钩子名合法性与去重。
 func CheckEventHook(name string, valid bool, seen map[string]struct{}) error {
 	if !valid {

@@ -57,12 +57,10 @@ func ReactiveSectionBlock(titleFn func() string, headerAction func(), rows func(
 		ui.Column().Style(
 			sectionCardBaseStyle,
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				cardBg := s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
-				cardBorder := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
 				return s.Of(
-					s.Radius(14),
-					s.Background(cardBg),
-					s.BorderColor(cardBorder),
+					s.Radius(cur.RCard),
+					s.Background(cur.SettingsCard),
+					s.BorderColor(cur.SettingsCardBorder),
 					theme.CardShadowAttr(cur.DarkMix),
 				)
 			}),

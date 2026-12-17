@@ -80,8 +80,11 @@ var V2_3Range = VersionRange{Major: 2, MinMinor: 0, MaxMinor: 3}
 // V2_4Range 是 Plume v2.4 协议版本区间 [2.0, 2.4]（向后兼容 v2.0 至 v2.3 插件，新增 provider.token 按需取令牌）。
 var V2_4Range = VersionRange{Major: 2, MinMinor: 0, MaxMinor: 4}
 
+// V2_5Range 是 Plume v2.5 协议版本区间 [2.0, 2.5]（向后兼容 v2.0 至 v2.4 插件，新增外观读写能力与侧栏底槽/原生模态窗）。
+var V2_5Range = VersionRange{Major: 2, MinMinor: 0, MaxMinor: 5}
+
 // HostAPIRange 是当前宿主支持的 v2 API 版本区间。
-var HostAPIRange = V2_4Range
+var HostAPIRange = V2_5Range
 
 // Version 表示协商后的主次协议版本。
 type Version struct {
@@ -282,6 +285,8 @@ const (
 	CapUIPublish          Capability = "ui.publish"
 	CapUIHostAction       Capability = "ui.host_action"
 	CapEngineList         Capability = "engine.list"
+	CapAppearanceRead     Capability = "appearance.read"
+	CapAppearanceWrite    Capability = "appearance.write"
 )
 
 // ValidCapability 报告 c 是否为 v2 支持的受控能力名称。
@@ -298,6 +303,7 @@ func ValidCapability(c Capability) bool {
 		CapModelComplete, CapModelImage, CapUsageScan,
 		CapMediaRW, CapResourcesRegister, CapNetFetch, CapSystemTrash,
 		CapUIPublish, CapUIHostAction, CapEngineList,
+		CapAppearanceRead, CapAppearanceWrite,
 		CapGlobalShortcut, CapScreenCapture, CapScreenPin, CapClipboardWrite, CapFilesExport, CapSSH,
 		CapWebPreview, CapBrowser:
 		return true

@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
@@ -48,7 +49,7 @@ func TestRailPageSwitchPullRequestsAndSSHNoSkeletonFlicker(t *testing.T) {
 	t.Setenv(pluginapi.EnvPluginLocale, "zh-Hans")
 	h := newSplitE2EHarness(t)
 	_ = attachContractPluginsForCollabE2E(t, h)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = true
 	h.app.Prefs.Theme = "dark"
 	h.app.Prefs.ReduceMotion = "off"

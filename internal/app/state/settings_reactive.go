@@ -8,8 +8,8 @@ import (
 
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
+	"plume/internal/core/appearance"
 	"plume/internal/core/llm"
-	"plume/internal/core/skinstudio"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/theme"
 )
@@ -302,21 +302,21 @@ func (a *App) bindWindowAppearanceInternal(palette ui.Reader[theme.Palette], acc
 		readDraft = ss.MotionDraft.Get
 		readMDDraft = ss.MarkdownStyleDraft.Get
 	}
-	readSkinView := func() skinstudio.View {
+	readAppearanceView := func() appearance.View {
 		_ = a.Signals.Watch(kit.DomainTheme)
 		_ = a.Signals.Watch(kit.DomainPlugins)
-		return a.SkinStudio.View
+		return a.Appearance.View
 	}
 	prefs.BindWindowMotion(
 		ss.InteractionMotion.Get,
 		readDraft,
-		readSkinView,
+		readAppearanceView,
 		reducedMemo.Get,
 	)
 	prefs.BindWindowMarkdownStyle(
 		ss.MarkdownStyle.Get,
 		readMDDraft,
-		readSkinView,
+		readAppearanceView,
 	)
 }
 
@@ -325,12 +325,11 @@ func (a *App) ReconcileSkinMotionOwner(owner string) {
 	if a == nil {
 		return
 	}
-	view := a.SkinStudio.View
-	if a.SkinStudio.Store != nil {
-		if latest, err := a.SkinStudio.Store.View(); err == nil {
-			view = latest
-			a.SkinStudio.View = latest
-		}
+	view := a.Appearance.View
+	if a.Appearance.Service != nil {
+		latest := a.Appearance.Service.View()
+		view = latest
+		a.Appearance.View = latest
 	}
 	motionChanged := a.Prefs.ReconcileMotionPluginOwner(owner, view)
 	mdChanged := a.Prefs.ReconcileMarkdownPluginOwner(owner, view)

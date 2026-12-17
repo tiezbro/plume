@@ -4,6 +4,7 @@ package shell
 import (
 	"fmt"
 	"github.com/egoist/mygo/ui"
+	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/core/llm"
 	"testing"
 	"time"
@@ -11,7 +12,7 @@ import (
 
 func TestTranscriptScrollbarDoesNotWakeBelowComposer(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Resize(1120, 760)
 	msgs := make([]llm.Message, 0, 30)
 	for i := range 15 {

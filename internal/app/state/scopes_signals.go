@@ -65,30 +65,29 @@ func (w *WindowScope) CloseTransientPopovers() {
 		hadOther = hadOther ||
 			menuOwned || a.Workspace.ProjectMenu != nil ||
 			a.SessionList.ProjectSortMenuOpen || pickerOwned || branchOwned ||
-			a.SessionList.Shortcuts.HasOverlay() || a.SkinStudio.QuickPopoverOpen || a.Host.Upd.HeaderPopoverOpen ||
+			a.SessionList.Shortcuts.HasOverlay() || a.Host.Upd.HeaderPopoverOpen ||
+			(a.Host.IsPluginFooterPopoverOpen != nil && a.Host.IsPluginFooterPopoverOpen()) ||
 			(a.Host.IsPanelAddMenuOpen != nil && a.Host.IsPanelAddMenuOpen()) || a.Composer.QuotePreviewID != "" || a.Composer.Ac.Open
 		a.DismissSidebarHoverCard()
 		if menuOwned {
 			a.CloseSessionMenu()
 		}
-		a.Workspace.ProjectMenu = nil
-		a.SessionList.ProjectSortMenuOpen = false
+		a.Workspace.ProjectMenu, a.SessionList.ProjectSortMenuOpen = nil, false
 		if pickerOwned {
-			a.Workspace.ProjectPickerOpen = false
-			a.Workspace.ProjectPickerWindowID = ""
+			a.Workspace.ProjectPickerOpen, a.Workspace.ProjectPickerWindowID = false, ""
 		}
 		if branchOwned {
-			a.Workspace.BranchMenuOpen = false
-			a.Workspace.BranchMenuWindowID = ""
+			a.Workspace.BranchMenuOpen, a.Workspace.BranchMenuWindowID = false, ""
 		}
 		a.SessionList.Shortcuts.CloseTransient()
-		a.SkinStudio.DismissQuickPopover()
 		if a.Host.Upd.HeaderPopoverOpen {
-			a.Host.Upd.HeaderPopoverOpen = false
-			a.Host.Upd.HeaderPopoverClosedAt = time.Now()
+			a.Host.Upd.HeaderPopoverOpen, a.Host.Upd.HeaderPopoverClosedAt = false, time.Now()
 		}
 		if a.Host.ClosePanelAddMenu != nil {
 			a.Host.ClosePanelAddMenu()
+		}
+		if a.Host.ClosePluginFooterPopover != nil {
+			a.Host.ClosePluginFooterPopover()
 		}
 		a.Composer.QuotePreviewID = ""
 		a.Composer.Ac.Open = false

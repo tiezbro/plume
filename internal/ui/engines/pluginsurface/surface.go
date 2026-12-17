@@ -20,6 +20,7 @@ type Surface struct {
 	OwnerName  string
 	Generation string
 	SurfaceID  string
+	SlotID     string
 	SessionID  string
 	Revision   uint64
 	Document   uischema.Document
@@ -31,6 +32,12 @@ type ActionCallback func(owner, generation, surfaceID, sessionID string, ev uisc
 // HostGestureIssuer 为要求手势确认的轻槽位动作向宿主申请一次性手势令牌。
 // 参数依次对应点击快照的插件 ID、实例代际、表面标识、动作 ID 与目标文档 ID；未注入或返回错误时拒绝提交。
 type HostGestureIssuer func(owner, generation, surfaceID, actionID, targetID string) (string, error)
+
+// ImageResolver 是宿主注入的非阻塞受控图片位图查询回调（零磁盘 IO，返回已解码位图与是否就绪）。
+type ImageResolver func(owner, ref string) (*ui.Bitmap, bool)
+
+// FileImportTrigger 是宿主注入的异步本地选图/拖放导入回调（点击上传按钮时 droppedPaths 为 nil）。
+type FileImportTrigger func(surf Surface, mountID, nodeID, actionID string, droppedPaths []string)
 
 // Palette 直接复用全站统一的 theme.Palette，确保插件轻槽位与主窗口色板及明暗动效完全同频。
 // 注：internal/plugin/runtime/plugins_test.go 仍依赖此导出别名，待跨 L1/L3 统一收口后再移除。
@@ -56,12 +63,16 @@ type State struct {
 	replyRuleVersion  uint64
 	onAction          ActionCallback
 	gestureIssuer     HostGestureIssuer
+	imageResolver     ImageResolver
+	imageRev          *ui.Signal[uint64]
+	fileImportTrigger FileImportTrigger
 }
 
 // NewState 创建原生轻槽位插件渲染状态。
 func NewState(onAction ActionCallback) *State {
 	return &State{
 		rev:      ui.NewSignal(uint64(0)),
+		imageRev: ui.NewSignal(uint64(0)),
 		onAction: onAction,
 	}
 }
@@ -104,12 +115,53 @@ func (st *State) SetGestureIssuer(fn HostGestureIssuer) {
 	st.gestureIssuer = fn
 }
 
+// SetImageResolver 注入非阻塞受控图片位图查询回调（供 NodeImage 零同步 IO 展示宿主缩略图）。
+func (st *State) SetImageResolver(fn ImageResolver) {
+	if st == nil {
+		return
+	}
+	st.imageResolver = fn
+}
+
+// NotifyImageReady 通知挂载中的 NodeImage 重新查询宿主异步解码完成的缩略图位图，不触发无关槽位重算。
+func (st *State) NotifyImageReady() {
+	if st == nil || st.imageRev == nil {
+		return
+	}
+	st.imageRev.Set(st.imageRev.Peek() + 1)
+}
+
+// SetFileImportTrigger 注入异步选图/拖放导入回调（供 NodeFileDrop 由 L3 宿主安全执行选图并回传 ActionEvent）。
+func (st *State) SetFileImportTrigger(fn FileImportTrigger) {
+	if st == nil {
+		return
+	}
+	st.fileImportTrigger = fn
+}
+
+// ClearDraftsForSurface 清理指定表面已缓存的全部挂载草稿与安全凭据，防止模态窗关闭重开后残留旧草稿与旧校验错误。
+func (st *State) ClearDraftsForSurface(owner, generation, surfaceID string) {
+	if st == nil || len(st.drafts) == 0 {
+		return
+	}
+	for id, d := range st.drafts {
+		if id.owner == owner && id.surfaceID == surfaceID && (generation == "" || id.generation == generation) {
+			if d != nil {
+				d.wipeSecrets()
+				d.clearAllErrors()
+			}
+			delete(st.drafts, id)
+		}
+	}
+}
+
 func cloneSurface(s Surface) Surface {
 	return Surface{
 		Owner:      s.Owner,
 		OwnerName:  s.OwnerName,
 		Generation: s.Generation,
 		SurfaceID:  s.SurfaceID,
+		SlotID:     s.SlotID,
 		SessionID:  s.SessionID,
 		Revision:   s.Revision,
 		Document:   s.Document.Clone(),
@@ -253,10 +305,24 @@ func (st *State) NativeSettingsFor(owner string) []Surface {
 // PageSidebarSurface 查找指定插件已发布的 page_sidebar 原生侧栏快照；
 // 优先精确匹配 SurfaceID 或 Document.ID（对应清单 uiSlot.id），未命中且该插件仅发布一份 page_sidebar 文档时回落命中该文档。
 func (st *State) PageSidebarSurface(owner, docID string) (Surface, bool) {
+	return st.findOwnedSlotSurface(uischema.SlotPageSidebar, owner, docID)
+}
+
+// FooterSurface 查找指定插件已发布的 sidebar_footer_item 悬停浮层快照。
+func (st *State) FooterSurface(owner, slotID string) (Surface, bool) {
+	return st.findOwnedSlotSurface(uischema.SlotSidebarFooter, owner, slotID)
+}
+
+// ModalSurface 查找指定插件已发布的 modal 原生模态窗快照。
+func (st *State) ModalSurface(owner, slotID string) (Surface, bool) {
+	return st.findOwnedSlotSurface(uischema.SlotModal, owner, slotID)
+}
+
+func (st *State) findOwnedSlotSurface(slot uischema.SlotKind, owner, targetID string) (Surface, bool) {
 	if st == nil || owner == "" {
 		return Surface{}, false
 	}
-	src := st.bySlot[uischema.SlotPageSidebar]
+	src := st.bySlot[slot]
 	if len(src) == 0 {
 		return Surface{}, false
 	}
@@ -268,10 +334,10 @@ func (st *State) PageSidebarSurface(owner, docID string) (Surface, bool) {
 		if surf.Owner != owner {
 			continue
 		}
-		if docID != "" && surf.SurfaceID == docID {
+		if targetID != "" && (surf.SlotID == targetID || surf.SurfaceID == targetID) {
 			return cloneSurface(surf), true
 		}
-		if docID != "" && surf.Document.ID == docID && docMatch == nil {
+		if targetID != "" && surf.Document.ID == targetID && docMatch == nil {
 			cp := surf
 			docMatch = &cp
 		}
@@ -284,7 +350,7 @@ func (st *State) PageSidebarSurface(owner, docID string) (Surface, bool) {
 	if docMatch != nil {
 		return cloneSurface(*docMatch), true
 	}
-	if fallback != nil && (docID == "" || count == 1) {
+	if fallback != nil && (targetID == "" || count == 1) {
 		return cloneSurface(*fallback), true
 	}
 	return Surface{}, false

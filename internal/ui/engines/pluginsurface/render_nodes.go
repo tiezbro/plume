@@ -74,8 +74,23 @@ func nodeStructuralKey(n uischema.Node, pos int) string {
 			variant = "m"
 		}
 		return "in:" + variant + ":" + n.ID
-	case uischema.NodeButton, uischema.NodeToggle, uischema.NodeSelect, uischema.NodeShortcut:
+	case uischema.NodeSelect:
+		return "select:" + n.Presentation + ":" + n.ID
+	case uischema.NodeButton, uischema.NodeToggle, uischema.NodeShortcut:
 		return string(n.Kind) + ":" + n.ID
+	case uischema.NodeCardGrid:
+		layout := "card"
+		if n.CardGrid != nil {
+			layout = n.CardGrid.EffectiveLayout()
+		}
+		return fmt.Sprintf("card_grid:%s:p%d", layout, pos)
+	case uischema.NodeFileDrop:
+		if n.FileDrop != nil {
+			return "file_drop:" + n.FileDrop.ID
+		}
+		return fmt.Sprintf("file_drop:p%d", pos)
+	case uischema.NodeImage:
+		return fmt.Sprintf("image:p%d", pos)
 	default:
 		if n.ID != "" {
 			return string(n.Kind) + ":id:" + n.ID
@@ -187,6 +202,12 @@ func (st *State) renderKeyedNode(nKey string, ms *mountedSurface, initNode uisch
 		renderDividerNodeReactive(nKey, nodeFn)
 	case uischema.NodeKV:
 		renderKVNodeReactive(nKey, nodeFn)
+	case uischema.NodeCardGrid:
+		st.renderCardGridNodeReactive(nKey, ms, initNode, nodeFn, mode)
+	case uischema.NodeImage:
+		st.renderImageNodeReactive(nKey, ms, nodeFn)
+	case uischema.NodeFileDrop:
+		st.renderFileDropNodeReactive(nKey, ms, initNode, nodeFn)
 	}
 }
 

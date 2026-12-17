@@ -3,6 +3,7 @@ package shell
 
 import (
 	"context"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func (compactStubModel) StreamWithOptions(_ context.Context, _ []llm.Message, _ 
 
 func TestPhase3DCompactSlashGuardsExecutionDividersAndMultiColorContext(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.NewModel = func(magpie.Gateway, string) agent.Model { return compactStubModel{} }
 	h.app.Models = []state.ComposerModel{
 		{Id: "magpie/m1", ProviderID: "magpie", ModelID: "m1", Name: "Model A", ContextTokens: 32_000},
@@ -128,7 +129,7 @@ func TestPhase3DCompactSlashGuardsExecutionDividersAndMultiColorContext(t *testi
 
 func TestPhase3DContextUsageMeasuredVsCompactedAndPopoutCompact(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.NewModel = func(magpie.Gateway, string) agent.Model { return compactStubModel{} }
 	h.app.Models = []state.ComposerModel{
 		{Id: "magpie/m1", ProviderID: "magpie", ModelID: "m1", Name: "Model A", ContextTokens: 32_000},

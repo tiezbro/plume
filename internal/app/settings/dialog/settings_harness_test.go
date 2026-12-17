@@ -127,7 +127,6 @@ func newSettingsApp(t *testing.T, dataDir string, pref state.Preferences, dispat
 		Models:              &a.modelsHost,
 		Providers:           &a.providersHost,
 		Storage:             &a.storageHost,
-		HasSkinStudioDialog: func() bool { return false },
 		HasBlockingNavModal: func(bool, bool) bool { return false },
 		NotifyPopoutWindows: func() {},
 		CurrentChosenLocale: func() string { return "zh-Hans" },

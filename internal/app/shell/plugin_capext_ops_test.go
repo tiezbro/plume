@@ -4,8 +4,13 @@ package shell
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,12 +19,14 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/pluginops/capabilities"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
 	"plume/internal/plugin/runtime/extproviders"
@@ -148,7 +155,14 @@ func TestCapextCompleteAndAgentRegistrySynthesisGuard(t *testing.T) {
 	codexModelID := codexAgentID + "/gpt-5.3-codex"
 
 	var catVer uint64 = 1
-	a.bindAgentRegistryModels(reg, func() uint64 { return catVer })
+	bridge, stopModels, ok := capabilities.BindAgentRegistryModels(a.RT, reg, func() uint64 { return catVer }, func() {
+		setproviders.OnExternalEnginesChanged(&a.App, &a.settings.providers)
+	})
+	if !ok {
+		t.Fatal("BindAgentRegistryModels failed")
+	}
+	t.Cleanup(stopModels)
+	a.applyExternalEngineBridge(bridge)
 
 	// 1. 强制探测（Force:true）穿透缓存、写入命令与模型并同步刷新 a.Models。
 	probeAction := setproviders.NewExternalEngineProbeAction(&a.App, &a.settings.providers, "Codex CLI", func(ctx context.Context, cwd string) (int, error) {
@@ -192,9 +206,16 @@ func TestCapextCompleteAndAgentRegistrySynthesisGuard(t *testing.T) {
 		t.Fatalf("合成模型集合不完整: direct=%v magpie=%v codex=%v models=%+v", hasDirect, hasMagpie, hasCodex, a.Models)
 	}
 
-	// 3. capextHost.Complete 严格拒绝外部 CLI 引擎，仅放行 host_models 真 API 与 Magpie。
+	// 3. capabilities.Desktop.Complete 严格拒绝外部 CLI 引擎，仅放行 host_models 真 API 与 Magpie。
 	userMsgs := []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "hi"}}}}
-	ch := &capextHost{app: a, rt: a.RT, dataDir: a.DataDir}
+	ch := capabilities.NewDesktop(
+		capabilities.NewBackend(capabilities.BackendDeps{RT: a.RT, DataDir: a.DataDir}),
+		capabilities.DesktopDeps{
+			App:               &a.App,
+			ResolveTurnModel:  func(want string) (agent.Model, string) { return setproviders.ResolveTurnModel(&a.App, want) },
+			RunTextCompletion: setproviders.RunTextCompletion,
+		},
+	)
 	if _, err := ch.Complete(context.Background(), capext.ModelCompleteRequest{
 		Model:    codexModelID,
 		Messages: userMsgs,
@@ -237,10 +258,42 @@ func TestCapextCompleteAndAgentRegistrySynthesisGuard(t *testing.T) {
 
 func TestBindPluginExtendedCapabilitiesEnrichesCatalogEnginesAndSurfacesErrors(t *testing.T) {
 	dataDir := t.TempDir()
+	pluginDir := filepath.Join(dataDir, "local-plugins", "com.plume.agy")
+	if err := os.MkdirAll(filepath.Join(pluginDir, "dist"), 0o700); err != nil {
+		t.Fatalf("mkdir local plugin dir: %v", err)
+	}
+	jsBytes := []byte("export default {};\n")
+	if err := os.WriteFile(filepath.Join(pluginDir, "dist", "index.mjs"), jsBytes, 0o600); err != nil {
+		t.Fatalf("write local plugin entry: %v", err)
+	}
+	sum := sha256.Sum256(jsBytes)
+	rawManifest, err := json.Marshal(pluginapi.Manifest{
+		ManifestVersion: pluginapi.ManifestVersion,
+		ID:              "com.plume.agy",
+		Version:         "1.0.0",
+		DisplayName:     "AGY Plugin",
+		Description:     "验证外部引擎目录聚合与强刷报错",
+		API:             pluginapi.V2_0Range,
+		Runtime:         pluginapi.RuntimeNode,
+		Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnDemand},
+		Artifacts: map[string]pluginapi.Artifact{
+			"any": {Path: "dist/index.mjs", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(jsBytes))},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), rawManifest, 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
 	pluginRT := pluginruntime.NewWithOptions(dataDir, func(fn func()) { fn() }, nil)
 	t.Cleanup(func() { _ = pluginRT.Close(context.Background()) })
+	if err := pluginRT.RefreshAndSync(context.Background()); err != nil {
+		t.Fatalf("RefreshAndSync failed: %v", err)
+	}
 
-	_, err := pluginRT.AgentRegistry().SyncPlugin("com.plume.agy", extproviders.EnginePluginMeta{Version: "1.0.0"}, []pluginapi.EngineDecl{{
+	_, err = pluginRT.AgentRegistry().SyncPlugin("com.plume.agy", extproviders.EnginePluginMeta{Version: "1.0.0"}, []pluginapi.EngineDecl{{
 		ID:          "agy",
 		DisplayName: "AGY CLI",
 		ModelMode:   pluginapi.EngineModelModeOwnModels,
@@ -249,30 +302,48 @@ func TestBindPluginExtendedCapabilitiesEnrichesCatalogEnginesAndSurfacesErrors(t
 		t.Fatalf("SyncPlugin failed: %v", err)
 	}
 
-	a := &app{
-		App: state.App{
-			RT:      &state.Runtime{Ext: &state.ExtensionHub{}},
-			Prefs:   state.DefaultPreferences(),
-			DataDir: dataDir,
-		},
-	}
-	a.RT.BindDispatch(func(fn func()) { fn() })
+	a := newApp(dataDir, nil, state.DefaultPreferences(), func(fn func()) { fn() })
+	t.Cleanup(a.close)
 	a.pluginRT.Store(pluginRT)
-	a.bindPluginExtendedCapabilities(pluginRT, nil)
 
-	engines := a.pluginEnginesFor(pluginRT.AgentRegistry(), "com.plume.agy")
-	cat := []stateplugins.PluginOverview{
-		mapPluginOverview(pluginruntime.PluginEntry{
-			ID:     "com.plume.agy",
-			Name:   "AGY Plugin",
-			Status: "enabled",
-		}, engines, false),
+	backend := capabilities.NewBackend(capabilities.BackendDeps{
+		RT:       a.RT,
+		PluginRT: pluginRT,
+		DataDir:  dataDir,
+	})
+	desktop := capabilities.NewDesktop(backend, capabilities.DesktopDeps{App: &a.App})
+	unreg, err := capabilities.Bind(capabilities.BindOptions{
+		Backend: backend,
+		Desktop: desktop,
+		OnExternalEnginesBound: func(bridge capabilities.ExternalEngineBridge) error {
+			a.applyExternalEngineBridge(bridge)
+			return nil
+		},
+		OnExternalEnginesChanged: func() {
+			setproviders.OnExternalEnginesChanged(&a.App, &a.settings.providers)
+		},
+	})
+	if err != nil {
+		t.Fatalf("capabilities.Bind failed: %v", err)
 	}
-	if len(cat) != 1 || len(cat[0].Engines) != 1 {
+	t.Cleanup(unreg)
+
+	if gotDirect := a.actions.PluginEnginesFrom(pluginRT.AgentRegistry(), pluginRT.AgentRegistry().AgentsByPlugin()["com.plume.agy"], a.CurrentSessionCWD()); len(gotDirect) != 1 {
+		t.Fatalf("期望 PluginEnginesFrom 返回 1 个引擎摘要，实际 %+v", gotDirect)
+	}
+	cat := a.actions.PluginCatalog(locales.In("zh-Hans"))
+	var target *stateplugins.PluginOverview
+	for i := range cat {
+		if cat[i].ID == "com.plume.agy" {
+			target = &cat[i]
+			break
+		}
+	}
+	if target == nil || len(target.Engines) != 1 {
 		t.Fatalf("期望目录条目附带 1 个外部引擎摘要，实际 %+v", cat)
 	}
 	wantAgyID := mustFindAgentID(t, pluginRT.AgentRegistry(), "com.plume.agy", "agy")
-	eng := cat[0].Engines[0]
+	eng := target.Engines[0]
 	if eng.AgentID != wantAgyID || eng.EngineID != "agy" || eng.DisplayName != "AGY CLI" || eng.Refresh == nil {
 		t.Fatalf("外部引擎摘要字段异常：%+v", eng)
 	}
@@ -294,13 +365,14 @@ func TestBindPluginExtendedCapabilitiesEnrichesCatalogEnginesAndSurfacesErrors(t
 }
 
 func TestBuildCapextDepsInjectsSanitizedAuditLog(t *testing.T) {
-	a := &app{
-		App: state.App{
-			RT:      &state.Runtime{},
-			DataDir: t.TempDir(),
-		},
+	backend := capabilities.NewBackend(capabilities.BackendDeps{
+		RT:      &state.Runtime{},
+		DataDir: t.TempDir(),
+	})
+	deps, err := capabilities.BuildCapextDeps(capabilities.BindOptions{Backend: backend})
+	if err != nil {
+		t.Fatalf("capabilities.BuildCapextDeps failed: %v", err)
 	}
-	deps := a.buildCapextDeps(nil)
 	if deps.AuditLog == nil {
 		t.Fatal("production capext.Deps.AuditLog must be non-nil")
 	}

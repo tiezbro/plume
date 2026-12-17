@@ -7,7 +7,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
@@ -18,7 +18,6 @@ type Host struct {
 	ActiveStudioSkinInfo       func(m locales.Messages) (name, base string, ok bool)
 	ApplySkinStudioID          func(id *string) bool
 	NotifyPopoutWindows        func()
-	OpenSkinStudio             func()
 	ResolvedDarkTarget         func() bool
 	SetFontSmoothingPreference func(on bool, restartToast string)
 	SetThemeSource             func(source mygo.ThemeSource)
@@ -43,10 +42,9 @@ type view struct {
 	syncSettingsSignals func()
 	savePreferences     func()
 	openSettings        func(state.SettingsSectionID)
-	closeSettings       func()
 	pushToast           func(ui.Toast)
 	resolvedCodeFont    func() string
-	skinStudioView      func() skinstudio.View
+	appearanceView      func() appearance.View
 	host                *Host
 }
 
@@ -65,10 +63,9 @@ func newView(a *state.App, h *Host) *view {
 	v.syncSettingsSignals = a.SyncSettingsSignals
 	v.savePreferences = a.SavePreferences
 	v.openSettings = a.OpenSettings
-	v.closeSettings = a.CloseSettings
 	v.pushToast = a.PushToast
 	v.resolvedCodeFont = a.ResolvedCodeFont
-	v.skinStudioView = func() skinstudio.View { return a.SkinStudio.View }
+	v.appearanceView = func() appearance.View { return a.Appearance.View }
 	return v
 }
 

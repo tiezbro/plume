@@ -23,6 +23,7 @@ import http.server
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -591,6 +592,25 @@ class IsolatedTestServices:
                             )
                         break
 
+                advertised_tools: list[str] = []
+                for td in req.get("tools") or []:
+                    fn_name = str(((td or {}).get("function") or {}).get("name") or "")
+                    if fn_name:
+                        advertised_tools.append(fn_name)
+
+                def _tool_matches(wire_name: str, canonical: str) -> bool:
+                    if wire_name == canonical:
+                        return True
+                    # 匹配 llm.ToolNameCodec OpenAI wire 编码："plume.browser/browser_open" -> "plume_browser__browser_open_<8hex>"
+                    prefix = re.sub(r"[^A-Za-z0-9_-]", "_", canonical.replace("/", "__"))[:55]
+                    return wire_name == prefix or wire_name.startswith(prefix + "_")
+
+                def _wire_tool_name(canonical: str) -> str:
+                    for name in advertised_tools:
+                        if _tool_matches(name, canonical):
+                            return name
+                    return canonical
+
                 turn_tool_names: list[str] = []
                 for msg in reversed(messages):
                     if msg.get("role") == "user":
@@ -610,6 +630,7 @@ class IsolatedTestServices:
                 )
 
                 def _tool_call_chunks(cid: str, fn_name: str, args_obj: dict[str, Any]) -> list[dict[str, Any]]:
+                    wire_name = _wire_tool_name(fn_name)
                     args_str = json.dumps(args_obj, ensure_ascii=False)
                     return [
                         {
@@ -625,7 +646,7 @@ class IsolatedTestServices:
                                                 "index": 0,
                                                 "id": cid,
                                                 "type": "function",
-                                                "function": {"name": fn_name, "arguments": args_str},
+                                                "function": {"name": wire_name, "arguments": args_str},
                                             }
                                         ],
                                     },
@@ -644,8 +665,8 @@ class IsolatedTestServices:
                 if (
                     last_role == "tool"
                     and "E2E_TRIGGER_POPUP_A" in last_user_text
-                    and "plume.browser/browser_open" in turn_tool_names
-                    and "plume.browser/browser_act" not in turn_tool_names
+                    and any(_tool_matches(n, "plume.browser/browser_open") for n in turn_tool_names)
+                    and not any(_tool_matches(n, "plume.browser/browser_act") for n in turn_tool_names)
                 ):
                     call_id = f"call_popup_act_{int(time.time() * 1000)}"
                     chunks.extend(
@@ -3507,7 +3528,7 @@ def run_matrix_suite(ui_h: UIHelper, home_dir: Path) -> dict[str, Any]:
 
     # 3. 减弱动效偏好（reduceMotion on <-> off，精确命中 set-reducemotion-opt-1 / -opt-2）
     def test_reduced_motion() -> dict[str, Any]:
-        ui_h.open_settings_section(("外观", "Appearance"), nav_key="snav-appearance")
+        ui_h.open_settings_section(("交互动效", "Motion"), nav_key="snav-motion")
         prefs_path = home_dir / "preferences.json"
         on_btn = ui_h.wait_for(
             "T07 reduceMotion ON segmented option",
@@ -3839,18 +3860,31 @@ def run_browser_suite(
         ui_h.click(insp_cancel)
         ui_h.wait_for("T08 inspect banner dismissed", 5.0, lambda: ui_h.find(key_contains=("-inspect-banner",)) is None)
 
-        # 必选：新建标签（点击 + 后在地址栏提交 Origin A 首页，断言标签数量真实递增）
-        new_tab = ui_h.wait_for("T08 new-tab button", 5.0, lambda: ui_h.find(key_contains=("-new-tab",)))
-        tabs_before = len(ui_h.find_all(key_contains=("-tab-close-",)))
-        ui_h.click(new_tab)
-        addr2 = ui_h.wait_for("T08 addr-in for new tab", 5.0, lambda: ui_h.find(key_contains=("-addr-in",)))
-        ui_h.set_text(addr2, f"{services.origin_a}/", submit_enter=True)
+        # 必选：新建标签（兼容双顶栏 -new-tab 与单顶栏 panel-add-tab → panel-start-search-input，断言网页标签数真实递增）
+        new_tab = ui_h.find(key_contains=("-new-tab",))
+        if new_tab is not None:
+            close_key = "-tab-close-"
+            tabs_before = len(ui_h.find_all(key_contains=(close_key,)))
+            ui_h.click(new_tab)
+            addr2 = ui_h.wait_for("T08 addr-in for new tab", 5.0, lambda: ui_h.find(key_contains=("-addr-in",)))
+            ui_h.set_text(addr2, f"{services.origin_a}/", submit_enter=True)
+        else:
+            close_key = "panel-inline-tab-close-"
+            tabs_before = len(ui_h.find_all(key_contains=(close_key,)))
+            add_btn = ui_h.wait_for("T08 panel-add-tab button", 5.0, lambda: ui_h.find(keys=("panel-add-tab",)))
+            ui_h.click(add_btn)
+            start_in = ui_h.wait_for(
+                "T08 start-pane omnibox input",
+                5.0,
+                lambda: ui_h.find(key_contains=("panel-start-search-input",)),
+            )
+            ui_h.set_text(start_in, f"{services.origin_a}/", submit_enter=True)
         tabs_after = ui_h.wait_for(
             "T08 tab count incremented after new tab navigation",
             6.0,
             lambda: (
                 cnt
-                if (cnt := len(ui_h.find_all(key_contains=("-tab-close-",)))) > tabs_before
+                if (cnt := len(ui_h.find_all(key_contains=(close_key,)))) > tabs_before
                 else None
             ),
         )

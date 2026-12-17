@@ -7,7 +7,7 @@ import (
 	motionview "plume/internal/app/settings/dialog/motion"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 )
 
@@ -57,11 +57,11 @@ func (a *view) motionHost() motionview.Host {
 			}
 		},
 		EffectiveReduced: a.reduceMotion,
-		ReadSkinView: func() skinstudio.View {
-			if a.skinStudioView != nil {
-				return a.skinStudioView()
+		ReadSkinView: func() appearance.View {
+			if a.appearanceView != nil {
+				return a.appearanceView()
 			}
-			return skinstudio.View{}
+			return appearance.View{}
 		},
 		SetDraft: func(draft prefs.MotionDraftSnap) {
 			if ss := a.settingsSignals(); ss != nil && ss.MotionDraft != nil {

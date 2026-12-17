@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestPanelDockHandoverMotionMonotonicZeroCollisionAndZeroPlanGhost(t *testin
 	envPrefs.Open = true
 	h.app.Prefs.EnvironmentCard = &envPrefs
 	h.app.Signals.Notify(kit.DomainSettings)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	cwd := t.TempDir()
 	now := time.Now().UnixMilli()

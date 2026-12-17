@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"runtime"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 	newWideHarness := func(t *testing.T, reduceMotion string) (*harness, float32, float32, float32) {
 		t.Helper()
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		h.app.Prefs.ReduceMotion = reduceMotion
 		h.app.Signals.Notify(kit.DomainTheme)
 		h.tester.Resize(1240, 760)
@@ -258,7 +259,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 
 	t.Run("NarrowWindowStackedMaximizeAndRestoreGlidesVertically", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		h.app.Prefs.ReduceMotion = "off"
 		// 无左侧 48px 活动栏时，760px（>= CompactWindowWidth 保留全屏按钮）展开侧栏后主卡片可用宽 504px (< 720px)，触发单屏上下堆叠。
 		h.app.SidebarOpen = true
@@ -372,7 +373,7 @@ func TestSideChatMaximizeAndRestoreNoLagClipAndCenteredWide(t *testing.T) {
 	if tab, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || !ok || tab.Kind != string(prefs.CanonicalPanelKindSideChat) {
 		t.Fatalf("应打开纯契约 side-chat 面板，open=%v tab=%+v", h.app.panelCtrl.IsPanelOpen(), tab)
 	}
-	h.app.openSideChatSession(mainSess.ID, "")
+	h.app.collab.OpenSideChatSession(mainSess.ID, "")
 	h.applyUntil("等待纯契约 side-chat 子窗格挂载就绪", func() bool {
 		h.tester.Advance(16 * time.Millisecond)
 		h.tester.Frame()
@@ -508,7 +509,7 @@ func TestSideChatMaximizeAndRestoreNoLagClipAndCenteredWide(t *testing.T) {
 
 func TestExpandedMarkdownPreviewCentersAtReadingWidth(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "on"
 	h.notifyAll()
 	h.tester.Resize(1440, 760)
@@ -549,7 +550,7 @@ func TestExpandedMarkdownPreviewCentersAtReadingWidth(t *testing.T) {
 
 func TestSidebarToggleKeepsUndraggedRightPanelWidthStable(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "off"
 	h.app.Prefs.SidebarWidth = 297
 	h.app.SidebarOpen = true

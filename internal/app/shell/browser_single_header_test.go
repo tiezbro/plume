@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ import (
 	chatcomposer "plume/internal/app/chat/composer"
 	deskweb "plume/internal/app/desktop/bridge/web"
 	panelframe "plume/internal/app/panel/frame"
-	"plume/internal/app/shell/turnhost"
+	webops "plume/internal/app/shell/pluginops/web"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
@@ -109,13 +110,13 @@ func TestBrowserOmniboxUsesCurrentStartPageSearchEngine(t *testing.T) {
 	sid := seedNamedSession(t, h, "起始页搜索").ID
 	h.app.sessions.OpenSession(sid)
 	waitSessionLoaded(t, h, sid)
-	h.app.openBrowserPanel(sid)
+	h.app.web.OpenBrowserPanel(sid)
 	h.settle()
-	deps := turnhost.NewBrowserStartPageDeps(svc, nil, nil, nil)
+	deps := webops.NewBrowserStartPageDeps(svc, nil, nil, nil)
 	if err := deps.AddSearchEngine("Example", "https://example.com/?q=%s"); err != nil {
 		t.Fatal(err)
 	}
-	surface := h.app.webPanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID)
+	surface := h.app.web.PanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID)
 	search := func(want string) {
 		t.Helper()
 		args := json.RawMessage(`{"actionId":"omnibox","text":"plume test"}`)
@@ -234,7 +235,7 @@ func TestBrowserSingleHeaderIntegratedAndStopButtons(t *testing.T) {
 	}
 	h.app.Prefs.PanelSessions[curSess.ID] = state.SavedPanelState{Width: 560}
 	h.app.panelCtrl.ActivateScope(scope)
-	browserKind := h.app.webPanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID)
+	browserKind := h.app.web.PanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID)
 	if _, ok := h.app.panelCtrl.Open(panelframe.OpenRequest{
 		Kind: state.PanelFiles, Scope: scope, OpenPanel: true,
 	}); !ok {
@@ -406,7 +407,7 @@ func TestBrowserSingleHeaderIntegratedAndStopButtons(t *testing.T) {
 func TestComposerRunningModeSwitchesToSendOnInputAndBackToStop(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	curSess := seedNamedSession(t, h, "运行态输入切发送按钮验证")
 	refreshHarnessSessions(t, h)
 	h.app.CurrentID = curSess.ID
@@ -465,7 +466,7 @@ func TestBrowserDraftAdoptContextSnapshotAndPoliteReveal(t *testing.T) {
 	}
 	sess := seedNamedSession(t, h, "草稿过继与礼貌揭示")
 	refreshHarnessSessions(t, h)
-	h.app.adoptDraftPanel(sess.ID)
+	h.app.web.AdoptDraftPanel(sess.ID)
 	h.app.CommitActiveSession(sess.ID)
 	scope := statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: sess.ID}
 	h.app.panelCtrl.ActivateScope(scope)
@@ -474,7 +475,7 @@ func TestBrowserDraftAdoptContextSnapshotAndPoliteReveal(t *testing.T) {
 	if !ok || adopted.URL != "https://example.com/draft" {
 		t.Fatalf("草稿浏览器标签过继后应保留原 TabID 与 URL：ok=%v info=%+v", ok, adopted)
 	}
-	snaps := h.app.snapshotBrowserPanelContext(sess.ID)
+	snaps := h.app.web.SnapshotBrowserPanelContext(sess.ID)
 	if len(snaps) != 1 || snaps[0].TabID != draftTab.Info.ID || snaps[0].URL != "https://example.com/draft" {
 		t.Fatalf("发轮上下文快照应采集过继后的浏览器标签：got=%+v", snaps)
 	}
@@ -486,9 +487,9 @@ func TestBrowserDraftAdoptContextSnapshotAndPoliteReveal(t *testing.T) {
 	if !ok {
 		t.Fatal("打开项目文件面板失败")
 	}
-	h.app.revealBrowserPanelPolite(sess.ID)
+	h.app.web.RevealBrowserPanelPolite(sess.ID)
 	h.settle()
-	browserKind := state.PanelTabKind(h.app.webPanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID))
+	browserKind := state.PanelTabKind(h.app.web.PanelSurfaceID(browserdomain.PluginID, browserdomain.PanelSlotID))
 	if act, ok := h.app.panelCtrl.ActiveTab(); !ok || act.ID != filesRef.ID {
 		t.Fatalf("礼貌揭示不得抢占用户正在查看的项目文件面板：active=%+v filesRef=%+v", act, filesRef)
 	}
@@ -500,14 +501,14 @@ func TestBrowserDraftAdoptContextSnapshotAndPoliteReveal(t *testing.T) {
 	// 3. 用户主动关闭浏览器面板标签后记录抑制态：本轮内再次礼貌揭示不得强弹；新回合开始后解除抑制。
 	h.app.panelCtrl.Close(browserIDs[0], true)
 	h.settle()
-	h.app.revealBrowserPanelPolite(sess.ID)
+	h.app.web.RevealBrowserPanelPolite(sess.ID)
 	h.settle()
 	if got := h.app.panelCtrl.MainTabIDsByKind(browserKind); len(got) != 0 {
 		t.Fatalf("用户主动关闭浏览器标签后本轮内礼貌揭示不得强弹：got=%v", got)
 	}
-	h.app.onBrowserTurnStarted(sess.ID)
+	h.app.web.OnTurnStarted(sess.ID)
 	drainTestUpdates(h)
-	h.app.revealBrowserPanelPolite(sess.ID)
+	h.app.web.RevealBrowserPanelPolite(sess.ID)
 	h.settle()
 	if got := h.app.panelCtrl.MainTabIDsByKind(browserKind); len(got) != 1 {
 		t.Fatalf("新回合开始解除抑制后礼貌揭示应可重新挂载浏览器标签：got=%v", got)

@@ -3,12 +3,15 @@ package shell
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +23,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	panelframe "plume/internal/app/panel/frame"
+	"plume/internal/app/shell/pluginops/capabilities"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
@@ -32,6 +36,7 @@ import (
 	"plume/internal/infra/locales"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
 	webpreview "plume/internal/plugin/builtin/web/preview"
+	pluginhost "plume/internal/plugin/host"
 	"plume/internal/plugin/host/capgate"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
@@ -157,13 +162,17 @@ func TestWirePluginBackendRuntimeWithoutStateApp(t *testing.T) {
 	pluginRT := pluginruntime.New(dataDir, nil)
 	t.Cleanup(func() { _ = pluginRT.Close(ctx) })
 
-	unwire := wirePluginBackendRuntime(pluginBackendWireDeps{
+	backend := capabilities.NewBackend(capabilities.BackendDeps{
 		RT:          rt,
 		PluginRT:    pluginRT,
 		Store:       store,
 		DataDir:     dataDir,
 		ProviderReg: provReg,
 	})
+	unwire, err := capabilities.Bind(capabilities.BindOptions{Backend: backend})
+	if err != nil {
+		t.Fatalf("capabilities.Bind backend failed: %v", err)
+	}
 	t.Cleanup(unwire)
 
 	if rt.Ext.DynamicMCPServers == nil || rt.Ext.PluginMCPDirs == nil {
@@ -373,12 +382,16 @@ func TestWirePluginBackendRuntimeUsageScanFullFieldsAndPagination(t *testing.T) 
 	pluginRT := pluginruntime.New(dataDir, nil)
 	t.Cleanup(func() { _ = pluginRT.Close(ctx) })
 
-	unwire := wirePluginBackendRuntime(pluginBackendWireDeps{
+	backend := capabilities.NewBackend(capabilities.BackendDeps{
 		RT:       rt,
 		PluginRT: pluginRT,
 		Store:    store,
 		DataDir:  dataDir,
 	})
+	unwire, err := capabilities.Bind(capabilities.BindOptions{Backend: backend})
+	if err != nil {
+		t.Fatalf("capabilities.Bind backend failed: %v", err)
+	}
 	t.Cleanup(unwire)
 
 	i64 := func(v int64) *int64 { return &v }
@@ -538,12 +551,12 @@ func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T
 	var seedProbe struct {
 		DefaultEffort string `json:"defaultEffort"`
 	}
-	if ok, decErr := loadedPrefs.DecodeLegacyPluginSetting("plume.review", &seedProbe); decErr != nil || !ok || seedProbe.DefaultEffort != "high" {
-		t.Fatalf("legacy preferences seed not loaded: ok=%v err=%v probe=%+v", ok, decErr, seedProbe)
+	if decErr := json.Unmarshal(loadedPrefs.LegacyPluginSettings()["plume.review"], &seedProbe); decErr != nil || seedProbe.DefaultEffort != "high" {
+		t.Fatalf("legacy preferences seed not loaded: err=%v probe=%+v", decErr, seedProbe)
 	}
 	loadedPrefs.ReduceMotion = "on"
 	h.app.Prefs = loadedPrefs
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
 		return h.app.Prefs.PluginEnabled(id, true)
@@ -556,13 +569,13 @@ func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
-		t.Fatalf("initPluginUIManager failed: %v", err)
-	}
-	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+	if err := h.app.bootstrapBuiltinPlugins(pluginRT, h.app.DataDir); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
 	}
-	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	unregV2, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unregV2)
 
 	h.applyUntil("3 个 onStartup 纯契约内置插件就绪且 plume.usage 已登记启用", func() bool {
@@ -579,7 +592,7 @@ func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T
 		return ready["plume.session-status-cards"] && usageEnabled && ready["plume.review"] && ready["plume.sessions"]
 	})
 
-	cat := h.app.pluginCatalog(locales.In("zh-Hans"))
+	cat := h.app.actions.PluginCatalog(locales.In("zh-Hans"))
 	byID := make(map[string]stateplugins.PluginOverview, len(cat))
 	for _, item := range cat {
 		byID[item.ID] = item
@@ -598,13 +611,13 @@ func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T
 		if item.Source != stateplugins.SourceBuiltin || item.Origin != "builtin" || item.Status != stateplugins.StatusEnabled || item.Category != wantCat {
 			t.Fatalf("unexpected catalog overview for %s: %+v (want cat=%v)", id, item, wantCat)
 		}
-		if err := h.app.setPluginEnabled(id, false); err != nil {
+		if err := h.app.actions.SetPluginEnabled(id, false); err != nil {
 			t.Fatalf("disable pure contract plugin %s failed: %v", id, err)
 		}
 		h.applyUntil("persist disabled state for "+id, func() bool {
 			return !h.app.Prefs.PluginEnabled(id, true)
 		})
-		if err := h.app.setPluginEnabled(id, true); err != nil {
+		if err := h.app.actions.SetPluginEnabled(id, true); err != nil {
 			t.Fatalf("re-enable pure contract plugin %s failed: %v", id, err)
 		}
 		h.applyUntil("persist re-enabled state for "+id, func() bool {
@@ -719,7 +732,7 @@ func TestHostActionOpenPanelFilePreviewAndPathGuard(t *testing.T) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			raw, err := h.app.handlePluginHostAction(ctx, "plume.review", act)
+			raw, err := h.app.actions.Handle(ctx, "plume.review", act)
 			ch <- res{raw: raw, err: err}
 		}()
 		var got res
@@ -811,13 +824,13 @@ func TestStartPaneFingerprintChangeNotifiesPanelDomain(t *testing.T) {
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
-		t.Fatalf("initPluginUIManager failed: %v", err)
-	}
-	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+	if err := h.app.bootstrapBuiltinPlugins(pluginRT, h.app.DataDir); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
 	}
-	unreg := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	unreg, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unreg)
 
 	h.applyUntil("plume.review 就绪", func() bool {
@@ -905,7 +918,10 @@ func TestPublishTurnFinishedNotifiesSidebarDomain(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugin failed: %v", err)
 	}
-	unreg := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	unreg, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unreg)
 	h.applyUntil("turn-finished 探针插件就绪", func() bool {
 		for _, e := range pluginRT.CatalogSnapshot() {
@@ -936,22 +952,64 @@ func TestPublishTurnFinishedNotifiesSidebarDomain(t *testing.T) {
 }
 
 func TestMapPluginOverviewPreservesDesiredEnabledAndPhase(t *testing.T) {
-	ov := mapPluginOverview(pluginruntime.PluginEntry{
-		ID:             "vendor.faulty",
-		Name:           "Faulty Worker",
-		Version:        "1.0.0",
-		Origin:         "external",
-		Status:         "unavailable",
-		DesiredEnabled: true,
-		Phase:          "faulted",
-		Reason:         "process_exited: crash",
-		CanDisable:     true,
-	}, nil, false)
-	if !ov.DesiredEnabled || ov.Phase != "faulted" || ov.Status != stateplugins.StatusUnavailable || ov.Reason != "process_exited: crash" {
-		t.Fatalf("mapPluginOverview 必须透传 DesiredEnabled 与 Phase，got=%+v", ov)
+	h := newHarness(t)
+	pluginDir := filepath.Join(h.app.DataDir, "local-plugins", "vendor.faulty")
+	if err := os.MkdirAll(filepath.Join(pluginDir, "dist"), 0o700); err != nil {
+		t.Fatalf("mkdir local plugin dir: %v", err)
 	}
-	if ov.Source != stateplugins.SourceExternal || ov.Origin != "external" {
-		t.Fatalf("外部插件来源映射错误：got=%+v", ov)
+	jsBytes := []byte("export default {};\n")
+	if err := os.WriteFile(filepath.Join(pluginDir, "dist", "index.mjs"), jsBytes, 0o600); err != nil {
+		t.Fatalf("write local plugin entry: %v", err)
+	}
+	sum := sha256.Sum256(jsBytes)
+	rawManifest, err := json.Marshal(pluginapi.Manifest{
+		ManifestVersion: pluginapi.ManifestVersion,
+		ID:              "vendor.faulty",
+		Version:         "1.0.0",
+		DisplayName:     "Faulty Worker",
+		Description:     "验证隔离受阻外部插件的目录投影字段透传",
+		API:             pluginapi.V2_0Range,
+		Runtime:         pluginapi.RuntimeNode,
+		Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnDemand},
+		Artifacts: map[string]pluginapi.Artifact{
+			"any": {Path: "dist/index.mjs", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(jsBytes))},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), rawManifest, 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	ctx := context.Background()
+	pluginRT := pluginruntime.NewWithConfig(pluginhost.Config{
+		DataDir:          h.app.DataDir,
+		Launcher:         pluginhost.DenyProcessLauncher{},
+		InitialEnabledFn: func(string) bool { return true },
+	}, h.app.RT.Dispatch)
+	t.Cleanup(func() { _ = pluginRT.Close(ctx) })
+	if err := pluginRT.RefreshAndSync(ctx); err != nil {
+		t.Fatalf("RefreshAndSync failed: %v", err)
+	}
+	h.app.pluginRT.Store(pluginRT)
+
+	cat := h.app.actions.PluginCatalog(locales.In("zh-Hans"))
+	var ov *stateplugins.PluginOverview
+	for i := range cat {
+		if cat[i].ID == "vendor.faulty" {
+			ov = &cat[i]
+			break
+		}
+	}
+	if ov == nil {
+		t.Fatalf("PluginCatalog 缺少 vendor.faulty，实际=%+v", cat)
+	}
+	if !ov.DesiredEnabled || ov.Phase != "faulted" || ov.Status != stateplugins.StatusUnavailable || strings.TrimSpace(ov.Reason) == "" {
+		t.Fatalf("PluginCatalog 必须透传 DesiredEnabled、Phase、Status 与 Reason，got=%+v", *ov)
+	}
+	if ov.Source != stateplugins.SourceExternal || ov.Origin == "builtin" {
+		t.Fatalf("外部插件来源映射错误：got=%+v", *ov)
 	}
 }
 
@@ -983,7 +1041,7 @@ func TestBootstrapBuiltinPluginsAndValidateBindings(t *testing.T) {
 	}, func(pluginsurface.View) {}); err != nil {
 		t.Fatalf("注册冗余键失败: %v", err)
 	}
-	if err := h.app.validateBuiltinViewBindings(pluginRT); err == nil {
+	if err := validateBuiltinViewBindings(h.app.pluginUIMgr, pluginRT, nil); err == nil {
 		t.Fatal("存在冗余未声明内置键时 validateBuiltinViewBindings 必须显式返回错误")
 	}
 }
@@ -993,6 +1051,7 @@ func TestWebHostNativeEventDirectedDeliveryI32(t *testing.T) {
 	mgr := pluginui.NewManager(pluginui.ManagerConfig{})
 	t.Cleanup(mgr.Close)
 	h.app.pluginUIMgr = mgr
+	h.app.web.BindPluginUIManager(mgr)
 
 	var (
 		mu       sync.Mutex
@@ -1035,7 +1094,7 @@ func TestWebHostNativeEventDirectedDeliveryI32(t *testing.T) {
 	}
 
 	// 1. 未挂载前投递事件不得缓存。
-	h.app.dispatchWebHostNativeEvent(webbrowser.PluginID, "sess-a", webbrowser.PanelSlotID, "web_surface.updated", map[string]any{"refresh": true})
+	h.app.web.DispatchWebHostNativeEvent(webbrowser.PluginID, "sess-a", webbrowser.PanelSlotID, "web_surface.updated", map[string]any{"refresh": true})
 
 	// 2. 通过 ExternalUIAdapter 在真实无头渲染帧中挂载 3 个表面（browser-panel@sess-a / browser-settings / preview-panel@sess-b）。
 	ext := pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
@@ -1074,9 +1133,9 @@ func TestWebHostNativeEventDirectedDeliveryI32(t *testing.T) {
 	}
 
 	// 3. 定向投递：跨会话 sess-other 过滤不送达；匹配 sess-a + browser-panel 仅送达 browser-panel，不误投 settings/preview。
-	h.app.dispatchWebHostNativeEvent(webbrowser.PluginID, "sess-other", webbrowser.PanelSlotID, "web_surface.updated", map[string]any{"refresh": true})
-	h.app.dispatchWebHostNativeEvent(webbrowser.PluginID, "sess-a", webbrowser.PanelSlotID, "web_surface.updated", map[string]any{"refresh": true})
-	h.app.dispatchWebHostNativeEvent(webbrowser.PluginID, "sess-a", webbrowser.PanelSlotID, "web_surface.popup_closed", map[string]any{"sessionId": "sess-a", "wallCleared": true, "refresh": true})
+	h.app.web.DispatchWebHostNativeEvent(webbrowser.PluginID, "sess-other", webbrowser.PanelSlotID, "web_surface.updated", map[string]any{"refresh": true})
+	h.app.web.DispatchWebHostNativeEvent(webbrowser.PluginID, "sess-a", webbrowser.PanelSlotID, "web_surface.updated", map[string]any{"refresh": true})
+	h.app.web.DispatchWebHostNativeEvent(webbrowser.PluginID, "sess-a", webbrowser.PanelSlotID, "web_surface.popup_closed", map[string]any{"sessionId": "sess-a", "wallCleared": true, "refresh": true})
 	tt.Frame()
 
 	mu.Lock()
@@ -1102,16 +1161,16 @@ func TestApplyWebSurfaceActionEffects(t *testing.T) {
 	}
 
 	// 1. DraftText 回填 + OpenURL 受控外链打开 + open_settings 跳转浏览器设置。
-	h.app.applyWebSurfaceActionEffects(s1.ID, "browser", "open_settings", pluginapi.WebSurfaceActionResponse{
+	h.app.web.ApplyWebSurfaceActionEffects(s1.ID, "browser", "open_settings", pluginapi.WebSurfaceActionResponse{
 		OK:        true,
 		DraftText: "来自浏览器的选区摘要",
 		OpenURL:   "https://example.com/docs",
 	})
 	if !strings.Contains(h.app.Composer.Input, "来自浏览器的选区摘要") {
-		t.Fatalf("applyWebSurfaceActionEffects 应回填草稿文本，实际=%q", h.app.Composer.Input)
+		t.Fatalf("ApplyWebSurfaceActionEffects 应回填草稿文本，实际=%q", h.app.Composer.Input)
 	}
 	if openedURL != "https://example.com/docs" {
-		t.Fatalf("applyWebSurfaceActionEffects 应打开受控外链，实际=%q", openedURL)
+		t.Fatalf("ApplyWebSurfaceActionEffects 应打开受控外链，实际=%q", openedURL)
 	}
 	if !h.app.Settings.SettingsOpen || h.app.Settings.SettingsSection != state.SecBrowser {
 		t.Fatalf("open_settings 应打开 SecBrowser 设置页，实际 open=%v section=%v", h.app.Settings.SettingsOpen, h.app.Settings.SettingsSection)
@@ -1119,7 +1178,7 @@ func TestApplyWebSurfaceActionEffects(t *testing.T) {
 
 	// 2. 非 browser 模式（如 preview）触发 open_settings 必须显式回退至 SecPlugins，不得落入无效设置章节。
 	h.app.CloseSettings()
-	h.app.applyWebSurfaceActionEffects(s1.ID, "preview", "open_settings", pluginapi.WebSurfaceActionResponse{OK: true})
+	h.app.web.ApplyWebSurfaceActionEffects(s1.ID, "preview", "open_settings", pluginapi.WebSurfaceActionResponse{OK: true})
 	if !h.app.Settings.SettingsOpen || h.app.Settings.SettingsSection != state.SecPlugins {
 		t.Fatalf("preview open_settings 必须回退至 SecPlugins，实际 open=%v section=%v", h.app.Settings.SettingsOpen, h.app.Settings.SettingsSection)
 	}
@@ -1130,6 +1189,7 @@ func TestSideChatHostActionOpenPanelFocusOrNewTab(t *testing.T) {
 	mgr := pluginui.NewManager(pluginui.ManagerConfig{})
 	t.Cleanup(mgr.Close)
 	h.app.pluginUIMgr = mgr
+	h.app.web.BindPluginUIManager(mgr)
 	h.app.extUI = pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
 		Manager: mgr,
 		CatalogFn: func() []pluginui.ExternalSlotEntry {
@@ -1152,7 +1212,7 @@ func TestSideChatHostActionOpenPanelFocusOrNewTab(t *testing.T) {
 	h.settle()
 
 	res1 := map[string]any{}
-	if !h.app.handleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
+	if !h.app.collab.HandleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
 		"parentSessionId": s1.ID,
 		"sessionId":       "side-child-1",
 		"tabId":           "sc-tab-1",
@@ -1167,7 +1227,7 @@ func TestSideChatHostActionOpenPanelFocusOrNewTab(t *testing.T) {
 
 	// 相同 sessionId 再次触发 HostActionOpenPanel：聚焦已有顶层标签，不重复新建。
 	res1Again := map[string]any{}
-	if !h.app.handleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
+	if !h.app.collab.HandleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
 		"parentSessionId": s1.ID,
 		"sessionId":       "side-child-1",
 	}, res1Again) {
@@ -1182,7 +1242,7 @@ func TestSideChatHostActionOpenPanelFocusOrNewTab(t *testing.T) {
 
 	// 新 sessionId 触发 HostActionOpenPanel：新开第二个顶层多实例标签。
 	res2 := map[string]any{}
-	if !h.app.handleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
+	if !h.app.collab.HandleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
 		"parentSessionId": s1.ID,
 		"sessionId":       "side-child-2",
 	}, res2) {
@@ -1198,7 +1258,7 @@ func TestSideChatHostActionOpenPanelFocusOrNewTab(t *testing.T) {
 
 	// 通过 surfaceId 再次切回第一个顶层标签。
 	resFocus1 := map[string]any{}
-	if !h.app.handleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
+	if !h.app.collab.HandleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
 		"parentSessionId": s1.ID,
 		"surfaceId":       surf1,
 	}, resFocus1) {
@@ -1209,7 +1269,7 @@ func TestSideChatHostActionOpenPanelFocusOrNewTab(t *testing.T) {
 	}
 
 	// 跨插件伪造 plume.side-chat 目标必须被拒绝。
-	if h.app.handleSideChatOpenPanelAction("ext.evil", stateprefs.CanonicalPanelKindSideChat, map[string]any{
+	if h.app.collab.HandleSideChatOpenPanelAction("ext.evil", stateprefs.CanonicalPanelKindSideChat, map[string]any{
 		"parentSessionId": s1.ID,
 		"sessionId":       "side-child-1",
 	}, map[string]any{}) {
@@ -1218,7 +1278,7 @@ func TestSideChatHostActionOpenPanelFocusOrNewTab(t *testing.T) {
 
 	// 当 sessionId 与 parentSessionId 相同时，不得误将父会话 ID 当作 sideSessionId 写入键与返回值。
 	resParentOnly := map[string]any{}
-	if !h.app.handleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
+	if !h.app.collab.HandleSideChatOpenPanelAction("plume.side-chat", "side-chat", map[string]any{
 		"parentSessionId": s1.ID,
 		"sessionId":       s1.ID,
 		"tabId":           "sc-tab-parent-guard",
@@ -1235,6 +1295,7 @@ func TestCrossPluginPageAndPanelHijackRejected(t *testing.T) {
 	mgr := pluginui.NewManager(pluginui.ManagerConfig{})
 	t.Cleanup(mgr.Close)
 	h.app.pluginUIMgr = mgr
+	h.app.web.BindPluginUIManager(mgr)
 	h.app.extUI = pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
 		Manager: mgr,
 		CatalogFn: func() []pluginui.ExternalSlotEntry {
@@ -1255,66 +1316,40 @@ func TestCrossPluginPageAndPanelHijackRejected(t *testing.T) {
 		},
 	})
 
-	// 1. applyExternalCommandOpenPage：空 pluginID、非 open_page 动作与跨插件 ext:<other>:<slot> 全部拒绝。
-	h.app.applyExternalCommandOpenPage("", json.RawMessage(`{"action":"open_page","pageId":"ext:plume.scheduled:scheduled"}`))
-	h.app.applyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"action":"noop","pageId":"scheduled"}`))
-	h.app.applyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"pageId":"scheduled"}`))
-	h.app.applyExternalCommandOpenPage("ext.evil", json.RawMessage(`{"action":"open_page","pageId":"ext:plume.scheduled:scheduled"}`))
+	// 1. Commands.ApplyExternalCommandOpenPage：空 pluginID、非 open_page 动作与跨插件 ext:<other>:<slot> 全部拒绝。
+	cmds := h.app.actions.Commands()
+	cmds.ApplyExternalCommandOpenPage("", json.RawMessage(`{"action":"open_page","pageId":"ext:plume.scheduled:scheduled"}`))
+	cmds.ApplyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"action":"noop","pageId":"scheduled"}`))
+	cmds.ApplyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"pageId":"scheduled"}`))
+	cmds.ApplyExternalCommandOpenPage("ext.evil", json.RawMessage(`{"action":"open_page","pageId":"ext:plume.scheduled:scheduled"}`))
 	if got := h.app.MainWindow().ActivePluginRailPage; got != "" {
 		t.Fatalf("越权或缺失 action=open_page 的命令不得打开独立页，实际=%q", got)
 	}
-	h.app.applyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"action":"open_page","pageId":"scheduled"}`))
+	cmds.ApplyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"action":"open_page","pageId":"scheduled"}`))
 	if got := h.app.MainWindow().ActivePluginRailPage; got != "ext:plume.scheduled:scheduled" {
 		t.Fatalf("本插件合法 action=open_page 应打开自有独立页，实际=%q", got)
 	}
 	h.app.LeavePluginRailPage()
 
-	// 2. handleCollabOpenPanelAction：跨插件 ext:<other>:<slot> 与未注册页（即使伪造 slotKind=page）全部拒绝。
-	if handled, _ := h.app.handleCollabOpenPanelAction("ext.evil", "ext:plume.scheduled:scheduled", map[string]any{"slotKind": "page"}, map[string]any{}); handled {
-		t.Fatal("跨插件 handleCollabOpenPanelAction 必须拒绝跳转其他插件独立页")
+	// 2. OpenHostRailPageIfRegistered 与 HostActionOpenPanel：跨插件 ext:<other>:<slot> 与未注册页（即使伪造 slotKind=page）全部拒绝。
+	if h.app.actions.OpenHostRailPageIfRegistered("ext.evil", "ext:plume.scheduled:scheduled") {
+		t.Fatal("跨插件 OpenHostRailPageIfRegistered 必须拒绝跳转其他插件独立页")
 	}
-	if handled, _ := h.app.handleCollabOpenPanelAction("ext.evil", "ghost-page", map[string]any{"slotKind": "page"}, map[string]any{}); handled {
-		t.Fatal("未注册独立页即使携带 slotKind=page 也必须拒绝")
+	if h.app.actions.OpenHostRailPageIfRegistered("ext.evil", "ghost-page") {
+		t.Fatal("未注册独立页必须拒绝")
 	}
-	if handled, err := h.app.handleCollabOpenPanelAction("plume.scheduled", "scheduled", map[string]any{}, map[string]any{}); !handled || err != nil {
-		t.Fatalf("本插件已注册独立页应放行，handled=%v err=%v", handled, err)
+	if !h.app.actions.OpenHostRailPageIfRegistered("plume.scheduled", "scheduled") {
+		t.Fatal("本插件已注册独立页应放行")
 	}
+	h.app.LeavePluginRailPage()
 
-	// 3. resolveHostPanelKind：拒绝跨插件 ext:<other>:<slot>、核心面板名与未注册字符串，仅放行本插件注册槽位。
-	for _, bad := range []string{
-		"ext:" + webbrowser.PluginID + ":" + webbrowser.PanelSlotID,
-		"terminal", "files", "git", "tasks", "trace", "unregistered",
-	} {
-		if got := h.app.resolveHostPanelKind("ext.evil", bad); got != "" {
-			t.Fatalf("resolveHostPanelKind(ext.evil, %q) 必须拒绝返回空，实际=%q", bad, got)
-		}
-	}
-	if got := h.app.resolveHostPanelKind("ext.evil", "evil-panel"); got != "ext:ext.evil:evil-panel" {
-		t.Fatalf("本插件裸槽位名应解析成功，实际=%q", got)
-	}
-	if got := h.app.resolveHostPanelKind("ext.evil", "ext:ext.evil:evil-panel"); got != "ext:ext.evil:evil-panel" {
-		t.Fatalf("本插件完整 ext 键应解析成功，实际=%q", got)
-	}
-
-	// 4. HostActionOpenPanel 与 closeHostPanelTarget 跨插件隔离验证。
-	browserKind := state.PanelTabKind("ext:" + webbrowser.PluginID + ":" + webbrowser.PanelSlotID)
-	panelframe.LaunchPanelKind(&h.app.App, &h.app.panels.frame, browserKind)
-	if len(h.app.panelCtrl.MainTabIDsByKind(browserKind)) != 1 {
-		t.Fatal("应先打开浏览器面板用于关闭隔离测试")
-	}
-	h.app.closeHostPanelTarget("ext.evil", string(browserKind))
-	h.app.closeHostPanelTarget("ext.evil", "")
-	if len(h.app.panelCtrl.MainTabIDsByKind(browserKind)) != 1 {
-		t.Fatal("其他插件不得经 closeHostPanelTarget 关闭浏览器面板标签")
-	}
-
-	runHostOpen := func(pluginID, target string) error {
+	runHostOpenWithPayload := func(pluginID, target string, payload map[string]any) error {
 		ch := make(chan error, 1)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			_, err := h.app.handlePluginHostAction(ctx, pluginID, uischema.HostAction{
-				Kind: uischema.HostActionOpenPanel, Target: target, GestureToken: "g-hijack",
+			_, err := h.app.actions.Handle(ctx, pluginID, uischema.HostAction{
+				Kind: uischema.HostActionOpenPanel, Target: target, Payload: payload, GestureToken: "g-hijack",
 			})
 			ch <- err
 		}()
@@ -1329,10 +1364,49 @@ func TestCrossPluginPageAndPanelHijackRejected(t *testing.T) {
 		})
 		return err
 	}
-	if err := runHostOpen("ext.evil", string(browserKind)); err == nil {
+	if err := runHostOpenWithPayload("ext.evil", "ext:plume.scheduled:scheduled", map[string]any{"slotKind": "page"}); err == nil {
+		t.Fatal("跨插件 HostActionOpenPanel(slotKind=page) 必须拒绝跳转其他插件独立页")
+	}
+	if err := runHostOpenWithPayload("ext.evil", "ghost-page", map[string]any{"slotKind": "page"}); err == nil {
+		t.Fatal("未注册独立页即使携带 slotKind=page 也必须拒绝")
+	}
+	if err := runHostOpenWithPayload("plume.scheduled", "scheduled", map[string]any{}); err != nil {
+		t.Fatalf("本插件已注册独立页经 HostActionOpenPanel 应放行，err=%v", err)
+	}
+	h.app.LeavePluginRailPage()
+
+	// 3. ResolvePanelKind：拒绝跨插件 ext:<other>:<slot>、核心面板名与未注册字符串，仅放行本插件注册槽位。
+	for _, bad := range []string{
+		"ext:" + webbrowser.PluginID + ":" + webbrowser.PanelSlotID,
+		"terminal", "files", "git", "tasks", "trace", "unregistered",
+	} {
+		if got := h.app.actions.ResolvePanelKind("ext.evil", bad); got != "" {
+			t.Fatalf("ResolvePanelKind(ext.evil, %q) 必须拒绝返回空，实际=%q", bad, got)
+		}
+	}
+	if got := h.app.actions.ResolvePanelKind("ext.evil", "evil-panel"); got != "ext:ext.evil:evil-panel" {
+		t.Fatalf("本插件裸槽位名应解析成功，实际=%q", got)
+	}
+	if got := h.app.actions.ResolvePanelKind("ext.evil", "ext:ext.evil:evil-panel"); got != "ext:ext.evil:evil-panel" {
+		t.Fatalf("本插件完整 ext 键应解析成功，实际=%q", got)
+	}
+
+	// 4. HostActionOpenPanel 与 ClosePanel 跨插件隔离验证。
+	browserKind := state.PanelTabKind("ext:" + webbrowser.PluginID + ":" + webbrowser.PanelSlotID)
+	panelframe.LaunchPanelKind(&h.app.App, &h.app.panels.frame, browserKind)
+	if len(h.app.panelCtrl.MainTabIDsByKind(browserKind)) != 1 {
+		t.Fatal("应先打开浏览器面板用于关闭隔离测试")
+	}
+	h.app.actions.ClosePanel("ext.evil", string(browserKind), nil)
+	h.app.actions.ClosePanel("ext.evil", "", nil)
+	if len(h.app.panelCtrl.MainTabIDsByKind(browserKind)) != 1 {
+		t.Fatal("其他插件不得经 ClosePanel 关闭浏览器面板标签")
+	}
+
+	if err := runHostOpenWithPayload("ext.evil", string(browserKind), nil); err == nil {
 		t.Fatal("HostActionOpenPanel 跨插件打开浏览器面板必须返回错误")
 	}
-	if err := runHostOpen("ext.evil", "terminal"); err == nil {
+	if err := runHostOpenWithPayload("ext.evil", "terminal", nil); err == nil {
 		t.Fatal("HostActionOpenPanel 越权打开核心 terminal 面板必须返回错误")
 	}
 }
@@ -1384,7 +1458,10 @@ func TestRailMeterPublishNotifiesDomainPluginsAndUpdatesMeters(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugin failed: %v", err)
 	}
-	unreg := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	unreg, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unreg)
 
 	h.applyUntil("rail_meter 探针插件就绪", func() bool {

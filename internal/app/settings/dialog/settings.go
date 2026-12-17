@@ -139,9 +139,7 @@ func (a *view) buildSettingsOverlayBody(dialog *overlay.DialogHost, prewarmOnly 
 			}),
 			s.Align(s.Stretch), s.BorderWidth(1), s.Overflow(s.Clip),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				rightBg := s.RGB(250, 251, 252).Mix(cur.Shell, cur.DarkMix)
-				borderCol := s.RGBA(15, 23, 42, 0.08).Mix(cur.LineSoft, cur.DarkMix)
-				return s.Of(s.Radius(cur.RDialog), s.Background(rightBg), s.BorderColor(borderCol), theme.DialogShadowAttr(cur.DarkMix))
+				return s.Of(s.Radius(cur.RDialog), s.Background(cur.SettingsBg), s.BorderColor(cur.SettingsBorder), theme.DialogShadowAttr(cur.DarkMix))
 			}),
 		).Role(ui.RoleDialog).Label(func() string {
 			return locales.In(c.Locale()).SettingsTitle()

@@ -1,9 +1,11 @@
 package shell
 
 import (
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
+	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
@@ -141,7 +143,7 @@ func TestRegressionLocaleSwitchKeepsWindowView(t *testing.T) {
 					},
 				})
 				h.app.AgentRuntime.Workflow.Plans.OpenOverviewView(sessionID)
-				h.app.openPlanPanel(sessionID, "req-locale-plan", "Locale Switch Plan", "", "")
+				turnhost.OpenPlanPanel(&h.app.App, h.app.panelCtrl, &h.app.panels.plan, sessionID, "req-locale-plan", "Locale Switch Plan", "", "")
 				h.app.Signals.Notify(kit.DomainChat, kit.DomainPanel, kit.DomainOverlays)
 				h.settle()
 			},
@@ -193,7 +195,7 @@ func TestRegressionLocaleSwitchKeepsWindowView(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.app.setGateway(testGateway)
+			setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 			h.tester.SetLocale("zh-Hans")
 			t.Cleanup(func() { h.tester.SetLocale("") })
 			sum := session.Summary{ID: "s-locale", Title: "locale probe", UpdatedAt: time.Now().UnixMilli()}

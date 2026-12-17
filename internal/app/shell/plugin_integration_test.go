@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"sync"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ import (
 
 func TestAppPluginSurfaceProjectionAndAboutBrandLogo(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	// 1. 空快照时不渲染插件停靠区，不影响原有主界面。
@@ -107,11 +108,11 @@ func TestAppPluginSurfaceProjectionAndAboutBrandLogo(t *testing.T) {
 
 func TestStewardBannerAndForbidAlwaysAllowInApprovalCard(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	stopped := false
-	h.app.stopStewardFn = func() {
+	h.app.chat.transcript.StopSteward = func() {
 		stopped = true
 		h.app.AgentRuntime.Steward = state.StewardBannerState{}
 		h.app.Signals.Notify()
@@ -265,10 +266,13 @@ func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugin failed: %v", err)
 	}
-	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	unregV2, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unregV2)
 	h.applyUntil("plume.shell-demo 就绪并发布设置面", func() bool {
-		return h.app.hasPluginSettings("plume.shell-demo") && h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings)
+		return h.app.extUI != nil && h.app.extUI.HasPluginSettings("plume.shell-demo") && h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings)
 	})
 
 	// 1. 打开设置并切到「插件」页，验证导航项、列表、二级详情页、面包屑与 Esc 返回、热切换开关及深链直达。
@@ -296,14 +300,14 @@ func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 		t.Fatalf("点击插件开关失败: %v", err)
 	}
 	h.applyUntil("设置页停用同步更新运行时与偏好", func() bool {
-		return !h.app.isPluginEnabled("plume.shell-demo") && !h.app.Prefs.PluginEnabled("plume.shell-demo", true)
+		return !h.app.actions.IsPluginEnabled("plume.shell-demo") && !h.app.Prefs.PluginEnabled("plume.shell-demo", true)
 	})
 	h.settle()
 	if err := h.tester.Click(m.SettingsPluginsToggleLabel("壳层演示插件")); err != nil {
 		t.Fatalf("重新启用插件失败: %v", err)
 	}
 	h.applyUntil("重新启用后恢复启用态与设置面", func() bool {
-		return h.app.isPluginEnabled("plume.shell-demo") && h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings)
+		return h.app.actions.IsPluginEnabled("plume.shell-demo") && h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings)
 	})
 	h.settle()
 	// Esc 在详情页先退回列表页，不关闭整个设置弹窗。
@@ -458,7 +462,7 @@ func TestExternalPluginDisablePersistsAcrossRestart(t *testing.T) {
 
 func TestLayeredModalOcclusionForPluginUI(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.pluginUIMgr = pluginui.NewManager(pluginui.ManagerConfig{
 		SessionIDFn: h.app.RT.CurrentSessionID,
 	})
@@ -500,12 +504,7 @@ func TestLayeredModalOcclusionForPluginUI(t *testing.T) {
 func TestStewardRespondApprovalBlocksEscalationAndDataDir(t *testing.T) {
 	h := newHarness(t)
 	h.app.RT.BindDispatch(func(fn func()) { fn() })
-	steward := capextStewardOps{&capextHost{
-		app:     h.app,
-		rt:      h.app.RT,
-		store:   h.store,
-		dataDir: h.app.DataDir,
-	}}
+	steward := h.app.steward
 	ctx := context.Background()
 
 	assertPermissionDenied := func(name string, err error) {

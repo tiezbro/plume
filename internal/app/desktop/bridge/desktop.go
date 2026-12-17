@@ -2,7 +2,6 @@
 package bridge
 
 import (
-	"context"
 	"net/url"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -10,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/egoist/mygo"
 
@@ -437,11 +435,6 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 		b.stopOnce.Do(func() { close(b.stopUpdate) })
 		a.Host.SetKeepAwake(false, false)
 		host.CloseAllSessionTerminals()
-		if pluginRT != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = pluginRT.Close(ctx)
-		}
 	})
 	go host.StartAutoUpdateLoop(b.stopUpdate)
 	return b

@@ -71,14 +71,22 @@ var _ providers.FailureCapableSource = (*PluginProviderSource)(nil)
 
 type changedHub struct {
 	mu  sync.RWMutex
-	fns []func(pluginID string)
+	fns []*func(pluginID string)
 }
 
-// OnChanged 注册插件触发 provider.changed 通知后的宿主刷新回调。
-func (c *changedHub) OnChanged(fn func(pluginID string)) {
-	if c != nil && fn != nil {
+// OnChanged 订阅供应商变化，返回幂等的解绑函数。正在分发的快照可能已取得本次回调。
+func (c *changedHub) OnChanged(fn func(pluginID string)) func() {
+	if c == nil || fn == nil {
+		return func() {}
+	}
+	c.mu.Lock()
+	c.fns = append(c.fns, &fn)
+	c.mu.Unlock()
+	return func() {
 		c.mu.Lock()
-		c.fns = append(c.fns, fn)
+		if i := slices.Index(c.fns, &fn); i >= 0 {
+			c.fns = slices.Delete(c.fns, i, i+1)
+		}
 		c.mu.Unlock()
 	}
 }
@@ -88,7 +96,7 @@ func (c *changedHub) emit(pluginID string) {
 	cbs := slices.Clone(c.fns)
 	c.mu.RUnlock()
 	for _, cb := range cbs {
-		cb(pluginID)
+		(*cb)(pluginID)
 	}
 }
 

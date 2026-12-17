@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
@@ -54,7 +54,7 @@ func buildPresetTabsBar(m locales.Messages, st *State) {
 	bar := ui.Row().Key("reading-preset-tabs").Role(ui.RoleRadioGroup).Label(m.SettingsReadingTitle()).Style(
 		s.Width(s.Fill), s.Padding(3), s.Gap(3), s.Radius(10), s.Wrap(true),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg := s.RGBA(15, 23, 42, 0.045).Mix(s.RGBA(255, 255, 255, 0.06), cur.DarkMix)
+			bg := cur.Ink.Alpha(theme.Lerp(0.045, 0.06, cur.DarkMix))
 			return s.Background(bg)
 		}),
 	)
@@ -77,10 +77,10 @@ func buildPresetTabsBar(m locales.Messages, st *State) {
 				s.Dynamic(func() s.Attr {
 					cur := r.Get()
 					if selected() {
-						activeBg := s.RGB(255, 255, 255).Mix(s.RGBA(255, 255, 255, 0.14), cur.DarkMix)
+						activeBg := cur.SettingsNavActive.Mix(cur.Elevated, cur.DarkMix)
 						return s.Of(s.Background(activeBg), theme.PillShadowAttr(cur.DarkMix))
 					}
-					hoverBg := s.RGBA(15, 23, 42, 0.04).Mix(s.RGBA(255, 255, 255, 0.06), cur.DarkMix)
+					hoverBg := cur.Ink.Alpha(theme.Lerp(0.04, 0.06, cur.DarkMix))
 					return s.Of(s.Background(s.RGBA(0, 0, 0, 0)), s.Hover(s.Background(hoverBg)))
 				}),
 			},
@@ -144,9 +144,8 @@ func buildPluginSourceBar(m locales.Messages, st *State) {
 		ui.Column().Key("reading-plugin-source-bar").Style(
 			s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Radius(10), s.BorderWidth(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg := s.RGBA(15, 23, 42, 0.03).Mix(s.RGBA(255, 255, 255, 0.045), cur.DarkMix)
-				bd := s.RGBA(15, 23, 42, 0.06).Mix(cur.LineSoft, cur.DarkMix)
-				return s.Of(s.Background(bg), s.BorderColor(bd))
+				bg := cur.Ink.Alpha(theme.Lerp(0.03, 0.045, cur.DarkMix))
+				return s.Of(s.Background(bg), s.BorderColor(cur.SettingsCardBorder))
 			}),
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -175,7 +174,7 @@ func buildPluginSourceBar(m locales.Messages, st *State) {
 	})
 }
 
-func buildPluginPresetChip(st *State, r ui.Reader[theme.Palette], ext skinstudio.ExternalMarkdownPreset) {
+func buildPluginPresetChip(st *State, r ui.Reader[theme.Palette], ext appearance.ExternalMarkdownPreset) {
 	isSel := func() bool {
 		snap := st.prefSig.Get()
 		return snap.Source == prefs.MarkdownPlugin && snap.PluginID == ext.PluginID && snap.SkinID == ext.SkinID
@@ -198,9 +197,8 @@ func buildPluginPresetChip(st *State, r ui.Reader[theme.Palette], ext skinstudio
 				if isSel() {
 					return s.Of(s.Background(cur.AccentDim), s.BorderColor(cur.Accent.Alpha(0.45)))
 				}
-				bg := s.RGB(255, 255, 255).Mix(s.RGBA(255, 255, 255, 0.06), cur.DarkMix)
-				bd := s.RGBA(15, 23, 42, 0.08).Mix(cur.LineSoft, cur.DarkMix)
-				return s.Of(s.Background(bg), s.BorderColor(bd))
+				bg := cur.SettingsCard.Mix(cur.Elevated, cur.DarkMix)
+				return s.Of(s.Background(bg), s.BorderColor(cur.SettingsCardBorder))
 			}),
 		},
 		OnClick: func() { st.SelectPluginPreset(ext.PluginID, ext.SkinID) },

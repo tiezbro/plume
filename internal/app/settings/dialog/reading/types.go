@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/codetheme"
 	"plume/internal/ui/tokens/markdownstyle"
@@ -31,7 +31,7 @@ type Host struct {
 	ReadCodeStyle    func() prefs.CodeStyle
 	ReadBodyFontSize func() float32
 	ReadUIFont       func(dark bool) string
-	ReadSkinView     func() skinstudio.View
+	ReadSkinView     func() appearance.View
 	InitialDark      func() bool
 	SetDraft         func(prefs.MarkdownStyleDraftSnap)
 	PushToast        func(ui.Toast)
@@ -71,11 +71,11 @@ func (st *State) readPref() prefs.MarkdownStylePref {
 	return prefs.DefaultMarkdownStyle()
 }
 
-func (st *State) readSkinView() skinstudio.View {
+func (st *State) readSkinView() appearance.View {
 	if st.host.ReadSkinView != nil {
 		return st.host.ReadSkinView()
 	}
-	return skinstudio.View{}
+	return appearance.View{}
 }
 
 func (st *State) readInlineSpec() codetheme.InlineSpec {

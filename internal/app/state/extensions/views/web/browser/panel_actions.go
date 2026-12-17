@@ -171,6 +171,13 @@ func (st *browserPanelState) navigateFromOmnibox(raw string, newTab bool) {
 	if input == "" {
 		return
 	}
+	if !newTab {
+		if active := st.resolveActiveTab(); active != nil {
+			// 记录导航发起前的当前页签地址，避免加载前预通知提前消耗 awaitingNavSync 并把地址栏回写成旧址。
+			st.lastSyncedTabID = active.ID
+			st.lastSyncedURL = active.URL
+		}
+	}
 	st.addrDirty = false
 	st.awaitingNavSync = true
 	params := map[string]string{}

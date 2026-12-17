@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
@@ -593,7 +594,7 @@ func TestSettingsNavLucideAnimatedHoverAndUnifiedLinearIcons(t *testing.T) {
 
 func TestModelMenuProviderEntryClearsPreviousSettings(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.notifyAll()
 	h.settle()
 	if err := h.tester.Click("模型 B"); err != nil {

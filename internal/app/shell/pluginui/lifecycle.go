@@ -183,6 +183,40 @@ func (m *Manager) UnmountSurface(surfaceID, reason string) {
 	}
 }
 
+// UnmountNativeSlot 卸载已按需挂载的声明式轻槽位（如 sidebar_footer_item / modal），
+// 清理其 nativeMounts 登记与一次性手势令牌，并异步通知插件 UnmountUI 以便 onDemand 进程恢复空闲回收。
+func (m *Manager) UnmountNativeSlot(pluginID, surfaceID, reason string) {
+	pid := strings.TrimSpace(pluginID)
+	sid := strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || pid == "" || sid == "" {
+		return
+	}
+	var rec nativeSlotMount
+	var found bool
+	m.mu.Lock()
+	if cur, ok := m.st.nativeMounts[sid]; ok {
+		rec = cur
+		found = true
+		delete(m.st.nativeMounts, sid)
+		clearSurfaceGesturesLocked(m.st, sid)
+		m.nativeMountVer.Add(1)
+	}
+	m.mu.Unlock()
+	if !found || m.cfg.Runtime == nil {
+		return
+	}
+	unmountReason := firstNonEmptyStr(reason, "unmounted")
+	go func() {
+		ctx, cancel := context.WithTimeout(m.lifeCtx, unmountRPCTimeout)
+		defer cancel()
+		_ = m.cfg.Runtime.UnmountUI(ctx, pid, rec.instanceGen, pluginapi.UIUnmountBody{
+			SurfaceID: sid,
+			MountSeq:  rec.mountSeq,
+			Reason:    unmountReason,
+		})
+	}()
+}
+
 // UnmountMatching 按断言批量主动卸载匹配的已挂载视图，用于审批结算或预览切页时立即回收 WebView 配额。
 func (m *Manager) UnmountMatching(pred func(SurfaceDescriptor) bool, reason string) int {
 	if m == nil || m.st == nil || pred == nil {

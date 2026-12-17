@@ -14,7 +14,7 @@ Plume 现已全面切换为基于 Go 与 [MyGo](https://github.com/egoist/mygo) 
 | 模型配置 | 单独表单或 Magpie 插件 | 统一多服务商管理（Anthropic / OpenAI / Gemini / ChatGPT OAuth / 自定义端点）+ Magpie 双向网关编辑 + 共享 `modelpicker` 选择器 |
 | 动效与滚动 | `motion.css` 与浏览器滚动 | 主题/动效统一经 `internal/ui/tokens/motion` 与 `internal/ui/tokens/theme` 门面封装（CI 强制防裸调）；全站滚动统一走 `internal/ui/atoms/layout.NativeScroll` 与 `AttachNativeListPhysics`（原生滚动物理 + 独立统一 Overlay 滚动块） |
 
-## 目录全景（双模块共 219 个生产包：根 `plume` + 212 个 `internal/` 原子包 + 6 个 `pkg/` 契约包）
+## 目录全景（双模块共 231 个生产包：根 `plume` + 224 个 `internal/` 原子包 + 6 个 `pkg/` 契约包）
 
 > 硬性工程红线：根目录仅 2 个 `.go` 文件；`internal/` 仅 5 个顶层大域；代码目录默认直接子目录扇出 **≤ 7**（仅精确非递归集合 `EXACT_RELAXED_FANOUT_DIRS` 放宽宽度：`internal/plugin/builtin` 及其 4 个显式分组目录、`internal/app/desktop`、`internal/app/panel`、`internal/app/settings/dialog`）；历史 `internal/app/shell/builtin` 已永久退役并由 CI 拦截回潮；全仓任意 Go 包手写生产 `.go` 文件数 **≤ 20**（零豁免）；所有手写生产 `.go` 文件 **≤ 650 行**（零压行 AST 违规）。
 
@@ -32,7 +32,7 @@ Plume 现已全面切换为基于 Go 与 [MyGo](https://github.com/egoist/mygo) 
 | `internal/app/desktop/` | L3 桌面宿主 | 10 | `annotate`、`bridge/{.,web}`、`media`、`onboarding`、`overlays/{.,environment}`、`stage`（内建双会话分屏舞台与顶行渲染）、`updater`、`windows`（独立会话副窗与纯身份化 `PanelPopoutWindow`，仅持 `WindowID`、`PanelTabRef` 与 OS 窗口句柄，经窄回调与 `frame.Controller` 协同 `Detach`/`Dock`/`MountSeq` 跨窗移交） |
 | `internal/app/sidebar/` | L3 侧栏与市场 | 6 | `sessions` → `projects` → `rail/{.,meters}` + `extensions/{.,market}` |
 | `internal/app/chat/` | L3 对话引擎 | 8 | 无环 DAG：`filelink`、`modelmenu` → `markdown` → `tools` → `running` → `composer` → `transcript/{.,cards}` |
-| `internal/app/shell/` | L3 应用主壳 | 8 | 唯一全仓装配点：`shell`、`pluginui`（移除已退役的通用整页 `native_*` 渲染器与内置 `UIFiles` 资产，改为静态 `(PluginID, Slot, SlotID)` 绑定与 `ValidateBuiltinViewBindings` 双向核验、统一 `MountSeq`/`InstanceGeneration` 挂载表、宿主单次手势登记表、按目录版本与来源预编译的不可变槽位快照，以及仅服务外置已验证 staging 资产的隔离 HTML WebView 宿主，私有 `RWMutex` 锁外调 WebView/RPC，经窄 `Host` 契约直供五大业务域）、`screenhost`（跨线程有状态原生宿主服务，区别于无状态 L0 `infra/platform/screencap`）、`sessionctl`、`turnctl`、`turnhost/{.,marketops,sessionops}` |
+| `internal/app/shell/` | L3 应用主壳 | 15 | 唯一全仓组合根与宿主分层：`shell` 根包收敛为 12 个生产文件（仅保留启动/退出、构造/注入、主窗组合、`wire_builtin_views.go` 唯一 27 项内置原生视图静态注册与全局 LIFO 生命周期）；`pluginops/` 容器目录（无 Go 文件）下设 5 个零互引、零互斥锁的插件宿主叶子包（`capabilities` 纯后端/桌面/Steward 与单次提交 `Bind`、`actions` 动作路由/命令提及缓存/PR/图库/用量导出、`collab` 角色策略/父子协作/任务投影/`Scheduled` 定时调度、`ssh` 租约与复用 `pluginui.Manager` 的终端挂载、`web` `deskweb.Service`/单顶栏浏览器控制器/预览/元素检视轮询）；`appearancehost`（外观与壁纸缓存）；`pluginui/{.,nativeslots}`（静态 `(PluginID, Slot, SlotID)` 绑定与 `ValidateBuiltinViewBindings` 双向核验、统一 `MountSeq`/`InstanceGeneration` 挂载表、宿主单次手势登记表、不可变槽位快照、受管终端 PTY 读泵与外置隔离 HTML WebView 宿主，私有 `RWMutex` 锁外调 WebView/RPC）；`screenhost`（跨线程有状态原生采屏与热键服务）；`sessionctl`（会话导航/草稿/归档恢复/删除收尾/工作树异步）；`turnctl`（消息受理/队列/轮次/编辑器直调与 Diff 评论统一投递）；`turnhost/{.,marketops,sessionops}`（Agent 运行环境/工作目录准备与写库/媒体解析/只读面板快照） |
 | `scripts/ci/`、`.github/workflows/` | 工程治理 | — | 并发静态红线（含 Darwin/Linux/Windows 三端并发采集与 Tier A/B 两级默认拒绝依赖门禁 `check-imports.sh`、内置原生视图清旧与直接导入隔离门禁 `check_builtin_views.py`、`check-code-readability.sh`、`check-ui-composition.sh` 与 `check-backend-contracts.sh` 零豁免 B1–B7 双向棘轮）、`shell` 多进程分片、`race-changed.sh` 定向竞态与仓库外 SDK 反例 |
 
 ## 严格单向无环依赖边界（由 `scripts/ci/check-imports.sh` 机械强制）
@@ -40,8 +40,10 @@ Plume 现已全面切换为基于 Go 与 [MyGo](https://github.com/egoist/mygo) 
 ```text
 L3 入口与主壳装配：
 plume (main.go + automation_e2e.go)
-  └──→ internal/app/shell (唯一全仓装配点，严禁直引 plugin/host 或 pkg/pluginsdk)
-        ├──→ internal/app/shell/{pluginui,screenhost,sessionctl,turnctl,turnhost/{.,marketops,sessionops}}
+  └──→ internal/app/shell (唯一组合根，12 生产文件，严禁直引 plugin/host 或 pkg/pluginsdk)
+        ├──→ internal/app/shell/pluginops/{capabilities,actions,collab,ssh,web}
+        │         (5 个零互引、零互斥锁宿主叶子，容器目录无 Go 文件；17 条同域 DAG 边单向指向 pluginui/sessionctl/turnctl/turnhost{,/sessionops}，严禁反向引用根包)
+        ├──→ internal/app/shell/{appearancehost,pluginui/{.,nativeslots},screenhost,sessionctl,turnctl,turnhost/{.,marketops,sessionops}}
         ├──→ internal/app/{panel,settings,desktop,sidebar,chat}/*
         │         (五大垂直业务域彼此零横向 import，生产结构体零 state.App 持有，仅消费窄子状态与 *WindowScope/*PaneScope；跨域回调由 shell/wire*.go 装配到各域 Host)
         ├──→ internal/app/state/{.,anim,diagnostics,environment,extensions/{.,plugins,views/*},kit/*,prefs,workflow}
@@ -77,6 +79,7 @@ plume (main.go + automation_e2e.go)
 | 输入草稿 | `sessionctl.ApplyComposerDraft` 将空 ID 解析为活跃会话；`App.UpdateSessionDraft` 统一提交快照、同步窗口并通知。切换前 `SavePaneDraft`，重新绑定后 `RestorePaneDraft` | `DraftTarget` 区分会话和项目空白页，异步附件沿用发起时的目标。读取与追加优先主窗可见窗格，其次独立窗、已保存快照。附件和引文不共享切片。`/clear` 只清理来源会话。 |
 | 面板 | `panel/frame.Controller` 唯一掌管面板布局、生命周期（`ActivateScope`/`AdoptDraft`/`Open`/`Select`/`Close`/`Detach`/`Dock`/`DeleteSession`/`ReconcileCatalog`）与拖拽松手单点落盘；六大零互引原生叶子面板按 `TabRef.ID` 自治持有活资源并统一实现 `LeafPanel`；`desktop/windows` 的 `PanelPopoutWindow` 纯身份化，仅持 `WindowID`、`PanelTabRef` 与 OS 窗口句柄 | 运行期活句柄与持久化 `SavedPanelTab.RestoreBlob`/`ActiveKey` 彻底分离（`LoadPreferences` 读取边界一次性归一化历史扁平字段与 `ActiveIdx`）；`state.App.Panels` 与 `state/panel_views.go` 已物理退场；切换会话或隐藏经 `SetVisible(false)` 暂停轮询与媒体而不销毁后台终端，弹出/回停靠保持同一 `TabRef{ID, Key}` 并对跨窗契约面板递增 `MountSeq`，`*frame.Controller` 纳入 AST 并发所有权守护。 |
 | 删除 | 侧栏和设置页保留各自的写库时序，经 `shell/sessionctl` 统一清理 | 关闭独立窗和处理分屏事件后再释放草稿，归档不取消运行中的轮次。 |
+| 插件宿主与资源 | 组合根 `shell` 在发布内置目录前校验整批清单与视图，通过 `wirePluginRuntimeV2` 单次接线。具体运行态与资源分别由 `pluginops/{capabilities,actions,collab,ssh,web}`、`appearancehost`、`pluginui`、`screenhost` 各自唯一持有 | 重复调用 `wirePluginRuntimeV2` 先幂等摘除旧接线再注册新接线；启动或绑定中途失败按 LIFO 逆序回滚（`rollbackPluginUIManager`、`capabilities.Bind` 清理栈）；由 `newApp` 绑定唯一关停入口，依次关闭插件运行时、解除接线、关闭 UI 挂载管理器和设备宿主，重复关闭幂等。 |
 | 设置 | `App.OpenSettings` / `CloseSettings` 管理浮层互斥和信号，`settings/dialog` 管理分组生命周期 | 命令、插件详情和项目脚本入口仍由对应分组初始化。 |
 | 窗口与窗格浮层 | `App` 经 `MainWindow` / `EnsureWindow` / `DisposeWindow` 对称管理三类窗口（主窗 `main`、独立面板副窗、独立会话副窗）的 `WindowScope`，窗格经 `EnsurePane` / `DisposePane` 绑定持久 `PaneScope`/`ChatPane` | 窗口级 `CmdK`/`Confirms`/`Lightbox`/`EnvCard` 与窗格级 `ModelMenu`/补全/思考/权限/上下文弹层零重叠、各持独立细粒度信号；五大业务域生产结构体禁持具名/匿名 `state.App`，`*WindowScope`/`*PaneScope` 纳入 AST 并发所有权守护。 |
 

@@ -88,20 +88,29 @@ type submittedFieldSnapshot struct {
 type draftState struct {
 	id              draftIdentity
 	revision        uint64
+	subDialogID     string
 	fields          map[draftFieldKey]*draftField
 	dirtyRev        *ui.Signal[uint64]
 	validationError *ui.Signal[string]
 }
 
 func newDraftState(id draftIdentity, surf Surface) *draftState {
+	subID := ""
+	if surf.Document.SubDialog != nil {
+		subID = surf.Document.SubDialog.ID
+	}
 	d := &draftState{
 		id:              id,
 		revision:        surf.Revision,
+		subDialogID:     subID,
 		fields:          make(map[draftFieldKey]*draftField),
 		dirtyRev:        ui.NewSignal(uint64(0)),
 		validationError: ui.NewSignal(""),
 	}
 	initDraftNodes(d, surf.Document.Nodes)
+	if surf.Document.SubDialog != nil {
+		initDraftNodes(d, surf.Document.SubDialog.Nodes)
+	}
 	return d
 }
 
@@ -313,11 +322,22 @@ func (d *draftState) syncFromSurface(surf Surface) {
 		return
 	}
 	d.revision = surf.Revision
+	nextSubID := ""
+	if surf.Document.SubDialog != nil {
+		nextSubID = surf.Document.SubDialog.ID
+	}
+	if nextSubID != d.subDialogID {
+		d.subDialogID = nextSubID
+		d.clearAllErrors()
+	}
 	if d.fields == nil {
 		d.fields = make(map[draftFieldKey]*draftField)
 	}
 	seen := make(map[draftFieldKey]uischema.Node)
 	collectFieldNodes(surf.Document.Nodes, seen)
+	if surf.Document.SubDialog != nil {
+		collectFieldNodes(surf.Document.SubDialog.Nodes, seen)
+	}
 
 	dirtyChanged := false
 	for k, n := range seen {

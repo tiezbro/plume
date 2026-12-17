@@ -24,6 +24,94 @@ func (st *State) issueGestureToken(target Surface, actionID string) (string, err
 	return tok, nil
 }
 
+type actionScope uint8
+
+const (
+	actionScopeMain actionScope = iota
+	actionScopeSubDialog
+	actionScopeDismiss
+)
+
+// SubmitDismissAction 走独立取消通道派发模态窗/子弹窗关闭回调，绝不经过必填表单预校验。
+func (st *State) SubmitDismissAction(surf Surface, actionID string) error {
+	if st == nil || actionID == "" || surf.Owner == "" || surf.Document.ID == "" || surf.Generation == "" || surf.Revision == 0 {
+		return nil
+	}
+	target, err := st.matchSurfaceForRevision(surf)
+	if err != nil {
+		return err
+	}
+	ev := uischema.ActionEvent{
+		DocumentID: target.Document.ID,
+		Slot:       target.Document.Slot,
+		Revision:   target.Revision,
+		ActionID:   actionID,
+		Values:     map[string]json.RawMessage{},
+	}
+	if err := uischema.ValidateAction(target.Document, ev); err != nil {
+		return err
+	}
+	if st.onAction != nil {
+		return st.onAction(target.Owner, target.Generation, target.SurfaceID, target.SessionID, ev)
+	}
+	return nil
+}
+
+// SubmitFileDropResult 将宿主异步完成选图/拖放后的不透明结果经修订/代际核验通道回传插件。
+func (st *State) SubmitFileDropResult(surf Surface, actionID, status, imageRef, fileName, errMsg string) error {
+	if st == nil {
+		return fmt.Errorf("plugin surface state is nil")
+	}
+	target, err := st.matchSurfaceForRevision(surf)
+	if err != nil {
+		return err
+	}
+	if target.Document.Disabled {
+		return fmt.Errorf("plugin surface %s/%s is disabled", target.Owner, target.Document.ID)
+	}
+	vals := map[string]json.RawMessage{}
+	put := func(k, v string) error {
+		b, mErr := json.Marshal(v)
+		if mErr != nil {
+			return mErr
+		}
+		vals[k] = b
+		return nil
+	}
+	if err := put(uischema.FileDropFieldStatus, status); err != nil {
+		return err
+	}
+	if imageRef != "" {
+		if err := put(uischema.FileDropFieldImageRef, imageRef); err != nil {
+			return err
+		}
+	}
+	if fileName != "" {
+		if err := put(uischema.FileDropFieldFileName, fileName); err != nil {
+			return err
+		}
+	}
+	if errMsg != "" {
+		if err := put(uischema.FileDropFieldErrorMessage, errMsg); err != nil {
+			return err
+		}
+	}
+	ev := uischema.ActionEvent{
+		DocumentID: target.Document.ID,
+		Slot:       target.Document.Slot,
+		Revision:   target.Revision,
+		ActionID:   actionID,
+		Values:     vals,
+	}
+	if err := uischema.ValidateAction(target.Document, ev); err != nil {
+		return err
+	}
+	if st.onAction != nil {
+		return st.onAction(target.Owner, target.Generation, target.SurfaceID, target.SessionID, ev)
+	}
+	return nil
+}
+
 // SubmitActionForRevision 按绘制/按下时刻的完整表面快照身份与修订号核验并提交动作。
 // 若表面已替换、代际/表面标识/会话/修订失配、文档已禁用、手势签发失败或表单校验未通过，则拒绝派发回调。
 // 投递回调返回 nil 仅记录提交版本快照（submittedSeq），不直接清除草稿脏标记。
@@ -49,19 +137,27 @@ func (st *State) SubmitActionForRevision(surf Surface, mountID, actionID string)
 		return fmt.Errorf("plugin surface %s/%s is disabled", target.Owner, target.Document.ID)
 	}
 
-	requiresGesture, err := resolveActionTarget(target.Document, actionID)
+	requiresGesture, scope, err := resolveActionTarget(target.Document, actionID)
 	if err != nil {
 		return err
+	}
+	if scope == actionScopeDismiss {
+		return st.SubmitDismissAction(target, actionID)
+	}
+
+	scopeNodes := target.Document.Nodes
+	if scope == actionScopeSubDialog && target.Document.SubDialog != nil {
+		scopeNodes = target.Document.SubDialog.Nodes
 	}
 
 	draft := st.drafts[draftIdentityFor(target, mountID)]
 	values := make(map[string]json.RawMessage)
 	captured := make(map[draftFieldKey]submittedFieldSnapshot)
-	if err := collectDraftValues(target.Document.Nodes, draft, values, captured); err != nil {
+	if err := collectDraftValues(scopeNodes, draft, values, captured); err != nil {
 		return err
 	}
 
-	if err := prevalidateDraftValues(target.Document, draft, values); err != nil {
+	if err := prevalidateDraftNodes(scopeNodes, draft, values); err != nil {
 		return err
 	}
 
@@ -82,7 +178,7 @@ func (st *State) SubmitActionForRevision(surf Surface, mountID, actionID string)
 		GestureToken: gestureToken,
 	}
 	if err := uischema.ValidateAction(target.Document, ev); err != nil {
-		applyDraftValidationErrors(target.Document.Nodes, draft)
+		applyDraftValidationErrors(scopeNodes, draft)
 		return err
 	}
 	if draft != nil {
@@ -134,60 +230,113 @@ func (st *State) matchSurfaceForRevision(want Surface) (Surface, error) {
 	return Surface{}, fmt.Errorf("plugin surface %s/%s not found", want.Owner, want.Document.ID)
 }
 
-func resolveActionTarget(doc uischema.Document, actionID string) (requiresGesture bool, err error) {
-	buttons := make(map[string]uischema.Node)
-	autoSub := make(map[string]uischema.Node)
-	collectActionNodes(doc.Nodes, buttons, autoSub)
+type resolvedActionInfo struct {
+	disabled        bool
+	requiresGesture bool
+}
 
-	if btn, ok := buttons[actionID]; ok {
-		if btn.Disabled {
-			return false, fmt.Errorf("action button %q is disabled", actionID)
+func resolveActionTarget(doc uischema.Document, actionID string) (requiresGesture bool, scope actionScope, err error) {
+	if (doc.Modal != nil && doc.Modal.DismissActionID != "" && actionID == doc.Modal.DismissActionID) ||
+		(doc.SubDialog != nil && doc.SubDialog.DismissActionID != "" && actionID == doc.SubDialog.DismissActionID) {
+		return false, actionScopeDismiss, nil
+	}
+	if doc.SubDialog != nil {
+		subActions := make(map[string]resolvedActionInfo)
+		subAuto := make(map[string]uischema.Node)
+		collectActionNodes(doc.SubDialog.Nodes, subActions, subAuto)
+		if doc.SubDialog.SubmitActionID != "" {
+			subActions[doc.SubDialog.SubmitActionID] = resolvedActionInfo{requiresGesture: doc.SubDialog.RequiresGesture}
 		}
-		return btn.RequiresGesture, nil
+		if act, ok := subActions[actionID]; ok {
+			if act.disabled {
+				return false, actionScopeSubDialog, fmt.Errorf("action button %q is disabled", actionID)
+			}
+			return act.requiresGesture, actionScopeSubDialog, nil
+		}
+		if ctl, ok := subAuto[actionID]; ok {
+			if ctl.Disabled {
+				return false, actionScopeSubDialog, fmt.Errorf("action control %q is disabled", actionID)
+			}
+			return ctl.RequiresGesture, actionScopeSubDialog, nil
+		}
+	}
+
+	actions := make(map[string]resolvedActionInfo)
+	autoSub := make(map[string]uischema.Node)
+	collectActionNodes(doc.Nodes, actions, autoSub)
+	if doc.Footer != nil {
+		if doc.Footer.ClickActionID != "" {
+			actions[doc.Footer.ClickActionID] = resolvedActionInfo{}
+		}
+		if doc.Footer.HeaderActionID != "" {
+			actions[doc.Footer.HeaderActionID] = resolvedActionInfo{requiresGesture: doc.Footer.HeaderActionRequiresGesture}
+		}
+	}
+	if doc.Modal != nil && len(doc.Modal.HeaderActions) > 0 {
+		collectActionNodes(doc.Modal.HeaderActions, actions, autoSub)
+	}
+
+	if act, ok := actions[actionID]; ok {
+		if act.disabled {
+			return false, actionScopeMain, fmt.Errorf("action button %q is disabled", actionID)
+		}
+		return act.requiresGesture, actionScopeMain, nil
 	}
 	if ctl, ok := autoSub[actionID]; ok {
 		if ctl.Disabled {
-			return false, fmt.Errorf("action control %q is disabled", actionID)
+			return false, actionScopeMain, fmt.Errorf("action control %q is disabled", actionID)
 		}
-		return false, nil
+		return ctl.RequiresGesture, actionScopeMain, nil
 	}
-	if len(buttons) == 0 && len(autoSub) == 0 {
+	if len(actions) == 0 && len(autoSub) == 0 {
 		if doc.Slot == uischema.SlotStartPaneItem {
 			if doc.StartPaneItem != nil && doc.StartPaneItem.ActionID != "" && actionID == doc.StartPaneItem.ActionID {
-				return true, nil
+				return true, actionScopeMain, nil
 			}
 			if actionID == doc.ID {
-				return true, nil
+				return true, actionScopeMain, nil
 			}
-			return false, fmt.Errorf("unknown actionId %q", actionID)
+			return false, actionScopeMain, fmt.Errorf("unknown actionId %q", actionID)
 		}
 		if actionID == doc.ID {
-			return doc.Slot == uischema.SlotComposerItem && isIconOnlySurface(doc), nil
+			return doc.Slot == uischema.SlotComposerItem && isIconOnlySurface(doc), actionScopeMain, nil
 		}
 	}
-	return false, fmt.Errorf("unknown actionId %q", actionID)
+	return false, actionScopeMain, fmt.Errorf("unknown actionId %q", actionID)
 }
 
-func collectActionNodes(nodes []uischema.Node, buttons, autoSub map[string]uischema.Node) {
+func collectActionNodes(nodes []uischema.Node, actions map[string]resolvedActionInfo, autoSub map[string]uischema.Node) {
 	for _, n := range nodes {
 		switch n.Kind {
 		case uischema.NodeButton:
-			buttons[n.ID] = n
+			actions[n.ID] = resolvedActionInfo{disabled: n.Disabled, requiresGesture: n.RequiresGesture}
 		case uischema.NodeInput, uischema.NodeToggle, uischema.NodeSelect, uischema.NodeShortcut:
 			if n.SubmitOnChange {
 				autoSub[n.ID] = n
 			}
+		case uischema.NodeCardGrid:
+			if n.CardGrid != nil {
+				for _, it := range n.CardGrid.Items {
+					actions[it.ActionID] = resolvedActionInfo{requiresGesture: it.RequiresGesture}
+					for _, ca := range it.CornerActions {
+						actions[ca.ID] = resolvedActionInfo{requiresGesture: ca.RequiresGesture}
+					}
+				}
+				if n.CardGrid.AddCard != nil {
+					actions[n.CardGrid.AddCard.ID] = resolvedActionInfo{requiresGesture: n.CardGrid.AddCard.RequiresGesture}
+				}
+			}
 		}
 		if len(n.Children) > 0 {
-			collectActionNodes(n.Children, buttons, autoSub)
+			collectActionNodes(n.Children, actions, autoSub)
 		}
 	}
 }
 
-// prevalidateDraftValues 在申请一次性宿主手势令牌前校验必填项与有效选项，避免校验失败浪费限频手势。
-func prevalidateDraftValues(doc uischema.Document, draft *draftState, values map[string]json.RawMessage) error {
-	if err := validateNodeFieldValues(doc.Nodes, values); err != nil {
-		applyDraftValidationErrors(doc.Nodes, draft)
+// prevalidateDraftNodes 在申请一次性宿主手势令牌前校验当前作用域内的必填项与有效选项，避免校验失败浪费限频手势。
+func prevalidateDraftNodes(nodes []uischema.Node, draft *draftState, values map[string]json.RawMessage) error {
+	if err := validateNodeFieldValues(nodes, values); err != nil {
+		applyDraftValidationErrors(nodes, draft)
 		return err
 	}
 	return nil
@@ -208,6 +357,9 @@ func validateNodeFieldValues(nodes []uischema.Node, values map[string]json.RawMe
 			var val string
 			if err := json.Unmarshal(values[n.ID], &val); err != nil {
 				return fmt.Errorf("select %q requires string option id", n.ID)
+			}
+			if val == "" && n.Presentation != "" && !n.Required {
+				continue
 			}
 			valid := false
 			for _, opt := range n.Options {
@@ -260,6 +412,9 @@ func populateFieldErrors(nodes []uischema.Node, draft *draftState) {
 			cur := ""
 			if f := draft.fields[k]; f != nil && f.textSig != nil {
 				cur = f.textSig.Peek()
+			}
+			if cur == "" && n.Presentation != "" && !n.Required {
+				continue
 			}
 			valid := false
 			for _, opt := range n.Options {

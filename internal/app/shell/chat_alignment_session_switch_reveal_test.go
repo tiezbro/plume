@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func TestSwitchFromNewSessionNoFlicker(t *testing.T) {
 		h.tester.Resize(1508, 946)
 		h.notifyAll()
 		h.tester.Frame()
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 		now := time.Now().UnixMilli()
 		var msgs []llm.Message
@@ -190,7 +191,7 @@ func TestSwitchFromNewSessionNoFlicker(t *testing.T) {
 
 	t.Run("GitStatusCachedAcrossNewSession", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 		repo := initTempGitRepo(t)
 		if err := os.WriteFile(filepath.Join(repo, "dirty.txt"), []byte("changed\n"), 0o644); err != nil {
@@ -246,7 +247,7 @@ func TestSwitchFromNewSessionNoFlicker(t *testing.T) {
 		h.tester.Resize(1508, 946)
 		h.notifyAll()
 		h.tester.Frame()
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 		now := time.Now().UnixMilli()
 		s := seedTestSession(t, h, "冷会话", []llm.Message{
@@ -301,7 +302,7 @@ func TestReplyRevealAndTailHandoffNoVerticalJump(t *testing.T) {
 	seedOverflowSession := func(title string) (*harness, *state.SessionView, *state.ChatMessage, *state.ChatMessage) {
 		t.Helper()
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		base := time.Now().UnixMilli()
 		var msgs []llm.Message
 		for k := 0; k < 10; k++ {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,7 +51,7 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	t.Setenv(pluginapi.EnvPluginLocale, "zh-Hans")
 	h := newSplitE2EHarness(t)
 	_ = attachContractPluginsForCollabE2E(t, h)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = true
 
 	sshPageID := "ext:" + domainssh.PluginID + ":" + domainssh.RailPageID
@@ -60,7 +61,7 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	h.tester.SetLocale("zh-Hans")
 
 	foundSSHBuiltin := false
-	for _, item := range h.app.pluginCatalog(locales.In("zh-Hans")) {
+	for _, item := range h.app.actions.PluginCatalog(locales.In("zh-Hans")) {
 		if item.ID == domainssh.PluginID && item.Origin == "builtin" {
 			foundSSHBuiltin = true
 			break
@@ -105,10 +106,10 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	}
 	dumpSSHSidebarShot(t, h, "01_ssh_light_empty")
 
-	// 2. 经主壳特权 sshHost.Store() 写入多环境主机，验证 page_sidebar 分组树与 terminal_session 原生页同步渲染且零密码回显。
-	sshSvc := h.app.sshHost.Load()
+	// 2. 经主壳特权 ssh.Service().Store() 写入多环境主机，验证 page_sidebar 分组树与 terminal_session 原生页同步渲染且零密码回显。
+	sshSvc := h.app.ssh.Service()
 	if sshSvc == nil {
-		t.Fatal("主壳应已初始化特权 sshHost 服务")
+		t.Fatal("主壳应已初始化特权 ssh 服务")
 	}
 	seeds := []sshhost.HostInput{
 		{Name: "prod-gateway-01", Group: "生产集群", Address: "10.20.0.10", Port: 22, User: "ops", Password: "secret-gw-password", Tags: []string{"nginx", "edge"}},
@@ -125,7 +126,7 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	if err := h.tester.Click("刷新"); err != nil {
 		t.Fatalf("点击 SSH 侧栏刷新按钮失败: %v", err)
 	}
-	h.app.dispatchSSHHostEvent(sshhost.Lease{PluginID: domainssh.PluginID}, "refresh", map[string]any{"refresh": true})
+	h.app.pluginUIMgr.DispatchHostNativeViewEvent(sshPageID, domainssh.RailPageID, "refresh", json.RawMessage(`{"refresh":true}`))
 
 	baseWantTexts := []string{
 		"prod-gateway-01",
@@ -212,7 +213,7 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	pluginRT := attachContractPluginsForCollabE2E(t, h)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = true
 
 	prPageID := "ext:" + domainpr.PluginID + ":" + domainpr.RailPageID
@@ -403,21 +404,21 @@ func TestDeviceSSHHostPickLocalPathCallUIAndRaceSafety(t *testing.T) {
 			err  error
 		}
 		ch := make(chan pickRes, 1)
-		a.pickSSHLocalPathAsync(pid, directory, func(p string, err error) {
+		a.ssh.PickLocalPathAsync(pid, directory, func(p string, err error) {
 			ch <- pickRes{path: p, err: err}
 		})
 		r := <-ch
 		return r.path, r.err
 	}
 
-	// 0. sshHost 未初始化时不得惰性写入，直接返回错误并保持 a.sshHost.Load() == nil。
-	if p, err := pickSync(false); err == nil || p != "" || a.sshHost.Load() != nil {
-		t.Fatalf("sshHost 未初始化时 PickLocalFile 不得惰性创建，got path=%q err=%v sshHost=%v", p, err, a.sshHost.Load())
+	// 0. ssh 服务未初始化时不得惰性写入，直接返回错误并保持 a.ssh.Service() == nil。
+	if p, err := pickSync(false); err == nil || p != "" || a.ssh.Service() != nil {
+		t.Fatalf("ssh 服务未初始化时 PickLocalFile 不得惰性创建，got path=%q err=%v sshSvc=%v", p, err, a.ssh.Service())
 	}
 
-	svc := a.ensureSSHHost(dataDir)
+	svc := a.ssh.EnsureService(dataDir)
 	if svc == nil {
-		t.Fatal("ensureSSHHost 应返回非 nil 特权 SSH 宿主服务")
+		t.Fatal("ssh.EnsureService 应返回非 nil 特权 SSH 宿主服务")
 	}
 
 	tmpDir := t.TempDir()
@@ -485,8 +486,8 @@ func TestDeviceSSHHostPickLocalPathCallUIAndRaceSafety(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 16 {
-			if a.sshHost.Load() != svc {
-				t.Errorf("并发读取 a.sshHost.Load() 应始终返回同一单例")
+			if a.ssh.Service() != svc {
+				t.Errorf("并发读取 a.ssh.Service() 应始终返回同一单例")
 			}
 		}
 	}()

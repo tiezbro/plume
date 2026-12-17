@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
@@ -194,7 +194,7 @@ func buildPluginMotionBar(m locales.Messages, st *State) {
 	})
 }
 
-func buildPluginPresetChip(m locales.Messages, st *State, r ui.Reader[theme.Palette], ext skinstudio.ExternalMotionPreset) {
+func buildPluginPresetChip(m locales.Messages, st *State, r ui.Reader[theme.Palette], ext appearance.ExternalMotionPreset) {
 	isSel := func() bool {
 		snap := st.prefSig.Get()
 		return snap.Source == prefs.MotionPlugin && snap.PluginID == ext.PluginID && snap.SkinID == ext.SkinID

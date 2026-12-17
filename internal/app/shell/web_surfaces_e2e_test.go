@@ -28,6 +28,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskweb "plume/internal/app/desktop/bridge/web"
+	webops "plume/internal/app/shell/pluginops/web"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
@@ -444,8 +445,8 @@ func (d *e2eFakeWebDriver) Close()                                {}
 
 func attachWebSurfacesRuntime(t *testing.T, h *harness, drv *e2eFakeWebDriver) (*pluginruntime.Runtime, *deskweb.Service) {
 	t.Helper()
-	svc := h.app.ensureWebHostWithDriver(h.app.DataDir, drv)
-	t.Cleanup(func() { h.app.closeWebHost() })
+	svc := h.app.web.EnsureServiceWithDriver(drv)
+	t.Cleanup(func() { h.app.web.Close() })
 
 	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
 		return h.app.RT.Config().IsPluginEnabled(id, true)
@@ -458,13 +459,13 @@ func attachWebSurfacesRuntime(t *testing.T, h *harness, drv *e2eFakeWebDriver) (
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
-		t.Fatalf("initPluginUIManager 失败: %v", err)
-	}
-	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+	if err := h.app.bootstrapBuiltinPlugins(pluginRT, h.app.DataDir); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
-	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
+	unregV2, err := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 失败: %v", err)
+	}
 	t.Cleanup(unregV2)
 
 	h.applyUntil("web 纯契约内置插件就绪", func() bool {
@@ -572,14 +573,14 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	// 1. 协议防火墙与外链路由：危险协议 100% 拦断且绝不进入 OpenExternal；
 	//    PanelOpen==false 时默认外链必须自动展开右侧浏览器面板，且非活跃分屏会话 sid2 的本地 .html 必须按 sid2 与其 CWD 建标签。
 	for _, blocked := range []string{"javascript:alert(1)", "smb://host/share", `\\host\share\x.html`, "file:///tmp/demo.html"} {
-		if err := h.app.routeOpenURL(blocked, sid, true); err == nil {
+		if err := h.app.actions.OpenURL(blocked, sid, true); err == nil {
 			t.Fatalf("危险/本地协议 %q 必须被 routeOpenURL 拦截", blocked)
 		}
 	}
 	if len(extOpened) != 0 {
 		t.Fatalf("被拦截协议不得调用 OpenExternal，实际=%v", extOpened)
 	}
-	if err := h.app.routeOpenURL("https://ext-only.test/doc", sid, true); err != nil {
+	if err := h.app.actions.OpenURL("https://ext-only.test/doc", sid, true); err != nil {
 		t.Fatalf("forceExternal https 外链打开失败: %v", err)
 	}
 	if !slices.Equal(extOpened, []string{"https://ext-only.test/doc"}) {
@@ -588,7 +589,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("前置条件错误：routeOpenURL 接管前右侧面板应处于关闭状态")
 	}
-	if err := h.app.routeOpenURL("https://origin-a.test/home", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://origin-a.test/home", sid, false); err != nil {
 		t.Fatalf("默认内置浏览器路由失败: %v", err)
 	}
 	h.applyUntil("routeOpenURL 在 PanelOpen==false 时自动展开受控浏览器面板", func() bool {
@@ -614,7 +615,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 		t.Fatalf("SetCWD sess2 失败: %v", err)
 	}
 	sidTabsBefore := len(svc.BrowserManager().ListTabs(sid))
-	if err := h.app.routeOpenURL("split-guide.html", sess2.ID, false); err != nil {
+	if err := h.app.actions.OpenURL("split-guide.html", sess2.ID, false); err != nil {
 		t.Fatalf("非活跃分屏会话 sid2 本地 .html routeOpenURL 失败: %v", err)
 	}
 	sid2Tabs := svc.BrowserManager().ListTabs(sess2.ID)
@@ -626,7 +627,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	}
 
 	// 2. Omnibox 唤起受控浏览器面板，并经 ui.NewTester 渲染可见。
-	h.app.openBrowserOmnibox(sid, h.app.DataDir, "https://origin-a.test/home")
+	h.app.web.OpenBrowserOmnibox(sid, h.app.DataDir, "https://origin-a.test/home")
 	h.applyUntil("Omnibox 展开受控浏览器面板", func() bool {
 		_, ok := h.findPanelTab(state.PanelTabKind(browserPanelSurfID))
 		return h.app.panelCtrl.IsPanelOpen() &&
@@ -763,15 +764,15 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	dtBeforeSpoof, _, _, _ := activeFake.ControlCounts()
 	curBrowserSeq := max(uint64(1), h.app.pluginUIMgr.NativeViewMountSeq(browserPanelSurfID))
 	for _, spoofID := range []string{webpreview.PluginID, "unknown.untrusted"} {
-		h.app.handlePluginHTMLPublishEvent(spoofID, "inst-spoof-1", pluginapi.UIPublishBody{
+		h.app.actions.Publish(spoofID, "inst-spoof-1", pluginapi.UIPublishBody{
 			SurfaceID: browserPanelSurfID, MountSeq: curBrowserSeq, Event: "web_surface.approval_resolved",
 			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": "https://spoofed-" + spoofID + ".test", "kind": "navigation", "approved": true}),
 		})
-		h.app.handlePluginHTMLPublishEvent(spoofID, "inst-spoof-1", pluginapi.UIPublishBody{
+		h.app.actions.Publish(spoofID, "inst-spoof-1", pluginapi.UIPublishBody{
 			SurfaceID: browserPanelSurfID, MountSeq: curBrowserSeq, Event: "web_surface.stop_takeover",
 			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "reason": "spoof"}),
 		})
-		h.app.handlePluginHTMLPublishEvent(spoofID, "inst-spoof-1", pluginapi.UIPublishBody{
+		h.app.actions.Publish(spoofID, "inst-spoof-1", pluginapi.UIPublishBody{
 			SurfaceID: browserPanelSurfID, MountSeq: curBrowserSeq, Event: "web_surface.open_devtools",
 			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "tabId": activeInfo.ID}),
 		})
@@ -898,7 +899,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	if _, err := invokeWebSurfaceTestRPC(t, h, webpreview.PluginID, cardSurfID, sid, pluginapi.WebSurfaceRPCAction, moveArgs); err != nil {
 		t.Fatalf("对话卡片 move_to_panel 失败: %v", err)
 	}
-	h.app.openPreviewArtifact(sid, "demo-widget")
+	h.app.web.OpenPreviewArtifact(sid, "demo-widget")
 	h.applyUntil("交互预览面板创建并挂载活页面", func() bool {
 		_, ok := h.findPanelTab(state.PanelTabKind(previewPanelSurfID))
 		return ok &&
@@ -1094,8 +1095,8 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 	pluginRT, svc := attachWebSurfacesRuntime(t, h, drv)
 
 	// 前缀防御回归：若 defaultSlotID 已带 ext: 前缀不得双拼 ext:pid:ext:...。
-	if got := h.app.webPanelSurfaceID("unknown.plugin", "ext:unknown.plugin:panel"); got != "ext:unknown.plugin:panel" {
-		t.Fatalf("webPanelSurfaceID 不得双拼 ext: 前缀，got=%q", got)
+	if got := h.app.web.PanelSurfaceID("unknown.plugin", "ext:unknown.plugin:panel"); got != "ext:unknown.plugin:panel" {
+		t.Fatalf("PanelSurfaceID 不得双拼 ext: 前缀，got=%q", got)
 	}
 
 	sess := seedTestSession(t, h, "检视协程防泄漏会话", nil)
@@ -1104,39 +1105,56 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 	sid := sess.ID
 	browserPanelSurfID := "ext:" + webbrowser.PluginID + ":" + webbrowser.PanelSlotID
 
-	waitPollerEntry := func(label string) *webInspectPollerEntry {
+	type pollerSnap struct {
+		meta webops.WebInspectPollerMeta
+		done <-chan struct{}
+	}
+	waitPollerEntry := func(label string) pollerSnap {
 		t.Helper()
-		var got *webInspectPollerEntry
+		var got pollerSnap
 		h.applyUntil(label, func() bool {
-			v, ok := h.app.webInspectCancels.Load(sid)
+			meta, done, ok := h.app.web.InspectPollerSnapshot(sid)
 			if !ok {
 				return false
 			}
-			got, _ = v.(*webInspectPollerEntry)
-			return got != nil
+			got = pollerSnap{meta: meta, done: done}
+			return true
 		})
 		return got
 	}
-	assertPollerExited := func(label string, entry *webInspectPollerEntry) {
+	assertPollerExited := func(label string, entry pollerSnap) {
 		t.Helper()
 		select {
 		case <-entry.done:
 		case <-time.After(2 * time.Second):
 			t.Fatalf("%s：检视轮询协程未退出（存在 goroutine 泄漏）", label)
 		}
-		if _, still := h.app.webInspectCancels.Load(sid); still {
-			t.Fatalf("%s：webInspectCancels 未清空", label)
+		if _, _, still := h.app.web.InspectPollerSnapshot(sid); still {
+			t.Fatalf("%s：InspectPollerSnapshot 未清空", label)
 		}
 	}
 
+	// 打开链接可在首帧渲染前创建标签。等真实面板把宿主序号同步到当前挂载后再模拟用户操作。
+	waitPanel := func() {
+		t.Helper()
+		h.applyUntil("浏览器面板和 WebView 宿主挂载一致", func() bool {
+			h.tester.Frame()
+			_, generation, seq, _, active := h.app.pluginUIMgr.ActiveSurfaceIdentity(browserPanelSurfID)
+			lease := h.app.web.WebLease(webbrowser.PluginID)
+			gen, ok := pluginruntime.ParseInstanceGenTag(webbrowser.PluginID, generation)
+			return active && ok && gen == lease.InstanceGen && seq > 0 && svc.CurrentSurfaceMountSeq(lease, browserPanelSurfID) == seq
+		})
+	}
+
 	// 1. 开启元素检视后直接关闭标签页 -> 立即取消并退出轮询协程，webInspectCancels 清空。
-	if err := h.app.routeOpenURL("https://inspect-leak.test/p1", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://inspect-leak.test/p1", sid, false); err != nil {
 		t.Fatalf("routeOpenURL p1: %v", err)
 	}
 	tabs := svc.BrowserManager().ListTabs(sid)
 	if len(tabs) == 0 {
 		t.Fatal("期望创建 p1 标签页")
 	}
+	waitPanel()
 	toggleArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "toggle_inspect", ResourceID: tabs[0].ID, Params: map[string]string{"active": "true"},
 	})
@@ -1152,13 +1170,14 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 	assertPollerExited("关闭标签页后", entryClose)
 
 	// 2. 开启元素检视后插件实例停止（SetPluginEnabled(false) 触发 OnInstanceStopped + OnPluginDisabled）-> 轮询协程立即退出且 webInspectCancels 清空。
-	if err := h.app.routeOpenURL("https://inspect-leak.test/p2", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://inspect-leak.test/p2", sid, false); err != nil {
 		t.Fatalf("routeOpenURL p2: %v", err)
 	}
 	tabs2 := svc.BrowserManager().ListTabs(sid)
 	if len(tabs2) == 0 {
 		t.Fatal("期望创建 p2 标签页")
 	}
+	waitPanel()
 	toggleArgs2, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "toggle_inspect", ResourceID: tabs2[0].ID, Params: map[string]string{"active": "true"},
 	})
@@ -1176,7 +1195,7 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 	if err := pluginRT.SetPluginEnabled(context.Background(), webbrowser.PluginID, true); err != nil {
 		t.Fatalf("SetPluginEnabled(true): %v", err)
 	}
-	if err := h.app.routeOpenURL("https://inspect-leak.test/p1", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://inspect-leak.test/p1", sid, false); err != nil {
 		t.Fatalf("re-enabled routeOpenURL p1: %v", err)
 	}
 	var genOld uint64
@@ -1185,6 +1204,7 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 		return genOld > 0 && len(svc.BrowserManager().ListTabs(sid)) > 0
 	})
 	tabsOld := svc.BrowserManager().ListTabs(sid)
+	waitPanel()
 	toggleOld, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "toggle_inspect", ResourceID: tabsOld[0].ID, Params: map[string]string{"active": "true"},
 	})
@@ -1199,7 +1219,7 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 	}
 	assertPollerExited("genOld 实例重启停止后", entryOld)
 
-	if err := h.app.routeOpenURL("https://inspect-leak.test/p2", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://inspect-leak.test/p2", sid, false); err != nil {
 		t.Fatalf("genNew routeOpenURL p2: %v", err)
 	}
 	var genNew uint64
@@ -1211,6 +1231,7 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 		return genNew > genOld && active && ok && parsed == genNew && len(svc.BrowserManager().ListTabs(sid)) > 0
 	})
 	tabsNew := svc.BrowserManager().ListTabs(sid)
+	waitPanel()
 	toggleNew, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "toggle_inspect", ResourceID: tabsNew[0].ID, Params: map[string]string{"active": "true"},
 	})
@@ -1218,12 +1239,12 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 		t.Fatalf("toggle_inspect(genNew): %v", err)
 	}
 	entryNew := waitPollerEntry("genNew 检视轮询启动")
-	if entryNew.instanceGen != genNew {
-		t.Fatalf("genNew 检视轮询应绑定精确代际 %d，got=%d", genNew, entryNew.instanceGen)
+	if entryNew.meta.InstanceGen != genNew {
+		t.Fatalf("genNew 检视轮询应绑定精确代际 %d，got=%d", genNew, entryNew.meta.InstanceGen)
 	}
 
 	// 模拟旧实例 genOld 迟到停止通知在 genNew 打开新页面后才到达：绝不得杀掉 genNew 的检视、面板与标签页。
-	h.app.cancelWebInspectPollersByInstance(webbrowser.PluginID, genOld)
+	h.app.web.CancelInspectPollersByInstance(webbrowser.PluginID, genOld)
 	h.app.pluginUIMgr.ClearNativeMounts(webbrowser.PluginID, genOld, genNew)
 	svc.RevokeLease(deskweb.Lease{PluginID: webbrowser.PluginID, InstanceGen: genOld})
 	select {
@@ -1231,7 +1252,7 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 		t.Fatal("旧实例 genOld 迟到停止不得误杀 genNew 正在运行的检视轮询")
 	default:
 	}
-	if _, ok := h.app.webInspectCancels.Load(sid); !ok {
+	if _, _, ok := h.app.web.InspectPollerSnapshot(sid); !ok {
 		t.Fatal("旧实例 genOld 迟到停止后 genNew 的检视条目应继续保留")
 	}
 	if len(svc.BrowserManager().ListTabs(sid)) == 0 {
@@ -1343,7 +1364,7 @@ func TestWebSurfacesPoolCapsAnd120fpsChatScrollBudget(t *testing.T) {
 	}
 
 	// 3. 打开右侧活交互预览面板，在 1600x900 视口内对 220 条消息主对话流执行稳态预热与高频滚屏采样 >=60 帧（80 帧）。
-	h.app.openPreviewArtifact(sid, panelIDs[totalPanels-1])
+	h.app.web.OpenPreviewArtifact(sid, panelIDs[totalPanels-1])
 	h.applyUntil("右侧活预览面板就绪", func() bool {
 		_, ok := h.findPanelTab("ext:" + webpreview.PluginID + ":" + webpreview.PanelSlotID)
 		return h.app.panelCtrl.IsPanelOpen() && ok
@@ -1438,7 +1459,7 @@ func TestWebPublishStaleGenerationAndMountSeqRejected(t *testing.T) {
 	sid := sess.ID
 
 	browserPanelSurfID := "ext:" + webbrowser.PluginID + ":" + webbrowser.PanelSlotID
-	if err := h.app.routeOpenURL("https://origin-a.test/home", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://origin-a.test/home", sid, false); err != nil {
 		t.Fatalf("打开受控浏览器页失败: %v", err)
 	}
 	var activeGen string
@@ -1479,15 +1500,15 @@ func TestWebPublishStaleGenerationAndMountSeqRejected(t *testing.T) {
 		{name: "unmounted-surface", gen: activeGen, surfID: "ext:plume.browser:unmounted", seq: activeSeq, origin: "https://unmounted.test"},
 	}
 	for _, tc := range invalidCases {
-		h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, tc.gen, pluginapi.UIPublishBody{
+		h.app.actions.Publish(webbrowser.PluginID, tc.gen, pluginapi.UIPublishBody{
 			SurfaceID: tc.surfID, MountSeq: tc.seq, Event: "web_surface.approval_resolved",
 			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": tc.origin, "kind": "navigation", "approved": true}),
 		})
-		h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, tc.gen, pluginapi.UIPublishBody{
+		h.app.actions.Publish(webbrowser.PluginID, tc.gen, pluginapi.UIPublishBody{
 			SurfaceID: tc.surfID, MountSeq: tc.seq, Event: "web_surface.stop_takeover",
 			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "reason": tc.name}),
 		})
-		h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, tc.gen, pluginapi.UIPublishBody{
+		h.app.actions.Publish(webbrowser.PluginID, tc.gen, pluginapi.UIPublishBody{
 			SurfaceID: tc.surfID, MountSeq: tc.seq, Event: "web_surface.open_devtools",
 			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "tabId": tabs[0].ID}),
 		})
@@ -1506,11 +1527,11 @@ func TestWebPublishStaleGenerationAndMountSeqRejected(t *testing.T) {
 	}
 
 	// 合法活跃代际与精确 MountSeq 的事件应正常生效。
-	h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, activeGen, pluginapi.UIPublishBody{
+	h.app.actions.Publish(webbrowser.PluginID, activeGen, pluginapi.UIPublishBody{
 		SurfaceID: browserPanelSurfID, MountSeq: activeSeq, Event: "web_surface.approval_resolved",
 		Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": "https://valid-live.test", "kind": "navigation", "approved": true}),
 	})
-	h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, activeGen, pluginapi.UIPublishBody{
+	h.app.actions.Publish(webbrowser.PluginID, activeGen, pluginapi.UIPublishBody{
 		SurfaceID: browserPanelSurfID, MountSeq: activeSeq, Event: "web_surface.stop_takeover",
 		Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "reason": "valid_live"}),
 	})
@@ -1526,7 +1547,7 @@ func TestWebPublishStaleGenerationAndMountSeqRejected(t *testing.T) {
 	if err := pluginRT.Host().RestartPlugin(context.Background(), webbrowser.PluginID); err != nil {
 		t.Fatalf("RestartPlugin for hot reload: %v", err)
 	}
-	if err := h.app.routeOpenURL("https://origin-a.test/home", sid, false); err != nil {
+	if err := h.app.actions.OpenURL("https://origin-a.test/home", sid, false); err != nil {
 		t.Fatalf("重载后打开受控浏览器页失败: %v", err)
 	}
 	var nextGen string
@@ -1540,14 +1561,14 @@ func TestWebPublishStaleGenerationAndMountSeqRejected(t *testing.T) {
 		nextGen, nextSeq = gen, seq
 		return len(svc.BrowserManager().ListTabs(sid)) > 0
 	})
-	h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, activeGen, pluginapi.UIPublishBody{
+	h.app.actions.Publish(webbrowser.PluginID, activeGen, pluginapi.UIPublishBody{
 		SurfaceID: browserPanelSurfID, MountSeq: activeSeq, Event: "web_surface.approval_resolved",
 		Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": "https://late-gen1.test", "kind": "navigation", "approved": true}),
 	})
 	if svc.BrowserManager().IsOriginApproved(sid, "https://late-gen1.test") {
 		t.Fatal("快速重载后旧代际迟到 approval_resolved 不得写入 BrowserManager")
 	}
-	h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, nextGen, pluginapi.UIPublishBody{
+	h.app.actions.Publish(webbrowser.PluginID, nextGen, pluginapi.UIPublishBody{
 		SurfaceID: browserPanelSurfID, MountSeq: nextSeq, Event: "web_surface.approval_resolved",
 		Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": "https://live-gen2.test", "kind": "navigation", "approved": true}),
 	})

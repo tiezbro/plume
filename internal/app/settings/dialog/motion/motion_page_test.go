@@ -12,7 +12,7 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/uischema"
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -54,7 +54,7 @@ func TestMotionSettingsPagePresetsSliderDragAndWorkspacePreview(t *testing.T) {
 		ReadReduceMotion: func() string { return reduceMode },
 		SaveReduceMotion: func(mode string) { reduceMode = mode },
 		EffectiveReduced: func() bool { return reduceMode == "on" },
-		ReadSkinView:     func() skinstudio.View { return skinstudio.View{} },
+		ReadSkinView:     func() appearance.View { return appearance.View{} },
 		SetDraft:         func(d prefs.MotionDraftSnap) { lastDraft = d },
 		PushToast:        func(toast ui.Toast) { toasts = append(toasts, toast.Title) },
 	}
@@ -209,12 +209,20 @@ func TestMotionSettingsPagePluginSuggestionsAndBreakpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode paper: %v", err)
 	}
-	skins, err := skinstudio.ConvertPluginSkinManifest("vendor.paper", smPaper)
+	skins, err := appearance.ConvertPluginSkinManifest("vendor.paper", smPaper)
 	if err != nil {
 		t.Fatalf("convert paper: %v", err)
 	}
-	activeID := skins[0].ID
-	skinView := skinstudio.View{Skins: skins, ActiveID: &activeID}
+	activeSkin := skins[0].Skin.Clone()
+	skinView := appearance.View{
+		Active: appearance.ActiveState{
+			Source:        appearance.SourceStatic,
+			OwnerPluginID: "vendor.paper",
+			Revision:      1,
+			Skin:          &activeSkin,
+		},
+		StaticSkins: skins,
+	}
 
 	st := NewState()
 	stored := prefs.DefaultInteractionMotion()
@@ -224,7 +232,7 @@ func TestMotionSettingsPagePluginSuggestionsAndBreakpoints(t *testing.T) {
 	host := Host{
 		ReadPref:     func() prefs.InteractionMotionPref { return stored },
 		SavePref:     func(next prefs.InteractionMotionPref) { stored = next },
-		ReadSkinView: func() skinstudio.View { return skinView },
+		ReadSkinView: func() appearance.View { return skinView },
 	}
 
 	// 验证窄屏（360 DIP）+ 英文界面 + 插件建议芯片选用 + 调参脱离归属自定义。

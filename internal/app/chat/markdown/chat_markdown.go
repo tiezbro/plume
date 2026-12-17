@@ -15,7 +15,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/engines/markdown/diagram"
@@ -32,9 +32,9 @@ func (a *view) resolvedMarkdownProfile() markdownstyle.Profile {
 	if a == nil || a.prefs == nil {
 		return markdownstyle.DefaultProfile()
 	}
-	var sv skinstudio.View
-	if a.skinStudioView != nil {
-		sv = a.skinStudioView()
+	var sv appearance.View
+	if a.appearanceView != nil {
+		sv = a.appearanceView()
 	}
 	prof, _ := prefs.ResolveMarkdownStyleSnapshot(a.prefs.MarkdownStyleSnapshot(), sv)
 	return prof

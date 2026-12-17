@@ -216,6 +216,8 @@ const (
 	UISlotRailMeter          UISlotKind = "rail_meter"
 	UISlotPageSidebar        UISlotKind = "page_sidebar"
 	UISlotStartPaneItem      UISlotKind = "start_pane_item"
+	UISlotSidebarFooter      UISlotKind = "sidebar_footer_item"
+	UISlotModal              UISlotKind = "modal"
 )
 
 // ValidUISlotKind 报告 k 是否为合法的 v2 界面槽位类型。
@@ -228,7 +230,8 @@ func ValidUISlotKind(k UISlotKind) bool {
 		UISlotWelcomeLine, UISlotComposerHint, UISlotDeleteNote, UISlotSessionMenuItem,
 		UISlotQueueAction, UISlotQuoteAction, UISlotMentions, UISlotToolLine, UISlotSkin,
 		UISlotReplyTransform, UISlotLinkOpener, UISlotTerminalOpener, UISlotTerminalRunner,
-		UISlotNativeSettings, UISlotRailMeter, UISlotPageSidebar, UISlotStartPaneItem:
+		UISlotNativeSettings, UISlotRailMeter, UISlotPageSidebar, UISlotStartPaneItem,
+		UISlotSidebarFooter, UISlotModal:
 		return true
 	default:
 		return false
@@ -244,6 +247,7 @@ type UISlotDecl struct {
 	Presentation     UISlotPresentation `json:"presentation,omitempty"`
 	Icon             string             `json:"icon,omitempty"`
 	PageID           string             `json:"pageId,omitempty"`
+	ModalSlotID      string             `json:"modalSlotId,omitempty"`
 	Extensions       []string           `json:"extensions,omitempty"`
 	Languages        []string           `json:"languages,omitempty"`
 	Tools            []string           `json:"tools,omitempty"`

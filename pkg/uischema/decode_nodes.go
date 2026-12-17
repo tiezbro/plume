@@ -15,13 +15,16 @@ var nodeAllowedFields = map[NodeKind]map[string]bool{
 	NodeText:   {"kind": true, "text": true, "tone": true, "muted": true, "mono": true, "href": true, "tooltip": true},
 	NodeBadge:  {"kind": true, "text": true, "tone": true, "icon": true, "tooltip": true},
 	NodeButton: {"kind": true, "id": true, "label": true, "style": true, "icon": true, "tooltip": true, "disabled": true, "href": true, "requiresGesture": true},
-	NodeToggle: {"kind": true, "id": true, "label": true, "value": true, "required": true, "disabled": true, "tooltip": true, "submitOnChange": true},
+	NodeToggle: {"kind": true, "id": true, "label": true, "value": true, "required": true, "disabled": true, "tooltip": true, "submitOnChange": true, "requiresGesture": true},
 	NodeInput: {
 		"kind": true, "id": true, "label": true, "value": true,
 		"placeholder": true, "required": true, "disabled": true,
 		"multiline": true, "secret": true, "tooltip": true,
 	},
-	NodeSelect:   {"kind": true, "id": true, "label": true, "value": true, "options": true, "required": true, "disabled": true, "tooltip": true, "submitOnChange": true},
+	NodeSelect: {
+		"kind": true, "id": true, "label": true, "value": true, "options": true,
+		"presentation": true, "required": true, "disabled": true, "tooltip": true, "submitOnChange": true, "requiresGesture": true,
+	},
 	NodeShortcut: {"kind": true, "id": true, "label": true, "value": true, "placeholder": true, "tone": true, "disabled": true, "tooltip": true, "submitOnChange": true},
 	NodeRow:      {"kind": true, "gap": true, "align": true, "wrap": true, "children": true},
 	NodeStack:    {"kind": true, "gap": true, "align": true, "children": true},
@@ -29,6 +32,9 @@ var nodeAllowedFields = map[NodeKind]map[string]bool{
 	NodeCallout:  {"kind": true, "title": true, "text": true, "tone": true, "icon": true, "children": true},
 	NodeDivider:  {"kind": true, "label": true},
 	NodeKV:       {"kind": true, "key": true, "value": true, "tone": true, "mono": true, "icon": true, "href": true, "tooltip": true},
+	NodeCardGrid: {"kind": true, "cardGrid": true},
+	NodeImage:    {"kind": true, "image": true, "tooltip": true},
+	NodeFileDrop: {"kind": true, "fileDrop": true, "disabled": true, "tooltip": true},
 }
 
 func decodeNodeList(arr *strictjson.Node, depth int, st *nodeDecodeState) ([]Node, error) {
@@ -94,9 +100,53 @@ func decodeNode(n *strictjson.Node, depth int, st *nodeDecodeState) (Node, error
 		return decodeControlNode(n, nd)
 	case NodeRow, NodeStack, NodeCallout:
 		return decodeContainerNode(n, nd, depth, st)
+	case NodeCardGrid, NodeImage, NodeFileDrop:
+		return decodeAtomicNode(n, nd)
 	default:
 		return Node{}, fmt.Errorf("unsupported node kind %q", kind)
 	}
+}
+
+func decodeAtomicNode(n *strictjson.Node, nd Node) (Node, error) {
+	if err := decodeCommonStringProps(n, &nd); err != nil {
+		return Node{}, err
+	}
+	if err := decodeCommonBoolProps(n, &nd); err != nil {
+		return Node{}, err
+	}
+	switch nd.Kind {
+	case NodeCardGrid:
+		cgNode := n.Get("cardGrid")
+		if cgNode == nil {
+			return Node{}, fmt.Errorf("card_grid node requires \"cardGrid\"")
+		}
+		spec, err := decodeCardGridSpec(cgNode)
+		if err != nil {
+			return Node{}, fmt.Errorf("cardGrid: %w", err)
+		}
+		nd.CardGrid = spec
+	case NodeImage:
+		imNode := n.Get("image")
+		if imNode == nil {
+			return Node{}, fmt.Errorf("image node requires \"image\"")
+		}
+		spec, err := decodeImageSpec(imNode)
+		if err != nil {
+			return Node{}, fmt.Errorf("image: %w", err)
+		}
+		nd.Image = spec
+	case NodeFileDrop:
+		fdNode := n.Get("fileDrop")
+		if fdNode == nil {
+			return Node{}, fmt.Errorf("file_drop node requires \"fileDrop\"")
+		}
+		spec, err := decodeFileDropSpec(fdNode)
+		if err != nil {
+			return Node{}, fmt.Errorf("fileDrop: %w", err)
+		}
+		nd.FileDrop = spec
+	}
+	return nd, nil
 }
 
 func decodeDisplayNode(n *strictjson.Node, nd Node) (Node, error) {
@@ -142,14 +192,15 @@ func decodeDisplayNode(n *strictjson.Node, nd Node) (Node, error) {
 }
 
 func decodeControlNode(n *strictjson.Node, nd Node) (Node, error) {
-	if n.Get("id") == nil || n.Get("label") == nil {
-		return Node{}, fmt.Errorf("%s node requires \"id\" and \"label\"", nd.Kind)
-	}
 	if err := decodeCommonStringProps(n, &nd); err != nil {
 		return Node{}, err
 	}
 	if err := decodeCommonBoolProps(n, &nd); err != nil {
 		return Node{}, err
+	}
+	allowEmptySelectLabel := nd.Kind == NodeSelect && nd.Presentation != ""
+	if n.Get("id") == nil || (n.Get("label") == nil && !allowEmptySelectLabel) {
+		return Node{}, fmt.Errorf("%s node requires \"id\" and \"label\"", nd.Kind)
 	}
 	switch nd.Kind {
 	case NodeToggle:
@@ -175,13 +226,18 @@ func decodeControlNode(n *strictjson.Node, nd Node) (Node, error) {
 	case NodeSelect:
 		vn := n.Get("value")
 		if vn == nil {
-			return Node{}, fmt.Errorf("select node requires \"value\"")
+			if nd.Presentation != "" && !nd.Required {
+				nd.Value = ""
+			} else {
+				return Node{}, fmt.Errorf("select node requires \"value\"")
+			}
+		} else {
+			sv, err := vn.AsString()
+			if err != nil {
+				return Node{}, fmt.Errorf("select value must be string")
+			}
+			nd.Value = sv
 		}
-		sv, err := vn.AsString()
-		if err != nil {
-			return Node{}, fmt.Errorf("select value must be string")
-		}
-		nd.Value = sv
 		optNode := n.Get("options")
 		if optNode == nil {
 			return Node{}, fmt.Errorf("select node requires \"options\"")
@@ -282,6 +338,7 @@ func decodeCommonStringProps(n *strictjson.Node, nd *Node) error {
 		{"icon", &nd.Icon},
 		{"href", &nd.Href},
 		{"align", &nd.Align},
+		{"presentation", &nd.Presentation},
 	}
 	for _, p := range pairs {
 		if f := n.Get(p.key); f != nil {

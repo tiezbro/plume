@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -338,7 +339,7 @@ func TestWithoutMagpie(t *testing.T) {
 
 func TestSendFromWelcome(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Frame()
 	if !h.tester.HasText("模型 B") || h.app.Prefs.Model != "magpie/company/b" {
 		t.Errorf("应选上 Magpie 给的默认模型，偏好 %+v，画面上是 %q", h.app.Prefs, h.tester.Texts())
@@ -390,7 +391,7 @@ func TestSendFromWelcome(t *testing.T) {
 
 func TestStop(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Frame()
 	h.sendByEnter("写长一点")
 	h.applyUntil("会话建好", func() bool { return h.app.CurrentID != "" })
@@ -412,7 +413,7 @@ func TestStop(t *testing.T) {
 
 func TestRunningIndicatorLifecycle(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.tester.Frame()
 
 	h.sendByEnter("讲一下运行行")
@@ -487,11 +488,11 @@ func TestRunningIndicatorLifecycle(t *testing.T) {
 
 func TestGatewayModelChoice(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	chatmodelmenu.ChooseModel(&h.app.App, &h.app.chat.modelmenu, h.app.ModelIndexByID("magpie/company/a"))
 
 	// Magpie 没换默认模型时，重读网关不会把人选的盖回去。
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	if model, _ := h.app.ActiveModel(); model.ModelID != "company/a" {
 		t.Errorf("人选的模型被盖掉了：%q", model.ModelID)
 	}
@@ -499,11 +500,11 @@ func TestGatewayModelChoice(t *testing.T) {
 	changed := testGateway
 	changed.DefaultModel = "company/a"
 	changed.Models = changed.Models[:1]
-	h.app.setGateway(changed)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, changed)
 	if model, _ := h.app.ActiveModel(); model.ModelID != "company/a" || model.Window != "400K" {
 		t.Errorf("模型 %+v", model)
 	}
-	h.app.setGateway(magpie.Gateway{})
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, magpie.Gateway{})
 	if _, ok := h.app.ActiveModel(); ok {
 		t.Error("Magpie 断开后不应还有模型")
 	}

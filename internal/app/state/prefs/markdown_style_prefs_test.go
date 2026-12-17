@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/ui/tokens/markdownstyle"
 )
 
@@ -61,18 +61,31 @@ func TestMarkdownStyleLegacySeedAndPluginReconcile(t *testing.T) {
 	// 四来源解析与回退。
 	activeID := "ext:plug.a:s1:light"
 	tint := 7
-	sv := skinstudio.View{
-		ActiveID: &activeID,
-		Skins: []skinstudio.StudioSkin{
+	skin := appearance.ResolvedSkin{
+		ID:             activeID,
+		PluginID:       "plug.a",
+		ManifestSkinID: "s1",
+		Name:           "Paper",
+		Base:           "light",
+		Markdown: &appearance.MarkdownSuggestion{
+			Preset:        "codex",
+			InlineTintPct: &tint,
+		},
+	}
+	sv := appearance.View{
+		Active: appearance.ActiveState{
+			Source:        appearance.SourceStatic,
+			OwnerPluginID: "plug.a",
+			Skin:          &skin,
+		},
+		StaticSkins: []appearance.StaticSkin{
 			{
 				ID:             activeID,
 				PluginID:       "plug.a",
 				ManifestSkinID: "s1",
 				Name:           "Paper",
-				Markdown: &skinstudio.MarkdownSuggestion{
-					Preset:        "codex",
-					InlineTintPct: &tint,
-				},
+				Base:           "light",
+				Skin:           skin,
 			},
 		},
 	}
@@ -88,7 +101,7 @@ func TestMarkdownStyleLegacySeedAndPluginReconcile(t *testing.T) {
 		t.Fatalf("插件来源解析异常：meta=%+v prof=%+v", meta, prof.Params)
 	}
 	// 卸载 plug.a 后回退到 LocalSource (compact)。
-	if !p2.ReconcileMarkdownPluginOwner("plug.a", skinstudio.View{}) {
+	if !p2.ReconcileMarkdownPluginOwner("plug.a", appearance.View{}) {
 		t.Fatalf("卸载后应触发回退对账")
 	}
 	if p2.ResolvedMarkdownStyle().Source != MarkdownBuiltin || p2.ResolvedMarkdownStyle().Preset != markdownstyle.PresetCompact {

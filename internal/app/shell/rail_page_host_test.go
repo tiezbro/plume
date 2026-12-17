@@ -1,6 +1,7 @@
 package shell
 
 import (
+	setproviders "plume/internal/app/settings/providers"
 	"runtime"
 	"testing"
 	"time"
@@ -113,7 +114,7 @@ func mountRailPageHostFixture(t *testing.T, h *harness, pluginID, slotID, title 
 
 func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	plug := mountRailPageHostFixture(t, h, "plume.test-railpage-host", "scheduled", "定时任务")
 
 	now := time.Now().UnixMilli()
@@ -241,7 +242,7 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 
 func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	plug := mountRailPageHostFixture(t, h, "plume.test-railpage-lifecycle", "scheduled", "定时任务")
 
 	now := time.Now().UnixMilli()
@@ -259,7 +260,7 @@ func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	h.settle()
 
 	// 1. openSession 切到另一会话 s2 时自动清零 ActivePluginRailPage 并回到聊天。
-	h.app.openRailPage(plug.pageKey)
+	h.app.actions.OpenRailPage(plug.pageKey)
 	h.settle()
 	if !h.tester.HasText("RAIL-PAGE-BODY:" + plug.pageKey) {
 		t.Fatalf("前置应处于插件独立页，texts=%q", h.tester.Texts())
@@ -278,7 +279,7 @@ func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	}
 
 	// 2. openSession 重新打开当前同会话 s2 时也必须自动清零 ActivePluginRailPage 回到聊天。
-	h.app.openRailPage(plug.pageKey)
+	h.app.actions.OpenRailPage(plug.pageKey)
 	h.settle()
 	h.app.sessions.OpenSession(s2.ID)
 	h.settle()
@@ -287,7 +288,7 @@ func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	}
 
 	// 3. 插件热停用时自动清零 ActivePluginRailPage、移除活动栏入口并平滑回退聊天。
-	h.app.openRailPage(plug.pageKey)
+	h.app.actions.OpenRailPage(plug.pageKey)
 	h.settle()
 	if !h.tester.HasText("RAIL-PAGE-BODY:" + plug.pageKey) {
 		t.Fatal("前置应已渲染插件独立页")

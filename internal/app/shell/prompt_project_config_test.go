@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 
@@ -196,7 +197,7 @@ func TestPhase3AShowSessionSkipsSyntheticMessages(t *testing.T) {
 
 func TestPhase3ARevertToEmptyResetsPresetForkRetainsPersonaAndCacheSig(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	ctx := context.Background()
 
 	// 1. 准备两套不同身份预设，选中 "coding" 绑定到原会话 s1。

@@ -170,6 +170,8 @@ UISLOT_ENUM_MAP: dict[str, str] = {
     "UISlotRailMeter": "rail_meter",
     "UISlotPageSidebar": "page_sidebar",
     "UISlotStartPaneItem": "start_pane_item",
+    "UISlotSidebarFooter": "sidebar_footer_item",
+    "UISlotModal": "modal",
 }
 
 # views/ 严格禁止的 IO/系统标准库（允许纯计算标准库如 net/url、path/filepath 等）。

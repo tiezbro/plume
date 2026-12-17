@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
+	"plume/internal/app/shell/pluginops/capabilities"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
@@ -40,7 +42,7 @@ import (
 func setupPlan07AcceptanceHarness(t *testing.T) (*harness, *pluginruntime.Runtime) {
 	t.Helper()
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "on"
 
 	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
@@ -54,13 +56,13 @@ func setupPlan07AcceptanceHarness(t *testing.T) (*harness, *pluginruntime.Runtim
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
-		t.Fatalf("initPluginUIManager failed: %v", err)
-	}
-	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+	if err := h.app.bootstrapBuiltinPlugins(pluginRT, h.app.DataDir); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
 	}
-	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	unregV2, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unregV2)
 
 	h.tester.SetLocale("zh-Hans")
@@ -288,11 +290,11 @@ func TestPlan07ReviewCommandBriefCardPreviewAndStartPaneRouting(t *testing.T) {
 	if err := tt.Click("预览 intent.md"); err != nil {
 		t.Fatalf("点击审阅卡片「预览 intent.md」按钮失败: %v", err)
 	}
-	wantIntentPath := resolveExistingSymlinkPath(intentAbsPath)
+	wantIntentPath := capabilities.ResolveExistingSymlinkPath(intentAbsPath)
 	pumpHarnessAndTesterUntil(t, h, tt, "HostActionOpenPanel(file_preview) 打开 intent.md 预览", func() bool {
 		tab, ok := h.activePanelTab()
 		return h.app.panelCtrl.IsPanelOpen() && ok && tab.Kind == string(state.PanelPreview) &&
-			resolveExistingSymlinkPath(h.panelTabTooltip(tab)) == wantIntentPath
+			capabilities.ResolveExistingSymlinkPath(h.panelTabTooltip(tab)) == wantIntentPath
 	})
 	assertTesterDiagnosticsClean(t, tt)
 
@@ -327,7 +329,7 @@ func TestPlan07ReviewCommandBriefCardPreviewAndStartPaneRouting(t *testing.T) {
 	}
 	h.settle()
 	if tab, ok := h.activePanelTab(); !ok || tab.Kind != string(state.PanelPreview) ||
-		resolveExistingSymlinkPath(h.panelTabTooltip(tab)) != wantIntentPath {
+		capabilities.ResolveExistingSymlinkPath(h.panelTabTooltip(tab)) != wantIntentPath {
 		t.Fatalf("点击 startpane 审阅简报应路由打开 %q 预览，实际 tab=%+v", intentAbsPath, tab)
 	}
 

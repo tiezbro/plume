@@ -187,7 +187,10 @@ func TestSessionStatusObservationWaitingLifecycleAndInitialSnapshot(t *testing.T
 	t.Cleanup(func() { _ = pluginRT.Close(ctx) })
 	a.pluginRT.Store(pluginRT)
 
-	unwire := a.wirePluginRuntimeV2(pluginRT, store)
+	unwire, err := a.wirePluginRuntimeV2(pluginRT, store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unwire)
 
 	// 注册常驻观察插件 A 与按需未启动的观察插件 idle（验证绝不冷启）。
@@ -386,7 +389,10 @@ func TestObsSessionMarkSurfacePublishNotifiesSidebarSignal(t *testing.T) {
 	t.Cleanup(func() { _ = pluginRT.Close(ctx) })
 	a.pluginRT.Store(pluginRT)
 
-	unwire := a.wirePluginRuntimeV2(pluginRT, store)
+	unwire, err := a.wirePluginRuntimeV2(pluginRT, store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
+	}
 	t.Cleanup(unwire)
 
 	beforeSidebarRev := a.Signals.Signal(kit.DomainSidebar).Peek()

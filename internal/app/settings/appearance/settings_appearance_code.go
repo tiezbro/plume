@@ -11,7 +11,7 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
+	coreappearance "plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/molecules/form"
@@ -227,9 +227,9 @@ func (a *view) buildReadingEntryRow(m locales.Messages) {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(func() string {
 				snap := ss.MarkdownStyle.Get()
-				var sv skinstudio.View
-				if a.skinStudioView != nil {
-					sv = a.skinStudioView()
+				var sv coreappearance.View
+				if a.appearanceView != nil {
+					sv = a.appearanceView()
 				}
 				_, meta := prefs.ResolveMarkdownStyleSnapshot(snap, sv)
 				if meta.EffectiveSource == prefs.MarkdownCustom {

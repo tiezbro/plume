@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"sync"
 	"testing"
@@ -86,7 +87,7 @@ func initTempGitRepo(t *testing.T) string {
 
 func TestProjectsSidebarGroupingMultiFolderAndTerminalCWD(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	projA := filepath.Join(t.TempDir(), "alpha-repo")
 	extraDir := filepath.Join(t.TempDir(), "shared-lib")
@@ -189,7 +190,7 @@ func TestProjectsSidebarGroupingMultiFolderAndTerminalCWD(t *testing.T) {
 
 func TestProjectConfigTighteningAndPermissionModes(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	projDir := filepath.Join(t.TempDir(), "strict-proj")
 	if err := os.MkdirAll(filepath.Join(projDir, ".plume"), 0o755); err != nil {
@@ -242,7 +243,7 @@ func TestProjectConfigTighteningAndPermissionModes(t *testing.T) {
 
 func TestFileTreeAndFilePreviewPanels(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	projDir := filepath.Join(t.TempDir(), "files-proj")
 	if err := os.MkdirAll(filepath.Join(projDir, "pkg"), 0o755); err != nil {
@@ -339,7 +340,7 @@ func TestFileTreeAndFilePreviewPanels(t *testing.T) {
 
 func TestGitPanelInspectDiffStageAndCommit(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	repo := initTempGitRepo(t)
 	// 修改已跟踪文件 + 新增未跟踪文件。
@@ -425,7 +426,7 @@ func TestGitPanelInspectDiffStageAndCommit(t *testing.T) {
 
 func TestMultiStepToolGroupCardsApprovalAndPersistence(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	projDir := filepath.Join(t.TempDir(), "agent-proj")
 	if err := os.MkdirAll(projDir, 0o755); err != nil {
@@ -581,7 +582,7 @@ func TestMultiStepToolGroupCardsApprovalAndPersistence(t *testing.T) {
 
 func TestApprovalDenyAndCancelCleanup(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	projDir := filepath.Join(t.TempDir(), "deny-proj")
 	if err := os.MkdirAll(projDir, 0o755); err != nil {
@@ -676,7 +677,7 @@ func TestFormatGroupedInt(t *testing.T) {
 
 func TestComposerWorkspaceTrayProjectBranchAndChanges(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	// 极简单层输入框不再渲染顶部灰底工作区托盘条（「项目：聊天」/「打开项目文件」）。
@@ -745,7 +746,7 @@ func TestComposerWorkspaceTrayProjectBranchAndChanges(t *testing.T) {
 
 func TestComposerProjectPickerStartsNewSessionWithoutMovingCurrent(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	dirA := filepath.Join(t.TempDir(), "proj-alpha")
 	dirB := filepath.Join(t.TempDir(), "proj-beta")

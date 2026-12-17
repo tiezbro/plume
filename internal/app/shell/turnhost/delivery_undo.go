@@ -12,6 +12,7 @@ import (
 
 	chatfilelink "plume/internal/app/chat/filelink"
 	deskwin "plume/internal/app/desktop/windows"
+	panelpreview "plume/internal/app/panel/preview"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -20,6 +21,20 @@ import (
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
 )
+
+// SyncDeliveryReviewSummary 将异步水合或撤销刷新后的交付摘要同步回审核面板，并通知面板域重绘。
+func SyncDeliveryReviewSummary(
+	a *state.App,
+	previewHost *panelpreview.Host,
+	sessionID, turnKey string,
+	sum filechanges.Summary,
+	undoing bool,
+) {
+	panelpreview.SyncDeliveryReviewSummary(previewHost, sessionID, turnKey, sum, undoing)
+	if a != nil {
+		a.Signals.Notify(kit.DomainPanel)
+	}
+}
 
 // RequestDeliveryUndo 打开交付卡单文件或整轮撤销的二次确认弹窗。
 func RequestDeliveryUndo(a *state.App, sessionID, cwd, turnKey, singlePath string, changeIDs []string) {

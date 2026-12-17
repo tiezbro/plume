@@ -27,7 +27,7 @@ func (w *webViewPopoutWin) NewWebView(mygo.WebViewOptions) (*mygo.WebView, error
 
 func newCleanBridgeHost() *bridge.Host {
 	return &bridge.Host{
-		HasSkinStudioDialog:     func() bool { return false },
+		HasPluginModalOpen:      func() bool { return false },
 		HasMainGitDialog:        func() bool { return false },
 		HasSettingsChildOverlay: func() bool { return false },
 	}
@@ -145,7 +145,7 @@ func TestDockPanelWindowKeepsLiveTabAndPreservesDraftOwner(t *testing.T) {
 	h := &Host{
 		WindowChromeHost: WindowChromeHost{
 			Bridge: &bridge.Host{
-				HasSkinStudioDialog:     func() bool { return hasBlockingModal },
+				HasPluginModalOpen:      func() bool { return hasBlockingModal },
 				HasMainGitDialog:        func() bool { return false },
 				HasSettingsChildOverlay: func() bool { return false },
 			},

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"slices"
 	"strings"
 	"testing"
@@ -106,7 +107,7 @@ func seedSessionWithFileChange(t *testing.T, h *harness, cwd, relPath, beforeCon
 
 func TestDeliveryCardRenderAndReviewPanelOpen(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	cwd := t.TempDir()
 
 	_, view, absPath, _ := seedSessionWithFileChange(t, h, cwd, "cfg/app.toml", "mode = 'dev'\n", "mode = 'prod'\n")
@@ -171,7 +172,7 @@ func TestDeliveryCardRenderAndReviewPanelOpen(t *testing.T) {
 
 func TestDeliveryCardHiddenWhenNoNetFilesDespiteWarnings(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	cwd := t.TempDir()
 
 	sess, err := h.app.RT.Data.Store.Create(context.Background())
@@ -227,7 +228,7 @@ func TestDeliveryCardHiddenWhenNoNetFilesDespiteWarnings(t *testing.T) {
 func TestDeliveryCardVisualParityWithElectron(t *testing.T) {
 	outDir := strings.TrimSpace(os.Getenv("PLUME_DELIVERY_VISUAL_DIR"))
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.app.Prefs.Theme = string(mygo.ThemeLight)
 	h.tester.SetDark(false)
@@ -380,7 +381,7 @@ func TestDeliveryCardVisualParityWithElectron(t *testing.T) {
 func TestRevertWithFilesAllOrNothingAndRestore(t *testing.T) {
 	t.Run("blocked_external_edit_keeps_messages", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		cwd := t.TempDir()
 
 		_, view, absPath, _ := seedSessionWithFileChange(t, h, cwd, "main.go", "package main\n// v1\n", "package main\n// v2\n")
@@ -409,7 +410,7 @@ func TestRevertWithFilesAllOrNothingAndRestore(t *testing.T) {
 
 	t.Run("safe_revert_restores_disk_and_draft", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		cwd := t.TempDir()
 
 		sid, view, absPath, userSeq := seedSessionWithFileChange(t, h, cwd, "main.go", "package main\n// v1\n", "package main\n// v2\n")

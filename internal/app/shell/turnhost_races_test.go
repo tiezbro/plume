@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"sync"
 	"testing"
@@ -76,7 +77,7 @@ func writeProjectPermissionConfig(t *testing.T, dir, permMode string) {
 
 func TestConcurrentBackgroundTurnUsesTargetWorkspacePermission(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.PermissionMode = string(agent.PermissionAuto)
 
 	projA := t.TempDir()
@@ -135,7 +136,7 @@ func TestConcurrentBackgroundTurnUsesTargetWorkspacePermission(t *testing.T) {
 
 func TestPlanApprovalInBackgroundSessionDoesNotPolluteGlobalPermission(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.PermissionMode = string(agent.PermissionAsk)
 
 	projA := t.TempDir()
@@ -261,7 +262,7 @@ func TestPlanApprovalInBackgroundSessionDoesNotPolluteGlobalPermission(t *testin
 
 func TestSessionScopedActionsAndQueueEditIsolateActiveSession(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	ctx := context.Background()
 
 	sA, err := h.store.Create(ctx)
@@ -385,7 +386,7 @@ func TestSessionScopedActionsAndQueueEditIsolateActiveSession(t *testing.T) {
 
 func TestExecuteCompactForNonActiveSessionIgnoresActiveAttachments(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.NewModel = func(magpie.Gateway, string) agent.Model { return compactStubModel{} }
 	h.app.Models = []state.ComposerModel{
 		{Id: "magpie/m1", ProviderID: "magpie", ModelID: "m1", Name: "Model A", ContextTokens: 32_000},

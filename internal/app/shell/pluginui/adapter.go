@@ -14,6 +14,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
+	"plume/internal/app/shell/pluginui/nativeslots"
 	"plume/internal/app/state/environment"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/infra/locales"
@@ -34,7 +35,7 @@ var (
 		"server": icons.Server, "images": icons.Images, "rotate-ccw": icons.RotateCcw, "send": icons.Send, "arrow-up-right": icons.ArrowUpRight,
 		"eye": icons.Eye, "circle-alert": icons.CircleAlert, "check": icons.Check, "check-circle": icons.CheckCircle, "link": icons.Link2,
 		"bot": icons.Bot, "messages-square": icons.MessagesSquare, "git-pull-request": icons.GitPullRequest, "list-checks": icons.ListChecks,
-		"compass": icons.Compass,
+		"compass": icons.Compass, "palette": icons.Palette, "paintbrush": icons.Paintbrush, "sliders": icons.Sliders, "layers": icons.Layers,
 	}
 	envPositionMap = map[uischema.EnvPosition]environment.Place{
 		uischema.EnvPositionTop: environment.PlaceHead, uischema.EnvPositionBeforeTools: environment.PlaceVCS,
@@ -54,6 +55,8 @@ type ExternalUIAdapterConfig struct {
 	// RunAsyncUI 在异步 UI 运行态将 bg 卸载至受控后台协程，完成后将返回的 UI 回调投递回主线程；
 	// 返回 false 表示无头同步模式，调用方回退至同步内联执行。
 	RunAsyncUI func(bg func() func()) bool
+	// OpenModalFn 供 Cmd+K 通用打开任意声明了 modal 槽位的外部插件原生模态窗。
+	OpenModalFn func(pluginID, slotID string)
 }
 
 // ExternalUIAdapter 统一承接插件第一层隔离 HTML 视图与第二层原生轻槽位，经预编译槽位索引与窄 Host 契约接入桌面壳层。
@@ -68,11 +71,16 @@ type ExternalUIAdapter struct {
 	// 仅在 UI 主线程（含 PostUI 回调）读写，用于去重同标签在途关页探测并丢弃已关页的过期结果。
 	closeCheckSeq     uint64
 	pendingCloseCheck map[closeCheckKey]uint64
+	nativeSlots       *nativeslots.Controller
 }
 
 // NewExternalUIAdapter 构造插件双层 UI 预编译槽位适配器。
 func NewExternalUIAdapter(cfg ExternalUIAdapterConfig) *ExternalUIAdapter {
-	return &ExternalUIAdapter{cfg: cfg}
+	a := &ExternalUIAdapter{cfg: cfg}
+	if a.cfg.OpenModalFn == nil {
+		a.cfg.OpenModalFn = func(pluginID, slotID string) { a.OpenNativeModal(pluginID, slotID) }
+	}
+	return a
 }
 
 // InvalidateCatalogCache 主动清空目录快照、表面投影与按需挂载缓存，强制下次查询重建。
@@ -307,6 +315,9 @@ func (a *ExternalUIAdapter) CleanupPlugin(pluginID string, maxMountSeq uint64) b
 				a.promptNotif.Notify()
 			}
 		}
+	}
+	if clearedAll {
+		a.onNativePluginDisabled(pluginID)
 	}
 	a.InvalidateCatalogCache()
 	return clearedAll
@@ -587,4 +598,30 @@ func (a *ExternalUIAdapter) nativeSurfacesBySlot(slot uischema.SlotKind, pluginI
 
 func resolveSlotIcon(name string) *ui.SVG {
 	return cmp.Or(slotIconMap[strings.ToLower(strings.TrimSpace(name))], icons.Puzzle)
+}
+
+// FooterSlotEntries 返回已启用插件声明的 sidebar_footer_item 静态槽位清单副本（按 Order、PluginID、SlotID 稳定排序）。
+func (a *ExternalUIAdapter) FooterSlotEntries() []ExternalSlotEntry {
+	return a.slotsByKind(pluginapi.UISlotSidebarFooter, "")
+}
+
+// ModalSlotEntries 返回已启用插件声明的 modal 静态槽位清单副本（按 Order、PluginID、SlotID 稳定排序）。
+func (a *ExternalUIAdapter) ModalSlotEntries() []ExternalSlotEntry {
+	return a.slotsByKind(pluginapi.UISlotModal, "")
+}
+
+// EnsureDeclarativeSlotMounted 按需触发声明式轻槽位（如 sidebar_footer_item / modal）的异步 MountUI。
+func (a *ExternalUIAdapter) EnsureDeclarativeSlotMounted(pluginID, generation, slotID, surfaceID string, kind pluginapi.UISlotKind) {
+	if a == nil || a.cfg.Manager == nil {
+		return
+	}
+	a.cfg.Manager.EnsureNativeSlotMounted(pluginID, generation, slotID, surfaceID, kind)
+}
+
+// UnmountDeclarativeSlot 卸载声明式轻槽位并通知插件 UnmountUI，以便 onDemand 进程恢复 60s 空闲回收。
+func (a *ExternalUIAdapter) UnmountDeclarativeSlot(pluginID, surfaceID, reason string) {
+	if a == nil || a.cfg.Manager == nil {
+		return
+	}
+	a.cfg.Manager.UnmountNativeSlot(pluginID, surfaceID, reason)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskoverlays "plume/internal/app/desktop/overlays"
+	"plume/internal/app/shell/pluginops/collab"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
@@ -27,6 +28,7 @@ import (
 	"plume/internal/infra/locales"
 	scheduleddomain "plume/internal/plugin/builtin/scheduled"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/plugin/runtime/capext"
 	"plume/internal/ui/tokens/icons"
 )
 
@@ -92,11 +94,24 @@ func invokeScheduledRPCWithHarness(t *testing.T, h *harness, pluginRT *pluginrun
 
 func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	h := newSplitE2EHarness(t)
+	// 通过定时任务宿主注入点记录触发参数与会话 ID，避免真实网络/流式依赖。
+	var turnMu sync.Mutex
+	var launchedSID string
+	var launchedPrompt string
+	if err := h.app.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{}, func(view *state.SessionView, text string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+		turnMu.Lock()
+		launchedSID = view.Id
+		launchedPrompt = text
+		turnMu.Unlock()
+		return true
+	}); err != nil {
+		t.Fatalf("ConfigureScheduled 失败: %v", err)
+	}
 	pluginRT := attachContractPluginsForCollabE2E(t, h)
 	m := locales.In("zh-Hans")
 
 	// 1. 校验 14 个纯契约内置插件在唯一目录全量呈现。
-	cat := h.app.pluginCatalog(m)
+	cat := h.app.actions.PluginCatalog(m)
 	if len(cat) != 14 {
 		t.Fatalf("期望 14 个纯契约内置插件，实际=%d (%+v)", len(cat), cat)
 	}
@@ -134,21 +149,9 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	h.app.sessions.OpenSession(mainSess.ID)
 	waitSessionLoaded(t, h, mainSess.ID)
 
-	// 拦截 startTurnFn 记录触发参数与会话 ID，避免真实网络/流式依赖。
-	var turnMu sync.Mutex
-	var launchedSID string
-	var launchedPrompt string
-	h.app.startTurnFn = func(view *state.SessionView, text string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
-		turnMu.Lock()
-		launchedSID = view.Id
-		launchedPrompt = text
-		turnMu.Unlock()
-		return true
-	}
-
 	// 2. 通过顶栏「搜索」打开 Cmd+K 过滤并点击纯契约命令「定时任务」进入独立主舞台页面。
-	if !h.app.panels.frame.HasRailPage(scheduledRailPageKey) {
-		t.Fatalf("插件 UI 适配器缺少纯契约定时任务独立页 %q", scheduledRailPageKey)
+	if !h.app.panels.frame.HasRailPage(collab.ScheduledRailPageKey) {
+		t.Fatalf("插件 UI 适配器缺少纯契约定时任务独立页 %q", collab.ScheduledRailPageKey)
 	}
 	if err := h.tester.Click("搜索"); err != nil {
 		t.Fatalf("点击顶栏「搜索」失败: %v", err)
@@ -163,7 +166,7 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 		t.Fatalf("点击命令面板「定时任务」失败: %v", err)
 	}
 	h.applyUntil("通过纯契约命令打开定时任务独立页", func() bool {
-		return h.app.MainWindow().ActivePluginRailPage == scheduledRailPageKey
+		return h.app.MainWindow().ActivePluginRailPage == collab.ScheduledRailPageKey
 	})
 	h.settle()
 	if h.tester.HasText("主聊天唯一标识文本") {
@@ -186,7 +189,7 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	if err := json.Unmarshal(saveResp.Result, &saved); err != nil || saved.Task.ID == "" {
 		t.Fatalf("解析 scheduled.save 响应失败：err=%v raw=%s", err, string(saveResp.Result))
 	}
-	if got := len(h.app.scheduledSched.ListTasks()); got != 1 {
+	if got := len(h.app.collab.Scheduled().Scheduler().ListTasks()); got != 1 {
 		t.Fatalf("宿主调度器存储应立即有 1 条定时任务，实际=%d", got)
 	}
 
@@ -200,7 +203,7 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 		if sid == "" {
 			return false
 		}
-		tasks := h.app.scheduledSched.ListTasks()
+		tasks := h.app.collab.Scheduled().Scheduler().ListTasks()
 		return len(tasks) == 1 && tasks[0].LastSessionID == sid
 	})
 	h.settle()
@@ -228,10 +231,10 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 		t.Fatalf("按 Esc 应退出定时任务页并回到主聊天：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
-	h.app.OpenPluginRailPage(scheduledRailPageKey)
+	h.app.OpenPluginRailPage(collab.ScheduledRailPageKey)
 	h.app.Signals.Notify()
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduledRailPageKey {
+	if h.app.MainWindow().ActivePluginRailPage != collab.ScheduledRailPageKey {
 		t.Fatalf("OpenPluginRailPage 应重新打开定时任务页，got=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 	h.app.sessions.OpenSession(mainSess.ID)
@@ -247,7 +250,7 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	h.app.publishTurnFinished(sid, "failed")
 	h.settle()
 
-	if got := len(h.app.scheduledSched.UnseenFailures()); got != 1 {
+	if got := len(h.app.collab.Scheduled().Scheduler().UnseenFailures()); got != 1 {
 		t.Fatalf("失败后未查看失败数应为 1，实际=%d", got)
 	}
 	h.applyUntil("主输入框上方 SlotComposerAbove 渲染定时任务失败提醒条", func() bool {
@@ -282,10 +285,10 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	waitSessionLoaded(t, h, s1.ID)
 
 	// 打开定时任务独立页并验证亮暗双主题渲染零 panic。
-	h.app.OpenPluginRailPage(scheduledRailPageKey)
+	h.app.OpenPluginRailPage(collab.ScheduledRailPageKey)
 	h.app.Signals.Notify()
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduledRailPageKey {
+	if h.app.MainWindow().ActivePluginRailPage != collab.ScheduledRailPageKey {
 		t.Fatalf("前置应打开定时任务独立页：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
@@ -293,12 +296,12 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	h.app.Signals.Notify()
 	h.tester.SetDark(true)
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduledRailPageKey {
+	if h.app.MainWindow().ActivePluginRailPage != collab.ScheduledRailPageKey {
 		t.Fatalf("暗色主题下定时任务独立页应保持稳定渲染：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
 	// 预置一条未看失败的定时任务，用于验证热停用清零与热重启用即时恢复通知角标（DomainOverlays）。
-	savedFail, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+	savedFail, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 		Task: pluginapi.ScheduledTask{
 			Name: "热重启用徽标校验", Prompt: "ping", Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 60, Enabled: true,
 		},
@@ -306,10 +309,10 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("预置定时任务失败: %v", err)
 	}
-	if _, err := h.app.scheduledSched.RecordRunStarted(savedFail.Task.ID, s1.ID, ""); err != nil {
+	if _, err := h.app.collab.Scheduled().Scheduler().RecordRunStarted(savedFail.Task.ID, s1.ID, ""); err != nil {
 		t.Fatalf("记录定时任务启动失败: %v", err)
 	}
-	if _, matched, err := h.app.scheduledSched.OnTurnFinished(s1.ID, true, "hot-toggle failure"); err != nil || !matched {
+	if _, matched, err := h.app.collab.Scheduled().Scheduler().OnTurnFinished(s1.ID, true, "hot-toggle failure"); err != nil || !matched {
 		t.Fatalf("记录定时任务失败状态异常: matched=%v err=%v", matched, err)
 	}
 	if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread != 1 {
@@ -317,20 +320,20 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	}
 
 	// 热停用 plume.scheduled：宿主调度器必须停止，主舞台自动退出独立页回退聊天，活动栏入口立即消失。
-	if h.app.scheduledSched == nil || !h.app.scheduledSched.IsRunning() {
+	if h.app.collab.Scheduled().Scheduler() == nil || !h.app.collab.Scheduled().Scheduler().IsRunning() {
 		t.Fatal("热停用前宿主定时任务调度器应处于运行中")
 	}
-	if err := h.app.setPluginEnabled(scheduleddomain.PluginID, false); err != nil {
+	if err := h.app.actions.SetPluginEnabled(scheduleddomain.PluginID, false); err != nil {
 		t.Fatalf("热停用 %s 失败: %v", scheduleddomain.PluginID, err)
 	}
 	h.applyUntil("热停用后退出定时任务页并停止调度器", func() bool {
-		return !h.app.scheduledSched.IsRunning() && h.app.MainWindow().ActivePluginRailPage == ""
+		return !h.app.collab.Scheduled().Scheduler().IsRunning() && h.app.MainWindow().ActivePluginRailPage == ""
 	})
 	h.settle()
 	if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread != 0 {
 		t.Fatalf("热停用后通知角标应归零，实际=%d", unread)
 	}
-	if h.app.panels.frame.HasRailPage(scheduledRailPageKey) {
+	if h.app.panels.frame.HasRailPage(collab.ScheduledRailPageKey) {
 		t.Fatal("热停用后活动栏「定时任务」入口应立即消失")
 	}
 	if !h.tester.HasText("回退聊天内容标") {
@@ -339,14 +342,14 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 
 	// 重新热启用：应立即通知 DomainOverlays 恢复未看失败角标，并在浅色主题验证入口恢复。
 	overlayBefore := h.app.Signals.Signal(kit.DomainOverlays).Peek()
-	if err := h.app.setPluginEnabled(scheduleddomain.PluginID, true); err != nil {
+	if err := h.app.actions.SetPluginEnabled(scheduleddomain.PluginID, true); err != nil {
 		t.Fatalf("重新热启用 %s 失败: %v", scheduleddomain.PluginID, err)
 	}
 	h.applyUntil("重新热启用后调度器、DomainOverlays 通知与独立页入口恢复", func() bool {
-		return h.app.scheduledSched.IsRunning() &&
+		return h.app.collab.Scheduled().Scheduler().IsRunning() &&
 			h.app.Signals.Signal(kit.DomainOverlays).Peek() != overlayBefore &&
 			deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays) == 1 &&
-			h.app.panels.frame.HasRailPage(scheduledRailPageKey)
+			h.app.panels.frame.HasRailPage(collab.ScheduledRailPageKey)
 	})
 	h.app.Prefs.Theme = "light"
 	h.app.Signals.Notify()
@@ -372,7 +375,7 @@ func runScheduledNowWithHarness(t *testing.T, h *harness, taskID string) (plugin
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		task, err := h.app.scheduledSched.RunNow(ctx, taskID)
+		task, err := h.app.collab.Scheduled().Scheduler().RunNow(ctx, taskID)
 		ch <- runRes{task: task, err: err}
 	}()
 	var out runRes
@@ -392,22 +395,27 @@ func runScheduledNowWithHarness(t *testing.T, h *harness, taskID string) (plugin
 func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *testing.T) {
 	ctx := context.Background()
 
-	newEngineCaseHarness := func(t *testing.T) (*harness, string, *atomic.Int32) {
+	newEngineCaseHarness := func(t *testing.T) (*harness, string, *atomic.Int32, *collab.StartTurnFunc) {
 		t.Helper()
 		h := newSplitE2EHarness(t)
-		_ = attachContractPluginsForCollabE2E(t, h)
 		alphaDir := t.TempDir()
 		h.app.Projects = []project.Project{{ID: "proj-alpha", Name: "Alpha", Path: alphaDir}}
 		var started atomic.Int32
-		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+		var startTurnOverride collab.StartTurnFunc = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 			started.Add(1)
 			return true
 		}
-		return h, alphaDir, &started
+		if err := h.app.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{}, func(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) bool {
+			return startTurnOverride(view, text, imgs, isContinue, mdl, files...)
+		}); err != nil {
+			t.Fatalf("ConfigureScheduled: %v", err)
+		}
+		_ = attachContractPluginsForCollabE2E(t, h)
+		return h, alphaDir, &started, &startTurnOverride
 	}
 
 	t.Run("last_session_external_harness_removed", func(t *testing.T) {
-		h, alphaDir, started := newEngineCaseHarness(t)
+		h, alphaDir, started, _ := newEngineCaseHarness(t)
 		h.app.Models = []state.ComposerModel{
 			{Id: "codex/gpt-5.4", AgentID: "codex", ProviderID: "codex", ModelID: "gpt-5.4"},
 			{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"},
@@ -415,7 +423,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		h.app.ModelIdx = 0
 		h.app.Prefs.Model = ""
 
-		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		saved, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 			Task: pluginapi.ScheduledTask{
 				Name: "Codex Daily Audit", Prompt: "audit repo", ProjectID: "proj-alpha", CWD: alphaDir,
 				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
@@ -432,7 +440,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		if err != nil || firstSess.HarnessID != "codex" {
 			t.Fatalf("expected HarnessID=codex persisted on scheduled session, got %+v err=%v", firstSess, err)
 		}
-		if _, _, err := h.app.scheduledSched.OnTurnFinished(ran1.LastSessionID, false, ""); err != nil {
+		if _, _, err := h.app.collab.Scheduled().Scheduler().OnTurnFinished(ran1.LastSessionID, false, ""); err != nil {
 			t.Fatal(err)
 		}
 
@@ -447,19 +455,19 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		if started.Load() != 1 {
 			t.Fatalf("must never invoke StartTurn with fallback paid model, started=%d", started.Load())
 		}
-		after, ok := h.app.scheduledSched.Get(saved.Task.ID)
+		after, ok := h.app.collab.Scheduled().Scheduler().Get(saved.Task.ID)
 		if !ok || after.LastStatus != pluginapi.ScheduledTaskStatusFailed || !after.UnseenFailure || !strings.Contains(after.LastError, "codex") {
 			t.Fatalf("task must be recorded as failed with explicit LastError, got %+v", after)
 		}
 	})
 
 	t.Run("prefs_model_bound_to_removed_external_engine", func(t *testing.T) {
-		h, alphaDir, started := newEngineCaseHarness(t)
+		h, alphaDir, started, _ := newEngineCaseHarness(t)
 		h.app.Prefs.Model = "agy/claude-sonnet"
 		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
 		h.app.ModelIdx = 0
 
-		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		saved, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 			Task: pluginapi.ScheduledTask{
 				Name: "AGY Nightly Check", Prompt: "check build", ProjectID: "proj-alpha", CWD: alphaDir,
 				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 60, Enabled: true,
@@ -477,7 +485,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 	})
 
 	t.Run("last_session_model_only_binding_missing", func(t *testing.T) {
-		h, alphaDir, started := newEngineCaseHarness(t)
+		h, alphaDir, started, _ := newEngineCaseHarness(t)
 		prev, err := h.store.CreateWithOptions(ctx, session.CreateOptions{
 			ProjectID: "proj-alpha", CWD: alphaDir, Title: "Prev", Model: "codex/gpt-5.4",
 		})
@@ -488,7 +496,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
 		h.app.ModelIdx = 0
 
-		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		saved, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 			Task: pluginapi.ScheduledTask{
 				Name: "Model Bound Task", Prompt: "run", ProjectID: "proj-alpha", CWD: alphaDir,
 				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 60, Enabled: true,
@@ -497,10 +505,10 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := h.app.scheduledSched.RecordRunStarted(saved.Task.ID, prev.ID, ""); err != nil {
+		if _, err := h.app.collab.Scheduled().Scheduler().RecordRunStarted(saved.Task.ID, prev.ID, ""); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := h.app.scheduledSched.OnTurnFinished(prev.ID, false, ""); err != nil {
+		if _, _, err := h.app.collab.Scheduled().Scheduler().OnTurnFinished(prev.ID, false, ""); err != nil {
 			t.Fatal(err)
 		}
 
@@ -510,7 +518,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 	})
 
 	t.Run("task_agent_id_survives_last_session_cleanup", func(t *testing.T) {
-		h, alphaDir, started := newEngineCaseHarness(t)
+		h, alphaDir, started, _ := newEngineCaseHarness(t)
 		h.app.Models = []state.ComposerModel{
 			{Id: "codex/gpt-5.4", AgentID: "codex", ProviderID: "codex", ModelID: "gpt-5.4"},
 			{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"},
@@ -518,7 +526,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		h.app.ModelIdx = 0
 		h.app.Prefs.Model = ""
 
-		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		saved, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 			Task: pluginapi.ScheduledTask{
 				Name: "Persist AgentID Task", Prompt: "check", ProjectID: "proj-alpha", CWD: alphaDir,
 				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
@@ -531,17 +539,17 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		if err != nil || ran1.AgentID != "codex" {
 			t.Fatalf("expected AgentID=codex persisted on task struct, got task=%+v err=%v", ran1, err)
 		}
-		if _, _, err := h.app.scheduledSched.OnTurnFinished(ran1.LastSessionID, false, ""); err != nil {
+		if _, _, err := h.app.collab.Scheduled().Scheduler().OnTurnFinished(ran1.LastSessionID, false, ""); err != nil {
 			t.Fatal(err)
 		}
 		// 删除上次会话并经调度器清理 LastSessionID，确认 task.AgentID 独立保留。
 		if err := h.store.Delete(ctx, ran1.LastSessionID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := h.app.scheduledSched.OnSessionDeleted(ran1.LastSessionID); err != nil {
+		if _, err := h.app.collab.Scheduled().Scheduler().OnSessionDeleted(ran1.LastSessionID); err != nil {
 			t.Fatal(err)
 		}
-		cleaned, ok := h.app.scheduledSched.Get(saved.Task.ID)
+		cleaned, ok := h.app.collab.Scheduled().Scheduler().Get(saved.Task.ID)
 		if !ok || cleaned.LastSessionID != "" || cleaned.AgentID != "codex" {
 			t.Fatalf("OnSessionDeleted must clear LastSessionID while preserving task.AgentID, got %+v", cleaned)
 		}
@@ -554,7 +562,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 	})
 
 	t.Run("same_engine_model_switch_allowed_without_paid_fallback", func(t *testing.T) {
-		h, alphaDir, started := newEngineCaseHarness(t)
+		h, alphaDir, started, startTurnOverride := newEngineCaseHarness(t)
 		h.app.Models = []state.ComposerModel{
 			{Id: "codex/gpt-5.4", AgentID: "codex", ProviderID: "codex", ModelID: "gpt-5.4"},
 			{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"},
@@ -562,13 +570,13 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		h.app.ModelIdx = 0
 		h.app.Prefs.Model = ""
 		var picked []string
-		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) bool {
+		*startTurnOverride = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) bool {
 			started.Add(1)
 			picked = append(picked, m.Id)
 			return true
 		}
 
-		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		saved, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 			Task: pluginapi.ScheduledTask{
 				Name: "Codex Model Switch", Prompt: "audit", ProjectID: "proj-alpha", CWD: alphaDir,
 				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
@@ -581,7 +589,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		if err != nil || started.Load() != 1 {
 			t.Fatalf("first run failed: task=%+v err=%v", ran1, err)
 		}
-		if _, _, err := h.app.scheduledSched.OnTurnFinished(ran1.LastSessionID, false, ""); err != nil {
+		if _, _, err := h.app.collab.Scheduled().Scheduler().OnTurnFinished(ran1.LastSessionID, false, ""); err != nil {
 			t.Fatal(err)
 		}
 
@@ -600,12 +608,12 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 	})
 
 	t.Run("empty_model_catalog_returns_no_available_model", func(t *testing.T) {
-		h, alphaDir, started := newEngineCaseHarness(t)
+		h, alphaDir, started, _ := newEngineCaseHarness(t)
 		h.app.Models = nil
 		h.app.ModelIdx = 0
 		h.app.Prefs.Model = ""
 
-		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		saved, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 			Task: pluginapi.ScheduledTask{
 				Name: "Empty Models Task", Prompt: "check", ProjectID: "proj-alpha", CWD: alphaDir,
 				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 60, Enabled: true,
@@ -620,7 +628,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 	})
 
 	t.Run("multi_window_and_active_session_switch_do_not_interfere", func(t *testing.T) {
-		h, alphaDir, started := newEngineCaseHarness(t)
+		h, alphaDir, started, startTurnOverride := newEngineCaseHarness(t)
 		betaDir := t.TempDir()
 		h.app.Projects = append(h.app.Projects, project.Project{ID: "proj-beta", Name: "Beta", Path: betaDir})
 		h.app.Models = []state.ComposerModel{
@@ -634,7 +642,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 			gotModelID string
 			gotSID     string
 		)
-		h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) bool {
+		*startTurnOverride = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, m state.ComposerModel, _ ...llm.FileAttachment) bool {
 			started.Add(1)
 			mu.Lock()
 			gotModelID = m.Id
@@ -658,7 +666,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		h.app.ModelIdx = 1
 
 		// 定时任务显式绑定 proj-alpha 与 codex，触发后必须严格按任务绑定执行，不被主/副窗切换串味。
-		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		saved, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 			Task: pluginapi.ScheduledTask{
 				Name: "Alpha Codex Isolation", Prompt: "audit alpha", ProjectID: "proj-alpha", AgentID: "codex",
 				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
@@ -697,17 +705,19 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 	newFollowUpHarness := func(t *testing.T) (*harness, string, string, int64) {
 		t.Helper()
 		h := newSplitE2EHarness(t)
-		_ = attachContractPluginsForCollabE2E(t, h)
 		projDir := t.TempDir()
 		h.app.Projects = []project.Project{{ID: "proj-sched", Name: "Sched", Path: projDir}}
 		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
 		h.app.ModelIdx = 0
 		h.app.Prefs.Model = ""
-		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+		if err := h.app.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{}, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 			return true
+		}); err != nil {
+			t.Fatalf("ConfigureScheduled: %v", err)
 		}
+		_ = attachContractPluginsForCollabE2E(t, h)
 
-		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		saved, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 			Task: pluginapi.ScheduledTask{
 				Name: "会话隔离巡检", Prompt: "run check", ProjectID: "proj-sched", CWD: projDir,
 				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
@@ -729,7 +739,7 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 		h.app.publishTurnFinished(sid, "completed")
 		h.settle()
 
-		settled, ok := h.app.scheduledSched.Get(taskID)
+		settled, ok := h.app.collab.Scheduled().Scheduler().Get(taskID)
 		if !ok || settled.LastStatus != pluginapi.ScheduledTaskStatusDone || settled.LastError != "" ||
 			settled.LastRunAt != runAt || settled.UnseenFailure {
 			t.Fatalf("scheduled success should settle to done: ok=%v task=%+v", ok, settled)
@@ -745,12 +755,12 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 		h.app.publishTurnFinished(sid, "failed")
 		h.settle()
 
-		after, ok := h.app.scheduledSched.Get(taskID)
+		after, ok := h.app.collab.Scheduled().Scheduler().Get(taskID)
 		if !ok || after.LastStatus != pluginapi.ScheduledTaskStatusDone || after.LastError != "" ||
 			after.LastRunAt != runAt || after.UnseenFailure {
 			t.Fatalf("manual follow-up failure must not overwrite scheduled done record: got=%+v", after)
 		}
-		if got := len(h.app.scheduledSched.UnseenFailures()); got != 0 {
+		if got := len(h.app.collab.Scheduled().Scheduler().UnseenFailures()); got != 0 {
 			t.Fatalf("manual follow-up failure must not add unseen failures, got=%d", got)
 		}
 		if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread != 0 {
@@ -767,7 +777,7 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 		h.app.publishTurnFinished(sid, "failed")
 		h.settle()
 
-		failedSnap, ok := h.app.scheduledSched.Get(taskID)
+		failedSnap, ok := h.app.collab.Scheduled().Scheduler().Get(taskID)
 		if !ok || failedSnap.LastStatus != pluginapi.ScheduledTaskStatusFailed || failedSnap.LastError != "scheduled run timeout" ||
 			failedSnap.LastRunAt != runAt || !failedSnap.UnseenFailure {
 			t.Fatalf("scheduled failure should settle to failed with unseen alert: ok=%v task=%+v", ok, failedSnap)
@@ -777,7 +787,7 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 		h.app.publishTurnFinished(sid, "completed")
 		h.settle()
 
-		afterFollowUp, _ := h.app.scheduledSched.Get(taskID)
+		afterFollowUp, _ := h.app.collab.Scheduled().Scheduler().Get(taskID)
 		if afterFollowUp.LastStatus != pluginapi.ScheduledTaskStatusFailed || afterFollowUp.LastError != "scheduled run timeout" ||
 			afterFollowUp.LastRunAt != runAt || !afterFollowUp.UnseenFailure {
 			t.Fatalf("manual follow-up success must not overwrite scheduled failure or unseen flag: got=%+v", afterFollowUp)
@@ -788,8 +798,8 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 		waitSessionLoaded(t, h, sid)
 		h.settle()
 
-		afterOpen, _ := h.app.scheduledSched.Get(taskID)
-		if afterOpen.UnseenFailure || len(h.app.scheduledSched.UnseenFailures()) != 0 {
+		afterOpen, _ := h.app.collab.Scheduled().Scheduler().Get(taskID)
+		if afterOpen.UnseenFailure || len(h.app.collab.Scheduled().Scheduler().UnseenFailures()) != 0 {
 			t.Fatalf("opening failed scheduled session should mark unseen failure seen: got=%+v", afterOpen)
 		}
 		if afterOpen.LastStatus != pluginapi.ScheduledTaskStatusFailed || afterOpen.LastError != "scheduled run timeout" ||
@@ -801,7 +811,7 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 		h.app.publishTurnFinished(sid, "completed")
 		h.settle()
 
-		afterSecondFollowUp, _ := h.app.scheduledSched.Get(taskID)
+		afterSecondFollowUp, _ := h.app.collab.Scheduled().Scheduler().Get(taskID)
 		if afterSecondFollowUp.LastStatus != pluginapi.ScheduledTaskStatusFailed || afterSecondFollowUp.LastError != "scheduled run timeout" ||
 			afterSecondFollowUp.LastRunAt != runAt || afterSecondFollowUp.UnseenFailure {
 			t.Fatalf("follow-up after open must keep failure record intact: got=%+v", afterSecondFollowUp)
@@ -820,7 +830,7 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 		h.app.publishTurnFinished(sid, "failed")
 		h.settle()
 
-		settled, _ := h.app.scheduledSched.Get(taskID)
+		settled, _ := h.app.collab.Scheduled().Scheduler().Get(taskID)
 		if settled.LastStatus != pluginapi.ScheduledTaskStatusFailed || settled.LastError != "steered turn failure" ||
 			settled.LastRunAt != runAt || !settled.UnseenFailure {
 			t.Fatalf("scheduled turn must still settle once after PromoteHuman/FinishTurn: got=%+v", settled)
@@ -830,7 +840,7 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 		h.app.publishTurnFinished(sid, "completed")
 		h.settle()
 
-		afterFollowUp, _ := h.app.scheduledSched.Get(taskID)
+		afterFollowUp, _ := h.app.collab.Scheduled().Scheduler().Get(taskID)
 		if afterFollowUp.LastStatus != pluginapi.ScheduledTaskStatusFailed || afterFollowUp.LastError != "steered turn failure" ||
 			afterFollowUp.LastRunAt != runAt || !afterFollowUp.UnseenFailure {
 			t.Fatalf("follow-up after steered scheduled turn must not overwrite settled result: got=%+v", afterFollowUp)

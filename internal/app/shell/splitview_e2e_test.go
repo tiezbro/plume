@@ -4,6 +4,8 @@ package shell
 import (
 	"image/color"
 	"math"
+	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/appearancehost"
 	"runtime"
 	"slices"
 	"testing"
@@ -46,7 +48,7 @@ func openNamedTerminalTab(t *testing.T, h *harness, title string) statewf.PanelT
 func newSplitE2EHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "on"
 	h.tester.SetLocale("zh-Hans")
 	h.tester.Resize(1600, 900)
@@ -105,7 +107,7 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	if !h.app.Prefs.IsSplitViewEnabled() {
 		t.Fatal("内建双会话分屏应默认启用")
 	}
-	for _, ov := range h.app.pluginCatalog(m) {
+	for _, ov := range h.app.actions.PluginCatalog(m) {
 		if ov.ID == "plume.split-view" {
 			t.Fatal("plume.split-view 已迁出插件层，不应再出现在插件目录中")
 		}
@@ -468,13 +470,13 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	}
 	for _, rm := range []string{"on", "off"} {
 		h.app.Prefs.ReduceMotion = rm
-		h.app.setThemeSource(mygo.ThemeDark)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 		h.tester.SetDark(true)
 		for range 8 {
 			h.tester.Advance(40 * time.Millisecond)
 			h.tester.Frame()
 		}
-		h.app.setThemeSource(mygo.ThemeLight)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 		h.tester.SetDark(false)
 		for range 8 {
 			h.tester.Advance(40 * time.Millisecond)

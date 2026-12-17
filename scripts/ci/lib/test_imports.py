@@ -312,20 +312,18 @@ class TestTwoTierImportRules(unittest.TestCase):
             "plume/internal/app/panel/git",
             "plume/internal/app/panel/plan",
         )
-        skinstudio_leaf = "plume/internal/app/panel/skinstudio"
-        all_six_leaves = (*direct_leaves, skinstudio_leaf)
 
-        # 1. panel/frame 可单向组合 5 个直连页签叶子及其 frame/* 子包；shell 可装配全部 6 叶子与 panel/frame。
+        # 1. panel/frame 可单向组合 5 个直连页签叶子及其 frame/* 子包；shell 可装配全部 5 叶子与 panel/frame。
         for dst in (*direct_leaves, *frame_subs):
             with self.subTest(frame_positive=f"{frame_pkg} -> {dst}"):
                 self.assertEqual(ci.check_dependency_edge(frame_pkg, dst), [])
-        for dst in (frame_pkg, *all_six_leaves):
+        for dst in (frame_pkg, *direct_leaves):
             with self.subTest(shell_positive=f"shell -> {dst}"):
                 self.assertEqual(ci.check_dependency_edge("plume/internal/app/shell", dst), [])
 
-        # 2. 六个叶子面板包彼此严格零互引（30 条有向边全拒）。
-        for src in all_six_leaves:
-            for dst in all_six_leaves:
+        # 2. 五个叶子面板包彼此严格零互引（20 条有向边全拒）。
+        for src in direct_leaves:
+            for dst in direct_leaves:
                 if src == dst:
                     continue
                 with self.subTest(leaf_cross=f"{src} -> {dst}"):
@@ -333,22 +331,21 @@ class TestTwoTierImportRules(unittest.TestCase):
                     self.assertTrue(errs, f"期望拒绝叶子面板横向互引 {src} -> {dst}")
                     self.assertIn("禁止横向互引或反引框架", errs[0])
 
-        # 3. 六个叶子面板严禁反引 panel/frame 或 frame/*；frame/* 子包同样禁止反引框架、互引或直引叶子。
-        for leaf in all_six_leaves:
+        # 3. 五个叶子面板严禁反引 panel/frame 或 frame/*；frame/* 子包同样禁止反引框架、互引或直引叶子。
+        for leaf in direct_leaves:
             for dst in (frame_pkg, *frame_subs):
                 with self.subTest(leaf_reverse=f"{leaf} -> {dst}"):
                     errs = ci.check_dependency_edge(leaf, dst)
                     self.assertTrue(errs, f"期望拒绝叶子反引框架 {leaf} -> {dst}")
                     self.assertIn("禁止横向互引或反引框架", errs[0])
         for sub in frame_subs:
-            for dst in (frame_pkg, *all_six_leaves, *(s for s in frame_subs if s != sub)):
+            for dst in (frame_pkg, *direct_leaves, *(s for s in frame_subs if s != sub)):
                 with self.subTest(sub_forbidden=f"{sub} -> {dst}"):
                     errs = ci.check_dependency_edge(sub, dst)
                     self.assertTrue(errs, f"期望拒绝 frame 子包越界边 {sub} -> {dst}")
 
-        # 4. 保持只降不升：panel/frame 未放宽直引 skinstudio（由 shell 经 LeafPanel 注入），且 panel 域禁横引其他业务域。
-        self.assertTrue(ci.check_dependency_edge(frame_pkg, skinstudio_leaf))
-        for src in (frame_pkg, *all_six_leaves):
+        # 4. 保持只降不升：panel 域禁横引其他业务域。
+        for src in (frame_pkg, *direct_leaves):
             for other_dom in (
                 "plume/internal/app/chat/composer",
                 "plume/internal/app/desktop/windows",
@@ -834,6 +831,117 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
             self.assertEqual(rc_bad, 1)
             self.assertIn("[windows]", buf_err.getvalue())
             self.assertIn("esbuild", buf_err.getvalue())
+
+    def test_pluginops_dag_and_cross_domain_boundaries(self):
+        # G002: 17 条正向新增同域边（L001-L017）逐条通过。
+        self.assertEqual(len(ci.PLUGINOPS_REQUIRED_EDGES), 17)
+        for src, dst in ci.PLUGINOPS_REQUIRED_EDGES:
+            with self.subTest(positive_edge=f"{src} -> {dst}"):
+                self.assertEqual(ci.check_dependency_edge(src, dst), [])
+
+        # G003: 五个叶子两两互引（20 条边）全部被拒。
+        leaves = sorted(ci.PLUGINOPS_LEAF_PKGS)
+        self.assertEqual(len(leaves), 5)
+        for src in leaves:
+            for dst in leaves:
+                if src == dst:
+                    continue
+                with self.subTest(leaf_mutual=f"{src} -> {dst}"):
+                    errs = ci.check_dependency_edge(src, dst)
+                    self.assertTrue(errs, f"期望拒绝叶子互引 {src} -> {dst}")
+
+        # G004: 反向依赖、根包回引、未登记同域边、容器含 Go 文件、第六叶子与跨域越界全部被拒。
+        reverse_and_back = [
+            ("plume/internal/app/shell/turnhost", "plume/internal/app/shell/pluginops/capabilities"),
+            ("plume/internal/app/shell/turnhost/sessionops", "plume/internal/app/shell/pluginops/capabilities"),
+            ("plume/internal/app/shell/pluginui", "plume/internal/app/shell/pluginops/actions"),
+            ("plume/internal/app/shell/pluginui", "plume/internal/app/shell/pluginops/ssh"),
+            ("plume/internal/app/shell/pluginui", "plume/internal/app/shell/pluginops/web"),
+            ("plume/internal/app/shell/sessionctl", "plume/internal/app/shell/pluginops/collab"),
+            ("plume/internal/app/shell/turnctl", "plume/internal/app/shell/pluginops/collab"),
+            ("plume/internal/app/panel/git", "plume/internal/app/shell/pluginops/actions"),
+            ("plume/internal/app/state", "plume/internal/app/shell/pluginops/capabilities"),
+            # 根包回引
+            ("plume/internal/app/shell/pluginops/capabilities", "plume/internal/app/shell"),
+            ("plume/internal/app/shell/pluginops/actions", "plume/internal/app/shell"),
+            ("plume/internal/app/shell/pluginops/collab", "plume/internal/app/shell"),
+            ("plume/internal/app/shell/pluginops/ssh", "plume/internal/app/shell"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/app/shell"),
+            # 未登记同域边
+            ("plume/internal/app/shell/pluginops/capabilities", "plume/internal/app/shell/pluginui"),
+            ("plume/internal/app/shell/pluginops/capabilities", "plume/internal/app/shell/sessionctl"),
+            ("plume/internal/app/shell/pluginops/capabilities", "plume/internal/app/shell/turnctl"),
+            ("plume/internal/app/shell/pluginops/actions", "plume/internal/app/shell/sessionctl"),
+            ("plume/internal/app/shell/pluginops/actions", "plume/internal/app/shell/turnctl"),
+            ("plume/internal/app/shell/pluginops/collab", "plume/internal/app/shell/pluginui"),
+            ("plume/internal/app/shell/pluginops/ssh", "plume/internal/app/shell/turnhost"),
+            ("plume/internal/app/shell/pluginops/ssh", "plume/internal/app/shell/sessionctl"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/app/shell/turnctl"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/app/shell/sessionctl"),
+            # 五叶子最小跨域越界反例
+            ("plume/internal/app/shell/pluginops/capabilities", "plume/internal/app/panel/git"),
+            ("plume/internal/app/shell/pluginops/capabilities", "plume/internal/app/desktop/windows"),
+            ("plume/internal/app/shell/pluginops/capabilities", "plume/internal/app/settings/providers"),
+            ("plume/internal/app/shell/pluginops/actions", "plume/internal/app/chat/composer"),
+            ("plume/internal/app/shell/pluginops/actions", "plume/internal/app/panel/frame"),
+            ("plume/internal/app/shell/pluginops/actions", "plume/internal/app/settings/dialog"),
+            ("plume/internal/app/shell/pluginops/actions", "plume/internal/app/sidebar/rail"),
+            ("plume/internal/app/shell/pluginops/actions", "plume/internal/app/desktop/windows"),
+            ("plume/internal/app/shell/pluginops/collab", "plume/internal/app/desktop/windows"),
+            ("plume/internal/app/shell/pluginops/collab", "plume/internal/app/panel/frame"),
+            ("plume/internal/app/shell/pluginops/collab", "plume/internal/app/settings/dialog"),
+            ("plume/internal/app/shell/pluginops/collab", "plume/internal/app/chat/composer"),
+            ("plume/internal/app/shell/pluginops/ssh", "plume/internal/app/chat/transcript"),
+            ("plume/internal/app/shell/pluginops/ssh", "plume/internal/app/desktop/windows"),
+            ("plume/internal/app/shell/pluginops/ssh", "plume/internal/app/panel/terminal"),
+            ("plume/internal/app/shell/pluginops/ssh", "plume/internal/plugin/builtin/web/browser"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/app/chat/tools"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/app/panel/frame"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/app/settings/dialog"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/app/sidebar/sessions"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/app/desktop/windows"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/plugin/builtin/ops/ssh"),
+            # 容器包与未登记第六叶子
+            ("plume/internal/app/shell/pluginops", "plume/internal/infra/locales"),
+            ("plume/internal/app/shell", "plume/internal/app/shell/pluginops"),
+            ("plume/internal/app/shell/pluginops/extra", "plume/internal/infra/locales"),
+            ("plume/internal/app/shell", "plume/internal/app/shell/pluginops/extra"),
+        ]
+        for src, dst in reverse_and_back:
+            with self.subTest(forbidden_edge=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertTrue(errs, f"期望拒绝越界边 {src} -> {dst}")
+
+        # 合法跨域边正例
+        cross_positive = [
+            ("plume/internal/app/shell/pluginops/capabilities", "plume/internal/app/state"),
+            ("plume/internal/app/shell/pluginops/actions", "plume/internal/app/desktop/media"),
+            ("plume/internal/app/shell/pluginops/collab", "plume/internal/app/chat/transcript"),
+            ("plume/internal/app/shell/pluginops/ssh", "plume/internal/plugin/builtin/ops/ssh"),
+            ("plume/internal/app/shell/pluginops/web", "plume/internal/app/desktop/bridge/web"),
+        ]
+        for src, dst in cross_positive:
+            with self.subTest(cross_positive=f"{src} -> {dst}"):
+                self.assertEqual(ci.check_dependency_edge(src, dst), [])
+
+        # 三平台并集不变量：全部 5 叶子 + 17 条边齐全通过；缺边、容器含 Go 文件、第六叶子均失败。
+        full_seen = {"plume/internal/app/shell", *ci.PLUGINOPS_LEAF_PKGS}
+        full_union: dict[str, set[str]] = {}
+        for src, dst in ci.PLUGINOPS_REQUIRED_EDGES:
+            full_union.setdefault(src, set()).add(dst)
+        errs_ok, _ = ci.check_pluginops_union_invariants(full_seen, full_union, require_wired=True)
+        self.assertEqual(errs_ok, [])
+
+        errs_container, _ = ci.check_pluginops_union_invariants(full_seen | {ci.PLUGINOPS_PREFIX}, full_union, require_wired=True)
+        self.assertTrue(errs_container)
+
+        errs_extra, _ = ci.check_pluginops_union_invariants(full_seen | {"plume/internal/app/shell/pluginops/sixth"}, full_union, require_wired=True)
+        self.assertTrue(errs_extra)
+
+        missing_edge_union = {k: set(v) for k, v in full_union.items()}
+        missing_edge_union["plume/internal/app/shell/pluginops/ssh"].discard("plume/internal/app/shell/pluginui")
+        errs_unused, _ = ci.check_pluginops_union_invariants(full_seen, missing_edge_union, require_wired=True)
+        self.assertTrue(errs_unused)
 
 
 def run_cli() -> int:

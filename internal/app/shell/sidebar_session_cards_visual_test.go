@@ -30,13 +30,13 @@ func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
-		t.Fatalf("initPluginUIManager 失败: %v", err)
-	}
-	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+	if err := h.app.bootstrapBuiltinPlugins(pluginRT, h.app.DataDir); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
-	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
+	unregV2, err := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 失败: %v", err)
+	}
 	t.Cleanup(unregV2)
 
 	h.applyUntil("plume.session-status-cards 预激活就绪", func() bool {
@@ -137,7 +137,7 @@ func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	}
 
 	// 热停用插件后，待审批琥珀胶囊与绿色完成胶囊均立即消失并恢复默认侧栏样式。
-	if err := h.app.setPluginEnabled("plume.session-status-cards", false); err != nil {
+	if err := h.app.actions.SetPluginEnabled("plume.session-status-cards", false); err != nil {
 		t.Fatalf("热停用 plume.session-status-cards 失败: %v", err)
 	}
 	h.applyUntil("热停用后清除所有会话状态卡片胶囊", func() bool {

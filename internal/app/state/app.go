@@ -81,9 +81,9 @@ type App struct {
 	// 用户最近一次在输入框显式选择的思考档位：跨窗格、跨新会话记忆，供草稿与无显式档位的新会话继承；不改写全局默认偏好。
 	LastChosenThinkingEffort string
 
-	// 声明式插件 UI 表面快照（仅消费不可变 uischema 快照与纯值回调）与换肤工坊内置扩展状态
+	// 声明式插件 UI 表面快照（仅消费不可变 uischema 快照与纯值回调）、宿主薄外观状态与过渡期换肤工坊 UI 状态
 	PluginSurfaces *pluginsurface.State
-	SkinStudio     SkinStudioState
+	Appearance     AppearanceState
 
 	// 主线程独占的 Toast 窗口所有权与票据状态（零互斥锁）。
 	toastOwners *toastOwnershipState
@@ -138,6 +138,8 @@ type HostBridgeState struct {
 	PushPanelWindowToast                       func(ui.Toast) bool
 	IsPanelAddMenuOpen                         func() bool
 	ClosePanelAddMenu                          func()
+	IsPluginFooterPopoverOpen                  func() bool
+	ClosePluginFooterPopover                   func()
 	HasActiveTerminals                         func() bool
 	KeepAwakeActive                            bool
 	KeepAwakeDisplayActive                     bool

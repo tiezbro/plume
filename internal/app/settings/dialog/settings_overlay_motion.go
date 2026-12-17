@@ -296,16 +296,14 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 					s.Dynamic(func() s.Attr {
 						cur := r.Get()
 						if isSel() {
-							activeBg := s.RGB(255, 255, 255).Mix(cur.CardHover, cur.DarkMix)
 							return s.Of(
-								s.Background(activeBg),
+								s.Background(cur.SettingsNavActive),
 								theme.PillShadowAttr(cur.DarkMix),
 							)
 						}
-						hoverBg := s.RGBA(15, 23, 42, 0.04).Mix(cur.CardHover, cur.DarkMix)
 						return s.Of(
 							s.Background(s.RGBA(0, 0, 0, 0)),
-							s.Hover(s.Background(hoverBg)),
+							s.Hover(s.Background(cur.SettingsNavHover)),
 						)
 					}),
 					// 因为左侧设置导航的选中态需要与右侧页面内容同帧切齐，避免 MyGo Colors 样式过渡在切页后滞后或双亮残影，
@@ -367,8 +365,7 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 		ui.Column().Key("settings-nav").Style(
 			s.Width(navWidth), s.NoShrink(true), s.Height(s.Fill),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				navBg := s.RGB(243, 244, 247).Mix(cur.Sidebar, cur.DarkMix)
-				return s.Background(navBg)
+				return s.Background(cur.SettingsNav)
 			}),
 		).Children(func() {
 			layout.NativeScroll("settings-nav-scroll", nil, layout.NativeScrollOptions{
@@ -409,7 +406,8 @@ func (a *view) hasSettingsChildOverlay() bool {
 		(a.settings.SettingsSection == state.SecMotion && a.motionState().HasInternalOverlay()) ||
 		(a.settings.SettingsSection == state.SecScripts && a.agentRuntime.ScriptsSettings.HasChildOverlay()) ||
 		a.hasExtSettingsChildOverlay() || a.agentRuntime.HookRunsModal.Open ||
-		win.HasSessionDialog() || a.hasProjectDialog() || (a.host.HasSkinStudioDialog != nil && a.host.HasSkinStudioDialog()) ||
+		win.HasSessionDialog() || a.hasProjectDialog() ||
+		(a.host.HasPluginModalOpen != nil && a.host.HasPluginModalOpen()) ||
 		a.settings.ArchivedClearConfirm || cf.StoragePurge != nil || len(cf.ArchivedBatchDeleteIDs) > 0 ||
 		cf.TerminalClose != nil || cf.TerminalRename != nil || cf.FileDelete != nil || cf.FileConflict != nil ||
 		cf.ModelSwitch != nil || cf.FullAccess || cf.Revert != nil || a.retryConfirmationInWindow(cf.Retry, "") || win.Lightbox.Active != nil ||

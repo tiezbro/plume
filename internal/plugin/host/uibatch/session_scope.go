@@ -60,7 +60,7 @@ func (b *UIBatch) PublishForSession(
 	doc uischema.Document,
 	rawBytes int,
 ) bool {
-	if pluginID == "" || generation == "" || revision < 1 || revision > uischema.MaxRevision || rawBytes <= 0 || rawBytes > uischema.MaxDocumentBytes {
+	if pluginID == "" || generation == "" || revision < 1 || revision > uischema.MaxRevision || rawBytes <= 0 || rawBytes > uischema.MaxDocumentBytesForSlot(doc.Slot) {
 		b.recordDrop()
 		return false
 	}
@@ -98,9 +98,10 @@ func (b *UIBatch) PublishForSession(
 		sessionID:  sid,
 		docID:      doc.ID,
 	}
-	// 因为全局 composer_above（如定时任务失败提醒）与会话私有槽位均以 Disabled=true 且空 Nodes 表达清空，
-	// 而 welcome_line/行内芯片仍依赖保留 Disabled 文档区分就绪或灰态，所以仅对会话级文档与 composer_above 记为清空墓碑。
-	clearDoc := (sid != "" || doc.Slot == uischema.SlotComposerAbove) && doc.Disabled && len(doc.Nodes) == 0
+	// 因为全局 composer_above、modal、sidebar_footer_item 与会话私有槽位均以 Disabled=true 且空 Nodes 表达清空，
+	// 而 welcome_line/行内芯片仍依赖保留 Disabled 文档区分就绪或灰态，所以仅对上述槽位记为清空墓碑防旧版复活。
+	clearDoc := (sid != "" || doc.Slot == uischema.SlotComposerAbove || doc.Slot == uischema.SlotModal || doc.Slot == uischema.SlotSidebarFooter) &&
+		doc.Disabled && len(doc.Nodes) == 0
 
 	if prev, exists := b.docs[k]; exists {
 		if revision <= prev.pub.Revision {

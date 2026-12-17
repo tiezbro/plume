@@ -20,9 +20,9 @@ type Host struct {
 	HasExtensionsModalOpen       func() bool
 	HasFocusedPopoutWindow       func() bool
 	HasMainGitDialog             func() bool
+	HasPluginModalOpen           func() bool
 	HasSettingsChildOverlay      func() bool
 	HasSettingsCommandsOverlay   func() bool
-	HasSkinStudioDialog          func() bool
 	IsOpenAtLogin                func() bool
 	NotifyPopoutWindows          func()
 	OnMainWindowFocused          func()

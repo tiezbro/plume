@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/codetheme"
 	"plume/internal/ui/tokens/markdownstyle"
@@ -146,36 +145,29 @@ func dumpTesterPNG(t *testing.T, dir, name string, tt *ui.Tester) {
 }
 
 func paletteForBuiltinSkin(id string) theme.Palette {
-	for _, sk := range skinstudio.BuiltinPresets() {
-		if sk.ID != id {
-			continue
-		}
-		res := skinstudio.ResolveSkinTokens(sk.ToSkin())
-		col := func(k string) s.Color {
-			if c, ok := res.Colors[k]; ok {
-				return s.RGBA(c.R, c.G, c.B, c.A)
-			}
-			return s.Color{}
-		}
-		base := theme.Compute(sk.Base == "dark", theme.AccentBlue, 0.55)
-		p := theme.ApplySkin(base, theme.SkinOverride{
-			Key:            sk.ID,
-			Dark:           sk.Base == "dark",
-			Shell:          col("shell"),
-			Card:           col("card"),
-			Line:           col("line"),
-			LineSoft:       col("line-soft"),
-			Ink:            col("ink"),
-			InkMuted:       col("ink-muted"),
-			InkFaint:       col("ink-faint"),
-			Accent:         col("accent"),
-			AccentDim:      col("accent-dim"),
-			CodeBg:         col("code-bg"),
-			CodeFg:         col("code-fg"),
-			InlineCodeBg:   col("inline-code-bg"),
-			InlineCodeFg:   col("inline-code-fg"),
-			InlineCodeRing: col("inline-code-ring"),
-		})
+	samples := map[string]theme.SkinOverride{
+		"light-clawd": {
+			Key: "light-clawd", Dark: false,
+			Shell: s.Hex("#FAF9F5"), Card: s.Hex("#F0EEE6"), Line: s.Hex("#E5E3DA"), LineSoft: s.Hex("#E5E3DA"),
+			Ink: s.Hex("#2B2A28"), InkMuted: s.Hex("#63625C"), InkFaint: s.Hex("#7B7A75"),
+			Accent: s.Hex("#B65534"), AccentDim: s.Hex("#EDEBE3"),
+		},
+		"light-peach": {
+			Key: "light-peach", Dark: false,
+			Shell: s.Hex("#FFF8F6"), Card: s.Hex("#FCEEEB"), Line: s.Hex("#F3DDD8"), LineSoft: s.Hex("#F3DDD8"),
+			Ink: s.Hex("#3F2522"), InkMuted: s.Hex("#75504B"), InkFaint: s.Hex("#8C6A65"),
+			Accent: s.Hex("#C9426A"), AccentDim: s.Hex("#FBDCE6"),
+		},
+		"dark-clawd": {
+			Key: "dark-clawd", Dark: true,
+			Shell: s.Hex("#191919"), Card: s.Hex("#262626"), Line: s.Hex("#2E2E2E"), LineSoft: s.Hex("#2E2E2E"),
+			Ink: s.Hex("#E4E3E0"), InkMuted: s.Hex("#A09F9A"), InkFaint: s.Hex("#848380"),
+			Accent: s.Hex("#DA7A5B"), AccentDim: s.Hex("#5B2D1E"),
+		},
+	}
+	if ov, ok := samples[id]; ok {
+		base := theme.Compute(ov.Dark, theme.AccentBlue, 0.55)
+		p := theme.ApplySkin(base, ov)
 		p.Reduced = true
 		return p
 	}

@@ -552,3 +552,22 @@ func TestAgentRegistrySlashCommandsCacheDedupCapAndCleanup(t *testing.T) {
 		t.Fatalf("RemovePlugin 后命令缓存应彻底清理，got=%+v", got)
 	}
 }
+
+func TestChangedHubUnsubscribeOnlyOwnRegistration(t *testing.T) {
+	var hub changedHub
+	calls := 0
+	listener := func(string) { calls++ }
+	first := hub.OnChanged(listener)
+	second := hub.OnChanged(listener)
+	first()
+	first()
+	hub.emit("example")
+	if calls != 1 || len(hub.fns) != 1 {
+		t.Fatalf("同一回调独立订阅，调用 %d 次，残留 %d 项", calls, len(hub.fns))
+	}
+	second()
+	hub.emit("example")
+	if calls != 1 || len(hub.fns) != 0 {
+		t.Fatalf("解绑后调用 %d 次，残留 %d 项", calls, len(hub.fns))
+	}
+}

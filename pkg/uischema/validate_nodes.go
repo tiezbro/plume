@@ -7,9 +7,11 @@ import (
 )
 
 type docValidateState struct {
-	totalNodes   int
-	controlCount int
-	controlIDs   map[string]struct{}
+	totalNodes       int
+	controlCount     int
+	interactiveCount int
+	cardGridItems    int
+	controlIDs       map[string]struct{}
 }
 
 func validateNodeSlice(nodes []Node, depth int, prefix string, st *docValidateState) error {
@@ -104,6 +106,12 @@ func validateNode(n Node, depth int, path string, st *docValidateState) error {
 		if !ok || !isValidText(val) {
 			return fmt.Errorf("%s: kv value must be valid string", path)
 		}
+	case NodeCardGrid:
+		return validateCardGridNode(n, path, st)
+	case NodeImage:
+		return validateImageNode(n, path)
+	case NodeFileDrop:
+		return validateFileDropNode(n, path, st)
 	}
 	return nil
 }
@@ -115,6 +123,17 @@ func registerControlID(id, path string, st *docValidateState) error {
 	st.controlCount++
 	if st.controlCount > MaxControls {
 		return fmt.Errorf("%s: total control count exceeds %d", path, MaxControls)
+	}
+	return registerInteractiveID(id, path, st)
+}
+
+func registerInteractiveID(id, path string, st *docValidateState) error {
+	if !isValidID(id) {
+		return fmt.Errorf("%s: invalid interactive target id %q", path, id)
+	}
+	st.interactiveCount++
+	if st.interactiveCount > MaxInteractiveTargets {
+		return fmt.Errorf("%s: total interactive targets exceeds %d", path, MaxInteractiveTargets)
 	}
 	if _, dup := st.controlIDs[id]; dup {
 		return fmt.Errorf("%s: duplicate control id %q", path, id)
@@ -156,11 +175,25 @@ func validateShortcutNode(n Node, path string) error {
 }
 
 func validateSelectNode(n Node, path string) error {
-	if !isValidLabel(n.Label) {
+	if n.Presentation == "" {
+		if !isValidLabel(n.Label) {
+			return fmt.Errorf("%s: select %q invalid label", path, n.ID)
+		}
+	} else if n.Label != "" && !isValidLabel(n.Label) {
 		return fmt.Errorf("%s: select %q invalid label", path, n.ID)
 	}
-	if len(n.Options) < 1 || len(n.Options) > MaxOptions {
-		return fmt.Errorf("%s: select %q requires 1..%d options", path, n.ID, MaxOptions)
+	minOpts, maxOpts := 1, MaxOptions
+	switch n.Presentation {
+	case "":
+	case "segmented":
+		minOpts, maxOpts = 2, 5
+	case "chips":
+		minOpts, maxOpts = 2, 16
+	default:
+		return fmt.Errorf("%s: select %q has unsupported presentation %q", path, n.ID, n.Presentation)
+	}
+	if len(n.Options) < minOpts || len(n.Options) > maxOpts {
+		return fmt.Errorf("%s: select %q requires %d..%d options", path, n.ID, minOpts, maxOpts)
 	}
 	seenOpts := make(map[string]struct{}, len(n.Options))
 	for j, opt := range n.Options {
@@ -174,6 +207,9 @@ func validateSelectNode(n Node, path string) error {
 		if !isValidLabel(opt.Label) {
 			return fmt.Errorf("%s: option %q invalid label", path, opt.ID)
 		}
+	}
+	if n.Presentation != "" && !n.Required && (n.Value == nil || n.Value == "") {
+		return nil
 	}
 	val, ok := n.Value.(string)
 	if !ok || !isValidID(val) {
@@ -273,8 +309,12 @@ func checkDisallowedNodeFields(n Node, path string) error {
 		{"gap", n.Gap != 0},
 		{"align", n.Align != ""},
 		{"wrap", n.Wrap},
+		{"presentation", n.Presentation != ""},
 		{"options", len(n.Options) > 0},
 		{"children", len(n.Children) > 0},
+		{"cardGrid", n.CardGrid != nil},
+		{"image", n.Image != nil},
+		{"fileDrop", n.FileDrop != nil},
 	}
 	for _, c := range checks {
 		if c.set && !allowed[c.name] {

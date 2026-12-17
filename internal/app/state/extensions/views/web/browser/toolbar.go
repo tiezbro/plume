@@ -112,9 +112,12 @@ func (st *browserPanelState) buildToolbar(stateMemo *ui.Memo[*browserPanelSnap])
 			st.awaitingNavSync = false
 		}
 		focused := st.addrEl != nil && st.addrEl.Valid() && ui.Untrack(st.addrEl.Focused)
-		if !focused && !st.addrDirty && !st.pendingNewTab && next.url != "" {
+		allowNavSync := st.awaitingNavSync && !st.addrDirty && !st.pendingNewTab &&
+			(next.tabID != st.lastSyncedTabID || next.url != st.lastSyncedURL)
+		if (!focused || allowNavSync) && !st.addrDirty && !st.pendingNewTab && next.url != "" {
 			st.lastSyncedTabID = next.tabID
 			st.lastSyncedURL = next.url
+			st.awaitingNavSync = false
 			if st.addrDraftSig.Peek() != next.url {
 				st.addrDraftSig.Set(next.url)
 			}

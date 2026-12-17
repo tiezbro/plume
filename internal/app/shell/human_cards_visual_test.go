@@ -11,6 +11,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/appearancehost"
 	"slices"
 	"testing"
 	"time"
@@ -27,7 +29,7 @@ import (
 
 func TestCompactApprovalAndAskUserCardsInteractiveAndVisualParity(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	sess, err := h.app.RT.Data.Store.Create(context.Background())
 	if err != nil {
 		t.Fatalf("create session: %v", err)
@@ -136,7 +138,7 @@ func TestCompactApprovalAndAskUserCardsInteractiveAndVisualParity(t *testing.T) 
 	h.settle()
 
 	// 深色模式授权卡截图，并点击「允许一次」验证交互闭环。
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.SetDark(true)
 	for range 20 {
 		h.tester.Advance(16 * time.Millisecond)
@@ -157,7 +159,7 @@ func TestCompactApprovalAndAskUserCardsInteractiveAndVisualParity(t *testing.T) 
 	}
 
 	// 2. 切回浅色：单选问答弹窗（对照用户截图 1 场景：3 选项 + 推荐 + 自定义行 + 排队 1/2 + 跳过/确认选择）。
-	h.app.setThemeSource(mygo.ThemeLight)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 	h.tester.SetDark(false)
 	for range 20 {
 		h.tester.Advance(16 * time.Millisecond)
@@ -211,7 +213,7 @@ func TestCompactApprovalAndAskUserCardsInteractiveAndVisualParity(t *testing.T) 
 	capture("03_light_ask_single")
 
 	// 深色模式单选截图，再点击「确认选择」提交第 3 项。
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.SetDark(true)
 	for range 20 {
 		h.tester.Advance(16 * time.Millisecond)
@@ -236,7 +238,7 @@ func TestCompactApprovalAndAskUserCardsInteractiveAndVisualParity(t *testing.T) 
 	}
 
 	// 3. 多选问答弹窗（浅色 + 勾选 2 项 + 自定义输入 + 窄窗边界验证 + 取消关闭交互）。
-	h.app.setThemeSource(mygo.ThemeLight)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 	h.tester.SetDark(false)
 	for range 20 {
 		h.tester.Advance(16 * time.Millisecond)

@@ -3,6 +3,7 @@ package shell
 
 import (
 	"math"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
@@ -64,7 +65,7 @@ func TestComposerFitSettleLevels(t *testing.T) {
 
 func TestComposerToolbarFitPreventsSendOverflow(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.PermissionMode = string(agent.PermissionFull)
 	h.app.Models = []state.ComposerModel{
 		{
@@ -182,7 +183,7 @@ func TestComposerToolbarFitPreventsSendOverflow(t *testing.T) {
 
 func TestComposerSingleLineTextVerticalCentering(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Composer.Input = "Hello Plume 中文测试"
 	h.notifyAll()
 	h.settle()

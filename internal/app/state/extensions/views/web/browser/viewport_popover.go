@@ -356,7 +356,7 @@ func (st *browserPanelState) buildViewportPopover(
 					})
 					primitive.ClickableBox(primitive.ClickableBoxSpec{
 						Key:        st.kp + "-zoom-reset",
-						Label:      func() string { return panelLocNow().BrowserZoomLabel() + " 100%" },
+						Label:      func() string { return panelLocNow().BrowserZoomLabel() + " " + panelZoomPercent(stateMemo.Get().curVP) },
 						Tooltip:    func() string { return panelLocNow().BrowserZoomLabel() + " 100%" },
 						Tone:       primitive.ToneGhost,
 						Radius:     primitive.RadiusPill,

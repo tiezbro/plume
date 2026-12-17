@@ -25,9 +25,6 @@ func (a *view) toggleCmdK(win *state.WindowScope) {
 		return
 	}
 	win.CloseTransientPopovers()
-	if !win.Popout {
-		a.skinStudio.DialogOpen = false
-	}
 	win.CmdK.Open = true
 	win.CmdK.Query = ""
 	win.CmdK.PrevQuery = ""
@@ -269,14 +266,6 @@ func (a *view) appendCmdKPlaceAndProjectEntries(col *cmdKEntryCollector, m local
 			}, "page", pid, title, sub)
 		}
 	}
-	col.add(CmdKEntry{
-		ID: "act-skin-studio", Group: placesGroup, Title: m.SkinStudioTitle(), Subtitle: m.SkinStudioDesc(), Icon: icons.Palette,
-		Run: func() {
-			if a.host.OpenSkinStudio != nil {
-				a.host.OpenSkinStudio()
-			}
-		},
-	}, "skin", "studio", "theme", "palette", "换肤", "皮肤")
 	col.add(CmdKEntry{
 		ID: "place-settings", Group: placesGroup, Title: m.SettingsTitle(), Subtitle: kit.ShortcutLabel(","), Icon: icons.Settings,
 		Run: func() {

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -102,67 +103,79 @@ func (c *inProcChild) Kill() error {
 	return nil
 }
 
-// RegisterInProcessPlugin 将编译期内置契约插件登记至不可变 builtinSpecs 表，并立即合入宿主目录。
-// 后续任意次 Refresh() 都会持久合并该表且恒优先遮蔽同名磁盘插件。
-func (h *Host) RegisterInProcessPlugin(spec InProcessPluginSpec) error {
+// RegisterInProcessPlugin 成批登记内置契约。整批校验成功后才切换目录，失败时保留原有实例与目录。
+func (h *Host) RegisterInProcessPlugin(specs ...InProcessPluginSpec) error {
 	if h == nil || h.closed.Load() {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
-	manifest, tmpl, err := validateAndBuildInProcessTemplate(h.cfg.HostAPI, spec)
-	if err != nil {
-		return err
-	}
-	id := manifest.ID
-
-	h.mu.RLock()
-	if h.closed.Load() {
+	records := make([]*builtinSpecRecord, 0, len(specs))
+	disabled := make(map[string]bool, len(specs))
+	var errs []error
+	for _, spec := range specs {
+		manifest, tmpl, err := validateAndBuildInProcessTemplate(h.cfg.HostAPI, spec)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		id := manifest.ID
+		h.mu.RLock()
+		_, external := h.externals[id]
+		_, registered := h.builtinSpecs[id]
 		h.mu.RUnlock()
-		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
+		if _, duplicate := disabled[id]; registered || duplicate {
+			errs = append(errs, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("in-process plugin %q is already registered", id)))
+			continue
+		}
+		// 外部偏好回调可重入宿主，必须在锁外执行。
+		disabled[id] = !external && h.cfg.InitialEnabledFn != nil && !h.cfg.InitialEnabledFn(id)
+		spec.Manifest = manifest
+		records = append(records, &builtinSpecRecord{spec: spec, template: tmpl})
 	}
-	_, alreadyExternal := h.externals[id]
-	_, alreadyBuiltin := h.builtinSpecs[id]
-	h.mu.RUnlock()
-	if alreadyBuiltin {
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("in-process plugin %q is already registered", id))
+	if len(errs) == 1 {
+		return errs[0]
 	}
-
-	// 因为 InitialEnabledFn 属于外部回调，所以必须在释放全部宿主锁后查询，避免重入或锁序冲突。
-	initDisabled := false
-	if !alreadyExternal && h.cfg.InitialEnabledFn != nil {
-		initDisabled = !h.cfg.InitialEnabledFn(id)
-	}
-
-	rec := &builtinSpecRecord{
-		spec: InProcessPluginSpec{
-			Manifest:  manifest,
-			RunStream: spec.RunStream,
-		},
-		template: tmpl,
+	if len(errs) > 0 || len(records) == 0 {
+		return errors.Join(errs...)
 	}
 
-	var (
-		toCancels   []context.CancelFunc
-		toForceKill []*runningInstance
-	)
-
+	var toCancels []context.CancelFunc
+	var toForceKill []*runningInstance
 	h.mu.Lock()
 	if h.closed.Load() {
 		h.mu.Unlock()
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
-	if _, dup := h.builtinSpecs[id]; dup {
-		h.mu.Unlock()
-		return pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("in-process plugin %q is already registered", id))
+	// 偏好回调或其他注册者可能在校验期间提交同一个 ID。
+	for id := range disabled {
+		if _, dup := h.builtinSpecs[id]; dup {
+			h.mu.Unlock()
+			return pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("in-process plugin %q is already registered", id))
+		}
 	}
-	h.builtinSpecs[id] = rec
+	for _, rec := range records {
+		h.installBuiltinLocked(rec, disabled[rec.spec.Manifest.ID], &toCancels, &toForceKill)
+	}
+	h.rebuildCatalogLocked()
+	h.mu.Unlock()
 
+	if len(toCancels) > 0 || len(toForceKill) > 0 {
+		h.stopInstances(toCancels, nil, toForceKill)
+		h.reconcileStewardAfterRefresh()
+	}
+	h.notifyCatalogChanged()
+	return nil
+}
+
+func (h *Host) installBuiltinLocked(rec *builtinSpecRecord, initDisabled bool, toCancels *[]context.CancelFunc, toForceKill *[]*runningInstance) {
+	id := rec.spec.Manifest.ID
+	h.builtinSpecs[id] = rec
 	cand := cloneDiscoveredPlugin(rec.template)
 	if existing, ok := h.externals[id]; ok {
 		existing.mu.Lock()
 		if existing.current != nil && existing.current.Origin != OriginBuiltin {
 			cand.Shadows = appendShadow(cand.Shadows, existing.current)
 		}
-		collectAndClearRunningLocked(existing, &toCancels, &toForceKill)
+		collectAndClearRunningLocked(existing, toCancels, toForceKill)
 		existing.current = cand
 		existing.stagedImage = nil
 		existing.lastStartErr = nil
@@ -187,16 +200,6 @@ func (h *Host) RegisterInProcessPlugin(spec InProcessPluginSpec) error {
 		ep.state = ep.idleFallbackStateLocked()
 		h.externals[id] = ep
 	}
-
-	h.rebuildCatalogLocked()
-	h.mu.Unlock()
-
-	if len(toCancels) > 0 || len(toForceKill) > 0 {
-		h.stopInstances(toCancels, nil, toForceKill)
-		h.reconcileStewardAfterRefresh()
-	}
-	h.notifyCatalogChanged()
-	return nil
 }
 
 func validateAndBuildInProcessTemplate(

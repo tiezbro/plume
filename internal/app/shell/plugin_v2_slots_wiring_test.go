@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/ui/tokens/theme"
 	"strings"
 	"testing"
@@ -136,7 +137,7 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	stub := &stubV2ShellSlots{}
@@ -278,11 +279,20 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	if len(stub.requestCards) != countBeforeGuard {
 		t.Fatal("security violation: bash command writing DataDir must NEVER be hijacked by external request_card")
 	}
-	pa := findPendingApproval(h.app.AgentRuntime.Approvals, "", "req-datadir-bash")
-	if _, err := h.app.resolvePluginApprovalDecision(pa, "allow_once", nil); !errors.Is(err, os.ErrPermission) {
+	var pa *state.PendingApproval
+	for _, item := range h.app.AgentRuntime.Approvals {
+		if item != nil && item.Req.ID == "req-datadir-bash" {
+			pa = item
+			break
+		}
+	}
+	if pa == nil {
+		t.Fatal("expected pending approval req-datadir-bash")
+	}
+	if _, err := h.app.steward.ResolvePluginApprovalDecision(pa, "allow_once", nil); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("security violation: plugin allow_once on protected bash DataDir write must return ErrPermission, got %v", err)
 	}
-	if dec, err := h.app.resolvePluginApprovalDecision(pa, "decline", nil); err != nil || dec != agent.DecisionDeny {
+	if dec, err := h.app.steward.ResolvePluginApprovalDecision(pa, "decline", nil); err != nil || dec != agent.DecisionDeny {
 		t.Fatalf("expected plugin decline on protected approval to succeed, got dec=%v err=%v", dec, err)
 	}
 	chattools.CancelApprovalWithHost(&h.app.App, &h.app.chat.tools, "req-datadir-bash")
@@ -307,7 +317,7 @@ func TestPluginV2ReplyTransformDisplayOnlyAndOriginalPreserved(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	cwd := t.TempDir()
@@ -350,7 +360,7 @@ func TestPluginV2TerminalOpenerAndRunnerWiring(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	stub := &stubV2ShellSlots{openTermHandled: true, runTermHandled: true}

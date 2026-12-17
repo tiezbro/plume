@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 
 	chattools "plume/internal/app/chat/tools"
 	deskoverlays "plume/internal/app/desktop/overlays"
+	"plume/internal/app/shell/pluginops/collab"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -129,17 +131,18 @@ func initPlan09GitRepoWithConfig(t *testing.T, permMode string) string {
 	return dir
 }
 
-func setupPlan09Harness(t *testing.T, customSched func(a *app) *capext.ScheduledTaskScheduler) (*harness, *pluginruntime.Runtime) {
+func setupPlan09Harness(t *testing.T, configure func(a *app) error) (*harness, *pluginruntime.Runtime) {
 	t.Helper()
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "on"
 	autoTitle := false
 	h.app.Prefs.AutoTitle = &autoTitle
 
-	if customSched != nil {
-		h.app.closeCollabWorktreeServices()
-		h.app.scheduledSched = customSched(h.app)
+	if configure != nil {
+		if err := configure(h.app); err != nil {
+			t.Fatalf("configure plan09 harness 失败: %v", err)
+		}
 	}
 
 	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
@@ -153,13 +156,13 @@ func setupPlan09Harness(t *testing.T, customSched func(a *app) *capext.Scheduled
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
-		t.Fatalf("initPluginUIManager 失败: %v", err)
-	}
-	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+	if err := h.app.bootstrapBuiltinPlugins(pluginRT, h.app.DataDir); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
-	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	unregV2, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 失败: %v", err)
+	}
 	t.Cleanup(unregV2)
 
 	h.tester.SetLocale("zh-Hans")
@@ -273,7 +276,7 @@ func TestPlan09WorktreeLifecyclePermissionDiffCommentsAndPluginDisabled(t *testi
 	h.app.SessionList.ConfirmDelete = nil
 
 	// 热停用 plume.worktree：验证删会话告警仍由宿主 Coordinator 兜底触发，且既有工作树会话可继续正常聊天。
-	if err := h.app.setPluginEnabled(vcsworktree.PluginID, false); err != nil {
+	if err := h.app.actions.SetPluginEnabled(vcsworktree.PluginID, false); err != nil {
 		t.Fatalf("停用 plume.worktree 失败: %v", err)
 	}
 	h.settle()
@@ -307,28 +310,56 @@ func TestPlan09WorktreeLifecyclePermissionDiffCommentsAndPluginDisabled(t *testi
 		t.Fatalf("停用插件后既有会话 CWD 应继续保持工作树目录 %q，实际=%q", wtCWD, gotCWD)
 	}
 
-	// 4. 停用 plume.worktree 后，Git 面板 Diff 评论仍经宿主直连送达（空框直发 + 弹出窗切主窗 + 已有草稿追加）。
+	// 4. 停用 plume.worktree 后，Git 面板 Diff 评论仍经宿主直连送达（空框直发一次 + 弹出窗切主窗 + 已有草稿仅追加不投递）。
 	var focusedMain bool
 	h.app.Host.FocusMainWindow = func() { focusedMain = true }
-	var submittedPrompts []string
-	h.app.chat.composer.SubmitComposer = func(raw string, _ bool, setText func(string)) {
-		submittedPrompts = append(submittedPrompts, raw)
-		if setText != nil {
-			setText("")
-		}
+	diffModel := &captureReplyModel{notify: func() { h.app.RT.Dispatch(func() {}) }}
+	h.app.NewModel = func(magpie.Gateway, string) agent.Model { return diffModel }
+	beforeRecords, err := h.store.Messages(context.Background(), sid)
+	if err != nil {
+		t.Fatalf("读取发送 Diff 评论前会话记录失败: %v", err)
 	}
 	h.app.Composer.Input = ""
 	h.app.panels.git.SendDiffCommentsToAgent(sid, "(1) `a.go:10`\n检查边界\n(2) `b.go:20`\n补齐错误", true)
-	if !focusedMain || len(submittedPrompts) != 1 || !strings.Contains(submittedPrompts[0], "检查边界") {
-		t.Fatalf("停用 plume.worktree 后 Diff 评论空框直发与切主窗失败: focused=%v submitted=%v", focusedMain, submittedPrompts)
+	h.applyUntil("停用 plume.worktree 后 Diff 评论空框直发完成", func() bool {
+		v := h.app.Views[sid]
+		return len(diffModel.promptsCopy()) == 1 && v != nil && v.Cancel == nil
+	})
+	h.app.RT.FlushDB()
+	h.settle()
+	promptsAfterSend := diffModel.promptsCopy()
+	if !focusedMain || len(promptsAfterSend) != 1 || !strings.Contains(promptsAfterSend[0], "检查边界") {
+		t.Fatalf("停用 plume.worktree 后 Diff 评论空框直发与切主窗失败: focused=%v prompts=%v", focusedMain, promptsAfterSend)
+	}
+	afterSendRecords, err := h.store.Messages(context.Background(), sid)
+	if err != nil {
+		t.Fatalf("读取发送 Diff 评论后会话记录失败: %v", err)
+	}
+	if len(afterSendRecords) != len(beforeRecords)+2 || !strings.Contains(afterSendRecords[len(beforeRecords)].Text(), "检查边界") {
+		t.Fatalf("空框发 Diff 评论应仅投递一次并落库一条用户消息与回复：before=%d after=%d", len(beforeRecords), len(afterSendRecords))
 	}
 
+	focusedMain = false
 	h.app.Composer.Input = "已有草稿"
 	h.app.panels.git.SendDiffCommentsToAgent(sid, "(1) `c.go:5`\n追加一条建议", false)
+	h.app.RT.FlushDB()
+	h.settle()
+	if focusedMain {
+		t.Fatal("主窗内发起 Diff 评论不应触发弹出窗切焦")
+	}
 	if !strings.Contains(h.app.Composer.Input, "已有草稿") || !strings.Contains(h.app.Composer.Input, "追加一条建议") {
 		t.Fatalf("已有草稿时 Diff 评论应追加到草稿而非覆盖，got=%q", h.app.Composer.Input)
 	}
-	h.settle()
+	if gotPrompts := diffModel.promptsCopy(); len(gotPrompts) != 1 {
+		t.Fatalf("已有草稿时 Diff 评论只能追加不得再次投递，got prompts=%v", gotPrompts)
+	}
+	afterAppendRecords, err := h.store.Messages(context.Background(), sid)
+	if err != nil {
+		t.Fatalf("读取追加草稿后会话记录失败: %v", err)
+	}
+	if len(afterAppendRecords) != len(afterSendRecords) {
+		t.Fatalf("已有草稿追加后不得写入新会话记录：want=%d got=%d", len(afterSendRecords), len(afterAppendRecords))
+	}
 	assertTesterDiagnosticsClean(t, h.tester)
 }
 
@@ -341,34 +372,38 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 	tickCh := make(chan time.Time, 8)
 	checkDoneCh := make(chan int, 8)
 
-	h, pluginRT := setupPlan09Harness(t, func(a *app) *capext.ScheduledTaskScheduler {
-		sched, err := capext.NewScheduledTaskScheduler(a.DataDir, &shellScheduledTurnHost{app: a}, capext.ScheduledSchedulerOptions{
+	var startTurnOverride collab.StartTurnFunc
+	h, pluginRT := setupPlan09Harness(t, func(a *app) error {
+		return a.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{
 			Clock:               clock,
 			StartupCatchupDelay: -1,
 			AfterFunc:           func(time.Duration, func()) capext.ScheduledTimerStopper { return noopTimerStopper{} },
 			TickCh:              tickCh,
 			OnCheckDone:         func(n int) { checkDoneCh <- n },
+		}, func(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) bool {
+			if startTurnOverride != nil {
+				return startTurnOverride(view, text, imgs, isContinue, mdl, files...)
+			}
+			return a.turns.StartTurn(view, text, imgs, isContinue, mdl, files...)
 		})
-		if err != nil {
-			t.Fatalf("NewScheduledTaskScheduler 失败: %v", err)
-		}
-		return sched
 	})
 	m := locales.In("zh-Hans")
 
 	// 1. 明确断言 plume.scheduled 未冷启动（Phase == "stopped"，InstanceGen == 0），宿主调度器已独立运行。
 	assertScheduledNotColdStarted := func(stage string) {
 		t.Helper()
-		entry, ok := pluginCatalogEntry(pluginRT, scheduledplugin.PluginID)
-		if !ok || entry.Status != "enabled" {
-			t.Fatalf("%s: plume.scheduled 应为已启用目录项，got=%+v ok=%v", stage, entry, ok)
+		snap := pluginRT.CatalogSnapshot()
+		idx := slices.IndexFunc(snap, func(e pluginruntime.PluginEntry) bool { return e.ID == scheduledplugin.PluginID })
+		if idx < 0 || snap[idx].Status != "enabled" {
+			t.Fatalf("%s: plume.scheduled 应为已启用目录项，idx=%d snap=%+v", stage, idx, snap)
 		}
+		entry := snap[idx]
 		if entry.Phase != "stopped" || pluginRT.InstanceGen(scheduledplugin.PluginID) != 0 {
 			t.Fatalf("%s: plume.scheduled 绝不应冷启动，phase=%q gen=%d", stage, entry.Phase, pluginRT.InstanceGen(scheduledplugin.PluginID))
 		}
 	}
 	assertScheduledNotColdStarted("启动完成")
-	if !h.app.scheduledSched.IsRunning() {
+	if !h.app.collab.Scheduled().Scheduler().IsRunning() {
 		t.Fatal("宿主 ScheduledTaskScheduler 应在 plume.scheduled 未冷启动时正常运行")
 	}
 
@@ -383,7 +418,7 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 	var turnMu sync.Mutex
 	var launchedSIDs []string
 	var keepRunningOnStart atomic.Bool
-	h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+	startTurnOverride = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		if keepRunningOnStart.Load() && view != nil {
 			view.Cancel = func() {}
 		}
@@ -393,7 +428,7 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 		return true
 	}
 
-	saveRes, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+	saveRes, err := h.app.collab.Scheduled().Scheduler().SaveTask(pluginapi.ScheduledTaskSaveRequest{
 		Task: pluginapi.ScheduledTask{
 			Name:            "虚拟时钟巡检",
 			Prompt:          "执行定时健康检查",
@@ -467,14 +502,14 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 			defer wg.Done()
 			<-startBarrier
 			if idx%2 == 0 {
-				_, runErr := h.app.scheduledSched.RunNow(context.Background(), taskID)
+				_, runErr := h.app.collab.Scheduled().Scheduler().RunNow(context.Background(), taskID)
 				if runErr == nil {
 					runNowOK.Add(1)
 				} else if errors.Is(runErr, capext.ErrScheduledTaskAlreadyRunning) {
 					runNowBusy.Add(1)
 				}
 			} else {
-				n := h.app.scheduledSched.CheckDue(context.Background())
+				n := h.app.collab.Scheduled().Scheduler().CheckDue(context.Background())
 				checkDueTriggered.Add(int32(n))
 			}
 		}(i)
@@ -530,8 +565,8 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 	}
 	items[0].OnClick()
 	h.settle()
-	if len(h.app.scheduledSched.UnseenFailures()) != 0 {
-		t.Fatalf("点击通知条目后应标记已看，剩余未看=%d", len(h.app.scheduledSched.UnseenFailures()))
+	if len(h.app.collab.Scheduled().Scheduler().UnseenFailures()) != 0 {
+		t.Fatalf("点击通知条目后应标记已看，剩余未看=%d", len(h.app.collab.Scheduled().Scheduler().UnseenFailures()))
 	}
 	if h.app.CurrentID != latestSID {
 		t.Fatalf("点击通知条目应跳转至失败任务会话 %q，实际=%q", latestSID, h.app.CurrentID)

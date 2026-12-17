@@ -4,6 +4,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/appearancehost"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ func TestEnvironmentCardToggleLayoutAndClickThrough(t *testing.T) {
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
 	h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Signals.Notify()
 	h.settle()
 
@@ -136,7 +138,7 @@ func TestEnvironmentCardRefreshesOpenEditorMenu(t *testing.T) {
 	host := newHarness(t)
 	host.app.Prefs.ReduceMotion = "on"
 	host.app.Prefs.PreferredEditor = ""
-	host.app.setGateway(testGateway)
+	setproviders.SetGateway(&host.app.App, &host.app.settings.providers, testGateway)
 	seedEnvironmentSession(t, host, "编辑器预热", t.TempDir(), []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "打开工作区"}}},
 	})
@@ -167,7 +169,7 @@ func TestEnvironmentCardRightClickMenuAndPersistence(t *testing.T) {
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
 	h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Signals.Notify()
 
 	cwd := t.TempDir()
@@ -253,7 +255,7 @@ func TestEnvironmentCardDarkModeAndReducedMotion(t *testing.T) {
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	cwd := t.TempDir()
 	now := time.Now().UnixMilli()
@@ -263,7 +265,7 @@ func TestEnvironmentCardDarkModeAndReducedMotion(t *testing.T) {
 	})
 
 	m := locales.In("zh-Hans")
-	h.app.setThemeSource(mygo.ThemeDark)
+	appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 	h.tester.SetDark(true)
 	h.app.Prefs.ReduceMotion = "on"
 	h.app.Signals.Notify()
@@ -319,7 +321,7 @@ func TestEnvironmentCardReflowPerfBudget(t *testing.T) {
 			h.app.Prefs.AutoTitle = state.BoolPtr(false)
 			h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
 			h.app.Prefs.EnvironmentCard = &envview.Prefs{Open: cardOpen}
-			h.app.setGateway(testGateway)
+			setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 			h.app.Signals.Notify()
 
 			now := time.Now().UnixMilli()
@@ -397,7 +399,7 @@ func TestEnvironmentCardResponsiveDockOverlayAndShadow(t *testing.T) {
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
 	h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Signals.Notify()
 
 	cwd := t.TempDir()

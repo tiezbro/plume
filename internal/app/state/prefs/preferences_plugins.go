@@ -4,7 +4,6 @@ package prefs
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"math"
 	"strings"
 )
@@ -151,44 +150,6 @@ func (p Preferences) LegacyPluginSettings() map[string]json.RawMessage {
 	return out
 }
 
-// DecodeLegacyPluginSetting 按插件 ID 查找加载边界捕获的历史插件设置并反序列化到 dst。
-// 不存在、为空或为 JSON null 时返回 (false, nil) 且保持 dst 原值；dst 为 nil 或反序列化失败时返回错误。
-func (p Preferences) DecodeLegacyPluginSetting(id string, dst any) (bool, error) {
-	if dst == nil {
-		return false, errors.New("prefs: legacy plugin settings destination must not be nil")
-	}
-	key := strings.TrimSpace(id)
-	if key == "" {
-		return false, nil
-	}
-	raw := p.lookupLegacyPluginSetting(key)
-	if len(raw) == 0 {
-		return false, nil
-	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (p Preferences) lookupLegacyPluginSetting(key string) json.RawMessage {
-	if len(p.legacyPluginSettings) == 0 {
-		return nil
-	}
-	if raw := trimLegacyPluginSetting(p.legacyPluginSettings[key]); len(raw) > 0 {
-		return raw
-	}
-	for id, raw := range p.legacyPluginSettings {
-		if strings.TrimSpace(id) != key {
-			continue
-		}
-		if cleaned := trimLegacyPluginSetting(raw); len(cleaned) > 0 {
-			return cleaned
-		}
-	}
-	return nil
-}
-
 // ConsumeLegacyPluginSettings 返回全部历史插件设置的深拷贝并清空内存缓存与 Enabled 为 nil 的空条目，
 // 须在调用方确认历史设置已全部写入插件 KV 后再调用，随后保存偏好即可将旧字段从磁盘彻底剥离。
 func (p *Preferences) ConsumeLegacyPluginSettings() map[string]json.RawMessage {
@@ -213,31 +174,17 @@ type persistedPluginPref struct {
 	Settings json.RawMessage `json:"settings,omitempty"`
 }
 
-func (p Preferences) pendingLegacyPluginSettings() map[string]json.RawMessage {
-	var pending map[string]json.RawMessage
-	for id, raw := range p.legacyPluginSettings {
-		key := strings.TrimSpace(id)
-		if key == "" {
-			continue
-		}
-		cleaned := trimLegacyPluginSetting(raw)
-		if len(cleaned) == 0 || !json.Valid(cleaned) {
-			continue
-		}
-		if pending == nil {
-			pending = make(map[string]json.RawMessage)
-		}
-		pending[key] = bytes.Clone(cleaned)
-	}
-	return pending
-}
-
 // MarshalJSON 统一收敛全部偏好落盘序列化：在待迁入插件 KV 的旧设置尚未消费前，
 // 自动将未迁移的 plugins.<id>.settings 与当前启用开关合并写出，防止加载回写或启动期任意 SavePreferences 提前覆盖原文件；
 // 消费清空后退化为纯单轨 Preferences 序列化。
 func (p Preferences) MarshalJSON() ([]byte, error) {
 	type rawPreferences Preferences
-	pending := p.pendingLegacyPluginSettings()
+	pending := p.LegacyPluginSettings()
+	for id, raw := range pending {
+		if !json.Valid(raw) {
+			delete(pending, id)
+		}
+	}
 	if len(pending) == 0 {
 		return json.Marshal(rawPreferences(p))
 	}

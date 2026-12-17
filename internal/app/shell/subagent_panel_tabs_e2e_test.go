@@ -67,7 +67,7 @@ func TestWelcomeCleanAndSubagentMultiTabHeaderE2E(t *testing.T) {
 		},
 	}
 
-	if !h.app.isPluginEnabled(collabsubagents.PluginID) {
+	if !h.app.actions.IsPluginEnabled(collabsubagents.PluginID) {
 		t.Fatalf("未找到已激活的 plume.subagents 纯契约内置插件")
 	}
 	ledger := h.app.RT.Collab.Tasks()
@@ -99,9 +99,9 @@ func TestWelcomeCleanAndSubagentMultiTabHeaderE2E(t *testing.T) {
 	h.app.Prefs.PanelWidth = 480
 
 	// 依次打开前 3 个子智能体任务，验证右侧顶栏同时出现 3 张独立任务标题标签页且不再出现「子 Agent」。
-	h.app.openSubagentTask(curSess.ID, "sa-us")
-	h.app.openSubagentTask(curSess.ID, "sa-cn")
-	h.app.openSubagentTask(curSess.ID, "sa-chip")
+	h.app.collab.OpenSubagentTask(curSess.ID, "sa-us")
+	h.app.collab.OpenSubagentTask(curSess.ID, "sa-cn")
+	h.app.collab.OpenSubagentTask(curSess.ID, "sa-chip")
 	h.app.Signals.Notify(kit.DomainChat, kit.DomainPanel, kit.DomainPlugins, kit.DomainLayout)
 	h.applyUntil("渲染 3 张子智能体多标签与当前任务正文", func() bool {
 		h.tester.Frame()
@@ -172,10 +172,10 @@ func TestWelcomeCleanAndSubagentMultiTabHeaderE2E(t *testing.T) {
 	}
 
 	h.applyUntil("加载子智能体切换命令", func() bool {
-		return h.app.cmdBridge.hasCommand("/", collabsubagents.CommandTogglePanel)
+		return h.app.actions.Commands().HasCommand("/", collabsubagents.CommandTogglePanel)
 	})
 	var toggle func()
-	for _, item := range h.app.mergedCmdKEntries(curSess.ID, locales.In("zh-Hans")) {
+	for _, item := range h.app.actions.MergedCmdKEntries(curSess.ID, locales.In("zh-Hans")) {
 		if strings.HasSuffix(item.ID, collabsubagents.CommandTogglePanel) {
 			toggle = item.Run
 			break

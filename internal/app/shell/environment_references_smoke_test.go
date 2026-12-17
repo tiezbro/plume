@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"slices"
 	"testing"
 	"time"
@@ -98,7 +99,7 @@ func TestEnvironmentReferencesSendPersistToolImageAndReload(t *testing.T) {
 	h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
 	h.app.SidebarOpen = false
 	h.app.Prefs.EnvironmentCard = &envview.Prefs{Open: true}
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Signals.Notify()
 
 	cwd := t.TempDir()
@@ -197,7 +198,7 @@ func TestEnvironmentReferencesPaginationPreviewAndLightbox(t *testing.T) {
 	h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
 	h.app.SidebarOpen = false
 	h.app.Prefs.EnvironmentCard = &envview.Prefs{Open: true}
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Signals.Notify()
 
 	cwd := t.TempDir()
@@ -314,7 +315,7 @@ func TestEnvironmentReferencesCollapsePersistsToPrefs(t *testing.T) {
 	h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
 	h.app.SidebarOpen = false
 	h.app.Prefs.EnvironmentCard = &envview.Prefs{Open: true}
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Signals.Notify()
 
 	cwd := t.TempDir()
@@ -388,7 +389,7 @@ func TestEnvironmentReferencesFrameBudget(t *testing.T) {
 	h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
 	h.app.SidebarOpen = false
 	h.app.Prefs.EnvironmentCard = &envview.Prefs{Open: true}
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Signals.Notify()
 
 	cwd := t.TempDir()

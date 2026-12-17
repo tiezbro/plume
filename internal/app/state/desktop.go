@@ -298,7 +298,6 @@ func (a *App) OpenSettings(section SettingsSectionID) {
 	mainWin.CloseTransientPopovers()
 	mainWin.CmdK.Open = false
 	mainWin.SyncCmdKSignals()
-	a.SkinStudio.DialogOpen = false
 	if section != "" {
 		a.Settings.SettingsSection = section
 		a.Settings.ColorPickerKey = ""

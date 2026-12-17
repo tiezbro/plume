@@ -265,9 +265,29 @@ func (st *TwoLevelStickyController) ResetEntries() {
 	st.l2Entries = st.l2Entries[:0]
 }
 
-// RegisterL1 登记一级大分区标题与容器。
+// RegisterL1 登记一级大分区标题与容器；同 ID 重复登记时原地更新句柄，兼容 ui.For 保活复用。
 func (st *TwoLevelStickyController) RegisterL1(id string, headEl, wrapEl ui.Element, height float32, isOpen func() bool) {
-	st.l1Entries = append(st.l1Entries, stickyRegEntry{id: id, headEl: headEl, wrapEl: wrapEl, height: height, isOpen: isOpen})
+	entry := stickyRegEntry{id: id, headEl: headEl, wrapEl: wrapEl, height: height, isOpen: isOpen}
+	for i := range st.l1Entries {
+		if st.l1Entries[i].id == id {
+			st.l1Entries[i] = entry
+			return
+		}
+	}
+	st.l1Entries = append(st.l1Entries, entry)
+}
+
+// UnregisterL1 移除已卸载的一级大分区登记项；仅在当前句柄匹配 wrapEl 时移除，避免旧清理误删新挂载项。
+func (st *TwoLevelStickyController) UnregisterL1(id string, wrapEl ui.Element) {
+	for i := range st.l1Entries {
+		if st.l1Entries[i].id == id {
+			if st.l1Entries[i].wrapEl != wrapEl {
+				return
+			}
+			st.l1Entries = append(st.l1Entries[:i], st.l1Entries[i+1:]...)
+			return
+		}
+	}
 }
 
 // RegisterL2 登记二级子分组标题与容器。

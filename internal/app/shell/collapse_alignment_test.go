@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 
 func TestTodoCardSmoothCollapseExpandAndReduceMotion(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	sess, err := h.app.RT.Data.Store.Create(context.Background())
 	if err != nil {
 		t.Fatalf("create session: %v", err)
@@ -134,7 +135,7 @@ func TestTodoCardSmoothCollapseExpandAndReduceMotion(t *testing.T) {
 
 func TestDeliveryCardExpandFooterSmoothCollapseAndInertOnClose(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	cwd := t.TempDir()
 
 	sess, err := h.app.RT.Data.Store.Create(context.Background())
@@ -258,7 +259,7 @@ func TestDeliveryCardExpandFooterSmoothCollapseAndInertOnClose(t *testing.T) {
 
 func TestContextPopoverHoverSpotlightCrossHighlight(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	s, err := h.store.Create(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +367,7 @@ func TestContextPopoverHoverSpotlightCrossHighlight(t *testing.T) {
 
 func TestContextPopoverMemoryFilesLongPathNoOverlap(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	s, err := h.store.Create(context.Background())
 	if err != nil {
 		t.Fatal(err)

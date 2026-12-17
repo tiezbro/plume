@@ -138,11 +138,11 @@ func TestSidebarThreeZonePersistentSkeletonKeepsTopNavAndFooterAliveOnPluginSide
 	tester.Frame()
 
 	topHandle0 := a.SessionList.Shortcuts.TopNavAnchorHandle
-	skinHandle0 := a.SkinStudio.RailBtnHandle
+	notifyHandle0 := a.MainWindow().NotifyBtnHandle
 	homeRect0, okH0 := tester.Find("主页")
 	settingsRect0, okS0 := tester.Find("设置")
-	if !topHandle0.Valid() || !skinHandle0.Valid() || !okH0 || !okS0 {
-		t.Fatalf("初始三段骨架句柄或坐标缺失：top=%v skin=%v home=%v set=%v", topHandle0.Valid(), skinHandle0.Valid(), okH0, okS0)
+	if !topHandle0.Valid() || !notifyHandle0.Valid() || !okH0 || !okS0 {
+		t.Fatalf("初始三段骨架句柄或坐标缺失：top=%v notify=%v home=%v set=%v", topHandle0.Valid(), notifyHandle0.Valid(), okH0, okS0)
 	}
 
 	// 1. 切入 SSH 主机自定义侧栏：TopNav 与 Footer 句柄必须 100% 相同（零重建）且 Y 坐标 0px 抖动！
@@ -156,7 +156,7 @@ func TestSidebarThreeZonePersistentSkeletonKeepsTopNavAndFooterAliveOnPluginSide
 	if a.SessionList.Shortcuts.TopNavAnchorHandle != topHandle0 {
 		t.Fatal("切入插件自定义侧栏时顶部横向导航栏被重建（违反三段式常驻骨架）")
 	}
-	if a.SkinStudio.RailBtnHandle != skinHandle0 {
+	if a.MainWindow().NotifyBtnHandle != notifyHandle0 {
 		t.Fatal("切入插件自定义侧栏时底部 Footer 被重建（违反三段式常驻骨架）")
 	}
 	tester.Advance(360 * time.Millisecond)
@@ -176,7 +176,7 @@ func TestSidebarThreeZonePersistentSkeletonKeepsTopNavAndFooterAliveOnPluginSide
 	if !tester.HasText("新对话") {
 		t.Fatalf("切回主页后默认对话侧栏主体未恢复，texts=%q", tester.Texts())
 	}
-	if a.SessionList.Shortcuts.TopNavAnchorHandle != topHandle0 || a.SkinStudio.RailBtnHandle != skinHandle0 {
+	if a.SessionList.Shortcuts.TopNavAnchorHandle != topHandle0 || a.MainWindow().NotifyBtnHandle != notifyHandle0 {
 		t.Fatal("切回主页时顶部导航栏或底部 Footer 发生意外重建")
 	}
 

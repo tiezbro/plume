@@ -13,8 +13,18 @@ import (
 const (
 	// SchemaVersion 是 Plume UI Schema v2 的固定版本号。
 	SchemaVersion = 2
-	// MaxDocumentBytes 是单份 UI 文档或事件载荷的最大 UTF-8 JSON 字节数（64 KiB）。
+	// MaxDocumentBytes 是常规轻槽位 UI 文档或事件载荷的最大 UTF-8 JSON 字节数（64 KiB）。
 	MaxDocumentBytes = 64 * 1024
+	// MaxModalDocumentBytes 是原生模态窗（modal）UI 文档允许的最大 UTF-8 JSON 字节数（128 KiB）。
+	MaxModalDocumentBytes = 128 * 1024
+	// MaxCardGridItemsTotal 是单份文档中全部 card_grid 节点累计允许的最大卡片条目数。
+	MaxCardGridItemsTotal = 256
+	// MaxCardCornerActions 是单张卡片右上角允许声明的最大角标动作数。
+	MaxCardCornerActions = 3
+	// MaxInteractiveTargets 是单份文档中全部交互目标（普通控件、卡片点击、角标、新增卡、弹窗头/子表单动作）的累计上限。
+	MaxInteractiveTargets = 1024
+	// MaxImageRefLen 是受控图片不透明引用的最大长度。
+	MaxImageRefLen = 128
 	// MaxJSONDepth 是严格 JSON 解析的最大嵌套深度（覆盖 8 层原生节点树及其内嵌选项数组）。
 	MaxJSONDepth = 24
 	// MaxNodeDepth 是原生声明式节点树允许的最大嵌套深度。
@@ -112,13 +122,26 @@ const (
 	NodeDivider  NodeKind = "divider"
 	NodeKV       NodeKind = "kv"
 	NodeShortcut NodeKind = "shortcut"
+	NodeCardGrid NodeKind = "card_grid"
+	NodeImage    NodeKind = "image"
+	NodeFileDrop NodeKind = "file_drop"
 )
 
-// Valid 报告节点类型是否属于 v2 支持的 13 类原生组件。
+// MaxDocumentBytesForSlot 返回指定槽位允许的单份 UI 文档最大 UTF-8 JSON 字节数。
+// 仅 SlotModal 放宽至 128 KiB，SlotSidebarFooter 与其余所有轻槽位维持 64 KiB。
+func MaxDocumentBytesForSlot(slot SlotKind) int {
+	if slot == SlotModal {
+		return MaxModalDocumentBytes
+	}
+	return MaxDocumentBytes
+}
+
+// Valid 报告节点类型是否属于 v2 支持的全部原生组件。
 func (k NodeKind) Valid() bool {
 	switch k {
 	case NodeText, NodeBadge, NodeButton, NodeToggle, NodeInput, NodeSelect,
-		NodeRow, NodeStack, NodeProgress, NodeCallout, NodeDivider, NodeKV, NodeShortcut:
+		NodeRow, NodeStack, NodeProgress, NodeCallout, NodeDivider, NodeKV, NodeShortcut,
+		NodeCardGrid, NodeImage, NodeFileDrop:
 		return true
 	default:
 		return false
@@ -176,6 +199,9 @@ type Document struct {
 	Nodes         []Node           `json:"nodes,omitempty"`
 	SessionMark   *SessionMarkSpec `json:"sessionMark,omitempty"`
 	StartPaneItem *StartPaneItem   `json:"startPaneItem,omitempty"`
+	Footer        *FooterSpec      `json:"footer,omitempty"`
+	Modal         *ModalSpec       `json:"modal,omitempty"`
+	SubDialog     *SubDialogSpec   `json:"subDialog,omitempty"`
 }
 
 // EffectivePosition 返回 env_section 文档的生效位置（缺省为 after_tools）。
@@ -195,34 +221,38 @@ type Option struct {
 // Node 表示原生轻槽位声明式树中的单个节点。
 // Value 按节点类型承载强类型标量：input/select/kv 为 string，toggle 为 bool，progress 为有限数值。
 type Node struct {
-	Kind            NodeKind    `json:"kind"`
-	ID              string      `json:"id,omitempty"`
-	Label           string      `json:"label,omitempty"`
-	Key             string      `json:"key,omitempty"`
-	Title           string      `json:"title,omitempty"`
-	Text            string      `json:"text,omitempty"`
-	Placeholder     string      `json:"placeholder,omitempty"`
-	Tooltip         string      `json:"tooltip,omitempty"`
-	Icon            string      `json:"icon,omitempty"`
-	Href            string      `json:"href,omitempty"`
-	Tone            Tone        `json:"tone,omitempty"`
-	Style           ActionStyle `json:"style,omitempty"`
-	Value           any         `json:"value,omitempty"`
-	Max             float64     `json:"max,omitempty"`
-	Indeterminate   bool        `json:"indeterminate,omitempty"`
-	Required        bool        `json:"required,omitempty"`
-	Disabled        bool        `json:"disabled,omitempty"`
-	Muted           bool        `json:"muted,omitempty"`
-	Mono            bool        `json:"mono,omitempty"`
-	Multiline       bool        `json:"multiline,omitempty"`
-	Secret          bool        `json:"secret,omitempty"`
-	RequiresGesture bool        `json:"requiresGesture,omitempty"`
-	SubmitOnChange  bool        `json:"submitOnChange,omitempty"`
-	Gap             int         `json:"gap,omitempty"`
-	Align           string      `json:"align,omitempty"`
-	Wrap            bool        `json:"wrap,omitempty"`
-	Options         []Option    `json:"options,omitempty"`
-	Children        []Node      `json:"children,omitempty"`
+	Kind            NodeKind      `json:"kind"`
+	ID              string        `json:"id,omitempty"`
+	Label           string        `json:"label,omitempty"`
+	Key             string        `json:"key,omitempty"`
+	Title           string        `json:"title,omitempty"`
+	Text            string        `json:"text,omitempty"`
+	Placeholder     string        `json:"placeholder,omitempty"`
+	Tooltip         string        `json:"tooltip,omitempty"`
+	Icon            string        `json:"icon,omitempty"`
+	Href            string        `json:"href,omitempty"`
+	Tone            Tone          `json:"tone,omitempty"`
+	Style           ActionStyle   `json:"style,omitempty"`
+	Value           any           `json:"value,omitempty"`
+	Max             float64       `json:"max,omitempty"`
+	Indeterminate   bool          `json:"indeterminate,omitempty"`
+	Required        bool          `json:"required,omitempty"`
+	Disabled        bool          `json:"disabled,omitempty"`
+	Muted           bool          `json:"muted,omitempty"`
+	Mono            bool          `json:"mono,omitempty"`
+	Multiline       bool          `json:"multiline,omitempty"`
+	Secret          bool          `json:"secret,omitempty"`
+	RequiresGesture bool          `json:"requiresGesture,omitempty"`
+	SubmitOnChange  bool          `json:"submitOnChange,omitempty"`
+	Gap             int           `json:"gap,omitempty"`
+	Align           string        `json:"align,omitempty"`
+	Wrap            bool          `json:"wrap,omitempty"`
+	Presentation    string        `json:"presentation,omitempty"`
+	Options         []Option      `json:"options,omitempty"`
+	Children        []Node        `json:"children,omitempty"`
+	CardGrid        *CardGridSpec `json:"cardGrid,omitempty"`
+	Image           *ImageSpec    `json:"image,omitempty"`
+	FileDrop        *FileDropSpec `json:"fileDrop,omitempty"`
 }
 
 // EffectiveTone 返回节点的生效语义等级（缺省为 neutral）。
@@ -305,6 +335,15 @@ func (n Node) Clone() Node {
 			out.Children[i] = n.Children[i].Clone()
 		}
 	}
+	if n.CardGrid != nil {
+		out.CardGrid = n.CardGrid.Clone()
+	}
+	if n.Image != nil {
+		out.Image = n.Image.Clone()
+	}
+	if n.FileDrop != nil {
+		out.FileDrop = n.FileDrop.Clone()
+	}
 	return out
 }
 
@@ -322,6 +361,15 @@ func (d Document) Clone() Document {
 	}
 	if d.StartPaneItem != nil {
 		out.StartPaneItem = d.StartPaneItem.Clone()
+	}
+	if d.Footer != nil {
+		out.Footer = d.Footer.Clone()
+	}
+	if d.Modal != nil {
+		out.Modal = d.Modal.Clone()
+	}
+	if d.SubDialog != nil {
+		out.SubDialog = d.SubDialog.Clone()
 	}
 	return out
 }

@@ -119,7 +119,7 @@ type Server struct {
 }
 
 // New 构造绑定编译期插件身份与 v2 协议版本范围的 Server。
-// 当 identity.API 为零值时自动补齐为 pluginapi.V2_2Range（向后兼容 v2.0/v2.1 宿主）。
+// 当 identity.API 为零值时保持向后兼容补齐为 pluginapi.V2_2Range；需声明 v2.3+ / v2.5 新特性时显式设置 identity.API。
 func New(identity pluginapi.Identity) *Server {
 	if identity.API == (pluginapi.VersionRange{}) {
 		identity.API = pluginapi.V2_2Range

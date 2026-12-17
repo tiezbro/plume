@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -186,7 +187,7 @@ func TestAsyncLargeImageAttachmentBlocksPrematureSendAndSendsOnceReady(t *testin
 	h := newHarness(t)
 	h.app.Prefs.AutoTitle = state.BoolPtr(false)
 	h.app.Prefs.ReduceMotion = "on"
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.NewModel = func(_ magpie.Gateway, _ string) agent.Model {
 		return staticEchoModel{reply: "已收到高清大图。"}
 	}

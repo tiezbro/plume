@@ -908,3 +908,34 @@ func TestRefreshUpgradeDuringBlockedStartDoesNotMarkNewGenerationFaulted(t *test
 		t.Fatalf("expected upgraded v2.0.0 PhaseReady, got %+v", eReady)
 	}
 }
+
+func TestInProcessRegistrationBatchAtomic(t *testing.T) {
+	var notifications atomic.Int32
+	host := New(Config{OnCatalogChanged: func() { notifications.Add(1) }})
+	t.Cleanup(func() {
+		if err := host.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	spec := func(id string) InProcessPluginSpec {
+		return InProcessPluginSpec{Manifest: makeBuiltinEchoManifest(id, id, pluginapi.ActivationOnDemand), RunStream: makeInProcRunStream(testInProcServerOpts{})}
+	}
+	first, second := spec("plume.first"), spec("plume.second")
+	for _, bad := range []InProcessPluginSpec{first, {Manifest: second.Manifest}} {
+		if err := host.RegisterInProcessPlugin(first, bad); err == nil {
+			t.Fatal("无效批次应失败")
+		}
+		if len(host.List().Plugins) != 0 || notifications.Load() != 0 {
+			t.Fatal("失败批次不能发布部分目录")
+		}
+	}
+	if err := host.RegisterInProcessPlugin(first, second); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.List().Plugins) != 2 || notifications.Load() != 1 {
+		t.Fatal("重试成功只发布一次完整目录")
+	}
+	if err := host.RegisterInProcessPlugin(spec("plume.third"), first); err == nil || len(host.List().Plugins) != 2 || notifications.Load() != 1 {
+		t.Fatal("与已注册项冲突时应保留原目录")
+	}
+}

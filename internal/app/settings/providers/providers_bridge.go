@@ -13,7 +13,9 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
+	"plume/internal/core/llm/anthropic"
 	"plume/internal/core/llm/catalog"
+	"plume/internal/core/llm/ops"
 	"plume/internal/core/providers"
 	"plume/internal/core/providers/magpie"
 )
@@ -228,6 +230,117 @@ func (a *view) toggleMagpieEnabled(enabled bool) {
 	}
 }
 
+// AnthropicModel 根据 Magpie 网关协议与模型元数据构造直连对话模型客户端，默认走 Anthropic Messages 协议。
+func AnthropicModel(gateway magpie.Gateway, modelID string) agent.Model {
+	gm := magpie.Model{ID: modelID}
+	for _, item := range gateway.Models {
+		if item.ID == modelID {
+			gm = item
+			break
+		}
+	}
+	maxOut := providers.ResolveMagpieProviderModel(gateway.BaseURL, gm).MaxOutputTokens
+	if api := llm.APIFormat(gateway.API); api == llm.APIOpenAIResponses || api == llm.APIOpenAIChat {
+		return ops.NewProviderClient(llm.ProviderConfig{
+			ID:      MagpieVirtualProviderID,
+			Name:    "Magpie",
+			API:     api,
+			BaseURL: gateway.BaseURL,
+			APIKey:  gateway.APIKey,
+			Enabled: true,
+		}, modelID, maxOut, nil)
+	}
+	// Magpie 网关统一翻译 Chat Completions、Responses 与 Anthropic Messages，未显式指定 OpenAI 协议时默认走 Messages。
+	return anthropic.NewAnthropic(anthropic.AnthropicConfig{
+		BaseURL:   gateway.BaseURL,
+		APIKey:    gateway.APIKey,
+		Model:     modelID,
+		Provider:  MagpieVirtualProviderID,
+		MaxTokens: maxOut,
+	})
+}
+
+func (a *view) setGateway(gateway magpie.Gateway) {
+	wasMagpieModel := strings.HasPrefix(a.prefs.Model, "magpie/")
+	*a.gateway = gateway
+	if gateway.Connected && gateway.IsEnabled() && gateway.DefaultModel != "" && gateway.DefaultModel != a.prefs.MagpieDefault {
+		if prev := ParseModelRefString(a.prefs.Model); prev.ProviderID != "" && prev.ProviderID != state.MagpieVirtualProviderID {
+			a.magpieFallback.RememberBeforeMagpie(prev)
+			a.prefs.PreMagpieModel = prev.ProviderID + "/" + prev.ModelID
+		}
+		a.prefs.MagpieDefault = gateway.DefaultModel
+		a.prefs.Model = "magpie/" + gateway.DefaultModel
+		a.savePreferences()
+	}
+	if !gateway.Connected {
+		a.rebuildModels()
+		if wasMagpieModel {
+			a.restorePreMagpieModel()
+		}
+		a.syncSessionModelAndEffort()
+		return
+	}
+	a.rebuildModels()
+	a.syncSessionModelAndEffort()
+	a.signals.Notify(kit.DomainComposer, kit.DomainSettings, kit.DomainChat)
+}
+
+func (a *view) resolveComposerModelPricing(model state.ComposerModel) *llm.ModelPricing {
+	return resolveModelPricing(model.Id, a.allDisplayProviders())
+}
+
+func resolveModelPricing(modelKey string, provs []llm.ProviderConfig) *llm.ModelPricing {
+	key := strings.TrimSpace(modelKey)
+	if key == "" {
+		return nil
+	}
+	var providerID, modelID string
+	if idx := strings.Index(key, "/"); idx >= 0 {
+		providerID = key[:idx]
+		modelID = key[idx+1:]
+	} else {
+		modelID = key
+	}
+	// ChatGPT 订阅套餐固定零费用计价，即使后续退出登录移除该供应商也不回落到按量目录价。
+	if providerID == "chatgpt" {
+		return llm.ZeroPricing()
+	}
+
+	var matchedBaseURL string
+	for _, p := range provs {
+		if providerID != "" && p.ID != providerID {
+			continue
+		}
+		for _, m := range p.Models {
+			if m.ModelID == modelID || p.ID+"/"+m.ModelID == key {
+				if m.Pricing != nil {
+					return m.Pricing
+				}
+				if matchedBaseURL == "" {
+					matchedBaseURL = p.BaseURL
+				}
+			}
+		}
+	}
+	// 第二轮不限 providerID，兼容历史消息只写了裸 modelID 或更换了 providerID 的场景。
+	for _, p := range provs {
+		for _, m := range p.Models {
+			if m.ModelID == modelID || m.ModelID == key {
+				if m.Pricing != nil {
+					return m.Pricing
+				}
+				if matchedBaseURL == "" {
+					matchedBaseURL = p.BaseURL
+				}
+			}
+		}
+	}
+	if entry, ok := catalog.CatalogModelFor(matchedBaseURL, modelID); ok {
+		return catalog.CatalogPricing(entry.Model)
+	}
+	return nil
+}
+
 func (a *view) disconnectMagpie() {
 	if *a.dataDir != "" {
 		if err := magpie.Disconnect(*a.dataDir); err != nil {
@@ -239,6 +352,8 @@ func (a *view) disconnectMagpie() {
 	*a.gatewayError = ""
 	if a.host != nil && a.host.SetGateway != nil {
 		a.host.SetGateway(magpie.Gateway{})
+	} else {
+		a.setGateway(magpie.Gateway{})
 	}
 	a.notifyPopoutWindows()
 }

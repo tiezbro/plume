@@ -6,6 +6,7 @@ package shell
 import (
 	"encoding/json"
 	"math"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func assertT4HasAnyTextOrLabel(t *testing.T, phase string, tt *ui.Tester, wants 
 func newT4Harness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.Theme = string(mygo.ThemeLight)
 	h.app.Prefs.ReduceMotion = "on"
 	h.tester.SetPreferences(ui.Preferences{ReduceMotion: true})

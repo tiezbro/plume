@@ -30,7 +30,7 @@ func TestEscapeProtectedByOverlayOnContractRailPage(t *testing.T) {
 			}}
 		},
 	})
-	h.app.openRailPage(pageKey)
+	h.app.actions.OpenRailPage(pageKey)
 	h.app.MainWindow().NotifyOpen = true
 	h.app.Signals.Notify()
 	h.settle()

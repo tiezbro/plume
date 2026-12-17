@@ -191,7 +191,7 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 	}, kit.DomainOverlays)
 	a.buildCmdKOverlay(win)
 	callOverlay(b.BuildSettingsOverlay)
-	callOverlay(b.BuildSkinStudioOverlay)
+	callOverlay(b.BuildPluginNativeOverlays)
 	ui.Show(func() bool {
 		a.signals.Watch(kit.DomainSettings)
 		a.signals.Watch(kit.DomainOverlays)
@@ -273,9 +273,6 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 			return ovSig.ModelSwitchConfirm.Get() != nil
 		})
 	}
-	a.showOverlay(b.BuildSkinStudioDialogs, func() bool {
-		return a.skinStudio.SaveDialogOpen || a.skinStudio.ImportDialogOpen || a.skinStudio.RemoveConfirm != nil
-	}, kit.DomainOverlays)
 	a.buildImageLightboxFor(win, func(lb *state.ImageLightboxState) bool {
 		return lb != nil && len(lb.Images) > 0 && !a.isPopoutPaneID(lb.PaneID)
 	})

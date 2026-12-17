@@ -404,8 +404,8 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 		var sideCfg struct {
 			DefaultModelID string `json:"defaultModelId"`
 		}
-		if found, err := got.DecodeLegacyPluginSetting("plume.side-chat", &sideCfg); err != nil || !found || sideCfg.DefaultModelID != "fast" {
-			t.Fatalf("DecodeLegacyPluginSetting 未能提取历史插件设置: found=%v cfg=%+v err=%v", found, sideCfg, err)
+		if err := json.Unmarshal(got.LegacyPluginSettings()["plume.side-chat"], &sideCfg); err != nil || sideCfg.DefaultModelID != "fast" {
+			t.Fatalf("LegacyPluginSettings 未能提取历史插件设置: cfg=%+v err=%v", sideCfg, err)
 		}
 
 		// 消费迁移前：磁盘已同步升级新面板格式，但仍应保留待迁移的 plugins["plume.side-chat"].settings，
@@ -487,11 +487,8 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 		if legacyAfterReload := reloaded.LegacyPluginSettings(); len(legacyAfterReload) != 0 {
 			t.Fatalf("消费后二次加载 LegacyPluginSettings 应为空: %+v", legacyAfterReload)
 		}
-		var reloadedSideCfg struct {
-			DefaultModelID string `json:"defaultModelId"`
-		}
-		if found, err := reloaded.DecodeLegacyPluginSetting("plume.side-chat", &reloadedSideCfg); err != nil || found {
-			t.Fatalf("消费后二次加载不应再残留历史插件设置: found=%v cfg=%+v err=%v", found, reloadedSideCfg, err)
+		if _, found := reloaded.legacyPluginSettings["plume.side-chat"]; found {
+			t.Fatal("消费后二次加载不应再残留历史插件设置")
 		}
 		upgradedAgain, err := UpgradeRawPreferences(rewritten, &reloaded)
 		if err != nil || upgradedAgain {
@@ -627,21 +624,21 @@ func TestLoadPreferencesExtractsAndStripsMultipleLegacyPluginSettings(t *testing
 			DefaultModelID  string `json:"defaultModelId"`
 			ConfirmCloseTab *bool  `json:"confirmCloseTab"`
 		}
-		if found, err := got.DecodeLegacyPluginSetting("plume.side-chat", &sideCfg); err != nil || !found ||
+		if err := json.Unmarshal(got.LegacyPluginSettings()["plume.side-chat"], &sideCfg); err != nil ||
 			sideCfg.DefaultModelID != "fast" || sideCfg.ConfirmCloseTab == nil || *sideCfg.ConfirmCloseTab {
-			t.Fatalf("解码 plume.side-chat 失败: found=%v cfg=%+v err=%v", found, sideCfg, err)
+			t.Fatalf("解码 plume.side-chat 失败: cfg=%+v err=%v", sideCfg, err)
 		}
 		var reviewCfg struct {
 			DefaultEffort string `json:"defaultEffort"`
 		}
-		if found, err := got.DecodeLegacyPluginSetting("plume.review", &reviewCfg); err != nil || !found || reviewCfg.DefaultEffort != "high" {
-			t.Fatalf("解码 plume.review 失败（外部改写返回切片不应影响内部拷贝）: found=%v cfg=%+v err=%v", found, reviewCfg, err)
+		if err := json.Unmarshal(got.LegacyPluginSettings()["plume.review"], &reviewCfg); err != nil || reviewCfg.DefaultEffort != "high" {
+			t.Fatalf("解码 plume.review 失败（外部改写返回切片不应影响内部拷贝）: cfg=%+v err=%v", reviewCfg, err)
 		}
 		var spawnCfg struct {
 			Offers *bool `json:"offers"`
 		}
-		if found, err := got.DecodeLegacyPluginSetting("plume.spawn-session", &spawnCfg); err != nil || !found || spawnCfg.Offers == nil || *spawnCfg.Offers {
-			t.Fatalf("解码 plume.spawn-session 失败: found=%v cfg=%+v err=%v", found, spawnCfg, err)
+		if err := json.Unmarshal(got.LegacyPluginSettings()["plume.spawn-session"], &spawnCfg); err != nil || spawnCfg.Offers == nil || *spawnCfg.Offers {
+			t.Fatalf("解码 plume.spawn-session 失败: cfg=%+v err=%v", spawnCfg, err)
 		}
 
 		// 验证内存 Plugins：保留显式 enabled（含空白键归一化）、清理 Enabled==nil 空条目。
@@ -753,8 +750,8 @@ func TestLoadPreferencesExtractsAndStripsMultipleLegacyPluginSettings(t *testing
 		var cfg struct {
 			Limit int `json:"limit"`
 		}
-		if found, err := got.DecodeLegacyPluginSetting("plume.only-settings", &cfg); err != nil || !found || cfg.Limit != 5 {
-			t.Fatalf("期望提取 plume.only-settings: found=%v cfg=%+v err=%v", found, cfg, err)
+		if err := json.Unmarshal(got.LegacyPluginSettings()["plume.only-settings"], &cfg); err != nil || cfg.Limit != 5 {
+			t.Fatalf("期望提取 plume.only-settings: cfg=%+v err=%v", cfg, err)
 		}
 		if len(got.LegacyPluginSettings()) != 1 {
 			t.Fatalf("null settings 不应进入 LegacyPluginSettings: %+v", got.LegacyPluginSettings())
@@ -823,11 +820,11 @@ func TestLoadPreferencesExtractsAndStripsMultipleLegacyPluginSettings(t *testing
 		var futureCfg, keepCfg struct {
 			Mode string `json:"mode"`
 		}
-		if found, err := p.DecodeLegacyPluginSetting("plume.future", &futureCfg); err != nil || !found || futureCfg.Mode != "strict" {
-			t.Fatalf("overlay 提取 plume.future 失败: found=%v cfg=%+v err=%v", found, futureCfg, err)
+		if err := json.Unmarshal(p.LegacyPluginSettings()["plume.future"], &futureCfg); err != nil || futureCfg.Mode != "strict" {
+			t.Fatalf("overlay 提取 plume.future 失败: cfg=%+v err=%v", futureCfg, err)
 		}
-		if found, err := p.DecodeLegacyPluginSetting("plume.keep", &keepCfg); err != nil || !found || keepCfg.Mode != "fast" {
-			t.Fatalf("overlay 提取 plume.keep 失败: found=%v cfg=%+v err=%v", found, keepCfg, err)
+		if err := json.Unmarshal(p.LegacyPluginSettings()["plume.keep"], &keepCfg); err != nil || keepCfg.Mode != "fast" {
+			t.Fatalf("overlay 提取 plume.keep 失败: cfg=%+v err=%v", keepCfg, err)
 		}
 	})
 }

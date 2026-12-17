@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"sync"
 	"testing"
@@ -27,7 +28,7 @@ import (
 
 func TestMarkdownStreamAlignRevealPhraseRushAndFollowSpring(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	now := time.Now().UnixMilli()
 	s := seedTestSession(t, h, "流式句感与跟底弹簧", []llm.Message{
 		{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "你好"}}, Timestamp: now - 3000},
@@ -93,7 +94,7 @@ func TestMarkdownStreamAlignRevealPhraseRushAndFollowSpring(t *testing.T) {
 
 func TestMarkdownStreamAlignTableLinksFileChipsAndClick(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	projDir := t.TempDir()
 	if resolved, err := filepath.EvalSymlinks(projDir); err == nil {
 		projDir = resolved
@@ -210,7 +211,7 @@ func TestMarkdownStreamAlignTableLinksFileChipsAndClick(t *testing.T) {
 func TestMarkdownStreamAlignTableCustomHScrollAndStreamingGrowth(t *testing.T) {
 	t.Run("overflow_custom_hscroll_drag_and_wrap_toggle", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		md := strings.Join([]string{
 			"| 维度 | 旧实现路径 | 当前 MyGo 实现 | 补充说明 |",
 			"| --- | --- | --- | --- |",
@@ -351,7 +352,7 @@ func TestMarkdownStreamAlignTableCustomHScrollAndStreamingGrowth(t *testing.T) {
 
 	t.Run("streaming_column_width_grows_smoothly", func(t *testing.T) {
 		h := newHarness(t)
-		h.app.setGateway(testGateway)
+		setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 		now := time.Now().UnixMilli()
 		s := seedTestSession(t, h, "流式表格列宽缓动", []llm.Message{
 			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "给一张表"}}, Timestamp: now - 3000},
@@ -443,7 +444,7 @@ func TestMarkdownStreamAlignTableCustomHScrollAndStreamingGrowth(t *testing.T) {
 
 func TestMarkdownStreamAlignStreamingCodeBlockGrowthCopyAndRun(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	// 拦截终端输出管道，验证点击「在终端运行」后确实向终端发送了完整命令。
 	var sentMu sync.Mutex
@@ -638,7 +639,7 @@ func TestMarkdownStreamAlignDetailsParsingAndCollapse(t *testing.T) {
 
 	// 3. UI 交互测试：默认收起与默认展开，点击展开再点击收起。
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	md := strings.Join([]string{
 		"<details>",
 		"<summary>查看实现细节</summary>",
@@ -697,7 +698,7 @@ func TestMarkdownStreamAlignDetailsParsingAndCollapse(t *testing.T) {
 // 2. CompleteTail 防止流式过程泄露中文旁原始 **、未闭合行内代码/链接或未闭合表格头。
 func TestMarkdownStreamAlignSmoothFollowNoSingleFrameSnap(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	now := time.Now().UnixMilli()
 	var msgs []llm.Message

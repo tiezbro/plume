@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	"plume/internal/app/shell/pluginops/collab"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
@@ -34,18 +35,21 @@ func TestScheduledUnifiedRulesDisplayExecutionAndClosedPageRun(t *testing.T) {
 	tickCh := make(chan time.Time, 8)
 	checkDoneCh := make(chan int, 8)
 
-	h, pluginRT := setupPlan09Harness(t, func(a *app) *capext.ScheduledTaskScheduler {
-		sched, err := capext.NewScheduledTaskScheduler(a.DataDir, &shellScheduledTurnHost{app: a}, capext.ScheduledSchedulerOptions{
+	var turnMu sync.Mutex
+	var launchedSIDs []string
+	h, pluginRT := setupPlan09Harness(t, func(a *app) error {
+		return a.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{
 			Clock:               clock,
 			StartupCatchupDelay: -1,
 			AfterFunc:           func(time.Duration, func()) capext.ScheduledTimerStopper { return noopTimerStopper{} },
 			TickCh:              tickCh,
 			OnCheckDone:         func(n int) { checkDoneCh <- n },
+		}, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+			turnMu.Lock()
+			launchedSIDs = append(launchedSIDs, view.Id)
+			turnMu.Unlock()
+			return true
 		})
-		if err != nil {
-			t.Fatalf("NewScheduledTaskScheduler 失败: %v", err)
-		}
-		return sched
 	})
 
 	// 消耗启动即刻触发的首次空检查（StartupCatchupDelay < 0）。
@@ -55,21 +59,12 @@ func TestScheduledUnifiedRulesDisplayExecutionAndClosedPageRun(t *testing.T) {
 		t.Fatal("等待调度器启动补跑检查超时")
 	}
 
-	var turnMu sync.Mutex
-	var launchedSIDs []string
-	h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
-		turnMu.Lock()
-		launchedSIDs = append(launchedSIDs, view.Id)
-		turnMu.Unlock()
-		return true
-	}
-
 	// 1. 打开原生「定时任务」独立管理页。
-	h.app.OpenPluginRailPage(scheduledRailPageKey)
+	h.app.OpenPluginRailPage(collab.ScheduledRailPageKey)
 	h.app.Signals.Notify()
 	h.applyUntil("定时任务原生独立页已打开", func() bool {
 		h.tester.Frame()
-		return h.app.MainWindow().ActivePluginRailPage == scheduledRailPageKey && h.tester.HasText("定时任务")
+		return h.app.MainWindow().ActivePluginRailPage == collab.ScheduledRailPageKey && h.tester.HasText("定时任务")
 	})
 
 	// 2. 创建每日 09:00 启用任务：验证插件 RPC 与界面展示均与宿主权威 NextRunAt 完全一致。
@@ -122,7 +117,7 @@ func TestScheduledUnifiedRulesDisplayExecutionAndClosedPageRun(t *testing.T) {
 		Task:          pluginapi.ScheduledTask{ID: taskID},
 		ToggleEnabled: &toggleOff,
 	})
-	if hostTasks := h.app.scheduledSched.ListTasks(); len(hostTasks) != 1 || hostTasks[0].NextRunAt != 0 {
+	if hostTasks := h.app.collab.Scheduled().Scheduler().ListTasks(); len(hostTasks) != 1 || hostTasks[0].NextRunAt != 0 {
 		t.Fatalf("停用后宿主 NextRunAt 应为 0，got=%+v", hostTasks)
 	}
 	h.applyUntil("停用后管理页展示下次运行：已停用", func() bool {
@@ -220,11 +215,11 @@ func TestScheduledUnifiedRulesDisplayExecutionAndClosedPageRun(t *testing.T) {
 
 	// 8. 重新打开管理页：拿到的仍是宿主最新确认的 08:45 下次运行时间。
 	wantNext845 := time.Date(2026, 6, 1, 8, 45, 0, 0, time.Local).UnixMilli()
-	h.app.OpenPluginRailPage(scheduledRailPageKey)
+	h.app.OpenPluginRailPage(collab.ScheduledRailPageKey)
 	h.app.Signals.Notify(kit.DomainPlugins)
 	h.applyUntil("重开管理页展示关页运行后推进的 08:45", func() bool {
 		h.tester.Frame()
-		return h.app.MainWindow().ActivePluginRailPage == scheduledRailPageKey &&
+		return h.app.MainWindow().ActivePluginRailPage == collab.ScheduledRailPageKey &&
 			h.tester.HasText(formatScheduledLocalDisplay(wantNext845))
 	})
 

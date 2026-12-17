@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	setproviders "plume/internal/app/settings/providers"
 	"slices"
 	"strings"
 	"sync"
@@ -24,7 +25,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	chattranscript "plume/internal/app/chat/transcript"
 	"plume/internal/app/state"
@@ -35,6 +35,7 @@ import (
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
+	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/project"
@@ -93,6 +94,50 @@ func assertPlan10DiagnosticsEmpty(t *testing.T, tt *ui.Tester) {
 	}
 }
 
+// plan10SpawnReplyModel 仅为命中派生提示词的轮次放行预设长回复，防止自动标题并发抢读；
+// 其余轮次（如源会话唤醒回合）等待 ctx 取消，与 scriptedModel 默认阻塞语义一致。
+type plan10SpawnReplyModel struct {
+	spawnMarker string
+	replyText   string
+	releaseCh   <-chan struct{}
+}
+
+func (m plan10SpawnReplyModel) Stream(ctx context.Context, history []llm.Message, onText func(string)) (llm.Message, error) {
+	isSpawnTurn := false
+	for _, msg := range history {
+		if msg.Role == llm.RoleUser && strings.Contains(msg.Text(), m.spawnMarker) {
+			isSpawnTurn = true
+			break
+		}
+	}
+	if !isSpawnTurn {
+		<-ctx.Done()
+		return llm.Message{
+			Role:       llm.RoleAssistant,
+			Content:    []llm.Content{{Type: "text", Text: ""}},
+			StopReason: llm.StopAborted,
+			Timestamp:  time.Now().UnixMilli(),
+		}, nil
+	}
+	select {
+	case <-ctx.Done():
+		return llm.Message{
+			Role:       llm.RoleAssistant,
+			Content:    []llm.Content{{Type: "text", Text: ""}},
+			StopReason: llm.StopAborted,
+			Timestamp:  time.Now().UnixMilli(),
+		}, nil
+	case <-m.releaseCh:
+		onText(m.replyText)
+		return llm.Message{
+			Role:       llm.RoleAssistant,
+			Content:    []llm.Content{{Type: "text", Text: m.replyText}},
+			StopReason: llm.StopDone,
+			Timestamp:  time.Now().UnixMilli(),
+		}, nil
+	}
+}
+
 // TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack 验收场景 A：
 // spawn-session 提案批准 → 初始化失败原子 LIFO 回滚 → 复批建树启跑与 400 字上限自动回传。
 func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
@@ -100,9 +145,52 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 	repoDir := initPlan09GitRepoWithConfig(t, "auto")
 
 	h := newSplitE2EHarness(t)
-	pluginRT := attachContractPluginsForCollabE2E(t, h)
 	h.tester.SetLocale("zh-Hans")
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
+
+	longPrefix := "P10-REPORT-HEAD:"
+	longTail := "P10-TAIL-BEYOND-400"
+	longReply := longPrefix + strings.Repeat("重构验证通过并完成单元测试覆盖。", 32) + longTail
+	if utf8.RuneCountInString(longReply) <= 450 {
+		t.Fatalf("测试长回复需超过 450 字符，实际=%d", utf8.RuneCountInString(longReply))
+	}
+	releaseSpawnReply := make(chan struct{})
+	h.app.NewModel = func(_ magpie.Gateway, _ string) agent.Model {
+		return plan10SpawnReplyModel{
+			spawnMarker: "请在隔离工作树中完成校验并汇报精简结论。",
+			replyText:   longReply,
+			releaseCh:   releaseSpawnReply,
+		}
+	}
+
+	var (
+		mu          sync.Mutex
+		startedSIDs []string
+		failInit    atomic.Bool
+		rolledBack  struct{ sid, wtPath string }
+		originID    string
+	)
+	origTurnStarted := h.app.turns.OnTurnStarted
+	h.app.turns.OnTurnStarted = func(sid, parentID, cwd string) {
+		if sid != "" && sid != originID {
+			mu.Lock()
+			startedSIDs = append(startedSIDs, sid)
+			mu.Unlock()
+		}
+		if origTurnStarted != nil {
+			origTurnStarted(sid, parentID, cwd)
+		}
+	}
+	h.app.turns.RunWorktreeInit = func(_ context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error) {
+		if failInit.Load() {
+			mu.Lock()
+			rolledBack.sid, rolledBack.wtPath = req.SessionID, req.WorktreePath
+			mu.Unlock()
+			return corescripts.WorktreeInitOutcome{}, errors.New("simulated worktree init failure")
+		}
+		return corescripts.WorktreeInitOutcome{}, nil
+	}
+	_ = attachContractPluginsForCollabE2E(t, h)
 
 	proj := project.Project{ID: "proj-p10-a", Name: "plan10-a", Path: repoDir}
 	h.app.Projects = []project.Project{proj}
@@ -115,6 +203,7 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建源会话失败: %v", err)
 	}
+	originID = originSum.ID
 	if err := h.store.Append(ctx, originSum.ID, llm.Message{
 		Role:      llm.RoleUser,
 		Content:   []llm.Content{{Type: "text", Text: "请把工作树隔离重构拆分到新会话"}},
@@ -126,30 +215,6 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 	h.app.sessions.OpenSession(originSum.ID)
 	waitSessionLoaded(t, h, originSum.ID)
 	h.settle()
-
-	var (
-		mu          sync.Mutex
-		startedSIDs []string
-		failInit    atomic.Bool
-		rolledBack  struct{ sid, wtPath string }
-	)
-	h.app.startTurnFn = func(v *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
-		if v != nil {
-			mu.Lock()
-			startedSIDs = append(startedSIDs, v.Id)
-			mu.Unlock()
-		}
-		return true
-	}
-	h.app.turns.RunWorktreeInit = func(_ context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error) {
-		if failInit.Load() {
-			mu.Lock()
-			rolledBack.sid, rolledBack.wtPath = req.SessionID, req.WorktreePath
-			mu.Unlock()
-			return corescripts.WorktreeInitOutcome{}, errors.New("simulated worktree init failure")
-		}
-		return corescripts.WorktreeInitOutcome{}, nil
-	}
 
 	// 1. 通过 agent.Registry 调用纯契约 plume.spawn-session/spawn_session 生成提案。
 	spawnToolName := collabspawnsession.PluginID + "/" + collabspawnsession.ToolSpawnSession
@@ -292,26 +357,32 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 		t.Fatalf("隔离工作树目录不存在: %v", err)
 	}
 
-	// 5. 写入超过 500 字的最终回复并触发 turn.finished，验证源会话收到精简回传且正文截断在 400 字上限内。
-	longPrefix := "P10-REPORT-HEAD:"
-	longTail := "P10-TAIL-BEYOND-400"
-	longReply := longPrefix + strings.Repeat("重构验证通过并完成单元测试覆盖。", 32) + longTail
-	if utf8.RuneCountInString(longReply) <= 450 {
-		t.Fatalf("测试长回复需超过 450 字符，实际=%d", utf8.RuneCountInString(longReply))
-	}
-	if err := h.store.Append(ctx, spawnedSID, llm.Message{
-		Role:      llm.RoleAssistant,
-		Content:   []llm.Content{{Type: "text", Text: longReply}},
-		Timestamp: time.Now().UnixMilli(),
-	}); err != nil {
-		t.Fatalf("写入派生会话回复失败: %v", err)
-	}
-	pluginRT.PublishLifecycle(ctx, pluginapi.HookEvent{
-		Name:      pluginapi.EventTurnFinished,
-		SessionID: spawnedSID,
-		TurnID:    "turn-p10-spawn-1",
-		Outcome:   pluginapi.OutcomeCompleted,
+	// 5. 放行派生会话首轮超过 500 字的真实模型回复并自然触发 turn.finished，验证源会话收到精简回传且正文截断在 400 字上限内。
+	close(releaseSpawnReply)
+	pumpPlan10Until(t, h, "派生会话首轮完成并释放运行态", func() bool {
+		sv := h.app.Views[spawnedSID]
+		return sv != nil && sv.Cancel == nil && h.app.RT.Agent.DeliveryBus().State(spawnedSID) == delivery.StateIdle
 	})
+	if sv := h.app.Views[spawnedSID]; sv != nil {
+		for _, m := range sv.Messages {
+			if m != nil && m.Failed != "" {
+				t.Fatalf("派生会话首轮执行出错: failed=%q hint=%q text=%q", m.Failed, m.FailedHint, m.Text)
+			}
+		}
+	}
+	if recs, rErr := h.store.Records(ctx, spawnedSID); rErr != nil {
+		t.Fatalf("读取派生会话记录失败: %v", rErr)
+	} else {
+		var gotReply string
+		for _, r := range recs {
+			if r.Message.Role == llm.RoleAssistant {
+				gotReply = r.Message.Text()
+			}
+		}
+		if !strings.Contains(gotReply, longPrefix) {
+			t.Fatalf("派生会话首轮未持久化预期长回复: records=%d lastAssistant=%q", len(recs), gotReply)
+		}
+	}
 
 	// 6. 源会话由宿主 CollabHub OnWake 自动唤醒消费 spawned_report 精简回传并渲染到源会话对话流，核验结构化投递与 400 字截断。
 	var reportEntry *state.ChatMessage
@@ -469,7 +540,7 @@ func TestPlan10ScenarioBSideChatQuotePanelAndDispatchToParentQueue(t *testing.T)
 	h := newSplitE2EHarness(t)
 	_ = attachContractPluginsForCollabE2E(t, h)
 	h.tester.SetLocale("zh-Hans")
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	ctx := context.Background()
 	parentSum := seedTestSession(t, h, "Plan10 场景 B 父会话", []llm.Message{
@@ -636,7 +707,7 @@ func TestPlan10ScenarioCSubagentsLocalAndProviderNativeCapsuleAndDetailJump(t *t
 	_ = attachContractPluginsForCollabE2E(t, h)
 	h.tester.SetLocale("zh-Hans")
 	h.tester.Resize(1360, 900)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	ctx := context.Background()
 	now := time.Now()
@@ -755,7 +826,7 @@ func TestPlan10ScenarioCSubagentsLocalAndProviderNativeCapsuleAndDetailJump(t *t
 	h.tester.Frame()
 	if !h.app.panelCtrl.IsPanelOpen() {
 		if err := h.tester.Click("外部引擎原生审计"); err != nil {
-			h.app.openSubagentTask(parentSum.ID, nativeRec.ID)
+			h.app.collab.OpenSubagentTask(parentSum.ID, nativeRec.ID)
 		}
 	}
 	pumpPlan10Until(t, h, "跳转到 provider_native 只读详情面板并呈现审计结论", func() bool {
@@ -770,7 +841,7 @@ func TestPlan10ScenarioCSubagentsLocalAndProviderNativeCapsuleAndDetailJump(t *t
 	}
 
 	// 4. 再从第 1 回合本地任务直达详情，验证切入本地 ChildPane 展示子会话正文。
-	h.app.openSubagentTask(parentSum.ID, "p10-local-task")
+	h.app.collab.OpenSubagentTask(parentSum.ID, "p10-local-task")
 	pumpPlan10Until(t, h, "切至本地子智能体详情并渲染本地子会话正文", func() bool {
 		return h.tester.HasText(localChildReply)
 	})
@@ -867,7 +938,7 @@ func TestPlan10ScenarioCSubagentsLocalAndProviderNativeCapsuleAndDetailJump(t *t
 	h.tester.Frame()
 	if !h.tester.HasText(sessionBResult) {
 		if err := h.tester.Click("会话 B 专属审计"); err != nil {
-			h.app.openSubagentTask(parentSumB.ID, recB.ID)
+			h.app.collab.OpenSubagentTask(parentSumB.ID, recB.ID)
 		}
 	}
 	pumpPlan10Until(t, h, "单实例 subagents 面板切换至会话 B 并直达会话 B 任务详情", func() bool {
@@ -887,7 +958,7 @@ func TestPlan10ScenarioDParentTruncateCascadeClearsSubtasksAndQueue(t *testing.T
 	h := newSplitE2EHarness(t)
 	_ = attachContractPluginsForCollabE2E(t, h)
 	h.tester.SetLocale("zh-Hans")
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	ctx := context.Background()
 	parentSum := seedTestSession(t, h, "Plan10 场景 D 截断父会话", []llm.Message{
@@ -983,9 +1054,11 @@ func TestPlan10ScenarioDParentTruncateCascadeClearsSubtasksAndQueue(t *testing.T
 func TestPlan10ScenarioEThousandSubtasksPartialRefreshAnd120FPS(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	h := newSplitE2EHarness(t)
+	spawnModel := &scriptedModel{next: make(chan string, 1)}
+	h.model = spawnModel
 	h.tester.SetLocale("zh-Hans")
 	h.tester.Resize(1360, 860)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 
 	const (
 		histRounds     = 40
@@ -1073,7 +1146,7 @@ func TestPlan10ScenarioEThousandSubtasksPartialRefreshAnd120FPS(t *testing.T) {
 	h.settle()
 
 	// 1. 局部刷新验证：对最新回合连续写入 20 次流式增量，断言 20 个历史回合分组 0 变化（历史回合 0 重建），仅最新回合更新。
-	proj := h.app.newCollabTaskProjection()
+	proj := h.app.collab.TaskProjection()
 	var cache chattranscript.TaskCapsuleGroupCache
 	beforeGroups, _ := cache.Resolve(proj, sess.ID, msgs)
 	if len(beforeGroups) != histRounds+1 {

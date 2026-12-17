@@ -14,7 +14,6 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/core/skinstudio"
 	"plume/internal/infra/locales"
 	uimd "plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/codetheme"
@@ -336,47 +335,36 @@ func TestAllSkinsAndModesKeepSoftInlineCodeColors(t *testing.T) {
 		t.Fatalf("默认深色 InlineCodeBg 过深：alpha=%.3f", float32(darkBase.InlineCodeBg.A)/255.0)
 	}
 
-	// 2. 全部 12 套内置皮肤解析后：行内底色柔和、未手写 code-bg 的浅色皮肤自动与 Shell 拉开层次。
-	for _, preset := range skinstudio.BuiltinPresets() {
-		res := skinstudio.ResolveSkinTokens(preset.ToSkin())
-		col := func(k string) s.Color {
-			if c, ok := res.Colors[k]; ok {
-				return s.RGBA(c.R, c.G, c.B, c.A)
-			}
-			return s.Color{}
-		}
+	// 2. 代表性浅/深色皮肤覆写后：行内底色柔和、未手写 code-bg 的浅色皮肤自动与 Shell 拉开层次。
+	samples := []theme.SkinOverride{
+		{Key: "light-t3", Dark: false, Shell: s.Hex("#FFFFFF"), Ink: s.Hex("#18181B")},
+		{Key: "light-clawd", Dark: false, Shell: s.Hex("#FAF9F5"), Ink: s.Hex("#262624")},
+		{Key: "light-mint", Dark: false, Shell: s.Hex("#F3FBF7"), Ink: s.Hex("#163026")},
+		{Key: "light-sky", Dark: false, Shell: s.Hex("#F4F8FF"), Ink: s.Hex("#1B2840")},
+		{Key: "dark-t3", Dark: true, Shell: s.Hex("#111214"), Ink: s.Hex("#F4F4F5")},
+		{Key: "dark-clawd", Dark: true, Shell: s.Hex("#262624"), Ink: s.Hex("#EDEBE6")},
+		{Key: "dark-graphite", Dark: true, Shell: s.Hex("#181A20"), Ink: s.Hex("#E7E9EF")},
+		{Key: "dark-cyan", Dark: true, Shell: s.Hex("#0F1D22"), Ink: s.Hex("#E3F2F5")},
+	}
+	for _, ov := range samples {
 		base := lightBase
-		if preset.Base == "dark" {
+		if ov.Dark {
 			base = darkBase
 		}
-		p := theme.ApplySkin(base, theme.SkinOverride{
-			Key:          preset.ID,
-			Dark:         preset.Base == "dark",
-			Shell:        col("shell"),
-			Ink:          col("ink"),
-			CodeBg:       col("code-bg"),
-			CodeFg:       col("code-fg"),
-			InlineCodeBg: col("inline-code-bg"),
-			InlineCodeFg: col("inline-code-fg"),
-		})
+		p := theme.ApplySkin(base, ov)
 		th := v.replyMarkdownTheme(p)
 		maxA := float32(0.065)
 		if p.Dark {
 			maxA = 0.09
 		}
 		if gotA := float32(th.CodeBackground.A) / 255.0; gotA > maxA {
-			t.Fatalf("皮肤 %s 行内代码底色过深：gotAlpha=%.3f max=%.3f", preset.ID, gotA, maxA)
+			t.Fatalf("皮肤 %s 行内代码底色过深：gotAlpha=%.3f max=%.3f", ov.Key, gotA, maxA)
 		}
 		if p.CodeBg == p.Shell {
-			t.Fatalf("皮肤 %s 的代码块底色不应与正文背景完全相同：bg=%+v", preset.ID, p.CodeBg)
+			t.Fatalf("皮肤 %s 的代码块底色不应与正文背景完全相同：bg=%+v", ov.Key, p.CodeBg)
 		}
 		if th.Code == p.Ink {
-			t.Fatalf("皮肤 %s 的行内代码字色应较满墨 Ink 更柔和，避免压过中文正文：code=%+v ink=%+v", preset.ID, th.Code, p.Ink)
-		}
-		crInk := skinstudio.Contrast(preset.Colors.TextPrimary, preset.Colors.BgMain)
-		if crInk > 15.8 || crInk < 10.5 {
-			t.Fatalf("皮肤 %s 主字对比度超出舒适区间 [10.5, 15.8]：got=%.2f (ink=%s bg=%s)",
-				preset.ID, crInk, preset.Colors.TextPrimary, preset.Colors.BgMain)
+			t.Fatalf("皮肤 %s 的行内代码字色应较满墨 Ink 更柔和，避免压过中文正文：code=%+v ink=%+v", ov.Key, th.Code, p.Ink)
 		}
 	}
 

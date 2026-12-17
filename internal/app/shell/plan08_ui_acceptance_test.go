@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	"plume/internal/app/shell/pluginops/actions"
+	"plume/internal/app/shell/pluginops/capabilities"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
@@ -128,7 +131,7 @@ func setupPlan08AcceptanceHarness(t *testing.T) (*harness, *pluginruntime.Runtim
 func setupPlan08AcceptanceHarnessWithPRCache(t *testing.T, newDiffCache func() *diffstream.DiffStateCache) (*harness, *pluginruntime.Runtime) {
 	t.Helper()
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Prefs.ReduceMotion = "on"
 
 	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
@@ -145,7 +148,7 @@ func setupPlan08AcceptanceHarnessWithPRCache(t *testing.T, newDiffCache func() *
 	if newDiffCache != nil {
 		h.app.pluginUIMgr = pluginui.NewManager(pluginui.ManagerConfig{
 			Runtime:      pluginRT,
-			HostActionFn: h.app.handlePluginHostAction,
+			HostActionFn: h.app.actions.Handle,
 			SessionIDFn:  h.app.RT.CurrentSessionID,
 			OnInvalidate: func() {
 				h.app.RT.Dispatch(func() { h.app.Signals.Notify(kit.DomainPlugins, kit.DomainPanel, kit.DomainChat) })
@@ -158,26 +161,34 @@ func setupPlan08AcceptanceHarnessWithPRCache(t *testing.T, newDiffCache func() *
 			{
 				key: pluginui.NativeViewKey{PluginID: vcspr.PluginID, Slot: pluginapi.UISlotPage, SlotID: vcspr.RailPageID},
 				render: func(v pluginsurface.View) {
-					deps := h.app.pullRequestsNativeDeps(v)
+					deps := h.app.actions.PullRequestsDeps(v)
 					deps.NewDiffCache = newDiffCache
 					viewspr.BuildPage(v, deps)
 				},
 			},
 			{key: pluginui.NativeViewKey{PluginID: vcspr.PluginID, Slot: pluginapi.UISlotPageSidebar, SlotID: vcspr.PageSidebarSlotID}, render: viewspr.BuildSidebar},
-			{key: pluginui.NativeViewKey{PluginID: vcspr.PluginID, Slot: pluginapi.UISlotNativeSettings, SlotID: prSettingsSlotID}, render: viewspr.BuildAccounts},
+			{key: pluginui.NativeViewKey{PluginID: vcspr.PluginID, Slot: pluginapi.UISlotNativeSettings, SlotID: "settings"}, render: viewspr.BuildAccounts},
 		} {
 			if err := h.app.pluginUIMgr.RegisterNativeView(reg.key, reg.render); err != nil {
 				t.Fatalf("RegisterNativeView(%+v) failed: %v", reg.key, err)
 			}
 		}
-		pluginRT.SetUIHTMLPublishCallback(h.app.handlePluginHTMLPublishEvent)
-	} else if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
-		t.Fatalf("initPluginUIManager failed: %v", err)
+		pluginRT.SetUIHTMLPublishCallback(h.app.actions.Publish)
+		prManifest, prRun := vcspr.ContractSpec(pluginapi.Identity{ID: vcspr.PluginID, Version: "1.0.0"})
+		imageManifest, imageRun := opsimage.ContractSpec(pluginapi.Identity{ID: opsimage.PluginID, Version: "1.0.0"})
+		if err := pluginRT.RegisterBuiltinContractPlugin(
+			pluginruntime.BuiltinContractSpec{Manifest: prManifest, RunStream: prRun},
+			pluginruntime.BuiltinContractSpec{Manifest: imageManifest, RunStream: imageRun},
+		); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := h.app.bootstrapBuiltinPlugins(pluginRT, h.app.DataDir); err != nil {
+		t.Fatal(err)
 	}
-	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
-		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
+	unregV2, err := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
 	}
-	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
 	t.Cleanup(unregV2)
 
 	h.tester.SetLocale("zh-Hans")
@@ -411,7 +422,7 @@ func savePlan08PRAccount(t *testing.T, h *harness, pluginRT *pluginruntime.Runti
 		"label":    label,
 		"token":    token,
 	})
-	resp := invokePlan08PRRPC(t, h, pluginRT, pluginapi.UISlotNativeSettings, prSettingsSlotID, "pr.accounts.save", args)
+	resp := invokePlan08PRRPC(t, h, pluginRT, pluginapi.UISlotNativeSettings, "settings", "pr.accounts.save", args)
 	if bytes.Contains(resp.Result, []byte(token)) {
 		t.Fatal("pr.accounts.save 响应严禁回显明文令牌")
 	}
@@ -458,7 +469,7 @@ func TestPlan08PRSettingsSaveNoPlaintextEcho(t *testing.T) {
 				t.Fatalf("%s 阶段 UI 文本严禁回显明文 PAT：%q", stage, txt)
 			}
 		}
-		listResp := invokePlan08PRRPC(t, h, pluginRT, pluginapi.UISlotNativeSettings, prSettingsSlotID, "pr.accounts.list", json.RawMessage(`{}`))
+		listResp := invokePlan08PRRPC(t, h, pluginRT, pluginapi.UISlotNativeSettings, "settings", "pr.accounts.list", json.RawMessage(`{}`))
 		if bytes.Contains(listResp.Result, []byte(secretPAT)) {
 			t.Fatalf("%s 阶段 pr.accounts.list 响应严禁包含明文 PAT", stage)
 		}
@@ -523,7 +534,7 @@ func TestPlan08PRLargeDiffLazyBuildAndAgentHandoffFence(t *testing.T) {
 	savePlan08PRAccount(t, h, pluginRT, "研发 GitHub", "ghp_Plan08DiffToken200Files")
 
 	// 1. 打开纯契约 PR 差异工作台，加载 200 文件大 PR，验证展开前 Builds 严格为 0。
-	h.app.openPluginSlot(vcspr.PluginID, vcspr.RailPageID)
+	h.app.actions.OpenPluginSlot(vcspr.PluginID, vcspr.RailPageID)
 	h.applyUntil("PR 独立页渲染 200 文件大 PR 列表项", func() bool {
 		h.tester.Frame()
 		return h.app.MainWindow().ActivePluginRailPage == "ext:plume.pull-requests:pull-requests" &&
@@ -617,11 +628,50 @@ func TestPlan08PRLargeDiffLazyBuildAndAgentHandoffFence(t *testing.T) {
 	assertTesterDiagnosticsClean(t, h.tester)
 }
 
+func buildPlan08CapextDeps(t *testing.T, h *harness, pluginRT *pluginruntime.Runtime) capext.Deps {
+	t.Helper()
+	backend := capabilities.NewBackend(capabilities.BackendDeps{
+		RT:          h.app.RT,
+		PluginRT:    pluginRT,
+		Store:       h.store,
+		DataDir:     h.app.DataDir,
+		ProviderReg: h.app.ProviderRegistry,
+	})
+	desktop := capabilities.NewDesktop(backend, capabilities.DesktopDeps{
+		App:                &h.app.App,
+		Steward:            h.app.steward,
+		SendToSession:      h.app.turns.SendToSession,
+		ApplyComposerDraft: h.app.sessions.ApplyComposerDraft,
+		StopSession:        h.app.turns.StopSession,
+		ReloadSessions:     h.app.sessions.ReloadSessions,
+		FormatModels:       setproviders.FormatCapextModels,
+		ResolveTurnModel:   func(want string) (agent.Model, string) { return setproviders.ResolveTurnModel(&h.app.App, want) },
+		RunTextCompletion:  setproviders.RunTextCompletion,
+	})
+	capDeps, err := capabilities.BuildCapextDeps(capabilities.BindOptions{
+		Backend: backend,
+		Desktop: desktop,
+		Steward: h.app.steward,
+		ExtraDeps: func(deps *capext.Deps) error {
+			deps.DesktopOps = h.app.screenHost
+			deps.WorktreeOps = h.app.sessions.WorktreeOps(h.store)
+			h.app.collab.BindCapextDeps(deps, h.store)
+			deps.SSHHost = h.app.ssh.EnsureService(h.app.DataDir)
+			deps.WebHost = h.app.web
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("capabilities.BuildCapextDeps failed: %v", err)
+	}
+	return capDeps
+}
+
 func TestPlan08ImageGenerateToolCardGalleryLightboxLineageAndAttachAuth(t *testing.T) {
 	h, pluginRT := setupPlan08AcceptanceHarness(t)
 
 	// 覆写 ModelOps 注入受控 PNG 生成桩，复用真实 PluginMediaStore 落盘。
-	capDeps := h.app.buildCapextDeps(h.store)
+	capDeps := buildPlan08CapextDeps(t, h, pluginRT)
 	capDeps.ModelOps = &plan08MockImageModelOps{base: capDeps.ModelOps, dataDir: h.app.DataDir}
 	pluginRT.BindExtendedCapabilities(capDeps)
 
@@ -737,7 +787,7 @@ func TestPlan08ImageGenerateToolCardGalleryLightboxLineageAndAttachAuth(t *testi
 	tt.Frame()
 
 	// 3. 打开主壳画廊独立页（V17），验证两张生成作品、父子谱系（2 步）并通过受控附加将授权图片挂入活跃会话。
-	h.app.openPluginSlot(opsimage.PluginID, imageGallerySlotID)
+	h.app.actions.OpenPluginSlot(opsimage.PluginID, "gallery")
 	m := locales.In("zh-Hans")
 	h.applyUntil("画廊独立页加载两张生成作品", func() bool {
 		h.tester.Frame()
@@ -759,11 +809,11 @@ func TestPlan08ImageGenerateToolCardGalleryLightboxLineageAndAttachAuth(t *testi
 	})
 
 	// 经主壳统一附加动作回流，将已授权的衍生图 media:// 附加至活跃会话输入框。
-	if err := h.app.applyImageNativeActionResult(pluginsurface.View{SessionID: s1.ID}, false, pluginapi.MediaGalleryActionResponse{
+	if _, err := h.app.actions.ApplyImageNativeActionOutcome(pluginsurface.View{SessionID: s1.ID}, false, pluginapi.MediaGalleryActionResponse{
 		OK:              true,
 		AttachMediaRefs: []string{ref2},
 	}); err != nil {
-		t.Fatalf("applyMediaGalleryActionResult 附加已授权图片失败: %v", err)
+		t.Fatalf("ApplyImageNativeActionOutcome 附加已授权图片失败: %v", err)
 	}
 	expectedAbsPath, _, err := mediaStore.ResolveMediaFile(ref2)
 	if err != nil {
@@ -779,13 +829,13 @@ func TestPlan08ImageGenerateToolCardGalleryLightboxLineageAndAttachAuth(t *testi
 	})
 
 	// 4. 安全边界回归：未授权跨会话 media:// 引用必须在输入框附加与剪贴板复制路径被严格拦截。
-	if got := resolveAuthorizedAttachMediaPaths(h.app.DataDir, s1.ID, []any{otherRef}); len(got) != 0 {
+	if got := actions.ResolveAuthorizedAttachMediaPaths(h.app.DataDir, s1.ID, []any{otherRef}); len(got) != 0 {
 		t.Fatalf("跨会话未授权 media:// 附加必须被拦截，实际放行=%v", got)
 	}
-	if got := resolveAuthorizedAttachMediaPaths(h.app.DataDir, s1.ID, []any{ref2, otherRef}); len(got) != 0 {
+	if got := actions.ResolveAuthorizedAttachMediaPaths(h.app.DataDir, s1.ID, []any{ref2, otherRef}); len(got) != 0 {
 		t.Fatalf("包含越权引用的混合附加批次必须整批拒绝，实际放行=%v", got)
 	}
-	if got := resolveAuthorizedAttachMediaPaths(h.app.DataDir, s1.ID, []any{ref2}); len(got) != 1 || filepath.Clean(got[0]) != filepath.Clean(expectedAbsPath) {
+	if got := actions.ResolveAuthorizedAttachMediaPaths(h.app.DataDir, s1.ID, []any{ref2}); len(got) != 1 || filepath.Clean(got[0]) != filepath.Clean(expectedAbsPath) {
 		t.Fatalf("同会话已授权 media:// 应解析为本地落盘文件，got=%v want=%q", got, expectedAbsPath)
 	}
 	if _, statErr := os.Stat(expectedAbsPath); statErr != nil {
@@ -797,16 +847,16 @@ func TestPlan08ImageGenerateToolCardGalleryLightboxLineageAndAttachAuth(t *testi
 		copiedPNG = append([]byte(nil), pngData...)
 		return nil
 	}
-	if err := h.app.copyAuthorizedDeviceMediaImage(otherRef); err == nil {
+	if err := h.app.actions.CopyAuthorizedDeviceMediaImage(otherRef); err == nil {
 		t.Fatal("跨会话未授权 media:// 剪贴板复制必须返回错误")
 	}
 	if len(copiedPNG) != 0 {
 		t.Fatal("越权剪贴板复制被拦截时不得写入剪贴板")
 	}
-	// 与真实 media_gallery.action 一致，从受控后台协程触发 copyAuthorizedDeviceMediaImage 并泵送 UI 队列。
+	// 与真实 media_gallery.action 一致，从受控后台协程触发 CopyAuthorizedDeviceMediaImage 并泵送 UI 队列。
 	copyDone := make(chan error, 1)
 	go func() {
-		copyDone <- h.app.copyAuthorizedDeviceMediaImage(ref2)
+		copyDone <- h.app.actions.CopyAuthorizedDeviceMediaImage(ref2)
 	}()
 	var copyErr error
 	h.applyUntil("同会话已授权图片经 CallUI 完成剪贴板复制", func() bool {
@@ -831,7 +881,7 @@ func TestPlan08ImageGenerateToolCardGalleryLightboxLineageAndAttachAuth(t *testi
 func TestPlan08StartPanePRAndImageSummaryRenderAndRouting(t *testing.T) {
 	h, pluginRT := setupPlan08AcceptanceHarness(t)
 
-	capDeps := h.app.buildCapextDeps(h.store)
+	capDeps := buildPlan08CapextDeps(t, h, pluginRT)
 	capDeps.ModelOps = &plan08MockImageModelOps{base: capDeps.ModelOps, dataDir: h.app.DataDir}
 	pluginRT.BindExtendedCapabilities(capDeps)
 
@@ -929,7 +979,7 @@ func TestPlan08StartPanePRAndImageSummaryRenderAndRouting(t *testing.T) {
 	}
 
 	// 验证 openPluginSlot 针对画廊与拉取请求槽位均准确路由至纯契约独立页。
-	h.app.openPluginSlot(opsimage.PluginID, "gallery")
+	h.app.actions.OpenPluginSlot(opsimage.PluginID, "gallery")
 	h.applyUntil("openPluginSlot 路由至画廊独立页", func() bool {
 		h.tester.Frame()
 		return h.app.MainWindow().ActivePluginRailPage == "ext:plume.image:gallery" &&

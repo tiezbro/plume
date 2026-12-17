@@ -223,7 +223,7 @@ func runPlan13PartialFailureRetryAndUserEditScenario(t *testing.T) {
 		return app1.RT.Config().IsPluginEnabled(id, true)
 	})
 	app1.pluginRT.Store(rt1)
-	if regErr := RegisterBuiltinContractPlugins(&app1.App, rt1); regErr == nil {
+	if regErr := app1.bootstrapBuiltinPlugins(rt1, dataDir); regErr == nil {
 		t.Fatal("expected RegisterBuiltinContractPlugins to return error when vendor.gamma store.json fails")
 	}
 	assertPluginStoreSettingsJSON(t, rt1, "vendor.alpha", `{"mode":"newer-a"}`)
@@ -237,7 +237,7 @@ func runPlan13PartialFailureRetryAndUserEditScenario(t *testing.T) {
 	if err := rt1.WritePluginStoreKey("plume.side-chat", "settings", json.RawMessage(`{"defaultModelId":""}`)); err != nil {
 		t.Fatalf("clear side-chat defaultModelId in KV: %v", err)
 	}
-	if modelID, _ := app1.sideChatDefaultModel(); modelID != "" {
+	if modelID, _ := app1.collab.SideChatDefaultModel(); modelID != "" {
 		t.Fatalf("KV 已存在显式空 defaultModelId 时不应回退旧设置，got=%q", modelID)
 	}
 
@@ -275,7 +275,7 @@ func runPlan13PartialFailureRetryAndUserEditScenario(t *testing.T) {
 		return app2.RT.Config().IsPluginEnabled(id, true)
 	})
 	app2.pluginRT.Store(rt2)
-	if regErr := RegisterBuiltinContractPlugins(&app2.App, rt2); regErr != nil {
+	if regErr := app2.bootstrapBuiltinPlugins(rt2, dataDir); regErr != nil {
 		t.Fatalf("run2 RegisterBuiltinContractPlugins should succeed after clearing fault: %v", regErr)
 	}
 	assertPluginStoreSettingsJSON(t, rt2, "vendor.alpha", `{"mode":"newer-a"}`)
@@ -332,7 +332,7 @@ func runPlan13PartialFailureRetryAndUserEditScenario(t *testing.T) {
 		return app3.RT.Config().IsPluginEnabled(id, true)
 	})
 	app3.pluginRT.Store(rt3)
-	if regErr := RegisterBuiltinContractPlugins(&app3.App, rt3); regErr != nil {
+	if regErr := app3.bootstrapBuiltinPlugins(rt3, dataDir); regErr != nil {
 		t.Fatalf("run3 RegisterBuiltinContractPlugins failed: %v", regErr)
 	}
 	assertPluginStoreSettingsJSON(t, rt3, "vendor.alpha", `{"mode":"newer-a"}`)

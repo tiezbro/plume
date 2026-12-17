@@ -37,60 +37,62 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                 *state.Runtime
-	signals            *kit.UISignals
-	prefs              *state.Preferences
-	settings           *state.SettingsUIState
-	appHost            *state.HostBridgeState
-	magpieFallback     *providers.MagpieFallbackTracker
-	dataDir            *string
-	gateway            *magpie.Gateway
-	gatewayError       *string
-	providers          *[]llm.ProviderConfig
-	pluginProviders    *[]llm.ProviderConfig
-	providerStore      **providers.Store
-	providerRegistry   func() *providers.Registry
-	providerHTTPClient func() *http.Client
-	models             *[]state.ComposerModel
-	modelIdx           *int
-	modelCatalogGen    *uint64
-	newModel           func() state.ModelFactory
-	newProviderModel   func() func(state.ComposerModel) agent.Model
-	currentSessionCWD  func() string
-	modelIndexByID     func(string) int
-	savePreferences    func()
-	pushToast          func(ui.Toast)
-	drawActionSpinner  func(float32, s.Color)
-	host               *Host
+	rt                     *state.Runtime
+	signals                *kit.UISignals
+	prefs                  *state.Preferences
+	settings               *state.SettingsUIState
+	appHost                *state.HostBridgeState
+	magpieFallback         *providers.MagpieFallbackTracker
+	dataDir                *string
+	gateway                *magpie.Gateway
+	gatewayError           *string
+	providers              *[]llm.ProviderConfig
+	pluginProviders        *[]llm.ProviderConfig
+	providerStore          **providers.Store
+	providerRegistry       func() *providers.Registry
+	providerHTTPClient     func() *http.Client
+	models                 *[]state.ComposerModel
+	modelIdx               *int
+	modelCatalogGen        *uint64
+	newModel               func() state.ModelFactory
+	newProviderModel       func() func(state.ComposerModel) agent.Model
+	currentSessionCWD      func() string
+	modelIndexByID         func(string) int
+	savePreferences        func()
+	syncSessionModelEffort func()
+	pushToast              func(ui.Toast)
+	drawActionSpinner      func(float32, s.Color)
+	host                   *Host
 }
 
 func newView(a *state.App, h *Host) *view {
 	return &view{
-		rt:                 a.RT,
-		signals:            &a.Signals,
-		prefs:              &a.Prefs,
-		settings:           &a.Settings,
-		appHost:            &a.Host,
-		magpieFallback:     &a.MagpieFallback,
-		dataDir:            &a.DataDir,
-		gateway:            &a.Gateway,
-		gatewayError:       &a.GatewayError,
-		providers:          &a.Providers,
-		pluginProviders:    &a.PluginProviders,
-		providerStore:      &a.ProviderStore,
-		providerRegistry:   func() *providers.Registry { return a.ProviderRegistry },
-		providerHTTPClient: func() *http.Client { return a.ProviderHTTPClient },
-		models:             &a.Models,
-		modelIdx:           &a.ModelIdx,
-		modelCatalogGen:    &a.ModelCatalogGen,
-		newModel:           func() state.ModelFactory { return a.NewModel },
-		newProviderModel:   func() func(state.ComposerModel) agent.Model { return a.NewProviderModel },
-		currentSessionCWD:  a.CurrentSessionCWD,
-		modelIndexByID:     a.ModelIndexByID,
-		savePreferences:    a.SavePreferences,
-		pushToast:          a.PushToast,
-		drawActionSpinner:  a.DrawActionSpinner,
-		host:               h.orEmpty(),
+		rt:                     a.RT,
+		signals:                &a.Signals,
+		prefs:                  &a.Prefs,
+		settings:               &a.Settings,
+		appHost:                &a.Host,
+		magpieFallback:         &a.MagpieFallback,
+		dataDir:                &a.DataDir,
+		gateway:                &a.Gateway,
+		gatewayError:           &a.GatewayError,
+		providers:              &a.Providers,
+		pluginProviders:        &a.PluginProviders,
+		providerStore:          &a.ProviderStore,
+		providerRegistry:       func() *providers.Registry { return a.ProviderRegistry },
+		providerHTTPClient:     func() *http.Client { return a.ProviderHTTPClient },
+		models:                 &a.Models,
+		modelIdx:               &a.ModelIdx,
+		modelCatalogGen:        &a.ModelCatalogGen,
+		newModel:               func() state.ModelFactory { return a.NewModel },
+		newProviderModel:       func() func(state.ComposerModel) agent.Model { return a.NewProviderModel },
+		currentSessionCWD:      a.CurrentSessionCWD,
+		modelIndexByID:         a.ModelIndexByID,
+		savePreferences:        a.SavePreferences,
+		syncSessionModelEffort: a.SyncSessionModelAndEffortOnSwitch,
+		pushToast:              a.PushToast,
+		drawActionSpinner:      a.DrawActionSpinner,
+		host:                   h.orEmpty(),
 	}
 }
 
@@ -103,6 +105,10 @@ func (a *view) notifyPopoutWindows() {
 func (a *view) syncSessionModelAndEffort() {
 	if a.host != nil && a.host.SyncSessionModelAndEffortOnSwitch != nil {
 		a.host.SyncSessionModelAndEffortOnSwitch()
+		return
+	}
+	if a.syncSessionModelEffort != nil {
+		a.syncSessionModelEffort()
 	}
 }
 
@@ -219,6 +225,15 @@ func RebuildModels(a *state.App, h *Host) {
 	newView(a, h).rebuildModels()
 }
 
+// ResolveComposerModelPricing 根据当前展示供应商与内置目录解析输入框模型的计价信息；
+// ChatGPT 订阅模型固定零费率，未命中直配时按裸模型 ID 与目录兜底。
+func ResolveComposerModelPricing(a *state.App, h *Host, model state.ComposerModel) *llm.ModelPricing {
+	if a == nil {
+		return nil
+	}
+	return newView(a, h).resolveComposerModelPricing(model)
+}
+
 func RestorePreMagpieModel(a *state.App, h *Host) {
 	newView(a, h).restorePreMagpieModel()
 }
@@ -242,6 +257,15 @@ func SelectSettingsProvider(a *state.App, id string) {
 
 func SetDefaultModelID(a *state.App, h *Host, fullID string) {
 	newView(a, h).setDefaultModelID(fullID)
+}
+
+// SetGateway 应用 Magpie 网关配置并刷新模型目录：接入切换前记住并持久化原非 Magpie 默认模型，
+// 断开时保留 MagpieDefault 记忆并优先恢复 PreMagpieModel。
+func SetGateway(a *state.App, h *Host, gateway magpie.Gateway) {
+	if a == nil {
+		return
+	}
+	newView(a, h).setGateway(gateway)
 }
 
 func SetImageModelID(a *state.App, id string) {

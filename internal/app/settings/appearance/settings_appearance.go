@@ -13,8 +13,8 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/skinstudio"
-	"plume/internal/core/skinstudio/background"
+	"plume/internal/core/appearance"
+	"plume/internal/core/appearance/background"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/table"
@@ -52,6 +52,7 @@ func (a *view) buildAppearancePage(m locales.Messages) {
 	ui.DynamicOn(skinMemo.Get, func(k skinBannerKey) {
 		a.buildSkinBanner(m, k)
 	})
+	a.buildStaticSkinsSection(m)
 
 	a.buildThemeAndColorsSections(m, darkMemo, skinMemo)
 
@@ -63,53 +64,73 @@ func (a *view) buildAppearancePage(m locales.Messages) {
 }
 
 func (a *view) buildSkinBanner(m locales.Messages, k skinBannerKey) {
-	r := theme.Reader()
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	openStudio := func() {
-		a.closeSettings()
-		if a.host.OpenSkinStudio != nil {
-			a.host.OpenSkinStudio()
-		}
-		a.syncSettingsSignals()
-		a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
-	}
-	if k.hasSkin {
-		ui.Row().Key("settings-skin-banner").Style(
-			s.Width(s.Fill), s.Wrap(true), s.Padding(10, 12), s.GapX(10), s.GapY(8),
-			s.Align(s.Center), s.BorderWidth(1),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.Accent.Alpha(0.35)), s.Background(cur.AccentDim))
-			}),
-		).Children(func() {
-			ui.Icon(icons.Palette).Style(s.Width(16), s.Height(16), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
-			ui.Text(m.SkinStudioAppearanceBanner(k.skinName)).Style(
-				s.FontSize(12.5), s.TextColor(ink), s.Grow(1), s.Basis(200), s.MinWidth(0), s.MaxWidth(s.Percent(100)),
-			)
-			kit.SettingsButton("settings-skin-open", m.SkinStudioOpenPanel(), openStudio)
-			kit.SettingsButton("settings-skin-restore", m.SkinStudioRestore(), func() {
-				a.applySkinStudioID(nil)
-				a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
-			})
-		})
+	if !k.hasSkin {
 		return
 	}
-	ui.Row().Key("settings-skin-entry").Style(
-		s.Width(s.Fill), s.Wrap(true), s.Padding(12, 16), s.GapX(12), s.GapY(8),
+	r := theme.Reader()
+	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
+	ui.Row().Key("settings-skin-banner").Style(
+		s.Width(s.Fill), s.Wrap(true), s.Padding(10, 12), s.GapX(10), s.GapY(8),
 		s.Align(s.Center), s.BorderWidth(1),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg := s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
-			bd := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
-			return s.Of(s.Radius(14), s.BorderColor(bd), s.Background(bg), theme.CardShadowAttr(cur.DarkMix))
+			return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.Accent.Alpha(0.35)), s.Background(cur.AccentDim))
 		}),
 	).Children(func() {
-		ui.Icon(icons.Paintbrush).Style(s.Width(16), s.Height(16), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
-		ui.Column().Style(s.Grow(1), s.Basis(200), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(2)).Children(func() {
-			ui.Text(m.SkinStudioTitle()).Style(s.FontSize(13), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true))
-			ui.Text(m.SkinStudioDesc()).Style(s.FontSize(12), s.TextColor(inkMuted))
+		ui.Icon(icons.Palette).Style(s.Width(16), s.Height(16), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
+		ui.Text(m.SkinStudioAppearanceBanner(k.skinName)).Style(
+			s.FontSize(12.5), s.TextColor(ink), s.Grow(1), s.Basis(200), s.MinWidth(0), s.MaxWidth(s.Percent(100)),
+		)
+		kit.SettingsButton("settings-skin-restore", m.SkinStudioRestore(), func() {
+			a.applySkinStudioID(nil)
+			a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
 		})
-		kit.SettingsButton("settings-skin-open", m.SkinStudioOpenPanel(), openStudio)
 	})
+}
+
+func (a *view) buildStaticSkinsSection(m locales.Messages) {
+	if a.appearanceView == nil {
+		return
+	}
+	hasStatic := ui.NewMemo(func() bool {
+		_ = a.signals.Watch(kit.DomainTheme)
+		return len(a.appearanceView().StaticSkins) > 0
+	})
+	ui.Show(hasStatic.Get, func() {
+		kit.SettingsRowIcon(icons.Palette, m.SettingsAppearanceCurrentSkin(), m.SettingsAppearanceSubtitle(), func() {
+			sel := form.Select(form.SelectSpec{
+				Key:   "set-static-skin-select",
+				Label: m.SettingsAppearanceCurrentSkin(),
+				Value: func() string {
+					_ = a.signals.Watch(kit.DomainTheme)
+					view := a.appearanceView()
+					if sk, ok := view.ActiveSkin(); ok && view.Active.Source == appearance.SourceStatic {
+						return sk.Name
+					}
+					return m.SkinStudioRestore()
+				},
+				Width: 186,
+			})
+			sel.Menu(func(menu *ui.Menu) {
+				view := a.appearanceView()
+				activeStaticID := ""
+				if sk, ok := view.ActiveSkin(); ok && view.Active.Source == appearance.SourceStatic {
+					activeStaticID = sk.ID
+				}
+				menu.Item(m.SkinStudioRestore()).Checked(activeStaticID == "").OnClick(func() {
+					a.applySkinStudioID(nil)
+					a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+				})
+				for _, item := range view.StaticSkins {
+					sk := item
+					menu.Item(sk.Name).Checked(sk.ID == activeStaticID).OnClick(func() {
+						id := sk.ID
+						a.applySkinStudioID(&id)
+						a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+					})
+				}
+			})
+		})
+	}, nil)
 }
 
 func (a *view) buildTypographySection(m locales.Messages, diffLabels, widthLabels, todoPosLabels []string) {
@@ -209,9 +230,9 @@ func (a *view) buildMotionSection(m locales.Messages, runStyleLabels []string) {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Text(func() string {
 					snap := ss.InteractionMotion.Get()
-					var sv skinstudio.View
-					if a.skinStudioView != nil {
-						sv = a.skinStudioView()
+					var sv appearance.View
+					if a.appearanceView != nil {
+						sv = a.appearanceView()
 					}
 					_, meta := prefs.ResolveMotionSnapshot(snap, sv, false)
 					if meta.EffectiveSource == prefs.MotionCustom {

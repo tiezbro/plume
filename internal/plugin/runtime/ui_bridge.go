@@ -109,6 +109,7 @@ func (rt *Runtime) deliverSnapshot(docs []pluginhost.PublishedDocument) {
 			OwnerName:  d.DisplayName,
 			Generation: d.Generation,
 			SurfaceID:  d.SurfaceID,
+			SlotID:     d.SlotID,
 			SessionID:  d.SessionID,
 			Revision:   d.Revision,
 			Document:   d.Document,

@@ -47,9 +47,9 @@ func TestIsSessionRunningAsync_FailClosedOnTimeoutOrCancel(t *testing.T) {
 	t.Cleanup(restoreDispatch)
 
 	var deps capext.Deps
-	h.app.bindCollabWorktreeCapextDeps(&deps, h.store)
+	deps.WorktreeOps = h.app.sessions.WorktreeOps(h.store)
 	if deps.WorktreeOps == nil {
-		t.Fatal("expected WorktreeOps wired by bindCollabWorktreeCapextDeps")
+		t.Fatal("expected WorktreeOps wired by sessions.WorktreeOps")
 	}
 
 	// 1. 正常同步 UI 调度：空 sid -> false，空闲会话 -> false，运行中会话 -> true。
@@ -86,10 +86,11 @@ func TestIsSessionRunningAsync_FailClosedOnTimeoutOrCancel(t *testing.T) {
 	origRT := h.app.RT
 	h.app.RT = nil
 	defer func() { h.app.RT = origRT }()
-	if resp, err := deps.WorktreeOps.Status(context.Background(), pluginapi.WorktreeStatusRequest{SessionID: "s-idle"}); err != nil || !resp.Running {
+	nilRTOps := h.app.sessions.WorktreeOps(h.store)
+	if resp, err := nilRTOps.Status(context.Background(), pluginapi.WorktreeStatusRequest{SessionID: "s-idle"}); err != nil || !resp.Running {
 		t.Fatalf("a.RT == nil 时 IsSessionRunning 必须 fail-closed 返回 true：resp=%+v err=%v", resp, err)
 	}
-	if resp, err := deps.WorktreeOps.Status(context.Background(), pluginapi.WorktreeStatusRequest{SessionID: ""}); err != nil || resp.Running {
+	if resp, err := nilRTOps.Status(context.Background(), pluginapi.WorktreeStatusRequest{SessionID: ""}); err != nil || resp.Running {
 		t.Fatalf("a.RT == nil 但 sid == \"\" 时应返回 false：resp=%+v err=%v", resp, err)
 	}
 }
@@ -108,15 +109,15 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 		t.Fatalf("Create session: %v", err)
 	}
 	sid := sess.ID
-	turnHost := &shellScheduledTurnHost{app: h.app}
+	turnHost := h.app.collab.Scheduled()
 
-	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || waiting {
+	if running, waiting := turnHost.EvalSessionLive(ctx, sid); running || waiting {
 		t.Fatalf("idle session should not be running/waiting: running=%v waiting=%v", running, waiting)
 	}
 	if turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("idle session should not be considered busy")
 	}
-	if st := h.app.inspectScheduledTaskSessions(ctx, []string{sid})[sid]; !st.Exists || st.Running || st.WaitingApproval {
+	if st := turnHost.InspectTaskSessions(ctx, []string{sid})[sid]; !st.Exists || st.Running || st.WaitingApproval {
 		t.Fatalf("idle session inspect mismatch: %+v", st)
 	}
 
@@ -124,14 +125,14 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	h.app.RT.Collab.ChildTasks().Enqueue(delivery.ChildTask{
 		ID: "ct-sub-1", ParentID: sid, ChildID: "sub-child-1", Title: "后台审阅", Status: delivery.ChildTaskRunning,
 	})
-	if running, _ := h.app.evalScheduledSessionLive(ctx, sid); !running || !turnHost.IsSessionBusy(ctx, sid) {
+	if running, _ := turnHost.EvalSessionLive(ctx, sid); !running || !turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("active subagent task must mark parent session running for overlap guard")
 	}
-	if st := h.app.inspectScheduledTaskSessions(ctx, []string{sid})[sid]; !st.Running {
-		t.Fatalf("inspectScheduledTaskSessions must report running for active subagent: %+v", st)
+	if st := turnHost.InspectTaskSessions(ctx, []string{sid})[sid]; !st.Running {
+		t.Fatalf("InspectTaskSessions must report running for active subagent: %+v", st)
 	}
 	h.app.RT.Collab.ChildTasks().Complete("ct-sub-1")
-	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || waiting || turnHost.IsSessionBusy(ctx, sid) {
+	if running, waiting := turnHost.EvalSessionLive(ctx, sid); running || waiting || turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("completed subagent task should release overlap guard")
 	}
 
@@ -143,11 +144,11 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{SessionID: childSID, ToolName: "bash", Title: "子智能体命令审批"},
 	})
-	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || !waiting || !turnHost.IsSessionBusy(ctx, sid) {
+	if running, waiting := turnHost.EvalSessionLive(ctx, sid); running || !waiting || !turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatalf("subagent pending approval must mark waiting=true and busy: running=%v waiting=%v", running, waiting)
 	}
-	if st := h.app.inspectScheduledTaskSessions(ctx, []string{sid})[sid]; st.Running || !st.WaitingApproval {
-		t.Fatalf("inspectScheduledTaskSessions must report waiting=true for subagent approval: %+v", st)
+	if st := turnHost.InspectTaskSessions(ctx, []string{sid})[sid]; st.Running || !st.WaitingApproval {
+		t.Fatalf("InspectTaskSessions must report waiting=true for subagent approval: %+v", st)
 	}
 	h.app.AgentRuntime.Approvals = nil
 
@@ -156,7 +157,7 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	t.Cleanup(func() { wMgr.Close() })
 	h.app.RT.Ext.Wakeups = wMgr
 	_, _, _ = wMgr.ScheduleWakeup(sid, "wc-1", 3600, "check status", "poll")
-	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || waiting || turnHost.IsSessionBusy(ctx, sid) {
+	if running, waiting := turnHost.EvalSessionLive(ctx, sid); running || waiting || turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("schedule_wakeup must NOT block scheduled overlap guard")
 	}
 
@@ -172,7 +173,7 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("launch monitor job: %v", err)
 	}
-	if running, waiting := h.app.evalScheduledSessionLive(ctx, sid); running || waiting || turnHost.IsSessionBusy(ctx, sid) {
+	if running, waiting := turnHost.EvalSessionLive(ctx, sid); running || waiting || turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("monitor background job must NOT block scheduled overlap guard")
 	}
 	_ = bgMgr.Kill(monJob.ID, true)
@@ -184,7 +185,7 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("launch one-shot command job: %v", err)
 	}
-	if running, _ := h.app.evalScheduledSessionLive(ctx, sid); !running || !turnHost.IsSessionBusy(ctx, sid) {
+	if running, _ := turnHost.EvalSessionLive(ctx, sid); !running || !turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("running one-shot background command must block scheduled overlap guard")
 	}
 	_ = bgMgr.Kill(cmdJob.ID, true)
@@ -204,11 +205,11 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 		Req:      agent.ApprovalRequest{SessionID: sid, ToolName: "ask_user", Title: "请确认发布环境"},
 		HumanReq: &workflow.HumanRequest{SessionID: sid},
 	})
-	if _, waiting := h.app.evalScheduledSessionLive(ctx, sid); !waiting || !turnHost.IsSessionBusy(ctx, sid) {
+	if _, waiting := turnHost.EvalSessionLive(ctx, sid); !waiting || !turnHost.IsSessionBusy(ctx, sid) {
 		t.Fatal("pending ask_user approval on parent session must mark waiting=true and block overlap")
 	}
-	if st := h.app.inspectScheduledTaskSessions(ctx, []string{sid})[sid]; !st.WaitingApproval {
-		t.Fatalf("inspectScheduledTaskSessions must report waiting=true for ask_user: %+v", st)
+	if st := turnHost.InspectTaskSessions(ctx, []string{sid})[sid]; !st.WaitingApproval {
+		t.Fatalf("InspectTaskSessions must report waiting=true for ask_user: %+v", st)
 	}
 }
 
@@ -266,8 +267,8 @@ func TestPreviewCopyFullPageWritesClipboardAndRejectsMissingWriter(t *testing.T)
 	t.Cleanup(func() { h.app.RT.BindDispatch(func(fn func()) { h.updates <- fn }) })
 
 	drv := &t01PreviewCaptureDriver{}
-	svc := h.app.ensureWebHostWithDriver(h.app.DataDir, drv)
-	webHost := h.app.capextWebHost(h.app.DataDir)
+	svc := h.app.web.EnsureServiceWithDriver(drv)
+	webHost := h.app.web
 
 	lease := capext.WebLease{PluginID: webpreview.PluginID, InstanceGen: 1}
 	svc.RegisterLease(deskweb.Lease{PluginID: webpreview.PluginID, InstanceGen: 1})
@@ -349,7 +350,7 @@ func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
 	h := newSplitE2EHarness(t)
 
 	drv := newE2EFakeWebDriver(t)
-	svc := h.app.ensureWebHostWithDriver(h.app.DataDir, drv)
+	svc := h.app.web.EnsureServiceWithDriver(drv)
 	pluginRT := attachContractPluginsForCollabE2E(t, h)
 	h.settle()
 
@@ -359,12 +360,12 @@ func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
 	}
 	sid := sess.ID
 	h.app.CommitActiveSession(sid)
-	h.app.openBrowserPanel(sid)
+	h.app.web.OpenBrowserPanel(sid)
 	h.settle()
 
 	lease := deskweb.Lease{PluginID: webbrowser.PluginID, InstanceGen: pluginRT.InstanceGen(webbrowser.PluginID)}
 	svc.RegisterLease(lease)
-	surfID := h.app.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID)
+	surfID := h.app.web.PanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID)
 
 	t1Target, err := deskweb.ResolveTarget("https://example.com/one", deskweb.PolicyOptions{})
 	if err != nil {
@@ -382,11 +383,17 @@ func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenTab tab2: %v", err)
 	}
-	browserKind := h.app.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID)
-	h.applyUntil("等待 tab2 初始面板标题同步完成", func() bool {
+	browserKind := h.app.web.PanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID)
+	// 首帧挂载完成也会通知面板和插件域，采样前先完成当前视图的挂载与 tab2 标题同步。
+	h.applyUntil("等待原生挂载和 tab2 初始面板标题同步完成", func() bool {
 		h.tester.Frame()
+		for _, surface := range h.app.pluginUIMgr.ActiveNativeSurfaces("") {
+			if !surface.MountCommitted {
+				return false
+			}
+		}
 		meta, ok := h.app.pluginUIMgr.PanelMeta(0, browserKind)
-		return ok && meta.HasTitle && strings.TrimSpace(meta.Title) != ""
+		return ok && meta.HasTitle && strings.TrimSpace(meta.Title) == tab2.URL
 	})
 	drainTestUpdates(h)
 
@@ -396,7 +403,7 @@ func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
 	// 1. 活跃标签（tab2）元数据变化仅通知 kit.DomainPanel，严禁广播 kit.DomainPlugins。
 	basePanel := panelSig.Peek()
 	basePlugins := pluginsSig.Peek()
-	h.app.onBrowserPageMeta(sid, tab2.ID)
+	h.app.web.NotifyBrowserPageMeta(sid, tab2.ID)
 	drainTestUpdates(h)
 	if panelSig.Peek() != basePanel+1 {
 		t.Fatalf("活跃浏览器标签元数据更新应仅推进 1 次 kit.DomainPanel：got %d want %d", panelSig.Peek(), basePanel+1)
@@ -408,7 +415,7 @@ func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
 	// 2. 后台非活跃标签（tab1）元数据变化不得打扰外层 kit.DomainPanel 或 kit.DomainPlugins。
 	bgPanel := panelSig.Peek()
 	bgPlugins := pluginsSig.Peek()
-	h.app.onBrowserPageMeta(sid, tab1.ID)
+	h.app.web.NotifyBrowserPageMeta(sid, tab1.ID)
 	drainTestUpdates(h)
 	if panelSig.Peek() != bgPanel || pluginsSig.Peek() != bgPlugins {
 		t.Fatalf("后台非活跃标签元数据变化不得通知 DomainPanel/DomainPlugins：panel %d->%d plugins %d->%d",
@@ -485,7 +492,7 @@ func TestOnPageTitleUpdatedRefreshesPopoutWindowWithoutDomainPlugins(t *testing.
 	}
 
 	drv := newE2EFakeWebDriver(t)
-	svc := h.app.ensureWebHostWithDriver(h.app.DataDir, drv)
+	svc := h.app.web.EnsureServiceWithDriver(drv)
 	pluginRT := attachContractPluginsForCollabE2E(t, h)
 	h.settle()
 
@@ -498,7 +505,7 @@ func TestOnPageTitleUpdatedRefreshesPopoutWindowWithoutDomainPlugins(t *testing.
 
 	lease := deskweb.Lease{PluginID: webbrowser.PluginID, InstanceGen: pluginRT.InstanceGen(webbrowser.PluginID)}
 	svc.RegisterLease(lease)
-	surfID := h.app.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID)
+	surfID := h.app.web.PanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID)
 
 	target, err := deskweb.ResolveTarget("https://example.com/popout", deskweb.PolicyOptions{})
 	if err != nil {
@@ -536,7 +543,7 @@ func TestOnPageTitleUpdatedRefreshesPopoutWindowWithoutDomainPlugins(t *testing.
 	}
 
 	// 2. 弹出独立浏览器窗后（主面板关闭）：标签变更必须通知 DomainPanel 刷新弹出窗，且不广播 DomainPlugins。
-	h.app.openBrowserPanel(sid)
+	h.app.web.OpenBrowserPanel(sid)
 	drainTestUpdates(h)
 	activeTab, ok := h.activePanelTab()
 	if !ok {
@@ -585,7 +592,7 @@ func TestT1EnsureBrowserPopoutNotifiesPanelDomain(t *testing.T) {
 	sid := sess.ID
 	h.app.CommitActiveSession(sid)
 
-	h.app.openBrowserPanel(sid)
+	h.app.web.OpenBrowserPanel(sid)
 	h.settle()
 	activeTab, ok := h.activePanelTab()
 	if !ok {
@@ -621,7 +628,7 @@ func TestT1EnsureBrowserPopoutNotifiesPanelDomain(t *testing.T) {
 	// 更新浏览器标签标题并再次调用 openBrowserPanel：应聚焦现有副窗、不克隆主面板标签，并发出 DomainPanel 驱动标题原地刷新。
 	const wantTitle = "Example Guide"
 	h.app.pluginUIMgr.SetSlotTitle(webbrowser.PluginID, webbrowser.PanelSlotID, wantTitle)
-	h.app.openBrowserPanel(sid)
+	h.app.web.OpenBrowserPanel(sid)
 	h.settle()
 	tt.Frame()
 

@@ -19,7 +19,10 @@
     "disabled": {"type": "boolean"},
     "nodes": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/node"}},
     "sessionMark": {"$ref": "#/$defs/sessionMarkSpec"},
-    "startPaneItem": {"$ref": "#/$defs/startPaneItem"}
+    "startPaneItem": {"$ref": "#/$defs/startPaneItem"},
+    "footer": {"$ref": "#/$defs/footerSpec"},
+    "modal": {"$ref": "#/$defs/modalSpec"},
+    "subDialog": {"$ref": "#/$defs/subDialogSpec"}
   },
   "allOf": [
     {
@@ -29,7 +32,10 @@
         {"required": ["icon"]},
         {"required": ["nodes"]},
         {"required": ["sessionMark"]},
-        {"required": ["startPaneItem"]}
+        {"required": ["startPaneItem"]},
+        {"required": ["footer"]},
+        {"required": ["modal"]},
+        {"required": ["subDialog"]}
       ]
     },
     {
@@ -80,7 +86,8 @@
         "composer_item", "composer_chip", "composer_above", "session_toolbar",
         "turn_footer", "reply_action", "env_section", "session_mark",
         "welcome_line", "composer_hint", "delete_note", "native_settings",
-        "rail_meter", "page_sidebar", "start_pane_item"
+        "rail_meter", "page_sidebar", "start_pane_item",
+        "sidebar_footer_item", "modal"
       ]
     },
     "envPosition": {"enum": ["top", "before_tools", "after_tools", "footer", "inline"]},
@@ -184,7 +191,8 @@
             "required": {"type": "boolean"},
             "disabled": {"type": "boolean"},
             "tooltip": {"$ref": "#/$defs/tooltip"},
-            "submitOnChange": {"type": "boolean"}
+            "submitOnChange": {"type": "boolean"},
+            "requiresGesture": {"type": "boolean"}
           }
         },
         {
@@ -205,17 +213,19 @@
         },
         {
           "additionalProperties": false,
-          "required": ["kind", "id", "label", "value", "options"],
+          "required": ["kind", "id", "options"],
           "properties": {
             "kind": {"const": "select"},
             "id": {"$ref": "#/$defs/id"},
-            "label": {"$ref": "#/$defs/label"},
-            "value": {"$ref": "#/$defs/id"},
+            "label": {"type": "string", "maxLength": 120},
+            "value": {"type": "string", "maxLength": 64},
             "options": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/option"}},
+            "presentation": {"enum": ["segmented", "chips"]},
             "required": {"type": "boolean"},
             "disabled": {"type": "boolean"},
             "tooltip": {"$ref": "#/$defs/tooltip"},
-            "submitOnChange": {"type": "boolean"}
+            "submitOnChange": {"type": "boolean"},
+            "requiresGesture": {"type": "boolean"}
           }
         },
         {
@@ -301,8 +311,170 @@
             "href": {"$ref": "#/$defs/safeUri"},
             "tooltip": {"$ref": "#/$defs/tooltip"}
           }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["kind", "cardGrid"],
+          "properties": {
+            "kind": {"const": "card_grid"},
+            "cardGrid": {"$ref": "#/$defs/cardGridSpec"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["kind", "image"],
+          "properties": {
+            "kind": {"const": "image"},
+            "image": {"$ref": "#/$defs/imageSpec"},
+            "tooltip": {"$ref": "#/$defs/tooltip"}
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": ["kind", "fileDrop"],
+          "properties": {
+            "kind": {"const": "file_drop"},
+            "fileDrop": {"$ref": "#/$defs/fileDropSpec"},
+            "disabled": {"type": "boolean"},
+            "tooltip": {"$ref": "#/$defs/tooltip"}
+          }
         }
       ]
+    },
+    "swatchPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bg", "sidebar", "accent"],
+      "properties": {
+        "bg": {"$ref": "#/$defs/hexColor"},
+        "sidebar": {"$ref": "#/$defs/hexColor"},
+        "accent": {"$ref": "#/$defs/hexColor"},
+        "inkMuted": {"$ref": "#/$defs/hexColor"},
+        "inkFaint": {"$ref": "#/$defs/hexColor"},
+        "backdropFrom": {"$ref": "#/$defs/hexColor"},
+        "backdropTo": {"$ref": "#/$defs/hexColor"}
+      }
+    },
+    "cardCornerAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "icon"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "icon": {"$ref": "#/$defs/icon"},
+        "tooltip": {"$ref": "#/$defs/tooltip"},
+        "danger": {"type": "boolean"},
+        "requiresGesture": {"type": "boolean"}
+      }
+    },
+    "cardAddSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "label": {"$ref": "#/$defs/label"},
+        "icon": {"$ref": "#/$defs/icon"},
+        "requiresGesture": {"type": "boolean"}
+      }
+    },
+    "cardGridItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "actionId"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "title": {"$ref": "#/$defs/label"},
+        "subtitle": {"$ref": "#/$defs/tooltip"},
+        "selected": {"type": "boolean"},
+        "badgeIcon": {"$ref": "#/$defs/icon"},
+        "badgeTooltip": {"$ref": "#/$defs/tooltip"},
+        "actionId": {"$ref": "#/$defs/id"},
+        "requiresGesture": {"type": "boolean"},
+        "preview": {"$ref": "#/$defs/swatchPreview"},
+        "cornerActions": {"type": "array", "maxItems": 3, "items": {"$ref": "#/$defs/cardCornerAction"}}
+      }
+    },
+    "cardGridSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "layout": {"enum": ["compact", "card"]},
+        "columns": {"type": "integer", "minimum": 0, "maximum": 8},
+        "minCardWidth": {"type": "integer", "minimum": 80, "maximum": 480},
+        "gap": {"type": "integer", "minimum": 0, "maximum": 32},
+        "thumbHeight": {"type": "integer", "minimum": 16, "maximum": 240},
+        "items": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/cardGridItem"}},
+        "addCard": {"$ref": "#/$defs/cardAddSpec"}
+      }
+    },
+    "imageSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["imageRef"],
+      "properties": {
+        "imageRef": {"$ref": "#/$defs/gestureToken"},
+        "width": {"type": "integer", "minimum": 16, "maximum": 1024},
+        "height": {"type": "integer", "minimum": 16, "maximum": 1024},
+        "fit": {"enum": ["cover", "contain"]},
+        "fallbackIcon": {"$ref": "#/$defs/icon"}
+      }
+    },
+    "fileDropSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "accept", "uploadLabel", "actionId"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "accept": {"enum": ["image"]},
+        "dropHint": {"$ref": "#/$defs/tooltip"},
+        "uploadLabel": {"$ref": "#/$defs/label"},
+        "actionId": {"$ref": "#/$defs/id"}
+      }
+    },
+    "footerSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "icon": {"$ref": "#/$defs/icon"},
+        "label": {"$ref": "#/$defs/label"},
+        "tooltip": {"$ref": "#/$defs/tooltip"},
+        "clickActionId": {"$ref": "#/$defs/id"},
+        "popoverTitle": {"$ref": "#/$defs/label"},
+        "popoverWidth": {"type": "integer", "minimum": 200, "maximum": 560},
+        "popoverMaxHeight": {"type": "integer", "minimum": 160, "maximum": 640},
+        "headerActionLabel": {"$ref": "#/$defs/label"},
+        "headerActionId": {"$ref": "#/$defs/id"},
+        "headerActionRequiresGesture": {"type": "boolean"}
+      }
+    },
+    "modalSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxWidth": {"type": "integer", "minimum": 320, "maximum": 1200},
+        "maxHeight": {"type": "integer", "minimum": 240, "maximum": 960},
+        "backdropStyle": {"enum": ["standard", "translucent"]},
+        "headerActions": {"type": "array", "maxItems": 6, "items": {"$ref": "#/$defs/node"}},
+        "dismissActionId": {"$ref": "#/$defs/id"}
+      }
+    },
+    "subDialogSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "title": {"$ref": "#/$defs/label"},
+        "confirmLabel": {"$ref": "#/$defs/label"},
+        "cancelLabel": {"$ref": "#/$defs/label"},
+        "danger": {"type": "boolean"},
+        "nodes": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/node"}},
+        "submitActionId": {"$ref": "#/$defs/id"},
+        "dismissActionId": {"$ref": "#/$defs/id"},
+        "requiresGesture": {"type": "boolean"}
+      }
     },
     "htmlSurfaceSpec": {
       "type": "object",
@@ -394,7 +566,7 @@
           "enum": [
             "notify", "openPanel", "closePanel", "openSession", "openExternal",
             "draftInSession", "send", "pickDirectory", "setBadge", "setTitle",
-            "setUnread", "resize"
+            "setUnread", "resize", "openModal", "closeModal"
           ]
         },
         "target": {"type": "string", "maxLength": 1024},

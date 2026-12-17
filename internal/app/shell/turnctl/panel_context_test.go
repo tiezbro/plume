@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	"plume/internal/core/session"
 )
@@ -42,7 +43,7 @@ func TestCaptureWorkspacePanelContextCoversAllPanelKindsStatesAndIsolation(t *te
 
 	panelOpen := true
 	panelMax := false
-	draftWebTabs := []BrowserPanelTabSnapshot{
+	draftWebTabs := []turnhost.BrowserPanelTabSnapshot{
 		{
 			TabID:  "tab-docs-1",
 			Title:  "Alpha Docs",
@@ -56,27 +57,27 @@ func TestCaptureWorkspacePanelContextCoversAllPanelKindsStatesAndIsolation(t *te
 			Active: true,
 		},
 	}
-	draftPanelTabs := []WorkspacePanelTabSnapshot{
+	draftPanelTabs := []turnhost.WorkspacePanelTabSnapshot{
 		{ID: 1, Kind: state.PanelTabKind(canonicalBrowserPanelKind), Active: true},
 		{ID: 2, Kind: state.PanelPreview, PreviewPath: "internal/app/panel.go", PreviewMode: "code"},
 		{ID: 3, Kind: state.PanelFiles, FilesRoot: "/repo", FilesSelected: "/repo/main.go", FilesQuery: "panel"},
 		{ID: 4, Kind: state.PanelTerminal, Title: "zsh", TerminalCWD: "/repo", TerminalState: "running"},
 		{ID: 5, Kind: state.PanelGit, GitBranch: "main", GitChanges: 3},
 	}
-	var draftPopouts []WorkspacePanelTabSnapshot
+	var draftPopouts []turnhost.WorkspacePanelTabSnapshot
 
-	ctrl.SnapshotWorkspacePanelState = func(sessionID string) WorkspacePanelStateSnapshot {
+	ctrl.SnapshotWorkspacePanelState = func(sessionID string) turnhost.WorkspacePanelStateSnapshot {
 		if sessionID != "" {
-			return WorkspacePanelStateSnapshot{}
+			return turnhost.WorkspacePanelStateSnapshot{}
 		}
-		return WorkspacePanelStateSnapshot{
+		return turnhost.WorkspacePanelStateSnapshot{
 			Open:       panelOpen,
 			Maximized:  panelMax,
 			Tabs:       draftPanelTabs,
 			PopoutTabs: draftPopouts,
 		}
 	}
-	ctrl.SnapshotBrowserPanelContext = func(sessionID string) []BrowserPanelTabSnapshot {
+	ctrl.SnapshotBrowserPanelContext = func(sessionID string) []turnhost.BrowserPanelTabSnapshot {
 		if sessionID != "" {
 			return nil
 		}
@@ -124,7 +125,7 @@ func TestCaptureWorkspacePanelContextCoversAllPanelKindsStatesAndIsolation(t *te
 	}
 
 	// 4. 收起态（collapsed）、最大化态（maximized）与独立弹出面板窗（popout）如实反映。
-	draftWebTabs = []BrowserPanelTabSnapshot{{
+	draftWebTabs = []turnhost.BrowserPanelTabSnapshot{{
 		TabID: "tab-pop-1", Title: "Popout Page", URL: "https://pop.example.com/view", Active: true,
 	}}
 	panelOpen = false
@@ -135,7 +136,7 @@ func TestCaptureWorkspacePanelContextCoversAllPanelKindsStatesAndIsolation(t *te
 	panelOpen = true
 	panelMax = true
 	draftPanelTabs = nil
-	draftPopouts = []WorkspacePanelTabSnapshot{{ID: 9, Kind: state.PanelTabKind(canonicalBrowserPanelKind)}}
+	draftPopouts = []turnhost.WorkspacePanelTabSnapshot{{ID: 9, Kind: state.PanelTabKind(canonicalBrowserPanelKind)}}
 	snapMax := ctrl.captureWorkspacePanelContextOnUI(a, "")
 	if !strings.Contains(snapMax, "Right workspace side panel status: maximized") ||
 		!strings.Contains(snapMax, "[popout] browser (1 web tab(s)):") ||

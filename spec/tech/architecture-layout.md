@@ -30,7 +30,15 @@ Plume 采用双模块原子化分层架构（ADR-0005），所有目录规模与
 - **L0/L1 与 `plugin/host` 零 GUI 依赖**：`internal/infra/**`、`internal/core/**`、`internal/plugin/{builtin,host,launcher,cli}/**` 严禁引用 `mygo/ui`、`mygo/markdown`、`mygo/shader`（仅 `infra/locales` 允许 `mygo/i18n`，仅受控 SQLite 白名单允许 `mygo/plugins/sqlite`）。
 - **无状态 L0 原语与跨线程有状态宿主分层**：无状态跨平台抓屏与窗口枚举原语归属 L0 `internal/infra/platform/screencap`；面向外部插件的跨线程有状态原生桌面交互宿主服务（热键、采集覆盖窗/贴图窗、导出目录）归属 L3 `internal/app/shell/screenhost`，不得混层。
 - **L2 UI 四级单向递增**：`internal/ui/tokens` → `atoms` → `molecules` → `engines` 严禁逆向依赖，且全系零 `*app`、零业务领域包、零 `plugin/host` 与 `pkg/pluginsdk` 依赖（仅 `tokens/codetheme` 允许 `infra/locales`，`engines/pluginsurface` 允许 `pkg/uischema`）。
-- **L3 垂直业务域零横向互引**：`internal/app/{panel,settings,desktop,sidebar,chat}/**` 五大业务域彼此禁止横向 `import`（且 `panel/*` 六个叶子面板包零互引，仅 `panel/frame` 单向组合）；跨大域联动统一经最小显式单轨 `Host` 子契约由 `internal/app/shell/wire*.go` 装配。
+- **L3 垂直业务域零横向互引**：`internal/app/{panel,settings,desktop,sidebar,chat}/**` 五大业务域彼此禁止横向 `import`（且 `panel/*` 叶子面板包零互引，仅 `panel/frame` 单向组合）；跨大域联动统一经最小显式单轨 `Host` 子契约由 `internal/app/shell/wire*.go` 装配。
+- **主壳组合根与 `pluginops/*` 五叶子精确同域 DAG（17 边 + 最小跨域边界）**：`internal/app/shell` 根包仅作为唯一组合根，不得再直接导入 `capext/sshhost`、`core/workspace/gitutil`、`core/agent/prompt` 或 `plugin/runtime/extproviders`。`internal/app/shell/pluginops/` 为纯容器目录（严禁放 `.go` 文件），其下仅允许 5 个零互引叶子包（`capabilities`、`actions`、`collab`、`ssh`、`web`），禁止出现第六叶子或反向引用根包；`scripts/ci/lib/check_imports.py` 精确登记并双向核验全部 **17 条同域 DAG 边**：
+  - 根 → `pluginops/{capabilities,actions,collab,ssh,web}`（5 边）；
+  - `pluginops/capabilities` → `turnhost`、`turnhost/sessionops`（2 边；且 `capabilities.NewBackend` 严禁依赖 `*state.App` 或任何窗口）；
+  - `pluginops/actions` → `pluginui`、`turnhost`、`turnhost/sessionops`（3 边）；
+  - `pluginops/collab` → `sessionctl`、`turnctl`、`turnhost`（3 边）；
+  - `pluginops/ssh` → `pluginui`（1 边）；
+  - `pluginops/web` → `pluginui`、`turnhost`、`turnhost/sessionops`（3 边）。
+  五个叶子的跨域导入按 `PLUGINOPS_ALLOWED_TARGET_DOMAINS` 与 `PLUGINOPS_EXACT_CROSS_DOMAIN_ALLOW` 收窄至各自最小集合，三平台生产包并集必须同时校验容器无 Go 文件、恰好 5 叶子且 17 边全量实际消费（零死边）。
 - **应用层插件隔离与桌面禁 `esbuild`**：`internal/app/**` 与根包 `plume` 严禁直引 `internal/plugin/host`、`pkg/pluginsdk` 或 `internal/plugin/cli`，外部插件统一经 `internal/plugin/runtime` 装配，CLI 入口链接统一走 L0 `internal/infra/platform/cli_link.go`（`DefaultDataDir`/`EnsureCLILink`）；三端桌面普通与 `-tags=e2e` 构建均严禁包含 `github.com/evanw/esbuild`。
 - **E2E 构建隔离**：常规 `GOFLAGS=""` 构建严禁包含 `github.com/egoist/mygo/plugins/automation`，仅 `-tags=e2e` 恰引入一份。
 
@@ -39,7 +47,7 @@ Plume 采用双模块原子化分层架构（ADR-0005），所有目录规模与
 - 新增子目录前核对父目录是否位于 `EXACT_RELAXED_FANOUT_DIRS` 或已达默认 `7/7` 上限（例如 `internal/infra` 已满额，新底座子包须落在已有子域如 `platform/` 或 `storage/` 下）。
 - 新增生产文件前核对所在包当前生产 `.go` 文件数是否已达 `20/20`（如 `internal/infra/platform` 现为 `11/20`）；达上限时按清晰子职责拆包。
 - 新增跨包 `import` 或新建包后：Tier A 包同步更新 `scripts/ci/lib/check_imports.py` 精确白名单并核对无过期边；Tier B 包确认符合显式目标域规则与同域无环 DAG，且未触碰未知包拦截或桌面禁 `esbuild`。
-- 校验命令：`make check-layout`、`bash scripts/ci/check-imports.sh`、`python3 scripts/ci/lib/test_imports.py`；改动 `pkg/` 时补跑 `make check-sdk`。
+- 校验命令：`make check-layout`、`bash scripts/ci/check-imports.sh`、`python3 scripts/ci/lib/test_imports.py`、`GOWORK=off go test -trimpath=false -run=TestShellCompositionBoundary ./internal/app/shell`；改动 `pkg/` 时补跑 `make check-sdk`。
 
 ## 事实来源
 

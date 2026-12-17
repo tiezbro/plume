@@ -8,7 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/core/skinstudio"
+	"plume/internal/core/appearance"
 	"plume/internal/ui/tokens/motion"
 )
 
@@ -172,7 +172,7 @@ func (s MotionSnapshot) ToPref() InteractionMotionPref {
 
 // ParametersFromSkinMotion 将外部主题皮肤插件的受限三字段动效建议转换为宿主合法 Parameters。
 // 保留插件允许区间（85–120）内的精确整数速度，不作额外步长二次量化。
-func ParametersFromSkinMotion(spec skinstudio.MotionSuggestion) (motion.Parameters, bool) {
+func ParametersFromSkinMotion(spec appearance.MotionSuggestion) (motion.Parameters, bool) {
 	if !spec.Valid() {
 		return motion.Parameters{}, false
 	}
@@ -193,7 +193,7 @@ func ParametersFromSkinMotion(spec skinstudio.MotionSuggestion) (motion.Paramete
 
 // ResolveMotionSnapshot 严格按「辅助功能减少动态 > 用户自定义 > 显式内置/插件方案 > 跟随当前皮肤 > 默认清透」
 // 解析当前窗口的运行时 motion.Profile 与来源元数据。
-func ResolveMotionSnapshot(snap MotionSnapshot, skinView skinstudio.View, reduced bool) (motion.Profile, MotionEffectiveMeta) {
+func ResolveMotionSnapshot(snap MotionSnapshot, skinView appearance.View, reduced bool) (motion.Profile, MotionEffectiveMeta) {
 	p := snap.ToPref()
 	localParams := motion.Preset(p.Preset)
 	localMeta := MotionEffectiveMeta{
@@ -297,7 +297,7 @@ func (p *Preferences) ResetInteractionMotion() {
 
 // ReconcileMotionPluginOwner 在指定外部插件完成皮肤热同步/停用/卸载后对账：
 // 若用户正显式选用该插件的动效预设且该预设已移除，则自动恢复至 LocalSource 并清除失效 Plugin 引用。
-func (p *Preferences) ReconcileMotionPluginOwner(owner string, skinView skinstudio.View) bool {
+func (p *Preferences) ReconcileMotionPluginOwner(owner string, skinView appearance.View) bool {
 	if p == nil || p.InteractionMotion == nil {
 		return false
 	}
@@ -352,7 +352,7 @@ func normalizeRawInteractionMotion(raw []byte, p *Preferences) {
 func BindWindowMotion(
 	readSnap func() MotionSnapshot,
 	readDraft func() MotionDraftSnap,
-	readSkinView func() skinstudio.View,
+	readSkinView func() appearance.View,
 	readReduced func() bool,
 ) {
 	profMemo := ui.NewMemo(func() motion.Profile {
@@ -366,7 +366,7 @@ func BindWindowMotion(
 		if readSnap != nil {
 			snap = readSnap()
 		}
-		var skinView skinstudio.View
+		var skinView appearance.View
 		if readSkinView != nil {
 			skinView = readSkinView()
 		}

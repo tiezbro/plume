@@ -66,6 +66,8 @@ const (
 	SlotRailMeter      SlotKind = "rail_meter"
 	SlotPageSidebar    SlotKind = "page_sidebar"
 	SlotStartPaneItem  SlotKind = "start_pane_item"
+	SlotSidebarFooter  SlotKind = "sidebar_footer_item"
+	SlotModal          SlotKind = "modal"
 )
 
 // IsHTMLSurface 报告该槽位是否属于第一层隔离 HTML 大页槽位。
@@ -84,7 +86,8 @@ func (s SlotKind) IsNativeSlot() bool {
 	switch s {
 	case SlotComposerItem, SlotComposerChip, SlotComposerAbove, SlotSessionToolbar,
 		SlotTurnFooter, SlotReplyAction, SlotEnvSection, SlotSessionMark,
-		SlotWelcomeLine, SlotComposerHint, SlotDeleteNote, SlotNativeSettings, SlotRailMeter, SlotPageSidebar, SlotStartPaneItem:
+		SlotWelcomeLine, SlotComposerHint, SlotDeleteNote, SlotNativeSettings,
+		SlotRailMeter, SlotPageSidebar, SlotStartPaneItem, SlotSidebarFooter, SlotModal:
 		return true
 	default:
 		return false

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func cropImageRegion(img *image.RGBA, x0, y0, x1, y1 int) []byte {
 
 func TestNativeScrollTranscriptRubberbandWheelInterruptAndIsolation(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.notifyAll()
 	now := time.Now().UnixMilli()
@@ -209,7 +210,7 @@ func TestNativeScrollTranscriptRubberbandWheelInterruptAndIsolation(t *testing.T
 
 func TestNativeScrollSettingsOverlayScrollbarWakePageAndDrag(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.Settings.SettingsOpen = true
 	h.notifyAll()
 	h.tester.Frame()
@@ -268,7 +269,7 @@ func TestNativeScrollSettingsOverlayScrollbarWakePageAndDrag(t *testing.T) {
 
 func TestNativeScrollMarket78ConnectorsSmoothAndZeroPostStopJitter(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 
 	hub := &h.app.AgentRuntime.ExtensionsHub
@@ -386,7 +387,7 @@ func TestNativeScrollSmoothMouseZeroBounceAndHorizontalTrackpadBounce(t *testing
 	defer restore()
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
 	h.notifyAll()
 	now := time.Now().UnixMilli()

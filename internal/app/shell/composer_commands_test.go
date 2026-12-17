@@ -4,6 +4,7 @@ package shell
 import (
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"strings"
 	"testing"
 	"time"
@@ -69,7 +70,7 @@ func TestComposerCommandTriggerBoundariesAndMenuRanking(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeHome)
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	workDir := t.TempDir()
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, workDir)
 
@@ -149,7 +150,7 @@ func TestComposerCommandKeyboardTabEnterEscapeAndArgHint(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	workDir := t.TempDir()
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, workDir)
 
@@ -340,7 +341,7 @@ func TestComposerFreshExpandPlaceholdersConflictAndUnreadable(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	workDir := t.TempDir()
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, workDir)
 

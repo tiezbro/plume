@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	setproviders "plume/internal/app/settings/providers"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -17,7 +18,7 @@ import (
 
 func TestEffortTriggerOrderSliderHelpAndPersistence(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	// 输入框右侧工具栏中，模型选择器应在推理强度按钮左侧（对齐旧版 Composer.tsx）。
@@ -157,7 +158,7 @@ func TestEffortTriggerOrderSliderHelpAndPersistence(t *testing.T) {
 
 func TestThinkingEffortNewSessionInheritancePriorityAndSettingsReset(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
+	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.settle()
 
 	// 1. 在已有会话显式切到 high，随后进入无项目新对话：应继承 high 且不污染全局默认。

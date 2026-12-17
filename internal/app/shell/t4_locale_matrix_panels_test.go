@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"plume/internal/app/shell/appearancehost"
 	"testing"
 	"time"
 
@@ -19,8 +20,8 @@ import (
 	panelframe "plume/internal/app/panel/frame"
 	panelgit "plume/internal/app/panel/git"
 	panelpreview "plume/internal/app/panel/preview"
-	panelskinstudio "plume/internal/app/panel/skinstudio"
 	panelterminal "plume/internal/app/panel/terminal"
+	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/app/state/kit"
@@ -87,7 +88,7 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 
 		assertT4HasAnyTextOrLabel(t, "开始页-中文", h.tester, "自定义分区", "清除搜索", "Git")
 
-		h.app.setThemeSource(mygo.ThemeDark)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 		h.tester.SetLocale("en")
 		h.settle()
 		if h.viewRuns != rootBefore {
@@ -99,7 +100,7 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		}
 		assertT4HasAnyTextOrLabel(t, "开始页-英文", h.tester, "Customize Sections", "Clear search", "Git")
 
-		h.app.setThemeSource(mygo.ThemeLight)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
 		if h.viewRuns != rootBefore || sp.Query != "git" || !sp.QueryHandle.Focused() {
@@ -138,7 +139,7 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 
 		assertT4HasAnyTextOrLabel(t, "文件面板-中文", h.tester, zh.MenuProjectFiles(), zh.FilesNewFileLabel(), "alpha.go")
 
-		h.app.setThemeSource(mygo.ThemeDark)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 		h.tester.SetLocale("en")
 		h.settle()
 		if cur, ok := h.findPanelTab(state.PanelFiles); h.viewRuns != rootBefore || !ok || cur.ID != tab.ID {
@@ -146,7 +147,7 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		}
 		assertT4HasAnyTextOrLabel(t, "文件面板-英文", h.tester, en.MenuProjectFiles(), en.FilesNewFileLabel(), "alpha.go")
 
-		h.app.setThemeSource(mygo.ThemeLight)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
 		if cur, ok := h.findPanelTab(state.PanelFiles); h.viewRuns != rootBefore || !ok || cur.ID != tab.ID {
@@ -171,12 +172,12 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		rootBefore := h.viewRuns
 		assertT4HasAnyTextOrLabel(t, "Git空态-中文", h.tester, zh.GitNoRepoTitle())
 
-		h.app.setThemeSource(mygo.ThemeDark)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 		h.tester.SetLocale("en")
 		h.settle()
 		assertT4HasAnyTextOrLabel(t, "Git空态-英文", h.tester, en.GitNoRepoTitle())
 
-		h.app.setThemeSource(mygo.ThemeLight)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
 		assertT4HasAnyTextOrLabel(t, "Git空态-回中文", h.tester, zh.GitNoRepoTitle())
@@ -222,7 +223,7 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 			},
 		})
 		h.app.AgentRuntime.Workflow.Plans.SelectStep(sid, "st-1")
-		h.app.openPlanPanel(sid, "req-t4-plan", "Locale Matrix Plan", "", "")
+		turnhost.OpenPlanPanel(&h.app.App, h.app.panelCtrl, &h.app.panels.plan, sid, "req-t4-plan", "Locale Matrix Plan", "", "")
 		h.app.Signals.Notify(kit.DomainPanel, kit.DomainChat)
 		h.settle()
 
@@ -231,14 +232,14 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 			zh.PlanDetailStepCounter(1, 2), zh.PlanNodeDesignHeading(), zh.PlanNodeFilesHeading(),
 		)
 
-		h.app.setThemeSource(mygo.ThemeDark)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 		h.tester.SetLocale("en")
 		h.settle()
 		assertT4HasAnyTextOrLabel(t, "计划面板-英文", h.tester,
 			en.PlanDetailStepCounter(1, 2), en.PlanNodeDesignHeading(), en.PlanNodeFilesHeading(),
 		)
 
-		h.app.setThemeSource(mygo.ThemeLight)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
 		assertT4HasAnyTextOrLabel(t, "计划面板-回中文", h.tester, zh.PlanDetailStepCounter(1, 2), zh.PlanNodeDesignHeading())
@@ -264,12 +265,12 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 
 		assertT4HasAnyTextOrLabel(t, "预览失败态-中文", h.tester, zh.PreviewOpenFailedTitle(), zh.CommonRetry())
 
-		h.app.setThemeSource(mygo.ThemeDark)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 		h.tester.SetLocale("en")
 		h.settle()
 		assertT4HasAnyTextOrLabel(t, "预览失败态-英文", h.tester, en.PreviewOpenFailedTitle(), en.CommonRetry())
 
-		h.app.setThemeSource(mygo.ThemeLight)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
 		assertT4HasAnyTextOrLabel(t, "预览失败态-回中文", h.tester, zh.PreviewOpenFailedTitle(), zh.CommonRetry())
@@ -330,7 +331,7 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		rootBefore := h.viewRuns
 		assertT4HasAnyTextOrLabel(t, "终端面板-中文", h.tester, zh.PanelTerminalExited(2), zh.PanelTerminalNew())
 
-		h.app.setThemeSource(mygo.ThemeDark)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeDark)
 		h.tester.SetLocale("en")
 		h.settle()
 		if h.viewRuns != rootBefore || len(spawnedTerms) != 1 {
@@ -339,7 +340,7 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		}
 		assertT4HasAnyTextOrLabel(t, "终端面板-英文", h.tester, en.PanelTerminalExited(2), en.PanelTerminalNew())
 
-		h.app.setThemeSource(mygo.ThemeLight)
+		appearancehost.SetThemeSource(&h.app.App, &h.app.appearanceHost, mygo.ThemeLight)
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
 		if h.viewRuns != rootBefore || len(spawnedTerms) != 1 {
@@ -347,31 +348,6 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		}
 		assertT4HasAnyTextOrLabel(t, "终端面板-回中文", h.tester, zh.PanelTerminalExited(2), zh.PanelTerminalNew())
 		assertT4CleanSignals(t, "矩阵3-终端面板", h.tester)
-	})
-
-	t.Run("皮肤面板_背景卡与开关原位双语", func(t *testing.T) {
-		h := newT4Harness(t)
-		panelskinstudio.OpenSkinStudio(&h.app.App, &h.app.panels.skinstudio)
-		h.settle()
-		rootBefore := h.viewRuns
-		assertT4HasAnyTextOrLabel(t, "皮肤面板-中文", h.tester, zh.BackdropCardTitle(), zh.BackdropUpload(), zh.BackdropGrainLabel())
-
-		h.app.setThemeSource(mygo.ThemeDark)
-		h.tester.SetLocale("en")
-		h.settle()
-		if h.viewRuns != rootBefore {
-			t.Fatalf("皮肤面板切英文触发根重建：%d -> %d", rootBefore, h.viewRuns)
-		}
-		assertT4HasAnyTextOrLabel(t, "皮肤面板-英文", h.tester, en.BackdropCardTitle(), en.BackdropUpload(), en.BackdropGrainLabel())
-
-		h.app.setThemeSource(mygo.ThemeLight)
-		h.tester.SetLocale("zh-Hans")
-		h.settle()
-		if h.viewRuns != rootBefore {
-			t.Fatalf("皮肤面板切回中文触发根重建：%d -> %d", rootBefore, h.viewRuns)
-		}
-		assertT4HasAnyTextOrLabel(t, "皮肤面板-回中文", h.tester, zh.BackdropCardTitle(), zh.BackdropUpload(), zh.BackdropGrainLabel())
-		assertT4CleanSignals(t, "矩阵3-皮肤面板", h.tester)
 	})
 }
 
