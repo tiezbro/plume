@@ -215,60 +215,51 @@ func (st *settingsState) buildToolbar(
 		s.Width(s.Fill), s.Wrap(true), s.Justify(s.SpaceBetween), s.Align(s.Center),
 		s.GapX(theme.Space10), s.GapY(theme.Space8),
 	).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space10), s.MaxWidth(s.Percent(100))).Children(func() {
-			primitive.ClickableBox(primitive.ClickableBoxSpec{
-				Key: "subagents-scope-btn", Label: func() string { return readSM().projectScope },
-				Tone: primitive.ToneOutline, Radius: primitive.RadiusBtn,
-				Height: theme.HeightDefault, MaxWidth: 220, Padding: s.Padding(0, theme.Space10),
-				Align: s.Center, Active: scopeOpen, Expanded: scopeOpen, Ref: &st.scopeBtn,
-				OnClick: func() {
-					st.scopeMenuOpen = !st.scopeMenuOpen
-					st.modelMenuAgent = ""
-					st.thinkingMenuAgent = ""
-					st.syncMenus()
-					st.bumpOverlay()
-				},
-				Children: func(_ primitive.InteractiveState) {
-					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0), s.Shrink(1)).Children(func() {
-							ui.DynamicOn(scopeIconKind.Get, func(mode string) {
-								ic := icons.Monitor
-								switch mode {
-								case settingsSourceWorkspace:
-									ic = icons.Folder
-								case settingsSourceBuiltin:
-									ic = icons.Bot
-								}
-								ui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(settingsInk(r)), s.NoShrink(true))
-							})
-							ui.Text(scopeTitleFn).Style(
-								s.FontSize(theme.FontControl), s.TextColor(settingsInk(r)),
-								s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
-							)
-						})
-						rot := theme.AnimateToOrJump(func() float32 {
-							if scopeOpen() {
-								return 180
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key: "subagents-scope-btn", Label: func() string { return readSM().projectScope },
+			Tone: primitive.ToneOutline, Radius: primitive.RadiusBtn,
+			Height: theme.HeightDefault, MaxWidth: 220, Padding: s.Padding(0, theme.Space10),
+			Align: s.Center, Active: scopeOpen, Expanded: scopeOpen, Ref: &st.scopeBtn,
+			OnClick: func() {
+				st.scopeMenuOpen = !st.scopeMenuOpen
+				st.modelMenuAgent = ""
+				st.thinkingMenuAgent = ""
+				st.syncMenus()
+				st.bumpOverlay()
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0), s.Shrink(1)).Children(func() {
+						ui.DynamicOn(scopeIconKind.Get, func(mode string) {
+							ic := icons.Monitor
+							switch mode {
+							case settingsSourceWorkspace:
+								ic = icons.Folder
+							case settingsSourceBuiltin:
+								ic = icons.Bot
 							}
-							return 0
-						}, ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong}, theme.ReducedOf(r))
-						ui.Icon(icons.ChevronDown).Style(
-							s.Width(13), s.Height(13), s.TextColor(settingsFaint(r)), s.NoShrink(true),
-							ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }),
+							ui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(settingsInk(r)), s.NoShrink(true))
+						})
+						ui.Text(scopeTitleFn).Style(
+							s.FontSize(theme.FontControl), s.TextColor(settingsInk(r)),
+							s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
 						)
 					})
-				},
-			})
-			ui.Box().Style(s.Width(1), s.Height(16), s.Background(settingsLine(r)), s.NoShrink(true))
-			ui.Row().Style(s.Align(s.Baseline), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
-				ui.Text(func() string { return readSM().agentsTitle }).Style(
-					s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(settingsInk(r)),
-				)
-				settingsBuildTabularCount(r, func() int { return snapMemo.Get().totalCount })
-			})
+					rot := theme.AnimateToOrJump(func() float32 {
+						if scopeOpen() {
+							return 180
+						}
+						return 0
+					}, ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong}, theme.ReducedOf(r))
+					ui.Icon(icons.ChevronDown).Style(
+						s.Width(13), s.Height(13), s.TextColor(settingsFaint(r)), s.NoShrink(true),
+						ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }),
+					)
+				})
+			},
 		})
 
-		ui.Box().Style(s.Grow(1), s.Basis(180), s.MinWidth(120), s.MaxWidth(240), s.MaxWidth(s.Percent(100))).Children(func() {
+		ui.Box().Style(s.Grow(1), s.Basis(180), s.MinWidth(120), s.MaxWidth(220)).Children(func() {
 			ui.DynamicOn(st.localeTag, func(loc string) {
 				smLoc := settingsTextFor(locales.In(loc))
 				form.SearchBox(form.SearchBoxSpec{

@@ -45,7 +45,7 @@ func TestSettingsAgentRowsNoOverlapOnNarrowWidth(t *testing.T) {
 
 		maxRight := float32(width) - 15
 		searchIn, okS := tester.AccessByRole(ui.RoleTextField, "搜索智能体...")
-		if !okS || searchIn.Bounds.W < 100 || searchIn.Bounds.X+searchIn.Bounds.W > maxRight {
+		if !okS || searchIn.Bounds.W < 100 || searchIn.Bounds.W > 220 || searchIn.Bounds.X+searchIn.Bounds.W > maxRight {
 			t.Fatalf("width=%d 工具栏搜索框异常：ok=%v bounds=%#v maxRight=%.1f", width, okS, searchIn.Bounds, maxRight)
 		}
 

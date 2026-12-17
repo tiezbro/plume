@@ -19,7 +19,6 @@ import (
 type settingsTextSet struct {
 	en bool
 
-	agentsTitle       string
 	searchPlaceholder string
 	groupInstalled    string
 	groupBuiltin      string
@@ -114,7 +113,6 @@ func settingsTextFor(m locales.Messages) settingsTextSet {
 	if strings.HasPrefix(m.MenuAboutApp(), "About") {
 		return settingsTextSet{
 			en:                      true,
-			agentsTitle:             "Subagents",
 			searchPlaceholder:       "Search subagents...",
 			groupInstalled:          "Installed",
 			groupBuiltin:            "Built-in subagents",
@@ -192,7 +190,6 @@ func settingsTextFor(m locales.Messages) settingsTextSet {
 		}
 	}
 	return settingsTextSet{
-		agentsTitle:             "智能体",
 		searchPlaceholder:       "搜索智能体...",
 		groupInstalled:          "已安装",
 		groupBuiltin:            "内置智能体",
@@ -311,10 +308,6 @@ func settingsMuted(r ui.Reader[theme.Palette]) func() s.Color {
 
 func settingsFaint(r ui.Reader[theme.Palette]) func() s.Color {
 	return theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-}
-
-func settingsLine(r ui.Reader[theme.Palette]) func() s.Color {
-	return theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Line })
 }
 
 func settingsLineSoft(r ui.Reader[theme.Palette]) func() s.Color {

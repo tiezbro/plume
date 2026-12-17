@@ -4,6 +4,7 @@ package subagents
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -166,8 +167,11 @@ func TestSettingsThemeAndLocaleHotSwitchZeroRebuild(t *testing.T) {
 	if outerBuilds != 1 {
 		t.Fatalf("initial mount should build once, got=%d", outerBuilds)
 	}
-	if !tt.HasText("智能体") {
-		t.Fatalf("expected zh-Hans title '智能体'; texts=%q", tt.Texts())
+	if !tt.HasText("内置智能体") {
+		t.Fatalf("expected zh-Hans group title '内置智能体'; texts=%q", tt.Texts())
+	}
+	if slices.Contains(tt.Texts(), "智能体") {
+		t.Fatalf("toolbar should not render redundant '智能体' title; texts=%q", tt.Texts())
 	}
 
 	// 热切深色、关闭/开启减动效、切英文再切回浅色与中文：根视图零重建且文案实时更新。
@@ -183,8 +187,11 @@ func TestSettingsThemeAndLocaleHotSwitchZeroRebuild(t *testing.T) {
 
 	tt.SetLocale("en")
 	tt.Frame()
-	if !tt.HasText("Subagents") || !tt.HasText("Built-in subagents") {
-		t.Fatalf("expected reactive en switch to 'Subagents'; texts=%q", tt.Texts())
+	if !tt.HasText("Installed") || !tt.HasText("Built-in subagents") {
+		t.Fatalf("expected reactive en switch to 'Installed' and 'Built-in subagents'; texts=%q", tt.Texts())
+	}
+	if slices.Contains(tt.Texts(), "Subagents") {
+		t.Fatalf("toolbar should not render redundant 'Subagents' title; texts=%q", tt.Texts())
 	}
 
 	palSig.Set(light)
@@ -194,7 +201,7 @@ func TestSettingsThemeAndLocaleHotSwitchZeroRebuild(t *testing.T) {
 	if outerBuilds != 1 {
 		t.Fatalf("theme & locale hot switch must not rebuild root view, builds=%d", outerBuilds)
 	}
-	if !tt.HasText("智能体") {
+	if !tt.HasText("内置智能体") {
 		t.Fatalf("expected zh-Hans restored; texts=%q", tt.Texts())
 	}
 	settingsAssertCleanReactive(t, tt)

@@ -311,7 +311,6 @@ type settingsListSnap struct {
 	errText     string
 	notice      string
 	highlight   string
-	totalCount  int
 	emptySearch bool
 	showInst    bool
 	showBts     bool
@@ -374,7 +373,7 @@ func (st *settingsState) computeListSnap(query string) settingsListSnap {
 		scopeMode: st.scopeMode, activeProj: activeProj, roles: st.roles,
 		installed: installed, builtins: builtins, byName: byName, avatars: avatars,
 		needle: needle, loading: st.loading, errText: st.errText, notice: st.notice,
-		highlight: st.highlightName, totalCount: total, emptySearch: emptySearch,
+		highlight: st.highlightName, emptySearch: emptySearch,
 		showInst: showInst, showBts: showBts,
 	}
 }
