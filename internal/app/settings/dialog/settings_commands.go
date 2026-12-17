@@ -99,8 +99,8 @@ func (a *view) commandsSettingsHost(m locales.Messages) commandsview.Host {
 		Builtins:       builtins,
 		DataDir:        *a.dataDir,
 		Reduced:        a.reduceMotion(),
-		OnRefresh:      func() { a.refreshSettingsCommands(true) },
-		OnScopeChanged: func(_ string) { a.refreshSettingsCommands(true) },
+		OnRefresh:      func() { a.startCommandsRefresh(commandsRefreshOptions{force: true, notifyInline: true}) },
+		OnScopeChanged: func(_ string) { a.startCommandsRefresh(commandsRefreshOptions{force: true, notifyInline: true}) },
 		OnOpenPath:     func(path string) { a.openCommandFile(path) },
 		OnOpenFolder:   func(scope commands.Scope, cwd string) { a.openCommandFolder(scope, cwd, m) },
 		OnCreate:       func(name string, scope commands.Scope, cwd string) { a.createCommandFromSettings(name, scope, cwd, m) },
@@ -120,7 +120,8 @@ func (a *view) buildCommandsSettingsPage(m locales.Messages) {
 		key := *a.dataDir + "\x00" + cwd
 		if !a.settings.SettingsCommandsActive || (!st.Loading && st.LoadedKey != key) {
 			a.settings.SettingsCommandsActive = true
-			a.refreshSettingsCommands(true)
+			// 因为此处位于视图构建体内，同步兜底路径不得写信号以免触发 OwnedWrites。
+			a.startCommandsRefresh(commandsRefreshOptions{force: true, notifyInline: false})
 		}
 	}
 	commandsview.BuildPage(m, st, host)
@@ -149,21 +150,27 @@ func (a *view) buildCommandsSettingsOverlays() {
 	})
 }
 
+type commandsRefreshOptions struct {
+	force        bool
+	notifyInline bool
+}
+
 func (a *view) refreshSettingsCommands(force bool) {
+	a.startCommandsRefresh(commandsRefreshOptions{force: force, notifyInline: true})
+}
+
+func (a *view) startCommandsRefresh(opts commandsRefreshOptions) {
 	st := a.commandsState()
 	cwd := a.commandsSettingsActiveCWD()
 	dataDir := *a.dataDir
 	key := dataDir + "\x00" + cwd
-	if !force && st.Loaded && st.LoadedKey == key {
+	if !opts.force && st.Loaded && st.LoadedKey == key {
 		return
 	}
 	st.Dir = commands.PersonalDir(dataDir)
 	st.ProjectDir = commands.ProjectDir(cwd)
-	if st.LoadedKey != key {
-		st.Result = commands.LoadResult{}
-		st.Loaded = false
-		st.LoadedKey = ""
-	}
+	// 因为扫盘在后台协程异步执行，切换项目期间保留旧的 Result/Loaded/LoadedKey 直到 apply 原子替换，
+	// 避免过渡帧清空列表引发空态卡片卸载与下方「内置」区块跳动闪烁；重名校验由 LoadedKey 匹配守卫隔离旧结果。
 	st.LoadGen++
 	gen := st.LoadGen
 	st.Loading = true
@@ -176,7 +183,7 @@ func (a *view) refreshSettingsCommands(force bool) {
 		if a.commandsSettingsActiveCWD() != cwd {
 			st.Loading = false
 			if a.settings.SettingsOpen && a.settings.SettingsSection == state.SecCommands {
-				a.refreshSettingsCommands(true)
+				a.startCommandsRefresh(commandsRefreshOptions{force: true, notifyInline: notify})
 			}
 			return
 		}
@@ -191,7 +198,7 @@ func (a *view) refreshSettingsCommands(force bool) {
 		}
 	}
 	if update == nil {
-		apply(commands.LoadForWorkspace(dataDir, cwd), false)
+		apply(commands.LoadForWorkspace(dataDir, cwd), opts.notifyInline)
 		return
 	}
 	go func() {

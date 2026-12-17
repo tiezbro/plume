@@ -454,19 +454,30 @@ func TestCommandsSettingsE2ERefreshSyncClearsAndProjectRemovedDuringAsync(t *tes
 			hasLoadedCommand(setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).Result.Commands, "proj-cmd")
 	})
 
-	// 1. 切到项目 B 并发起刷新：在异步回调落地前，ProjectDir 应立即切至项目 B 且清空项目 A 旧结果。
+	// 1. 切到项目 B 并发起刷新：在异步回调落地前，ProjectDir 应立即切至项目 B，
+	// 同时保留旧的 Loaded/Result 防止过渡帧闪空，并用旧 LoadedKey 隔离新建重名校验。
+	wantOldKey := h.app.DataDir + "\x00" + projA.Path
 	setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).ShownProject = projB.Path
 	setdialog.RefreshSettingsCommands(&h.app.App, &h.app.settings.dialog, true)
-	if got, want := setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).ProjectDir, commands.ProjectDir(projB.Path); got != want {
+	st := setdialog.CommandsState(&h.app.App, &h.app.settings.dialog)
+	if got, want := st.ProjectDir, commands.ProjectDir(projB.Path); got != want {
 		t.Fatalf("异步扫盘前 ProjectDir=%q，期望 %q", got, want)
 	}
-	if setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).Loaded || setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).LoadedKey != "" || len(setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).Result.Commands) != 0 {
-		t.Fatalf("异步扫盘前应清空旧项目结果：loaded=%v key=%q cmds=%d",
-			setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).Loaded, setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).LoadedKey, len(setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).Result.Commands))
+	if !st.Loaded || st.LoadedKey != wantOldKey || !hasLoadedCommand(st.Result.Commands, "proj-cmd") {
+		t.Fatalf("异步扫盘前应保留旧项目结果防闪烁且保留旧 LoadedKey 隔离重名检测：loaded=%v key=%q(want %q) cmds=%d",
+			st.Loaded, st.LoadedKey, wantOldKey, len(st.Result.Commands))
+	}
+	h.tester.Frame()
+	if !h.tester.HasText("proj-cmd") {
+		t.Fatalf("异步扫盘落地前画面不应闪空旧命令列表：%q", h.tester.Texts())
 	}
 	h.applyUntil("项目 B 扫描完成", func() bool {
-		return setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).Loaded && !setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).Loading
+		return st.Loaded && !st.Loading && st.LoadedKey == h.app.DataDir+"\x00"+projB.Path
 	})
+	h.tester.Frame()
+	if hasLoadedCommand(st.Result.Commands, "proj-cmd") || h.tester.HasText("proj-cmd") {
+		t.Fatalf("项目 B 扫描完成后不应残留项目 A 命令：%#v", st.Result.Commands)
+	}
 
 	// 2. 切回项目 A 并启动异步刷新，在扫描回调落主线程前移除全部项目：Loading 不得卡死，且自动重扫出个人命令。
 	setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).ShownProject = projA.Path

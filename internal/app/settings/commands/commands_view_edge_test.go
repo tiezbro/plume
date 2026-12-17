@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"math"
 	"path/filepath"
 	"testing"
 
@@ -197,8 +198,9 @@ func TestScopeSwitchBeforeScanUpdatesProjectDirAndClearsStaleTaken(t *testing.T)
 	tester.Frame()
 
 	wantAlphaDir := filepath.Join("/work/alpha", ".plume", "commands")
-	if st.ShownProject != "/work/alpha" || st.ProjectDir != wantAlphaDir || st.Loaded || st.LoadedKey != "" {
-		t.Fatalf("切到 Alpha 后同步状态异常：shown=%q projectDir=%q loaded=%v key=%q", st.ShownProject, st.ProjectDir, st.Loaded, st.LoadedKey)
+	if st.ShownProject != "/work/alpha" || st.ProjectDir != wantAlphaDir || !st.Loaded || !st.resultStale || st.LoadedKey != "/data\x00" {
+		t.Fatalf("切到 Alpha 后同步状态异常：shown=%q projectDir=%q loaded=%v stale=%v key=%q",
+			st.ShownProject, st.ProjectDir, st.Loaded, st.resultStale, st.LoadedKey)
 	}
 	if err := tester.Click(m.CmdNewCommand()); err != nil {
 		t.Fatalf("切到 Alpha 后立即点击新建失败：%v", err)
@@ -242,9 +244,9 @@ func TestScopeSwitchBeforeScanUpdatesProjectDirAndClearsStaleTaken(t *testing.T)
 	tester.Frame()
 
 	wantBetaDir := filepath.Join("/work/beta", ".plume", "commands")
-	if st.ProjectDir != wantBetaDir || len(st.Result.Commands) != 0 || st.Loaded || st.LoadedKey != "" {
-		t.Fatalf("切到 Beta 后未清空旧项目结果或未更新 ProjectDir：projectDir=%q cmds=%d loaded=%v key=%q",
-			st.ProjectDir, len(st.Result.Commands), st.Loaded, st.LoadedKey)
+	if st.ProjectDir != wantBetaDir || len(st.Result.Commands) != 1 || !st.Loaded || !st.resultStale || st.LoadedKey != "/data\x00/work/alpha" {
+		t.Fatalf("切到 Beta 后应保留旧结果防闪烁并标记过期：projectDir=%q cmds=%d loaded=%v stale=%v key=%q",
+			st.ProjectDir, len(st.Result.Commands), st.Loaded, st.resultStale, st.LoadedKey)
 	}
 	if err := tester.Click(m.CmdNewCommand()); err != nil {
 		t.Fatalf("切到 Beta 后立即点击新建失败：%v", err)
@@ -292,4 +294,133 @@ func TestResetOverlaysPreservesShownProject(t *testing.T) {
 	if st.ScopeMenuOpen || st.Creating || st.CreateBusy || st.CreateName != "" || st.CreateError != "" || st.CreateFocus || st.DeleteTarget != nil {
 		t.Fatalf("ResetOverlays 应清空全部浮层与表单状态：%+v", st)
 	}
+}
+
+func TestScopeSwitchKeepsBodyMountedBeforeAsyncScanCompletes(t *testing.T) {
+	m := testMessages()
+	st := &State{
+		ShownProject: "/work/alpha",
+		Loaded:       true,
+		LoadedKey:    "/data\x00/work/alpha",
+		Dir:          "/data/commands",
+		ProjectDir:   filepath.Join("/work/alpha", ".plume", "commands"),
+	}
+	var pendingApply func()
+	host := &Host{
+		DataDir: "/data",
+		Projects: func() []ProjectChoice {
+			return []ProjectChoice{
+				{Path: "/work/alpha", Name: "Alpha"},
+				{Path: "/work/beta", Name: "Beta"},
+			}
+		},
+		Builtins: []BuiltinItem{
+			{Name: "clear", Description: m.CmdClearDesc()},
+			{Name: "commands", Description: m.CmdManageDesc()},
+		},
+		Reduced: true,
+		OnScopeChanged: func(cwd string) {
+			pendingApply = func() {
+				st.Result = domaincmd.LoadResult{}
+				st.Loaded = true
+				st.Loading = false
+				st.LoadedKey = "/data\x00" + cwd
+				st.Notify()
+			}
+		},
+	}
+
+	tester := newViewTester(st, host, true)
+	tester.Frame()
+
+	// 1. 空态项目 A -> 空态项目 B：异步扫盘返回前不得卸载空态卡片，下方「内置」区块不得上跳。
+	beforeBuiltin, ok := tester.Find(m.CmdBuiltin())
+	if !ok {
+		t.Fatal("切换前未找到内置命令区块标题")
+	}
+	if !tester.HasText(m.CmdEmptyTitle()) {
+		t.Fatalf("切换前应展示空态卡片：%q", tester.Texts())
+	}
+
+	if err := tester.Click(m.CmdProjectScope()); err != nil {
+		t.Fatalf("打开范围菜单失败：%v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("Beta"); err != nil {
+		t.Fatalf("切换到项目 Beta 失败：%v", err)
+	}
+	tester.Frame()
+
+	if !tester.HasText("Beta") {
+		t.Fatalf("切换后范围按钮应立即显示新项目名 Beta：%q", tester.Texts())
+	}
+	if !tester.HasText(m.CmdEmptyTitle()) {
+		t.Fatalf("异步扫盘返回前空态卡片被提前卸载导致闪空：%q", tester.Texts())
+	}
+	midBuiltin, ok := tester.Find(m.CmdBuiltin())
+	if !ok {
+		t.Fatal("切换过渡帧未找到内置命令区块标题")
+	}
+	if math.Abs(float64(midBuiltin.Y-beforeBuiltin.Y)) > 0.5 {
+		t.Fatalf("异步扫盘返回前内置区块发生垂直跳动：before=%.1f mid=%.1f", beforeBuiltin.Y, midBuiltin.Y)
+	}
+
+	if pendingApply == nil {
+		t.Fatal("切换项目后应触发 OnScopeChanged 调度异步扫盘")
+	}
+	pendingApply()
+	pendingApply = nil
+	tester.Frame()
+
+	afterBuiltin, ok := tester.Find(m.CmdBuiltin())
+	if !ok {
+		t.Fatal("异步回流后未找到内置命令区块标题")
+	}
+	if !tester.HasText(m.CmdEmptyTitle()) || math.Abs(float64(afterBuiltin.Y-beforeBuiltin.Y)) > 0.5 {
+		t.Fatalf("异步回流后空态布局异常：hasEmpty=%v before=%.1f after=%.1f",
+			tester.HasText(m.CmdEmptyTitle()), beforeBuiltin.Y, afterBuiltin.Y)
+	}
+
+	// 2. 有已安装命令的项目 B -> 空态个人：扫盘完成前保留旧列表避免闪空，完成后原子切至空态。
+	st.Result = domaincmd.LoadResult{
+		Commands: []domaincmd.DiskCommand{
+			{
+				Name:        "ship",
+				Description: "发布命令",
+				Path:        filepath.Join("/work/beta", ".plume", "commands", "ship.md"),
+				Scope:       domaincmd.ScopeWorkspace,
+				Origin:      domaincmd.OriginPlume,
+			},
+		},
+	}
+	st.Loaded = true
+	st.LoadedKey = "/data\x00/work/beta"
+	st.Notify()
+	tester.Frame()
+	if !tester.HasText("/ship") {
+		t.Fatalf("刷新项目 B 命令后应渲染 /ship：%q", tester.Texts())
+	}
+
+	if err := tester.Click(m.CmdProjectScope()); err != nil {
+		t.Fatalf("再次打开范围菜单失败：%v", err)
+	}
+	tester.Frame()
+	if err := tester.Click(m.CmdSourcePersonal()); err != nil {
+		t.Fatalf("切换到个人视图失败：%v", err)
+	}
+	tester.Frame()
+
+	if !tester.HasText("/ship") {
+		t.Fatalf("切换到个人视图且异步扫盘未返回前，应保留旧列表避免闪空：%q", tester.Texts())
+	}
+	if pendingApply == nil {
+		t.Fatal("切换到个人视图后应触发 OnScopeChanged")
+	}
+	pendingApply()
+	tester.Frame()
+
+	if tester.HasText("/ship") || !tester.HasText(m.CmdEmptyTitle()) {
+		t.Fatalf("异步扫盘回流后应原子切为个人空态：%q", tester.Texts())
+	}
+	assertNoReactiveIssues(t, tester)
 }

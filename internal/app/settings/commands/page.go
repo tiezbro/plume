@@ -41,24 +41,20 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 			},
 		})
 
-		// 页面主体列表与诊断区随 st.pageRev 增量刷新；顶部 ScopeBtn 始终保持挂载以稳定锚点。
+		// 诊断告警与已安装列表随 st.pageRev 增量刷新；顶部 ScopeBtn 与已安装工具栏保持常驻，
+		// 避免切换项目时反复重建按钮和 Tooltip，且在异步扫盘落地前保留旧列表防高度塌陷闪烁。
 		ui.DynamicOn(st.pageRev.Get, func(uint64) {
-			choices := DeduplicateProjects(host.currentProjects())
-			activeProj := st.ActiveProject(choices)
-			activeCWD := ""
-			activeScope := commands.ScopeUser
-			if activeProj != nil {
-				activeCWD = activeProj.Path
-				activeScope = commands.ScopeWorkspace
-			}
-			scopedCmds := filterCommandsByScope(st.Result.Commands, activeScope)
 			failed, warned := partitionDiagnostics(st.Result)
-
 			buildProblemsBox(r, m, "cmd-problems-failed", m.CmdFailedToLoad(uniqueDiagPaths(failed)), failed)
 			buildProblemsBox(r, m, "cmd-problems-warned", m.CmdWarnings(uniqueDiagPaths(warned)), warned)
+		})
 
-			buildInstalledHeader(r, m, st, host, activeScope, activeCWD, len(scopedCmds))
-			buildInstalledBody(r, m, st, host, activeScope, scopedCmds)
+		buildInstalledHeader(r, m, st, host)
+
+		ui.DynamicOn(st.pageRev.Get, func(uint64) {
+			activeScope := st.ActiveScope(DeduplicateProjects(host.currentProjects()))
+			scopedCmds := filterCommandsByScope(st.Result.Commands, activeScope)
+			buildInstalledBody(r, m, st, host, scopedCmds)
 		})
 
 		if len(host.Builtins) > 0 {
@@ -96,7 +92,7 @@ func buildScopeButton(r ui.Reader[theme.Palette], m locales.Messages, st *State,
 		Children: func(_ primitive.InteractiveState) {
 			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
 				ui.Icon(func() *ui.SVG {
-					_ = st.pageRev.Get()
+					_ = st.scopeRev.Get()
 					if st.ActiveProject(DeduplicateProjects(host.currentProjects())) != nil {
 						return icons.Folder
 					}
@@ -104,7 +100,7 @@ func buildScopeButton(r ui.Reader[theme.Palette], m locales.Messages, st *State,
 				}).Style(s.Width(14), s.Height(14), s.TextColor(ink), s.NoShrink(true))
 
 				ui.Text(func() string {
-					_ = st.pageRev.Get()
+					_ = st.scopeRev.Get()
 					if proj := st.ActiveProject(DeduplicateProjects(host.currentProjects())); proj != nil {
 						return proj.Name
 					}
@@ -144,12 +140,15 @@ func buildProblemsBox(r ui.Reader[theme.Palette], m locales.Messages, key, title
 	})
 }
 
-func buildInstalledHeader(r ui.Reader[theme.Palette], m locales.Messages, st *State, host Host, activeScope commands.Scope, activeCWD string, count int) {
+func buildInstalledHeader(r ui.Reader[theme.Palette], m locales.Messages, st *State, host Host) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	openDirLabel := m.CmdOpenPersonalDir()
-	if activeScope == commands.ScopeWorkspace {
-		openDirLabel = m.CmdOpenProjectDir()
+	openDirLabel := func() string {
+		_ = st.scopeRev.Get()
+		if st.ActiveScope(DeduplicateProjects(host.currentProjects())) == commands.ScopeWorkspace {
+			return m.CmdOpenProjectDir()
+		}
+		return m.CmdOpenPersonalDir()
 	}
 
 	ui.Row().Key("cmd-installed-head").Style(
@@ -158,21 +157,26 @@ func buildInstalledHeader(r ui.Reader[theme.Palette], m locales.Messages, st *St
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Baseline), s.Gap(theme.Space6)).Children(func() {
 			ui.Text(m.CmdInstalled()).Style(s.FontSize(theme.FontBody), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
-			ui.Text(strconv.Itoa(count)).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
+			ui.Text(func() string {
+				_ = st.pageRev.Get()
+				activeScope := st.ActiveScope(DeduplicateProjects(host.currentProjects()))
+				return strconv.Itoa(len(filterCommandsByScope(st.Result.Commands, activeScope)))
+			}).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
 		})
 		ui.Spacer()
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
 			action.IconButton(action.IconSpec{
 				Key:      "cmd-open-dir",
 				Icon:     icons.FolderOpen,
-				Label:    func() string { return openDirLabel },
-				Tooltip:  func() string { return openDirLabel },
+				Label:    openDirLabel,
+				Tooltip:  openDirLabel,
 				Size:     theme.HeightMD,
 				IconSize: 14,
 				Tone:     action.IconToneMuted,
 				OnClick: func() {
 					if host.OnOpenFolder != nil {
-						host.OnOpenFolder(activeScope, activeCWD)
+						choices := DeduplicateProjects(host.currentProjects())
+						host.OnOpenFolder(st.ActiveScope(choices), st.ActiveCWD(choices))
 					}
 				},
 			})
@@ -198,14 +202,14 @@ func buildInstalledHeader(r ui.Reader[theme.Palette], m locales.Messages, st *St
 				Tone:     action.ToneOutline,
 				Size:     action.SizeMD,
 				OnClick: func() {
-					st.OpenCreate(activeScope)
+					st.OpenCreate(st.ActiveScope(DeduplicateProjects(host.currentProjects())))
 				},
 			})
 		})
 	})
 }
 
-func buildInstalledBody(r ui.Reader[theme.Palette], m locales.Messages, st *State, host Host, activeScope commands.Scope, scopedCmds []commands.DiskCommand) {
+func buildInstalledBody(r ui.Reader[theme.Palette], m locales.Messages, st *State, host Host, scopedCmds []commands.DiskCommand) {
 	if st.Loaded && len(scopedCmds) == 0 {
 		display.Card(display.CardSpec{
 			Key:  "cmd-empty-card",
@@ -229,7 +233,7 @@ func buildInstalledBody(r ui.Reader[theme.Palette], m locales.Messages, st *Stat
 						Tone:     action.TonePrimary,
 						Size:     action.SizeMD,
 						OnClick: func() {
-							st.OpenCreate(activeScope)
+							st.OpenCreate(st.ActiveScope(DeduplicateProjects(host.currentProjects())))
 						},
 					})
 				},

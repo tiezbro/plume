@@ -47,12 +47,12 @@ func buildScopePopover(m locales.Messages, st *State, choices []ProjectChoice, h
 		st.ScopeMenuOpen = false
 		st.ProjectDir = commands.ProjectDir(commands.IsAbsoluteProject(nextPath))
 		if prev != nextPath {
-			st.Result = commands.LoadResult{}
-			st.Loaded = false
-			st.LoadedKey = ""
+			// 因为异步扫盘将在下一帧回流，这里仅标记旧结果过期而不清空 Result/Loaded，
+			// 避免过渡帧提前卸载空态卡片或已安装列表导致下方「内置」区块跳动闪烁。
+			st.resultStale = true
 		}
 		st.scopeMenuSig.Set(false)
-		st.pageRev.Set(st.pageRev.Peek() + 1)
+		st.notifyScope()
 		if host.OnScopeChanged != nil {
 			host.OnScopeChanged(nextPath)
 		}
@@ -132,7 +132,15 @@ func evalCreateForm(st *State, activeProj *ProjectChoice, name string, scope com
 
 	trimmed := strings.TrimSpace(name)
 	var taken map[commands.Scope]map[string]bool
-	if st.ProjectDir == projectDir {
+	resultMatchesScope := !st.resultStale && st.ProjectDir == projectDir
+	if resultMatchesScope && st.LoadedKey != "" {
+		expectedCWD := ""
+		if activeProj != nil {
+			expectedCWD = commands.IsAbsoluteProject(activeProj.Path)
+		}
+		resultMatchesScope = st.LoadedKey == host.DataDir+"\x00"+expectedCWD
+	}
+	if resultMatchesScope {
 		taken = commands.TakenPlumeNames(st.Result.Commands)
 	}
 	problem := ""
