@@ -624,6 +624,10 @@ func (a *view) buildNonChatApprovalBanner() {
 		readRed, nil, nil, func(k bannerKey) {
 			for _, pa := range a.agentRuntime.Approvals {
 				if pa != nil && pa.Req.ID == k.reqID {
+					if a.isUnopenableStandaloneApproval(pa.Req.SessionID) {
+						a.renderApprovalHeadCard(nil, pa, a.approvalSourceLabel("", pa.Req.SessionID), func() int { return max(0, len(a.agentRuntime.Approvals)-1) }, "", pal)
+						return
+					}
 					a.renderOtherSessionApprovalBanner("non-chat-approval-banner", "non-chat-approval-jump", pa, pal)
 					return
 				}

@@ -330,7 +330,7 @@ func BindAgentLifecycle(ag *agent.Kernel, b *Bundle) {
 			return WithSessionID(ctx, sessionID)
 		},
 		MemoryFiles: func(sessionID, cwd string) []session.MemoryFileToken {
-			if b.Memory == nil {
+			if b.Memory == nil || (sessionID != "" && b.IsSessionIsolated != nil && b.IsSessionIsolated(sessionID)) {
 				return nil
 			}
 			snap, err := b.Memory.SnapshotForSession(sessionID, cwd)

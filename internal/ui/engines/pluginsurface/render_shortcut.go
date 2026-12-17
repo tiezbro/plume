@@ -35,6 +35,8 @@ var surfaceIconMap = map[string]*ui.SVG{
 	"sun": icons.Sun, "moon": icons.Moon, "monitor": icons.Monitor,
 	"sliders": icons.Sliders, "layers": icons.Layers, "upload": icons.CloudUpload,
 	"chevron-right": icons.Chevron, "refresh": icons.RefreshCw,
+	"bot": icons.Bot, "messages-square": icons.MessagesSquare,
+	"activity": icons.Activity, "book-open": icons.BookOpen,
 }
 
 func resolveSurfaceIcon(name string) *ui.SVG {

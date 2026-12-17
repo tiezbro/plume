@@ -58,6 +58,7 @@ type managerState struct {
 	surfaceOverlays                                                                 map[string]surfaceOverlayState
 	surfaceOverlayGuards                                                            map[string][]surfaceOverlayGuard
 	viewCache                                                                       map[viewCacheKey]any
+	flushWaiters                                                                    map[string]chan struct{}
 	overlayGuardSeq                                                                 uint64
 }
 
@@ -270,9 +271,8 @@ func (m *Manager) HandleBridgeCall(ctx context.Context, pluginID, surfaceID stri
 		return marshalRaw(map[string]string{"sessionId": sid})
 	case "resize":
 		return m.handleResize(surfaceID, req.Height)
-	case "surface.ready":
-		m.MarkSurfaceReady(surfaceID)
-		return marshalRaw(map[string]any{"ok": true})
+	case "surface.ready", "surface.flush_ack":
+		return m.handleSurfaceLifecycleSignal(req.Kind, surfaceID, req.Target)
 	case "host_action":
 		return m.handleHostAction(ctx, pluginID, surfaceID, req)
 	case "send":

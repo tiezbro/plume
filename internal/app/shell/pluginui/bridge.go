@@ -307,3 +307,72 @@ func hasControlChar(s string) bool {
 	}
 	return false
 }
+
+const lruFlushHandshakeTimeout = 120 * time.Millisecond
+
+func (m *Manager) handleSurfaceLifecycleSignal(kind, surfaceID, target string) (json.RawMessage, error) {
+	if strings.TrimSpace(kind) == "surface.flush_ack" {
+		m.ackSurfaceFlush(target)
+	} else {
+		m.MarkSurfaceReady(surfaceID)
+	}
+	return marshalRaw(map[string]any{"ok": true})
+}
+
+func (m *Manager) ackSurfaceFlush(token string) {
+	tok := strings.TrimSpace(token)
+	if m == nil || m.st == nil || tok == "" {
+		return
+	}
+	m.mu.Lock()
+	ch := m.st.flushWaiters[tok]
+	delete(m.st.flushWaiters, tok)
+	m.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func (m *Manager) flushBeforeEvict(list []*surfaceInstance) {
+	for _, inst := range list {
+		if inst == nil || inst.handle == nil || inst.handle.IsDestroyed() {
+			continue
+		}
+		tok, err := generateHostGestureToken()
+		if err != nil {
+			continue
+		}
+		js, err := BuildEventDispatchJS("beforeUnmount", map[string]any{
+			"surfaceId": inst.desc.SurfaceID, "reason": "lru_evicted", "token": tok,
+		})
+		if err != nil {
+			continue
+		}
+		ch := make(chan struct{})
+		m.mu.Lock()
+		if m.st == nil || m.st.closed {
+			m.mu.Unlock()
+			return
+		}
+		if m.st.flushWaiters == nil {
+			m.st.flushWaiters = make(map[string]chan struct{})
+		}
+		m.st.flushWaiters[tok] = ch
+		m.mu.Unlock()
+		if inst.handle.Eval(js) != nil {
+			m.ackSurfaceFlush(tok)
+			continue
+		}
+		timer := time.NewTimer(lruFlushHandshakeTimeout)
+		select {
+		case <-ch:
+		case <-timer.C:
+			m.mu.Lock()
+			if m.st != nil {
+				delete(m.st.flushWaiters, tok)
+			}
+			m.mu.Unlock()
+		}
+		timer.Stop()
+	}
+}

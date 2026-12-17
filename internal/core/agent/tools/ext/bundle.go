@@ -113,6 +113,9 @@ type Bundle struct {
 	Diagnostics diagnostics.Observer
 	AlwaysAllow *agent.AlwaysAllowStore
 
+	// IsSessionIsolated 由宿主注入，标识指定会话是否启用上下文隔离（跳过默认记忆、隐式技能与全局指令）。
+	IsSessionIsolated func(sessionID string) bool
+
 	Skills         *skills.SkillManager
 	Commands       *skills.CommandManager
 	SkillTools     *skills.SkillToolEngine

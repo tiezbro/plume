@@ -62,6 +62,9 @@ func (h *sessionHandler) handleSubsession(ctx context.Context, req capgate.Reque
 		return nil, err
 	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if err := h.enforceOwnedSubsessionAction(ctx, req, action); err != nil {
+		return nil, err
+	}
 	switch action {
 	case "launch", "spawn":
 		if h.deps.CollabSubsessionOps != nil {
@@ -134,6 +137,11 @@ func (h *sessionHandler) collabSubLaunch(ctx context.Context, ops CollabSubsessi
 	var in pluginapi.SubsessionLaunchRequest
 	if err := DecodePayload(req.Payload, &in); err != nil {
 		return nil, err
+	}
+	var scopeErr error
+	ctx, in, scopeErr = prepareScopedLaunch(ctx, req.Caller, in)
+	if scopeErr != nil {
+		return nil, scopeErr
 	}
 	if strings.TrimSpace(in.Steward) != "" {
 		if req.Caller.Manage != pluginapi.StewardManageSessions || !hasCapability(req.Caller, pluginapi.CapSessionManage) {

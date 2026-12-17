@@ -202,6 +202,11 @@ func (s *Steward) approvalScope(sessionID string) workspace.Scope {
 			scope.ExtraRoots = proj.ExtraFolders()
 		}
 	}
+	if s != nil && s.app != nil {
+		if sum, ok := s.app.FindSession(sessionID); ok && sum.RequireWorktree {
+			scope.ExtraRoots = nil
+		}
+	}
 	scope.DataDir = cmp.Or(strings.TrimSpace(scope.DataDir), s.resolvedDataDir())
 	return scope
 }
@@ -322,12 +327,15 @@ func (s *Steward) AnswerHuman(ctx context.Context, pid, sid, reqID string, answe
 }
 
 // ResolvePluginUIRequest 统一处理隔离 HTML 视图经 window.plume.resolveRequest 提交的人工审批、问答与计划决议。
-// 全程经受控 UI 调度器执行，严格拦阻重复答复、受保护审批放行与 Steward 代管期间的 allowAuto/always_allow 提权。
+// 全程经受控 UI 调度器执行，严格校验调用方 pluginID/surfaceID 归属，拦阻重复答复、跨插件越权、
+// 受限/外部归属会话的外部 Bridge 裁决，以及 Steward 代管期间的 allowAuto/always_allow 提权。
 func (s *Steward) ResolvePluginUIRequest(
 	ctx context.Context,
-	_, _, requestID, decision string,
+	pluginID, surfaceID, requestID, decision string,
 	payload json.RawMessage,
 ) (json.RawMessage, error) {
+	pid := strings.TrimSpace(pluginID)
+	surfID := strings.TrimSpace(surfaceID)
 	reqID := strings.TrimSpace(requestID)
 	if s == nil || s.app == nil || s.app.RT == nil {
 		return nil, errors.New("host runtime unavailable")
@@ -336,9 +344,18 @@ func (s *Steward) ResolvePluginUIRequest(
 		return nil, errors.New("requestId is required")
 	}
 	if err := s.ui(ctx, func() error {
+		if pid == "" || surfID == "" {
+			return fmt.Errorf("pluginId and surfaceId are required: %w", os.ErrPermission)
+		}
+		if strings.HasPrefix(surfID, "ext:") && !strings.HasPrefix(surfID, "ext:"+pid+":") {
+			return fmt.Errorf("surface %q does not belong to plugin %q: %w", surfID, pid, os.ErrPermission)
+		}
 		pa := findPendingApproval(s.app.AgentRuntime.Approvals, "", reqID)
 		if pa == nil || pa.Answering {
 			return fmt.Errorf("request %q not found: %w", reqID, os.ErrNotExist)
+		}
+		if !s.canPluginResolvePendingRequest(pid, pa) {
+			return fmt.Errorf("plugin %q is not authorized to resolve request %q: %w", pid, reqID, os.ErrPermission)
 		}
 		dec := strings.ToLower(strings.TrimSpace(decision))
 		trimmed := bytes.TrimSpace(payload)
@@ -434,6 +451,32 @@ func (s *Steward) IsProtectedPluginApproval(pa *state.PendingApproval) bool {
 	scope := s.approvalScope(pa.Req.SessionID)
 	isEsc, isDataDir := agent.IsProtectedApproval(scope, pa.Req)
 	return isEsc || isDataDir
+}
+
+func (s *Steward) canPluginResolvePendingRequest(pluginID string, pa *state.PendingApproval) bool {
+	if s == nil || s.app == nil || pa == nil || pluginID == "" {
+		return false
+	}
+	reqSID := strings.TrimSpace(pa.Req.SessionID)
+	if reqSID == "" {
+		return true
+	}
+	sum, ok := s.app.FindSession(reqSID)
+	if !ok {
+		return true
+	}
+	owner := strings.TrimSpace(sum.Owner)
+	if sum.Restricted {
+		// 受限会话的审批、问答与计划严禁经外部插件 Bridge 裁决，必须由宿主原生待办卡由用户亲自完成。
+		return false
+	}
+	if owner == "" {
+		return true
+	}
+	if !strings.HasPrefix(owner, "plume.") {
+		return false
+	}
+	return strings.EqualFold(owner, pluginID)
 }
 
 func findPendingApproval(list []*state.PendingApproval, sid, id string) *state.PendingApproval {

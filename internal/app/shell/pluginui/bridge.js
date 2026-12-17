@@ -179,6 +179,20 @@
     }
 
     const set = listenersByTopic[topic];
+    if (topic === "beforeUnmount") {
+      const token = payload && typeof payload.token === "string" ? payload.token : "";
+      const ack = () => {
+        if (token) postBridge({ kind: "surface.flush_ack", target: token }).catch(() => {});
+      };
+      if (!set || set.size === 0) {
+        ack();
+        return;
+      }
+      const tasks = Array.from(set).map((fn) => Promise.resolve().then(() => fn(payload)).catch(() => {}));
+      const timer = new Promise((resolve) => setTimeout(resolve, 90));
+      Promise.race([Promise.all(tasks), timer]).finally(ack);
+      return;
+    }
     if (!set || set.size === 0) return;
     const snapshot = Array.from(set);
     for (let i = 0; i < snapshot.length; i += 1) {
@@ -301,6 +315,9 @@
     sessionStore: sessionStoreAPI,
     session: sessionAPI,
     request: requestAPI,
+    onBeforeUnmount(fn) {
+      return subscribeTopic("beforeUnmount", fn);
+    },
     notify(msg, opts) {
       const text = String(msg == null ? "" : msg);
       const payload = Object.assign({ message: text }, normalizePayload(opts) || {});

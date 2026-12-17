@@ -338,6 +338,8 @@ func (a *ExternalUIAdapter) BuildRailPageSidebar(_ locales.Messages, req statepl
 	if a.cfg.Surfaces == nil {
 		return
 	}
+	// 外部声明式 page_sidebar 不走原生 Go 视图挂载路径，须在此按代际去重触发异步 MountUI，否则插件无法推送侧栏文档。
+	a.EnsureDeclarativeSlotMounted(entry.PluginID, entry.Generation, entry.Slot.ID, sid, pluginapi.UISlotPageSidebar)
 	r := theme.Reader()
 	inkMutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaintCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })

@@ -228,6 +228,7 @@ type Host struct {
 	onInstanceStopped  func(pluginID string, instanceGen uint64)
 	onCatalogChanged   func()
 	onDiagnostic       func(op, pluginID string, err error)
+	sessionOwnerLookup func(ctx context.Context, sessionID string) string
 	nodeBinaryResolver func(context.Context) (string, error)
 
 	closed atomic.Bool

@@ -114,6 +114,12 @@ func InitExtensionsRuntime(s *state.App, h *Host, reg *agent.Registry) {
 		log.Printf("plume: init phase 6 ext bundle failed: %v", err)
 		return
 	}
+	if st := s.RT.Data.Store; st != nil {
+		bundle.IsSessionIsolated = func(sessionID string) bool {
+			sum, gErr := st.Get(context.Background(), sessionID)
+			return gErr == nil && sum.IsolatedContext
+		}
+	}
 	s.RT.Ext.ExtBundle = bundle
 
 	if reg != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -64,6 +65,34 @@ func (t *Controller) StartAutoTitleAsync(
 			}
 		})
 	}()
+}
+
+// ActiveTurnID 返回指定会话当前正在执行的真实 turnId（并发安全，零锁）。
+func (t *Controller) ActiveTurnID(sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if t == nil || sid == "" {
+		return ""
+	}
+	if v, ok := t.activeTurnIDs.Load(sid); ok {
+		s, _ := v.(string)
+		return s
+	}
+	return ""
+}
+
+func (t *Controller) nextTurnID(sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = "draft"
+	}
+	return fmt.Sprintf("turn-%s-%d-%d", sid, time.Now().UnixNano(), t.turnSeq.Add(1))
+}
+
+func (t *Controller) setActiveTurnID(sessionID, turnID string) {
+	sid, tid := strings.TrimSpace(sessionID), strings.TrimSpace(turnID)
+	if t != nil && sid != "" && tid != "" {
+		t.activeTurnIDs.Store(sid, tid)
+	}
 }
 
 // AdoptDraft 是新对话在会话库里建好了：记到它的 id 下，人还停在新对话上的话就换成它；
@@ -332,6 +361,7 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		if t.OnTurnFinished != nil {
 			t.OnTurnFinished(view.Id, outcome)
 		}
+		t.activeTurnIDs.Delete(strings.TrimSpace(view.Id))
 	}
 
 	orphaned := view.Disposed ||

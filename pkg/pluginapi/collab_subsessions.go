@@ -436,6 +436,7 @@ type SubsessionCancelTaskResponse struct {
 	Cancelled    int                 `json:"cancelled"`
 	Task         *CollabTaskSnapshot `json:"task,omitempty"`
 	CancelledIDs []string            `json:"cancelledIds,omitempty"`
+	StopErrors   map[string]string   `json:"stopErrors,omitempty"`
 	Version      uint64              `json:"version,omitempty"`
 }
 

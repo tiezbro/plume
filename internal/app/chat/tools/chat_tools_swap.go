@@ -266,6 +266,13 @@ func (a *view) isUnclaimedDirectChildApproval(parentSID, reqSID string) bool {
 	child, ok := a.findSession(reqSID)
 	return ok && child.IsSubsession() && child.ParentID() == parentSID
 }
+func (a *view) isUnopenableStandaloneApproval(reqSID string) bool {
+	if a == nil || a.findSession == nil || reqSID == "" || a.approvalClaimed(reqSID) {
+		return false
+	}
+	sum, ok := a.findSession(reqSID)
+	return ok && !sum.IsSubsession() && strings.TrimSpace(sum.Owner) != ""
+}
 func (a *view) approvalJumpTarget(reqSID string) string {
 	if a != nil && a.findSession != nil && reqSID != "" {
 		if sum, ok := a.findSession(reqSID); ok && sum.IsSubsession() && sum.ParentID() != "" {
@@ -310,7 +317,8 @@ func (a *view) collectPaneApprovals(cp *state.ChatPane, sid string, isActive boo
 		reqSID := pa.Req.SessionID
 		belongsHere := (reqSID == "" && !isPopout && (!a.composer.Panes.IsSplit() || isActive)) ||
 			(reqSID != "" && reqSID == sid) ||
-			(!isChild && a.isUnclaimedDirectChildApproval(sid, reqSID))
+			(!isChild && a.isUnclaimedDirectChildApproval(sid, reqSID)) ||
+			(!isChild && !isPopout && (!a.composer.Panes.IsSplit() || isActive) && a.isUnopenableStandaloneApproval(reqSID))
 		if belongsHere {
 			if pa.Kind == statewf.RequestKindPlan && pa.PlanPayload != nil {
 				// 主窗格本会话计划由对话流 ItemTodoCard 承接（严禁浮于输入框上方）；

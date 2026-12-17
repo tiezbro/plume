@@ -249,9 +249,7 @@ func (a *app) buildComposerHost(
 }
 
 func (a *app) onAssistantDelta(sessionID, delta string) {
-	if rt := a.pluginRT.Load(); rt != nil && sessionID != "" && delta != "" {
-		rt.PublishObservationEvent("assistant.delta", sessionID, delta, true)
-	}
+	a.publishAssistantDelta(sessionID, delta)
 }
 
 func (a *app) onActiveSessionChanged(sessionID string) {

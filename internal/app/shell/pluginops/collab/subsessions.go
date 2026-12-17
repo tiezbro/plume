@@ -44,6 +44,7 @@ func (h *Host) BindCapextDeps(deps *capext.Deps, store *session.Store) {
 		SessionOps:      deps.SessionOps,
 		ApplyRolePolicy: h.roles.Apply,
 		ClearRolePolicy: h.roles.Clear,
+		HasRolePolicy:   h.roles.Has,
 		StartTurn:       h.StartSubsessionTurn,
 		StopSession:     h.StopSessionSync,
 		OnOfferPending:  h.OnSpawnOfferPending,
@@ -91,8 +92,8 @@ func (h *Host) BindCapextDeps(deps *capext.Deps, store *session.Store) {
 			return err
 		}
 	}
-	cfg.OnSessionCreated = func(_ context.Context, sum session.Summary) {
-		dispatchSessions(func() {
+	cfg.OnSessionCreated = func(ctx context.Context, sum session.Summary) {
+		register := func() {
 			if h.app == nil {
 				return
 			}
@@ -102,7 +103,11 @@ func (h *Host) BindCapextDeps(deps *capext.Deps, store *session.Store) {
 				h.app.Sessions = append([]session.Summary{sum}, h.app.Sessions...)
 			}
 			h.EnsureSessionViewOnUI(sum.ID)
-		})
+			h.app.Signals.Notify(kit.DomainSidebar, kit.DomainChat, kit.DomainPanel, kit.DomainOverlays)
+		}
+		if h.callUISync(ctx, register) != nil {
+			dispatchSessions(register)
+		}
 	}
 	cfg.OnSessionDeleted = func(_ context.Context, sessionID string) {
 		if sid := strings.TrimSpace(sessionID); sid != "" {
@@ -280,7 +285,10 @@ func (h *Host) StartSubsessionTurn(ctx context.Context, req capext.SubsessionTur
 			runErr = errors.New("collab: failed to start subsession turn")
 			return
 		}
-		turnID = fmt.Sprintf("turn-%s-%d", sid, time.Now().UnixNano())
+		if h.turns != nil {
+			turnID = h.turns.ActiveTurnID(sid)
+		}
+		turnID = cmp.Or(turnID, fmt.Sprintf("turn-%s-%d", sid, time.Now().UnixNano()))
 	}); err != nil || runErr != nil {
 		return "", cmp.Or(err, runErr)
 	}
@@ -476,7 +484,7 @@ func (h *Host) AttachRuntime(pluginRT *pluginruntime.Runtime, store *session.Sto
 		rt.Agent.SetSessionToolFilter(h.roles.WrapToolFilter(base, store))
 		if reg := rt.Agent.Registry(); reg != nil {
 			// 使用具名插件命名空间注册，确保解除运行时绑定时可通过 RemovePluginHook 彻底卸载。
-			reg.RegisterPluginHook(RolePolicyHookName, h.roles.AgentHook())
+			reg.RegisterPluginHook(RolePolicyHookName, h.roles.AgentHookWithStore(store))
 			hookRegistered = true
 		}
 	}

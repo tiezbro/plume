@@ -383,6 +383,52 @@ func TestExternalUIAdapterPageSidebarContributor(t *testing.T) {
 	assertNoReactiveIssues(t, testerEmpty)
 }
 
+func TestRailPageSidebarDeclarativeAutoMount(t *testing.T) {
+	mgr, rt, _ := newTestHarness(t)
+	surfaces := pluginsurface.NewState(nil)
+	catalog := []ExternalSlotEntry{
+		{
+			PluginID: "dev.example.bots", Origin: "local", DisplayName: "Bots", Generation: "g1",
+			Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPage, ID: "bots-main", Title: "Bots", Entry: "ui/index.html"},
+		},
+		{
+			PluginID: "dev.example.bots", Origin: "local", DisplayName: "Bots", Generation: "g1",
+			Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPageSidebar, ID: "bots-sidebar", Title: "Bots", PageID: "bots-main"},
+		},
+	}
+	adapter := NewExternalUIAdapter(ExternalUIAdapterConfig{
+		Manager:   mgr,
+		Surfaces:  surfaces,
+		CatalogFn: func() []ExternalSlotEntry { return catalog },
+	})
+	pal := theme.Compute(false, theme.AccentBlue, 0.5)
+	pal.Reduced = true
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			adapter.BuildRailPageSidebar(locales.In("zh-Hans"), stateplugins.PageSidebarReq{
+				PageID: "ext:dev.example.bots:bots-main", Width: 248, StickyBg: pal.WindowBg, ReducedMotion: true,
+			})
+		})
+	}, 248, 400)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	select {
+	case req := <-rt.mountCh:
+		if req.Kind != pluginapi.UISlotPageSidebar || req.SlotID != "bots-sidebar" || req.SurfaceID != "ext:dev.example.bots:bots-sidebar" {
+			t.Fatalf("unexpected page_sidebar MountUI: %+v", req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for declarative page_sidebar MountUI")
+	}
+	select {
+	case extra := <-rt.mountCh:
+		t.Fatalf("expected deduplicated page_sidebar MountUI, got extra %+v", extra)
+	case <-time.After(60 * time.Millisecond):
+	}
+}
+
 func TestRailMetersDeduplicatedAutoMountAndRemount(t *testing.T) {
 	mgr, rt, _ := newTestHarness(t)
 	surfaces := pluginsurface.NewState(nil)

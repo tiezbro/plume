@@ -10,18 +10,19 @@ import (
 	"github.com/wJiaaa/plume/pkg/internal/strictjson"
 )
 
-// StewardObserveScope 描述插件对会话的观察范围（"" 或 "all"）。
+// StewardObserveScope 描述插件对会话的观察范围（""、"owned" 或 "all"）。
 type StewardObserveScope string
 
-// StewardObserveNone 与 StewardObserveAll 定义守护插件可观察的会话可见范围。
+// StewardObserveNone、StewardObserveOwned 与 StewardObserveAll 定义插件可观察的会话可见范围。
 const (
-	StewardObserveNone StewardObserveScope = ""
-	StewardObserveAll  StewardObserveScope = "all"
+	StewardObserveNone  StewardObserveScope = ""
+	StewardObserveOwned StewardObserveScope = "owned"
+	StewardObserveAll   StewardObserveScope = "all"
 )
 
 // ValidStewardObserveScope 报告 s 是否为合法的 v2 会话观察范围。
 func ValidStewardObserveScope(s StewardObserveScope) bool {
-	return s == StewardObserveNone || s == StewardObserveAll
+	return s == StewardObserveNone || s == StewardObserveOwned || s == StewardObserveAll
 }
 
 // StewardManageScope 描述插件对会话的独占管理范围（"" 或 "sessions"）。

@@ -74,6 +74,7 @@ type turnLaunchSnapshot struct {
 	launchMeta          turnLaunchMeta
 	isContinue          bool
 	sessionID           string
+	turnID              string
 	turnModel           agent.Model
 	modelSnap           state.ComposerModel
 	modelPricingSnap    *llm.ModelPricing
@@ -132,6 +133,10 @@ func (t *Controller) startTurnCore(
 	user, reply, displayText, wasFirstTurn := t.appendTurnMessagesOnUI(view, text, images, isContinue, model, deliveryMeta, launchMeta, fileRefs)
 	ctx := t.armTurnCancelOnUI(view)
 	snap := t.captureTurnLaunchSnapshot(view, user, reply, text, displayText, images, isContinue, wasFirstTurn, model, deliveryMeta, launchMeta, fileRefs)
+	snap.turnID = t.nextTurnID(snap.sessionID)
+	if snap.sessionID != "" {
+		t.setActiveTurnID(snap.sessionID, snap.turnID)
+	}
 	snap.UpdateAndNotify = func(fn func()) {
 		snap.rt.Dispatch(func() {
 			fn()
@@ -287,6 +292,9 @@ func (t *Controller) captureTurnLaunchSnapshot(
 			if s.Steward != "" {
 				isStewardedSnap = true
 			}
+			if s.RequireWorktree {
+				scopeSnap.ExtraRoots = nil
+			}
 		}
 	}
 	wtProjID, wtProjRoot, wtSelected := t.captureWorktreeLaunchOnUI(sessionID, newProjectID, newCWD)
@@ -395,6 +403,7 @@ func (t *Controller) ensureTurnSessionAndWorktree(
 		if !t.adoptDraftForTurn(ctx, snap, summary, curReply) {
 			return "", false
 		}
+		t.setActiveTurnID(sessionID, snap.turnID)
 	}
 	// 先让草稿绑定新会话，等待条和「查看终端」才能命中正在初始化的会话。
 	if !t.prepareTurnWorkspaceForTurn(ctx, snap, store, sessionID, curReply) {
@@ -512,6 +521,7 @@ func (t *Controller) buildTurnExecutionRequest(
 	effReadOnly := turnengine.ResolveEffectiveTurnReadOnly(ctx, snap.rt.Data.Store, snap.rt.Agent, sessionID, snap.planModeSnap)
 	req := agent.TurnRequest{
 		SessionID:           sessionID,
+		TurnID:              snap.turnID,
 		Text:                snap.text,
 		DisplayText:         snap.displayText,
 		Attachments:         snap.images,

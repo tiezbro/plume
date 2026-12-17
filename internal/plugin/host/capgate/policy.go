@@ -49,8 +49,62 @@ func CheckAccess(caller CallerIdentity, cap pluginapi.Capability, action string,
 		if a := strings.ToLower(strings.TrimSpace(action)); a != "" && a != "list" {
 			return pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unsupported engine.list action %q", action))
 		}
+	case pluginapi.CapSessionsRead, pluginapi.CapSessionsWrite, pluginapi.CapSessionsSubsession, pluginapi.CapWorktree:
+		return checkSessionScopedAccess(cap, grant.Scope, action)
 	}
 	return nil
+}
+
+// CapabilityScope 返回调用方对指定能力声明的规范化小写 scope（未声明返回空串）。
+func CapabilityScope(caller CallerIdentity, cap pluginapi.Capability) string {
+	grant, ok := findCapabilityGrant(caller.Capabilities, cap)
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(grant.Scope))
+}
+
+func checkSessionScopedAccess(cap pluginapi.Capability, rawScope, rawAction string) error {
+	scope := strings.ToLower(strings.TrimSpace(rawScope))
+	if scope == "" {
+		return nil
+	}
+	action := strings.ToLower(strings.TrimSpace(rawAction))
+	switch cap {
+	case pluginapi.CapSessionsRead:
+		if scope != "owned" {
+			return pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("unsupported sessions.read scope %q", rawScope))
+		}
+		switch action {
+		case "models", "projects", "get", "messages", "approval":
+			return nil
+		}
+	case pluginapi.CapSessionsWrite:
+		if scope != "owned-lifecycle" {
+			return pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("unsupported sessions.write scope %q", rawScope))
+		}
+		switch action {
+		case "stop", "archive":
+			return nil
+		}
+	case pluginapi.CapSessionsSubsession:
+		if scope != "owned-readonly" && scope != "owned-worktree" {
+			return pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("unsupported sessions.subsession scope %q", rawScope))
+		}
+		switch action {
+		case "launch", "start", "wait", "report", "list_tools":
+			return nil
+		}
+	case pluginapi.CapWorktree:
+		if scope != "owned" {
+			return pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("unsupported workspace.worktree scope %q", rawScope))
+		}
+		switch action {
+		case "status", "list", "remove":
+			return nil
+		}
+	}
+	return pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("%s action %q is not permitted by scope %q", cap, rawAction, scope))
 }
 
 func findCapabilityGrant(grants []pluginapi.CapabilityGrant, cap pluginapi.Capability) (pluginapi.CapabilityGrant, bool) {

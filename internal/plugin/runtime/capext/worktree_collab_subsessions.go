@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +55,7 @@ type RoleToolPolicy struct {
 	SessionID          string
 	Role               string
 	ReadOnly           bool
+	StrictAllowlist    bool
 	ToolAllowlist      []string
 	ToolDenylist       []string
 	SystemPromptAppend string
@@ -88,6 +88,7 @@ type CollabSubsessionConfig struct {
 	RunWorktreeInit  func(ctx context.Context, sessionID, projectID, projectRoot, worktreePath string) error
 	ApplyRolePolicy  func(ctx context.Context, policy RoleToolPolicy) error
 	ClearRolePolicy  func(ctx context.Context, sessionID string) error
+	HasRolePolicy    func(sessionID string) bool
 	StartTurn        func(ctx context.Context, req SubsessionTurnRequest) (turnID string, err error)
 	StopSession      func(ctx context.Context, sessionID string) error
 	OnSessionCreated func(ctx context.Context, sum session.Summary)
@@ -189,10 +190,13 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 		})
 	}
 
-	// 5. 可选角色工具边界与 TaskLedger 入账。
-	if hasRoleToolPolicy(req) && c.cfg.ApplyRolePolicy != nil {
-		policy := buildRoleToolPolicy(created.ID, req)
-		if err := c.cfg.ApplyRolePolicy(ctx, policy); err != nil {
+	// 5. 可选角色工具边界与 TaskLedger 入账；受限会话强制登记策略，缺失处理器时拒绝启动。
+	restricted := createOpts.Restricted
+	if restricted && c.cfg.ApplyRolePolicy == nil {
+		return fail(pluginapi.NewError(pluginapi.CodeUnsupported, "role policy handler is required for restricted session"))
+	}
+	if (restricted || hasRoleToolPolicy(req)) && c.cfg.ApplyRolePolicy != nil {
+		if err := c.cfg.ApplyRolePolicy(ctx, buildRoleToolPolicy(ctx, created.ID, req)); err != nil {
 			return fail(err)
 		}
 		if c.cfg.ClearRolePolicy != nil {
@@ -216,7 +220,10 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 		}
 	}
 
-	// 6. 可选立即启动首轮。
+	// 6. 先完成宿主会话登记与快照就位，再允许启动首轮，避免首轮读取到缺失的 CWD/模型/权限。
+	if c.cfg.OnSessionCreated != nil {
+		c.cfg.OnSessionCreated(ctx, created)
+	}
 	var turnID string
 	if req.StartTurn {
 		turnID, err = c.runStartTurn(ctx, SubsessionTurnRequest{
@@ -226,9 +233,6 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 		if err != nil {
 			return fail(err)
 		}
-	}
-	if c.cfg.OnSessionCreated != nil {
-		c.cfg.OnSessionCreated(ctx, created)
 	}
 	return pluginapi.SubsessionLaunchResponse{
 		OK: true, SessionID: created.ID, ParentSessionID: req.ParentSessionID, TaskID: req.TaskID,
@@ -250,6 +254,9 @@ func (c *DefaultCollabSubsessionCoordinator) Start(
 	prompt := strings.TrimSpace(req.Prompt)
 	if !req.IsContinue && prompt == "" {
 		return pluginapi.SubsessionStartResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "sessions.subsession start requires non-empty prompt")
+	}
+	if err := c.ensureRestrictedPolicyReady(ctx, sid); err != nil {
+		return pluginapi.SubsessionStartResponse{}, err
 	}
 	turnID, rawRes, err := c.startTurnWithRaw(ctx, SubsessionTurnRequest{
 		SessionID: sid, Prompt: prompt, Model: strings.TrimSpace(req.Model),
@@ -428,6 +435,8 @@ func (c *DefaultCollabSubsessionCoordinator) buildCreateOptions(ctx context.Cont
 		ProjectID: projID, CWD: cwd, ForkedFrom: req.ForkFromSessionID,
 		Title: req.Title, TitleEdited: req.Title != "", Model: req.Model,
 		ThinkingEffort: req.ThinkingEffort, PinModel: req.PinModel, Steward: req.Steward,
+		Restricted: isRestrictedLaunch(ctx, req), IsolatedContext: isIsolatedLaunch(ctx, req),
+		RequireWorktree: req.UseWorktree && (subsessionScopeFlags(ctx).RequireWorktree || isRestrictedLaunch(ctx, req)),
 	}
 	if req.ParentSessionID == "" {
 		opts.Owner = req.Owner
@@ -591,28 +600,6 @@ func forkRecordsIntoSession(ctx context.Context, store *session.Store, srcID, ds
 		}
 	}
 	return nil
-}
-
-func hasRoleToolPolicy(req pluginapi.SubsessionLaunchRequest) bool {
-	return req.Role != "" || req.ReadOnly || len(req.ToolAllowlist) > 0 || len(req.ToolDenylist) > 0 || req.SystemPromptAppend != ""
-}
-
-func buildRoleToolPolicy(sessionID string, req pluginapi.SubsessionLaunchRequest) RoleToolPolicy {
-	allow := slices.Clone(req.ToolAllowlist)
-	if req.ReadOnly && len(allow) > 0 {
-		filtered := make([]string, 0, len(allow))
-		for _, name := range allow {
-			if !isWriteOrExecToolName(name, "") {
-				filtered = append(filtered, name)
-			}
-		}
-		allow = filtered
-	}
-	return RoleToolPolicy{
-		SessionID: sessionID, Role: req.Role, ReadOnly: req.ReadOnly,
-		ToolAllowlist: allow, ToolDenylist: slices.Clone(req.ToolDenylist),
-		SystemPromptAppend: req.SystemPromptAppend,
-	}
 }
 
 func buildLaunchTaskRecord(created session.Summary, req pluginapi.SubsessionLaunchRequest) delivery.TaskRecord {

@@ -388,3 +388,31 @@ func TestCoordinator_ArchiveRestoreFallbackAndInitPropagation(t *testing.T) {
 		t.Fatal("回落主仓时不应执行 RunInit")
 	}
 }
+
+func TestCoordinatorRequireWorktreeForbidsFallback(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := initRepoWithSubdir(t)
+	coord := newTestCoordinator(t, nil)
+	sel := true
+	created, err := coord.PrepareTurnWorkspace(ctx, TurnWorkspaceRequest{
+		SessionID: "strict123456", ProjectID: "p1", ProjectRoot: repo, FallbackCWD: repo, IsNewSession: true, WorktreeSelected: &sel,
+	})
+	if err != nil || !created.Created {
+		t.Fatalf("create worktree failed: %+v err=%v", created, err)
+	}
+	if err := os.RemoveAll(created.Record.Root); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "worktree", "prune")
+	runTestGit(t, repo, "branch", "-D", created.Record.Branch)
+
+	res, err := coord.PrepareTurnWorkspace(ctx, TurnWorkspaceRequest{
+		SessionID: "strict123456", ProjectID: "p1", ProjectRoot: repo, FallbackCWD: repo, IsNewSession: false, RequireWorktree: true,
+	})
+	if !errors.Is(err, ErrWorktreeFallbackForbidden) {
+		t.Fatalf("expected ErrWorktreeFallbackForbidden, got res=%+v err=%v", res, err)
+	}
+	if res.CWD != "" {
+		t.Fatalf("forbidden fallback must leave CWD empty, got %q", res.CWD)
+	}
+}

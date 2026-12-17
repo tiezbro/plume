@@ -207,13 +207,14 @@ func ResolveDynamicTools(bundle *Bundle, sessionID, cwd string) DynamicToolPlan 
 	if bundle == nil {
 		return plan
 	}
+	isolated := sessionID != "" && bundle.IsSessionIsolated != nil && bundle.IsSessionIsolated(sessionID)
 
-	plan.ExposeSkill = ShouldExposeSkillTool(bundle, cwd)
+	plan.ExposeSkill = !isolated && ShouldExposeSkillTool(bundle, cwd)
 	if !plan.ExposeSkill {
 		plan.HiddenToolNames[skills.ToolName] = true
 	}
 
-	plan.ExposeLearn = ShouldExposeLearnTool(bundle, cwd)
+	plan.ExposeLearn = !isolated && ShouldExposeLearnTool(bundle, cwd)
 	if !plan.ExposeLearn {
 		plan.HiddenToolNames[memory.LearnToolName] = true
 	}

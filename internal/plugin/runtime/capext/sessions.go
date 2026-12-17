@@ -67,7 +67,11 @@ func (h *sessionHandler) handleRead(ctx context.Context, req capgate.Request) (j
 	if err := capgate.ContextError(ctx); err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if err := h.enforceOwnedRead(ctx, req, action); err != nil {
+		return nil, err
+	}
+	switch action {
 	case "list":
 		return h.readList(ctx, req)
 	case "get":
@@ -429,7 +433,11 @@ func (h *sessionHandler) handleWrite(ctx context.Context, req capgate.Request) (
 	if err := capgate.ContextError(ctx); err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if err := h.enforceOwnedWrite(ctx, req, action); err != nil {
+		return nil, err
+	}
+	switch action {
 	case "create":
 		return h.writeCreate(ctx, req)
 	case "settitle", "set_title":

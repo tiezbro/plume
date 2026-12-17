@@ -272,7 +272,7 @@ func (rt *Runtime) syncPluginSubsystems(
 		}
 	}
 	if rt.obsHub != nil {
-		if active && p.Observe == pluginapi.StewardObserveAll {
+		if active && (p.Observe == pluginapi.StewardObserveAll || p.Observe == pluginapi.StewardObserveOwned) {
 			rt.obsHub.Subscribe(p.ID, p.Observe, true)
 		} else {
 			rt.obsHub.Unsubscribe(p.ID)

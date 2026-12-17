@@ -19,8 +19,11 @@ func TestV23HostAPIRangeAndNegotiation(t *testing.T) {
 	if V2_5Range != (VersionRange{Major: 2, MinMinor: 0, MaxMinor: 5}) {
 		t.Fatalf("unexpected V2_5Range: %+v", V2_5Range)
 	}
-	if HostAPIRange != V2_5Range {
-		t.Fatalf("expected HostAPIRange == V2_5Range, got %+v", HostAPIRange)
+	if V2_6Range != (VersionRange{Major: 2, MinMinor: 0, MaxMinor: 6}) {
+		t.Fatalf("unexpected V2_6Range: %+v", V2_6Range)
+	}
+	if HostAPIRange != V2_6Range {
+		t.Fatalf("expected HostAPIRange == V2_6Range, got %+v", HostAPIRange)
 	}
 
 	cases := []struct {
@@ -28,13 +31,15 @@ func TestV23HostAPIRangeAndNegotiation(t *testing.T) {
 		host, peer VersionRange
 		want       Version
 	}{
-		{"host_v25_peer_v20", HostAPIRange, V2_0Range, Version{Major: 2, Minor: 0}},
-		{"host_v25_peer_v21", HostAPIRange, V2_1Range, Version{Major: 2, Minor: 1}},
-		{"host_v25_peer_v22", HostAPIRange, V2_2Range, Version{Major: 2, Minor: 2}},
-		{"host_v25_peer_v23", HostAPIRange, V2_3Range, Version{Major: 2, Minor: 3}},
-		{"host_v25_peer_v24", HostAPIRange, V2_4Range, Version{Major: 2, Minor: 4}},
-		{"host_v25_peer_v25", HostAPIRange, V2_5Range, Version{Major: 2, Minor: 5}},
-		{"host_v25_peer_only_25", HostAPIRange, VersionRange{Major: 2, MinMinor: 5, MaxMinor: 5}, Version{Major: 2, Minor: 5}},
+		{"host_v26_peer_v20", HostAPIRange, V2_0Range, Version{Major: 2, Minor: 0}},
+		{"host_v26_peer_v21", HostAPIRange, V2_1Range, Version{Major: 2, Minor: 1}},
+		{"host_v26_peer_v22", HostAPIRange, V2_2Range, Version{Major: 2, Minor: 2}},
+		{"host_v26_peer_v23", HostAPIRange, V2_3Range, Version{Major: 2, Minor: 3}},
+		{"host_v26_peer_v24", HostAPIRange, V2_4Range, Version{Major: 2, Minor: 4}},
+		{"host_v26_peer_v25", HostAPIRange, V2_5Range, Version{Major: 2, Minor: 5}},
+		{"host_v26_peer_only_25", HostAPIRange, VersionRange{Major: 2, MinMinor: 5, MaxMinor: 5}, Version{Major: 2, Minor: 5}},
+		{"host_v26_peer_v26", HostAPIRange, V2_6Range, Version{Major: 2, Minor: 6}},
+		{"host_v26_peer_only_26", HostAPIRange, VersionRange{Major: 2, MinMinor: 6, MaxMinor: 6}, Version{Major: 2, Minor: 6}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,8 +59,11 @@ func TestV23HostAPIRangeAndNegotiation(t *testing.T) {
 	if _, err := Negotiate(V2_4Range, VersionRange{Major: 2, MinMinor: 5, MaxMinor: 5}); err == nil {
 		t.Fatal("v2.4 host must reject peer requiring minMinor=5")
 	}
-	if _, err := Negotiate(HostAPIRange, VersionRange{Major: 2, MinMinor: 6, MaxMinor: 6}); err == nil {
+	if _, err := Negotiate(V2_5Range, VersionRange{Major: 2, MinMinor: 6, MaxMinor: 6}); err == nil {
 		t.Fatal("v2.5 host must reject peer requiring minMinor=6")
+	}
+	if _, err := Negotiate(HostAPIRange, VersionRange{Major: 2, MinMinor: 7, MaxMinor: 7}); err == nil {
+		t.Fatal("v2.6 host must reject peer requiring minMinor=7")
 	}
 }
 

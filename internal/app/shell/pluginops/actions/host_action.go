@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,9 +167,17 @@ func (h *Host) handleActionOnUI(
 		})
 		return nil
 	case uischema.HostActionOpenSession:
-		if h.deps.OpenSession != nil {
-			h.deps.OpenSession(sid)
+		if h.deps.OpenSession == nil {
+			return errors.New("session navigation unavailable")
 		}
+		if sid != "" && h.deps.App != nil {
+			resolved, ok := sessionops.ResolveMainStageSessionID(h.deps.App, sid)
+			if !ok {
+				return fmt.Errorf("session %q is hidden and cannot be opened on main stage: %w", sid, os.ErrNotExist)
+			}
+			sid = resolved
+		}
+		h.deps.OpenSession(sid)
 		res["sessionId"] = sid
 		return nil
 	case uischema.HostActionOpenExternal:

@@ -507,3 +507,66 @@ func snapshotToTaskRecord(s pluginapi.CollabTaskSnapshot) delivery.TaskRecord {
 		CreatedAt: s.CreatedAt, StartedAt: s.StartedAt, UpdatedAt: s.UpdatedAt, FinishedAt: s.FinishedAt,
 	}
 }
+
+func obsCanReceive(pluginID string, sub obsSubscriber, owner string) bool {
+	if sub.scope == pluginapi.StewardObserveAll {
+		return true
+	}
+	return sub.scope == pluginapi.StewardObserveOwned && owner != "" && strings.EqualFold(owner, pluginID)
+}
+
+func extractEventTurnID(payload json.RawMessage) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	var m struct {
+		TurnID string `json:"turnId"`
+	}
+	if json.Unmarshal(payload, &m) != nil {
+		return ""
+	}
+	return strings.TrimSpace(m.TurnID)
+}
+
+func emitDraftChunked(emit func(string, pluginapi.SessionEventBody), pluginID string, ev pluginapi.SessionEventBody) {
+	if emit == nil {
+		return
+	}
+	if len(ev.Draft) <= maxDraftChunkBytes {
+		emit(pluginID, ev)
+		return
+	}
+	rem := ev.Draft
+	for len(rem) > maxDraftChunkBytes {
+		cut := maxDraftChunkBytes
+		for cut > 0 && !utf8.RuneStart(rem[cut]) {
+			cut--
+		}
+		if cut == 0 {
+			_, cut = utf8.DecodeRuneInString(rem)
+		}
+		part := obsCloneEvent(ev)
+		part.Draft = rem[:cut]
+		emit(pluginID, part)
+		rem = rem[cut:]
+	}
+	if len(rem) > 0 {
+		part := obsCloneEvent(ev)
+		part.Draft = rem
+		emit(pluginID, part)
+	}
+}
+
+func obsIsDraftEvent(ev pluginapi.SessionEventBody) bool {
+	kind := strings.ToLower(strings.TrimSpace(ev.Event))
+	return kind == "draft" || strings.HasPrefix(kind, "draft.") || ev.Draft != ""
+}
+
+func obsCloneEvent(ev pluginapi.SessionEventBody) pluginapi.SessionEventBody {
+	if len(ev.Payload) > 0 {
+		cp := make(json.RawMessage, len(ev.Payload))
+		copy(cp, ev.Payload)
+		ev.Payload = cp
+	}
+	return ev
+}
