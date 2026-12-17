@@ -4,6 +4,7 @@
 
 ## 1) 快速必读（MUST）
 
+- **[MUST] 架构治理以降低维护成本为首要目标**。遵循第一性原理，保持克制和高内聚，拒绝过度设计。让同一条业务规则尽量只需改一处，不为提高架构评分或美化统计指标发起重构。具体取舍见 [设计与评审](spec/loop.md#设计与评审)。
 - **[MUST] 云舟（Flows）协作与闭环**：
   - **独立 Profile**：本仓库关联独立 profile `plume`，所有 `flows-cli` 命令或脚本前显式附加 `FLOWS_CLI_PROFILE=plume`，不使用默认 profile 或指向其他站点的 `flows-mcp`。
   - **项目级 Skill 优先**：云舟建单、描述、子任务、Todo、标签、评论与关单优先遵循 `.agents/skills/plume-flows-{authoring,lifecycle,ship}`。
