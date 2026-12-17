@@ -200,6 +200,106 @@ func TestTabStripEmptyStringActiveIDDrawsPillOnFirstFrame(t *testing.T) {
 	}
 }
 
+func TestTabStripCheckedSyncReclickKeyboardAnimAndReadOnly(t *testing.T) {
+	activeSig := ui.NewSignal("all")
+	reducedSig := ui.NewSignal(false)
+	var selectLog []string
+	readOnlyCalls := 0
+	tester := ui.NewTester(func() {
+		res := theme.NewResolver(func() theme.Target {
+			return theme.Target{Dark: false, Accent: theme.AccentBlue, Contrast: 0.5, Reduced: reducedSig.Get()}
+		})
+		theme.Bind(res)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
+			TabStrip(TabStripSpec{
+				Key:      "tabs-live",
+				Variant:  TabVariantTrack,
+				ActiveID: activeSig.Get,
+				OnSelect: func(id string) {
+					selectLog = append(selectLog, id)
+					activeSig.Set(id)
+				},
+				Items: []TabItem{
+					{ID: "all", Label: func() string { return "全部" }},
+					{ID: "pinned", Label: func() string { return "置顶" }},
+				},
+			})
+			TabStrip(TabStripSpec{
+				Key:      "tabs-ro",
+				Variant:  TabVariantUnderline,
+				ActiveID: func() string { return "ro-a" },
+				ReadOnly: true,
+				OnSelect: func(string) { readOnlyCalls++ },
+				Items: []TabItem{
+					{ID: "ro-a", Label: func() string { return "只读A" }},
+					{ID: "ro-b", Label: func() string { return "只读B" }},
+				},
+			})
+		})
+	}, 480, 140)
+	defer tester.Close()
+	tester.Frame()
+
+	// 1. 外部修改 ActiveID 时 RoleTab 无障碍 Selected 应同步切换，且支持重复点击当前项（兼容 ToggleFilter 反选）。
+	activeSig.Set("pinned")
+	tester.Frame()
+	if node, ok := tester.AccessByRole(ui.RoleTab, "置顶"); !ok || !node.Selected {
+		t.Fatalf("外部切换 ActiveID 后 RoleTab 应同步 Selected=true: ok=%v node=%+v", ok, node)
+	}
+	if node, ok := tester.AccessByRole(ui.RoleTab, "全部"); !ok || node.Selected {
+		t.Fatalf("外部切换 ActiveID 后旧 RoleTab 应取消 Selected: ok=%v node=%+v", ok, node)
+	}
+	if err := tester.Click("置顶"); err != nil {
+		t.Fatalf("点击已选页签失败: %v", err)
+	}
+	for range 28 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if len(selectLog) != 1 || selectLog[0] != "pinned" {
+		t.Fatalf("重复点击已选页签仍应回调 OnSelect（供反选筛选使用），got=%v", selectLog)
+	}
+
+	// 2. 非减弱动效下方向键切页应触发滑块弹簧动画并最终停钟，且不吞上下方向键。
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	if activeSig.Peek() != "pinned" {
+		t.Fatalf("KeyDown 不应劫持横向 TabStrip 切页，got=%q", activeSig.Peek())
+	}
+	tester.Key(0, ui.KeyLeft)
+	tester.Frame()
+	if activeSig.Peek() != "all" {
+		t.Fatalf("KeyLeft 应切回 all，got=%q", activeSig.Peek())
+	}
+	if !tester.Animating() {
+		t.Fatal("非减弱动效下键盘切页应启动滑块弹簧动画")
+	}
+	for range 30 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if tester.Animating() {
+		t.Fatal("键盘切页动画收敛后应恢复 0fps 停钟")
+	}
+
+	// 3. ReadOnly 页签保留静态 Selected 无障碍态且忽略点击。
+	if node, ok := tester.AccessByRole(ui.RoleTab, "只读A"); !ok || !node.Selected {
+		t.Fatalf("ReadOnly 激活项应暴露 Selected=true: ok=%v node=%+v", ok, node)
+	}
+	_ = tester.Click("只读B")
+	tester.Frame()
+	if readOnlyCalls != 0 {
+		t.Fatalf("ReadOnly TabStrip 不应触发 OnSelect，got=%d", readOnlyCalls)
+	}
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Fatalf("存在 Untracked=%v", u)
+	}
+	if w := tester.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("存在 OwnedWrites=%v", w)
+	}
+	if se := tester.StaticEffects(); len(se) > 0 {
+		t.Fatalf("存在 StaticEffects=%v", se)
+	}
+}
+
 func TestExpandingSearchMorphKeyboardPanelAndZeroFPS(t *testing.T) {
 	querySig := ui.NewSignal("")
 	focusSig := ui.NewSignal("")

@@ -315,6 +315,7 @@ func attachTabStripKeyboard(
 	readActive func() string,
 	onSelect func(string),
 ) {
+	// 仅接管水平方向键与 Home/End，保留上下方向键用于外层页面滚动，并避免切页时强制点亮外扩焦环抢过滑块动画。
 	track.OnKey(func(e ui.KeyEvent) bool {
 		if e.Mods != 0 || len(items) == 0 {
 			return false
@@ -408,9 +409,14 @@ func buildTabStripItem(
 	}
 
 	var onClick func()
-	if !spec.ReadOnly && spec.OnSelect != nil {
-		id := it.ID
-		onClick = func() { spec.OnSelect(id) }
+	var selectedFn func() bool
+	if !spec.ReadOnly {
+		// 仅交互态绑定响应式 Checked 选态；ReadOnly 退场镜像走下方静态 bool，避免常量 ActiveID 触发 StaticEffects。
+		selectedFn = activeFn
+		if spec.OnSelect != nil {
+			id := it.ID
+			onClick = func() { spec.OnSelect(id) }
+		}
 	}
 	iconSize := it.IconSize
 	if iconSize <= 0 {
@@ -426,6 +432,7 @@ func buildTabStripItem(
 		Height:       itemH,
 		Padding:      padAttr,
 		ShrinkZero:   true,
+		Selected:     selectedFn,
 		ExtraStyle:   extra,
 		OnClick:      onClick,
 		Children: func(_ primitive.InteractiveState) {
@@ -469,6 +476,9 @@ func buildTabStripItem(
 		},
 	})
 	el.Role(ui.RoleTab)
+	if spec.ReadOnly {
+		el.Checked(ui.Untrack(activeFn)).IgnoreInput(true).TabStop(false)
+	}
 	return el
 }
 

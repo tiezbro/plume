@@ -195,128 +195,133 @@ func (a *view) buildPreviewFileTree(keyPrefix string, st *TabState, openPath str
 				return
 			}
 
-			rowsMemo := ui.NewMemoFunc(func() []FlatFileRow {
-				_ = panelRev.Get()
-				rows, needLoad := collectFlatTreeRows(st, locales.In(c.Locale()), true)
-				if len(needLoad) > 0 {
-					c.Post(func() {
-						for _, dir := range needLoad {
-							if dir.Open && !dir.Loaded && !dir.Loading {
-								a.loadFileTreeDir(st, dir, nil)
-							}
-						}
-					})
-				}
-				return rows
-			}, slices.Equal)
+			model := a.bindFileTreeModel(c, st, panelRev, true)
 
 			scrollSt := kit.EnsureScroll(&st.TreeScroll)
 			popTreeWrap := ui.Box().Key(keyPrefix+"-tree-wrap").Style(
 				s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
 			)
 			popTreeWrap.Children(func() {
-				listEl := ui.List(rowsMemo, func(r FlatFileRow) string { return r.Key }, func(r FlatFileRow, _ ui.ListRow) {
-					switch r.Kind {
-					case flatFileLoading:
-						ui.Text(r.Text).Style(s.FontSize(11.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })), s.Padding(2, 8, 2, 24+14*float32(r.Depth)))
-						return
-					case flatFileErr:
-						ui.Text(r.Text).Style(s.FontSize(11.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger })), s.Padding(2, 8, 2, 24+14*float32(r.Depth)))
-						return
-					}
-					n := r.Node
-					multiRoot := len(st.Roots) > 1
-					isCurrent := !n.IsDir && isSameOpenPath(n.Path)
-					isOpen := func() bool {
-						_ = panelRev.Get()
-						return n.Open
-					}
-					var expandedFn func() bool
-					if n.IsDir {
-						expandedFn = isOpen
-					}
-					action.RowSurface(primitive.ClickableBoxSpec{
-						Key:      keyPrefix + "-n-" + n.Path,
-						Role:     ui.RoleTreeItem,
-						Label:    func() string { return n.Name },
-						Tone:     primitive.ToneBare,
-						Height:   26,
-						Padding:  s.Padding(0, 6, 0, 8+14*float32(r.Depth)),
-						Expanded: expandedFn,
-						ExtraStyle: []s.Attr{
-							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-								baseBg := s.Transparent
-								if isCurrent {
-									baseBg = cur.CardHover
-								} else if multiRoot && r.IsRoot {
-									baseBg = cur.Card.Alpha(0.75)
+				selSig := ui.NewSignal("")
+				var treeEl *ui.TreeElement[fileTreeItem, string]
+				treeEl = ui.TreeBase(
+					model.roots,
+					func(it fileTreeItem) string { return it.Key },
+					model.children,
+					func(it fileTreeItem, r ui.TreeRow) {
+						depth := r.Depth()
+						switch it.Kind {
+						case flatFileLoading:
+							ui.Text(it.Text).Style(s.FontSize(11.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })), s.Padding(2, 8, 2, 24+14*float32(depth)))
+							return
+						case flatFileErr:
+							ui.Text(it.Text).Style(s.FontSize(11.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger })), s.Padding(2, 8, 2, 24+14*float32(depth)))
+							return
+						}
+						nodePath := it.Path
+						multiRoot := len(st.Roots) > 1
+						isCurrent := !it.IsDir && isSameOpenPath(nodePath)
+						row := action.RowSurface(primitive.ClickableBoxSpec{
+							Key:     keyPrefix + "-n-" + nodePath,
+							Label:   func() string { return it.Name },
+							Tone:    primitive.ToneBare,
+							Height:  26,
+							Padding: s.Padding(0, 6, 0, 8+14*float32(depth)),
+							ExtraStyle: []s.Attr{
+								theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+									baseBg := s.Transparent
+									if isCurrent || selSig.Get() == it.Key {
+										baseBg = cur.CardHover
+									} else if multiRoot && it.IsRoot {
+										baseBg = cur.Card.Alpha(0.75)
+									}
+									return s.Of(
+										s.Radius(cur.RSM),
+										s.Background(baseBg),
+										s.Hover(s.Background(cur.CardHover.Alpha(0.65))),
+										s.FocusVisible(s.Background(cur.CardHover.Alpha(0.65))),
+										theme.HoverAttr(cur.Animating),
+									)
+								}),
+							},
+							OnClick: func() {
+								selSig.Set(it.Key)
+								if it.IsDir {
+									if curNode := findFileTreeNode(st.Roots, nodePath); curNode != nil {
+										model.setDirOpen(curNode, !curNode.Open)
+										a.notifyPanel()
+									}
+									if treeEl != nil && treeEl.Valid() {
+										treeEl.Focus()
+									}
+									return
 								}
-								return s.Of(
-									s.Radius(cur.RSM),
-									s.Background(baseBg),
-									s.Hover(s.Background(cur.CardHover.Alpha(0.65))),
-									s.FocusVisible(s.Background(cur.CardHover.Alpha(0.65))),
-									theme.HoverAttr(cur.Animating),
-								)
-							}),
-						},
-						OnClick: func() {
-							if n.IsDir {
-								n.Open = !n.Open
-								if n.Open && !n.Loaded && !n.Loading {
-									a.loadFileTreeDir(st, n, nil)
+								if onPick != nil {
+									onPick(nodePath)
 								}
+							},
+							Children: func(primitive.InteractiveState) {
+								ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+									if it.IsDir {
+										anim.RotatingChevron(r.Expanded, 11, theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint }), 0, false)
+										ui.Icon(func() *ui.SVG {
+											return icons.FileLookFor(it.Name, true, r.Expanded()).Icon
+										}).Style(
+											s.Width(13.5), s.Height(13.5), s.NoShrink(true),
+											s.TextColor(func() s.Color {
+												return icons.FileLookFor(it.Name, true, r.Expanded()).Color(pal.Get().DarkMix)
+											}),
+										)
+									} else {
+										ui.Box().Style(s.Width(11), s.NoShrink(true))
+										look := icons.FileLookFor(it.Name, false, false)
+										ui.Icon(look.Icon).Style(
+											s.Width(13.5), s.Height(13.5), s.NoShrink(true),
+											s.TextColor(func() s.Color { return look.Color(pal.Get().DarkMix) }),
+										)
+									}
+									isDot := strings.HasPrefix(it.Name, ".")
+									nameAttrs := []s.Attr{
+										s.FontSize(12.5), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+										s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
+											if isDot {
+												return cur.InkMuted
+											}
+											return cur.Ink
+										})),
+									}
+									if isCurrent || (multiRoot && it.IsRoot) {
+										nameAttrs = append(nameAttrs, s.FontWeight(theme.WeightMedium))
+									}
+									ui.Text(it.Name).Style(nameAttrs...)
+								})
+							},
+						})
+						row.TabStop(false)
+					},
+				)
+				treeEl.Expanded(model.expanded).
+					Select(selSig).
+					RowLabel(func(it fileTreeItem) string { return it.Name }).
+					OnActivate(func(it fileTreeItem) {
+						if it.Kind != FlatFileNode {
+							return
+						}
+						if it.IsDir {
+							if curNode := findFileTreeNode(st.Roots, it.Path); curNode != nil {
+								model.setDirOpen(curNode, !curNode.Open)
 								a.notifyPanel()
-								return
 							}
-							if onPick != nil {
-								onPick(n.Path)
-							}
-						},
-						Children: func(primitive.InteractiveState) {
-							ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
-								if n.IsDir {
-									anim.RotatingChevron(isOpen, 11, theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint }), 0, false)
-									ui.Icon(func() *ui.SVG {
-										_ = panelRev.Get()
-										return icons.FileLookFor(n.Name, true, n.Open).Icon
-									}).Style(
-										s.Width(13.5), s.Height(13.5), s.NoShrink(true),
-										s.TextColor(func() s.Color {
-											_ = panelRev.Get()
-											return icons.FileLookFor(n.Name, true, n.Open).Color(pal.Get().DarkMix)
-										}),
-									)
-								} else {
-									ui.Box().Style(s.Width(11), s.NoShrink(true))
-									look := icons.FileLookFor(n.Name, false, false)
-									ui.Icon(look.Icon).Style(
-										s.Width(13.5), s.Height(13.5), s.NoShrink(true),
-										s.TextColor(func() s.Color { return look.Color(pal.Get().DarkMix) }),
-									)
-								}
-								isDot := strings.HasPrefix(n.Name, ".")
-								nameAttrs := []s.Attr{
-									s.FontSize(12.5), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-									s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
-										if isDot {
-											return cur.InkMuted
-										}
-										return cur.Ink
-									})),
-								}
-								if isCurrent || (multiRoot && r.IsRoot) {
-									nameAttrs = append(nameAttrs, s.FontWeight(theme.WeightMedium))
-								}
-								ui.Text(n.Name).Style(nameAttrs...)
-							})
-						},
+							return
+						}
+						if onPick != nil {
+							onPick(it.Path)
+						}
 					})
-				})
-				listEl.Key(keyPrefix + "-list")
-				listEl.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(4, 6, 8, 6), s.Gap(1))
-				listEl.TrackScroll(scrollSt).Scrollbars(false).Role(ui.RoleTree)
-				layout.AttachNativeListPhysics(keyPrefix+"-list", popTreeWrap, listEl.Element, scrollSt, layout.NativeScrollOptions{
+				treeEl.Key(keyPrefix + "-list")
+				treeEl.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(4, 6, 8, 6), s.Gap(1))
+				treeEl.TrackScroll(scrollSt).Scrollbars(false)
+				layout.AttachNativeListPhysics(keyPrefix+"-list", popTreeWrap, treeEl.Element, scrollSt, layout.NativeScrollOptions{
 					TopInset:    4,
 					BottomInset: func() float32 { return 4 },
 				})

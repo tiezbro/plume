@@ -55,7 +55,6 @@ type TabState struct {
 	SelectedPath      string
 	SelectedPaths     map[string]bool
 	AnchorPath        string
-	PendingFocusPath  string
 	FocusHandle       ui.Element
 	Query             string
 	PrevQuery         string
@@ -67,7 +66,6 @@ type TabState struct {
 	SearchTimer       *time.Timer
 	SearchInputHandle ui.Element
 	TreeGen           int
-	TreeScrollTo      func(int)
 	SearchScrollTo    func(int)
 	TreeScroll        *ui.ScrollState
 	SearchScroll      *ui.ScrollState

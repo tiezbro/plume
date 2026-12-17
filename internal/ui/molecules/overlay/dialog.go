@@ -80,9 +80,8 @@ func BlockBackdropPointerAttr() s.Attr {
 	return s.Cursor(s.CursorDefault)
 }
 
-// ModalDialog 渲染带半透明暗幕的居中模态卡片，支持暗幕按下与 Escape 关闭。
-// 动效统一消费 tokens/motion（OverlayBackdrop 遮罩 + OverlayDialog 外层非裁切宿主原位微缩淡入/淡出），
-// 零纵向位移与零 CPU ClipMask，整屏暗幕拦截点击穿透并实时遵循应用内三态 ReduceMotion。
+// ModalDialog 基于 MyGo 原生 ui.DialogBase 渲染带半透明暗幕的居中模态卡片，
+// 复用原生模态遮罩、自动焦点陷阱与关闭焦点归还，同时保留暗幕按下阻断、Escape 拦截、零 CPU ClipMask 与三态 ReduceMotion。
 func ModalDialog(spec ModalDialogSpec) {
 	c := ui.Current()
 	winSize := c.Size()
@@ -111,78 +110,78 @@ func ModalDialog(spec ModalDialogSpec) {
 		return spec.BlockEscape != nil && spec.BlockEscape()
 	}
 
-	ui.Overlay(func() {
-		// 整屏暗幕主动消费指针按下，阻止点击/悬停/顶部标题栏拖动穿透底层窗口，并按 mousedown 立即关闭。
-		// 严禁在 card 上叠写 OnPressOutside，避免点击浮在更上层的 Toast 时误关弹窗。
-		suppressPress := false
-		backdrop := ui.Box().Key(backdropKey).Style(
-			s.Position(s.Absolute),
-			s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+	// 调用方通过外层 ui.Show 托管挂载周期；此处以内部 dlgOpen 驱动 ui.DialogBase，
+	// 并利用其 refusable 机制将外侧点击同步路由给 BlockClose/OnClose，未真正关闭时保持原弹窗树不重建。
+	dlgOpen := ui.NewSignal(true)
+	firstOpenWatch := true
+	ui.Watch(dlgOpen.Get, func(nextOpen, _ bool) {
+		if firstOpenWatch {
+			firstOpenWatch = false
+			return
+		}
+		if nextOpen {
+			return
+		}
+		dlgOpen.Set(true)
+		if !isCloseBlocked() && spec.OnClose != nil {
+			spec.OnClose()
+		}
+	})
+
+	ui.DialogBase(dlgOpen, func(backdrop, panel ui.Element) {
+		backdrop.Key(backdropKey).Style(
 			s.Background(func() s.Color {
 				return s.RGBA(0, 0, 0, theme.Lerp(0.40, 0.50, pal.Get().DarkMix))
 			}),
 			backdropAttr,
 		)
-		backdrop.OnPress(func(down bool) {
-			if !down {
-				suppressPress = false
+
+		// panel（DialogBase 居中面板兼 l.panel 命中锚）承载无 Radius/Clip 的 surfaceAttr 与 RoleDialog，
+		// 既确保退场完整保留卡片内容且不向无障碍树误暴露 ActionPress，又与内层圆角裁切分离避免 CPU ClipMask。
+		panel.Key(spec.DialogKey).Style(
+			s.Width(func() s.Length {
+				return s.Px(min(targetW, max(minW, winSize.Get().Width-32)))
+			}),
+			s.MaxHeight(func() s.Length {
+				return s.Px(max(float32(200), winSize.Get().Height-32))
+			}),
+			s.Overflow(s.Visible),
+			surfaceAttr,
+		)
+		if spec.Label != nil {
+			panel.Label(spec.Label)
+		} else {
+			panel.Label("")
+		}
+
+		// 统一在此处承接弹窗内 Escape（优先级早于 DialogBase 默认 escapeLayer）：
+		// 先交由 OnEscape 处理（如输入框退焦），未消费再按阻断条件关闭弹窗。
+		panel.OverlayShortcut(0, ui.KeyEscape, func() {
+			if spec.OnEscape != nil && spec.OnEscape() {
 				return
 			}
-			if isCloseBlocked() {
-				// 当次按下瞬间若存在子浮层/禁用态，锁存至松手，避免子浮层关闭后穿透关闭主弹窗。
-				suppressPress = true
-				return
-			}
-			if !suppressPress && spec.OnClose != nil {
+			if !isCloseBlocked() && !isEscapeBlocked() && spec.OnClose != nil {
 				spec.OnClose()
 			}
 		})
 
-		// 外层非裁切居中宿主承载 motion.OverlayDialog（Scale + Opacity），作为 ui.Overlay 直接子节点
-		// 同时满足 enters(host)==true 与退场完整保留 card 内容，且与内层圆角裁切分离实现零 CPU ClipMask。
-		host := ui.Box().Key(spec.DialogKey+"-host").Style(
-			s.Position(s.Absolute),
-			s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-			s.Align(s.Center), s.Justify(s.Center),
-			s.Overflow(s.Visible),
-			surfaceAttr,
-		).PassThrough(true)
-		host.Children(func() {
-			// 使用统一护盾置位 flagHovers 拦截卡片内点击穿透到暗幕，且不置位 flagClickable 以免给 RoleDialog 误暴露 ActionPress。
-			card := ui.Column().Key(spec.DialogKey).Style(
-				s.Width(func() s.Length {
-					return s.Px(min(targetW, max(minW, winSize.Get().Width-32)))
-				}),
-				s.MaxHeight(func() s.Length {
-					return s.Px(max(float32(200), winSize.Get().Height-32))
-				}),
-				s.Radius(func() float32 { return pal.Get().RDialog }),
-				s.Background(func() s.Color { return pal.Get().Float }),
-				s.BorderWidth(1),
-				s.BorderColor(func() s.Color { return pal.Get().LineFloat }),
-				s.Overflow(s.Clip),
-				BlockBackdropPointerAttr(),
-				s.Dynamic(func() s.Attr { return theme.DialogShadowAttr(pal.Get().DarkMix) }),
-			).Modal().Role(ui.RoleDialog)
-			if spec.Label != nil {
-				card.Label(spec.Label)
-			} else {
-				card.Label("")
-			}
-
-			// 统一在此处承接弹窗内 Escape：先交由 OnEscape 处理（如输入框退焦），未消费再按阻断条件关闭弹窗。
-			card.OverlayShortcut(0, ui.KeyEscape, func() {
-				if spec.OnEscape != nil && spec.OnEscape() {
-					return
-				}
-				if !isCloseBlocked() && !isEscapeBlocked() && spec.OnClose != nil {
-					spec.OnClose()
-				}
-			})
-			if spec.Body != nil {
-				card.Children(spec.Body)
-			}
-		})
+		// 内层圆角卡片承载底色、描边、阴影与裁切，并挂载 BlockBackdropPointerAttr 阻断指针透传。
+		card := ui.Column().Key(spec.DialogKey+"-card").Style(
+			s.Width(s.Fill),
+			s.MaxHeight(func() s.Length {
+				return s.Px(max(float32(200), winSize.Get().Height-32))
+			}),
+			s.Radius(func() float32 { return pal.Get().RDialog }),
+			s.Background(func() s.Color { return pal.Get().Float }),
+			s.BorderWidth(1),
+			s.BorderColor(func() s.Color { return pal.Get().LineFloat }),
+			s.Overflow(s.Clip),
+			BlockBackdropPointerAttr(),
+			s.Dynamic(func() s.Attr { return theme.DialogShadowAttr(pal.Get().DarkMix) }),
+		)
+		if spec.Body != nil {
+			card.Children(spec.Body)
+		}
 	})
 }
 

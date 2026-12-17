@@ -115,129 +115,52 @@ func (a *view) selectFileTreeNode(st *TabState, rows []FlatFileRow, idx int, mod
 	st.AnchorPath = target
 }
 
-func (a *view) bindFileTreeShortcuts(st *TabState, rowsFn func() []FlatFileRow, nodePath string, nodeIsDir bool, row ui.Element) {
-	moveSelection := func(step int) {
-		if st.RenamingPath != "" {
-			return
+// bindFileTreeShortcuts 在文件树容器级挂载文件业务快捷键（重命名/复制/剪切/粘贴/删至废纸篓）；
+// 上下左右/Home/End/首字母跳转与回车激活统一交由底层 ui.TreeBase 原生承接。
+func (a *view) bindFileTreeShortcuts(st *TabState, container ui.Element) {
+	selectedNode := func() (*FileTreeNode, string) {
+		if st == nil || st.RenamingPath != "" || st.SelectedPath == "" {
+			return nil, ""
 		}
-		rows := rowsFn()
-		idx := findFlatRowIndex(rows, nodePath)
-		if idx < 0 {
-			return
-		}
-		for next := idx + step; next >= 0 && next < len(rows); next += step {
-			if rows[next].Node != nil {
-				a.selectFileTreeNode(st, rows, next, 0)
-				st.PendingFocusPath = rows[next].Node.Path
-				if st.TreeScrollTo != nil {
-					st.TreeScrollTo(next)
-				}
-				a.notifyPanel()
-				return
-			}
-		}
+		return findFileTreeNode(st.Roots, st.SelectedPath), st.SelectedPath
 	}
 
-	row.OnShortcut(0, ui.KeyDown, func() { moveSelection(1) })
-	row.OnShortcut(0, ui.KeyUp, func() { moveSelection(-1) })
-	row.OnShortcut(0, ui.KeyRight, func() {
-		if st.RenamingPath != "" || !nodeIsDir {
-			return
-		}
-		n := findFileTreeNode(st.Roots, nodePath)
-		if n == nil {
-			return
-		}
-		if !n.Open {
-			n.Open = true
-			if !n.Loaded && !n.Loading {
-				a.loadFileTreeDir(st, n, nil)
-			}
-			a.notifyPanel()
-			return
-		}
-		rows := rowsFn()
-		idx := findFlatRowIndex(rows, nodePath)
-		if idx >= 0 && idx+1 < len(rows) && rows[idx+1].Node != nil && rows[idx+1].Depth == rows[idx].Depth+1 {
-			a.selectFileTreeNode(st, rows, idx+1, 0)
-			st.PendingFocusPath = rows[idx+1].Node.Path
-			a.notifyPanel()
+	container.OnShortcut(0, ui.KeyF2, func() {
+		if _, p := selectedNode(); p != "" {
+			a.startFilesRename(st, p)
 		}
 	})
-	row.OnShortcut(0, ui.KeyLeft, func() {
-		if st.RenamingPath != "" {
+	container.OnShortcut(ui.Cmd, ui.KeyC, func() {
+		if _, p := selectedNode(); p != "" {
+			a.copyFilesToClipboard(st, a.filesEffectiveSelection(st, p), false)
+		}
+	})
+	container.OnShortcut(ui.Cmd, ui.KeyX, func() {
+		if _, p := selectedNode(); p != "" {
+			a.copyFilesToClipboard(st, a.filesEffectiveSelection(st, p), true)
+		}
+	})
+	container.OnShortcut(ui.Cmd, ui.KeyV, func() {
+		if st == nil || st.RenamingPath != "" || len(st.Clipboard.Paths) == 0 {
 			return
 		}
-		if nodeIsDir {
-			if n := findFileTreeNode(st.Roots, nodePath); n != nil && n.Open {
-				n.Open = false
-				a.notifyPanel()
-				return
-			}
-		}
-		rows := rowsFn()
-		idx := findFlatRowIndex(rows, nodePath)
-		if idx > 0 && rows[idx].Depth > 0 {
-			for prev := idx - 1; prev >= 0; prev-- {
-				if rows[prev].Node != nil && rows[prev].Depth < rows[idx].Depth {
-					a.selectFileTreeNode(st, rows, prev, 0)
-					st.PendingFocusPath = rows[prev].Node.Path
-					a.notifyPanel()
-					break
-				}
-			}
-		}
-	})
-	row.OnShortcut(0, ui.KeyEnter, func() {
-		if st.RenamingPath != "" {
+		n, p := selectedNode()
+		if p == "" {
 			return
 		}
-		if nodeIsDir {
-			n := findFileTreeNode(st.Roots, nodePath)
-			if n == nil {
-				return
-			}
-			n.Open = !n.Open
-			if n.Open && !n.Loaded && !n.Loading {
-				a.loadFileTreeDir(st, n, nil)
-			}
-			a.notifyPanel()
-		} else if a.host.OpenFilePreview != nil {
-			a.host.OpenFilePreview(nodePath)
-		}
-	})
-	row.OnShortcut(0, ui.KeyF2, func() {
-		if st.RenamingPath == "" {
-			a.startFilesRename(st, nodePath)
-		}
-	})
-	row.OnShortcut(ui.Cmd, ui.KeyC, func() {
-		if st.RenamingPath == "" {
-			a.copyFilesToClipboard(st, a.filesEffectiveSelection(st, nodePath), false)
-		}
-	})
-	row.OnShortcut(ui.Cmd, ui.KeyX, func() {
-		if st.RenamingPath == "" {
-			a.copyFilesToClipboard(st, a.filesEffectiveSelection(st, nodePath), true)
-		}
-	})
-	row.OnShortcut(ui.Cmd, ui.KeyV, func() {
-		if st.RenamingPath != "" || len(st.Clipboard.Paths) == 0 {
-			return
-		}
-		dstDir := nodePath
-		if !nodeIsDir {
-			dstDir = filepath.Dir(nodePath)
+		dstDir := p
+		if n == nil || !n.IsDir {
+			dstDir = filepath.Dir(p)
 		}
 		a.moveOrCopyFilePaths(st, st.Clipboard.Paths, dstDir, st.Clipboard.Cut, false)
 	})
 	trashFn := func() {
-		if st.RenamingPath == "" {
-			a.trashFilePaths(st, a.filesEffectiveSelection(st, nodePath))
+		if _, p := selectedNode(); p != "" {
+			a.trashFilePaths(st, a.filesEffectiveSelection(st, p))
 		}
 	}
-	row.OnShortcut(ui.Cmd, ui.KeyBackspace, trashFn)
-	row.OnShortcut(0, ui.KeyDelete, trashFn)
+	container.OnShortcut(ui.Cmd, ui.KeyBackspace, trashFn)
+	container.OnShortcut(0, ui.KeyDelete, trashFn)
 }
 
 func (a *view) attachFileTreeContextMenu(st *TabState, nodePath string, nodeIsDir, rowIsRoot bool, row ui.Element) {
