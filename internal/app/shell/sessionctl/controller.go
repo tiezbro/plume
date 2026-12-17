@@ -64,6 +64,7 @@ type Controller struct {
 	selectionWrites   map[selectionKey]*selectionWrites
 	selectionRevision uint64
 	reloadGeneration  uint64
+	deletedSessionIDs map[string]bool
 
 	lastTitleSID  map[string]string
 	lastTitleSeen map[string]bool

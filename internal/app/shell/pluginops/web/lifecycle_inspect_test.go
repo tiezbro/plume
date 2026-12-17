@@ -156,13 +156,18 @@ func TestInspectPollerLateExitNeverDeletesReplacement(t *testing.T) {
 	drv := newFakeWebDriver(t)
 	enteredOld := make(chan struct{})
 	releaseOld := make(chan struct{})
+	enteredNew := make(chan struct{})
 	var oldEnteredOnce atomic.Bool
+	var newEnteredOnce atomic.Bool
 	hook := func(popCtx context.Context) (*deskweb.InspectCapture, bool) {
 		if oldEnteredOnce.CompareAndSwap(false, true) {
 			close(enteredOld)
 			// 故意不随 popCtx 立刻退出，模拟旧检视任务在新任务安装后才迟到退出并运行 defer。
 			<-releaseOld
 			return nil, false
+		}
+		if newEnteredOnce.CompareAndSwap(false, true) {
+			close(enteredNew)
 		}
 		<-popCtx.Done()
 		return nil, false
@@ -216,15 +221,29 @@ func TestInspectPollerLateExitNeverDeletesReplacement(t *testing.T) {
 		t.Fatalf("expected old inspect poller at seq=%d, got ok=%v meta=%+v", seq1, ok, oldMeta)
 	}
 
-	// 移窗递增 MountSeq 到 seq2，等待重挂提交后再启动新检查任务替换旧槽位。
+	// 移窗递增 MountSeq 到 seq2：同时推进 deskweb.Service 与 pluginui.Manager 挂载序号并重建新窗句柄，
+	// 等待重挂提交后再启动新检查任务替换旧槽位。
 	seq2 := seq1 + 1
+	gotSvcSeq, _ := host.Service().SyncSurfaceMountSeq(lease, surfID, true, seq2, "popout-win-a017", true, nil)
+	if gotSvcSeq != seq2 {
+		t.Fatalf("SyncSurfaceMountSeq seq2 = %d, want %d", gotSvcSeq, seq2)
+	}
+	if _, _, err := host.Service().BrowserManager().ResolveHandle(ctx, sid, tabInfo.ID, false); err != nil {
+		t.Fatalf("ResolveHandle seq2: %v", err)
+	}
 	uiMgr.SyncNativeViewMountSeq(surfID, "popout-win-a017", seq2)
 	waitCtx2, waitCancel2 := context.WithTimeout(ctx, 3*time.Second)
 	defer waitCancel2()
-	if _, _, _, err := uiMgr.WaitSurfaceIdentity(waitCtx2, webbrowser.PluginID, surfID); err != nil {
-		t.Fatalf("WaitSurfaceIdentity seq2: %v", err)
+	if _, gotSeq, _, err := uiMgr.WaitSurfaceIdentity(waitCtx2, webbrowser.PluginID, surfID); err != nil || gotSeq != seq2 {
+		t.Fatalf("WaitSurfaceIdentity seq2: gotSeq=%d want=%d err=%v", gotSeq, seq2, err)
 	}
 	host.StartInspectPoller(webbrowser.PluginID, liveGen, surfID, seq2, sid, tabInfo.ID)
+
+	select {
+	case <-enteredNew:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for replacement inspect poller to enter PopInspectCapture")
+	}
 
 	newMeta, newDone, ok := host.InspectPollerSnapshot(sid)
 	if !ok || newMeta.MountSeq != seq2 {

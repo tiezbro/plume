@@ -153,7 +153,7 @@ func (a *view) hasRunningSessionOrSubsessions(id string) bool {
 			return true
 		}
 	}
-	for _, s := range *a.sessions {
+	for _, s := range a.sessions() {
 		if s.ID == "" || s.ID == id || !IsHiddenSubsession(s) {
 			continue
 		}
@@ -220,7 +220,7 @@ func (a *view) sessionStatusRollup(id string) SessionRollupStatus {
 		}
 	}
 	accumulate(id)
-	for _, s := range *a.sessions {
+	for _, s := range a.sessions() {
 		if s.Archived || s.ID == id || !IsHiddenSubsession(s) {
 			continue
 		}
@@ -397,7 +397,7 @@ func (a *view) isSessionVisibleInStage(id string) bool {
 
 // shouldShowSessionInSidebar 过滤掉隐藏子会话与 0 消息无标题空壳会话（保留顶层 SpawnedFrom 会话及有事/有草稿会话）。
 func (a *view) shouldShowSessionInSidebar(s session.Summary) bool {
-	if IsHiddenSubsession(s) {
+	if a.sessionList.PendingDeletes[s.ID] || IsHiddenSubsession(s) {
 		return false
 	}
 	if s.MessageCount > 0 || s.TitleEdited || strings.TrimSpace(s.Title) != "" || s.Pinned || a.isSessionVisibleInStage(s.ID) {

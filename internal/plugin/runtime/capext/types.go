@@ -598,6 +598,7 @@ type PeerOps interface {
 type Deps struct {
 	Store                   *session.Store
 	SessionOps              SessionOps
+	OnSessionWrite          func(SessionWrite)
 	PeerOps                 PeerOps
 	CollabHub               *delivery.CollabHub
 	LetterLedger            *delivery.LetterLedger

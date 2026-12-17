@@ -3,6 +3,11 @@ package turnctl
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"plume/internal/app/state"
@@ -55,34 +60,72 @@ func prepareTurnChatWorkspace(scope *workspace.Scope, sessionID string, snap tur
 	}
 }
 
-// finalizeTurnChatWorkspace 在回合结束后处理聊天工作区落库与空目录回收：
-// 目录物化且产出用户文件时持久化 session.CWD；仅创建了空目录且原先未落库时静默回收，避免留下空文件夹。
-func finalizeTurnChatWorkspace(store *session.Store, sessionID string, scope workspace.Scope, snap turnChatWorkspaceSnap) string {
-	if !scope.ChatWorkspace || sessionID == "" || strings.TrimSpace(scope.CWD) == "" {
-		return ""
-	}
-	info := workspace.InspectChatWorkspace(scope.CWD)
-	if info.Exists && info.FileCount > 0 {
-		if store != nil {
-			_, _ = store.SetCWD(context.Background(), sessionID, scope.CWD)
+func hasChatWorkspaceRegularFile(dir string) (bool, error) {
+	found := false
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		return scope.CWD
+		if p == dir {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		found = true
+		return fs.SkipAll
+	})
+	if err != nil {
+		return false, err
 	}
-	if info.Exists && info.FileCount == 0 && !snap.hadPersistedCWD {
-		_ = workspace.RemoveChatWorkspace(snap.configuredRoot, snap.dataDir, scope.CWD)
-	}
-	return ""
+	return found, nil
 }
 
-// applyPersistedChatWorkspaceOnUI 在主线程同步回合新物化的聊天工作区路径到内存会话摘要。
-func applyPersistedChatWorkspaceOnUI(a *state.App, sessionID, cwd string) {
-	if a == nil || sessionID == "" || cwd == "" {
-		return
+// finalizeTurnChatWorkspace 在回合结束后处理聊天工作区落库与空目录回收：
+// 仅在目录可读、产出用户文件且 SetChatWorkspaceIfEmpty 原子确认落库时返回已持久化目录；
+// 目录检查或写库出错时原样返回错误，绝不伪造 CWD；仅建了空目录且原先未落库时安全回收。
+func finalizeTurnChatWorkspace(store *session.Store, sessionID string, scope workspace.Scope, snap turnChatWorkspaceSnap) (string, error) {
+	cleanDir := strings.TrimSpace(scope.CWD)
+	if !scope.ChatWorkspace || sessionID == "" || cleanDir == "" {
+		return "", nil
 	}
-	for i := range a.Sessions {
-		if a.Sessions[i].ID == sessionID && a.Sessions[i].ProjectID == "" && a.Sessions[i].CWD == "" {
-			a.Sessions[i].CWD = cwd
-			break
+	lstat, statErr := os.Lstat(cleanDir)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", statErr
+	}
+	if lstat.Mode()&os.ModeSymlink != 0 || !lstat.IsDir() {
+		return "", workspace.ErrChatWorkspaceSymlinkEscape
+	}
+	hasFile, walkErr := hasChatWorkspaceRegularFile(cleanDir)
+	if walkErr != nil {
+		return "", walkErr
+	}
+	if hasFile {
+		if store == nil {
+			return "", nil
+		}
+		_, updated, err := store.SetChatWorkspaceIfEmpty(context.Background(), sessionID, cleanDir)
+		if err != nil {
+			return "", err
+		}
+		if !updated {
+			return "", nil
+		}
+		return cleanDir, nil
+	}
+	if !snap.hadPersistedCWD {
+		if rmErr := workspace.RemoveChatWorkspace(snap.configuredRoot, snap.dataDir, cleanDir); rmErr != nil {
+			log.Printf("plume: remove empty chat workspace %q warning: %v", cleanDir, rmErr)
 		}
 	}
+	return "", nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
@@ -128,20 +129,13 @@ func (a *view) newChatInProject(projectID string) {
 	} else {
 		a.resetDraftModelSelection()
 	}
-	if changed && a.currentID() == "" && *a.draft != nil {
-		a.disposeDraft()
+	if changed && a.currentID() == "" {
+		a.discardDraftView(a.host.DisposeSessionView)
 	}
 	if a.host.OpenSession != nil {
 		a.host.OpenSession("")
 	}
 	a.onWorkspaceChanged()
-}
-
-func (a *view) disposeDraft() {
-	if a.host.DisposeSessionView != nil {
-		a.host.DisposeSessionView(*a.draft)
-	}
-	*a.draft = nil
 }
 
 // selectWorkspaceProject 对齐旧 Plume ProjectPicker：只决定下一段新对话所属的项目，
@@ -154,20 +148,27 @@ func (a *view) selectWorkspaceProject(projectID string) {
 		a.resetDraftModelSelection()
 	}
 	if a.currentID() != "" {
-		a.disposeDraft()
+		a.discardDraftView(a.host.DisposeSessionView)
 		if a.host.OpenSession != nil {
 			a.host.OpenSession("")
 		}
 		a.signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays)
 		return
 	}
-	if *a.draft != nil {
-		a.disposeDraft()
-		if a.host.ShowSession != nil {
-			a.host.ShowSession("")
-		}
+	if a.discardDraftView(a.host.DisposeSessionView) && a.host.ShowSession != nil {
+		a.host.ShowSession("")
 	}
 	a.onWorkspaceChanged()
+}
+
+func (a *view) notifySessionMoveCommitted(sessionID string) {
+	if a.currentID() == sessionID {
+		// onWorkspaceChanged 已通知 Sidebar/Composer/Overlays，此处仅补通知 Chat 避免同阶段重复刷新。
+		a.onWorkspaceChanged()
+		a.signals.Notify(kit.DomainChat)
+		return
+	}
+	a.signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainChat, kit.DomainOverlays)
 }
 
 func (a *view) moveSessionToProject(sessionID, projectID string) {
@@ -181,48 +182,86 @@ func (a *view) moveSessionToProject(sessionID, projectID string) {
 	} else {
 		projectID = ""
 	}
-	for i := range *a.sessions {
-		if (*a.sessions)[i].ID == sessionID {
-			(*a.sessions)[i].ProjectID = projectID
-			// 移出项目（projectID == ""）时保留原工作目录，不清空 CWD。
-			if projectID != "" && cwd != "" {
-				(*a.sessions)[i].CWD = cwd
-			}
-			break
-		}
-	}
-	if a.currentID() == sessionID {
-		a.onWorkspaceChanged()
-	}
-	a.signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainChat, kit.DomainOverlays)
-	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
+	prev, hadPrev := a.findSession(sessionID)
+	if !hadPrev {
 		return
 	}
-	store, update := a.rt.Data.Store, a.rt.Dispatch
-	go func() {
-		updated, err := store.MoveToProject(context.Background(), sessionID, projectID, cwd)
-		update(func() {
-			if err != nil {
-				a.pushToast(ui.Toast{Title: locales.ProjectMoveSessionFailedToast(err.Error()), Type: "error"})
-				if a.host.ReloadSessions != nil {
-					a.host.ReloadSessions()
-				}
-				return
-			}
-			a.replaceSessionSummary(updated)
-			a.signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainOverlays)
+	preview := func(cur *session.Summary) {
+		cur.ProjectID = projectID
+		if projectID != "" && cwd != "" {
+			cur.CWD = cwd
+		}
+	}
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
+		a.patchSummary(sessionID, preview)
+		a.notifySessionMoveCommitted(sessionID)
+		return
+	}
+	if a.host.moves == nil {
+		a.host.moves = make(map[string]*sessionMove)
+	}
+	move := a.host.moves[sessionID]
+	if move == nil {
+		move = &sessionMove{projectID: prev.ProjectID, cwd: prev.CWD}
+		a.host.moves[sessionID] = move
+	}
+	move.generation++
+	generation := move.generation
+	store := a.rt.Data.Store
+	finish := func(updated session.Summary, err error) {
+		if a.host.moves[sessionID] != move {
+			return
+		}
+		if err == nil {
+			// 移出项目时，库内保留的目录可能与上次乐观移动的目标不同。
+			move.projectID, move.cwd = updated.ProjectID, updated.CWD
+		}
+		if generation != move.generation {
+			return
+		}
+		delete(a.host.moves, sessionID)
+		patched := a.patchSummary(sessionID, func(cur *session.Summary) {
+			cur.ProjectID, cur.CWD = move.projectID, move.cwd
 		})
-	}()
+		if err != nil {
+			a.pushToast(ui.Toast{Title: locales.ProjectMoveSessionFailedToast(err.Error()), Type: "error"})
+			if a.host.ReloadSessions != nil {
+				a.host.ReloadSessions()
+			}
+		}
+		if patched {
+			a.notifySessionMoveCommitted(sessionID)
+		}
+	}
+	accepted := state.SubmitSessionWrite(a.rt, func() (session.Summary, error) {
+		return store.MoveToProject(context.Background(), sessionID, projectID, cwd)
+	}, finish)
+	if !accepted {
+		move.generation--
+		if move.generation == 0 {
+			delete(a.host.moves, sessionID)
+		}
+		a.pushToast(ui.Toast{Title: locales.ProjectMoveSessionFailedToast(context.Canceled.Error()), Type: "error"})
+		a.signals.Notify(kit.DomainOverlays)
+		return
+	}
+	if a.host.moves[sessionID] == move {
+		a.patchSummary(sessionID, preview)
+		a.notifySessionMoveCommitted(sessionID)
+	}
 }
 
 func (a *view) archiveProjectSessionsSilent(projectID string) int {
-	count := 0
-	for _, s := range *a.sessions {
+	var targets []string
+	for _, s := range a.sessions() {
 		if !s.Archived && s.ProjectID == projectID {
-			a.setSessionArchived(s.ID, true)
-			count++
+			targets = append(targets, s.ID)
 		}
 	}
+	for _, id := range targets {
+		a.setSessionArchived(id, true)
+	}
+	count := len(targets)
 	if count > 0 && a.prefs.CollapseProjectOnArchive {
 		secKey := state.ProjectKeyPrefix + projectID
 		if !a.isSectionCollapsed(secKey) {

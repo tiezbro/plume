@@ -1,4 +1,4 @@
-// worktree_workspace_test.go 覆盖 sessionops.PrepareTurnWorkspace、PersistTurnWorkspaceCWD 与 AutoCleanArchivedWorktrees：
+// worktree_workspace_test.go 覆盖 sessionops.PrepareTurnWorkspace、SetWorktreeCWD 与 AutoCleanArchivedWorktrees：
 // 验证建树与统一写库、初始化失败不吞错且完成写库收尾、取消返回 context.Canceled、A005 写库失败后重试复用同一工作树及 A006 活跃集查询失败中止清理。
 package sessionops
 
@@ -202,27 +202,27 @@ func TestPersistTurnWorkspaceCWDNoChangeSuccessAndFailure(t *testing.T) {
 	}
 
 	// 1. 无需写入 / 无目录变化：返回 (Summary{}, false, nil)。
-	if got, changed, err := PersistTurnWorkspaceCWD(ctx, nil, sum.ID, "proj-a", "/tmp/wt-new"); err != nil || changed || got.ID != "" {
+	if got, changed, err := (*session.Store)(nil).SetWorktreeCWD(ctx, sum, "proj-a", "/tmp/wt-new"); err != nil || changed || got.ID != "" {
 		t.Fatalf("nil store must be no-op, got sum=%+v changed=%v err=%v", got, changed, err)
 	}
-	if got, changed, err := PersistTurnWorkspaceCWD(ctx, store, sum.ID, "proj-a", "/tmp/wt-old"); err != nil || changed || got.ID != "" {
+	if got, changed, err := store.SetWorktreeCWD(ctx, sum, "proj-a", "/tmp/wt-old"); err != nil || changed || got.ID != "" {
 		t.Fatalf("unchanged CWD/project must return (empty, false, nil), got sum=%+v changed=%v err=%v", got, changed, err)
 	}
 
 	// 2. 写入成功：返回更新后的摘要与 (true, nil)。
-	updated, changed, err := PersistTurnWorkspaceCWD(ctx, store, sum.ID, "proj-b", "/tmp/wt-new")
+	updated, changed, err := store.SetWorktreeCWD(ctx, sum, "proj-b", "/tmp/wt-new")
 	if err != nil || !changed || updated.CWD != "/tmp/wt-new" || updated.ProjectID != "proj-b" {
 		t.Fatalf("expected successful persist, got sum=%+v changed=%v err=%v", updated, changed, err)
 	}
 
 	// 3. 写入失败（目标会话不存在或库已关闭）：必须返回非 nil error，绝不压缩为 false。
-	if got, changed, err := PersistTurnWorkspaceCWD(ctx, store, "missing-session", "proj-b", "/tmp/wt-miss"); err == nil || changed || got.ID != "" {
+	if got, changed, err := store.SetWorktreeCWD(ctx, session.Summary{ID: "missing-session"}, "proj-b", "/tmp/wt-miss"); err == nil || changed || got.ID != "" {
 		t.Fatalf("missing session must return persist error, got sum=%+v changed=%v err=%v", got, changed, err)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got, changed, err := PersistTurnWorkspaceCWD(ctx, store, sum.ID, "proj-b", "/tmp/wt-closed"); err == nil || changed || got.ID != "" {
+	if got, changed, err := store.SetWorktreeCWD(ctx, sum, "proj-b", "/tmp/wt-closed"); err == nil || changed || got.ID != "" {
 		t.Fatalf("closed store must return persist error, got sum=%+v changed=%v err=%v", got, changed, err)
 	}
 }

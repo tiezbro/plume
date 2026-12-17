@@ -76,7 +76,8 @@ func TestSessionStoreCRUDAndValidation(t *testing.T) {
 	defer store.Close()
 
 	router := capimpl.New(capimpl.Config{})
-	registerSessionHandlers(router, Deps{Store: store})
+	var writes []SessionWrite
+	registerSessionHandlers(router, Deps{Store: store, OnSessionWrite: func(change SessionWrite) { writes = append(writes, change) }})
 	caller := testSessCaller("com.example.sessions")
 
 	// create & get
@@ -161,6 +162,10 @@ func TestSessionStoreCRUDAndValidation(t *testing.T) {
 	}
 	_, err = invokeSess(t, router, caller, pluginapi.CapSessionsWrite, "delete", "", map[string]any{"sessionId": sid})
 	assertSessErrCode(t, err, pluginapi.CodeNotFound)
+
+	if len(writes) != 4 || writes[2].Archive == nil || writes[2].Archive.ID != sid || !writes[2].Archive.Archived || len(writes[3].DeletedIDs) != 1 || writes[3].DeletedIDs[0] != sid {
+		t.Fatalf("每次成功写入应通知一次，失败和只读请求应静默：%+v", writes)
+	}
 
 	// nil store -> unsupported
 	nilRouter := capimpl.New(capimpl.Config{})

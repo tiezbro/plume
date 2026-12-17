@@ -43,6 +43,8 @@ type Host struct {
 	pinnedGen        map[string]uint64
 	unreadGen        map[string]uint64
 	archivedGen      map[string]uint64
+	renameGen        map[string]uint64
+	stewardGen       map[string]uint64
 	hoverOpenCancel  func()
 	hoverLeaveCancel func()
 }
@@ -82,35 +84,8 @@ func (h *Host) clearMutationGens(ids []string) {
 		delete(h.pinnedGen, id)
 		delete(h.unreadGen, id)
 		delete(h.archivedGen, id)
-	}
-}
-
-// submitSessionDBWrite 将侧栏会话摘要写库提交至 Runtime.DBWriter 串行队列（FIFO 保序），避免并发写库乱序。
-func (a *view) submitSessionDBWrite(fn func()) {
-	if a.rt != nil && a.rt.Data != nil && a.rt.Data.DBWriter != nil {
-		a.rt.Data.DBWriter.Submit(fn)
-		return
-	}
-	if a.rt != nil {
-		a.rt.Spawn(fn)
-		return
-	}
-	go fn()
-}
-
-// replaceSessionSummary 整条替换目标会话摘要并刷新侧栏。
-func (a *view) replaceSessionSummary(updated session.Summary) {
-	a.patchSessionSummary(updated.ID, func(cur *session.Summary) { *cur = updated })
-}
-
-// patchSessionSummary 仅按回调局部更新目标会话摘要字段，避免滞后的异步回包覆盖其他字段的较新乐观态。
-func (a *view) patchSessionSummary(id string, patch func(*session.Summary)) {
-	for i := range *a.sessions {
-		if (*a.sessions)[i].ID == id {
-			patch(&(*a.sessions)[i])
-			a.signals.Notify(kit.DomainSidebar)
-			return
-		}
+		delete(h.renameGen, id)
+		delete(h.stewardGen, id)
 	}
 }
 
@@ -122,22 +97,22 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                  *state.Runtime
-	signals             *kit.UISignals
-	prefs               *state.Preferences
-	sessionList         *state.SessionListState
-	composer            *state.ComposerUIState
-	agentRuntime        *state.AgentRuntimeState
-	hostBridge          *state.HostBridgeState
-	mainWin             *state.WindowScope
-	sessions            *[]session.Summary
-	projects            *[]project.Project
-	history             *[]string
-	historyIdx          *int
-	errorText           *string
-	sidebarScroll       **ui.ScrollState
-	sidebarDrawerScroll **ui.ScrollState
-	host                *Host
+	rt                    *state.Runtime
+	signals               *kit.UISignals
+	prefs                 *state.Preferences
+	sessionList           *state.SessionListState
+	composer              *state.ComposerUIState
+	agentRuntime          *state.AgentRuntimeState
+	hostBridge            *state.HostBridgeState
+	mainWin               *state.WindowScope
+	sessions              func() []session.Summary
+	projects              *[]project.Project
+	replaceCurrentHistory func(string, string)
+	removeHistorySessions func(map[string]bool)
+	errorText             *string
+	sidebarScroll         **ui.ScrollState
+	sidebarDrawerScroll   **ui.ScrollState
+	host                  *Host
 
 	currentID                 func() string
 	dataDir                   func() string
@@ -158,8 +133,10 @@ type view struct {
 	hasSessionDraft           func(string) bool
 	isChatWorkspacePath       func(string) bool
 	isRunning                 func(string) bool
+	patchSummary              func(string, func(*session.Summary)) bool
 	pushToast                 func(ui.Toast)
 	reduceMotion              func() bool
+	removeSummaries           func(map[string]bool)
 	restorePaneDraft          func(*state.ChatPane)
 	savePaneDraft             func(*state.ChatPane)
 	savePreferences           func()
@@ -187,10 +164,10 @@ func newView(a *state.App, h *Host) *view {
 		agentRuntime:              &a.AgentRuntime,
 		hostBridge:                &a.Host,
 		mainWin:                   a.MainWindow(),
-		sessions:                  &a.Sessions,
+		sessions:                  func() []session.Summary { return a.Sessions },
 		projects:                  &a.Projects,
-		history:                   &a.History,
-		historyIdx:                &a.HistoryIdx,
+		replaceCurrentHistory:     a.ReplaceCurrentHistory,
+		removeHistorySessions:     a.RemoveHistorySessions,
 		errorText:                 &a.ErrorText,
 		sidebarScroll:             &a.SidebarScroll,
 		sidebarDrawerScroll:       &a.SidebarDrawerScroll,
@@ -214,8 +191,10 @@ func newView(a *state.App, h *Host) *view {
 		hasSessionDraft:           a.HasSessionDraft,
 		isChatWorkspacePath:       a.IsChatWorkspacePath,
 		isRunning:                 a.IsRunning,
+		patchSummary:              a.PatchSessionSummary,
 		pushToast:                 a.PushToast,
 		reduceMotion:              a.ReduceMotion,
+		removeSummaries:           a.RemoveSessionSummaries,
 		restorePaneDraft:          a.RestorePaneDraft,
 		savePaneDraft:             a.SavePaneDraft,
 		savePreferences:           a.SavePreferences,
@@ -280,12 +259,8 @@ func BuildThreadFoldedBadge(a *state.App, h *Host, children []session.Summary, r
 	newView(a, h).buildThreadFoldedBadge(children, reduced)
 }
 
-func CanStepHistory(a *state.App, delta int) bool {
-	return newView(a, nil).canStepHistory(delta)
-}
-
 func DeleteSession(a *state.App, h *Host, id string) {
-	newView(a, h).deleteSession(id)
+	newView(a, h).deleteSession(id, "")
 }
 
 func EnsureSessionCardStats(a *state.App, summary session.Summary) (session.Stats, session.SpendSummary, bool, bool) {
@@ -302,10 +277,6 @@ func GroupActivityOf(a *state.App, h *Host, sessions []session.Summary) (mark Gr
 
 func GroupedSidebarSessions(a *state.App, h *Host) (pinned []session.Summary, byProject map[string][]session.Summary, loose []session.Summary) {
 	return newView(a, h).groupedSidebarSessions()
-}
-
-func HistoryStepTarget(a *state.App, delta int) (idx int, ok bool) {
-	return newView(a, nil).historyStepTarget(delta)
 }
 
 func IsParentSessionCollapsed(a *state.App, parentID string) bool {
@@ -372,18 +343,23 @@ func NotifySessionDeleted(a *state.App, h *Host, id string) {
 	newView(a, h).notifySessionArchivedOrDeleted(id, true, false)
 }
 
-func ReplaceSessionSummary(a *state.App, updated session.Summary) {
-	newView(a, nil).replaceSessionSummary(updated)
-}
-
 // ApplyAutoTitle 仅应用自动标题字段，保留异步回包之后的模型选择和手动命名。
 func ApplyAutoTitle(a *state.App, updated session.Summary) {
-	newView(a, nil).patchSessionSummary(updated.ID, func(cur *session.Summary) {
-		// 自动标题写库后，用户仍可能在主线程完成改名，晚到的回包须尊重当前手动标记。
-		if !cur.TitleEdited {
-			cur.Title = updated.Title
+	if a == nil {
+		return
+	}
+	// 自动标题写库后，用户仍可能在主线程完成改名或删除会话，先核对现状避免无效推进列表修订号。
+	cur, ok := a.FindSession(updated.ID)
+	if !ok || cur.TitleEdited {
+		return
+	}
+	if a.PatchSessionSummary(updated.ID, func(target *session.Summary) {
+		if !target.TitleEdited {
+			target.Title = updated.Title
 		}
-	})
+	}) {
+		a.Signals.Notify(kit.DomainSidebar)
+	}
 }
 
 func ResolveComposerModelPricing(a *state.App, h *Host, model state.ComposerModel) *llm.ModelPricing {

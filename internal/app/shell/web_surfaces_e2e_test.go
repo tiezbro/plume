@@ -155,6 +155,7 @@ type e2eFakeBrowserPage struct {
 	devToolsCount     int
 	stopLoadingCount  int
 	recoverCrashCount int
+	loadCount         int
 	inspectOn         bool
 	pendingInspect    *deskweb.InspectCapture
 }
@@ -228,8 +229,15 @@ func (p *e2eFakeBrowserPage) Load(_ context.Context, target deskweb.ResolvedTarg
 	p.mu.Lock()
 	p.url = nextURL
 	p.title = p.drv.titleFor(nextURL)
+	p.loadCount++
 	p.mu.Unlock()
 	return nil
+}
+
+func (p *e2eFakeBrowserPage) LoadCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.loadCount
 }
 
 func (p *e2eFakeBrowserPage) URL() string {
@@ -627,12 +635,39 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	}
 
 	// 2. Omnibox 唤起受控浏览器面板，并经 ui.NewTester 渲染可见。
+	prevLoads := 0
+	if _, rawHandle, _, ok := svc.BrowserManager().TryResolveHandle(sid, ""); ok {
+		if fp, ok := rawHandle.(*e2eFakeBrowserPage); ok {
+			prevLoads = fp.LoadCount()
+		}
+	}
 	h.app.web.OpenBrowserOmnibox(sid, h.app.DataDir, "https://origin-a.test/home")
-	h.applyUntil("Omnibox 展开受控浏览器面板", func() bool {
+	h.applyUntil("Omnibox 展开受控浏览器面板并完成导航", func() bool {
 		_, ok := h.findPanelTab(state.PanelTabKind(browserPanelSurfID))
-		return h.app.panelCtrl.IsPanelOpen() &&
-			ok &&
-			len(svc.BrowserManager().ListTabs(sid)) >= 1
+		if !h.app.panelCtrl.IsPanelOpen() || !ok {
+			return false
+		}
+		tabs := svc.BrowserManager().ListTabs(sid)
+		if len(tabs) == 0 || tabs[0].URL != "https://origin-a.test/home" {
+			return false
+		}
+		_, rawHandle, _, resolved := svc.BrowserManager().TryResolveHandle(sid, "")
+		fp, isFake := rawHandle.(*e2eFakeBrowserPage)
+		return resolved && isFake && fp.URL() == "https://origin-a.test/home" && fp.LoadCount() > prevLoads
+	})
+	// 等待 OpenBrowserOmnibox 派生的后台 RPC 协程完全退出，防止后续 browser_act 与在途导航并发覆写页面 URL。
+	omniboxDone := make(chan struct{})
+	go func() {
+		h.app.RT.WaitTurns()
+		close(omniboxDone)
+	}()
+	h.applyUntil("Omnibox 后台导航协程退出", func() bool {
+		select {
+		case <-omniboxDone:
+			return true
+		default:
+			return false
+		}
 	})
 	h.settle()
 	assertReactiveClean(t, h.tester, "Omnibox 面板挂载")

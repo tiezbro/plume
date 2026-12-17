@@ -30,6 +30,18 @@ const (
 	sessMaxApprovedPlanBody = 4000
 )
 
+// SessionWrite 通知宿主对账已提交的会话变更。归档和删除额外携带生命周期收尾所需的目标。
+type SessionWrite struct {
+	Archive    *session.ArchiveChange
+	DeletedIDs []string
+}
+
+func (h *sessionHandler) committed(change SessionWrite) {
+	if notify := h.deps.OnSessionWrite; notify != nil {
+		notify(change)
+	}
+}
+
 type sessionHandler struct {
 	deps Deps
 }
@@ -498,6 +510,7 @@ func (h *sessionHandler) writeCreate(ctx context.Context, req capgate.Request) (
 	if err != nil {
 		return nil, MapErr(ctx, err)
 	}
+	h.committed(SessionWrite{})
 	return MarshalJSON(map[string]any{"session": sum})
 }
 
@@ -522,6 +535,7 @@ func (h *sessionHandler) writeSetTitle(ctx context.Context, req capgate.Request)
 	if err != nil {
 		return nil, MapErr(ctx, err)
 	}
+	h.committed(SessionWrite{})
 	return MarshalJSON(map[string]any{"session": sum})
 }
 
@@ -539,11 +553,12 @@ func (h *sessionHandler) writeArchive(ctx context.Context, req capgate.Request) 
 		return nil, err
 	}
 	archived := in.Archived == nil || *in.Archived
-	sum, err := store.SetArchived(ctx, sid, archived)
+	change, err := store.SetArchived(ctx, sid, archived)
 	if err != nil {
 		return nil, MapErr(ctx, err)
 	}
-	return MarshalJSON(map[string]any{"session": sum})
+	h.committed(SessionWrite{Archive: &change})
+	return MarshalJSON(map[string]any{"session": change.Summary})
 }
 
 func (h *sessionHandler) writeDelete(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
@@ -567,10 +582,12 @@ func (h *sessionHandler) writeDelete(ctx context.Context, req capgate.Request) (
 		if dErr != nil {
 			return nil, MapErr(ctx, dErr)
 		}
+		h.committed(SessionWrite{DeletedIDs: deletedIDs})
 		return MarshalJSON(map[string]any{"ok": true, "deleted": true, "sessionId": sid, "deletedIds": deletedIDs})
 	}
 	if err := store.Delete(ctx, sid); err != nil {
 		return nil, MapErr(ctx, err)
 	}
+	h.committed(SessionWrite{DeletedIDs: []string{sid}})
 	return MarshalJSON(map[string]any{"ok": true, "deleted": true, "sessionId": sid})
 }

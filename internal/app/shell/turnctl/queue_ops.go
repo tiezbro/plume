@@ -4,7 +4,6 @@ package turnctl
 import (
 	"cmp"
 	"context"
-	"log"
 	"slices"
 	"strings"
 	"time"
@@ -25,19 +24,31 @@ import (
 )
 
 // EnqueueSteeredToView 将消息作为步骤边界插话项插入队首插话段并同步到 DeliveryBus 与 SQLite。
-func (t *Controller) EnqueueSteeredToView(view *state.SessionView, text string, images []llm.Content, fileRefs ...llm.FileAttachment) {
+func (t *Controller) EnqueueSteeredToView(view *state.SessionView, text string, images []llm.Content, fileRefs ...llm.FileAttachment) bool {
 	a := t.App
 	item := sessionops.NewQueueItem(text, images, fileRefs...)
 	item.Steered = true
 	view.Queue = delivery.InsertSteeredInSlice(view.Queue, item)
-	view.QueueOpGen++
-	opGen := view.QueueOpGen
+	if !t.acceptQueueInsert(view, item) {
+		return false
+	}
 	if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
 		a.RT.Agent.DeliveryBus().PushSteered(view.Id, item)
 	}
-	t.persistQueueItemWithGen(view, item, 0, opGen)
 	t.NotifyQueueChanged()
 	t.dispatchEngineSteerAsync(view, item)
+	return true
+}
+
+// 先登记内存项以便同步宿主回填元数据。拒收时只撤回本次插入，保留前序写入的有效代际。
+func (t *Controller) acceptQueueInsert(view *state.SessionView, item session.QueueItem) bool {
+	view.QueueOpGen++
+	if t.persistQueueItemWithGen(view, item, 0, view.QueueOpGen) {
+		return true
+	}
+	view.Queue = slices.DeleteFunc(view.Queue, func(cur session.QueueItem) bool { return cur.ID == item.ID })
+	view.QueueOpGen--
+	return false
 }
 
 // EnqueueToView 将消息追加到会话待发队列末尾并异步写盘。
@@ -52,7 +63,7 @@ func (t *Controller) enqueueToViewWithDelivery(
 	isHuman bool,
 	deliveryMeta *session.RecordDeliveryMeta,
 	fileRefs ...llm.FileAttachment,
-) {
+) bool {
 	item := sessionops.NewQueueItem(text, images, fileRefs...)
 	if deliveryMeta != nil {
 		cp := *deliveryMeta
@@ -62,10 +73,11 @@ func (t *Controller) enqueueToViewWithDelivery(
 		item.Origin = "background"
 	}
 	view.Queue = append(view.Queue, item)
-	view.QueueOpGen++
-	opGen := view.QueueOpGen
-	t.persistQueueItemWithGen(view, item, 0, opGen)
+	if !t.acceptQueueInsert(view, item) {
+		return false
+	}
 	t.NotifyQueueChanged()
+	return true
 }
 
 // PrependToQueue 在维护 [0, steeredCount) 全为 Steered 不变量的前提下将队列项放回最前可用位置。
@@ -108,19 +120,24 @@ func (t *Controller) PrependToQueue(view *state.SessionView, item session.QueueI
 // TakeQueueItem 从队列中弹出指定项并同步删除 DeliveryBus 与数据库记录。
 func (t *Controller) TakeQueueItem(view *state.SessionView, itemID string) (session.QueueItem, bool) {
 	a := t.App
-	for i := range view.Queue {
-		if view.Queue[i].ID == itemID {
-			picked := view.Queue[i]
-			view.Queue = append(view.Queue[:i], view.Queue[i+1:]...)
-			view.QueueOpGen++
-			opGen := view.QueueOpGen
-			if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
-				a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, itemID)
-			}
-			t.removeQueueItemForViewDB(view, itemID, opGen)
-			t.NotifyQueueChanged()
-			return picked, true
+	if view == nil || view.Disposed || a.SessionList.PendingDeletes[view.Id] {
+		return session.QueueItem{}, false
+	}
+	for i, picked := range view.Queue {
+		if picked.ID != itemID {
+			continue
 		}
+		next := slices.Delete(slices.Clone(view.Queue), i, i+1)
+		if !t.applyQueueEdit(view, next, "RemoveQueueItem", func(store *session.Store, sid string) error {
+			return store.RemoveQueueItem(context.Background(), sid, itemID)
+		}) {
+			return session.QueueItem{}, false
+		}
+		if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
+			a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, itemID)
+		}
+		t.NotifyQueueChanged()
+		return picked, true
 	}
 	return session.QueueItem{}, false
 }
@@ -146,7 +163,7 @@ func (t *Controller) EditQueueItem(view *state.SessionView, itemID string) {
 // MoveQueueItem 在允许区间内上下移动队列项顺序并持久化。
 func (t *Controller) MoveQueueItem(view *state.SessionView, itemID string, delta int) {
 	a := t.App
-	if delta == 0 || view == nil {
+	if delta == 0 || view == nil || view.Disposed || a.SessionList.PendingDeletes[view.Id] {
 		return
 	}
 	idx, minIdx, movable := delivery.CanMoveItemInSlice(view.Queue, itemID)
@@ -157,24 +174,17 @@ func (t *Controller) MoveQueueItem(view *state.SessionView, itemID string, delta
 	if target == idx {
 		return
 	}
-	moved := view.Queue[idx]
-	rest := append(append([]session.QueueItem(nil), view.Queue[:idx]...), view.Queue[idx+1:]...)
-	view.Queue = append(append(append([]session.QueueItem(nil), rest[:target]...), moved), rest[target:]...)
-	view.QueueOpGen++
-	opGen := view.QueueOpGen
-	if view.Id != "" && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
-		rt, store, sid := a.RT, a.RT.Data.Store, view.Id
-		// 主线程提交前采样待对账标记，避免后台 DBWriter 协程越界读取 *state.SessionView。
-		resyncHint := view.QueueNeedsResync
-		if !t.SubmitQueueDB(func() {
-			if err := store.MoveQueueItem(context.Background(), sid, itemID, delta); err != nil {
-				t.recoverQueueWriteFailure(rt, store, view, sid, "MoveQueueItem", opGen, true, err)
-				return
-			}
-			t.finishQueueWriteSuccess(rt, store, view, sid, "MoveQueueItem", opGen, resyncHint)
-		}) {
-			log.Printf("turnctl: drop MoveQueueItem session=%s item=%s delta=%d: queue db writer closed", sid, itemID, delta)
-		}
+	next := slices.Clone(view.Queue)
+	if idx < target {
+		copy(next[idx:target], view.Queue[idx+1:target+1])
+	} else {
+		copy(next[target+1:idx+1], view.Queue[target:idx])
+	}
+	next[target] = view.Queue[idx]
+	if !t.applyQueueEdit(view, next, "MoveQueueItem", func(store *session.Store, sid string) error {
+		return store.MoveQueueItem(context.Background(), sid, itemID, delta)
+	}) {
+		return
 	}
 	t.NotifyQueueChanged()
 }
@@ -182,7 +192,7 @@ func (t *Controller) MoveQueueItem(view *state.SessionView, itemID string, delta
 // PromoteQueueItemToSteer 将普通排队项提升为步骤边界插话；子会话或代管来源仅挪到插话段之后、普通项之前（steered=false）。
 func (t *Controller) PromoteQueueItemToSteer(view *state.SessionView, itemID string) {
 	a := t.App
-	if view == nil || view.Cancel == nil || itemID == "" {
+	if view == nil || view.Disposed || a.SessionList.PendingDeletes[view.Id] || view.Cancel == nil || itemID == "" {
 		return
 	}
 	allowSteer := true
@@ -199,9 +209,11 @@ func (t *Controller) PromoteQueueItemToSteer(view *state.SessionView, itemID str
 	if !ok {
 		return
 	}
-	view.Queue = next
-	view.QueueOpGen++
-	opGen := view.QueueOpGen
+	if !t.applyQueueEdit(view, next, "PromoteQueueItem", func(store *session.Store, sid string) error {
+		return store.PromoteQueueItem(context.Background(), sid, itemID, allowSteer)
+	}) {
+		return
+	}
 	a.ResetTranscriptToLatestForSession(view)
 	if allowSteer {
 		if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
@@ -209,30 +221,51 @@ func (t *Controller) PromoteQueueItemToSteer(view *state.SessionView, itemID str
 		}
 		sessionops.MarkHumanSteer(a.RT, view.Id)
 	}
-	if view.Id != "" && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
-		rt, store, sid, steer := a.RT, a.RT.Data.Store, view.Id, allowSteer
-		// 主线程提交前采样待对账标记，避免后台 DBWriter 协程越界读取 *state.SessionView。
-		resyncHint := view.QueueNeedsResync
-		if !t.SubmitQueueDB(func() {
-			if err := store.PromoteQueueItem(context.Background(), sid, itemID, steer); err != nil {
-				t.recoverQueueWriteFailure(rt, store, view, sid, "PromoteQueueItem", opGen, true, err)
-				return
-			}
-			t.finishQueueWriteSuccess(rt, store, view, sid, "PromoteQueueItem", opGen, resyncHint)
-		}) {
-			log.Printf("turnctl: drop PromoteQueueItem session=%s item=%s: queue db writer closed", sid, itemID)
-		}
-	}
 	t.NotifyQueueChanged()
 	if allowSteer {
 		t.dispatchEngineSteerAsync(view, promoted)
 	}
 }
 
+// UnsteerSessionQueue 将未消费的插话退回普通队列；持久化拒收时保留投递总线中的原始插话。
+func (t *Controller) UnsteerSessionQueue(view *state.SessionView, moveToTail bool) {
+	if view == nil {
+		return
+	}
+	var demoted, normal []session.QueueItem
+	for _, it := range view.Queue {
+		if it.Steered {
+			it.Steered = false
+			demoted = append(demoted, it)
+		} else {
+			normal = append(normal, it)
+		}
+	}
+	if len(demoted) > 0 {
+		var next []session.QueueItem
+		if moveToTail {
+			next = append(normal, demoted...)
+		} else {
+			next = append(demoted, normal...)
+		}
+		if !t.applyQueueEdit(view, next, "DemoteSteered", func(store *session.Store, sid string) error {
+			return store.DemoteSteered(context.Background(), sid, moveToTail)
+		}) {
+			return
+		}
+	}
+	if rt := t.App.RT; rt != nil && rt.Agent != nil && view.Id != "" {
+		rt.Agent.DeliveryBus().ClearSteered(view.Id)
+	}
+	if len(demoted) > 0 {
+		t.NotifyQueueChanged()
+	}
+}
+
 // SendQueueItemNow 立刻发出指定队列项：空闲时先确认本轮已启动再出队删库，运行中且未处于文件撤销锁定时才打断旧轮转入 PendingSendNow。
 func (t *Controller) SendQueueItemNow(view *state.SessionView, itemID string) {
 	a := t.App
-	if view == nil || view.Loading || view.Truncating || view.Compacting || view.PendingSendNow != nil {
+	if view == nil || view.Disposed || a.SessionList.PendingDeletes[view.Id] || view.Loading || view.Truncating || view.Compacting || view.PendingSendNow != nil {
 		return
 	}
 	model, ok := a.ModelForSession(view.Id)
@@ -252,7 +285,7 @@ func (t *Controller) SendQueueItemNow(view *state.SessionView, itemID string) {
 	picked := view.Queue[idx]
 	if view.Cancel != nil {
 		// 因为文件撤销锁定期间收尾续发会被拒启，所以此时不打断在途回合，保留原队列顺序。
-		if t.rejectIfUndoing() {
+		if t.rejectIfUndoing() || !t.RemoveQueueItemDB(view.Id, picked.ID) {
 			return
 		}
 		view.Queue = append(view.Queue[:idx], view.Queue[idx+1:]...)
@@ -261,7 +294,6 @@ func (t *Controller) SendQueueItemNow(view *state.SessionView, itemID string) {
 		if a.RT.Agent != nil && view.Id != "" {
 			a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, picked.ID)
 		}
-		t.RemoveQueueItemDB(view.Id, picked.ID)
 		sessionops.MarkHumanSteer(a.RT, view.Id)
 		cp := picked
 		view.PendingSendNow = &cp
@@ -269,28 +301,22 @@ func (t *Controller) SendQueueItemNow(view *state.SessionView, itemID string) {
 		t.NotifyQueueChanged()
 		return
 	}
-	if picked.Delivery != nil || picked.Origin == "background" || picked.Origin == "child" {
-		sessionops.MarkBackgroundWakeCause(a.RT, view.Id)
-	} else {
-		sessionops.MarkHumanTurnStart(a.RT, view.Id)
+	t.startQueuedTurn(view, picked, model)
+}
+
+// startQueuedTurn 供队首续发和手动立即发送共用，只有通过启动守卫才摘除对应的内存项。
+func (t *Controller) startQueuedTurn(view *state.SessionView, item session.QueueItem, model state.ComposerModel) bool {
+	meta := queuedTurnMeta(item)
+	meta.queueItemID = item.ID
+	if !t.startTurnCore(view, item.Text, item.Attachments, false, model, item.Delivery, meta, item.FileRefs...) || view.Cancel == nil {
+		return false
 	}
-	meta := turnLaunchMeta{origin: picked.Origin, fromPlugin: picked.FromPlugin}
-	if !t.startTurnCore(view, picked.Text, picked.Attachments, false, model, picked.Delivery, meta, picked.FileRefs...) {
-		return
+	sessionops.RemoveQueueItemMemory(view, item.ID)
+	if view.Id != "" {
+		t.App.RT.Agent.DeliveryBus().RemoveSteered(view.Id, item.ID)
 	}
-	// 因为本轮已通过启动守卫进入执行态，此时再弹出队列项并推进 QueueOpGen，防止旧写败快照复活已启动项。
-	if idx < len(view.Queue) && view.Queue[idx].ID == picked.ID {
-		view.Queue = append(view.Queue[:idx], view.Queue[idx+1:]...)
-		view.QueueOpGen++
-	} else if curIdx := slices.IndexFunc(view.Queue, func(it session.QueueItem) bool { return it.ID == picked.ID }); curIdx >= 0 {
-		view.Queue = append(view.Queue[:curIdx], view.Queue[curIdx+1:]...)
-		view.QueueOpGen++
-	}
-	if a.RT.Agent != nil && view.Id != "" {
-		a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, picked.ID)
-	}
-	t.RemoveQueueItemDB(view.Id, picked.ID)
 	t.NotifyQueueChanged()
+	return true
 }
 
 const engineSteerTimeout = 5 * time.Second

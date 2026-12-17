@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
@@ -52,6 +53,48 @@ func (s *Store) SetCWD(ctx context.Context, sessionID, cwd string) (Summary, err
 	})
 }
 
+// SetChatWorkspaceIfEmpty 仅在会话未归属项目且尚未绑定工作目录时，在写临界区内原子写入聊天工作区路径。
+// 若会话已归属项目、已有目录或目标目录为空白，则不执行 UPDATE 并返回当前摘要、false 与 nil；目标缺失与读写错误原样返回。
+func (s *Store) SetChatWorkspaceIfEmpty(ctx context.Context, sessionID, cwd string) (Summary, bool, error) {
+	trimmed := strings.TrimSpace(cwd)
+	return s.updateSummaryIf(ctx, sessionID, func(row *Summary) bool {
+		if trimmed == "" || strings.TrimSpace(row.ProjectID) != "" || strings.TrimSpace(row.CWD) != "" {
+			return false
+		}
+		row.CWD = trimmed
+		return true
+	})
+}
+
+// SetWorktreeCWD 在写锁内复核启动快照。恢复目录不能把移项、重新归档或手动换目录的会话迁回旧工作树。
+func (s *Store) SetWorktreeCWD(ctx context.Context, expected Summary, projectID, cwd string) (Summary, bool, error) {
+	if s == nil || expected.ID == "" {
+		return Summary{}, false, nil
+	}
+	cwd = strings.TrimSpace(cwd)
+	updated, changed, err := s.updateSummaryIf(ctx, expected.ID, func(row *Summary) bool {
+		if row.Archived || row.ProjectID != expected.ProjectID || row.CWD != expected.CWD || cwd == "" {
+			return false
+		}
+		if row.ProjectID == projectID && row.CWD == cwd {
+			return false
+		}
+		row.ProjectID = projectID
+		row.CWD = cwd
+		return true
+	})
+	if err != nil {
+		return Summary{}, false, err
+	}
+	if updated.Archived || updated.ProjectID != projectID || updated.CWD != cwd {
+		return Summary{}, false, context.Canceled
+	}
+	if !changed {
+		return Summary{}, false, nil
+	}
+	return updated, true, nil
+}
+
 // Rename 修改会话标题并记为手动命名，之后自动标题不再覆盖；不改变排序用的 updatedAt。
 func (s *Store) Rename(ctx context.Context, sessionID, title string) (Summary, error) {
 	trimmed := strings.TrimSpace(title)
@@ -88,11 +131,40 @@ func (s *Store) SetPinned(ctx context.Context, sessionID string, pinned bool) (S
 	})
 }
 
-// SetArchived 设置或取消会话归档；归档保留置顶标记，取消归档后回到置顶区。
-func (s *Store) SetArchived(ctx context.Context, sessionID string, archived bool) (Summary, error) {
-	return s.updateSummary(ctx, sessionID, func(summary *Summary) {
-		summary.Archived = archived
+// ArchiveChange 记录提交时的归档变化及应一起结清的直接子会话，供桌面与插件共用。
+type ArchiveChange struct {
+	Summary
+	WasArchived bool
+	ChildIDs    []string
+}
+
+// SetArchived 在同一写锁下核对原值、读取子会话并更新归档标记，保留置顶和更新时间。
+func (s *Store) SetArchived(ctx context.Context, sessionID string, archived bool) (ArchiveChange, error) {
+	var change ArchiveChange
+	err := s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
+		row, count, err := readSummaryOn(ctx, rw, sessionID)
+		if err != nil {
+			return err
+		}
+		row.MessageCount = count
+		change = ArchiveChange{Summary: row, WasArchived: row.Archived}
+		if row.Archived == archived {
+			return nil
+		}
+		if archived {
+			rows, err := rw.Query(ctx, "SELECT id FROM sessions WHERE parent_id = ? ORDER BY rowid", sessionID)
+			if err != nil {
+				return err
+			}
+			change.ChildIDs = scanSessionIDs(rows.Values)
+		}
+		change.Archived = archived
+		return writeSummaryOn(ctx, rw, sessionID, change.Summary)
 	})
+	if err != nil {
+		return ArchiveChange{}, err
+	}
+	return change, nil
 }
 
 // SetUnread 设置或清除手动未读标记；不改变 updatedAt。
@@ -135,15 +207,23 @@ func (s *Store) SetHarnessID(ctx context.Context, sessionID, harnessID string) (
 	return s.updateSummary(ctx, sessionID, func(summary *Summary) { summary.HarnessID = strings.TrimSpace(harnessID) })
 }
 
+// DeleteOrphan 用于尚未受理的会话创建补偿，原请求取消后仍给删库一次有界完成的机会。
+func (s *Store) DeleteOrphan(ctx context.Context, sessionID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.Delete(cleanup, sessionID)
+}
+
 // Delete 永久删除单个会话及其全部消息、草稿与队列记录（由外键 ON DELETE CASCADE 级联清理，但保留 spend 账本）。
 func (s *Store) Delete(ctx context.Context, sessionID string) error {
 	err := s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
-		if s.drafts != nil {
-			s.drafts.dropMem(sessionID)
-		}
 		if _, err := rw.Execute(ctx, "DELETE FROM sessions WHERE id = ?", sessionID); err != nil {
 			return locales.Wrap(locales.SessionErrDelete(sessionID, err.Error()), err)
 		}
+		s.recordDeletion([]string{sessionID})
 		sqlitedb.ReclaimAfterDelete(ctx, rw, s.path)
 		return nil
 	})
@@ -152,6 +232,24 @@ func (s *Store) Delete(ctx context.Context, sessionID string) error {
 	}
 	s.fireDeleted(sessionID)
 	return nil
+}
+
+// WithSessionCWDs 在串行写入边界内核对全部存活会话的目录引用与回收操作，避免分叉在检查和回收之间继承目录。
+// 回调不得重入 Store。损坏的摘要无法证明目录闲置，直接返回错误。
+func (s *Store) WithSessionCWDs(ctx context.Context, cleanup func([]string) error) error {
+	return s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
+		rows, err := rw.Query(ctx, "SELECT DISTINCT json_extract(summary, '$.cwd') FROM sessions")
+		if err != nil {
+			return err
+		}
+		var dirs []string
+		for _, cols := range rows.Values {
+			if cwd := sqlitedb.RowOf(cols).String(0); cwd != "" {
+				dirs = append(dirs, cwd)
+			}
+		}
+		return cleanup(dirs)
+	})
 }
 
 // DeleteTree 在单写锁单事务内收集 rootID 及其全部直接子会话并级联删除，
@@ -175,11 +273,6 @@ func (s *Store) DeleteTree(ctx context.Context, rootID string) ([]string, error)
 		if len(ids) == 0 {
 			return nil
 		}
-		if s.drafts != nil {
-			for _, id := range ids {
-				s.drafts.dropMem(id)
-			}
-		}
 		stmts := make([]sqlitedb.Statement, 0, len(ids))
 		for i := len(ids) - 1; i >= 0; i-- {
 			stmts = append(stmts, sqlitedb.Statement{
@@ -190,6 +283,7 @@ func (s *Store) DeleteTree(ctx context.Context, rootID string) ([]string, error)
 		if _, err := rw.Transaction(ctx, stmts); err != nil {
 			return locales.Wrap(locales.SessionErrDelete(rid, err.Error()), err)
 		}
+		s.recordDeletion(ids)
 		sqlitedb.ReclaimAfterDelete(ctx, rw, s.path)
 		return nil
 	})
@@ -318,11 +412,6 @@ func (s *Store) deleteSessionsWithChildrenOn(ctx context.Context, rw *sqlitedb.D
 		}
 	}
 	ordered := append(children, all...)
-	if s.drafts != nil {
-		for _, id := range ordered {
-			s.drafts.dropMem(id)
-		}
-	}
 	stmts := make([]sqlitedb.Statement, len(ordered))
 	for i, id := range ordered {
 		stmts[i] = sqlitedb.Statement{SQL: "DELETE FROM sessions WHERE id = ?", Args: []any{id}}
@@ -330,8 +419,25 @@ func (s *Store) deleteSessionsWithChildrenOn(ctx context.Context, rw *sqlitedb.D
 	if _, err := rw.Transaction(ctx, stmts); err != nil {
 		return nil, err
 	}
+	s.recordDeletion(ordered)
 	sqlitedb.ReclaimAfterDelete(ctx, rw, s.path)
 	return ordered, nil
+}
+
+// DeleteRevision 供异步列表在发布前判断快照是否跨过了删除提交（包括后台创建补偿）。
+func (s *Store) DeleteRevision() uint64 {
+	return s.deleteRevision.Load()
+}
+
+// 只在事务提交后使旧列表失效并清除草稿，回滚时保留定时刷盘和重试所需的内存增量。
+func (s *Store) recordDeletion(ids []string) {
+	s.deleteRevision.Add(1)
+	if s.drafts == nil {
+		return
+	}
+	for _, id := range ids {
+		s.drafts.dropMem(id)
+	}
 }
 
 // PurgePreview 描述按时间范围清理将命中的顶层会话与连带子会话列表。

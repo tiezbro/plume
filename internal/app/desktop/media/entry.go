@@ -15,7 +15,7 @@ type view struct {
 	composer             *state.ComposerUIState
 	dataDir              string
 	draft                *state.SessionView
-	views                map[string]*state.SessionView
+	views                func() map[string]*state.SessionView
 	currentSessionCWD    func() string
 	currentProject       func() *project.Project
 	currentView          func() *state.SessionView
@@ -33,7 +33,7 @@ func newView(a *state.App) *view {
 		composer:             &a.Composer,
 		dataDir:              a.DataDir,
 		draft:                a.Draft,
-		views:                a.Views,
+		views:                func() map[string]*state.SessionView { return a.Views },
 		currentSessionCWD:    a.CurrentSessionCWD,
 		currentProject:       func() *project.Project { return a.ProjectForSession(a.CurrentID) },
 		currentView:          a.CurrentView,

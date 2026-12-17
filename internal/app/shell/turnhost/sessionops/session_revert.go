@@ -192,18 +192,30 @@ func TruncateForResend(a *state.App, view *state.SessionView, seq int, success f
 	truncateHistory(a, view, seq, historyEdit{afterCommit: success, failureMessage: locales.AppHistoryUpdateFailedToast})
 }
 
-// ApplyTruncatedHistory 在主线程合并截断实际改变的字段，保留等待期间的新标题、模型及侧栏属性。
-func ApplyTruncatedHistory(a *state.App, view *state.SessionView, updated session.Summary, ctxRec session.ContextRecord) {
-	view.CompactionRuns = ctxRec.Runs
-	view.ContextEstimate = ctxRec.Estimate
-	view.LastStop = updated.Stop
-	for i := range a.Sessions {
-		row := &a.Sessions[i]
-		if row.ID == updated.ID {
-			row.MessageCount, row.Stop, row.UpdatedAt = updated.MessageCount, updated.Stop, updated.UpdatedAt
-			break
-		}
+func cloneTurnStop(stop *session.TurnStop) *session.TurnStop {
+	if stop == nil {
+		return nil
 	}
+	cp := *stop
+	return &cp
+}
+
+// ApplyTruncatedHistory 在主线程合并截断实际改变的字段，保留等待期间的新标题、模型及侧栏属性，
+// 并为视图 LastStop 与摘要 Stop 各自建立独立值拷贝，避免共享内部指针。
+func ApplyTruncatedHistory(a *state.App, view *state.SessionView, updated session.Summary, ctxRec session.ContextRecord) {
+	if view != nil {
+		view.CompactionRuns = ctxRec.Runs
+		view.ContextEstimate = ctxRec.Estimate
+		view.LastStop = cloneTurnStop(updated.Stop)
+	}
+	if a == nil {
+		return
+	}
+	a.PatchSessionSummary(updated.ID, func(row *session.Summary) {
+		row.MessageCount = updated.MessageCount
+		row.Stop = cloneTurnStop(updated.Stop)
+		row.UpdatedAt = updated.UpdatedAt
+	})
 }
 
 // historyEdit 区分普通撤回、立即重试和切模型重发各自的回滚与提交动作。

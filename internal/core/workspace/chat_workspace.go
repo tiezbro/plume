@@ -225,6 +225,28 @@ func InspectChatWorkspace(dir string) ChatWorkspaceInfo {
 	return out
 }
 
+// RemoveUnusedChatWorkspace 只对已确认的目录递归清理。默认路径用单次 Remove 保证检查后新增的文件仍受保护。
+func RemoveUnusedChatWorkspace(configuredRoot, dataDir, dir string, confirmed bool) error {
+	if confirmed {
+		return RemoveChatWorkspace(configuredRoot, dataDir, dir)
+	}
+	if matchingChatWorkspaceRootStrict(configuredRoot, dataDir, dir) == "" {
+		return ErrChatWorkspaceSymlinkEscape
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) > 0 {
+		return err
+	}
+	return os.Remove(dir)
+}
+
 // RemoveChatWorkspace 安全删除聊天工作区目录；仅允许删除合法聊天工作区子目录，且遇到符号链接仅删链接自身绝不穿透。
 func RemoveChatWorkspace(configuredRoot, dataDir, dir string) error {
 	clean := filepath.Clean(strings.TrimSpace(dir))

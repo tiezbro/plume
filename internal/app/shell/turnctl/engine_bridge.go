@@ -390,7 +390,7 @@ func (t *Controller) ApplyEngineSessionTitle(
 		}
 		if notify != nil {
 			notify(func() {
-				if view != nil && (view.Disposed || (a.Views != nil && a.Views[sid] != view)) {
+				if view != nil && (view.Disposed || a.Views[sid] != view) {
 					return
 				}
 				sidebarsess.ApplyAutoTitle(a, updated)

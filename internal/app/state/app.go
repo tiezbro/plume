@@ -50,8 +50,9 @@ type App struct {
 	ProjectModelOverrideFor          func(cwd string) ProjectModelOverride
 	ModelIdx                         int
 
-	// 会话列表、视图缓存与导航历史
+	// 会话摘要、正式视图登记、草稿归属和导航历史由 session_collections.go 在主线程统一变更。
 	Sessions              []session.Summary
+	sessionListRevision   uint64
 	Projects              []project.Project
 	Views                 map[string]*SessionView
 	Draft                 *SessionView
@@ -118,6 +119,7 @@ type HostBridgeState struct {
 	FocusMainWindow, MinimizeMainWindow        func()
 	ToggleMaximizeMainWindow, CloseMainWindow  func()
 	RefreshTray                                func()
+	ReloadSessions                             func()
 	OpenAtLogin                                func() bool
 	SetOpenAtLogin                             func(bool) error
 	ChosenLocale                               func() string

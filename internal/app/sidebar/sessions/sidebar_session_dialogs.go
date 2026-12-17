@@ -182,6 +182,24 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 			a.clearSessionConfirmTarget(win)
 			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		}
+		confirm := func(includeDescendants bool) {
+			approvedDir := ""
+			if st.DeleteChatWorkspace {
+				approvedDir = st.ChatWorkspacePath
+			}
+			paneID := win.Confirms.TargetPaneID
+			closeDialog()
+			if sum, ok := a.findSession(sessionID); ok && approvedDir != "" && (sum.ProjectID != "" || sum.CWD != approvedDir) {
+				a.openSessionDeleteConfirmFor(sum, paneID)
+				return
+			}
+			if includeDescendants {
+				for _, cid := range descendants {
+					a.deleteSession(cid, "")
+				}
+			}
+			a.deleteSession(sessionID, approvedDir)
+		}
 		hasActiveWT := a.host.Worktree != nil && a.host.Worktree.HasActiveWorktree(sessionID)
 		hasChatWSPath := false
 		if a.isChatWorkspacePath != nil {
@@ -243,20 +261,12 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 					}).AutoFocus()
 					if len(descendants) == 0 {
 						kit.DialogActionButton("delete-confirm", locales.CommonDelete, kit.DialogToneDanger, false, func() {
-							removeWS := st.DeleteChatWorkspace
-							closeDialog()
-							if st.HasChatWorkspace || st.HasWorktree {
-								a.deleteSessionWithOptions(sessionID, removeWS)
-							} else {
-								a.deleteSession(sessionID)
-							}
+							confirm(false)
 						})
 						return
 					}
 					kit.DialogActionButton("delete-confirm", locales.SessionDeleteOnlyThis, kit.DialogToneSecondary, false, func() {
-						removeWS := st.DeleteChatWorkspace
-						closeDialog()
-						a.deleteSessionWithOptions(sessionID, removeWS)
+						confirm(false)
 					})
 					kit.DialogActionButton(
 						"delete-with-children",
@@ -264,12 +274,7 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 						kit.DialogToneDanger,
 						false,
 						func() {
-							removeWS := st.DeleteChatWorkspace
-							closeDialog()
-							for _, cid := range descendants {
-								a.deleteSessionWithOptions(cid, removeWS)
-							}
-							a.deleteSessionWithOptions(sessionID, removeWS)
+							confirm(true)
 						},
 					)
 				})

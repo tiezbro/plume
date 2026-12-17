@@ -17,6 +17,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 )
 
@@ -49,14 +50,18 @@ func TestChatWorkspaceUIPanelPromoteDeleteGuardAndSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(chatDir, "fibonacci.py"), []byte("print(55)\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.store.SetCWD(context.Background(), s.ID, chatDir); err != nil {
-		t.Fatal(err)
-	}
-	for i := range h.app.Sessions {
-		if h.app.Sessions[i].ID == s.ID {
-			h.app.Sessions[i].CWD = chatDir
+	setWorkspace := func(id, dir string) session.Summary {
+		t.Helper()
+		row, err := h.store.SetCWD(context.Background(), id, dir)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if !h.app.PatchSessionSummary(id, func(cur *session.Summary) { cur.CWD = row.CWD }) {
+			t.Fatal("待设目录的会话缺失")
+		}
+		return row
 	}
+	setWorkspace(s.ID, chatDir)
 	h.app.sessions.OpenSession(s.ID)
 	h.settle()
 
@@ -127,12 +132,7 @@ func TestChatWorkspaceUIPanelPromoteDeleteGuardAndSettings(t *testing.T) {
 	if err := os.WriteFile(keepFile, []byte("ok\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sKeep.CWD = keepDir
-	for i := range h.app.Sessions {
-		if h.app.Sessions[i].ID == sKeep.ID {
-			h.app.Sessions[i].CWD = keepDir
-		}
-	}
+	sKeep = setWorkspace(sKeep.ID, keepDir)
 	sidebarsess.OpenSessionDeleteConfirm(&h.app.App, &h.app.sidebar.sessions, sKeep)
 	h.applyUntil("删除非空散聊后台扫描临时工作区完成", func() bool {
 		return h.app.SessionList.ConfirmDelete != nil && !h.app.SessionList.ConfirmDelete.Probing
@@ -162,12 +162,7 @@ func TestChatWorkspaceUIPanelPromoteDeleteGuardAndSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(purgeDir, "tmp.py"), []byte("tmp\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sPurge.CWD = purgeDir
-	for i := range h.app.Sessions {
-		if h.app.Sessions[i].ID == sPurge.ID {
-			h.app.Sessions[i].CWD = purgeDir
-		}
-	}
+	sPurge = setWorkspace(sPurge.ID, purgeDir)
 	sidebarsess.OpenSessionDeleteConfirm(&h.app.App, &h.app.sidebar.sessions, sPurge)
 	h.applyUntil("一并清理散聊后台扫描临时工作区完成", func() bool {
 		return h.app.SessionList.ConfirmDelete != nil && !h.app.SessionList.ConfirmDelete.Probing

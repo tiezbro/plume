@@ -421,8 +421,7 @@ func (h *Host) NewSpawnSessionViewDeps(v pluginsurface.View) viewsspawn.Deps {
 
 // NewSideChatViewDeps 为 V09–V11 plume.side-chat 原生视图构造宿主依赖。
 func (h *Host) NewSideChatViewDeps(v pluginsurface.View) viewssidechat.Deps {
-	ensureView := func(sid string) { _ = h.EnsureSessionViewOnUI(sid) }
-	buildChild, addQuote := turnhost.CollabSideChatChildPair(h.app, h.transcript, v, ensureView)
+	buildChild, addQuote := turnhost.CollabSideChatChildPair(h.app, h.transcript, v)
 	return viewssidechat.Deps{
 		ModelPicker:   h.SideChatModelPicker(v),
 		BuildChild:    buildChild,
@@ -432,10 +431,9 @@ func (h *Host) NewSideChatViewDeps(v pluginsurface.View) viewssidechat.Deps {
 
 // NewSubagentsViewDeps 为 V12–V14 及 V13b plume.subagents 原生视图构造宿主依赖。
 func (h *Host) NewSubagentsViewDeps(v pluginsurface.View, onChildOverlayChange func(bool)) viewssubagents.Deps {
-	ensureView := func(sid string) { _ = h.EnsureSessionViewOnUI(sid) }
 	return viewssubagents.Deps{
 		ModelPicker:          h.SubagentsModelPicker(v),
-		BuildChild:           turnhost.CollabSubagentChildBuilder(h.app, h.transcript, v, ensureView),
+		BuildChild:           turnhost.CollabSubagentChildBuilder(h.app, h.transcript, v),
 		EngineMeta:           h.EngineMeta,
 		DraftInParent:        h.DraftInParentFunc(v),
 		BoundTaskID:          func(tabID int) string { return h.subagentTabs.BoundTaskID(tabID) },

@@ -84,12 +84,7 @@ func newView(a *state.App, h *Host) *view {
 		findSession: a.FindSession,
 		sessionCWD:  a.SessionCWD,
 		applySessionModelChange: func(id string, change session.ModelChange) {
-			for i := range a.Sessions {
-				if a.Sessions[i].ID == id {
-					change.Apply(&a.Sessions[i])
-					break
-				}
-			}
+			a.PatchSessionSummary(id, change.Apply)
 		},
 		explicitSessionModelID:      a.ExplicitSessionModelIDFor,
 		modelIndexByID:              a.ModelIndexByID,

@@ -369,7 +369,7 @@ func (t *Controller) OnBackgroundNoticesReady(sessionID string) {
 	}
 	a := t.App
 	bus := a.RT.Agent.DeliveryBus()
-	if bus.PendingBackgroundNoticeCount(sid) == 0 {
+	if a.SessionList.PendingDeletes[sid] || bus.PendingBackgroundNoticeCount(sid) == 0 {
 		return
 	}
 	if summary, found := a.FindSession(sid); found && summary.Archived {
@@ -412,8 +412,7 @@ func (t *Controller) OnBackgroundNoticesReady(sessionID string) {
 	if strings.TrimSpace(body) == "" {
 		return
 	}
-	t.DeliverBackgroundBatchToView(v, body, meta)
-	if v.Cancel == nil {
+	if !t.DeliverBackgroundBatchToView(v, body, meta) || v.Cancel == nil {
 		bus.RestoreBackgroundNotices(sid, notices)
 	}
 }
@@ -447,13 +446,20 @@ func (t *Controller) DeliverBackgroundMessageToView(view *state.SessionView, pay
 	t.DeliverBackgroundBatchToView(view, payload, nil)
 }
 
-// DeliverBackgroundBatchToView 向目标会话投递携带可选结构化投递元数据（如子智能体回报）的后台消息。
-func (t *Controller) DeliverBackgroundBatchToView(view *state.SessionView, payload string, deliveryMeta *session.RecordDeliveryMeta) {
-	if view == nil {
-		return
+// DeliverBackgroundBatchToView 向目标会话投递携带可选结构化投递元数据（如子智能体回报）的后台消息，返回真实受理结果。
+func (t *Controller) DeliverBackgroundBatchToView(view *state.SessionView, payload string, deliveryMeta *session.RecordDeliveryMeta) bool {
+	if t == nil || t.App == nil || view == nil || view.Disposed {
+		return false
 	}
-	sessionops.MarkBackgroundWakeCause(t.App.RT, view.Id)
-	t.sendMessageToViewWithDeliveryCore(view, false, payload, nil, nil, commands.DeliveryFollowUp, false, false, deliveryMeta)
+	return t.sendMessageToViewWithDeliveryCore(view, false, payload, nil, nil, commands.DeliveryFollowUp, false, false, deliveryMeta)
+}
+
+func queuedTurnMeta(item session.QueueItem) turnLaunchMeta {
+	meta := turnLaunchMeta{origin: item.Origin, fromPlugin: item.FromPlugin, cause: delivery.CauseHuman}
+	if item.Origin == "child" || item.Origin == "background" || item.Delivery != nil {
+		meta.cause = delivery.CauseReport
+	}
+	return meta
 }
 
 // PumpIdleQueueHead 在目标会话空闲时按 FIFO 队首顺序消费下一项排队任务（不抢占队首、不将子会话交办误记为人类触发，且在 StartTurn 拒启时不丢弃队列项）。
@@ -467,26 +473,9 @@ func (t *Controller) PumpIdleQueueHead(view *state.SessionView) (string, bool) {
 		return "", false
 	}
 	next := view.Queue[0]
-	if next.Origin == "child" || next.Origin == "background" || next.Delivery != nil {
-		sessionops.MarkBackgroundWakeCause(a.RT, view.Id)
-	} else {
-		sessionops.MarkHumanTurnStart(a.RT, view.Id)
-	}
-	meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin}
-	if !t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...) || view.Cancel == nil {
+	if !t.startQueuedTurn(view, next, model) {
 		return "", false
 	}
-	if len(view.Queue) > 0 && view.Queue[0].ID == next.ID {
-		view.Queue = view.Queue[1:]
-		// 因为队首项已弹出并启动执行，所以推进 QueueOpGen 使前序在途写败回调失效，防止旧快照复活已启动项。
-		view.QueueOpGen++
-	}
-	if a.RT.Agent != nil && view.Id != "" {
-		a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, next.ID)
-	}
-	// 出队项已进入执行态，删库走 RemoveQueueItemDB（不回写权威快照），避免删库失败反将运行中条目复活回队列。
-	t.RemoveQueueItemDB(view.Id, next.ID)
-	t.NotifyQueueChanged()
 	return next.ID, true
 }
 
@@ -540,26 +529,22 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 		if !allowCreateDraft {
 			return false
 		}
-		view = &state.SessionView{
-			GroupExpanded: map[string]bool{},
-			QnavHovered:   -1,
+		view = a.CreateDraftView()
+		if view == nil {
+			return false
 		}
-		a.Draft = view
 		a.Composer.ComposerArriveAt = time.Now()
 		a.Composer.ComposerFlightPending = true
 		createdDraft = true
 	}
 	rollbackDraft := func() {
-		if !createdDraft {
+		if !createdDraft || !a.DetachDraftView(view) {
 			return
-		}
-		if a.Draft == view {
-			a.Draft = nil
 		}
 		a.Composer.ComposerArriveAt = prevArriveAt
 		a.Composer.ComposerFlightPending = prevFlight
 	}
-	if view.Loading || view.Truncating {
+	if view.Disposed || view.Loading || view.Truncating || a.SessionList.PendingDeletes[view.Id] {
 		rollbackDraft()
 		return false
 	}
@@ -574,46 +559,30 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 
 	if view.Cancel != nil {
 		if !later && deliver != commands.DeliveryFollowUp {
+			if !t.EnqueueSteeredToView(view, outText, images, fileRefs...) {
+				return false
+			}
 			if isHuman {
 				sessionops.MarkHumanSteer(a.RT, targetSessionID)
 			}
-			t.EnqueueSteeredToView(view, outText, images, fileRefs...)
 			return true
 		}
-		t.enqueueToViewWithDelivery(view, outText, images, isHuman, deliveryMeta, fileRefs...)
-		return true
+		return t.enqueueToViewWithDelivery(view, outText, images, isHuman, deliveryMeta, fileRefs...)
 	}
-
 	if len(view.Queue) > 0 && (deliver != commands.DeliverySteer || later) {
-		t.enqueueToViewWithDelivery(view, outText, images, isHuman, deliveryMeta, fileRefs...)
-		next := view.Queue[0]
-		if next.Origin == "child" || next.Origin == "background" || next.Delivery != nil {
-			sessionops.MarkBackgroundWakeCause(a.RT, view.Id)
-		} else if isHuman {
-			sessionops.MarkHumanTurnStart(a.RT, targetSessionID)
+		if !t.enqueueToViewWithDelivery(view, outText, images, isHuman, deliveryMeta, fileRefs...) {
+			return false
 		}
-		meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin}
-		// 因为新消息已成功排到队尾，所以先确认队首真正启动再移除并删库，拒启时保留原队首与完整队列顺序。
-		if t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...) {
-			if len(view.Queue) > 0 && view.Queue[0].ID == next.ID {
-				view.Queue = view.Queue[1:]
-				// 因为队首项已弹出并进入执行态，所以推进 QueueOpGen，防止上方入队或更早在途写败回读复活正在执行的队首项。
-				view.QueueOpGen++
-			}
-			if a.RT.Agent != nil && view.Id != "" {
-				a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, next.ID)
-			}
-			// 出队项已进入执行态，删库走 RemoveQueueItemDB（不回写权威快照），避免删库失败复活运行中条目。
-			t.RemoveQueueItemDB(view.Id, next.ID)
-			t.NotifyQueueChanged()
-		}
+		// 新项已入队，队首拒启时由原队列保留顺序。
+		t.PumpIdleQueueHead(view)
 		return true
 	}
 
+	meta := turnLaunchMeta{cause: delivery.CauseReport}
 	if isHuman {
-		sessionops.MarkHumanTurnStart(a.RT, targetSessionID)
+		meta.cause = delivery.CauseHuman
 	}
-	if !t.startTurnCore(view, outText, images, false, model, deliveryMeta, turnLaunchMeta{}, fileRefs...) {
+	if !t.startTurnCore(view, outText, images, false, model, deliveryMeta, meta, fileRefs...) {
 		rollbackDraft()
 		if isHuman {
 			t.restoreRejectedHumanDraftIfEmpty(targetSessionID, rawText, atts, quotes)

@@ -3,7 +3,9 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 
 	s "github.com/egoist/mygo/style"
@@ -13,6 +15,7 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
@@ -198,7 +201,7 @@ func (a *view) collectDirectTreeIDs(rootID string) []string {
 	}
 	ids := []string{rootID}
 	seen := map[string]bool{rootID: true}
-	for _, sum := range *a.sessions {
+	for _, sum := range a.sessions() {
 		if sum.ID == "" || seen[sum.ID] {
 			continue
 		}
@@ -228,18 +231,12 @@ func (a *view) removeDeletedSessions(ids []string, removed map[string]bool) {
 	a.host.clearMutationGens(ids)
 	a.dismissSidebarHoverCard()
 	a.removeCollapsedThread(ids...)
-	a.pruneDeletedHistory(removed)
-	filtered := (*a.sessions)[:0]
-	for _, sum := range *a.sessions {
-		if !removed[sum.ID] {
-			filtered = append(filtered, sum)
-		}
-	}
-	*a.sessions = filtered
+	a.removeHistorySessions(removed)
+	a.removeSummaries(removed)
 }
 
 // applyArchivedLocalForIDs 对归档树中的每个会话结清协作投递/未读来信并广播归档事件，绝不取消活跃轮次。
-func (a *view) applyArchivedLocalForIDs(ids []string, wasArchived bool) map[string]bool {
+func (a *view) applyArchivedLocalForIDs(ids []string, wasArchived bool) {
 	notified := make(map[string]bool, len(ids))
 	for _, cid := range ids {
 		if cid == "" || notified[cid] {
@@ -251,105 +248,144 @@ func (a *view) applyArchivedLocalForIDs(ids []string, wasArchived bool) map[stri
 		}
 		a.notifySessionArchivedOrDeleted(cid, false, wasArchived)
 	}
-	return notified
 }
 
-// persistArchiveWithChildrenAsync 异步持久化归档状态，并补齐仅存在于数据库中的直接子会话来信结清与归档事件。
-func (a *view) persistArchiveWithChildrenAsync(id string, archived, wasArchived bool, notified map[string]bool, gen uint64) {
-	rt, store := a.rt, a.rt.Data.Store
-	run := func(async bool) {
-		var extraChildren []string
-		if archived && !wasArchived {
-			if listed, lErr := store.ListWithChildren(context.Background(), id); lErr == nil {
-				for _, item := range listed {
-					if !notified[item.ID] {
-						rt.OnSessionArchived(item.ID)
-						extraChildren = append(extraChildren, item.ID)
-					}
-				}
-			}
-		}
-		updated, err := store.SetArchived(context.Background(), id, archived)
-		apply := func() {
-			if a.host.archivedGen[id] != gen {
-				return
-			}
-			if err != nil {
-				*a.errorText = err.Error()
-				if a.host.ReloadSessions != nil {
-					a.host.ReloadSessions()
-				}
-				return
-			}
-			a.patchSessionSummary(updated.ID, func(cur *session.Summary) { cur.Archived = updated.Archived })
-			for _, cid := range extraChildren {
-				a.notifySessionArchivedOrDeleted(cid, false, false)
-			}
-		}
-		if async {
-			rt.Dispatch(apply)
-			return
-		}
-		apply()
-	}
-	if !rt.HasDispatch() {
-		run(false)
+// deleteSession 只接收本次明确勾选的目录。子项、默认删除或执行期间出现的新目录均无递归删除授权。
+func (a *view) deleteSession(id, approvedDir string) {
+	ids := a.collectDirectTreeIDs(id)
+	if len(ids) == 0 || a.sessionList.PendingDeletes[id] {
 		return
 	}
-	a.submitSessionDBWrite(func() { run(true) })
+	dirs := make(map[string]string)
+	for _, sid := range ids {
+		if sum, ok := a.findSession(sid); ok && sum.ProjectID == "" && a.isChatWorkspacePath(sum.CWD) {
+			dirs[sid] = sum.CWD
+		}
+	}
+	if approvedDir != "" && dirs[id] != approvedDir {
+		if sum, ok := a.findSession(id); ok {
+			a.openSessionDeleteConfirm(sum)
+		}
+		return
+	}
+	spec := deleteWorkspaceSpec{dirs: dirs, approvedDir: approvedDir, root: a.prefs.ChatWorkspaceRoot, dataDir: a.dataDir()}
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
+		a.cleanupDeletedSessions(ids, nil)
+		if a.host.ForgetSessionScratchAsync != nil {
+			a.host.ForgetSessionScratchAsync(ids...)
+		}
+		var kept []string
+		for _, row := range a.sessions() {
+			kept = append(kept, row.CWD)
+		}
+		if err := spec.cleanup(ids, kept); err != nil {
+			a.reportSessionWriteErr(err.Error(), false, kit.DomainOverlays)
+		}
+		return
+	}
+	a.deleteSessionTreeAsync(id, ids, spec)
 }
 
-// deleteSessionTreeAsync 异步查询全部直接子会话、先结清协作运行态再调用 Store.DeleteTree 并清理全部临时目录。
-func (a *view) deleteSessionTreeAsync(id string, initialIDs []string) {
+type deleteWorkspaceSpec struct {
+	dirs          map[string]string
+	approvedDir   string
+	root, dataDir string
+}
+
+func (spec deleteWorkspaceSpec) cleanup(deleted, kept []string) error {
+	var failures []error
+	for _, sid := range deleted {
+		dir := spec.dirs[sid]
+		if dir == "" || slices.ContainsFunc(kept, func(cwd string) bool { return workspace.WithinOrIs(dir, cwd) }) {
+			continue
+		}
+		if err := workspace.RemoveUnusedChatWorkspace(spec.root, spec.dataDir, dir, dir == spec.approvedDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// deleteSessionTreeAsync 受理后仅隐藏行、停轮并阻止新投递。删库提交后才释放视图、草稿、工作树及协作资源。
+func (a *view) deleteSessionTreeAsync(id string, ids []string, spec deleteWorkspaceSpec) {
 	rt, store := a.rt, a.rt.Data.Store
-	run := func(async bool) {
-		cleaned := make(map[string]bool, len(initialIDs))
-		for _, sessionID := range initialIDs {
-			cleaned[sessionID] = true
+	var cleanupErr error
+	if a.sessionList.PendingDeletes == nil {
+		a.sessionList.PendingDeletes = make(map[string]bool)
+	}
+	for _, sid := range ids {
+		a.sessionList.PendingDeletes[sid] = true
+	}
+	clearPending := func() {
+		for _, sid := range ids {
+			delete(a.sessionList.PendingDeletes, sid)
 		}
-		settled := map[string]bool{}
-		if listed, lErr := store.ListWithChildren(context.Background(), id); lErr == nil {
-			for _, item := range listed {
-				if !cleaned[item.ID] {
-					rt.OnSessionDeleted(item.ID)
-					settled[item.ID] = true
-				}
-			}
-		}
-		deletedIDs, err := store.DeleteTree(context.Background(), id)
-		apply := func() {
-			if err != nil {
-				*a.errorText = err.Error()
-				if a.host.ReloadSessions != nil {
-					a.host.ReloadSessions()
-				}
-				return
-			}
-			var extra []string
-			for _, cid := range deletedIDs {
-				if !cleaned[cid] {
-					extra = append(extra, cid)
-				}
-			}
-			if len(extra) > 0 {
-				a.cleanupDeletedSessions(extra, settled)
-			}
-			if a.host.ForgetSessionScratchAsync != nil {
-				a.host.ForgetSessionScratchAsync(append(initialIDs, extra...)...)
-			}
-			if a.host.GarbageCollectMediaAsync != nil {
-				a.host.GarbageCollectMediaAsync()
-			}
-		}
-		if async {
-			rt.Dispatch(apply)
+		a.sessionList.GroupsCache.Valid = false
+	}
+	finish := func(deleted []string, deleteErr error) {
+		clearPending()
+		if deleteErr != nil {
+			a.reportSessionWriteErr(deleteErr.Error(), true, kit.DomainSidebar, kit.DomainOverlays)
 			return
 		}
-		apply()
+		a.finishDeletedTree(ids, deleted)
+		if cleanupErr != nil {
+			a.reportSessionWriteErr(cleanupErr.Error(), false, kit.DomainOverlays)
+		}
 	}
-	if !rt.HasDispatch() {
-		run(false)
+	accepted := state.SubmitSessionWrite(rt, func() ([]string, error) {
+		ctx := context.Background()
+		deleted, deleteErr := store.DeleteTree(ctx, id)
+		if deleteErr == nil && len(deleted) > 0 && len(spec.dirs) > 0 {
+			cleanupErr = store.WithSessionCWDs(ctx, func(kept []string) error { return spec.cleanup(deleted, kept) })
+		}
+		return deleted, deleteErr
+	}, finish)
+	if !accepted {
+		clearPending()
+		a.reportSessionWriteErr(context.Canceled.Error(), false, kit.DomainOverlays)
 		return
 	}
-	rt.Spawn(func() { run(true) })
+	if !a.sessionList.PendingDeletes[id] {
+		return
+	}
+	for _, sid := range ids {
+		if v := a.views()[sid]; v != nil && v.Cancel != nil {
+			v.Cancel()
+		}
+	}
+	a.sessionList.GroupsCache.Valid = false
+	a.signals.Notify(kit.DomainSidebar, kit.DomainComposer)
+}
+
+func (a *view) finishDeletedTree(ids, deleted []string) {
+	var known, extra []string
+	settled := map[string]bool{}
+	for _, sid := range deleted {
+		if slices.Contains(ids, sid) {
+			known = append(known, sid)
+			continue
+		}
+		a.rt.OnSessionDeleted(sid)
+		settled[sid] = true
+		extra = append(extra, sid)
+	}
+	if len(known) > 0 {
+		a.cleanupDeletedSessions(known, nil)
+	}
+	if len(extra) > 0 {
+		a.cleanupDeletedSessions(extra, settled)
+	}
+	if len(deleted) > 0 {
+		if a.host.ForgetSessionScratchAsync != nil {
+			a.host.ForgetSessionScratchAsync(deleted...)
+		}
+		if a.host.GarbageCollectMediaAsync != nil {
+			a.host.GarbageCollectMediaAsync()
+		}
+	}
+	if a.host.ReloadSessions != nil {
+		a.host.ReloadSessions()
+	}
+	a.signals.Notify(kit.DomainSidebar, kit.DomainComposer)
 }

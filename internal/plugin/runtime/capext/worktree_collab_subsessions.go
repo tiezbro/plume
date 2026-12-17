@@ -8,13 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/core/agent/delivery"
-	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 )
@@ -74,27 +72,28 @@ type SubsessionTurnRequest struct {
 
 // CollabSubsessionConfig 配置 DefaultCollabSubsessionCoordinator 所需的会话库、任务账本、工作树与执行回调。
 type CollabSubsessionConfig struct {
-	Store            *session.Store
-	TaskLedger       *delivery.TaskLedger
-	SpawnedReports   *delivery.SpawnedReportTracker
-	CollabHub        *delivery.CollabHub
-	CauseTracker     *delivery.CauseTracker
-	LetterLedger     *delivery.LetterLedger
-	WorktreeCoord    *wt.Coordinator
-	SessionOps       SessionOps
-	ListTools        func(ctx context.Context, sessionID string) ([]pluginapi.SubsessionToolInfo, error)
-	CreateWorktree   func(ctx context.Context, req WorktreeCreateRequest) (WorktreeCreateResult, error)
-	RemoveWorktree   func(ctx context.Context, sessionID string) error
-	RunWorktreeInit  func(ctx context.Context, sessionID, projectID, projectRoot, worktreePath string) error
-	ApplyRolePolicy  func(ctx context.Context, policy RoleToolPolicy) error
-	ClearRolePolicy  func(ctx context.Context, sessionID string) error
-	StartTurn        func(ctx context.Context, req SubsessionTurnRequest) (turnID string, err error)
-	StopSession      func(ctx context.Context, sessionID string) error
-	OnSessionCreated func(ctx context.Context, sum session.Summary)
-	OnSessionDeleted func(ctx context.Context, sessionID string)
-	OnOfferPending   func(ctx context.Context, req SubsessionOfferPendingRequest) error
-	OnOfferResolved  func(ctx context.Context, req SubsessionOfferResolvedRequest) error
-	Clock            func() time.Time
+	Store              *session.Store
+	TaskLedger         *delivery.TaskLedger
+	SpawnedReports     *delivery.SpawnedReportTracker
+	CollabHub          *delivery.CollabHub
+	CauseTracker       *delivery.CauseTracker
+	LetterLedger       *delivery.LetterLedger
+	WorktreeCoord      *wt.Coordinator
+	SessionOps         SessionOps
+	ListTools          func(ctx context.Context, sessionID string) ([]pluginapi.SubsessionToolInfo, error)
+	CreateWorktree     func(ctx context.Context, req WorktreeCreateRequest) (WorktreeCreateResult, error)
+	RemoveWorktree     func(ctx context.Context, sessionID string) error
+	RunWorktreeInit    func(ctx context.Context, sessionID, projectID, projectRoot, worktreePath string) error
+	ApplyRolePolicy    func(ctx context.Context, policy RoleToolPolicy) error
+	ClearRolePolicy    func(ctx context.Context, sessionID string) error
+	StartTurn          func(ctx context.Context, req SubsessionTurnRequest) (turnID string, err error)
+	StopSession        func(ctx context.Context, sessionID string) error
+	OnSessionCreated   func(ctx context.Context, sum session.Summary)
+	OnSessionDeleted   func(ctx context.Context, sessionID string)
+	OnSessionReconcile func(ctx context.Context, sessionID string, deleteErr error)
+	OnOfferPending     func(ctx context.Context, req SubsessionOfferPendingRequest) error
+	OnOfferResolved    func(ctx context.Context, req SubsessionOfferResolvedRequest) error
+	Clock              func() time.Time
 }
 
 // DefaultCollabSubsessionCoordinator 是 CollabSubsessionOps 的宿主默认实现，提供原子派生事务、LIFO 回滚与账本/工具治理。
@@ -124,16 +123,19 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 	}
 	createOpts := c.buildCreateOptions(ctx, req)
 
-	var rollbacks []func(context.Context)
-	pushRollback := func(fn func(context.Context)) { rollbacks = append(rollbacks, fn) }
+	var rollbacks []func(context.Context) error
+	pushRollback := func(fn func(context.Context) error) { rollbacks = append(rollbacks, fn) }
 	fail := func(cause error) (pluginapi.SubsessionLaunchResponse, error) {
 		// 因为原 ctx 可能已取消或临近超时，所以 LIFO 补偿必须剥离取消信号并施加独立有界超时，避免残留孤儿资源。
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
+		var rollbackErrs []error
 		for i := len(rollbacks) - 1; i >= 0; i-- {
-			rollbacks[i](cleanCtx)
+			if rbErr := rollbacks[i](cleanCtx); rbErr != nil {
+				rollbackErrs = append(rollbackErrs, rbErr)
+			}
 		}
-		return pluginapi.SubsessionLaunchResponse{}, MapErr(ctx, cause)
+		return pluginapi.SubsessionLaunchResponse{}, combineLaunchRollbackErr(ctx, cause, rollbackErrs)
 	}
 
 	// 1. 原子建会话。
@@ -141,11 +143,19 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 	if err != nil {
 		return pluginapi.SubsessionLaunchResponse{}, MapErr(ctx, err)
 	}
-	pushRollback(func(cleanCtx context.Context) {
-		_ = c.cfg.Store.Delete(cleanCtx, created.ID) // 失败回滚清理新建会话，主错误由外层返回
+	pushRollback(func(cleanCtx context.Context) error {
+		if delErr := c.cfg.Store.Delete(cleanCtx, created.ID); delErr != nil {
+			// 因为删库补偿失败时新建会话可能仍留在库中，不得误发 OnSessionDeleted，
+			// 须触发权威对账并将补偿错误连同原主错误码一起返回。
+			if c.cfg.OnSessionReconcile != nil {
+				c.cfg.OnSessionReconcile(cleanCtx, created.ID, delErr)
+			}
+			return fmt.Errorf("rollback delete session %s: %w", created.ID, delErr)
+		}
 		if c.cfg.OnSessionDeleted != nil {
 			c.cfg.OnSessionDeleted(cleanCtx, created.ID)
 		}
+		return nil
 	})
 
 	// 2. 可选从来源会话复制截至 ForkUpToSeq（或 ToolCallID 之前）的历史记录与上下文快照，并剥离末尾未配对 tool_use。
@@ -162,8 +172,11 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 		if err != nil {
 			return fail(err)
 		}
-		pushRollback(func(cleanCtx context.Context) {
-			_ = c.removeLaunchWorktree(cleanCtx, created.ID) // 失败回滚清理隔离工作树，避免残留孤儿目录与分支
+		pushRollback(func(cleanCtx context.Context) error {
+			if rmErr := c.removeLaunchWorktree(cleanCtx, created.ID); rmErr != nil {
+				return fmt.Errorf("rollback remove worktree %s: %w", created.ID, rmErr)
+			}
+			return nil
 		})
 		if wtRes.CWD != "" {
 			if updated, sErr := c.cfg.Store.SetCWD(ctx, created.ID, wtRes.CWD); sErr != nil {
@@ -184,8 +197,9 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 	if req.ReportBack && c.cfg.SpawnedReports != nil && req.ParentSessionID != "" {
 		label := cmp.Or(req.OriginLabel, req.Name, req.Title, created.ID)
 		c.cfg.SpawnedReports.RegisterSibling(req.ParentSessionID, created.ID, label)
-		pushRollback(func(_ context.Context) {
+		pushRollback(func(_ context.Context) error {
 			c.cfg.SpawnedReports.ForgetSession(created.ID)
+			return nil
 		})
 	}
 
@@ -196,8 +210,11 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 			return fail(err)
 		}
 		if c.cfg.ClearRolePolicy != nil {
-			pushRollback(func(cleanCtx context.Context) {
-				_ = c.cfg.ClearRolePolicy(cleanCtx, created.ID) // 失败回滚清理已登记的角色工具边界
+			pushRollback(func(cleanCtx context.Context) error {
+				if clrErr := c.cfg.ClearRolePolicy(cleanCtx, created.ID); clrErr != nil {
+					return fmt.Errorf("rollback clear role policy %s: %w", created.ID, clrErr)
+				}
+				return nil
 			})
 		}
 	}
@@ -207,8 +224,9 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 		if err := c.cfg.TaskLedger.Upsert(rec); err != nil {
 			return fail(err)
 		}
-		pushRollback(func(_ context.Context) {
-			_, _ = c.cfg.TaskLedger.DeleteForSession(created.ID) // 失败回滚删除已入账协作任务
+		pushRollback(func(_ context.Context) error {
+			_, _ = c.cfg.TaskLedger.DeleteForSession(created.ID) // TaskLedger 删除为内存操作，无持久失败分支
+			return nil
 		})
 		if saved, ok := c.cfg.TaskLedger.Get(rec.ID); ok {
 			snap := taskRecordToSnapshot(saved)
@@ -514,135 +532,4 @@ func (c *DefaultCollabSubsessionCoordinator) startTurnWithRaw(ctx context.Contex
 		return "", raw, nil
 	}
 	return "", nil, pluginapi.NewError(pluginapi.CodeUnsupported, "subsession start handler is not configured")
-}
-
-func normalizeLaunchRequest(req pluginapi.SubsessionLaunchRequest) (pluginapi.SubsessionLaunchRequest, error) {
-	for _, f := range []*string{
-		&req.ParentSessionID, &req.ProjectID, &req.CWD, &req.Owner, &req.Kind, &req.Title, &req.Name,
-		&req.Prompt, &req.Model, &req.ThinkingEffort, &req.ForkFromSessionID, &req.WorktreeBranch,
-		&req.WorktreeBase, &req.OriginLabel, &req.CallIn, &req.Role, &req.SystemPromptAppend,
-		&req.TaskID, &req.ToolCallID, &req.Description, &req.Steward,
-	} {
-		*f = strings.TrimSpace(*f)
-	}
-	for _, pair := range [][2]string{
-		{"parentSessionId", req.ParentSessionID}, {"projectId", req.ProjectID},
-		{"forkFromSessionId", req.ForkFromSessionID}, {"callIn", req.CallIn},
-		{"taskId", req.TaskID}, {"toolCallId", req.ToolCallID},
-	} {
-		if pair[1] != "" && !IsSafeID(pair[1]) {
-			return req, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid "+pair[0])
-		}
-	}
-	if req.ForkUpToSeq < 0 {
-		return req, pluginapi.NewError(pluginapi.CodeInvalidArgument, "forkUpToSeq must be non-negative")
-	}
-	if req.StartTurn && req.Prompt == "" {
-		return req, pluginapi.NewError(pluginapi.CodeInvalidArgument, "launch with startTurn requires non-empty prompt")
-	}
-	return req, nil
-}
-
-func forkRecordsIntoSession(ctx context.Context, store *session.Store, srcID, dstID string, upToSeq int, excludeToolCallID string) error {
-	if _, err := store.Get(ctx, srcID); err != nil {
-		return err
-	}
-	recs, err := store.Records(ctx, srcID)
-	if err != nil {
-		return err
-	}
-	copied := make([]session.Record, 0, len(recs))
-	if upToSeq > 0 {
-		for _, r := range recs {
-			if r.Seq > upToSeq {
-				break
-			}
-			copied = append(copied, r)
-		}
-	} else {
-		limit := len(recs)
-		if excludeToolCallID != "" {
-			for i, r := range recs {
-				if messageHasToolUseID(r.Message, excludeToolCallID) {
-					limit = i
-					break
-				}
-			}
-		}
-		copied = append(copied, recs[:limit]...)
-	}
-	// 剥离末尾悬空的 assistant tool_use，避免新会话缺少配对 tool_result 触发模型 API 校验失败。
-	for len(copied) > 0 && hasUnmatchedToolUse(copied) {
-		copied = copied[:len(copied)-1]
-	}
-	if len(copied) > 0 {
-		if _, err := store.AppendRecords(ctx, dstID, copied); err != nil {
-			return err
-		}
-	}
-	if srcCtx, err := store.Context(ctx, srcID); err == nil && !srcCtx.IsEmpty() {
-		kept := session.KeptContextRecordForRecords(srcCtx, copied, true)
-		kept.Views = nil
-		kept.ViewsAt = 0
-		if !kept.IsEmpty() {
-			if err := store.SaveContext(ctx, dstID, kept); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func hasRoleToolPolicy(req pluginapi.SubsessionLaunchRequest) bool {
-	return req.Role != "" || req.ReadOnly || len(req.ToolAllowlist) > 0 || len(req.ToolDenylist) > 0 || req.SystemPromptAppend != ""
-}
-
-func buildRoleToolPolicy(sessionID string, req pluginapi.SubsessionLaunchRequest) RoleToolPolicy {
-	allow := slices.Clone(req.ToolAllowlist)
-	if req.ReadOnly && len(allow) > 0 {
-		filtered := make([]string, 0, len(allow))
-		for _, name := range allow {
-			if !isWriteOrExecToolName(name, "") {
-				filtered = append(filtered, name)
-			}
-		}
-		allow = filtered
-	}
-	return RoleToolPolicy{
-		SessionID: sessionID, Role: req.Role, ReadOnly: req.ReadOnly,
-		ToolAllowlist: allow, ToolDenylist: slices.Clone(req.ToolDenylist),
-		SystemPromptAppend: req.SystemPromptAppend,
-	}
-}
-
-func buildLaunchTaskRecord(created session.Summary, req pluginapi.SubsessionLaunchRequest) delivery.TaskRecord {
-	origin := delivery.TaskOriginLocal
-	switch {
-	case strings.EqualFold(req.Kind, "spawn") || created.SpawnedFromMeta != nil:
-		origin = delivery.TaskOriginSpawn
-	case strings.Contains(strings.ToLower(req.Owner), "side-chat") || strings.EqualFold(req.Kind, "sidechat"):
-		origin = delivery.TaskOriginSidechat
-	}
-	st := delivery.TaskQueued
-	if req.StartTurn {
-		st = delivery.TaskRunning
-	}
-	return delivery.TaskRecord{
-		ID: req.TaskID, ParentSessionID: req.ParentSessionID, ChildSessionID: created.ID,
-		ToolCallID: req.ToolCallID, Owner: req.Owner, Origin: origin, Agent: req.Role,
-		Description: cmp.Or(req.Description, req.Title), Prompt: req.Prompt, CWD: created.CWD,
-		Model: created.Model, Thinking: created.ThinkingEffort, PinModel: created.PinModel,
-		State: st, Resumable: true,
-	}
-}
-
-func latestAssistantText(msgs []llm.Message) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == llm.RoleAssistant {
-			if txt := strings.TrimSpace(msgs[i].Text()); txt != "" {
-				return txt
-			}
-		}
-	}
-	return ""
 }

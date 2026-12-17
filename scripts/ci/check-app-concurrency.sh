@@ -7,13 +7,18 @@
 #   3. 独立拦截 sync.Cond 值/指针声明与 sync.NewCond 调用（须用 internal/infra/storage/actor）；
 #   4. 后台 go func / Spawn / AfterFunc 沿实际调用链追踪局部闭包、同包函数与方法接收者，
 #      严禁在受控 UI 调度器回调外越界读写 *state.App / *state.SessionView 等 UI 字段或调 Prefs().Load/Save；
-#   5. 强制校验关键包与 state.App 命中，禁止匿名嵌入、回添 Bus、绕过 CommitActiveSession 写入 App.CurrentID；
+#   5. 强制校验关键包、state.App 及六项受保护核心字段（CurrentID / Sessions / Views / Draft / History / HistoryIdx）命中：
+#      禁止匿名嵌入与回添 Bus，禁止五大垂直业务域生产结构体持有 state.App / *state.App，
+#      将 CurrentID / Sessions / Views / Draft / History / HistoryIdx 生产写入收敛至 state 授权原语（含别名、子切片、标准库原地操作与同包回调/辅助追踪），
+#      将 ReplaceSessionList 生产调用与方法值严格限制于 shell.Run 与 sessionctl.(*Controller).ReloadSessions，
+#      并对 state.App 新增共享字段输出非阻断 WARN [APP_FIELD] 提醒；
 #   6. 生产与测试严禁回添 ensureBus / EnsureCollabRuntime / RenderPopout；
 #   7. 严禁回添 shell/compat_*_test.go、compat_bridge_* / compat_state_* 文件及 shell/*_test.go 裸 &app{}；
 #   8. 按变量对象/作用域与控制流逐调用点校验 DispatchFn() 判空，禁止直接 DispatchFn()() 或以 HasDispatch/同名遮蔽掩盖。
 #
 # 环境变量：
-#   PLUME_CHECK_ROOT  指定待检查仓库根目录（默认 git 顶层，支持临时夹具隔离自测）
+#   PLUME_CHECK_ROOT          指定待检查仓库根目录（默认 git 顶层，支持临时夹具隔离自测）
+#   PLUME_APP_FIELD_BASE_REF  覆盖 state.App 新增字段提醒的 Git 基线引用（默认本地 HEAD、CI 下 HEAD^1）
 # 参数：
 #   (无参数)          对 PLUME_CHECK_ROOT 执行全量 AST 架构与并发门禁校验
 #   --self-test       运行 8 条红线的独立单责正反例夹具自测套件

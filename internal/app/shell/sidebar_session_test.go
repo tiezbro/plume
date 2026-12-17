@@ -266,9 +266,9 @@ func TestSidebarMenuRenameUnreadCopyArchiveDelete(t *testing.T) {
 	if err := h.tester.Click("归档会话「已改名会话」"); err != nil {
 		t.Fatal(err)
 	}
-	h.applyUntil("归档落库", func() bool {
+	h.applyUntil("归档落库并切回新对话", func() bool {
 		got, found := h.app.FindSession(s1.ID)
-		return found && got.Archived
+		return found && got.Archived && h.app.CurrentID == ""
 	})
 	h.settle()
 	if h.app.CurrentID != "" {
@@ -358,6 +358,7 @@ func TestSidebarMenuRenameUnreadCopyArchiveDelete(t *testing.T) {
 	}) {
 		t.Fatalf("确认删除后数据库应移除 s1：list=%+v err=%v", delList, delErr)
 	}
+	h.applyUntil("删除成功回包回到主线程", func() bool { return !h.app.SessionList.PendingDeletes[s1.ID] })
 	h.settle()
 	if h.app.CurrentID != "" {
 		t.Fatalf("删除当前会话后应切回空白新对话，当前 %q", h.app.CurrentID)

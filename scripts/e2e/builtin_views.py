@@ -3619,16 +3619,18 @@ def run_matrix_suite(ui_h: UIHelper, home_dir: Path) -> dict[str, Any]:
 
     results["locale_zh_en"] = _run_case(ui_h, "T07 locale zh-Hans<->en native refresh", test_locale_switch, frame_name="matrix_locale_done", expect_zero_webview=True)
 
-    # 5. 键盘导航（Esc / Tab）+ T07 隐藏窗草稿保留 + 真实 Go 预编辑组合态单测（MyGo automation socket 不暴露 markedText/preedit 事件）
+    # 5. 键盘导航（Esc / Tab）+ T07 隐藏窗草稿保留/跨会话隔离恢复 + 真实 Go 预编辑组合态单测（MyGo automation socket 不暴露 markedText/preedit 事件）
     def test_keyboard_and_preedit_hook() -> dict[str, Any]:
+        def _locate_composer(desc: str) -> dict[str, Any]:
+            return ui_h.wait_for(
+                desc,
+                5.0,
+                lambda: ui_h.find(role="textField", key_contains=("composer",)) or ui_h.find(role="textField"),
+            )
+
         ui_h.go_home_and_select_session("E2E 干净隔离空白会话")
-        comp = ui_h.wait_for(
-            "composer input for preedit hook",
-            5.0,
-            lambda: ui_h.find(role="textField", key_contains=("composer",)) or ui_h.find(role="textField"),
-        )
+        comp = _locate_composer("composer input for preedit hook")
         ui_h.click(comp)
-        f0 = ui_h.focus_id()
         # 隐藏窗层：通过 automation act(setValue / insertText) 验证草稿保留与文本插入。
         ui_h.cli.act("setValue", window=ui_h.main_wid, node_id=str(comp["id"]), text="草稿前缀 ")
         ui_h.cli.act("insertText", window=ui_h.main_wid, node_id=str(comp["id"]), text="预编辑片段")
@@ -3637,8 +3639,37 @@ def run_matrix_suite(ui_h: UIHelper, home_dir: Path) -> dict[str, Any]:
         val_after = str((refreshed or {}).get("value") or "")
         if "草稿前缀" not in val_after or "预编辑片段" not in val_after:
             raise AssertionError(f"T07 composer draft/insertText value mismatch: got {val_after!r}")
-        # 清空测试草稿
-        ui_h.cli.act("setValue", window=ui_h.main_wid, node_id=str(comp["id"]), text="")
+
+        # V015：清空草稿前跨会话切换再切回，核对另一会话零串稿、原会话完整恢复且仅保留一份。
+        ui_h.go_home_and_select_session("E2E 27视图总控主会话")
+        other_comp = _locate_composer("T07 composer input on main session for draft isolation")
+        other_val = str(other_comp.get("value") or "")
+        if "草稿前缀" in other_val or "预编辑片段" in other_val:
+            raise AssertionError(
+                f"T07 composer draft leaked into main session after switch: got {other_val!r}"
+            )
+        draft_isolated = True
+
+        ui_h.go_home_and_select_session("E2E 干净隔离空白会话")
+        restored_comp = _locate_composer("T07 composer input on empty session for draft restore")
+        ui_h.click(restored_comp)
+        restored_comp = _locate_composer("T07 composer input after focusing returned empty session")
+        restored_val = str(restored_comp.get("value") or "")
+        if (
+            restored_val != val_after
+            or restored_val.count("草稿前缀") != 1
+            or restored_val.count("预编辑片段") != 1
+        ):
+            raise AssertionError(
+                f"T07 composer draft restore mismatch after switching back: "
+                f"expected {val_after!r} once, got {restored_val!r}"
+            )
+        draft_restored = True
+
+        # 切回后基于重新定位并聚焦的活跃输入框清空测试草稿，再继续原有 Tab / Esc / Go 预编辑断言。
+        ui_h.cli.act("setValue", window=ui_h.main_wid, node_id=str(restored_comp["id"]), text="")
+        ui_h.settle()
+        f0 = ui_h.focus_id()
         # Tab 焦点移动 + Esc 关闭设置浮层
         ui_h.cli.key("Tab", window=ui_h.main_wid)
         ui_h.settle()
@@ -3683,6 +3714,8 @@ def run_matrix_suite(ui_h: UIHelper, home_dir: Path) -> dict[str, Any]:
             "focus_after_tab": f_after_tab,
             "draft_value_observed": val_after,
             "hidden_window_draft_verified": True,
+            "draft_isolated": draft_isolated,
+            "draft_restored": draft_restored,
             "esc_closed_settings": bool(esc_closed),
             "go_preedit_unit_tests_passed": True,
             "go_preedit_tests": go_preedit_results,
@@ -4118,6 +4151,62 @@ def run_browser_suite(
     }
 
 
+def _record_body_matches_user_marker(body: str, marker: str) -> bool:
+    """按 internal/core/session/records.go 的扁平 records.body JSON 筛选顶层 role=user 且含目标标记的用户消息。"""
+    if not body or not marker:
+        return False
+    try:
+        doc = json.loads(body)
+    except Exception:
+        return False
+    if not isinstance(doc, dict) or doc.get("role") != "user":
+        return False
+    display_text = doc.get("displayText")
+    if isinstance(display_text, str) and marker in display_text:
+        return True
+    content = doc.get("content")
+    if isinstance(content, str):
+        return marker in content
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                txt = part.get("text")
+                if isinstance(txt, str) and marker in txt:
+                    return True
+    return False
+
+
+def _count_user_records_by_session(db_path: Path, marker: str) -> dict[str, int]:
+    """经只读 SQLite 连接按 session_id 聚合顶层 role=user 且含指定发送标记的记录条数（排除模型回显）。"""
+    if not db_path.is_file():
+        return {}
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        counts: dict[str, int] = {}
+        for session_id, body in con.execute("SELECT session_id, body FROM records"):
+            body_text = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else str(body or "")
+            if _record_body_matches_user_marker(body_text, marker):
+                sid = str(session_id or "")
+                counts[sid] = counts.get(sid, 0) + 1
+        return counts
+    finally:
+        con.close()
+
+
+def _compute_session_user_deltas(
+    before: dict[str, int],
+    after: dict[str, int],
+    target_sid: str,
+) -> tuple[int, int, dict[str, int]]:
+    """计算目标会话与全部其他会话的用户消息增量（仅返回计数，不保留任何消息正文）。"""
+    target_user_delta = after.get(target_sid, 0) - before.get(target_sid, 0)
+    other_sids = {sid for sid in (set(before) | set(after)) if sid != target_sid}
+    other_deltas = {sid: after.get(sid, 0) - before.get(sid, 0) for sid in other_sids}
+    other_user_delta = sum(other_deltas.values())
+    other_nonzero = {sid: delta for sid, delta in other_deltas.items() if delta != 0}
+    return target_user_delta, other_user_delta, other_nonzero
+
+
 def run_preview_suite(
     ui_h: UIHelper,
     fixtures: SyntheticFixtures,
@@ -4254,14 +4343,16 @@ def run_preview_suite(
         badge_after_reset = str(reset_state.get("renderedBadge") or "")
 
         # 3. 再次改参并点击「发送修改」，强制断言改参消息真正进入聊天流并送达本地 Mock LLM / SQLite 会话记录。
+        send_marker = "sent-to-chat-e2e"
         tf_again = ui_h.wait_for("V22 preview tweak textField (re-edit)", 5.0, lambda: ui_h.find(role="textField", key_contains=("-tc-",)))
-        ui_h.set_text(tf_again, "sent-to-chat-e2e")
+        ui_h.set_text(tf_again, send_marker)
         ui_h.wait_for(
             "T09 live preview DOM updated to sent-to-chat-e2e before Send",
             8.0,
-            lambda: "Label: sent-to-chat-e2e" in str(_read_preview_state().get("renderedBadge") or ""),
+            lambda: f"Label: {send_marker}" in str(_read_preview_state().get("renderedBadge") or ""),
         )
         llm_before = len(services.audit.events("llm_mock"))
+        user_counts_before = _count_user_records_by_session(db_path, send_marker)
         send_btn = ui_h.wait_for(
             "T09 preview tweak send button (enabled)",
             5.0,
@@ -4289,7 +4380,7 @@ def run_preview_suite(
                     for ev in services.audit.events("llm_mock")[llm_before:]
                     if ev.get("method") == "POST"
                     and (
-                        "sent-to-chat-e2e" in str(ev.get("trigger") or "")
+                        send_marker in str(ev.get("trigger") or "")
                         or fixtures.preview_snap_id in str(ev.get("trigger") or "")
                     )
                 ),
@@ -4300,8 +4391,30 @@ def run_preview_suite(
         db_hits = ui_h.wait_for(
             "T09 tweak send message persisted in sessions.db chat records",
             6.0,
-            lambda: cnt if (cnt := _count_session_records_matching("sent-to-chat-e2e")) >= 1 else None,
+            lambda: cnt if (cnt := _count_session_records_matching(send_marker)) >= 1 else None,
         )
+        # V016：按 session_id 聚合顶层 role=user 且含发送标记的记录增量，并短暂静置复查确保无重复写入。
+        user_counts_after = _count_user_records_by_session(db_path, send_marker)
+        ui_h.tick_animation(0.25)
+        ui_h.wait_agent_idle()
+        user_counts_settled = _count_user_records_by_session(db_path, send_marker)
+        if user_counts_settled != user_counts_after:
+            raise AssertionError(
+                f"T09 tweak send user record counts changed after idle settle: "
+                f"after={user_counts_after!r}, settled={user_counts_settled!r}"
+            )
+        target_user_delta, other_user_delta, other_nonzero = _compute_session_user_deltas(
+            user_counts_before,
+            user_counts_settled,
+            fixtures.main_sid,
+        )
+        if target_user_delta != 1 or other_user_delta != 0 or other_nonzero:
+            raise AssertionError(
+                f"T09 tweak send per-session user record delta mismatch: "
+                f"target_user_delta={target_user_delta} (expected 1), "
+                f"other_user_delta={other_user_delta} (expected 0), "
+                f"other_nonzero_deltas={other_nonzero!r}"
+            )
         return {
             "tweak_switch_found": True,
             "tweak_text_found": True,
@@ -4313,6 +4426,8 @@ def run_preview_suite(
             "send_delivered_to_llm": sent_llm_event is not None,
             "send_trigger_excerpt": str((sent_llm_event or {}).get("trigger") or "")[:120],
             "send_persisted_in_chat_db": db_hits >= 1,
+            "target_user_delta": target_user_delta,
+            "other_user_delta": other_user_delta,
         }
 
     steps["tweak_reset_send"] = _run_case(

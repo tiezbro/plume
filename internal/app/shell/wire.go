@@ -117,6 +117,7 @@ func (a *app) wireHosts() {
 	a.turns.BindSessionSync()
 	a.wireSessionControllerCallbacks()
 	s.Host.OnSessionChanged = a.onActiveSessionChanged
+	s.Host.ReloadSessions = a.sessions.ReloadSessions
 	a.wireDesktopHosts()
 	a.wireChatHosts()
 	a.wireRuntimeHosts()

@@ -271,8 +271,20 @@ func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 		t.Fatalf("wirePluginRuntimeV2 failed: %v", err)
 	}
 	t.Cleanup(unregV2)
+	demoPhase := func() string {
+		for _, e := range pluginRT.CatalogSnapshot() {
+			if e.ID == "plume.shell-demo" {
+				return e.Phase
+			}
+		}
+		return ""
+	}
 	h.applyUntil("plume.shell-demo 就绪并发布设置面", func() bool {
-		return h.app.extUI != nil && h.app.extUI.HasPluginSettings("plume.shell-demo") && h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings)
+		return h.app.extUI != nil &&
+			h.app.extUI.HasPluginSettings("plume.shell-demo") &&
+			h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings) &&
+			demoPhase() == "ready" &&
+			pluginRT.InstanceGen("plume.shell-demo") > 0
 	})
 
 	// 1. 打开设置并切到「插件」页，验证导航项、列表、二级详情页、面包屑与 Esc 返回、热切换开关及深链直达。
@@ -296,18 +308,29 @@ func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 	if h.tester.HasText(m.SettingsPluginsEmptyExternal()) {
 		t.Fatalf("进入插件二级详情页后不应同时展示列表分组，实际文本：%q", h.tester.Texts())
 	}
+	genBefore := pluginRT.InstanceGen("plume.shell-demo")
+	if genBefore == 0 {
+		t.Fatal("停用前 plume.shell-demo 实例代际应大于 0")
+	}
 	if err := h.tester.Click(m.SettingsPluginsToggleLabel("壳层演示插件")); err != nil {
 		t.Fatalf("点击插件开关失败: %v", err)
 	}
-	h.applyUntil("设置页停用同步更新运行时与偏好", func() bool {
-		return !h.app.actions.IsPluginEnabled("plume.shell-demo") && !h.app.Prefs.PluginEnabled("plume.shell-demo", true)
+	h.applyUntil("设置页停用同步更新运行时、偏好与设置面清理", func() bool {
+		return !h.app.actions.IsPluginEnabled("plume.shell-demo") &&
+			!h.app.Prefs.PluginEnabled("plume.shell-demo", true) &&
+			!h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings) &&
+			demoPhase() != "ready" &&
+			pluginRT.InstanceGen("plume.shell-demo") == 0
 	})
 	h.settle()
 	if err := h.tester.Click(m.SettingsPluginsToggleLabel("壳层演示插件")); err != nil {
 		t.Fatalf("重新启用插件失败: %v", err)
 	}
-	h.applyUntil("重新启用后恢复启用态与设置面", func() bool {
-		return h.app.actions.IsPluginEnabled("plume.shell-demo") && h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings)
+	h.applyUntil("重新启用后新代际实例就绪并恢复设置面", func() bool {
+		return h.app.actions.IsPluginEnabled("plume.shell-demo") &&
+			h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings) &&
+			demoPhase() == "ready" &&
+			pluginRT.InstanceGen("plume.shell-demo") > genBefore
 	})
 	h.settle()
 	// Esc 在详情页先退回列表页，不关闭整个设置弹窗。

@@ -20,8 +20,7 @@ func (a *view) executeSessionWindowClear(sw *state.SessionPopoutWindow, rest str
 	a.clearSessionWindowInput(sw, setText)
 	a.host.ApplySessionProjectForClear(sw.SessionID)
 	a.resetDraftModelSelection()
-	a.host.DisposeSessionView(*a.draft)
-	*a.draft = nil
+	a.discardDraftView(a.host.DisposeSessionView)
 	a.syncKeepAwake()
 	if a.currentID() == "" {
 		a.host.ShowSession("")

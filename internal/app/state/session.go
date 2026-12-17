@@ -348,7 +348,7 @@ func (a *App) CanSubmitToSession(id string) bool {
 		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 		return false
 	}
-	return model.Id != ""
+	return model.Id != "" && !a.SessionList.PendingDeletes[id]
 }
 
 // pendingModelResend 保存连接中/重试期间确认切换模型后的原位截断重发载荷，避免误入队列或丢失图片附件。

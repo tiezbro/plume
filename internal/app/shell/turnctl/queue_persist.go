@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,19 +48,17 @@ func (t *Controller) SubmitQueueDB(fn func()) bool {
 // RemoveQueueItemDB 从 SQLite 队列表中异步移除已出队或已消费项；写库报错时记日志并在主线程弹错提示，
 // 故意不回写权威快照（hasOpGen=false），避免删库失败把已启动或已消费的队列项复活回内存队列。
 // 本入口可由后台协程调用，因此严禁接收或读取 *state.SessionView。
-func (t *Controller) RemoveQueueItemDB(sid, itemID string) {
+func (t *Controller) RemoveQueueItemDB(sid, itemID string) bool {
 	a := t.App
 	if sid == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
-		return
+		return true
 	}
 	rt, store := a.RT, a.RT.Data.Store
-	if !t.SubmitQueueDB(func() {
+	return t.SubmitQueueDB(func() {
 		if err := store.RemoveQueueItem(context.Background(), sid, itemID); err != nil {
 			t.recoverQueueWriteFailure(rt, store, nil, sid, "RemoveQueueItem", 0, false, err)
 		}
-	}) {
-		log.Printf("turnctl: drop RemoveQueueItemDB session=%s item=%s: queue db writer closed", sid, itemID)
-	}
+	})
 }
 
 // MarkQueueItemAcceptedDB 将外部引擎已受理但本地写消息失败的插话经 FIFO DBWriter 落盘为待补存恢复依据。
@@ -80,23 +79,58 @@ func (t *Controller) MarkQueueItemAcceptedDB(sid string, item session.QueueItem,
 	}
 }
 
-func (t *Controller) removeQueueItemForViewDB(view *state.SessionView, itemID string, opGen uint64) {
-	a := t.App
-	if view == nil || view.Id == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
-		return
+// submitDraftQueue 在发布正式会话前一次性提交草稿快照。部分写入失败时只回读一次最终队列。
+func (t *Controller) submitDraftQueue(view *state.SessionView, sid string) bool {
+	rt := t.App.RT
+	if len(view.Queue) == 0 || rt == nil || rt.Data == nil || rt.Data.Store == nil {
+		return true
 	}
-	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
-	// 仅在主线程入口采样待对账标记，避免后台可达链路与 DBWriter 协程触碰 *state.SessionView。
-	resyncHint := view.QueueNeedsResync
-	if !t.SubmitQueueDB(func() {
-		if err := store.RemoveQueueItem(context.Background(), sid, itemID); err != nil {
-			t.recoverQueueWriteFailure(rt, store, view, sid, "RemoveQueueItem", opGen, true, err)
+	store, opGen := rt.Data.Store, view.QueueOpGen
+	pending := slices.Clone(view.Queue)
+	return t.SubmitQueueDB(func() {
+		var firstErr error
+		for _, item := range pending {
+			var err error
+			if item.Steered {
+				_, err = store.PushSteered(context.Background(), sid, item)
+			} else {
+				_, err = store.Enqueue(context.Background(), sid, item)
+			}
+			if err != nil {
+				log.Printf("plume: adoptDraft persist queue item %q failed: %v", item.ID, err)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+		if firstErr != nil {
+			t.recoverQueueWriteFailure(rt, store, view, sid, "AdoptDraft", opGen, true, firstErr)
+		}
+	})
+}
+
+// applyQueueEdit 接收独立的新队列。拒收时恢复旧切片与代际，已受理的写入失败由库内快照对账。
+func (t *Controller) applyQueueEdit(view *state.SessionView, next []session.QueueItem, op string, write func(*session.Store, string) error) bool {
+	previous := view.Queue
+	view.Queue = next
+	view.QueueOpGen++
+	rt, sid := t.App.RT, view.Id
+	if sid == "" || rt == nil || rt.Data == nil || rt.Data.Store == nil {
+		return true
+	}
+	store, opGen, resyncHint := rt.Data.Store, view.QueueOpGen, view.QueueNeedsResync
+	accepted := t.SubmitQueueDB(func() {
+		if err := write(store, sid); err != nil {
+			t.recoverQueueWriteFailure(rt, store, view, sid, op, opGen, true, err)
 			return
 		}
-		t.finishQueueWriteSuccess(rt, store, view, sid, "RemoveQueueItem", opGen, resyncHint)
-	}) {
-		log.Printf("turnctl: drop removeQueueItemForViewDB session=%s item=%s: queue db writer closed", sid, itemID)
+		t.finishQueueWriteSuccess(rt, store, view, sid, op, opGen, resyncHint)
+	})
+	if !accepted {
+		view.Queue = previous
+		view.QueueOpGen--
 	}
+	return accepted
 }
 
 // PersistQueueItem 将队列项写入 SQLite 并在回流主线程时仅回填元数据，不整结构体覆盖；写败时按 QueueOpGen 回读权威快照自愈。
@@ -107,10 +141,14 @@ func (t *Controller) PersistQueueItem(view *state.SessionView, item session.Queu
 	t.persistQueueItemWithGen(view, item, prependSteps, view.QueueOpGen)
 }
 
-func (t *Controller) persistQueueItemWithGen(view *state.SessionView, item session.QueueItem, prependSteps int, opGen uint64) {
+func (t *Controller) persistQueueItemWithGen(view *state.SessionView, item session.QueueItem, prependSteps int, opGen uint64) bool {
 	a := t.App
-	if view == nil || view.Id == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
-		return
+	if view == nil || a == nil {
+		return false
+	}
+	// 空白会话在转正时统一落盘，无库宿主以本地队列为准。
+	if view.Id == "" || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+		return true
 	}
 	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
 	// 主线程提交前采样待对账标记，避免后台 DBWriter 协程越界读取 *state.SessionView。
@@ -163,8 +201,9 @@ func (t *Controller) persistQueueItemWithGen(view *state.SessionView, item sessi
 			t.reconcileQueueAfterWriteSuccess(view, sid, opGen, resyncHint, resyncSnap, resyncErr)
 		})
 	}) {
-		log.Printf("turnctl: drop PersistQueueItem session=%s item=%s: queue db writer closed", sid, item.ID)
+		return false
 	}
+	return true
 }
 
 func (t *Controller) isActiveQueueView(view *state.SessionView, sid string) bool {

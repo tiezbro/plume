@@ -225,7 +225,7 @@ func newView(a *state.App, h *Host) *view {
 		reorderProjectSession: func(pid string, rids []string, from, to int) {
 			sidebarproj.ReorderProjectSession(a, host.Projects, pid, rids, from, to)
 		},
-		canStepHistory: func(delta int) bool { return sidebarsess.CanStepHistory(a, delta) },
+		canStepHistory: a.CanStepHistory,
 		sidebarGroups:  func() *state.SidebarGroupsCache { return sidebarsess.SidebarGroups(a, host.Sessions) },
 		groupActivityOf: func(ss []session.Summary) (sidebarsess.GroupActivityMark, int) {
 			return sidebarsess.GroupActivityOf(a, host.Sessions, ss)

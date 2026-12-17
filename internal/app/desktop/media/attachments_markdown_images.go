@@ -64,8 +64,8 @@ func OpenMarkdownLocalImageLightbox(a *state.App, paneID, baseDir, mdText, click
 func (a *view) openMarkdownImageLightbox(sessionID, paneID, cwd string, msgID int, clickedDest, clickedAlt string) {
 	var mdText string
 	var targetView *state.SessionView
-	if sessionID != "" {
-		targetView = a.views[sessionID]
+	if sessionID != "" && a.views != nil {
+		targetView = a.views()[sessionID]
 	}
 	if targetView == nil && a.currentView != nil {
 		targetView = a.currentView()

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -11,6 +12,7 @@ import (
 	"go/types"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -221,11 +223,41 @@ type funcInfo struct {
 	name     string
 }
 
+// protectedAppField 标识只能经当前 App 接收者的授权方法写入的字段。
+type protectedAppField string
+
+const (
+	protectedNone       protectedAppField = ""
+	protectedCurrentID  protectedAppField = "CurrentID"
+	protectedSessions   protectedAppField = "Sessions"
+	protectedViews      protectedAppField = "Views"
+	protectedDraft      protectedAppField = "Draft"
+	protectedHistory    protectedAppField = "History"
+	protectedHistoryIdx protectedAppField = "HistoryIdx"
+)
+
+var protectedFields = []protectedAppField{protectedCurrentID, protectedSessions, protectedViews, protectedDraft, protectedHistory, protectedHistoryIdx}
+
+func protectedFieldNamed(name string) protectedAppField {
+	for _, field := range protectedFields {
+		if string(field) == name {
+			return field
+		}
+	}
+	return protectedNone
+}
+
+func (field protectedAppField) isSlice() bool {
+	return field == protectedSessions || field == protectedHistory
+}
+
 type checker struct {
 	root         string
 	fset         *token.FileSet
 	errors       []string
 	seenErrors   map[string]bool
+	warnings     []string
+	seenWarnings map[string]bool
 	filesChecked int
 
 	filesByPkg map[string][]*parsedFile
@@ -233,12 +265,17 @@ type checker struct {
 	pkgStructs map[string]map[string]*structInfo
 	pkgFuncs   map[string]map[string]*funcInfo // key: "funcName" or "RecvType.MethodName"
 
-	// 从 internal/app/state 动态提取的主线程字段与方法
-	appMainFields     map[string]bool
-	appMainMethods    map[string]bool
-	currentIDField    token.Pos
-	sessionViewFields map[string]bool
-	sessionViewMeths  map[string]bool
+	// 从 internal/app/state 动态提取的主线程字段、方法与受保护核心字段声明位置
+	appMainFields         map[string]bool
+	appMainMethods        map[string]bool
+	protectedFieldPos     map[protectedAppField]token.Pos
+	protectedPosField     map[token.Pos]protectedAppField
+	stateAppTypePos       token.Pos
+	stateAppPF            *parsedFile
+	stateAppStruct        *ast.StructType
+	replaceSessionListPos token.Pos
+	sessionViewFields     map[string]bool
+	sessionViewMeths      map[string]bool
 
 	// 关键架构锚点命中统计（防止空目录/残缺目录误绿）
 	hasStatePkg     bool
@@ -279,6 +316,37 @@ func (c *checker) addErr(pos token.Pos, rel, msg string) {
 	c.errors = append(c.errors, formatted)
 }
 
+func (c *checker) addErrCol(pos token.Pos, rel, msg string) {
+	var formatted string
+	if pos.IsValid() {
+		p := c.fset.Position(pos)
+		actualRel := rel
+		if p.Filename != "" {
+			if r, err := filepath.Rel(c.root, p.Filename); err == nil {
+				actualRel = filepath.ToSlash(r)
+			}
+		}
+		formatted = fmt.Sprintf("%s:%d:%d: %s", actualRel, p.Line, p.Column, msg)
+	} else if rel != "" {
+		formatted = fmt.Sprintf("%s: %s", rel, msg)
+	} else {
+		formatted = msg
+	}
+	if c.seenErrors[formatted] {
+		return
+	}
+	c.seenErrors[formatted] = true
+	c.errors = append(c.errors, formatted)
+}
+
+func (c *checker) addWarn(msg string) {
+	if c.seenWarnings[msg] {
+		return
+	}
+	c.seenWarnings[msg] = true
+	c.warnings = append(c.warnings, msg)
+}
+
 func main() {
 	root := flag.String("root", ".", "repository root to inspect")
 	flag.Parse()
@@ -295,6 +363,11 @@ func main() {
 
 	c := newChecker(absRoot)
 	c.run()
+
+	// 新增共享字段提醒固定输出至 stdout，既不影响成功退出码，也不掩盖硬违规。
+	for _, w := range c.warnings {
+		fmt.Fprintln(os.Stdout, w)
+	}
 
 	if len(c.errors) > 0 {
 		sort.Strings(c.errors)
@@ -320,12 +393,15 @@ func newChecker(absRoot string) *checker {
 		root:              absRoot,
 		fset:              token.NewFileSet(),
 		seenErrors:        map[string]bool{},
+		seenWarnings:      map[string]bool{},
 		filesByPkg:        map[string][]*parsedFile{},
 		pkgTypes:          map[string]map[string]*typeDef{},
 		pkgStructs:        map[string]map[string]*structInfo{},
 		pkgFuncs:          map[string]map[string]*funcInfo{},
 		appMainFields:     appFields,
 		appMainMethods:    appMethods,
+		protectedFieldPos: map[protectedAppField]token.Pos{},
+		protectedPosField: map[token.Pos]protectedAppField{},
 		sessionViewFields: map[string]bool{},
 		sessionViewMeths:  map[string]bool{},
 		verifiedHelpers:   map[*ast.FuncDecl]int{},
@@ -464,17 +540,27 @@ func (c *checker) run() {
 	}
 	c.computeStructClosures()
 	c.collectTrustedFuncParams()
-	c.checkCurrentIDWrites()
 
-	// Rule 5a 命中校验：internal/app/state 必须声明 type App struct（不写死文件名）
+	// Rule 5a 命中校验：internal/app/state 必须声明 type App struct、type Runtime struct 及六项受保护核心字段（不写死文件名）
 	if c.hasStatePkg {
 		if !c.foundStateApp {
 			c.addErr(token.NoPos, "internal/app/state", "未找到 type App struct 定义（拒绝空扫描误绿）")
+		} else {
+			for _, pfKind := range protectedFields {
+				if !c.protectedFieldPos[pfKind].IsValid() {
+					c.addErr(c.stateAppTypePos, "internal/app/state", fmt.Sprintf("state.App 缺少必需的受保护核心字段 %s（拒绝残缺夹具或误删字段导致门禁失效）", pfKind))
+				}
+			}
 		}
 		if !c.foundStateRT {
 			c.addErr(token.NoPos, "internal/app/state", "未找到 type Runtime struct 定义（拒绝空扫描误绿）")
 		}
 	}
+
+	// Rule 5d: 统一检查 state.App.{CurrentID,Sessions,Views,Draft,History,HistoryIdx} 生产写入边界与 ReplaceSessionList 权威发布调用点
+	c.checkProtectedAppWrites()
+	// Rule 5e: 对比 Git 基线提醒 state.App 新增共享字段（非阻断，固定输出至 stdout）
+	c.checkNewStateAppFields()
 
 	// Pass 2: 逐文件执行全部 8 条 AST 红线校验
 	for _, pf := range parsed {
@@ -534,6 +620,9 @@ func (c *checker) collectPackageDecls(pf *parsedFile) {
 					switch ts.Name.Name {
 					case "App":
 						c.foundStateApp = true
+						c.stateAppTypePos = ts.Name.Pos()
+						c.stateAppPF = pf
+						c.stateAppStruct = st
 						c.inspectStateAppStruct(pf, st)
 					case "Runtime":
 						c.foundStateRT = true
@@ -567,6 +656,9 @@ func (c *checker) collectPackageDecls(pf *parsedFile) {
 				switch recvType {
 				case "App":
 					c.appMainMethods[d.Name.Name] = true
+					if d.Name.Name == "ReplaceSessionList" && isPointerRecvOf(d.Recv, "App") {
+						c.replaceSessionListPos = d.Name.Pos()
+					}
 				case "SessionView":
 					c.sessionViewMeths[d.Name.Name] = true
 				}
@@ -585,14 +677,27 @@ func (c *checker) inspectStateAppStruct(pf *parsedFile, st *ast.StructType) {
 			continue
 		}
 		for _, name := range f.Names {
-			if name.Name == "CurrentID" {
-				c.currentIDField = name.Pos()
+			if field := protectedFieldNamed(name.Name); field != protectedNone {
+				c.protectedFieldPos[field] = name.Pos()
+				c.protectedPosField[name.Pos()] = field
 			}
 			if name.Name != "RT" {
 				c.appMainFields[name.Name] = true
 			}
 		}
 	}
+}
+
+func isPointerRecvOf(recv *ast.FieldList, typeName string) bool {
+	if recv == nil || len(recv.List) != 1 {
+		return false
+	}
+	star, ok := stripParens(recv.List[0].Type).(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	id, ok := stripParens(star.X).(*ast.Ident)
+	return ok && id.Name == typeName
 }
 
 func receiverTypeName(recv *ast.FieldList) string {
@@ -1275,6 +1380,8 @@ func (c *checker) checkNoBusinessDomainStateAppStructs(pf *parsedFile) {
 	})
 }
 
+// --- Rule 5d: state.App.{CurrentID,Sessions,Views,Draft,History,HistoryIdx} 统一写入门禁与 ReplaceSessionList 调用点校验 ---
+
 type appImports struct {
 	fset    *token.FileSet
 	sources map[string][]*ast.File
@@ -1285,7 +1392,7 @@ func (imp appImports) Import(path string) (*types.Package, error) {
 	dir := strings.TrimPrefix(path, "plume/")
 	files := imp.sources[dir]
 	if len(files) == 0 {
-		return nil, fmt.Errorf("不在 internal/app 扫描范围内: %s", path)
+		return nil, fmt.Errorf("不在类型索引范围内: %s", path)
 	}
 	if pkg := imp.cache[dir]; pkg != nil {
 		return pkg, nil
@@ -1297,67 +1404,2414 @@ func (imp appImports) Import(path string) (*types.Package, error) {
 	return pkg, nil
 }
 
-func (pf *parsedFile) currentIDTargets() []*ast.Ident {
-	var targets []*ast.Ident
-	record := func(expr ast.Expr) {
-		if field, ok := stripParens(expr).(*ast.SelectorExpr); ok && field.Sel.Name == "CurrentID" {
-			targets = append(targets, field.Sel)
+type taintKind uint8
+
+const (
+	taintNone taintKind = iota
+	taintAppSlotPtr
+	taintAppSlice
+	taintAppSlicePtr
+	taintAppElemPtr
+	taintViewsMap
+	taintViewsPtr
+)
+
+type taintInfo struct {
+	kind       taintKind
+	field      protectedAppField
+	rootAppObj types.Object // 仅当表达式直接根植于单个 *state.App 接收者对象时非空
+	fromParam  bool         // true 表示经同包辅助函数形参传入（用于只读元素指针识别）
+}
+
+type taintEnv map[types.Object]taintInfo
+type closureMap map[types.Object]*closureBinding
+
+type closureBinding struct {
+	target ast.Expr // 同包函数或标准库函数的局部方法值
+	lit    *ast.FuncLit
+	pf     *parsedFile
+	defEnv taintEnv
+}
+
+type writeOpKind uint8
+
+const (
+	opAssign writeOpKind = iota
+	opKeyAssign
+	opDelete
+	opClear
+	opLiteralInit
+	opAddrOf
+	opElemWrite
+	opPtrMethod
+	opStdlibOrBuiltin
+)
+
+type authContext struct {
+	pkgDir    string
+	enclDecl  *ast.FuncDecl
+	inClosure bool
+	recvObj   types.Object // 仅当 enclDecl 是 (*state.App).Method 时非空
+	method    string
+}
+
+type declTypeHint struct {
+	pf   *parsedFile
+	expr ast.Expr
+}
+
+type helperCallKey struct {
+	decl *ast.FuncDecl
+	sig  string
+}
+
+type pkgWriteCtx struct {
+	c       *checker
+	pkgDir  string
+	files   []*parsedFile
+	info    *types.Info
+	fileMap map[*ast.File]*parsedFile
+
+	funcDecls        map[types.Object]*ast.FuncDecl
+	funcPF           map[*ast.FuncDecl]*parsedFile
+	identDeclType    map[types.Object]declTypeHint
+	pkgVarTaint      map[types.Object]taintInfo
+	borrowedFields   map[types.Object]taintInfo
+	borrowedGetters  map[types.Object]taintInfo
+	returningFuncs   map[types.Object]map[int]taintInfo
+	analyzedHelpers  map[helperCallKey]bool
+	activeHelpers    map[helperCallKey]bool
+	activeClosures   map[*ast.FuncLit]bool
+	activeReturnEval map[*ast.FuncLit]bool
+	readOnlyElemPtr  map[types.Object]bool
+	directCalls      map[types.Object]bool
+}
+
+func cloneTaintEnv(src taintEnv) taintEnv {
+	out := make(taintEnv, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneClosureMap(src closureMap) closureMap {
+	out := make(closureMap, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func mergeTaintInfo(a, b taintInfo) taintInfo {
+	if a.kind == taintNone {
+		return b
+	}
+	if b.kind == taintNone {
+		return a
+	}
+	out := a
+	if a.rootAppObj == nil || a.rootAppObj != b.rootAppObj {
+		out.rootAppObj = nil
+	}
+	out.fromParam = a.fromParam && b.fromParam
+	return out
+}
+
+func joinTaintEnv(a, b taintEnv) taintEnv {
+	out := make(taintEnv, len(a)+len(b))
+	for k, va := range a {
+		if vb, ok := b[k]; ok {
+			out[k] = mergeTaintInfo(va, vb)
+		} else {
+			va.rootAppObj = nil
+			out[k] = va
 		}
 	}
-	ast.Inspect(pf.file, func(node ast.Node) bool {
-		switch stmt := node.(type) {
-		case *ast.FuncDecl:
-			if pf.pkgDir == "internal/app/state" && stmt.Name.Name == "CommitActiveSession" && receiverTypeName(stmt.Recv) == "App" {
-				_, pointer := stripParens(stmt.Recv.List[0].Type).(*ast.StarExpr)
-				return !pointer
-			}
-		case *ast.AssignStmt:
-			for _, lhs := range stmt.Lhs {
-				record(lhs)
-			}
-		case *ast.RangeStmt:
-			record(stmt.Key)
-			record(stmt.Value)
-		case *ast.UnaryExpr:
-			if stmt.Op == token.AND {
-				record(stmt.X)
-			}
-		case *ast.KeyValueExpr:
-			if key, ok := stmt.Key.(*ast.Ident); ok && key.Name == "CurrentID" {
-				targets = append(targets, key)
+	for k, vb := range b {
+		if _, ok := a[k]; !ok {
+			vb.rootAppObj = nil
+			out[k] = vb
+		}
+	}
+	return out
+}
+
+func taintEnvEqual(a, b taintEnv) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || va != vb {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *checker) loadCoreSessionSources() []*ast.File {
+	sessDir := filepath.Join(c.root, "internal", "core", "session")
+	entries, err := os.ReadDir(sessDir)
+	if err != nil {
+		return nil
+	}
+	var out []*ast.File
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		fullPath := filepath.Join(sessDir, name)
+		f, parseErr := parser.ParseFile(c.fset, fullPath, nil, 0)
+		if parseErr != nil {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+func fileMentionsProtectedSymbol(f *ast.File) bool {
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok {
+			if id.Name == "App" || id.Name == "ReplaceSessionList" || protectedFieldNamed(id.Name) != protectedNone {
+				found = true
+				return false
 			}
 		}
 		return true
 	})
-	return targets
+	return found
 }
 
-func (c *checker) checkCurrentIDWrites() {
-	if !c.currentIDField.IsValid() {
+func (c *checker) checkProtectedAppWrites() {
+	if len(c.protectedFieldPos) == 0 {
 		return
 	}
-	imports := appImports{fset: c.fset, sources: map[string][]*ast.File{}, cache: map[string]*types.Package{}}
-	targets := map[string][]*ast.Ident{}
+	imports := appImports{
+		fset:    c.fset,
+		sources: map[string][]*ast.File{},
+		cache:   map[string]*types.Package{},
+	}
+	// 除 internal/app/** 外额外只读索引 plume/internal/core/session，解析 session.Summary 字段及值/指针方法，绝不将其作为违规扫描目标。
+	if coreSessFiles := c.loadCoreSessionSources(); len(coreSessFiles) > 0 {
+		imports.sources["internal/core/session"] = coreSessFiles
+	}
+
+	var candidateDirs []string
 	for dir, files := range c.filesByPkg {
-		for _, file := range files {
-			imports.sources[dir] = append(imports.sources[dir], file.file)
-			if writes := file.currentIDTargets(); len(writes) != 0 {
-				targets[dir] = append(targets[dir], writes...)
+		isCandidate := false
+		for _, pf := range files {
+			imports.sources[dir] = append(imports.sources[dir], pf.file)
+			if !isCandidate && fileMentionsProtectedSymbol(pf.file) {
+				isCandidate = true
+			}
+		}
+		if isCandidate {
+			candidateDirs = append(candidateDirs, dir)
+		}
+	}
+	sort.Strings(candidateDirs)
+
+	config := types.Config{Importer: imports, Error: func(error) {}}
+	for _, dir := range candidateDirs {
+		info := &types.Info{
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+		}
+		_, _ = config.Check(dir, c.fset, imports.sources[dir], info)
+		pctx := c.newPkgWriteCtx(dir, c.filesByPkg[dir], info)
+		pctx.run()
+	}
+}
+
+func (c *checker) newPkgWriteCtx(pkgDir string, files []*parsedFile, info *types.Info) *pkgWriteCtx {
+	p := &pkgWriteCtx{
+		c:                c,
+		pkgDir:           pkgDir,
+		files:            files,
+		info:             info,
+		fileMap:          make(map[*ast.File]*parsedFile, len(files)),
+		funcDecls:        map[types.Object]*ast.FuncDecl{},
+		funcPF:           map[*ast.FuncDecl]*parsedFile{},
+		identDeclType:    map[types.Object]declTypeHint{},
+		pkgVarTaint:      map[types.Object]taintInfo{},
+		borrowedFields:   map[types.Object]taintInfo{},
+		borrowedGetters:  map[types.Object]taintInfo{},
+		returningFuncs:   map[types.Object]map[int]taintInfo{},
+		analyzedHelpers:  map[helperCallKey]bool{},
+		activeHelpers:    map[helperCallKey]bool{},
+		activeClosures:   map[*ast.FuncLit]bool{},
+		activeReturnEval: map[*ast.FuncLit]bool{},
+		readOnlyElemPtr:  map[types.Object]bool{},
+		directCalls:      map[types.Object]bool{},
+	}
+	for _, pf := range files {
+		p.fileMap[pf.file] = pf
+	}
+	p.indexDecls()
+	p.collectPackageBorrows()
+	return p
+}
+
+func (p *pkgWriteCtx) indexDecls() {
+	// 只有所有引用都是同步直接调用的局部闭包，才能完全按调用点的捕获变量状态检查。
+	calls := map[*ast.Ident]bool{}
+	delayed := map[*ast.CallExpr]bool{}
+	recordFieldList := func(pf *parsedFile, fl *ast.FieldList) {
+		if fl == nil {
+			return
+		}
+		for _, f := range fl.List {
+			for _, id := range f.Names {
+				if obj := p.info.Defs[id]; obj != nil {
+					p.identDeclType[obj] = declTypeHint{pf: pf, expr: f.Type}
+				}
 			}
 		}
 	}
-	config := types.Config{Importer: imports, Error: func(error) {}}
-	for dir, writes := range targets {
-		info := &types.Info{Uses: make(map[*ast.Ident]types.Object)}
-		config.Check(dir, c.fset, imports.sources[dir], info)
-		for _, target := range writes {
-			field := info.Uses[target]
-			if field == nil {
-				c.addErr(target.Pos(), "", "无法确认 CurrentID 写入目标，请检查接收者类型与导入路径")
-			} else if field.Pos() == c.currentIDField {
-				c.addErr(target.Pos(), "", "state.App.CurrentID 只能在 (*App).CommitActiveSession 中写入，禁止直接赋值、初始化或取址")
+	for _, pf := range p.files {
+		for _, decl := range pf.file.Decls {
+			if fd, ok := decl.(*ast.FuncDecl); ok {
+				if obj := p.info.Defs[fd.Name]; obj != nil {
+					p.funcDecls[obj] = fd
+				}
+				p.funcPF[fd] = pf
 			}
 		}
+		ast.Inspect(pf.file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.GoStmt:
+				delayed[x.Call] = true
+			case *ast.DeferStmt:
+				delayed[x.Call] = true
+			case *ast.CallExpr:
+				if id, ok := stripParens(x.Fun).(*ast.Ident); ok && !delayed[x] {
+					calls[id] = true
+				}
+			case *ast.FuncDecl:
+				recordFieldList(pf, x.Recv)
+				if x.Type != nil {
+					recordFieldList(pf, x.Type.Params)
+					recordFieldList(pf, x.Type.Results)
+				}
+			case *ast.FuncLit:
+				if x.Type != nil {
+					recordFieldList(pf, x.Type.Params)
+					recordFieldList(pf, x.Type.Results)
+				}
+			case *ast.StructType:
+				recordFieldList(pf, x.Fields)
+			case *ast.ValueSpec:
+				if x.Type != nil {
+					for _, id := range x.Names {
+						if obj := p.info.Defs[id]; obj != nil {
+							p.identDeclType[obj] = declTypeHint{pf: pf, expr: x.Type}
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	for id, obj := range p.info.Uses {
+		if _, ok := obj.(*types.Var); !ok {
+			continue
+		}
+		if _, seen := p.directCalls[obj]; !seen || !calls[id] {
+			p.directCalls[obj] = calls[id]
+		}
+	}
+}
+
+func (p *pkgWriteCtx) collectPackageBorrows() {
+	// 轻量不动点：识别同包结构体借用字段（sessions: &a.Sessions / views: a.Views）、读回调（sessions: func() []session.Summary { return a.Sessions }）与同包返回借用集合的函数。
+	for iter := 0; iter < 4; iter++ {
+		changed := false
+		for _, pf := range p.files {
+			for _, decl := range pf.file.Decls {
+				switch d := decl.(type) {
+				case *ast.GenDecl:
+					if d.Tok != token.VAR {
+						continue
+					}
+					for _, spec := range d.Specs {
+						vs, ok := spec.(*ast.ValueSpec)
+						if !ok {
+							continue
+						}
+						for i, val := range vs.Values {
+							if p.scanExprForBorrows(pf, val, taintEnv{}, closureMap{}) {
+								changed = true
+							}
+							if i < len(vs.Names) {
+								if obj := p.info.Defs[vs.Names[i]]; obj != nil {
+									if t := p.evalTaint(pf, val, taintEnv{}, closureMap{}); t.kind != taintNone {
+										t.rootAppObj = nil
+										if p.pkgVarTaint[obj] != t {
+											p.pkgVarTaint[obj] = t
+											changed = true
+										}
+									}
+								}
+							}
+						}
+					}
+				case *ast.FuncDecl:
+					if d.Body == nil {
+						continue
+					}
+					env := taintEnv{}
+					closures := closureMap{}
+					if p.scanBlockForBorrows(pf, d.Body, env, closures, p.info.Defs[d.Name]) {
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+func (p *pkgWriteCtx) scanBlockForBorrows(pf *parsedFile, body *ast.BlockStmt, env taintEnv, closures closureMap, enclFnObj types.Object) bool {
+	changed := false
+	var walkStmts func(stmts []ast.Stmt, curEnv taintEnv, curClosures closureMap)
+	walkStmts = func(stmts []ast.Stmt, curEnv taintEnv, curClosures closureMap) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *ast.DeclStmt:
+				if gd, ok := s.Decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+					for _, spec := range gd.Specs {
+						vs, ok := spec.(*ast.ValueSpec)
+						if !ok {
+							continue
+						}
+						for i, val := range vs.Values {
+							if p.scanExprForBorrows(pf, val, curEnv, curClosures) {
+								changed = true
+							}
+							if i < len(vs.Names) {
+								if obj := p.info.Defs[vs.Names[i]]; obj != nil {
+									p.bindLocalFromExpr(pf, obj, val, curEnv, curClosures, curEnv, curClosures)
+								}
+							}
+						}
+					}
+				}
+			case *ast.AssignStmt:
+				for _, rhs := range s.Rhs {
+					if p.scanExprForBorrows(pf, rhs, curEnv, curClosures) {
+						changed = true
+					}
+				}
+				rhsEnv, rhsCl := assignmentSources(s, curEnv, curClosures)
+				for i, lhs := range s.Lhs {
+					if i >= len(s.Rhs) {
+						break
+					}
+					rhs := s.Rhs[i]
+					switch l := stripParens(lhs).(type) {
+					case *ast.Ident:
+						if obj := p.identObj(l); obj != nil {
+							p.bindLocalFromExpr(pf, obj, rhs, rhsEnv, rhsCl, curEnv, curClosures)
+						}
+					case *ast.SelectorExpr:
+						if fObj := p.info.Uses[l.Sel]; fObj != nil {
+							if p.recordFieldBorrow(pf, fObj, rhs, rhsEnv, rhsCl) {
+								changed = true
+							}
+						}
+					}
+				}
+			case *ast.ReturnStmt:
+				results := s.Results
+				if len(results) == 0 && enclFnObj != nil {
+					if sig, ok := enclFnObj.Type().(*types.Signature); ok {
+						for i := 0; i < sig.Results().Len(); i++ {
+							changed = p.recordReturn(enclFnObj, i, curEnv[sig.Results().At(i)]) || changed
+						}
+					}
+				}
+				for idx, res := range results {
+					changed = p.scanExprForBorrows(pf, res, curEnv, curClosures) || changed
+					changed = p.recordReturn(enclFnObj, idx, p.evalTaint(pf, res, curEnv, curClosures)) || changed
+				}
+			case *ast.ExprStmt:
+				if p.scanExprForBorrows(pf, s.X, curEnv, curClosures) {
+					changed = true
+				}
+			case *ast.BlockStmt:
+				walkStmts(s.List, cloneTaintEnv(curEnv), cloneClosureMap(curClosures))
+			case *ast.IfStmt:
+				ifEnv := cloneTaintEnv(curEnv)
+				ifCl := cloneClosureMap(curClosures)
+				if s.Init != nil {
+					walkStmts([]ast.Stmt{s.Init}, ifEnv, ifCl)
+				}
+				walkStmts(s.Body.List, cloneTaintEnv(ifEnv), cloneClosureMap(ifCl))
+				if s.Else != nil {
+					walkStmts(stmtAsSlice(s.Else), cloneTaintEnv(ifEnv), cloneClosureMap(ifCl))
+				}
+			case *ast.ForStmt:
+				fEnv := cloneTaintEnv(curEnv)
+				fCl := cloneClosureMap(curClosures)
+				if s.Init != nil {
+					walkStmts([]ast.Stmt{s.Init}, fEnv, fCl)
+				}
+				walkStmts(s.Body.List, fEnv, fCl)
+			case *ast.RangeStmt:
+				walkStmts(s.Body.List, cloneTaintEnv(curEnv), cloneClosureMap(curClosures))
+			case *ast.SwitchStmt:
+				for _, cc := range s.Body.List {
+					if ccl, ok := cc.(*ast.CaseClause); ok {
+						walkStmts(ccl.Body, cloneTaintEnv(curEnv), cloneClosureMap(curClosures))
+					}
+				}
+			case *ast.TypeSwitchStmt:
+				for _, cc := range s.Body.List {
+					if ccl, ok := cc.(*ast.CaseClause); ok {
+						walkStmts(ccl.Body, cloneTaintEnv(curEnv), cloneClosureMap(curClosures))
+					}
+				}
+			case *ast.SelectStmt:
+				for _, cc := range s.Body.List {
+					if ccl, ok := cc.(*ast.CommClause); ok {
+						walkStmts(ccl.Body, cloneTaintEnv(curEnv), cloneClosureMap(curClosures))
+					}
+				}
+			}
+		}
+	}
+	walkStmts(body.List, env, closures)
+	return changed
+}
+
+func (p *pkgWriteCtx) recordReturn(fn types.Object, i int, t taintInfo) bool {
+	if fn == nil || t.kind == taintNone || t.fromParam {
+		return false
+	}
+	t.rootAppObj = nil
+	if p.returningFuncs[fn] == nil {
+		p.returningFuncs[fn] = map[int]taintInfo{}
+	}
+	if p.returningFuncs[fn][i] == t {
+		return false
+	}
+	p.returningFuncs[fn][i] = t
+	return true
+}
+
+func (p *pkgWriteCtx) scanExprForBorrows(pf *parsedFile, expr ast.Expr, env taintEnv, closures closureMap) bool {
+	if expr == nil {
+		return false
+	}
+	changed := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.KeyValueExpr:
+			if keyID, ok := x.Key.(*ast.Ident); ok {
+				if fObj := p.info.Uses[keyID]; fObj != nil {
+					if p.recordFieldBorrow(pf, fObj, x.Value, env, closures) {
+						changed = true
+					}
+				}
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range x.Lhs {
+				if i >= len(x.Rhs) {
+					break
+				}
+				if sel, ok := stripParens(lhs).(*ast.SelectorExpr); ok {
+					if fObj := p.info.Uses[sel.Sel]; fObj != nil {
+						if p.recordFieldBorrow(pf, fObj, x.Rhs[i], env, closures) {
+							changed = true
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	return changed
+}
+
+func (p *pkgWriteCtx) recordFieldBorrow(pf *parsedFile, fieldObj types.Object, rhs ast.Expr, env taintEnv, closures closureMap) bool {
+	if fieldObj == nil || rhs == nil {
+		return false
+	}
+	// 不把 state.App 受保护字段本身加入 borrowedFields（由声明位置直接识别）
+	if _, isProtected := p.c.protectedPosField[fieldObj.Pos()]; isProtected {
+		return false
+	}
+	rhs = stripParens(rhs)
+	if t := p.evalTaint(pf, rhs, env, closures); t.kind != taintNone && !t.fromParam {
+		t.rootAppObj = nil
+		if p.borrowedFields[fieldObj] != t {
+			p.borrowedFields[fieldObj] = t
+			return true
+		}
+		return false
+	}
+	if gt := p.evalGetterReturnTaint(pf, rhs, env, closures); gt.kind != taintNone {
+		gt.rootAppObj = nil
+		if p.borrowedGetters[fieldObj] != gt {
+			p.borrowedGetters[fieldObj] = gt
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pkgWriteCtx) evalGetterReturnTaint(pf *parsedFile, expr ast.Expr, env taintEnv, closures closureMap) taintInfo {
+	expr = stripParens(expr)
+	switch x := expr.(type) {
+	case *ast.FuncLit:
+		return p.funcLitReturnTaint(pf, x, env, closures)
+	case *ast.Ident:
+		if obj := p.info.Uses[x]; obj != nil {
+			if cb := closures[obj]; cb != nil {
+				return p.funcLitReturnTaint(cb.pf, cb.lit, cb.defEnv, closures)
+			}
+			if retMap := p.returningFuncs[obj]; retMap != nil {
+				return retMap[0]
+			}
+		}
+	case *ast.SelectorExpr:
+		if obj := p.info.Uses[x.Sel]; obj != nil {
+			if t, ok := p.borrowedGetters[obj]; ok {
+				return t
+			}
+			if retMap := p.returningFuncs[obj]; retMap != nil {
+				return retMap[0]
+			}
+		}
+	}
+	return taintInfo{}
+}
+
+func (p *pkgWriteCtx) funcLitReturnTaint(pf *parsedFile, fl *ast.FuncLit, env taintEnv, closures closureMap) taintInfo {
+	if fl == nil || fl.Body == nil || p.activeReturnEval[fl] {
+		return taintInfo{}
+	}
+	p.activeReturnEval[fl] = true
+	defer delete(p.activeReturnEval, fl)
+	var res taintInfo
+	ast.Inspect(fl.Body, func(n ast.Node) bool {
+		if _, isInner := n.(*ast.FuncLit); isInner && n != fl {
+			return false
+		}
+		if ret, ok := n.(*ast.ReturnStmt); ok && len(ret.Results) > 0 {
+			if t := p.evalTaint(pf, ret.Results[0], env, closures); t.kind != taintNone {
+				res = mergeTaintInfo(res, t)
+			}
+		}
+		return true
+	})
+	return res
+}
+
+// Go 多赋值先求全部右值，再从左到右写回，交换变量时不能读取已经更新的别名。
+func assignmentSources(stmt *ast.AssignStmt, env taintEnv, closures closureMap) (taintEnv, closureMap) {
+	if len(stmt.Rhs) > 1 {
+		return cloneTaintEnv(env), cloneClosureMap(closures)
+	}
+	return env, closures
+}
+
+func (p *pkgWriteCtx) resolveCallTarget(call *ast.CallExpr, closures closureMap) *ast.CallExpr {
+	id, ok := stripParens(call.Fun).(*ast.Ident)
+	if !ok {
+		return call
+	}
+	cb := closures[p.info.Uses[id]]
+	if cb == nil || cb.target == nil {
+		return call
+	}
+	resolved := *call
+	resolved.Fun = cb.target
+	return &resolved
+}
+
+func (p *pkgWriteCtx) bindLocalFromExpr(pf *parsedFile, obj types.Object, rhs ast.Expr, src taintEnv, bindings closureMap, env taintEnv, closures closureMap) {
+	if obj == nil {
+		return
+	}
+	rhs = stripParens(rhs)
+	t := p.evalTaint(pf, rhs, src, bindings)
+	var binding *closureBinding
+	switch x := rhs.(type) {
+	case *ast.FuncLit:
+		binding = &closureBinding{lit: x, pf: pf, defEnv: cloneTaintEnv(src)}
+	case *ast.Ident:
+		from := p.info.Uses[x]
+		binding = bindings[from]
+		if p.funcDecls[from] != nil {
+			binding = &closureBinding{target: x}
+		}
+	case *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr:
+		if pkg, _ := p.resolveStdlibCall(pf, &ast.CallExpr{Fun: x}); pkg != "" {
+			binding = &closureBinding{target: x}
+		}
+	}
+	if binding != nil {
+		closures[obj] = binding
+	} else {
+		delete(closures, obj)
+	}
+	if t.kind != taintNone {
+		// 局部变量别名剥离 rootAppObj，仅直接对授权接收者操作才享受单点授权。
+		t.rootAppObj = nil
+		env[obj] = t
+	} else {
+		delete(env, obj)
+	}
+}
+
+func (p *pkgWriteCtx) identObj(id *ast.Ident) types.Object {
+	if id == nil || id.Name == "_" {
+		return nil
+	}
+	if obj := p.info.Defs[id]; obj != nil {
+		return obj
+	}
+	return p.info.Uses[id]
+}
+
+func (p *pkgWriteCtx) resolveDirectProtectedField(pf *parsedFile, sel *ast.SelectorExpr) (field protectedAppField, rootAppObj types.Object, resolved bool) {
+	if sel == nil || sel.Sel == nil {
+		return protectedNone, nil, false
+	}
+	if obj := p.info.Uses[sel.Sel]; obj != nil {
+		if f, ok := p.c.protectedPosField[obj.Pos()]; ok {
+			return f, p.resolveDirectAppObj(sel.X), true
+		}
+		return protectedNone, nil, true
+	}
+	return protectedNone, nil, false
+}
+
+func (p *pkgWriteCtx) resolveDirectAppObj(expr ast.Expr) types.Object {
+	expr = stripParens(expr)
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = stripParens(star.X)
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		return p.info.Uses[id]
+	}
+	return nil
+}
+
+func isInvalidType(t types.Type) bool {
+	if t == nil {
+		return true
+	}
+	if b, ok := t.(*types.Basic); ok && b.Kind() == types.Invalid {
+		return true
+	}
+	return false
+}
+
+func (c *checker) typeCanBeOrEmbedStateApp(t types.Type, visited map[types.Type]bool) (canBe bool, certain bool) {
+	if isInvalidType(t) {
+		return true, false
+	}
+	t = types.Unalias(t)
+	if ptr, ok := t.(*types.Pointer); ok {
+		return c.typeCanBeOrEmbedStateApp(ptr.Elem(), visited)
+	}
+	if visited[t] {
+		return false, true
+	}
+	visited[t] = true
+	if named, ok := t.(*types.Named); ok {
+		if named.Obj() != nil && named.Obj().Pos() == c.stateAppTypePos {
+			return true, true
+		}
+		return c.typeCanBeOrEmbedStateApp(named.Underlying(), visited)
+	}
+	if st, ok := t.(*types.Struct); ok {
+		allCertain := true
+		for i := 0; i < st.NumFields(); i++ {
+			f := st.Field(i)
+			if !f.Embedded() {
+				continue
+			}
+			hit, cert := c.typeCanBeOrEmbedStateApp(f.Type(), visited)
+			if hit {
+				return true, cert
+			}
+			if !cert {
+				allCertain = false
+			}
+		}
+		return false, allCertain
+	}
+	return false, true
+}
+
+func (p *pkgWriteCtx) typeExprIsExternalNonApp(pf *parsedFile, expr ast.Expr) bool {
+	if pf == nil || expr == nil {
+		return false
+	}
+	expr = stripParens(expr)
+	for {
+		switch x := expr.(type) {
+		case *ast.StarExpr:
+			expr = stripParens(x.X)
+		case *ast.ArrayType:
+			expr = stripParens(x.Elt)
+		default:
+			goto doneUnwrap
+		}
+	}
+doneUnwrap:
+	switch x := expr.(type) {
+	case *ast.SelectorExpr:
+		if pkgID, ok := stripParens(x.X).(*ast.Ident); ok {
+			impPath := pf.resolvePkgPath(pkgID.Name)
+			if impPath != "" && !strings.HasPrefix(impPath, "plume/internal/app/") && !strings.HasPrefix(impPath, "internal/app/") && impPath != "plume/internal/app" {
+				return true
+			}
+		}
+	case *ast.Ident:
+		if si := p.c.pkgStructs[pf.pkgDir][x.Name]; si != nil && !si.embedsApp {
+			return true
+		}
+	}
+	return false
+}
+
+// isConfirmedNonAppExpr 判断接收者表达式是否已能明确排除 state.App（即便其字段类型引用未索引的外部包也不误报未解析写入）。
+func (p *pkgWriteCtx) isConfirmedNonAppExpr(pf *parsedFile, expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	expr = stripParens(expr)
+	if tv, ok := p.info.Types[expr]; ok && tv.Type != nil && !isInvalidType(tv.Type) {
+		canBe, cert := p.c.typeCanBeOrEmbedStateApp(tv.Type, map[types.Type]bool{})
+		if cert && !canBe {
+			return true
+		}
+	}
+	switch x := expr.(type) {
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return p.isConfirmedNonAppExpr(pf, x.X)
+		}
+	case *ast.StarExpr:
+		return p.isConfirmedNonAppExpr(pf, x.X)
+	case *ast.CompositeLit:
+		return p.typeExprIsExternalNonApp(pf, x.Type)
+	case *ast.Ident:
+		if obj := p.info.Uses[x]; obj != nil {
+			if hint, ok := p.identDeclType[obj]; ok && p.typeExprIsExternalNonApp(hint.pf, hint.expr) {
+				return true
+			}
+		}
+	case *ast.SelectorExpr:
+		if obj := p.info.Uses[x.Sel]; obj != nil {
+			if hint, ok := p.identDeclType[obj]; ok && p.typeExprIsExternalNonApp(hint.pf, hint.expr) {
+				return true
+			}
+		}
+	case *ast.CallExpr:
+		if sel, ok := stripParens(x.Fun).(*ast.SelectorExpr); ok {
+			if pkgID, ok := stripParens(sel.X).(*ast.Ident); ok {
+				impPath := pf.resolvePkgPath(pkgID.Name)
+				if impPath != "" && !strings.HasPrefix(impPath, "plume/internal/app/") && !strings.HasPrefix(impPath, "internal/app/") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (p *pkgWriteCtx) unresolvedProtectedField(pf *parsedFile, expr ast.Expr) (protectedAppField, bool) {
+	if expr == nil {
+		return protectedNone, false
+	}
+	expr = stripParens(expr)
+	switch x := expr.(type) {
+	case *ast.SliceExpr:
+		return p.unresolvedProtectedField(pf, x.X)
+	case *ast.StarExpr:
+		return p.unresolvedProtectedField(pf, x.X)
+	case *ast.SelectorExpr:
+		if field := protectedFieldNamed(x.Sel.Name); field != protectedNone && p.info.Uses[x.Sel] == nil && !p.isConfirmedNonAppExpr(pf, x.X) {
+			return field, true
+		}
+	}
+	return protectedNone, false
+}
+
+func (p *pkgWriteCtx) isBuiltinCall(call *ast.CallExpr) (string, bool) {
+	if call == nil {
+		return "", false
+	}
+	id, ok := stripParens(call.Fun).(*ast.Ident)
+	if !ok {
+		return "", false
+	}
+	if b, ok := p.info.Uses[id].(*types.Builtin); ok {
+		return b.Name(), true
+	}
+	return "", false
+}
+
+func (p *pkgWriteCtx) resolveStdlibCall(pf *parsedFile, call *ast.CallExpr) (pkgPath, funcName string) {
+	if call == nil {
+		return "", ""
+	}
+	fun := stripParens(call.Fun)
+	switch g := fun.(type) {
+	case *ast.IndexExpr:
+		fun = stripParens(g.X)
+	case *ast.IndexListExpr:
+		fun = stripParens(g.X)
+	}
+	switch x := fun.(type) {
+	case *ast.SelectorExpr:
+		pkgID, ok := stripParens(x.X).(*ast.Ident)
+		if !ok {
+			return "", ""
+		}
+		// 若标识符被局部变量/函数/常量遮蔽，则不是导入包
+		if obj := p.info.Uses[pkgID]; obj != nil {
+			if _, isPkg := obj.(*types.PkgName); !isPkg {
+				return "", ""
+			}
+		}
+		impPath := pf.resolvePkgPath(pkgID.Name)
+		if impPath == "slices" || impPath == "sort" || impPath == "maps" {
+			return impPath, x.Sel.Name
+		}
+	case *ast.Ident:
+		if p.info.Uses[x] != nil {
+			return "", ""
+		}
+		for _, stdPkg := range []string{"slices", "sort", "maps"} {
+			if pf.hasDotImport(stdPkg) {
+				return stdPkg, x.Name
+			}
+		}
+	}
+	return "", ""
+}
+
+func (p *pkgWriteCtx) isTypeConversion(call *ast.CallExpr) bool {
+	if call == nil || len(call.Args) != 1 {
+		return false
+	}
+	if tv, ok := p.info.Types[call.Fun]; ok && tv.IsType() {
+		return true
+	}
+	return false
+}
+
+func (p *pkgWriteCtx) isEmptyMapLiteral(expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	cl, ok := stripParens(expr).(*ast.CompositeLit)
+	if !ok || len(cl.Elts) != 0 {
+		return false
+	}
+	if _, isMap := stripParens(cl.Type).(*ast.MapType); isMap {
+		return true
+	}
+	if tv, ok := p.info.Types[cl]; ok && tv.Type != nil {
+		if _, isMap := tv.Type.Underlying().(*types.Map); isMap {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pkgWriteCtx) isEmptyMapInit(expr ast.Expr) bool {
+	if p.isEmptyMapLiteral(expr) {
+		return true
+	}
+	call, ok := stripParens(expr).(*ast.CallExpr)
+	if !ok || len(call.Args) < 1 {
+		return false
+	}
+	name, isBuiltin := p.isBuiltinCall(call)
+	if !isBuiltin || name != "make" {
+		return false
+	}
+	if _, isMap := stripParens(call.Args[0]).(*ast.MapType); isMap {
+		return true
+	}
+	if tv, ok := p.info.Types[call.Args[0]]; ok && tv.Type != nil {
+		if _, isMap := tv.Type.Underlying().(*types.Map); isMap {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pkgWriteCtx) evalTaint(pf *parsedFile, expr ast.Expr, env taintEnv, closures closureMap) taintInfo {
+	if expr == nil {
+		return taintInfo{}
+	}
+	expr = stripParens(expr)
+	switch x := expr.(type) {
+	case *ast.Ident:
+		obj := p.info.Uses[x]
+		if obj == nil {
+			obj = p.info.Defs[x]
+		}
+		if obj != nil {
+			if t, ok := env[obj]; ok {
+				return t
+			}
+			if t, ok := p.pkgVarTaint[obj]; ok {
+				return t
+			}
+		}
+	case *ast.SelectorExpr:
+		if f, rootObj, resolved := p.resolveDirectProtectedField(pf, x); resolved && f != protectedNone {
+			switch f {
+			case protectedSessions, protectedHistory:
+				return taintInfo{kind: taintAppSlice, field: f, rootAppObj: rootObj}
+			case protectedViews:
+				return taintInfo{kind: taintViewsMap, field: protectedViews, rootAppObj: rootObj}
+			}
+		}
+		if fObj := p.info.Uses[x.Sel]; fObj != nil {
+			if t, ok := p.borrowedFields[fObj]; ok {
+				return t
+			}
+		}
+	case *ast.StarExpr:
+		inner := p.evalTaint(pf, x.X, env, closures)
+		switch inner.kind {
+		case taintAppSlicePtr:
+			return taintInfo{kind: taintAppSlice, field: inner.field, fromParam: inner.fromParam}
+		case taintViewsPtr:
+			return taintInfo{kind: taintViewsMap, field: protectedViews, fromParam: inner.fromParam}
+		}
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			inner := stripParens(x.X)
+			if sel, ok := inner.(*ast.SelectorExpr); ok {
+				if f, rootObj, resolved := p.resolveDirectProtectedField(pf, sel); resolved {
+					switch f {
+					case protectedCurrentID, protectedDraft, protectedHistoryIdx:
+						return taintInfo{kind: taintAppSlotPtr, field: f, rootAppObj: rootObj}
+					case protectedSessions, protectedHistory:
+						return taintInfo{kind: taintAppSlicePtr, field: f, rootAppObj: rootObj}
+					case protectedViews:
+						return taintInfo{kind: taintViewsPtr, field: protectedViews, rootAppObj: rootObj}
+					}
+				}
+			}
+			if idx, ok := inner.(*ast.IndexExpr); ok {
+				bt := p.evalTaint(pf, idx.X, env, closures)
+				if bt.kind == taintAppSlice {
+					return taintInfo{kind: taintAppElemPtr, field: bt.field, rootAppObj: bt.rootAppObj, fromParam: bt.fromParam}
+				}
+			}
+		}
+	case *ast.SliceExpr:
+		bt := p.evalTaint(pf, x.X, env, closures)
+		if bt.kind == taintAppSlice {
+			return bt
+		}
+	case *ast.TypeAssertExpr:
+		return p.evalTaint(pf, x.X, env, closures)
+	case *ast.CallExpr:
+		x = p.resolveCallTarget(x, closures)
+		if p.isTypeConversion(x) {
+			return p.evalTaint(pf, x.Args[0], env, closures)
+		}
+		if bname, ok := p.isBuiltinCall(x); ok {
+			switch bname {
+			case "append":
+				if len(x.Args) >= 1 {
+					return p.evalTaint(pf, x.Args[0], env, closures)
+				}
+			case "make", "new":
+				return taintInfo{}
+			}
+			return taintInfo{}
+		}
+		if stdPkg, stdFn := p.resolveStdlibCall(pf, x); stdPkg != "" {
+			switch stdPkg {
+			case "slices":
+				if stdFn == "Clone" || stdFn == "Concat" {
+					return taintInfo{}
+				}
+				if len(x.Args) >= 1 {
+					switch stdFn {
+					case "Clip", "Grow", "Delete", "DeleteFunc", "Insert", "Replace", "Compact", "CompactFunc":
+						return p.evalTaint(pf, x.Args[0], env, closures)
+					}
+				}
+			case "maps":
+				if stdFn == "Clone" {
+					return taintInfo{}
+				}
+			}
+			return taintInfo{}
+		}
+		// 读回调（a.sessions() / a.views() / 局部闭包 / 同包 getter）
+		switch fn := stripParens(x.Fun).(type) {
+		case *ast.Ident:
+			if obj := p.info.Uses[fn]; obj != nil {
+				if cb := closures[obj]; cb != nil {
+					return p.funcLitReturnTaint(cb.pf, cb.lit, cb.defEnv, closures)
+				}
+				if retMap := p.returningFuncs[obj]; retMap != nil {
+					return retMap[0]
+				}
+			}
+		case *ast.SelectorExpr:
+			if obj := p.info.Uses[fn.Sel]; obj != nil {
+				if t, ok := p.borrowedGetters[obj]; ok {
+					return t
+				}
+				if retMap := p.returningFuncs[obj]; retMap != nil {
+					return retMap[0]
+				}
+			}
+		case *ast.FuncLit:
+			return p.funcLitReturnTaint(pf, fn, env, closures)
+		}
+	}
+	return taintInfo{}
+}
+
+func (p *pkgWriteCtx) isAuthorizedMutation(auth authContext, field protectedAppField, op writeOpKind, targetTaint taintInfo, rhs ast.Expr) bool {
+	// 嵌套匿名闭包和包级声明绝不继承任何写授权
+	if auth.inClosure || auth.enclDecl == nil {
+		return false
+	}
+	// 构造期唯一特例：shell.newApp 中 state.App 字面量的空 Views map
+	if field == protectedViews && op == opLiteralInit {
+		return auth.pkgDir == "internal/app/shell" &&
+			auth.enclDecl.Recv == nil &&
+			auth.enclDecl.Name.Name == "newApp" &&
+			p.isEmptyMapLiteral(rhs)
+	}
+	// 仅 internal/app/state 下 (*App) 指针接收者方法，且写入目标必须属于当前接收者对象本身
+	if auth.pkgDir != "internal/app/state" || auth.recvObj == nil {
+		return false
+	}
+	if targetTaint.rootAppObj == nil || targetTaint.rootAppObj != auth.recvObj {
+		return false
+	}
+	switch field {
+	case protectedCurrentID:
+		return auth.method == "CommitActiveSession" && op == opAssign
+	case protectedDraft:
+		return op == opAssign && (auth.method == "CreateDraftView" || auth.method == "DetachDraftView")
+	case protectedHistoryIdx:
+		return op == opAssign && (auth.method == "PushHistory" || auth.method == "StepHistory" || auth.method == "RemoveHistorySessions")
+	case protectedHistory:
+		switch auth.method {
+		case "PushHistory":
+			return op == opAssign || op == opStdlibOrBuiltin
+		case "RemoveHistorySessions":
+			return op == opAssign
+		case "ReplaceCurrentHistory":
+			return op == opElemWrite
+		}
+	case protectedSessions:
+		switch auth.method {
+		case "ReplaceSessionList", "InsertSessionSummary", "PatchSessionSummary", "RemoveSessionSummaries":
+			return op != opAddrOf && op != opLiteralInit
+		}
+	case protectedViews:
+		switch auth.method {
+		case "AttachSessionView":
+			if op == opKeyAssign {
+				return true
+			}
+			if op == opAssign && p.isEmptyMapInit(rhs) {
+				return true
+			}
+		case "DetachSessionView":
+			return op == opDelete
+		}
+	}
+	return false
+}
+
+func (p *pkgWriteCtx) reportProtectedWrite(pos token.Pos, pf *parsedFile, field protectedAppField, opDesc string) {
+	switch field {
+	case protectedCurrentID:
+		p.c.addErrCol(pos, pf.rel, fmt.Sprintf("state.App.CurrentID 只能在 (*App).CommitActiveSession 中写入，禁止直接%s", opDesc))
+	case protectedDraft:
+		p.c.addErrCol(pos, pf.rel, fmt.Sprintf("state.App.Draft 禁止直接%s，请通过 CreateDraftView / DetachDraftView / DiscardDraftView 管理草稿归属", opDesc))
+	case protectedHistory, protectedHistoryIdx:
+		p.c.addErrCol(pos, pf.rel, fmt.Sprintf("state.App.%s 禁止直接%s，请通过 PushHistory / StepHistory / ReplaceCurrentHistory / RemoveHistorySessions 更新导航", field, opDesc))
+	case protectedSessions:
+		p.c.addErrCol(pos, pf.rel, fmt.Sprintf("state.App.Sessions 禁止直接%s，请改用 InsertSessionSummary / PatchSessionSummary / RemoveSessionSummaries（权威全量发布仅限 shell.Run 或 sessionctl.(*Controller).ReloadSessions 调用 ReplaceSessionList）", opDesc))
+	case protectedViews:
+		if opDesc == "delete" {
+			p.c.addErrCol(pos, pf.rel, "state.App.Views 禁止直接 delete，请通过 DetachSessionView 按实例摘除，正式删除由 CleanupDeletedSessions 编排")
+		} else {
+			p.c.addErrCol(pos, pf.rel, fmt.Sprintf("state.App.Views 禁止直接%s，请通过 EnsureSessionView / AttachSessionView 登记或 DetachSessionView 按实例摘除（仅 shell.newApp 允许空 map 字面量初始化）", opDesc))
+		}
+	}
+}
+
+func (p *pkgWriteCtx) reportUnresolvedWrite(pos token.Pos, pf *parsedFile, field protectedAppField, opDesc string) {
+	p.c.addErrCol(pos, pf.rel, fmt.Sprintf("无法确认 %s 写入目标（%s），请检查接收者类型与导入路径", field, opDesc))
+}
+
+func (p *pkgWriteCtx) isAuthorizedReplaceSessionListCall(auth authContext) bool {
+	if auth.enclDecl == nil {
+		return false
+	}
+	if auth.pkgDir == "internal/app/shell" && auth.enclDecl.Recv == nil && auth.enclDecl.Name.Name == "Run" {
+		return true
+	}
+	if auth.pkgDir == "internal/app/shell/sessionctl" && isPointerRecvOf(auth.enclDecl.Recv, "Controller") && auth.enclDecl.Name.Name == "ReloadSessions" {
+		return true
+	}
+	return false
+}
+
+func (p *pkgWriteCtx) run() {
+	for _, pf := range p.files {
+		for _, decl := range pf.file.Decls {
+			switch d := decl.(type) {
+			case *ast.GenDecl:
+				if d.Tok != token.VAR && d.Tok != token.CONST {
+					continue
+				}
+				auth := authContext{pkgDir: pf.pkgDir}
+				for _, spec := range d.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for _, val := range vs.Values {
+						p.checkExpr(pf, val, auth, taintEnv{}, closureMap{}, false)
+					}
+				}
+			case *ast.FuncDecl:
+				if d.Body == nil {
+					continue
+				}
+				auth := p.buildFuncAuth(pf, d)
+				p.checkStmts(pf, d.Body.List, auth, taintEnv{}, closureMap{})
+			}
+		}
+	}
+}
+
+func (p *pkgWriteCtx) buildFuncAuth(pf *parsedFile, fd *ast.FuncDecl) authContext {
+	auth := authContext{
+		pkgDir:   pf.pkgDir,
+		enclDecl: fd,
+		method:   fd.Name.Name,
+	}
+	if pf.pkgDir == "internal/app/state" && isPointerRecvOf(fd.Recv, "App") {
+		if len(fd.Recv.List[0].Names) == 1 {
+			if obj := p.info.Defs[fd.Recv.List[0].Names[0]]; obj != nil {
+				auth.recvObj = obj
+			}
+		}
+	}
+	return auth
+}
+
+func (p *pkgWriteCtx) checkStmts(pf *parsedFile, stmts []ast.Stmt, auth authContext, env taintEnv, closures closureMap) taintEnv {
+	curEnv := cloneTaintEnv(env)
+	curCl := cloneClosureMap(closures)
+
+	for _, stmt := range stmts {
+		switch s := stmt.(type) {
+		case *ast.DeclStmt:
+			if gd, ok := s.Decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+				for _, spec := range gd.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for i, val := range vs.Values {
+						var lhsObj types.Object
+						if i < len(vs.Names) {
+							lhsObj = p.info.Defs[vs.Names[i]]
+						}
+						if p.isAllowedHelperReadOnlyElemPtrInit(pf, auth, lhsObj, val, curEnv, curCl) {
+							p.readOnlyElemPtr[lhsObj] = true
+							continue
+						}
+						if _, lit := stripParens(val).(*ast.FuncLit); !lit || !p.directCalls[lhsObj] {
+							p.checkExpr(pf, val, auth, curEnv, curCl, false)
+						}
+						if lhsObj != nil {
+							p.bindLocalFromExpr(pf, lhsObj, val, curEnv, curCl, curEnv, curCl)
+						}
+					}
+				}
+			}
+
+		case *ast.AssignStmt:
+			// 先评估并校验 RHS 表达式（在更新 LHS 局部绑定之前）
+			handledRHS := make([]bool, len(s.Rhs))
+			if s.Tok == token.DEFINE && len(s.Lhs) == len(s.Rhs) {
+				for i, lhs := range s.Lhs {
+					if id, ok := stripParens(lhs).(*ast.Ident); ok {
+						if lhsObj := p.info.Defs[id]; lhsObj != nil && p.isAllowedHelperReadOnlyElemPtrInit(pf, auth, lhsObj, s.Rhs[i], curEnv, curCl) {
+							p.readOnlyElemPtr[lhsObj] = true
+							handledRHS[i] = true
+						}
+					}
+				}
+			}
+			for i, rhs := range s.Rhs {
+				if handledRHS[i] {
+					continue
+				}
+				if _, lit := stripParens(rhs).(*ast.FuncLit); lit && i < len(s.Lhs) {
+					if id, ok := s.Lhs[i].(*ast.Ident); ok && p.directCalls[p.identObj(id)] {
+						continue
+					}
+				}
+				p.checkExpr(pf, rhs, auth, curEnv, curCl, false)
+			}
+			// 检查非 := 赋值的写入目标（含普通、复合与多目标赋值）
+			opDesc := "赋值"
+			if s.Tok != token.ASSIGN {
+				opDesc = "复合赋值(" + s.Tok.String() + ")"
+			}
+			for i, lhs := range s.Lhs {
+				if s.Tok != token.DEFINE {
+					var rhs ast.Expr
+					if i < len(s.Rhs) {
+						rhs = s.Rhs[i]
+					}
+					p.checkWriteTarget(pf, lhs, rhs, opDesc, auth, curEnv, curCl)
+				}
+			}
+			// 更新局部变量别名环境（支持多返回值与重绑定清空）
+			if len(s.Rhs) == 1 && len(s.Lhs) > 1 {
+				if call, ok := stripParens(s.Rhs[0]).(*ast.CallExpr); ok {
+					var retMap map[int]taintInfo
+					if id, ok := stripParens(call.Fun).(*ast.Ident); ok {
+						retMap = p.returningFuncs[p.info.Uses[id]]
+					} else if sel, ok := stripParens(call.Fun).(*ast.SelectorExpr); ok {
+						retMap = p.returningFuncs[p.info.Uses[sel.Sel]]
+					}
+					for i, lhs := range s.Lhs {
+						if id, ok := stripParens(lhs).(*ast.Ident); ok {
+							if obj := p.identObj(id); obj != nil {
+								delete(curCl, obj)
+								if retMap != nil && retMap[i].kind != taintNone {
+									curEnv[obj] = retMap[i]
+								} else {
+									delete(curEnv, obj)
+								}
+							}
+						}
+					}
+				} else {
+					for _, lhs := range s.Lhs {
+						if id, ok := stripParens(lhs).(*ast.Ident); ok {
+							if obj := p.identObj(id); obj != nil {
+								delete(curCl, obj)
+								delete(curEnv, obj)
+							}
+						}
+					}
+				}
+			} else {
+				rhsEnv, rhsCl := assignmentSources(s, curEnv, curCl)
+				for i, lhs := range s.Lhs {
+					if i < len(handledRHS) && handledRHS[i] {
+						continue
+					}
+					if id, ok := stripParens(lhs).(*ast.Ident); ok {
+						if obj := p.identObj(id); obj != nil {
+							if i < len(s.Rhs) {
+								p.bindLocalFromExpr(pf, obj, s.Rhs[i], rhsEnv, rhsCl, curEnv, curCl)
+							} else {
+								delete(curCl, obj)
+								delete(curEnv, obj)
+							}
+						}
+					}
+				}
+			}
+
+		case *ast.IncDecStmt:
+			p.checkWriteTarget(pf, s.X, nil, "自增/自减("+s.Tok.String()+")", auth, curEnv, curCl)
+
+		case *ast.ExprStmt:
+			p.checkExpr(pf, s.X, auth, curEnv, curCl, false)
+
+		case *ast.GoStmt:
+			if s.Call != nil {
+				p.checkExpr(pf, s.Call, auth, curEnv, curCl, false)
+			}
+
+		case *ast.DeferStmt:
+			if s.Call != nil {
+				p.checkExpr(pf, s.Call, auth, curEnv, curCl, false)
+			}
+
+		case *ast.SendStmt:
+			p.checkExpr(pf, s.Chan, auth, curEnv, curCl, false)
+			p.checkExpr(pf, s.Value, auth, curEnv, curCl, false)
+
+		case *ast.ReturnStmt:
+			for _, r := range s.Results {
+				p.checkExpr(pf, r, auth, curEnv, curCl, false)
+			}
+			return curEnv
+
+		case *ast.BlockStmt:
+			curEnv = p.checkStmts(pf, s.List, auth, curEnv, curCl)
+
+		case *ast.IfStmt:
+			ifEnv := cloneTaintEnv(curEnv)
+			ifCl := cloneClosureMap(curCl)
+			if s.Init != nil {
+				ifEnv = p.checkStmts(pf, []ast.Stmt{s.Init}, auth, ifEnv, ifCl)
+			}
+			p.checkExpr(pf, s.Cond, auth, ifEnv, ifCl, false)
+			afterThen := p.checkStmts(pf, s.Body.List, auth, ifEnv, ifCl)
+			afterElse := cloneTaintEnv(ifEnv)
+			if s.Else != nil {
+				afterElse = p.checkStmts(pf, stmtAsSlice(s.Else), auth, ifEnv, ifCl)
+			}
+			thenExits := alwaysExitsBlock(s.Body)
+			elseExits := s.Else != nil && alwaysExitsStmt(s.Else)
+			switch {
+			case thenExits && !elseExits:
+				curEnv = afterElse
+			case elseExits && !thenExits:
+				curEnv = afterThen
+			case !thenExits && !elseExits:
+				curEnv = joinTaintEnv(afterThen, afterElse)
+			}
+
+		case *ast.ForStmt:
+			fEnv := cloneTaintEnv(curEnv)
+			fCl := cloneClosureMap(curCl)
+			if s.Init != nil {
+				fEnv = p.checkStmts(pf, []ast.Stmt{s.Init}, auth, fEnv, fCl)
+			}
+			if s.Cond != nil {
+				p.checkExpr(pf, s.Cond, auth, fEnv, fCl, false)
+			}
+			afterBody := p.checkStmts(pf, s.Body.List, auth, fEnv, fCl)
+			if s.Post != nil {
+				afterBody = p.checkStmts(pf, []ast.Stmt{s.Post}, auth, afterBody, fCl)
+			}
+			joined := joinTaintEnv(fEnv, afterBody)
+			if !taintEnvEqual(joined, fEnv) {
+				if s.Cond != nil {
+					p.checkExpr(pf, s.Cond, auth, joined, fCl, false)
+				}
+				after2 := p.checkStmts(pf, s.Body.List, auth, joined, fCl)
+				if s.Post != nil {
+					after2 = p.checkStmts(pf, []ast.Stmt{s.Post}, auth, after2, fCl)
+				}
+				joined = joinTaintEnv(joined, after2)
+			}
+			curEnv = joined
+
+		case *ast.RangeStmt:
+			p.checkExpr(pf, s.X, auth, curEnv, curCl, false)
+			if s.Tok == token.ASSIGN {
+				if s.Key != nil {
+					p.checkWriteTarget(pf, s.Key, nil, " range 赋值", auth, curEnv, curCl)
+				}
+				if s.Value != nil {
+					p.checkWriteTarget(pf, s.Value, nil, " range 赋值", auth, curEnv, curCl)
+				}
+			}
+			afterBody := p.checkStmts(pf, s.Body.List, auth, curEnv, curCl)
+			joined := joinTaintEnv(curEnv, afterBody)
+			if !taintEnvEqual(joined, curEnv) {
+				after2 := p.checkStmts(pf, s.Body.List, auth, joined, curCl)
+				joined = joinTaintEnv(joined, after2)
+			}
+			curEnv = joined
+
+		case *ast.SwitchStmt:
+			swEnv := cloneTaintEnv(curEnv)
+			swCl := cloneClosureMap(curCl)
+			if s.Init != nil {
+				swEnv = p.checkStmts(pf, []ast.Stmt{s.Init}, auth, swEnv, swCl)
+			}
+			if s.Tag != nil {
+				p.checkExpr(pf, s.Tag, auth, swEnv, swCl, false)
+			}
+			hasDefault := false
+			var merged taintEnv
+			hasMerged := false
+			for _, st := range s.Body.List {
+				cc, ok := st.(*ast.CaseClause)
+				if !ok {
+					continue
+				}
+				if len(cc.List) == 0 {
+					hasDefault = true
+				}
+				for _, e := range cc.List {
+					p.checkExpr(pf, e, auth, swEnv, swCl, false)
+				}
+				caseOut := p.checkStmts(pf, cc.Body, auth, swEnv, swCl)
+				if !hasMerged {
+					merged = caseOut
+					hasMerged = true
+				} else {
+					merged = joinTaintEnv(merged, caseOut)
+				}
+			}
+			if !hasDefault {
+				if hasMerged {
+					curEnv = joinTaintEnv(swEnv, merged)
+				} else {
+					curEnv = swEnv
+				}
+			} else if hasMerged {
+				curEnv = merged
+			}
+
+		case *ast.TypeSwitchStmt:
+			swEnv := cloneTaintEnv(curEnv)
+			swCl := cloneClosureMap(curCl)
+			if s.Init != nil {
+				swEnv = p.checkStmts(pf, []ast.Stmt{s.Init}, auth, swEnv, swCl)
+			}
+			if s.Assign != nil {
+				swEnv = p.checkStmts(pf, []ast.Stmt{s.Assign}, auth, swEnv, swCl)
+			}
+			merged := cloneTaintEnv(swEnv)
+			for _, st := range s.Body.List {
+				if cc, ok := st.(*ast.CaseClause); ok {
+					caseOut := p.checkStmts(pf, cc.Body, auth, swEnv, swCl)
+					merged = joinTaintEnv(merged, caseOut)
+				}
+			}
+			curEnv = merged
+
+		case *ast.SelectStmt:
+			merged := cloneTaintEnv(curEnv)
+			for _, st := range s.Body.List {
+				if cc, ok := st.(*ast.CommClause); ok {
+					cEnv := cloneTaintEnv(curEnv)
+					if cc.Comm != nil {
+						cEnv = p.checkStmts(pf, []ast.Stmt{cc.Comm}, auth, cEnv, curCl)
+					}
+					caseOut := p.checkStmts(pf, cc.Body, auth, cEnv, curCl)
+					merged = joinTaintEnv(merged, caseOut)
+				}
+			}
+			curEnv = merged
+
+		case *ast.LabeledStmt:
+			curEnv = p.checkStmts(pf, []ast.Stmt{s.Stmt}, auth, curEnv, curCl)
+		}
+	}
+	return curEnv
+}
+
+func (p *pkgWriteCtx) checkWriteTarget(pf *parsedFile, lhs ast.Expr, rhs ast.Expr, opDesc string, auth authContext, env taintEnv, closures closureMap) {
+	if lhs == nil {
+		return
+	}
+	lhs = stripParens(lhs)
+	if id, ok := lhs.(*ast.Ident); ok && id.Name == "_" {
+		return
+	}
+
+	if tv := p.info.TypeOf(lhs); tv != nil {
+		if named, ok := types.Unalias(tv).(*types.Named); ok && named.Obj().Pos() == p.c.stateAppTypePos {
+			if _, local := lhs.(*ast.Ident); !local {
+				p.c.addErrCol(lhs.Pos(), pf.rel, "state.App 禁止整体覆盖，请使用 CommitActiveSession 和会话集合变更入口")
+			}
+		}
+	}
+	switch x := lhs.(type) {
+	case *ast.SelectorExpr:
+		// 1. 直接写受保护字段本身（a.CurrentID = ... / a.Sessions = ... / a.Views = ...）
+		if f, rootObj, resolved := p.resolveDirectProtectedField(pf, x); resolved {
+			if f != protectedNone {
+				op := opAssign
+				desc := opDesc
+				if f.isSlice() || f == protectedViews {
+					desc = "整表" + opDesc
+				}
+				if !p.isAuthorizedMutation(auth, f, op, taintInfo{field: f, rootAppObj: rootObj}, rhs) {
+					p.reportProtectedWrite(x.Sel.Pos(), pf, f, desc)
+				}
+				p.checkExpr(pf, x.X, auth, env, closures, false)
+				return
+			}
+		} else if uf, ok := p.unresolvedProtectedField(pf, x); ok {
+			p.reportUnresolvedWrite(x.Sel.Pos(), pf, uf, opDesc)
+			p.checkExpr(pf, x.X, auth, env, closures, false)
+			return
+		}
+		// 2. 写受保护切片元素的成员路径（a.Sessions[i].Pinned = ... / row.Title = ... / a.Sessions[i].Stop.Reason = ...）
+		//    注意：a.Views[id].Loading = ... 写的是 SessionView 内部字段而非 map 本身，合法放行。
+		if targetTaint, ok := p.findSessionsElementRoot(pf, x.X, env, closures); ok {
+			if !p.isAuthorizedMutation(auth, protectedSessions, opElemWrite, targetTaint, rhs) {
+				p.reportProtectedWrite(x.Sel.Pos(), pf, protectedSessions, fmt.Sprintf("元素字段 .%s %s", x.Sel.Name, opDesc))
+			}
+			p.checkExpr(pf, x.X, auth, env, closures, false)
+			return
+		}
+		if uf, ok := p.findUnresolvedSessionsElementRoot(pf, x.X); ok {
+			p.reportUnresolvedWrite(x.Sel.Pos(), pf, uf, fmt.Sprintf("元素字段 .%s %s", x.Sel.Name, opDesc))
+		}
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+
+	case *ast.IndexExpr:
+		bt := p.evalTaint(pf, x.X, env, closures)
+		switch bt.kind {
+		case taintAppSlice:
+			if !p.isAuthorizedMutation(auth, bt.field, opElemWrite, bt, rhs) {
+				p.reportProtectedWrite(x.Pos(), pf, bt.field, "索引元素"+opDesc)
+			}
+		case taintViewsMap:
+			if !p.isAuthorizedMutation(auth, protectedViews, opKeyAssign, bt, rhs) {
+				p.reportProtectedWrite(x.Pos(), pf, protectedViews, "按键"+opDesc)
+			}
+		default:
+			if uf, ok := p.unresolvedProtectedField(pf, x.X); ok {
+				p.reportUnresolvedWrite(x.Pos(), pf, uf, "索引"+opDesc)
+			}
+		}
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+		p.checkExpr(pf, x.Index, auth, env, closures, false)
+
+	case *ast.StarExpr:
+		pt := p.evalTaint(pf, x.X, env, closures)
+		switch pt.kind {
+		case taintAppSlotPtr:
+			if !p.isAuthorizedMutation(auth, pt.field, opAssign, pt, rhs) {
+				p.reportProtectedWrite(x.Pos(), pf, pt.field, "解引用"+opDesc)
+			}
+		case taintAppSlicePtr:
+			if !p.isAuthorizedMutation(auth, pt.field, opAssign, pt, rhs) {
+				p.reportProtectedWrite(x.Pos(), pf, pt.field, "解引用整表"+opDesc)
+			}
+		case taintAppElemPtr:
+			if !p.isAuthorizedMutation(auth, pt.field, opElemWrite, pt, rhs) {
+				p.reportProtectedWrite(x.Pos(), pf, pt.field, "解引用元素"+opDesc)
+			}
+		case taintViewsPtr:
+			if !p.isAuthorizedMutation(auth, protectedViews, opAssign, pt, rhs) {
+				p.reportProtectedWrite(x.Pos(), pf, protectedViews, "解引用整表"+opDesc)
+			}
+		default:
+			if uf, ok := p.unresolvedProtectedField(pf, x.X); ok {
+				p.reportUnresolvedWrite(x.Pos(), pf, uf, "解引用"+opDesc)
+			}
+		}
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+
+	default:
+		p.checkExpr(pf, lhs, auth, env, closures, false)
+	}
+}
+
+func (p *pkgWriteCtx) findSessionsElementRoot(pf *parsedFile, expr ast.Expr, env taintEnv, closures closureMap) (taintInfo, bool) {
+	cur := stripParens(expr)
+	for cur != nil {
+		if t := p.evalTaint(pf, cur, env, closures); t.kind == taintAppElemPtr && t.field == protectedSessions {
+			return t, true
+		}
+		switch x := cur.(type) {
+		case *ast.IndexExpr:
+			bt := p.evalTaint(pf, x.X, env, closures)
+			if bt.kind == taintAppSlice && bt.field == protectedSessions {
+				return bt, true
+			}
+			// 命中 Views[id] 时即进入 *SessionView 内部，停止向上归属为 Sessions
+			if bt.kind == taintViewsMap {
+				return taintInfo{}, false
+			}
+			cur = stripParens(x.X)
+		case *ast.SelectorExpr:
+			cur = stripParens(x.X)
+		case *ast.StarExpr:
+			cur = stripParens(x.X)
+		default:
+			return taintInfo{}, false
+		}
+	}
+	return taintInfo{}, false
+}
+
+func (p *pkgWriteCtx) findUnresolvedSessionsElementRoot(pf *parsedFile, expr ast.Expr) (protectedAppField, bool) {
+	cur := stripParens(expr)
+	for cur != nil {
+		switch x := cur.(type) {
+		case *ast.IndexExpr:
+			if uf, ok := p.unresolvedProtectedField(pf, x.X); ok && uf.isSlice() {
+				return uf, true
+			}
+			cur = stripParens(x.X)
+		case *ast.SelectorExpr:
+			cur = stripParens(x.X)
+		case *ast.StarExpr:
+			cur = stripParens(x.X)
+		default:
+			return protectedNone, false
+		}
+	}
+	return protectedNone, false
+}
+
+func (p *pkgWriteCtx) checkExpr(pf *parsedFile, expr ast.Expr, auth authContext, env taintEnv, closures closureMap, asCallFun bool) {
+	if expr == nil {
+		return
+	}
+	expr = stripParens(expr)
+	switch x := expr.(type) {
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			p.checkAddressOf(pf, x, auth, env, closures)
+			return
+		}
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+
+	case *ast.CompositeLit:
+		p.checkCompositeLit(pf, x, auth, env, closures)
+
+	case *ast.CallExpr:
+		p.checkCallExpr(pf, x, auth, env, closures)
+
+	case *ast.SelectorExpr:
+		// 检查方法值/方法表达式（非直接调用）上的 ReplaceSessionList 与指针接收者方法
+		p.checkSelectorRef(pf, x, auth, env, closures, asCallFun)
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+
+	case *ast.FuncLit:
+		// 闭包绝不继承外层方法的写授权
+		subAuth := auth
+		subAuth.inClosure = true
+		p.checkStmts(pf, x.Body.List, subAuth, env, closures)
+
+	case *ast.BinaryExpr:
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+		p.checkExpr(pf, x.Y, auth, env, closures, false)
+
+	case *ast.IndexExpr:
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+		p.checkExpr(pf, x.Index, auth, env, closures, false)
+
+	case *ast.IndexListExpr:
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+		for _, idx := range x.Indices {
+			p.checkExpr(pf, idx, auth, env, closures, false)
+		}
+
+	case *ast.SliceExpr:
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+		p.checkExpr(pf, x.Low, auth, env, closures, false)
+		p.checkExpr(pf, x.High, auth, env, closures, false)
+		p.checkExpr(pf, x.Max, auth, env, closures, false)
+
+	case *ast.StarExpr:
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+
+	case *ast.TypeAssertExpr:
+		p.checkExpr(pf, x.X, auth, env, closures, false)
+
+	case *ast.KeyValueExpr:
+		p.checkExpr(pf, x.Key, auth, env, closures, false)
+		p.checkExpr(pf, x.Value, auth, env, closures, false)
+	}
+}
+
+func (p *pkgWriteCtx) checkAddressOf(pf *parsedFile, un *ast.UnaryExpr, auth authContext, env taintEnv, closures closureMap) {
+	inner := stripParens(un.X)
+	switch x := inner.(type) {
+	case *ast.SelectorExpr:
+		if f, rootObj, resolved := p.resolveDirectProtectedField(pf, x); resolved {
+			if f != protectedNone {
+				if !p.isAuthorizedMutation(auth, f, opAddrOf, taintInfo{field: f, rootAppObj: rootObj}, nil) {
+					p.reportProtectedWrite(un.Pos(), pf, f, "取址")
+				}
+				p.checkExpr(pf, x.X, auth, env, closures, false)
+				return
+			}
+		} else if uf, ok := p.unresolvedProtectedField(pf, x); ok {
+			p.reportUnresolvedWrite(un.Pos(), pf, uf, "取址")
+			p.checkExpr(pf, x.X, auth, env, closures, false)
+			return
+		}
+		if elemTaint, ok := p.findSessionsElementRoot(pf, x.X, env, closures); ok {
+			if !p.isAuthorizedMutation(auth, protectedSessions, opAddrOf, elemTaint, nil) {
+				p.reportProtectedWrite(un.Pos(), pf, protectedSessions, fmt.Sprintf("元素字段 .%s 取址", x.Sel.Name))
+			}
+			p.checkExpr(pf, x.X, auth, env, closures, false)
+			return
+		}
+		if uf, ok := p.findUnresolvedSessionsElementRoot(pf, x.X); ok {
+			p.reportUnresolvedWrite(un.Pos(), pf, uf, fmt.Sprintf("元素字段 .%s 取址", x.Sel.Name))
+		}
+	case *ast.IndexExpr:
+		bt := p.evalTaint(pf, x.X, env, closures)
+		if bt.kind == taintAppSlice {
+			if !p.isAuthorizedMutation(auth, bt.field, opAddrOf, bt, nil) {
+				p.reportProtectedWrite(un.Pos(), pf, bt.field, "元素取址")
+			}
+		} else if uf, ok := p.unresolvedProtectedField(pf, x.X); ok && uf.isSlice() {
+			p.reportUnresolvedWrite(un.Pos(), pf, uf, "元素取址")
+		}
+	}
+	p.checkExpr(pf, inner, auth, env, closures, false)
+}
+
+func (p *pkgWriteCtx) checkCompositeLit(pf *parsedFile, cl *ast.CompositeLit, auth authContext, env taintEnv, closures closureMap) {
+	if cl == nil {
+		return
+	}
+	isStateAppLit := false
+	if tv, ok := p.info.Types[cl]; ok && tv.Type != nil {
+		if named, ok := types.Unalias(tv.Type).(*types.Named); ok && named.Obj() != nil && named.Obj().Pos() == p.c.stateAppTypePos {
+			isStateAppLit = true
+		}
+	}
+	for _, elt := range cl.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			if isStateAppLit {
+				p.c.addErrCol(elt.Pos(), pf.rel, "state.App 禁止使用非具名顺序字面量初始化受保护字段")
+			}
+			p.checkExpr(pf, elt, auth, env, closures, false)
+			continue
+		}
+		if keyID, ok := kv.Key.(*ast.Ident); ok {
+			if obj := p.info.Uses[keyID]; obj != nil {
+				if f, isProt := p.c.protectedPosField[obj.Pos()]; isProt {
+					if !p.isAuthorizedMutation(auth, f, opLiteralInit, taintInfo{field: f}, kv.Value) {
+						p.reportProtectedWrite(keyID.Pos(), pf, f, "字面量初始化")
+					}
+				}
+			} else if field := protectedFieldNamed(keyID.Name); field != protectedNone && !p.isConfirmedNonAppExpr(pf, cl) {
+				p.reportUnresolvedWrite(keyID.Pos(), pf, field, "字面量初始化")
+			}
+		}
+		p.checkExpr(pf, kv.Value, auth, env, closures, false)
+	}
+}
+
+func (p *pkgWriteCtx) checkSelectorRef(pf *parsedFile, sel *ast.SelectorExpr, auth authContext, env taintEnv, closures closureMap, asCallFun bool) {
+	if sel == nil || sel.Sel == nil {
+		return
+	}
+	// 1. ReplaceSessionList 生产调用点与方法值/方法表达式限制
+	if sel.Sel.Name == "ReplaceSessionList" {
+		obj := p.info.Uses[sel.Sel]
+		if obj != nil {
+			if p.c.replaceSessionListPos.IsValid() && obj.Pos() == p.c.replaceSessionListPos {
+				if !asCallFun {
+					p.c.addErrCol(sel.Sel.Pos(), pf.rel, "(*state.App).ReplaceSessionList 禁止作为方法值或方法表达式传递/缓存，仅允许在 shell.Run 与 sessionctl.(*Controller).ReloadSessions 中直接调用")
+				} else if !p.isAuthorizedReplaceSessionListCall(auth) {
+					p.c.addErrCol(sel.Sel.Pos(), pf.rel, "(*state.App).ReplaceSessionList 仅允许在 internal/app/shell.Run 与 internal/app/shell/sessionctl.(*Controller).ReloadSessions 中直接调用，禁止在其他生产入口调用")
+				}
+			}
+		} else if !p.isConfirmedNonAppExpr(pf, sel.X) {
+			p.c.addErrCol(sel.Sel.Pos(), pf.rel, "无法确认 ReplaceSessionList 调用目标，请检查接收者类型与导入路径")
+		}
+	}
+
+	// 2. 对 state.App.Sessions 受保护元素调用（或取方法值）指针接收者方法
+	if elemTaint, ok := p.findSessionsElementRoot(pf, sel.X, env, closures); ok {
+		selInfo := p.info.Selections[sel]
+		if selInfo != nil {
+			if selInfo.Kind() == types.MethodVal {
+				if fn, ok := selInfo.Obj().(*types.Func); ok {
+					if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+						if _, isPtr := sig.Recv().Type().(*types.Pointer); isPtr {
+							if !p.isAuthorizedMutation(auth, protectedSessions, opPtrMethod, elemTaint, nil) {
+								p.reportProtectedWrite(sel.Sel.Pos(), pf, protectedSessions, fmt.Sprintf("对受保护元素调用指针接收者方法 .%s()", sel.Sel.Name))
+							}
+						}
+					}
+				}
+			}
+		} else if asCallFun {
+			// 方法调用但无法解析方法签名时，拒绝静默放行
+			p.reportUnresolvedWrite(sel.Sel.Pos(), pf, protectedSessions, fmt.Sprintf("对受保护元素调用未解析方法 .%s()", sel.Sel.Name))
+		}
+	}
+}
+
+func (p *pkgWriteCtx) checkCallExpr(pf *parsedFile, call *ast.CallExpr, auth authContext, env taintEnv, closures closureMap) {
+	if call == nil {
+		return
+	}
+	resolved := p.resolveCallTarget(call, closures)
+	// 1. 内置函数（按真实 *types.Builtin 对象解析，不受局部遮蔽干扰）
+	if bname, ok := p.isBuiltinCall(call); ok {
+		switch bname {
+		case "append":
+			if len(call.Args) >= 1 {
+				t0 := p.evalTaint(pf, call.Args[0], env, closures)
+				if t0.kind == taintAppSlice {
+					if !p.isAuthorizedMutation(auth, t0.field, opStdlibOrBuiltin, t0, nil) {
+						p.reportProtectedWrite(call.Pos(), pf, t0.field, " append 追加")
+					}
+				} else if uf, ok := p.unresolvedProtectedField(pf, call.Args[0]); ok && uf.isSlice() {
+					p.reportUnresolvedWrite(call.Pos(), pf, uf, "append 追加")
+				}
+			}
+		case "copy":
+			if len(call.Args) >= 1 {
+				t0 := p.evalTaint(pf, call.Args[0], env, closures)
+				if t0.kind == taintAppSlice {
+					if !p.isAuthorizedMutation(auth, t0.field, opStdlibOrBuiltin, t0, nil) {
+						p.reportProtectedWrite(call.Pos(), pf, t0.field, " copy 覆盖目的")
+					}
+				} else if uf, ok := p.unresolvedProtectedField(pf, call.Args[0]); ok && uf.isSlice() {
+					p.reportUnresolvedWrite(call.Pos(), pf, uf, "copy 覆盖目的")
+				}
+			}
+		case "delete":
+			if len(call.Args) >= 1 {
+				t0 := p.evalTaint(pf, call.Args[0], env, closures)
+				if t0.kind == taintViewsMap {
+					if !p.isAuthorizedMutation(auth, protectedViews, opDelete, t0, nil) {
+						p.reportProtectedWrite(call.Pos(), pf, protectedViews, "delete")
+					}
+				} else if uf, ok := p.unresolvedProtectedField(pf, call.Args[0]); ok && uf == protectedViews {
+					p.reportUnresolvedWrite(call.Pos(), pf, uf, "delete")
+				}
+			}
+		case "clear":
+			if len(call.Args) >= 1 {
+				t0 := p.evalTaint(pf, call.Args[0], env, closures)
+				switch t0.kind {
+				case taintAppSlice:
+					if !p.isAuthorizedMutation(auth, t0.field, opClear, t0, nil) {
+						p.reportProtectedWrite(call.Pos(), pf, t0.field, " clear 清空")
+					}
+				case taintViewsMap:
+					if !p.isAuthorizedMutation(auth, protectedViews, opClear, t0, nil) {
+						p.reportProtectedWrite(call.Pos(), pf, protectedViews, " clear 清空")
+					}
+				default:
+					if uf, ok := p.unresolvedProtectedField(pf, call.Args[0]); ok && (uf.isSlice() || uf == protectedViews) {
+						p.reportUnresolvedWrite(call.Pos(), pf, uf, "clear 清空")
+					}
+				}
+			}
+		}
+		for _, arg := range call.Args {
+			p.checkExpr(pf, arg, auth, env, closures, false)
+		}
+		return
+	}
+
+	// 2. 标准库原地修改函数（按真实 AST 导入路径与选择器解析，支持重命名导入与泛型实例化）
+	if stdPkg, stdFn := p.resolveStdlibCall(pf, resolved); stdPkg != "" && len(call.Args) >= 1 {
+		switch stdPkg {
+		case "slices":
+			switch stdFn {
+			case "Delete", "DeleteFunc", "Insert", "Replace", "Compact", "CompactFunc", "Reverse", "Sort", "SortFunc", "SortStableFunc":
+				t0 := p.evalTaint(pf, call.Args[0], env, closures)
+				if t0.kind == taintAppSlice {
+					if !p.isAuthorizedMutation(auth, t0.field, opStdlibOrBuiltin, t0, nil) {
+						p.reportProtectedWrite(call.Pos(), pf, t0.field, fmt.Sprintf("调用 slices.%s 原地修改", stdFn))
+					}
+				} else if uf, ok := p.unresolvedProtectedField(pf, call.Args[0]); ok && uf.isSlice() {
+					p.reportUnresolvedWrite(call.Pos(), pf, uf, fmt.Sprintf("调用 slices.%s 原地修改", stdFn))
+				}
+			}
+		case "sort":
+			switch stdFn {
+			case "Slice", "SliceStable":
+				t0 := p.evalTaint(pf, call.Args[0], env, closures)
+				if t0.kind == taintAppSlice {
+					if !p.isAuthorizedMutation(auth, t0.field, opStdlibOrBuiltin, t0, nil) {
+						p.reportProtectedWrite(call.Pos(), pf, t0.field, fmt.Sprintf("调用 sort.%s 原地排序", stdFn))
+					}
+				} else if uf, ok := p.unresolvedProtectedField(pf, call.Args[0]); ok && uf.isSlice() {
+					p.reportUnresolvedWrite(call.Pos(), pf, uf, fmt.Sprintf("调用 sort.%s 原地排序", stdFn))
+				}
+			}
+		case "maps":
+			switch stdFn {
+			case "Copy", "DeleteFunc", "Insert":
+				t0 := p.evalTaint(pf, call.Args[0], env, closures)
+				if t0.kind == taintViewsMap {
+					if !p.isAuthorizedMutation(auth, protectedViews, opStdlibOrBuiltin, t0, nil) {
+						p.reportProtectedWrite(call.Pos(), pf, protectedViews, fmt.Sprintf("调用 maps.%s 原地修改", stdFn))
+					}
+				} else if uf, ok := p.unresolvedProtectedField(pf, call.Args[0]); ok && uf == protectedViews {
+					p.reportUnresolvedWrite(call.Pos(), pf, uf, fmt.Sprintf("调用 maps.%s 原地修改", stdFn))
+				}
+			}
+		}
+	}
+
+	// 3. 递归检查被调表达式与实参
+	p.checkExpr(pf, call.Fun, auth, env, closures, true)
+	argTaints := make([]taintInfo, len(call.Args))
+	hasTaintedArg := false
+	for i, arg := range call.Args {
+		p.checkExpr(pf, arg, auth, env, closures, false)
+		argTaints[i] = p.evalTaint(pf, arg, env, closures)
+		if argTaints[i].kind != taintNone {
+			hasTaintedArg = true
+		}
+	}
+
+	// 4. 跟进同包辅助函数/方法与局部闭包调用，拦截被调方原地改写受保护集合（带已访集合防递归死循环）
+	fun := stripParens(resolved.Fun)
+	switch f := fun.(type) {
+	case *ast.FuncLit:
+		if hasTaintedArg {
+			p.analyzeClosureWithArgs(pf, f, env, closures, auth, argTaints)
+		}
+	case *ast.Ident:
+		if obj := p.info.Uses[f]; obj != nil {
+			if cb := closures[obj]; cb != nil {
+				mergedOuter := env
+				if !p.directCalls[obj] {
+					mergedOuter = joinTaintEnv(cb.defEnv, env)
+				}
+				p.analyzeClosureWithArgs(cb.pf, cb.lit, mergedOuter, closures, auth, argTaints)
+				return
+			}
+			if hasTaintedArg {
+				if fd := p.funcDecls[obj]; fd != nil {
+					p.analyzePkgHelper(fd, argTaints)
+				}
+			}
+		}
+	case *ast.SelectorExpr:
+		if hasTaintedArg {
+			var fnObj types.Object
+			if selInfo := p.info.Selections[f]; selInfo != nil {
+				fnObj = selInfo.Obj()
+			} else {
+				fnObj = p.info.Uses[f.Sel]
+			}
+			if fd := p.funcDecls[fnObj]; fd != nil {
+				p.analyzePkgHelper(fd, argTaints)
+			}
+		}
+	}
+}
+
+func (p *pkgWriteCtx) analyzeClosureWithArgs(pf *parsedFile, fl *ast.FuncLit, outerEnv taintEnv, closures closureMap, auth authContext, argTaints []taintInfo) {
+	if fl == nil || fl.Body == nil || fl.Type == nil || p.activeClosures[fl] {
+		return
+	}
+	p.activeClosures[fl] = true
+	defer delete(p.activeClosures, fl)
+	subEnv := cloneTaintEnv(outerEnv)
+	paramIdx := 0
+	if fl.Type.Params != nil {
+		for _, field := range fl.Type.Params.List {
+			if len(field.Names) == 0 {
+				paramIdx++
+				continue
+			}
+			for _, id := range field.Names {
+				if paramIdx < len(argTaints) && argTaints[paramIdx].kind != taintNone {
+					if obj := p.info.Defs[id]; obj != nil {
+						t := argTaints[paramIdx]
+						t.rootAppObj = nil
+						t.fromParam = true
+						subEnv[obj] = t
+					}
+				}
+				paramIdx++
+			}
+		}
+	}
+	subAuth := auth
+	subAuth.inClosure = true
+	p.checkStmts(pf, fl.Body.List, subAuth, subEnv, closures)
+}
+
+func (p *pkgWriteCtx) analyzePkgHelper(fd *ast.FuncDecl, argTaints []taintInfo) {
+	if fd == nil || fd.Body == nil || fd.Type == nil || fd.Type.Params == nil {
+		return
+	}
+	var sigParts []string
+	helperEnv := taintEnv{}
+	paramIdx := 0
+	for _, field := range fd.Type.Params.List {
+		if len(field.Names) == 0 {
+			paramIdx++
+			continue
+		}
+		for _, id := range field.Names {
+			if paramIdx < len(argTaints) && argTaints[paramIdx].kind != taintNone {
+				if obj := p.info.Defs[id]; obj != nil {
+					t := argTaints[paramIdx]
+					t.rootAppObj = nil
+					t.fromParam = true
+					helperEnv[obj] = t
+					sigParts = append(sigParts, fmt.Sprintf("%d:%d:%s", paramIdx, t.kind, t.field))
+				}
+			}
+			paramIdx++
+		}
+	}
+	if len(helperEnv) == 0 {
+		return
+	}
+	key := helperCallKey{decl: fd, sig: strings.Join(sigParts, ",")}
+	if p.analyzedHelpers[key] || p.activeHelpers[key] {
+		return
+	}
+	p.activeHelpers[key] = true
+	defer func() {
+		delete(p.activeHelpers, key)
+		p.analyzedHelpers[key] = true
+	}()
+
+	hpf := p.funcPF[fd]
+	if hpf == nil {
+		return
+	}
+	// 被调辅助函数本身不继承调用方授权；若辅助函数恰好是 state 授权方法本身，buildFuncAuth 仍会校验接收者对象身份（fromParam 的 rootAppObj 为 nil，绝不会误放行）。
+	hAuth := p.buildFuncAuth(hpf, fd)
+	p.checkStmts(hpf, fd.Body.List, hAuth, helperEnv, closureMap{})
+}
+
+// isAllowedHelperReadOnlyElemPtrInit 识别同包纯读辅助函数（如签名哈希循环）中形如 item := &sessions[i] 的局部只读借用：
+// 仅当 sessions 来自函数形参且 item 仅用于字段读取、值接收者方法调用或判空，绝不写入、不取成员地址、不逃逸、不调指针方法时放行。
+func (p *pkgWriteCtx) isAllowedHelperReadOnlyElemPtrInit(pf *parsedFile, auth authContext, lhsObj types.Object, rhs ast.Expr, env taintEnv, closures closureMap) bool {
+	if lhsObj == nil || auth.enclDecl == nil || auth.enclDecl.Body == nil {
+		return false
+	}
+	un, ok := stripParens(rhs).(*ast.UnaryExpr)
+	if !ok || un.Op != token.AND {
+		return false
+	}
+	idx, ok := stripParens(un.X).(*ast.IndexExpr)
+	if !ok {
+		return false
+	}
+	bt := p.evalTaint(pf, idx.X, env, closures)
+	if bt.kind != taintAppSlice || bt.field != protectedSessions || !bt.fromParam {
+		return false
+	}
+	return p.isStrictlyReadOnlyLocalPtr(auth.enclDecl.Body, lhsObj)
+}
+
+func (p *pkgWriteCtx) isStrictlyReadOnlyLocalPtr(body *ast.BlockStmt, obj types.Object) bool {
+	// 构建父节点映射，精确检验 obj 的每一次使用上下文
+	parentOf := map[ast.Node]ast.Node{}
+	var stack []ast.Node
+	ast.Inspect(body, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return false
+		}
+		if len(stack) > 0 {
+			parentOf[n] = stack[len(stack)-1]
+		}
+		stack = append(stack, n)
+		return true
+	})
+
+	safe := true
+	used := false
+	var inFuncLit func(n ast.Node) bool
+	inFuncLit = func(n ast.Node) bool {
+		for cur := parentOf[n]; cur != nil; cur = parentOf[cur] {
+			if _, ok := cur.(*ast.FuncLit); ok {
+				return true
+			}
+		}
+		return false
+	}
+
+	ast.Inspect(body, func(n ast.Node) bool {
+		if !safe {
+			return false
+		}
+		id, ok := n.(*ast.Ident)
+		if !ok || p.info.Uses[id] != obj {
+			return true
+		}
+		used = true
+		if inFuncLit(id) {
+			safe = false
+			return false
+		}
+		// 穿透外层括号找到直接消费方
+		var node ast.Node = id
+		for {
+			par := parentOf[node]
+			if _, isParen := par.(*ast.ParenExpr); isParen {
+				node = par
+				continue
+			}
+			break
+		}
+		par := parentOf[node]
+		switch px := par.(type) {
+		case *ast.BinaryExpr:
+			// 允许 item == nil / item != nil
+			if (px.Op == token.EQL || px.Op == token.NEQ) && nilComparedExpr(px) != nil {
+				return true
+			}
+			safe = false
+		case *ast.SelectorExpr:
+			if px.X != node {
+				safe = false
+				return false
+			}
+			// 检查该 SelectorExpr 本身的消费方：不能被写、不能取址、不能调指针接收者方法、不能经嵌套指针字段写回
+			selParent := parentOf[px]
+			for {
+				if _, isParen := selParent.(*ast.ParenExpr); isParen {
+					selParent = parentOf[selParent]
+					continue
+				}
+				break
+			}
+			switch sp := selParent.(type) {
+			case *ast.AssignStmt:
+				for _, l := range sp.Lhs {
+					if stripParens(l) == px {
+						safe = false
+						return false
+					}
+				}
+			case *ast.IncDecStmt:
+				if stripParens(sp.X) == px {
+					safe = false
+					return false
+				}
+			case *ast.UnaryExpr:
+				if sp.Op == token.AND {
+					safe = false
+					return false
+				}
+			case *ast.CallExpr:
+				if stripParens(sp.Fun) == px {
+					selInfo := p.info.Selections[px]
+					if selInfo == nil || selInfo.Kind() != types.MethodVal {
+						safe = false
+						return false
+					}
+					fn, ok := selInfo.Obj().(*types.Func)
+					if !ok {
+						safe = false
+						return false
+					}
+					sig, ok := fn.Type().(*types.Signature)
+					if !ok || sig.Recv() == nil {
+						safe = false
+						return false
+					}
+					if _, isPtr := sig.Recv().Type().(*types.Pointer); isPtr {
+						safe = false
+						return false
+					}
+					return true
+				}
+			case *ast.SelectorExpr:
+				// 禁止通过 item.NestedPtr.Field = ... 写入嵌套字段
+				if sp.X == px {
+					for cur := parentOf[sp]; cur != nil; cur = parentOf[cur] {
+						switch cp := cur.(type) {
+						case *ast.AssignStmt:
+							for _, l := range cp.Lhs {
+								if exprContainsNode(l, sp) {
+									safe = false
+									return false
+								}
+							}
+						case *ast.IncDecStmt:
+							if exprContainsNode(cp.X, sp) {
+								safe = false
+								return false
+							}
+						case *ast.UnaryExpr:
+							if cp.Op == token.AND && exprContainsNode(cp.X, sp) {
+								safe = false
+								return false
+							}
+						}
+					}
+				}
+			}
+		default:
+			safe = false
+		}
+		return true
+	})
+	return safe && used
+}
+
+func exprContainsNode(root, target ast.Node) bool {
+	if root == nil || target == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(root, func(n ast.Node) bool {
+		if n == target {
+			found = true
+			return false
+		}
+		return !found
+	})
+	return found
+}
+
+// --- Rule 5e: state.App 新增共享字段非阻断提醒（WARN [APP_FIELD]，输出至 stdout） ---
+
+type appFieldDecl struct {
+	name string
+	line int
+}
+
+func extractNamedFieldsFromStruct(fset *token.FileSet, st *ast.StructType) []appFieldDecl {
+	if st == nil || st.Fields == nil {
+		return nil
+	}
+	var out []appFieldDecl
+	for _, f := range st.Fields.List {
+		for _, id := range f.Names {
+			if id == nil || id.Name == "" || id.Name == "_" {
+				continue
+			}
+			line := 0
+			if fset != nil && id.Pos().IsValid() {
+				line = fset.Position(id.Pos()).Line
+			}
+			out = append(out, appFieldDecl{name: id.Name, line: line})
+		}
+	}
+	return out
+}
+
+func extractAppStructNamedFields(fset *token.FileSet, file *ast.File) ([]appFieldDecl, bool) {
+	if file == nil {
+		return nil, false
+	}
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok || ts.Name.Name != "App" {
+				continue
+			}
+			if st, ok := ts.Type.(*ast.StructType); ok {
+				return extractNamedFieldsFromStruct(fset, st), true
+			}
+		}
+	}
+	return nil, false
+}
+
+func diffAddedAppFields(baseFields, curFields []appFieldDecl) []appFieldDecl {
+	baseSet := make(map[string]bool, len(baseFields))
+	for _, f := range baseFields {
+		baseSet[f.name] = true
+	}
+	seen := map[string]bool{}
+	var added []appFieldDecl
+	for _, f := range curFields {
+		if baseSet[f.name] || seen[f.name] {
+			continue
+		}
+		seen[f.name] = true
+		added = append(added, f)
+	}
+	return added
+}
+
+func canonicalPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
+}
+
+func (c *checker) checkNewStateAppFields() {
+	if !c.foundStateApp || c.stateAppStruct == nil {
+		return
+	}
+	// 仅在扫描根本身是 Git 仓库顶层时执行对照；非 Git 临时夹具或子目录夹具静默跳过，绝不回读外层工作区。
+	topCmd := exec.Command("git", "-C", c.root, "rev-parse", "--show-toplevel")
+	topOut, err := topCmd.Output()
+	if err != nil {
+		return
+	}
+	topPath := strings.TrimSpace(string(topOut))
+	if topPath == "" || canonicalPath(c.root) != canonicalPath(topPath) {
+		return
+	}
+
+	baseRef := strings.TrimSpace(os.Getenv("PLUME_APP_FIELD_BASE_REF"))
+	if baseRef == "" {
+		if strings.TrimSpace(os.Getenv("CI")) != "" {
+			baseRef = "HEAD^1"
+		} else {
+			baseRef = "HEAD"
+		}
+	}
+
+	showCmd := exec.Command("git", "-C", c.root, "show", baseRef+":internal/app/state/app.go")
+	var errBuf bytes.Buffer
+	showCmd.Stderr = &errBuf
+	baseBytes, showErr := showCmd.Output()
+	if showErr != nil {
+		reason := strings.TrimSpace(errBuf.String())
+		if nl := strings.IndexByte(reason, '\n'); nl >= 0 {
+			reason = strings.TrimSpace(reason[:nl])
+		}
+		if reason == "" {
+			reason = showErr.Error()
+		}
+		c.addWarn(fmt.Sprintf("WARN [APP_FIELD] 无法读取 Git 基线 %s:internal/app/state/app.go（%s），已跳过 state.App 新增共享字段提醒并继续执行完整硬门禁。", baseRef, reason))
+		return
+	}
+
+	baseFset := token.NewFileSet()
+	baseFile, parseErr := parser.ParseFile(baseFset, "internal/app/state/app.go", baseBytes, 0)
+	if parseErr != nil {
+		c.addWarn(fmt.Sprintf("WARN [APP_FIELD] 无法解析 Git 基线 %s:internal/app/state/app.go（%v），已跳过 state.App 新增共享字段提醒并继续执行完整硬门禁。", baseRef, parseErr))
+		return
+	}
+	baseFields, foundBase := extractAppStructNamedFields(baseFset, baseFile)
+	if !foundBase {
+		c.addWarn(fmt.Sprintf("WARN [APP_FIELD] Git 基线 %s:internal/app/state/app.go 未找到 type App struct，已跳过 state.App 新增共享字段提醒并继续执行完整硬门禁。", baseRef))
+		return
+	}
+
+	curRel := "internal/app/state/app.go"
+	if c.stateAppPF != nil && c.stateAppPF.rel != "" {
+		curRel = c.stateAppPF.rel
+	}
+	curFields := extractNamedFieldsFromStruct(c.fset, c.stateAppStruct)
+	for _, added := range diffAddedAppFields(baseFields, curFields) {
+		c.addWarn(fmt.Sprintf("WARN [APP_FIELD] %s (%s:%d): state.App 新增共享字段，请核对真实读者、所属模块、写入规则与失败恢复（对照基线 %s）。", added.name, curRel, added.line, baseRef))
 	}
 }
 

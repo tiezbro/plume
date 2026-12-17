@@ -2,6 +2,7 @@
 package shell
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	setproviders "plume/internal/app/settings/providers"
@@ -22,6 +23,7 @@ import (
 	setstorage "plume/internal/app/settings/storage"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/core/llm"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
@@ -264,19 +266,19 @@ func TestPhase1ReviewToastGroupingSidebarAnchorsAndStores(t *testing.T) {
 	h.app.Prefs.CollapseProjectOnArchive = true
 	s := seedTestSession(t, h, "唯一会话", []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "hi"}}}})
 	h.settle()
-	for i := range h.app.Sessions {
-		if h.app.Sessions[i].ID == s.ID {
-			h.app.Sessions[i].ProjectID = proj.ID
-		}
+	moved, err := h.store.MoveToProject(context.Background(), s.ID, proj.ID, projDir)
+	if err != nil {
+		t.Fatal(err)
 	}
+	h.app.PatchSessionSummary(s.ID, func(cur *session.Summary) { cur.ProjectID = moved.ProjectID; cur.CWD = moved.CWD })
 	sidebarsess.OpenSessionMenuAtAnchor(&h.app.App, s.ID, "prog-"+s.ID)
 	if h.app.SessionList.Menu == nil || h.app.SessionList.Menu.AnchorKey != "prog-"+s.ID {
 		t.Fatalf("会话菜单应记录来源 anchorKey，got=%+v", h.app.SessionList.Menu)
 	}
 	sidebarsess.SetSessionArchived(&h.app.App, &h.app.sidebar.sessions, s.ID, true)
-	if !sidebarsess.IsSectionCollapsed(&h.app.App, state.ProjectKeyPrefix+proj.ID) {
-		t.Fatal("开启 CollapseProjectOnArchive 后归档项目内最后一条未归档会话应自动收起该项目分组")
-	}
+	h.applyUntil("归档提交后自动收起仅有一条会话的项目分组", func() bool {
+		return sidebarsess.IsSectionCollapsed(&h.app.App, state.ProjectKeyPrefix+proj.ID)
+	})
 
 	// 3. 项目编辑名允许清空不回弹。
 	h.app.Workspace.ProjectFoldersModal = proj.ID

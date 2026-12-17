@@ -92,28 +92,15 @@ func (h *Host) BindCapextDeps(deps *capext.Deps, store *session.Store) {
 		}
 	}
 	cfg.OnSessionCreated = func(_ context.Context, sum session.Summary) {
-		dispatchSessions(func() {
-			if h.app == nil {
-				return
-			}
-			if idx := slices.IndexFunc(h.app.Sessions, func(s session.Summary) bool { return s.ID == sum.ID }); idx >= 0 {
-				h.app.Sessions[idx] = sum
-			} else {
-				h.app.Sessions = append([]session.Summary{sum}, h.app.Sessions...)
-			}
-			h.EnsureSessionViewOnUI(sum.ID)
-		})
+		dispatchSessions(func() { h.onSubsessionCreatedUI(sum) })
 	}
 	cfg.OnSessionDeleted = func(_ context.Context, sessionID string) {
 		if sid := strings.TrimSpace(sessionID); sid != "" {
-			dispatchSessions(func() {
-				if h.app == nil {
-					return
-				}
-				h.app.Sessions = slices.DeleteFunc(h.app.Sessions, func(s session.Summary) bool { return s.ID == sid })
-				delete(h.app.Views, sid)
-			})
+			dispatchSessions(func() { h.onSubsessionDeletedUI(sid) })
 		}
+	}
+	cfg.OnSessionReconcile = func(_ context.Context, sessionID string, deleteErr error) {
+		h.reconcileSubsessionDeleteFailure(sessionID, deleteErr)
 	}
 	deps.CollabSubsessionOps = capext.NewDefaultCollabSubsessionCoordinator(cfg)
 	deps.ParentQueueOps = h.NewParentQueueOps(store, deps.SessionOps)
@@ -270,13 +257,26 @@ func (h *Host) StartSubsessionTurn(ctx context.Context, req capext.SubsessionTur
 		runErr error
 	)
 	if err := h.callUISync(ctx, func() {
+		if h.app == nil {
+			runErr = errors.New("collab: host app unavailable")
+			return
+		}
 		mdl, err := h.ResolveTurnModelOnUI(req.Model, sid, parentID, parentHarness, isTopLevelSpawn)
 		if err != nil {
 			runErr = err
 			return
 		}
+		view, created := h.app.EnsureSessionView(sid)
+		if view == nil {
+			runErr = fmt.Errorf("collab: session view unavailable for %q", sid)
+			return
+		}
 		isContinue := req.IsContinue && strings.TrimSpace(req.Prompt) == ""
-		if !h.deps.StartTurn(h.EnsureSessionViewOnUI(sid), req.Prompt, nil, isContinue, mdl) {
+		if !h.deps.StartTurn(view, req.Prompt, nil, isContinue, mdl) {
+			if created {
+				view.Disposed = true
+				h.app.DetachSessionView(sid, view)
+			}
 			runErr = errors.New("collab: failed to start subsession turn")
 			return
 		}

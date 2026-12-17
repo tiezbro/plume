@@ -3,6 +3,8 @@ package turnhost
 
 import (
 	"context"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	chatfilelink "plume/internal/app/chat/filelink"
 	deskwin "plume/internal/app/desktop/windows"
 	panelpreview "plume/internal/app/panel/preview"
+	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -350,8 +353,8 @@ func pathWithinDir(base, target string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// persistSessionChatWorkspaceOnTouch 在工具首次向散聊临时工作区落盘后异步校验非空并持久化 session.CWD，
-// 让用户在回合进行中即可直接预览刚生成的文件并打开文件树。
+// persistSessionChatWorkspaceOnTouch 在工具首次向散聊临时工作区落盘后异步校验非空并按条件持久化 session.CWD，
+// 让用户在回合进行中即可直接预览刚生成的文件并打开文件树；读盘、写库或写队列失败时绝不发布虚假 CWD。
 func persistSessionChatWorkspaceOnTouch(a *state.App, sessionID, scopeCWD string) {
 	if a == nil || sessionID == "" || scopeCWD == "" || !a.IsChatWorkspacePath(scopeCWD) {
 		return
@@ -360,30 +363,55 @@ func persistSessionChatWorkspaceOnTouch(a *state.App, sessionID, scopeCWD string
 	if !ok || s.ProjectID != "" || s.CWD != "" || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
 		return
 	}
-	store := a.RT.Data.Store
-	hasDispatch := a.RT.HasDispatch()
-	update := a.RT.Dispatch
+	rt := a.RT
+	store := rt.Data.Store
+	dbWriter := rt.Data.DBWriter
+	hasDispatch := rt.HasDispatch()
 	sid := sessionID
 	cwd := scopeCWD
-	a.RT.Spawn(func() {
-		entries, err := os.ReadDir(cwd)
-		if err != nil || len(entries) == 0 {
-			return
-		}
-		if _, err := store.SetCWD(context.Background(), sid, cwd); err != nil {
-			return
-		}
+	reportErr := func(op string, err error) {
+		log.Printf("plume: %s for %q: %v", op, sid, err)
 		if !hasDispatch {
 			return
 		}
-		update(func() {
-			for i := range a.Sessions {
-				if a.Sessions[i].ID == sid && a.Sessions[i].ProjectID == "" && a.Sessions[i].CWD == "" {
-					a.Sessions[i].CWD = cwd
-					notifyDomains(a, kit.DomainSidebar, kit.DomainPanel)
-					break
-				}
+		rt.Dispatch(func() {
+			if _, exists := a.FindSession(sid); exists {
+				a.PushToast(ui.Toast{Title: locales.AppHistoryUpdateFailedToast(err.Error()), Type: "error"})
 			}
 		})
+	}
+	persist := func() {
+		_, persisted, err := store.SetChatWorkspaceIfEmpty(context.Background(), sid, cwd)
+		if err != nil {
+			reportErr("persist chat workspace failed", err)
+			return
+		}
+		if !persisted || !hasDispatch {
+			return
+		}
+		rt.Dispatch(func() {
+			if sessionops.ApplyPersistedChatWorkspace(a, sid, cwd) {
+				notifyDomains(a, kit.DomainSidebar, kit.DomainPanel)
+			}
+		})
+	}
+	rt.Spawn(func() {
+		entries, err := os.ReadDir(cwd)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				reportErr("inspect chat workspace failed", err)
+			}
+			return
+		}
+		if len(entries) == 0 {
+			return
+		}
+		if dbWriter != nil {
+			if !dbWriter.Submit(persist) {
+				reportErr("persist chat workspace rejected by db writer", context.Canceled)
+			}
+			return
+		}
+		persist()
 	})
 }

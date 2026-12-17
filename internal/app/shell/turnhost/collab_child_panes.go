@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	viewssubagents "plume/internal/app/state/extensions/views/collab/subagents"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/modelpicker"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/session"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/pluginsurface"
@@ -25,14 +25,19 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+const (
+	collabSideChatPluginID  = "plume.side-chat"
+	collabSubagentsPluginID = "plume.subagents"
+)
+
 func collabChildPaneID(v pluginsurface.View, fallback string) string {
 	return cmp.Or(strings.TrimSpace(v.SurfaceID), strings.TrimSpace(v.PaneID), strings.TrimSpace(v.SlotID), fallback)
 }
 
-func mountOwnedChildPane(a *state.App, v pluginsurface.View, childID string, allowRebind bool, ensureView func(string), onOwned func()) {
+func mountOwnedChildPane(a *state.App, v pluginsurface.View, childID string, allowRebind bool, onOwned func()) {
 	ui.DynamicOn(func() bool {
 		_ = a.Signals.Signal(kit.DomainSidebar).Get()
-		return CollabVerifyChildOwnership(a, v, childID, allowRebind, ensureView)
+		return CollabVerifyChildOwnership(a, v, childID, allowRebind)
 	}, func(owned bool) {
 		if owned {
 			onOwned()
@@ -40,43 +45,110 @@ func mountOwnedChildPane(a *state.App, v pluginsurface.View, childID string, all
 	})
 }
 
-// CollabVerifyChildOwnership 校验 childID 是否归属当前宿主父会话；
-// 若 OnSessionCreated 的异步 Dispatch 尚未把新建子会话写入 a.Sessions，则同步回查 SQLite Store 并补齐内存视图，消除首帧空白竞态。
-func CollabVerifyChildOwnership(a *state.App, v pluginsurface.View, childID string, allowRebind bool, ensureView func(string)) bool {
-	gotParent := ""
-	if sum, ok := a.FindSession(childID); ok {
-		gotParent = strings.TrimSpace(sum.ParentID())
+func collabChildOwnerMatches(pluginID, resolvedOwner string, hasTask bool, taskRec delivery.TaskRecord, gotParent string) bool {
+	pid := strings.TrimSpace(pluginID)
+	owner := strings.TrimSpace(resolvedOwner)
+	taskOwner := strings.TrimSpace(taskRec.Owner)
+	validTaskForParent := hasTask && strings.TrimSpace(taskRec.ParentSessionID) == gotParent
+
+	switch {
+	case strings.EqualFold(pid, collabSideChatPluginID):
+		return strings.EqualFold(owner, collabSideChatPluginID)
+	case strings.EqualFold(pid, collabSubagentsPluginID):
+		if owner != "" {
+			return strings.EqualFold(owner, collabSubagentsPluginID)
+		}
+		if !validTaskForParent {
+			return false
+		}
+		if taskOwner != "" && !strings.EqualFold(taskOwner, collabSubagentsPluginID) {
+			return false
+		}
+		return taskRec.Origin == "" || taskRec.Origin == delivery.TaskOriginLocal
+	case pid == "":
+		if owner != "" && !strings.EqualFold(owner, collabSideChatPluginID) && !strings.EqualFold(owner, collabSubagentsPluginID) {
+			return false
+		}
+		if owner != "" && validTaskForParent && taskOwner != "" && !strings.EqualFold(owner, taskOwner) {
+			return false
+		}
+		if owner == "" && validTaskForParent && taskOwner != "" &&
+			!strings.EqualFold(taskOwner, collabSideChatPluginID) && !strings.EqualFold(taskOwner, collabSubagentsPluginID) {
+			return false
+		}
+		return true
+	default:
+		return owner != "" && strings.EqualFold(owner, pid)
+	}
+}
+
+// CollabVerifyChildOwnership 在主线程先验证 childID 的真实父会话与来源插件归属，全部通过后才按存储结果补载摘要与视图。
+// 若 OnSessionCreated 尚未把新建子会话写入内存，则同步回查 SQLite Store 并在校验通过后经 InsertSessionSummary 与 EnsureSessionView 补齐，
+// 绝不在校验失败时写入状态，也绝不仅凭 TaskLedger 伪造数据库摘要。
+func CollabVerifyChildOwnership(a *state.App, v pluginsurface.View, childID string, allowRebind bool) bool {
+	cid := strings.TrimSpace(childID)
+	if a == nil || cid == "" {
+		return false
+	}
+	if existing := a.Views[cid]; existing != nil && existing.Disposed {
+		return false
+	}
+	var (
+		sum           session.Summary
+		inMem         bool
+		fromStore     bool
+		gotParent     string
+		resolvedOwner string
+	)
+	if found, ok := a.FindSession(cid); ok {
+		sum = found
+		inMem = true
 	} else if a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-		sum, err := a.RT.Data.Store.Get(ctx, childID)
+		got, err := a.RT.Data.Store.Get(ctx, cid)
 		cancel()
 		if err == nil {
-			gotParent = strings.TrimSpace(sum.ParentID())
-			if !slices.ContainsFunc(a.Sessions, func(cur session.Summary) bool { return cur.ID == sum.ID }) {
-				a.Sessions = append([]session.Summary{sum}, a.Sessions...)
-			}
-			if ensureView != nil {
-				ensureView(sum.ID)
-			}
+			sum = got
+			fromStore = true
 		}
 	}
-	if a.RT != nil && a.RT.Collab != nil && a.RT.Collab.Tasks() != nil && gotParent == "" {
-		if rec, ok := a.RT.Collab.Tasks().FindBySession(childID); ok {
-			gotParent = strings.TrimSpace(rec.ParentSessionID)
+	if inMem || fromStore {
+		gotParent = strings.TrimSpace(sum.ParentID())
+		resolvedOwner = strings.TrimSpace(sum.Owner)
+	}
+	var (
+		taskRec delivery.TaskRecord
+		hasTask bool
+	)
+	if a.RT != nil && a.RT.Collab != nil && a.RT.Collab.Tasks() != nil {
+		taskRec, hasTask = a.RT.Collab.Tasks().FindBySession(cid)
+		if gotParent == "" && hasTask {
+			gotParent = strings.TrimSpace(taskRec.ParentSessionID)
 		}
 	}
 	if gotParent == "" {
 		return false
 	}
-	owner, sess := strings.TrimSpace(v.OwnerSessionID), strings.TrimSpace(v.SessionID)
+	ownerSess, sess := strings.TrimSpace(v.OwnerSessionID), strings.TrimSpace(v.SessionID)
 	active := strings.TrimSpace(a.ActiveSessionID())
+	parentMatched := false
 	if allowRebind {
-		return gotParent == active || gotParent == owner || gotParent == sess
+		parentMatched = gotParent == active || gotParent == ownerSess || gotParent == sess
+	} else if ownerSess != "" || sess != "" {
+		parentMatched = gotParent == ownerSess || gotParent == sess
+	} else {
+		parentMatched = gotParent == active
 	}
-	if owner != "" || sess != "" {
-		return gotParent == owner || gotParent == sess
+	if !parentMatched || !collabChildOwnerMatches(v.PluginID, resolvedOwner, hasTask, taskRec, gotParent) {
+		return false
 	}
-	return gotParent == active
+	if fromStore {
+		a.InsertSessionSummary(sum, 0)
+		if view, _ := a.EnsureSessionView(sum.ID); view == nil {
+			return false
+		}
+	}
+	return true
 }
 
 // CollabSideChatChildPair 为侧边聊天原生面板构造子会话对话区渲染器与引用追加回调。
@@ -84,14 +156,13 @@ func CollabSideChatChildPair(
 	a *state.App,
 	transcript *chattranscript.Host,
 	v pluginsurface.View,
-	ensureView func(string),
 ) (func(string, func()), func(string, string, string) bool) {
 	cp := chattranscript.NewChildPane(transcript)
 	ui.OnCleanup(cp.ReleaseAll)
 	paneID := collabChildPaneID(v, "sidechat-child")
 	buildChild := func(childSessionID string, aboveComposer func()) {
 		if childID := strings.TrimSpace(childSessionID); childID != "" {
-			mountOwnedChildPane(a, v, childID, false, ensureView, func() {
+			mountOwnedChildPane(a, v, childID, false, func() {
 				cp.Build(a, chattranscript.ChildPaneOptions{
 					PaneID: paneID, SessionID: childID, Popout: v.Popout,
 					Placeholder:       ui.Untrack(viewssidechat.ComposerPlaceholder),
@@ -128,7 +199,6 @@ func CollabSubagentChildBuilder(
 	a *state.App,
 	transcript *chattranscript.Host,
 	v pluginsurface.View,
-	ensureView func(string),
 ) func(childSessionID string, cfg viewssubagents.ChildPaneConfig) {
 	cp := chattranscript.NewChildPane(transcript)
 	ui.OnCleanup(cp.ReleaseAll)
@@ -144,7 +214,7 @@ func CollabSubagentChildBuilder(
 			}
 			return
 		}
-		mountOwnedChildPane(a, v, childID, true, ensureView, func() {
+		mountOwnedChildPane(a, v, childID, true, func() {
 			// 因为子智能体审批必须冒泡到主对话输入框上方而非困在侧栏，所以 ClaimApprovals 保持 false。
 			cp.Build(a, chattranscript.ChildPaneOptions{
 				PaneID: paneID, SessionID: childID, Popout: v.Popout, SteerMode: true,

@@ -58,6 +58,13 @@ func TestFinishReplyStoppedAndDisposedOrphanNeverRestartsTurn(t *testing.T) {
 	canceled := false
 	v2.Cancel = func() { canceled = true }
 	sidebarsess.DeleteSession(&h.app.App, &h.app.sidebar.sessions, s2.ID)
+	if !h.app.SessionList.PendingDeletes[s2.ID] || !canceled || v2.Disposed {
+		t.Fatal("删除受理后应先隐藏并停轮，等待数据库确认")
+	}
+	h.applyUntil("删除提交后释放会话资源", func() bool {
+		_, exists := h.app.FindSession(s2.ID)
+		return !exists && !h.app.SessionList.PendingDeletes[s2.ID]
+	})
 	if !canceled || !v2.Disposed {
 		t.Fatalf("deleteSession 应取消并标记 disposed：canceled=%v disposed=%v", canceled, v2.Disposed)
 	}

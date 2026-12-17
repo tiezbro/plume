@@ -102,46 +102,91 @@ func (a *view) confirmBatchDeleteArchivedSessions(ids []string) {
 		return
 	}
 	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
+		a.cancelRunningViews(ids)
 		a.host.CleanupDeletedSessions(ids)
 		clear(a.settings.ArchivedSelected)
 		a.settings.ArchivedSelectMode = false
 		return
 	}
-	store, update := a.rt.Data.Store, a.rt.DispatchFn()
-	copied := append([]string(nil), ids...)
-	a.host.CleanupDeletedSessions(copied)
-	clear(a.settings.ArchivedSelected)
-	a.settings.ArchivedSelectMode = false
-	go func() {
-		var firstErr error
-		var deleted []string
-		for _, id := range copied {
-			if err := store.Delete(context.Background(), id); err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-			} else {
-				deleted = append(deleted, id)
+	if a.settings.ArchivedClearBusy {
+		return
+	}
+	selectedSet := make(map[string]bool, len(ids))
+	copied := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == "" || selectedSet[id] {
+			continue
+		}
+		selectedSet[id] = true
+		copied = append(copied, id)
+	}
+	if len(copied) == 0 {
+		return
+	}
+	a.settings.ArchivedClearBusy = true
+	a.signals.Notify(kit.DomainSettings)
+	cancelIDs := append([]string(nil), copied...)
+	for _, item := range a.sessions() {
+		if !selectedSet[item.ID] && (selectedSet[item.ParentSessionID] || (item.IsSubsession() && selectedSet[item.ParentID()])) {
+			cancelIDs = append(cancelIDs, item.ID)
+		}
+	}
+	a.cancelRunningViews(cancelIDs)
+
+	store := a.rt.Data.Store
+	finish := func(deleted []string, firstErr error) {
+		a.settings.ArchivedClearBusy = false
+		if len(deleted) > 0 {
+			a.host.CleanupDeletedSessions(deleted)
+			for _, id := range deleted {
+				delete(a.settings.ArchivedSelected, id)
+			}
+			if a.host.ForgetSessionScratchAsync != nil {
+				a.host.ForgetSessionScratchAsync(deleted...)
 			}
 		}
-		if update != nil {
-			update(func() {
-				if len(deleted) > 0 && a.host.ForgetSessionScratchAsync != nil {
-					a.host.ForgetSessionScratchAsync(deleted...)
-				}
-				if firstErr != nil {
-					a.pushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(firstErr.Error()), Type: "error"})
-					if a.host.ReloadSessions != nil {
-						a.host.ReloadSessions()
-					}
-				}
-				if a.host.GarbageCollectMediaAsync != nil {
-					a.host.GarbageCollectMediaAsync()
-				}
-				a.refreshStorageInfo()
-			})
+		if firstErr != nil {
+			a.pushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(firstErr.Error()), Type: "error"})
+		} else {
+			clear(a.settings.ArchivedSelected)
+			a.settings.ArchivedSelectMode = false
 		}
-	}()
+		if a.host.GarbageCollectMediaAsync != nil {
+			a.host.GarbageCollectMediaAsync()
+		}
+		// 无论成功或部分失败均触发权威重读，使删除前已发出的在途旧快照失效。
+		if a.host.ReloadSessions != nil {
+			a.host.ReloadSessions()
+		}
+		a.signals.Notify(kit.DomainSettings)
+		a.refreshStorageInfo()
+	}
+	accepted := state.SubmitSessionWrite(a.rt, func() ([]string, error) {
+		var localDeleted []string
+		var localErr error
+		seen := make(map[string]bool, len(copied))
+		for _, id := range copied {
+			removedIDs, err := store.DeleteTree(context.Background(), id)
+			if err != nil {
+				if localErr == nil {
+					localErr = err
+				}
+				continue
+			}
+			for _, rid := range removedIDs {
+				if rid != "" && !seen[rid] {
+					seen[rid] = true
+					localDeleted = append(localDeleted, rid)
+				}
+			}
+		}
+		return localDeleted, localErr
+	}, finish)
+	if !accepted {
+		a.settings.ArchivedClearBusy = false
+		a.pushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(context.Canceled.Error()), Type: "error"})
+		a.signals.Notify(kit.DomainSettings)
+	}
 }
 
 func formatPurgeConfirmDetail(m locales.Messages, pc *state.StoragePurgeConfirmState) string {

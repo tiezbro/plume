@@ -1,11 +1,14 @@
-// worktree_collab_subsessions_collab.go 实现派生会话专用汇报（report_back）与另开会话 Offer 审批队列入队/结案（offer_pending/offer_resolved）网关动作。
+// worktree_collab_subsessions_collab.go 实现派生会话专用汇报（report_back）、Offer 审批队列动作（offer_pending/offer_resolved）
+// 以及子会话 Launch 阶段可复用的参数归一化、历史分叉、任务构筑与回滚错误聚合辅助。
 package capext
 
 import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/infra/redact"
 	"plume/internal/plugin/host/capgate"
 )
 
@@ -392,4 +396,157 @@ func normalizeSpawnedStopReason(outcome string) string {
 	default:
 		return strings.ToLower(strings.TrimSpace(outcome))
 	}
+}
+
+// combineLaunchRollbackErr 在保留原始主错误码的前提下附带 LIFO 回滚补偿错误，
+// 保证直接调用与经 MapErr 传输后均能识别主错误码及补偿失败明细。
+func combineLaunchRollbackErr(ctx context.Context, cause error, rollbackErrs []error) error {
+	mapped := MapErr(ctx, cause)
+	if len(rollbackErrs) == 0 {
+		return mapped
+	}
+	rbErr := errors.Join(rollbackErrs...)
+	var pe *pluginapi.Error
+	if errors.As(mapped, &pe) && pe != nil {
+		cp := *pe
+		rbMsg := pluginapi.SanitizeMessage(redact.Text(rbErr.Error()))
+		if cp.Message == "" {
+			cp.Message = "rollback failed: " + rbMsg
+		} else {
+			cp.Message = pluginapi.SanitizeMessage(cp.Message + "; rollback failed: " + rbMsg)
+		}
+		return errors.Join(&cp, rbErr)
+	}
+	return errors.Join(mapped, rbErr)
+}
+
+func normalizeLaunchRequest(req pluginapi.SubsessionLaunchRequest) (pluginapi.SubsessionLaunchRequest, error) {
+	for _, f := range []*string{
+		&req.ParentSessionID, &req.ProjectID, &req.CWD, &req.Owner, &req.Kind, &req.Title, &req.Name,
+		&req.Prompt, &req.Model, &req.ThinkingEffort, &req.ForkFromSessionID, &req.WorktreeBranch,
+		&req.WorktreeBase, &req.OriginLabel, &req.CallIn, &req.Role, &req.SystemPromptAppend,
+		&req.TaskID, &req.ToolCallID, &req.Description, &req.Steward,
+	} {
+		*f = strings.TrimSpace(*f)
+	}
+	for _, pair := range [][2]string{
+		{"parentSessionId", req.ParentSessionID}, {"projectId", req.ProjectID},
+		{"forkFromSessionId", req.ForkFromSessionID}, {"callIn", req.CallIn},
+		{"taskId", req.TaskID}, {"toolCallId", req.ToolCallID},
+	} {
+		if pair[1] != "" && !IsSafeID(pair[1]) {
+			return req, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid "+pair[0])
+		}
+	}
+	if req.ForkUpToSeq < 0 {
+		return req, pluginapi.NewError(pluginapi.CodeInvalidArgument, "forkUpToSeq must be non-negative")
+	}
+	if req.StartTurn && req.Prompt == "" {
+		return req, pluginapi.NewError(pluginapi.CodeInvalidArgument, "launch with startTurn requires non-empty prompt")
+	}
+	return req, nil
+}
+
+func forkRecordsIntoSession(ctx context.Context, store *session.Store, srcID, dstID string, upToSeq int, excludeToolCallID string) error {
+	if _, err := store.Get(ctx, srcID); err != nil {
+		return err
+	}
+	recs, err := store.Records(ctx, srcID)
+	if err != nil {
+		return err
+	}
+	copied := make([]session.Record, 0, len(recs))
+	if upToSeq > 0 {
+		for _, r := range recs {
+			if r.Seq > upToSeq {
+				break
+			}
+			copied = append(copied, r)
+		}
+	} else {
+		limit := len(recs)
+		if excludeToolCallID != "" {
+			for i, r := range recs {
+				if messageHasToolUseID(r.Message, excludeToolCallID) {
+					limit = i
+					break
+				}
+			}
+		}
+		copied = append(copied, recs[:limit]...)
+	}
+	// 剥离末尾悬空的 assistant tool_use，避免新会话缺少配对 tool_result 触发模型 API 校验失败。
+	for len(copied) > 0 && hasUnmatchedToolUse(copied) {
+		copied = copied[:len(copied)-1]
+	}
+	if len(copied) > 0 {
+		if _, err := store.AppendRecords(ctx, dstID, copied); err != nil {
+			return err
+		}
+	}
+	if srcCtx, err := store.Context(ctx, srcID); err == nil && !srcCtx.IsEmpty() {
+		kept := session.KeptContextRecordForRecords(srcCtx, copied, true)
+		kept.Views = nil
+		kept.ViewsAt = 0
+		if !kept.IsEmpty() {
+			if err := store.SaveContext(ctx, dstID, kept); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func hasRoleToolPolicy(req pluginapi.SubsessionLaunchRequest) bool {
+	return req.Role != "" || req.ReadOnly || len(req.ToolAllowlist) > 0 || len(req.ToolDenylist) > 0 || req.SystemPromptAppend != ""
+}
+
+func buildRoleToolPolicy(sessionID string, req pluginapi.SubsessionLaunchRequest) RoleToolPolicy {
+	allow := slices.Clone(req.ToolAllowlist)
+	if req.ReadOnly && len(allow) > 0 {
+		filtered := make([]string, 0, len(allow))
+		for _, name := range allow {
+			if !isWriteOrExecToolName(name, "") {
+				filtered = append(filtered, name)
+			}
+		}
+		allow = filtered
+	}
+	return RoleToolPolicy{
+		SessionID: sessionID, Role: req.Role, ReadOnly: req.ReadOnly,
+		ToolAllowlist: allow, ToolDenylist: slices.Clone(req.ToolDenylist),
+		SystemPromptAppend: req.SystemPromptAppend,
+	}
+}
+
+func buildLaunchTaskRecord(created session.Summary, req pluginapi.SubsessionLaunchRequest) delivery.TaskRecord {
+	origin := delivery.TaskOriginLocal
+	switch {
+	case strings.EqualFold(req.Kind, "spawn") || created.SpawnedFromMeta != nil:
+		origin = delivery.TaskOriginSpawn
+	case strings.Contains(strings.ToLower(req.Owner), "side-chat") || strings.EqualFold(req.Kind, "sidechat"):
+		origin = delivery.TaskOriginSidechat
+	}
+	st := delivery.TaskQueued
+	if req.StartTurn {
+		st = delivery.TaskRunning
+	}
+	return delivery.TaskRecord{
+		ID: req.TaskID, ParentSessionID: req.ParentSessionID, ChildSessionID: created.ID,
+		ToolCallID: req.ToolCallID, Owner: req.Owner, Origin: origin, Agent: req.Role,
+		Description: cmp.Or(req.Description, req.Title), Prompt: req.Prompt, CWD: created.CWD,
+		Model: created.Model, Thinking: created.ThinkingEffort, PinModel: created.PinModel,
+		State: st, Resumable: true,
+	}
+}
+
+func latestAssistantText(msgs []llm.Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == llm.RoleAssistant {
+			if txt := strings.TrimSpace(msgs[i].Text()); txt != "" {
+				return txt
+			}
+		}
+	}
+	return ""
 }

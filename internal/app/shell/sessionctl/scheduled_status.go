@@ -5,7 +5,6 @@ package sessionctl
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -20,8 +19,15 @@ import (
 
 const scheduledSubagentOwner = "plume.subagents"
 
-// StartScheduledSessionOnUI 在 UI 主线程挂载定时任务新建会话并启动首轮执行；
-// 若启动被前置守卫拒绝（如文件撤销锁定中），同步清理新建视图与侧边栏列表项并返回拒绝原因。
+// 只回滚本次写入后未再变更的字段，保留启动期间的用户修改。
+func restoreScheduledField[T comparable](field *T, applied, previous T) {
+	if *field == applied {
+		*field = previous
+	}
+}
+
+// StartScheduledSessionOnUI 在 UI 主线程挂载定时任务关联会话并启动首轮执行；
+// 若启动被前置守卫拒绝（如文件撤销锁定中），按本次新建或修改的资源精确回滚并返回拒绝原因。
 func StartScheduledSessionOnUI(
 	a *state.App,
 	sum session.Summary,
@@ -32,38 +38,62 @@ func StartScheduledSessionOnUI(
 	if a == nil || startTurn == nil {
 		return errors.New("scheduled: turn starter unavailable")
 	}
-	if a.Views == nil {
-		a.Views = map[string]*state.SessionView{}
+	view, createdView := a.EnsureSessionView(sum.ID)
+	if view == nil {
+		return errors.New("scheduled: session view unavailable")
 	}
-	createdView := a.Views[sum.ID] == nil
-	view := a.Views[sum.ID]
-	if createdView {
-		view = &state.SessionView{Id: sum.ID, GroupExpanded: map[string]bool{}, QnavHovered: -1}
-		a.Views[sum.ID] = view
-	}
-	prevIdx := slices.IndexFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID })
-	var prevSum session.Summary
-	if prevIdx >= 0 {
-		prevSum = a.Sessions[prevIdx]
-		a.Sessions[prevIdx] = sum
+	prevSum, hadPrev := a.FindSession(sum.ID)
+	var applied session.Summary
+	inserted := false
+	if !hadPrev {
+		inserted = a.InsertSessionSummary(sum, 0)
 	} else {
-		a.Sessions = append([]session.Summary{sum}, a.Sessions...)
+		a.PatchSessionSummary(sum.ID, func(row *session.Summary) {
+			if sum.Title != "" {
+				row.Title = sum.Title
+			}
+			row.TitleEdited = row.TitleEdited || sum.TitleEdited
+			if sum.ProjectID != "" {
+				row.ProjectID = sum.ProjectID
+			}
+			if sum.CWD != "" {
+				row.CWD = sum.CWD
+			}
+			if sum.Model != "" {
+				row.Model = sum.Model
+			}
+			if sum.Model != "" || sum.HarnessID != "" {
+				row.HarnessID = sum.HarnessID
+			}
+			if sum.ThinkingEffort != "" {
+				row.ThinkingEffort = sum.ThinkingEffort
+			}
+			row.UpdatedAt = max(row.UpdatedAt, sum.UpdatedAt)
+			applied = *row
+		})
 	}
 	if startTurn(view, prompt, nil, false, model) {
 		a.Signals.Notify(kit.DomainSidebar)
 		return nil
 	}
-	// 因为首轮被拒绝启动，所以同步撤回本次新建的视图与列表项，防止在主线程残留 0 消息空会话。
+	// 因为首轮被拒绝启动，所以仅按本次新建视图与本次实际改动的字段精确回滚，不覆盖并发新写入。
 	if createdView {
 		view.Disposed = true
-		delete(a.Views, sum.ID)
+		a.DetachSessionView(sum.ID, view)
 	}
-	if prevIdx >= 0 {
-		if curIdx := slices.IndexFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID }); curIdx >= 0 {
-			a.Sessions[curIdx] = prevSum
-		}
-	} else {
-		a.Sessions = slices.DeleteFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID })
+	if inserted {
+		a.RemoveSessionSummaries(map[string]bool{sum.ID: true})
+	} else if hadPrev {
+		a.PatchSessionSummary(sum.ID, func(row *session.Summary) {
+			restoreScheduledField(&row.Title, applied.Title, prevSum.Title)
+			restoreScheduledField(&row.TitleEdited, applied.TitleEdited, prevSum.TitleEdited)
+			restoreScheduledField(&row.ProjectID, applied.ProjectID, prevSum.ProjectID)
+			restoreScheduledField(&row.CWD, applied.CWD, prevSum.CWD)
+			restoreScheduledField(&row.Model, applied.Model, prevSum.Model)
+			restoreScheduledField(&row.HarnessID, applied.HarnessID, prevSum.HarnessID)
+			restoreScheduledField(&row.ThinkingEffort, applied.ThinkingEffort, prevSum.ThinkingEffort)
+			restoreScheduledField(&row.UpdatedAt, applied.UpdatedAt, prevSum.UpdatedAt)
+		})
 	}
 	a.Signals.Notify(kit.DomainSidebar, kit.DomainChat)
 	if fc := a.AgentRuntime.Workflow.FileChanges; fc != nil && fc.Lock.IsUndoing() {

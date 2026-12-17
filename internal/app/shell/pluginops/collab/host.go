@@ -358,6 +358,7 @@ func (h *Host) WakeCollabSessionOnUI(sessionID string) {
 	if _, ok := h.app.ModelForSession(sid); !ok || (v != nil && (v.Disposed || v.Loading || v.Truncating || v.Compacting)) {
 		return
 	}
+	created := false
 	if v == nil {
 		if hub.ReadyCount(sid) == 0 {
 			return
@@ -367,10 +368,17 @@ func (h *Host) WakeCollabSessionOnUI(sessionID string) {
 			h.sessions.ShowSession(sid)
 			return
 		}
-		v = h.EnsureSessionViewOnUI(sid)
+		v, created = h.app.EnsureSessionView(sid)
+		if v == nil {
+			return
+		}
 	}
 	batch, ok := hub.ConsumeBoundary(sid, true, nil, true)
 	if !ok || batch.Empty() {
+		if created {
+			v.Disposed = true
+			h.app.DetachSessionView(sid, v)
+		}
 		return
 	}
 	var meta *session.RecordDeliveryMeta
@@ -383,24 +391,53 @@ func (h *Host) WakeCollabSessionOnUI(sessionID string) {
 			Details:       ds.Details,
 		}
 	}
-	h.turns.DeliverBackgroundBatchToView(v, batch.Text, meta)
-	if v.Cancel == nil && len(v.Queue) == 0 {
+	if !h.turns.DeliverBackgroundBatchToView(v, batch.Text, meta) {
 		hub.RestoreHeld(sid, batch)
+		if created {
+			v.Disposed = true
+			h.app.DetachSessionView(sid, v)
+		}
 	}
 }
 
-// EnsureSessionViewOnUI 须在 UI 主线程调用：确保指定会话在 state.App.Views 中存在可挂载视图。
-func (h *Host) EnsureSessionViewOnUI(sid string) *state.SessionView {
+func (h *Host) onSubsessionCreatedUI(sum session.Summary) {
 	if h == nil || h.app == nil {
-		return nil
+		return
 	}
-	if h.app.Views == nil {
-		h.app.Views = map[string]*state.SessionView{}
+	if existing := h.app.Views[sum.ID]; existing != nil && existing.Disposed {
+		return
 	}
-	if h.app.Views[sid] == nil {
-		h.app.Views[sid] = &state.SessionView{Id: sid, GroupExpanded: map[string]bool{}, QnavHovered: -1}
+	h.app.InsertSessionSummary(sum, 0)
+	_, _ = h.app.EnsureSessionView(sum.ID)
+}
+
+func (h *Host) onSubsessionDeletedUI(sid string) {
+	if h == nil || h.app == nil {
+		return
 	}
-	return h.app.Views[sid]
+	// 仅在创建补偿回调且目标视图尚未启动活跃轮次时摘除，禁止无条件强摘已运行活视图；已启轮则留待对账。
+	if v := h.app.Views[sid]; v != nil && v.Cancel == nil {
+		v.Disposed = true
+		h.app.DetachSessionView(sid, v)
+	}
+	h.app.RemoveSessionSummaries(map[string]bool{sid: true})
+	h.reloadSessionsOnUI()
+}
+
+func (h *Host) reloadSessionsOnUI() {
+	if h.sessions != nil {
+		h.sessions.ReloadSessions()
+	} else if h.app != nil && h.app.Host.ReloadSessions != nil {
+		h.app.Host.ReloadSessions()
+	}
+}
+
+func (h *Host) reconcileSubsessionDeleteFailure(sessionID string, deleteErr error) {
+	logCollabErr("collab subsession rollback delete reconcile", sessionID, deleteErr)
+	if h == nil || h.rt == nil {
+		return
+	}
+	h.rt.Dispatch(h.reloadSessionsOnUI)
 }
 
 // InvokeRunningPluginUIRPC 仅在目标插件已有运行中实例代际时发起同步 UI RPC，避免触发冷启动。

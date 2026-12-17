@@ -58,17 +58,16 @@ func (t *Controller) SendToSession(sessionID, text string, deliver commands.Deli
 		return "", errors.New("target session is busy and cannot accept message")
 	}
 	if sid != "" && v == nil {
-		if a.Views == nil {
-			a.Views = map[string]*state.SessionView{}
+		v, createdView = a.EnsureSessionView(sid)
+		if v == nil {
+			return "", errors.New("target session view unavailable")
 		}
-		v = &state.SessionView{Id: sid, GroupExpanded: map[string]bool{}, QnavHovered: -1}
-		a.Views[sid] = v
-		createdView = true
 	}
 
 	if !t.SendMessageToViewWithDelivery(v, allowCreate, text, nil, nil, deliver, deliver == commands.DeliveryFollowUp) {
-		if createdView && a.Views[sid] == v {
-			delete(a.Views, sid)
+		if createdView {
+			v.Disposed = true
+			a.DetachSessionView(sid, v)
 		}
 		return "", errors.New("target session rejected message delivery")
 	}

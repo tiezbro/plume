@@ -412,7 +412,7 @@ func (a *view) buildProjectMenu() {
 			})
 			overlay.MenuSeparator()
 			unarchivedCount := 0
-			for _, sum := range *a.sessions {
+			for _, sum := range a.sessions() {
 				if !sum.Archived && sum.ProjectID == projCopy.ID {
 					unarchivedCount++
 				}

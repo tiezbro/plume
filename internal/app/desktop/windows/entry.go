@@ -115,14 +115,14 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	ready        bool
-	rt           *state.Runtime
-	signals      *kit.UISignals
-	prefs        *state.Preferences
-	appHost      *state.HostBridgeState
-	agentRuntime *state.AgentRuntimeState
-	sessionList  *state.SessionListState
-	draft        **state.SessionView
+	ready            bool
+	rt               *state.Runtime
+	signals          *kit.UISignals
+	prefs            *state.Preferences
+	appHost          *state.HostBridgeState
+	agentRuntime     *state.AgentRuntimeState
+	sessionList      *state.SessionListState
+	discardDraftView func(func(*state.SessionView)) bool
 
 	currentID                  func() string
 	viewByID                   func(string) *state.SessionView
@@ -183,7 +183,7 @@ func newView(a *state.App, h *Host) *view {
 	v.appHost = &a.Host
 	v.agentRuntime = &a.AgentRuntime
 	v.sessionList = &a.SessionList
-	v.draft = &a.Draft
+	v.discardDraftView = a.DiscardDraftView
 	v.currentID = func() string { return a.CurrentID }
 	v.viewByID = func(id string) *state.SessionView { return a.Views[id] }
 	v.hasFocusedPopoutAtomic = a.HasFocusedPopoutAtomic

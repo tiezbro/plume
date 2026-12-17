@@ -28,7 +28,7 @@ func sidebarGroupsSignature(sessions []session.Summary, projects []project.Proje
 	}
 	h = kit.FnvMixUint64(h, uint64(len(sessions)))
 	for i := range sessions {
-		item := &sessions[i]
+		item := sessions[i]
 		for _, v := range []string{item.ID, item.Title, item.ProjectID, item.ForkedFrom, item.SpawnOriginID(), item.ParentSessionID, item.Owner} {
 			h = kit.FnvMixString(h, v)
 		}
@@ -51,7 +51,7 @@ func sessionTreeRootIDs(nodes []state.SessionTreeNode) []string {
 
 // sidebarGroups 返回带签名缓存的侧栏分组与父子会话树；会话/项目/排序方式未变化时直接复用。
 func (a *view) sidebarGroups() *state.SidebarGroupsCache {
-	sessions := *a.sessions
+	sessions := a.sessions()
 	projs := *a.projects
 	globalSort := a.prefs.ResolvedProjectSortMode()
 	sig := sidebarGroupsSignature(sessions, projs, globalSort)

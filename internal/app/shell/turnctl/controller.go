@@ -368,7 +368,7 @@ func (t *Controller) prepareTurnWorkspaceForTurn(
 	}
 	wsRes, updatedSum, err := sessionops.PrepareTurnWorkspace(ctx, snap.worktreeCoord, store, wsReq)
 	newCWD := strings.TrimSpace(wsRes.CWD)
-	dirChanged := (wsRes.Created || wsRes.Restored || wsRes.FellBack) && newCWD != ""
+	dirChanged := !errors.Is(err, context.Canceled) && (wsRes.Created || wsRes.Restored || wsRes.FellBack) && newCWD != ""
 	if updatedSum != nil || dirChanged {
 		targetProjID := cmp.Or(strings.TrimSpace(snap.worktreeProjectID), strings.TrimSpace(wsRes.Record.Project))
 		var (
@@ -383,9 +383,25 @@ func (t *Controller) prepareTurnWorkspaceForTurn(
 				newCWD = strings.TrimSpace(updatedCopy.CWD)
 			}
 		}
+		expectedProjID := strings.TrimSpace(snap.worktreeProjectID)
 		snap.UpdateAndNotify(func() {
+			if snap.view != nil && (snap.view.Disposed || (t.App.Views != nil && t.App.Views[sessionID] != nil && t.App.Views[sessionID] != snap.view)) {
+				return
+			}
+			curSum, exists := t.App.FindSession(sessionID)
+			if !exists || curSum.Archived || strings.TrimSpace(curSum.ProjectID) != expectedProjID || (curSum.CWD != wsReq.FallbackCWD && curSum.CWD != newCWD) {
+				return
+			}
 			if hasUpdated {
-				sidebarsess.ReplaceSessionSummary(t.App, updatedCopy)
+				persistedProj, persistedCWD := strings.TrimSpace(updatedCopy.ProjectID), strings.TrimSpace(updatedCopy.CWD)
+				t.App.PatchSessionSummary(sessionID, func(row *session.Summary) {
+					if persistedProj != "" {
+						row.ProjectID = persistedProj
+					}
+					if persistedCWD != "" {
+						row.CWD = persistedCWD
+					}
+				})
 			}
 			if newCWD != "" && snap.onWorktreeCWDChange != nil {
 				snap.onWorktreeCWDChange(sessionID, targetProjID, newCWD)

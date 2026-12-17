@@ -280,6 +280,32 @@ func (r *Runtime) WaitTurns() {
 	}
 }
 
+// SubmitSessionWrite 在 DBWriter 上串行写库，结果仅交回主线程。无头调用在 FIFO 排空后由调用方同步收尾。
+func SubmitSessionWrite[T any](r *Runtime, write func() (T, error), finish func(T, error)) bool {
+	dispatch := r.DispatchFn()
+	if r == nil || r.Data == nil || r.Data.DBWriter == nil {
+		if dispatch != nil {
+			return false
+		}
+		finish(write())
+		return true
+	}
+	if dispatch != nil {
+		return r.Data.DBWriter.Submit(func() {
+			result, err := write()
+			dispatch(func() { finish(result, err) })
+		})
+	}
+	var result T
+	var err error
+	if !r.Data.DBWriter.Submit(func() { result, err = write() }) {
+		return false
+	}
+	r.FlushDB()
+	finish(result, err)
+	return true
+}
+
 // FlushDB 阻塞等待此前提交至 Data.DBWriter 的全部串行写库任务执行完毕。
 func (r *Runtime) FlushDB() {
 	if r != nil && r.Data != nil {

@@ -48,17 +48,6 @@ func (t *Controller) callUISync(ctx context.Context, fn func()) error {
 	return nil
 }
 
-func (t *Controller) ensureCollabSessionViewOnUI(sid string) *state.SessionView {
-	a := t.App
-	if a.Views == nil {
-		a.Views = map[string]*state.SessionView{}
-	}
-	if a.Views[sid] == nil {
-		a.Views[sid] = &state.SessionView{Id: sid, GroupExpanded: map[string]bool{}, QnavHovered: -1}
-	}
-	return a.Views[sid]
-}
-
 // SendCollabQueueItemNow 经主线程同步立即派发父会话待发队列中的指定条目；
 // 校验条目存在、会话忙碌态与模型可用性，发轮或打断被拒时返回明确错误。
 func (t *Controller) SendCollabQueueItemNow(ctx context.Context, parentID, itemID string) error {
@@ -279,13 +268,14 @@ func (t *Controller) deliverCollabQueueItem(pid, cid string, storeChild session.
 		return errors.New("queue item has no content")
 	}
 
-	createdTargetView := tv == nil
-	if createdTargetView {
-		tv = t.ensureCollabSessionViewOnUI(cid)
+	tv, createdTargetView := a.EnsureSessionView(cid)
+	if tv == nil {
+		return errors.New("side-chat session view unavailable")
 	}
 	if !t.SendMessageToViewWithDelivery(tv, false, text, atts, nil, commands.DeliveryDefault, false) {
-		if createdTargetView && a.Views[cid] == tv {
-			delete(a.Views, cid)
+		if createdTargetView {
+			tv.Disposed = true
+			a.DetachSessionView(cid, tv)
 		}
 		return errors.New("side-chat session rejected forwarded message")
 	}

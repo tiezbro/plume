@@ -3,6 +3,7 @@
 package ssh
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/commands"
+	"plume/internal/core/session"
 	opsssh "plume/internal/plugin/builtin/ops/ssh"
 	"plume/internal/plugin/runtime/capext/sshhost"
 	"plume/internal/ui/engines/pluginsurface"
@@ -362,4 +364,101 @@ doneExport:
 		t.Fatalf("页面卸载必须取消订阅并调用 ReleaseAll: unsub=%v release=%d", unsubCalled, releaseCount)
 	}
 	assertNoReactiveIssues(t, tt)
+}
+
+func TestSSHAssistantStoreFailureDisposedReuseAndSendRejectU10(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("store_backed_appends_at_tail_skips_disposed_and_refuses_fake_on_db_failure", func(t *testing.T) {
+		dataDir := t.TempDir()
+		store, err := session.Open(ctx, filepath.Join(dataDir, "sessions.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		normal, err := store.CreateWithOptions(ctx, session.CreateOptions{Title: "Normal Chat"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rt := state.NewRuntime(state.RuntimeOptions{DataDir: dataDir, Store: store})
+		t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+		a := &state.App{
+			RT:       rt,
+			DataDir:  dataDir,
+			Sessions: []session.Summary{normal},
+			Views:    map[string]*state.SessionView{normal.ID: {Id: normal.ID}},
+		}
+		h := New(Deps{App: a, RT: rt, DataDir: dataDir})
+		t.Cleanup(h.Close)
+
+		// 1. 有 Store 时创建真实持久化助手会话并追加到列表末尾，重复调用复用同一会话。
+		sid1 := h.ensureAssistantSession()
+		if sid1 == "" || len(a.Sessions) != 2 || a.Sessions[1].ID != sid1 || a.Sessions[1].Owner != opsssh.AssistantOwnerID {
+			t.Fatalf("SSH 助手应追加到列表末尾并写入真实存储: sid=%q sessions=%+v", sid1, a.Sessions)
+		}
+		if _, err := store.Get(ctx, sid1); err != nil {
+			t.Fatalf("新建 SSH 助手必须持久化在 SQLite 中: %v", err)
+		}
+		if sidAgain := h.ensureAssistantSession(); sidAgain != sid1 || len(a.Sessions) != 2 {
+			t.Fatalf("存活助手会话应原地复用: again=%q want=%q len=%d", sidAgain, sid1, len(a.Sessions))
+		}
+
+		// 2. 原助手视图已释放时不得复用该失效会话，且若 Store 建库失败必须报错吐司且绝不伪造内存记录。
+		a.Views[sid1].Disposed = true
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		toastsBefore := len(a.PendingToasts)
+		sessionsBefore := len(a.Sessions)
+		if sidFail := h.ensureAssistantSession(); sidFail != "" {
+			t.Fatalf("有 Store 但 CreateWithOptions 失败时绝不可伪造内存会话，got=%q", sidFail)
+		}
+		if len(a.Sessions) != sessionsBefore || len(a.PendingToasts) <= toastsBefore {
+			t.Fatalf("建库失败必须上报错误 Toast 且不得修改 Sessions: sessions=%d->%d toasts=%d->%d",
+				sessionsBefore, len(a.Sessions), toastsBefore, len(a.PendingToasts))
+		}
+	})
+
+	t.Run("send_assistant_prompt_distinguishes_draft_fallback_from_unhandled_rejection", func(t *testing.T) {
+		a, rt, dataDir := newStandaloneAppAndRT(t, nil)
+		a.InsertSessionSummary(session.Summary{ID: "regular-1", Title: "Regular"}, 0)
+
+		var focusCount int
+		h := New(Deps{
+			App:     a,
+			RT:      rt,
+			DataDir: dataDir,
+			SendToAssistantView: func(_ *state.SessionView, _ string, _ commands.Delivery) bool {
+				return false
+			},
+		})
+		t.Cleanup(h.Close)
+
+		// 1. 拒收且无可用助手窗格草稿承载时：返回 false 且不误触发焦点。
+		noPane := AssistantPane{FocusComposer: func(string) { focusCount++ }}
+		if h.sendAssistantPrompt(noPane, "diagnose sshd") {
+			t.Fatal("拒收且无法回落写草稿时必须返回 false")
+		}
+		if focusCount != 0 {
+			t.Fatalf("未实际发送也未写入草稿时不得抢焦点: focus=%d", focusCount)
+		}
+		// 独立无库宿主仍应在末尾登记内存助手会话。
+		if len(a.Sessions) != 2 || a.Sessions[1].Owner != opsssh.AssistantOwnerID {
+			t.Fatalf("无库独立宿主应在列表末尾登记内存助手会话: %+v", a.Sessions)
+		}
+
+		// 2. 拒收且存在助手窗格草稿框时：写入草稿、聚焦并返回 true（已回落处理）。
+		cp := pane.NewChatPane(AssistantPaneID, pane.ModeChild)
+		withPane := AssistantPane{
+			Pane:          func(string) *pane.ChatPane { return cp },
+			FocusComposer: func(string) { focusCount++ },
+		}
+		if !h.sendAssistantPrompt(withPane, "journalctl -u sshd") {
+			t.Fatal("拒收但已写入助手窗格草稿并聚焦时应返回 true")
+		}
+		if cp.Composer.Input != "journalctl -u sshd" || !cp.Composer.PendingDraftSet || focusCount != 1 {
+			t.Fatalf("回落草稿与聚焦状态不符: input=%q set=%v focus=%d", cp.Composer.Input, cp.Composer.PendingDraftSet, focusCount)
+		}
+	})
 }

@@ -84,6 +84,13 @@ func TestSidebarMigrationFollowUpsFoldPersistAndCleanup(t *testing.T) {
 
 	// 删除父会话时自动清理持久化记录。
 	sidebarsess.DeleteSession(&h.app.App, &h.app.sidebar.sessions, parent.ID)
+	if !h.app.SessionList.PendingDeletes[parent.ID] {
+		t.Fatal("删除受理后应先隐藏并停轮，等待数据库确认")
+	}
+	h.applyUntil("删除提交后释放会话资源", func() bool {
+		_, exists := h.app.FindSession(parent.ID)
+		return !exists && !h.app.SessionList.PendingDeletes[parent.ID]
+	})
 	if sidebarsess.IsParentSessionCollapsed(&h.app.App, parent.ID) {
 		t.Fatal("删除父会话后应清理 CollapsedThreads 记录")
 	}

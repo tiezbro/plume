@@ -488,6 +488,12 @@ func (s *Controller) HandleWorktreeArchive(sid, projectID, cwd string, archived 
 	}
 
 	projID := strings.TrimSpace(projectID)
+	expectedProjID := projID
+	if expectedProjID == "" {
+		if sum, ok := app.FindSession(sid); ok {
+			expectedProjID = strings.TrimSpace(sum.ProjectID)
+		}
+	}
 	fallbackCWD := strings.TrimSpace(cwd)
 	projRoot := ""
 	if proj, _ := app.FindProject(projID); proj != nil {
@@ -538,21 +544,29 @@ func (s *Controller) HandleWorktreeArchive(sid, projectID, cwd string, archived 
 			targetProj = strings.TrimSpace(updated.ProjectID)
 		}
 		newCWD := ""
-		if (res.Created || res.Restored || res.FellBack || updated != nil) && strings.TrimSpace(res.CWD) != "" {
+		if updated != nil || (err == nil && (res.Created || res.Restored || res.FellBack)) {
 			newCWD = strings.TrimSpace(res.CWD)
 		}
 		rt.Dispatch(func() {
 			s.finishWorktreeArchiveOp(sid, gen, done)
-			// 迟到结果必须核对世代号、目标仍存在且仍处于取消归档意图，防止复活已删会话或覆盖新归档状态（A004）。
+			// 迟到结果必须核对世代号、目标仍存在、未重新归档且项目归属未切换，防止覆盖更新后的归属（A004）。
 			if s.worktreeArchiveGen[sid] != gen {
 				return
 			}
 			curSum, exists := app.FindSession(sid)
-			if !exists || curSum.Archived {
+			if !exists || curSum.Archived || strings.TrimSpace(curSum.ProjectID) != expectedProjID || (curSum.CWD != fallbackCWD && curSum.CWD != newCWD) {
 				return
 			}
 			if updated != nil {
-				sidebarsess.ReplaceSessionSummary(app, *updated)
+				persistedProj, persistedCWD := strings.TrimSpace(updated.ProjectID), strings.TrimSpace(updated.CWD)
+				app.PatchSessionSummary(sid, func(row *session.Summary) {
+					if persistedProj != "" {
+						row.ProjectID = persistedProj
+					}
+					if persistedCWD != "" {
+						row.CWD = persistedCWD
+					}
+				})
 			}
 			if newCWD != "" {
 				s.OnWorktreeCWDChanged(sid, targetProj, newCWD)

@@ -476,8 +476,17 @@ func (s *Scheduled) LaunchScheduledTask(ctx context.Context, task pluginapi.Sche
 		})
 	}
 	rollback := func() error {
-		delErr := store.Delete(context.WithoutCancel(ctx), sum.ID)
-		logCollabErr("scheduled rollback delete", sum.ID, delErr)
+		delErr := store.DeleteOrphan(ctx, sum.ID)
+		s.rt.Dispatch(func() {
+			if s.sessions != nil {
+				s.sessions.ReloadSessions()
+			} else if s.app != nil && s.app.Host.ReloadSessions != nil {
+				s.app.Host.ReloadSessions()
+			}
+		})
+		if delErr != nil {
+			return delErr
+		}
 		s.rt.OnSessionDeleted(sum.ID)
 		var refErr error
 		if s.sched != nil {

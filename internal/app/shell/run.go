@@ -142,9 +142,10 @@ func Run() {
 	sessions, err := store.List(context.Background())
 	if err != nil {
 		a.ErrorText = err.Error()
+	} else {
+		a.ReplaceSessionList(sessions)
+		turnhost.PruneStartupPresetsAsync(a.RT, sessions)
 	}
-	a.Sessions = sessions
-	turnhost.PruneStartupPresetsAsync(a.RT, sessions)
 	// 先取消全局监听，再由 Runtime 关闭插件并排空写队列，最后关闭 SQLite。
 	var stopScrollMonitor func()
 	defer func() {

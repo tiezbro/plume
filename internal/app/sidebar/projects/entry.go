@@ -40,6 +40,24 @@ type Host struct {
 	SyncOpenPanelsWorkspace           func(force bool)
 	SyncSessionModelAndEffortOnSwitch func()
 	OnWorkspaceMutated                func(cwd string, paths ...string)
+
+	moves map[string]*sessionMove
+}
+
+// 连续移动共享最后一次确认的归属。过期回包只能更新回滚基准，不能发布界面。
+type sessionMove struct {
+	generation     uint64
+	projectID, cwd string
+}
+
+// ClearMutationGens 清理已删除会话在项目宿主中的移动代际记录，拦截删后迟到的移项回包。
+func ClearMutationGens(h *Host, ids []string) {
+	if h == nil || len(h.moves) == 0 {
+		return
+	}
+	for _, id := range ids {
+		delete(h.moves, id)
+	}
 }
 
 func (h *Host) orEmpty() *Host {
@@ -50,20 +68,20 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt             *state.Runtime
-	signals        *kit.UISignals
-	prefs          *state.Preferences
-	sessionWindows func() map[string]*state.SessionPopoutWindow
-	workspace      *state.WorkspaceUIState
-	sessionList    *state.SessionListState
-	composer       *state.ComposerUIState
-	agentRuntime   *state.AgentRuntimeState
-	hostBridge     *state.HostBridgeState
-	mainWin        *state.WindowScope
-	projects       *[]project.Project
-	sessions       *[]session.Summary
-	draft          **state.SessionView
-	host           *Host
+	rt               *state.Runtime
+	signals          *kit.UISignals
+	prefs            *state.Preferences
+	sessionWindows   func() map[string]*state.SessionPopoutWindow
+	workspace        *state.WorkspaceUIState
+	sessionList      *state.SessionListState
+	composer         *state.ComposerUIState
+	agentRuntime     *state.AgentRuntimeState
+	hostBridge       *state.HostBridgeState
+	mainWin          *state.WindowScope
+	projects         *[]project.Project
+	sessions         func() []session.Summary
+	discardDraftView func(func(*state.SessionView)) bool
+	host             *Host
 
 	currentID                func() string
 	dataDir                  func() string
@@ -74,8 +92,10 @@ type view struct {
 	dismissSidebarHoverCard  func()
 	findProject              func(string) (*project.Project, int)
 	findProjectByPath        func(string) (*project.Project, int)
+	findSession              func(string) (session.Summary, bool)
 	globalProjectSnapshot    func() project.GlobalSnapshot
 	isChatWorkspacePath      func(string) bool
+	patchSummary             func(string, func(*session.Summary)) bool
 	projectForSession        func(string) *project.Project
 	pushToast                func(ui.Toast)
 	reduceMotion             func() bool
@@ -92,7 +112,6 @@ type view struct {
 	sidebarGroups                  func() *state.SidebarGroupsCache
 	isSectionCollapsed             func(string) bool
 	toggleSectionCollapsed         func(string)
-	replaceSessionSummary          func(session.Summary)
 	setSessionArchived             func(string, bool)
 	pressSidebarHoverCard          func(state.SidebarHoverCardKind, string, bool, ui.Point)
 	isSidebarDragging              func() bool
@@ -119,8 +138,8 @@ func newView(a *state.App, h *Host) *view {
 		hostBridge:               &a.Host,
 		mainWin:                  a.MainWindow(),
 		projects:                 &a.Projects,
-		sessions:                 &a.Sessions,
-		draft:                    &a.Draft,
+		sessions:                 func() []session.Summary { return a.Sessions },
+		discardDraftView:         a.DiscardDraftView,
 		host:                     host,
 		currentID:                func() string { return a.CurrentID },
 		dataDir:                  func() string { return a.DataDir },
@@ -131,8 +150,10 @@ func newView(a *state.App, h *Host) *view {
 		dismissSidebarHoverCard:  a.DismissSidebarHoverCard,
 		findProject:              a.FindProject,
 		findProjectByPath:        a.FindProjectByPath,
+		findSession:              a.FindSession,
 		globalProjectSnapshot:    a.GlobalProjectSnapshot,
 		isChatWorkspacePath:      a.IsChatWorkspacePath,
+		patchSummary:             a.PatchSessionSummary,
 		projectForSession:        a.ProjectForSession,
 		pushToast:                a.PushToast,
 		reduceMotion:             a.ReduceMotion,
@@ -150,7 +171,6 @@ func newView(a *state.App, h *Host) *view {
 		sidebarGroups:                  func() *state.SidebarGroupsCache { return sidebarsess.SidebarGroups(a, host.Sessions) },
 		isSectionCollapsed:             func(key string) bool { return sidebarsess.IsSectionCollapsed(a, key) },
 		toggleSectionCollapsed:         func(key string) { sidebarsess.ToggleSectionCollapsed(a, key) },
-		replaceSessionSummary:          func(updated session.Summary) { sidebarsess.ReplaceSessionSummary(a, updated) },
 		setSessionArchived:             func(id string, archived bool) { sidebarsess.SetSessionArchived(a, host.Sessions, id, archived) },
 		pressSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, hasPt bool, pt ui.Point) {
 			sidebarsess.PressSidebarHoverCard(a, host.Sessions, kind, id, hasPt, pt)

@@ -340,12 +340,7 @@ func (a *view) executeBuiltinClear(rest string, setText func(string)) bool {
 	a.applySessionProjectForClear(curID)
 	a.resetDraftModelSelection()
 	a.clearComposerDraft(setText)
-	if a.draftView != nil {
-		if a.host.DisposeSessionView != nil {
-			a.host.DisposeSessionView(*a.draftView)
-		}
-		*a.draftView = nil
-	}
+	a.discardDraftView(a.host.DisposeSessionView)
 	a.syncKeepAwake()
 	if curID == "" {
 		if a.host.ShowSession != nil {

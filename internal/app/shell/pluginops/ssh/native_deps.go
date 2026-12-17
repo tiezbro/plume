@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -214,14 +215,19 @@ func (h *Host) NativeDeps(v pluginsurface.View) viewsssh.Deps {
 	}
 }
 
+var sshAssistantStandaloneSeq atomic.Uint64
+
 // ensureAssistantSession 惰性创建或复用 plume.ssh 专属独立 AI 运维助手隐藏会话（Owner="plume.ssh"，绝不进主侧栏）。
+// 仅复用未归档且视图仍存活的助手会话；存在持久化存储但建库失败时直接报真实错误并返回空 ID，严禁伪造内存记录。
 func (h *Host) ensureAssistantSession() string {
 	if h == nil || h.app == nil || h.closed.Load() {
 		return ""
 	}
 	for _, sess := range h.app.Sessions {
-		if sess.Owner == opsssh.AssistantOwnerID {
-			h.ensureAssistantView(sess.ID)
+		if sess.Owner != opsssh.AssistantOwnerID || sess.Archived {
+			continue
+		}
+		if v, _ := h.app.EnsureSessionView(sess.ID); v != nil {
 			return sess.ID
 		}
 	}
@@ -231,18 +237,21 @@ func (h *Host) ensureAssistantSession() string {
 	}
 	var created session.Summary
 	if h.rt != nil && h.rt.Data != nil && h.rt.Data.Store != nil {
-		if sum, err := h.rt.Data.Store.CreateWithOptions(h.lifeCtx(), session.CreateOptions{
+		sum, err := h.rt.Data.Store.CreateWithOptions(h.lifeCtx(), session.CreateOptions{
 			Owner: opsssh.AssistantOwnerID,
 			Model: modelID,
 			Title: "SSH Ops Assistant",
-		}); err == nil {
-			created = sum
+		})
+		if err != nil {
+			log.Printf("plume: create ssh ops assistant session failed: %v", err)
+			h.app.PushToast(ui.Toast{Title: locales.AppHistoryUpdateFailedToast(err.Error()), Type: "error"})
+			return ""
 		}
-	}
-	if created.ID == "" {
+		created = sum
+	} else {
 		now := time.Now().UnixMilli()
 		created = session.Summary{
-			ID:        fmt.Sprintf("ssh-ops-%d", now),
+			ID:        fmt.Sprintf("ssh-ops-%d-%d", now, sshAssistantStandaloneSeq.Add(1)),
 			Owner:     opsssh.AssistantOwnerID,
 			Model:     modelID,
 			Title:     "SSH Ops Assistant",
@@ -250,24 +259,20 @@ func (h *Host) ensureAssistantSession() string {
 			UpdatedAt: now,
 		}
 	}
-	h.app.Sessions = append(h.app.Sessions, created)
-	h.ensureAssistantView(created.ID)
+	view, createdView := h.app.EnsureSessionView(created.ID)
+	if view == nil {
+		return ""
+	}
+	if !h.app.InsertSessionSummary(created, len(h.app.Sessions)) {
+		if _, exists := h.app.FindSession(created.ID); !exists {
+			if createdView {
+				view.Disposed = true
+				h.app.DetachSessionView(created.ID, view)
+			}
+			return ""
+		}
+	}
 	return created.ID
-}
-
-func (h *Host) ensureAssistantView(sid string) *state.SessionView {
-	if h == nil || h.app == nil || sid == "" {
-		return nil
-	}
-	if h.app.Views == nil {
-		h.app.Views = map[string]*state.SessionView{}
-	}
-	v := h.app.Views[sid]
-	if v == nil {
-		v = &state.SessionView{Id: sid}
-		h.app.Views[sid] = v
-	}
-	return v
 }
 
 func (h *Host) sendAssistantPrompt(cp AssistantPane, msgText string) bool {
@@ -278,23 +283,28 @@ func (h *Host) sendAssistantPrompt(cp AssistantPane, msgText string) bool {
 	if sid == "" {
 		return false
 	}
-	view := h.ensureAssistantView(sid)
+	view, _ := h.app.EnsureSessionView(sid)
+	if view == nil {
+		return false
+	}
 	sent := false
-	if h.sendToAssistantView != nil && view != nil {
+	if h.sendToAssistantView != nil {
 		sent = h.sendToAssistantView(view, msgText, commands.DeliveryDefault)
 	}
+	drafted := false
 	if !sent && cp.Pane != nil {
 		if p := cp.Pane(AssistantPaneID); p != nil && p.Composer != nil {
 			p.Composer.Input = msgText
 			p.Composer.PendingDraft = msgText
 			p.Composer.PendingDraftSet = true
 			h.app.Signals.Notify(kit.DomainComposer)
+			drafted = true
 		}
 	}
-	if cp.FocusComposer != nil {
+	if (sent || drafted) && cp.FocusComposer != nil {
 		cp.FocusComposer(AssistantPaneID)
 	}
-	return true
+	return sent || drafted
 }
 
 // PickLocalPathAsync 在受控后台协程弹出系统文件或目录选择器并登记单次手势授权路径，经 RT.Dispatch 回主线程回调。

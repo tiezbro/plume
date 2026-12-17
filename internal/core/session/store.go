@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"plume/internal/core/llm"
@@ -29,6 +30,9 @@ var (
 	ErrNestedChild = errors.New("session: cannot create nested child session")
 	// ErrBadSpawnName 表示顶层派生会话的 Name 不符合 ^[a-z0-9][a-z0-9-]{0,23}$ 规范。
 	ErrBadSpawnName = errors.New("session: invalid spawn name")
+	// ErrSessionNotFound 用于区分已删除会话和存储或解码错误。
+	ErrSessionNotFound = errors.New("session not found")
+
 	// ErrBadSpawnCallIn 表示 SpawnedFrom.CallIn 不是来源会话的直接子会话。
 	ErrBadSpawnCallIn = errors.New("session: invalid spawn callIn session")
 	// ErrReportNeedsCall 表示启用 ReportBack 时未绑定 ToolCallID。
@@ -263,12 +267,13 @@ type CreateOptions struct {
 // Store 是一个基于 L0 sqlitedb 双句柄 WAL 引擎的会话库，可在任意 goroutine 中安全并发使用：
 // 只读方法经独立 RO 句柄无锁并发查询并在锁外解码 JSON，写方法经引擎写锁串行化防止丢更新与序号冲突。
 type Store struct {
-	eng         *sqlitedb.Engine
-	path        string
-	drafts      *draftManager
-	hookMu      sync.RWMutex
-	onDeleted   []*deletedHook
-	onTruncated []*truncatedHook
+	eng            *sqlitedb.Engine
+	path           string
+	drafts         *draftManager
+	deleteRevision atomic.Uint64
+	hookMu         sync.RWMutex
+	onDeleted      []*deletedHook
+	onTruncated    []*truncatedHook
 }
 
 // Path 返回当前会话库的文件路径。
@@ -431,7 +436,7 @@ func readSummaryRawOn(ctx context.Context, db *sqlitedb.DB, sessionID string) (s
 		return "", 0, locales.Wrap(locales.SessionErrRead(sessionID, err.Error()), err)
 	}
 	if len(rows.Values) == 0 {
-		return "", 0, errors.New(locales.SessionErrNotFound(sessionID))
+		return "", 0, locales.Wrap(locales.SessionErrNotFound(sessionID), ErrSessionNotFound)
 	}
 	row := sqlitedb.RowOf(rows.Values[0])
 	rawSummary, ok := row.Raw(0).(string)
@@ -497,26 +502,50 @@ func updateSummaryStatement(sessionID string, summary Summary) (sqlitedb.Stateme
 }
 
 func (s *Store) updateSummary(ctx context.Context, sessionID string, mutate func(*Summary)) (Summary, error) {
+	updated, _, err := s.updateSummaryIf(ctx, sessionID, func(row *Summary) bool {
+		mutate(row)
+		return true
+	})
+	return updated, err
+}
+
+// updateSummaryIf 在同一写临界区内检查条件并更新 JSON 和关系投影，拒绝时返回原摘要。
+func (s *Store) updateSummaryIf(ctx context.Context, sessionID string, change func(*Summary) bool) (Summary, bool, error) {
+	if s == nil || s.eng == nil {
+		return Summary{}, false, sqlitedb.ErrClosed
+	}
 	var updated Summary
+	changed := false
 	err := s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
 		summary, count, err := readSummaryOn(ctx, rw, sessionID)
 		if err != nil {
 			return err
 		}
-		mutate(&summary)
 		summary.MessageCount = count
-		update, err := updateSummaryStatement(sessionID, summary)
-		if err != nil {
+		updated = summary
+		if !change(&summary) {
+			return nil
+		}
+		if err := writeSummaryOn(ctx, rw, sessionID, summary); err != nil {
 			return err
 		}
-		if _, err := rw.Execute(ctx, update.SQL, update.Args...); err != nil {
-			return locales.Wrap(locales.SessionErrUpdate(sessionID, err.Error()), err)
-		}
 		updated = summary
+		changed = true
 		return nil
 	})
 	if err != nil {
-		return Summary{}, err
+		return Summary{}, false, err
 	}
-	return updated, nil
+	return updated, changed, nil
+}
+
+func writeSummaryOn(ctx context.Context, rw *sqlitedb.DB, sessionID string, summary Summary) error {
+	update, err := updateSummaryStatement(sessionID, summary)
+	if err != nil {
+		return err
+	}
+	if _, err := rw.Execute(ctx, update.SQL, update.Args...); err != nil {
+		return locales.Wrap(locales.SessionErrUpdate(sessionID, err.Error()), err)
+	}
+	return nil
 }

@@ -31,7 +31,7 @@ type StewardDeps struct {
 	TurnHost                     *turnhost.Host
 	DataDir                      string
 	StopSession                  func(sessionID string)
-	DeliverBackgroundBatchToView func(view *state.SessionView, text string, meta *session.RecordDeliveryMeta)
+	DeliverBackgroundBatchToView func(view *state.SessionView, text string, meta *session.RecordDeliveryMeta) bool
 	ResolveApproval              func(approvalID string, decision agent.ApprovalDecision)
 	ScopeForSession              func(sessionID string) workspace.Scope
 }
@@ -217,37 +217,72 @@ func (s *Steward) StopSession(ctx context.Context, _, sid string) error {
 	})
 }
 
+func stewardPostResult(posted bool, sid, pid, turnID string) map[string]any {
+	return map[string]any{
+		"posted":    posted,
+		"sessionId": sid,
+		"pluginId":  pid,
+		"turnId":    turnID,
+	}
+}
+
 // PostMessage 在主线程以带来源标注的 steward 批次向目标会话投递消息。
+// 校验目标会话与视图有效并消费真实受理结果，被拒时回收本次临时新建视图并返回 posted=false 与真实错误。
 func (s *Steward) PostMessage(ctx context.Context, pid, sid, text, notice string) (any, error) {
+	sid = strings.TrimSpace(sid)
+	if sid == "" {
+		return stewardPostResult(false, sid, pid, ""), fmt.Errorf("session id is required: %w", os.ErrInvalid)
+	}
+	if strings.TrimSpace(text) == "" {
+		return stewardPostResult(false, sid, pid, ""), fmt.Errorf("message text is required: %w", os.ErrInvalid)
+	}
+	if s == nil || s.app == nil || s.app.RT == nil {
+		return stewardPostResult(false, sid, pid, ""), ErrUIControllerUnavailable
+	}
+	body := text
 	if n := strings.TrimSpace(notice); n != "" {
-		text = "[" + n + "]\n" + text
+		body = "[" + n + "]\n" + text
+	}
+	hasStore := s.app.RT.Data != nil && s.app.RT.Data.Store != nil
+	if hasStore {
+		sum, err := s.app.RT.Data.Store.Get(ctx, sid)
+		if err != nil {
+			return stewardPostResult(false, sid, pid, ""), err
+		}
+		if sum.Archived {
+			return stewardPostResult(false, sid, pid, ""), fmt.Errorf("session %q is archived: %w", sid, os.ErrPermission)
+		}
 	}
 	var turnID string
 	err := s.ui(ctx, func() error {
 		if s.deps.DeliverBackgroundBatchToView == nil {
 			return ErrUIControllerUnavailable
 		}
-		v := s.app.Views[sid]
-		if v == nil {
-			v = &state.SessionView{Id: sid}
-			if s.app.Views == nil {
-				s.app.Views = map[string]*state.SessionView{}
+		if sum, found := s.app.FindSession(sid); found {
+			if sum.Archived {
+				return fmt.Errorf("session %q is archived: %w", sid, os.ErrPermission)
 			}
-			s.app.Views[sid] = v
+		} else if !hasStore && len(s.app.Sessions) > 0 {
+			return fmt.Errorf("session %q not found: %w", sid, os.ErrNotExist)
 		}
-		s.deps.DeliverBackgroundBatchToView(v, text, &session.RecordDeliveryMeta{
+		v, created := s.app.EnsureSessionView(sid)
+		if v == nil {
+			return fmt.Errorf("session view %q unavailable: %w", sid, os.ErrInvalid)
+		}
+		if !s.deps.DeliverBackgroundBatchToView(v, body, &session.RecordDeliveryMeta{
 			Kind:       "steward",
 			FromPlugin: pid,
-		})
+		}) {
+			if created {
+				v.Disposed = true
+				s.app.DetachSessionView(sid, v)
+			}
+			return errors.New("steward message delivery rejected")
+		}
 		turnID = fmt.Sprintf("turn-%s-%d", sid, time.Now().UnixNano())
 		return nil
 	})
-	return map[string]any{
-		"posted":    err == nil,
-		"sessionId": sid,
-		"pluginId":  pid,
-		"turnId":    turnID,
-	}, err
+	return stewardPostResult(err == nil, sid, pid, turnID), err
 }
 
 // RespondApproval 核验代管插件对审批项的决定：仅放行 allow_once/deny，

@@ -171,7 +171,6 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 		NewModel:    setproviders.AnthropicModel,
 		Prefs:       pref,
 		Views:       map[string]*state.SessionView{},
-		History:     []string{""},
 		SidebarOpen: true,
 		SessionList: sidebarsess.NewSessionListState(),
 		Host: state.HostBridgeState{
@@ -197,6 +196,7 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 		},
 		PluginSurfaces: pluginsurface.NewState(nil),
 	}}
+	a.PushHistory("")
 	rt.Ext.ShutdownPlugins = a.shutdownPluginsAndDevices
 	if pref.PreMagpieModel != "" {
 		a.MagpieFallback.Restore(setproviders.ParseModelRefString(pref.PreMagpieModel))

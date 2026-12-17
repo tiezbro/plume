@@ -129,6 +129,13 @@ func TestSessionMoveKeepsCWDBlocksRunningArchiveKeepsRunningAndDeleteDescendants
 	h.app.panelCtrl.PersistScope(sA.ID)
 	sidebarsess.ToggleParentSessionCollapsed(&h.app.App, sA.ID)
 	sidebarsess.DeleteSession(&h.app.App, &h.app.sidebar.sessions, sA.ID)
+	if !h.app.SessionList.PendingDeletes[sA.ID] {
+		t.Fatal("删除受理后应先隐藏并停轮，等待数据库确认")
+	}
+	h.applyUntil("删除提交后释放会话资源", func() bool {
+		_, exists := h.app.FindSession(sA.ID)
+		return !exists && !h.app.SessionList.PendingDeletes[sA.ID]
+	})
 	snapA := h.app.panelCtrl.LayoutSnapshot(sA.ID)
 	if h.app.HasSessionDraft(sA.ID) || snapA.Open || len(snapA.Tabs) > 0 {
 		t.Fatal("删除会话应清理草稿与面板")

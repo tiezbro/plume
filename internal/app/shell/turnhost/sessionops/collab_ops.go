@@ -298,25 +298,12 @@ func PrepareTurnWorkspace(
 	newCWD := strings.TrimSpace(res.CWD)
 	fsChanged := res.Created || res.Restored || res.FellBack
 	if newCWD != "" && store != nil && sid != "" && (fsChanged || (res.HasRecord && prepErr == nil)) {
-		persistCtx := context.WithoutCancel(ctx)
-		needPersist := fsChanged
-		if !needPersist {
-			// 重试复用已有工作树时先重读会话库：仅当库中目录尚未追平工作树目录才补写。
-			cur, getErr := store.Get(persistCtx, sid)
-			if getErr != nil {
-				persistErr = getErr
-			} else if strings.TrimSpace(cur.CWD) != newCWD {
-				needPersist = true
-			}
-		}
-		if needPersist {
-			targetProj := cmp.Or(strings.TrimSpace(req.ProjectID), strings.TrimSpace(res.Record.Project))
-			updated, changed, pErr := PersistTurnWorkspaceCWD(persistCtx, store, sid, targetProj, newCWD)
-			if pErr != nil {
-				persistErr = pErr
-			} else if changed {
-				summary = &updated
-			}
+		expected := session.Summary{ID: sid, ProjectID: strings.TrimSpace(req.ProjectID), CWD: strings.TrimSpace(req.FallbackCWD)}
+		targetProj := cmp.Or(expected.ProjectID, strings.TrimSpace(res.Record.Project))
+		updated, changed, pErr := store.SetWorktreeCWD(context.WithoutCancel(ctx), expected, targetProj, newCWD)
+		persistErr = pErr
+		if changed {
+			summary = &updated
 		}
 	}
 
@@ -342,50 +329,6 @@ func hasExistingActiveWorktree(coord *wt.Coordinator, sessionID string) bool {
 		}
 	}
 	return coord.HasActiveWorktree(sessionID)
-}
-
-// PersistTurnWorkspaceCWD 在工作树产生有效目录变化时将最新 CWD 落盘到会话库：
-// 明确区分无目录变化/无需写入（false, nil）、写入成功（true, nil，优先 MoveToProject 失败回退 SetCWD 保留库中真实项目）
-// 与写入失败（false, err），严禁将持久化错误压缩为布尔值。
-func PersistTurnWorkspaceCWD(
-	ctx context.Context,
-	store *session.Store,
-	sessionID, projectID, newCWD string,
-) (session.Summary, bool, error) {
-	sid := strings.TrimSpace(sessionID)
-	cwd := strings.TrimSpace(newCWD)
-	pid := strings.TrimSpace(projectID)
-	if store == nil || sid == "" || cwd == "" {
-		return session.Summary{}, false, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return session.Summary{}, false, err
-	}
-	if cur, err := store.Get(ctx, sid); err == nil {
-		if strings.TrimSpace(cur.CWD) == cwd && (pid == "" || strings.TrimSpace(cur.ProjectID) == pid) {
-			return session.Summary{}, false, nil
-		}
-	}
-	if pid != "" {
-		updated, moveErr := store.MoveToProject(ctx, sid, pid, cwd)
-		if moveErr == nil {
-			return updated, true, nil
-		}
-		// 项目迁移失败时回退仅更新目录，并保留数据库返回的真实项目归属。
-		updated, setErr := store.SetCWD(ctx, sid, cwd)
-		if setErr == nil {
-			return updated, true, nil
-		}
-		return session.Summary{}, false, errors.Join(moveErr, setErr)
-	}
-	updated, err := store.SetCWD(ctx, sid, cwd)
-	if err != nil {
-		return session.Summary{}, false, err
-	}
-	return updated, true, nil
 }
 
 // AutoCleanArchivedWorktrees 基于会话库查询当前活跃会话集合后执行闲置干净工作树自动清理；

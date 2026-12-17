@@ -833,13 +833,35 @@ func TestStartPaneFingerprintChangeNotifiesPanelDomain(t *testing.T) {
 	}
 	t.Cleanup(unreg)
 
-	h.applyUntil("plume.review 就绪", func() bool {
+	startupBuiltinIDs := []string{
+		"plume.review",
+		"plume.sessions",
+		"plume.side-chat",
+		"plume.spawn-session",
+		"plume.subagents",
+		"plume.image",
+		"plume.session-status-cards",
+		"plume.ssh",
+		"plume.pull-requests",
+		"plume.browser",
+		"plume.preview",
+	}
+	h.applyUntil("全部自启内置插件就绪", func() bool {
+		ready := make(map[string]bool, len(startupBuiltinIDs))
 		for _, e := range pluginRT.CatalogSnapshot() {
-			if e.ID == "plume.review" && e.Phase == "ready" {
-				return true
+			if e.Phase == "starting" {
+				return false
+			}
+			if e.Phase == "ready" {
+				ready[e.ID] = true
 			}
 		}
-		return false
+		for _, id := range startupBuiltinIDs {
+			if !ready[id] {
+				return false
+			}
+		}
+		return true
 	})
 
 	s1, err := h.store.CreateWithOptions(context.Background(), session.CreateOptions{Title: "指纹测试会话", CWD: t.TempDir()})
@@ -848,7 +870,9 @@ func TestStartPaneFingerprintChangeNotifiesPanelDomain(t *testing.T) {
 	}
 	h.app.Sessions = append(h.app.Sessions, s1)
 	h.app.CurrentID = s1.ID
+	drainHarnessUpdates(h)
 	h.settle()
+	drainHarnessUpdates(h)
 
 	panelBefore := h.app.Signals.Signal(kit.DomainPanel).Peek()
 	pluginsBefore := h.app.Signals.Signal(kit.DomainPlugins).Peek()
@@ -1524,4 +1548,59 @@ func TestRailMeterPublishNotifiesDomainPluginsAndUpdatesMeters(t *testing.T) {
 		return h.app.Signals.Signal(kit.DomainPlugins).Peek() > pluginsBefore2 &&
 			len(items) == 1 && len(items[0].Rings) == 1 && items[0].Rings[0].RemainingPercent == 47
 	})
+}
+
+func TestPluginSessionWriteSyncsDesktop(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	runtime := pluginruntime.New(h.app.DataDir, nil)
+	t.Cleanup(func() { _ = runtime.Close(ctx) })
+	unwire, err := h.app.wirePluginRuntimeV2(runtime, h.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unwire)
+	gate := capgate.NewGate(runtime.CapRouter(), capgate.QuotaConfig{})
+	caller := capgate.CallerIdentity{PluginID: "com.example.sessions", Capabilities: []pluginapi.CapabilityGrant{{Name: pluginapi.CapSessionsWrite}}}
+	invoke := func(action string, in map[string]any) json.RawMessage {
+		t.Helper()
+		payload, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := gate.Invoke(ctx, capgate.Request{Caller: caller, Capability: pluginapi.CapSessionsWrite, Action: action, Payload: payload})
+		if err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		return raw
+	}
+	raw := invoke("create", map[string]any{"title": "初始标题"})
+	var created struct{ Session session.Summary }
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	h.applyUntil("插件创建会话", func() bool { _, ok := h.app.FindSession(id); return ok })
+	invoke("setTitle", map[string]any{"sessionId": id, "title": "插件改名"})
+	h.applyUntil("插件更新标题", func() bool { row, _ := h.app.FindSession(id); return row.Title == "插件改名" })
+	h.app.sessions.OpenSession(id)
+	h.applyUntil("会话加载", func() bool { return h.app.CurrentID == id && !h.app.CurrentView().Loading })
+	invoke("archive", map[string]any{"sessionId": id})
+	h.applyUntil("插件归档后切回新对话", func() bool { row, ok := h.app.FindSession(id); return ok && row.Archived && h.app.CurrentID == "" })
+	invoke("archive", map[string]any{"sessionId": id, "archived": false})
+	h.applyUntil("插件取消归档", func() bool { row, ok := h.app.FindSession(id); return ok && !row.Archived })
+	child, err := h.store.CreateWithOptions(ctx, session.CreateOptions{ParentID: id, Owner: "subagents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childView, _ := h.app.EnsureSessionView(child.ID)
+	h.app.SaveSessionDraft(child.ID, state.SessionDraft{Text: "draft"})
+	invoke("delete", map[string]any{"sessionId": id, "tree": true})
+	h.applyUntil("插件树删除清理父子会话", func() bool {
+		_, found := h.app.FindSession(id)
+		return !found && childView.Disposed && h.app.Views[child.ID] == nil
+	})
+	if h.app.SavedSessionDraft(child.ID).Text != "" {
+		t.Fatal("已删除子会话的草稿仍然保留")
+	}
 }

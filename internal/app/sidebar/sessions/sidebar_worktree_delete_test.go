@@ -3,18 +3,21 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
@@ -246,4 +249,75 @@ func TestSessionDeleteDialogButtonsRightAlignedAndInsideClickShielded(t *testing
 		t.Fatal("点击暗幕外部应关闭删除确认框")
 	}
 	assertCleanSessionSignals(t, tester)
+}
+
+func TestDeleteRechecksWorkspaceOwnership(t *testing.T) {
+	for _, scenario := range []string{"fork", "changed_path"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			dataDir, root := t.TempDir(), t.TempDir()
+			store := openU04SessionStore(t)
+			rt := state.NewRuntime(state.RuntimeOptions{DataDir: dataDir, Store: store})
+			defer rt.Close(time.Second, nil, nil)
+			sum, err := store.Create(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			makeDir := func(id string) string {
+				t.Helper()
+				dir, err := workspace.ChatWorkspaceDir(root, dataDir, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := workspace.EnsureChatWorkspacePath(dir, root, dataDir); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "demo"), []byte("hi"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			}
+			confirmed := makeDir(sum.ID)
+			sum, err = store.SetCWD(ctx, sum.ID, confirmed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fork session.Summary
+			if scenario == "fork" {
+				fork, err = store.Fork(ctx, sum.ID, -1)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				other, err := store.Create(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sum, err = store.SetCWD(ctx, sum.ID, makeDir(other.ID))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			// 侧栏尚未看到分叉，是否共享必须查库。
+			a := &state.App{Prefs: state.Preferences{ChatWorkspaceRoot: root}, RT: rt, DataDir: dataDir, History: []string{""}, Sessions: []session.Summary{sum}, SessionList: NewSessionListState()}
+			newView(a, &Host{}).deleteSession(sum.ID, confirmed)
+			if _, err := os.Stat(filepath.Join(sum.CWD, "demo")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(confirmed, "demo")); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "fork" {
+				survivor, err := store.Get(ctx, fork.ID)
+				if err != nil || survivor.CWD != confirmed {
+					t.Fatalf("分叉引用异常：%v", err)
+				}
+				if _, err := store.Get(ctx, sum.ID); !errors.Is(err, session.ErrSessionNotFound) {
+					t.Fatalf("原会话应已删除：%v", err)
+				}
+			} else if a.SessionList.ConfirmDelete == nil {
+				t.Fatal("目录变更后必须重新确认")
+			}
+		})
+	}
 }

@@ -46,6 +46,9 @@ func attachContractPluginsForCollabE2E(t *testing.T, h *harness) *pluginruntime.
 	h.applyUntil("全部纯契约内置插件就绪", func() bool {
 		ready := map[string]bool{}
 		for _, e := range pluginRT.CatalogSnapshot() {
+			if e.Phase == "starting" {
+				return false
+			}
 			if e.Phase == "ready" {
 				ready[e.ID] = true
 			}
@@ -53,8 +56,9 @@ func attachContractPluginsForCollabE2E(t *testing.T, h *harness) *pluginruntime.
 		return ready["plume.review"] && ready["plume.sessions"] &&
 			ready["plume.subagents"] && ready["plume.side-chat"] && ready["plume.spawn-session"] &&
 			ready["plume.pull-requests"] && ready["plume.image"] && ready["plume.ssh"] &&
-			ready["plume.browser"] && ready["plume.preview"]
+			ready["plume.browser"] && ready["plume.preview"] && ready["plume.session-status-cards"]
 	})
+	drainHarnessUpdates(h)
 	return pluginRT
 }
 

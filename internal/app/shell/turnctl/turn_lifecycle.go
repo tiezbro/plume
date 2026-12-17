@@ -2,9 +2,11 @@
 package turnctl
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -66,8 +68,54 @@ func (t *Controller) StartAutoTitleAsync(
 	}()
 }
 
+func (t *Controller) finishOrphanDeletionOnUI(sessionID string, delErr error) {
+	if delErr == nil && t.App != nil {
+		// 写队列可能已关闭，补偿成功后先摘除在途重读已经发布的空会话。
+		t.App.RemoveSessionSummaries(map[string]bool{sessionID: true})
+		t.App.Signals.Notify(kit.DomainSidebar)
+	}
+	if delErr != nil {
+		log.Printf("plume: delete orphan draft session %q failed: %v", sessionID, delErr)
+		if t.App != nil {
+			t.App.ErrorText = delErr.Error()
+			t.App.PushToast(ui.Toast{Title: locales.AppHistoryUpdateFailedToast(delErr.Error()), Type: "error"})
+			t.App.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+		}
+	}
+	if t.Sessions != nil {
+		t.Sessions.ReloadSessions()
+	} else if t.App != nil && t.App.Host.ReloadSessions != nil {
+		t.App.Host.ReloadSessions()
+	}
+}
+
+func (t *Controller) recycleOrphanDraftSessionIfUnowned(sid string, expected *state.SessionView) {
+	a := t.App
+	if a == nil || sid == "" || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+		return
+	}
+	// 若该 ID 已归属其他存活会话视图，则严禁误删对方的持久记录。
+	if existing := a.Views[sid]; existing != nil && existing != expected && !existing.Disposed {
+		return
+	}
+	rt, store, update := a.RT, a.RT.Data.Store, a.RT.DispatchFn()
+	baseCtx := cmp.Or(rt.LifeCtx, context.Background())
+	doneTurn := rt.TrackTurn()
+	go func() {
+		defer doneTurn()
+		delErr := store.DeleteOrphan(baseCtx, sid)
+		if update != nil {
+			update(func() {
+				t.finishOrphanDeletionOnUI(sid, delErr)
+			})
+		} else if delErr != nil {
+			log.Printf("plume: delete orphan draft session %q failed: %v", sid, delErr)
+		}
+	}()
+}
+
 // AdoptDraft 是新对话在会话库里建好了：记到它的 id 下，人还停在新对话上的话就换成它；
-// 返回 true 表示草稿视图已成功接纳，false 表示该草稿已被丢弃并已触发删库回收。
+// 返回 true 表示草稿视图已成功接纳，false 表示该草稿已被丢弃或存在 ID 冲突。
 func (t *Controller) AdoptDraft(view *state.SessionView, summary session.Summary) bool {
 	return t.adoptDraft(view, summary, false)
 }
@@ -105,15 +153,12 @@ func (t *Controller) adoptDraftForTurn(
 	cancelAdopt()
 
 	if !ranOnUI {
-		// 因为 CallUI 拦截了接管闭包且永不迟发，新建会话尚未归属 UI，须回收孤儿空会话并由本分支完成唯一一次收尾。
-		// 删库属最佳努力清理，失败不阻断回复收尾与侧栏刷新。
-		_ = store.Delete(context.WithoutCancel(ctx), summary.ID)
+		// 因为 CallUI 拦截了接管闭包且永不迟发，新建会话尚未归属 UI，须经脱离超时上下文回收孤儿空会话。
+		delErr := store.DeleteOrphan(ctx, summary.ID)
 		if ctx.Err() != nil {
 			snap.UpdateAndNotify(func() {
 				t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
-				if t.Sessions != nil {
-					t.Sessions.ReloadSessions()
-				}
+				t.finishOrphanDeletionOnUI(summary.ID, delErr)
 			})
 			return false
 		}
@@ -121,17 +166,18 @@ func (t *Controller) adoptDraftForTurn(
 			adoptErr = context.Canceled
 		}
 		err := fmt.Errorf("bind draft session %s: %w", summary.ID, adoptErr)
+		if delErr != nil {
+			err = fmt.Errorf("%w (cleanup failed: %w)", err, delErr)
+		}
 		snap.UpdateAndNotify(func() {
 			t.FinishReply(snap.view, curReply, agent.TurnResult{}, err)
-			if t.Sessions != nil {
-				t.Sessions.ReloadSessions()
-			}
+			t.finishOrphanDeletionOnUI(summary.ID, delErr)
 		})
 		return false
 	}
 
 	if !adopted {
-		// 因为草稿已弃置且 adoptDraft 内部已发起删库回收，此处仅补唯一一次回复收尾并中止本轮。
+		// 因为草稿已弃置或存在 ID 冲突且 adoptDraft 内部已按归属决策回收孤儿，此处仅补唯一一次回复收尾并中止本轮。
 		snap.UpdateAndNotify(func() {
 			t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
 		})
@@ -154,79 +200,42 @@ func (t *Controller) adoptDraftForTurn(
 
 func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary, planMode bool) bool {
 	a := t.App
-	if view == nil || view.Disposed {
-		if a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil && summary.ID != "" {
-			store, update, sid := a.RT.Data.Store, a.RT.DispatchFn(), summary.ID
-			doneTurn := a.RT.TrackTurn()
-			go func() {
-				defer doneTurn()
-				_ = store.Delete(context.Background(), sid)
-				if update != nil {
-					update(func() {
-						if t.Sessions != nil {
-							t.Sessions.ReloadSessions()
-						}
-					})
-				}
-			}()
-		}
+	sid := strings.TrimSpace(summary.ID)
+	if a == nil || sid == "" {
 		return false
 	}
-	view.Id = summary.ID
-	a.Views[summary.ID] = view
-	a.Sessions = append([]session.Summary{summary}, a.Sessions...)
-	if planMode {
-		a.AgentRuntime.Workflow.EnsureInit()
-		a.AgentRuntime.Workflow.PlanModeBySess[summary.ID] = true
+	if view == nil || view.Disposed {
+		t.recycleOrphanDraftSessionIfUnowned(sid, view)
+		return false
 	}
-	if len(view.Queue) > 0 && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
-		pending := make([]session.QueueItem, len(view.Queue))
-		copy(pending, view.Queue)
-		if a.RT.Agent != nil {
-			for _, item := range pending {
-				if item.Steered {
-					a.RT.Agent.DeliveryBus().PushSteered(summary.ID, item)
-				}
-			}
-		}
-		opGen := view.QueueOpGen
-		rt, store, sid := a.RT, a.RT.Data.Store, summary.ID
-		if !t.SubmitQueueDB(func() {
-			var (
-				firstErr error
-				failedOp string
-			)
-			for _, item := range pending {
-				var (
-					opName = "Enqueue"
-					qErr   error
-				)
-				if item.Steered {
-					opName = "PushSteered"
-					_, qErr = store.PushSteered(context.Background(), sid, item)
-				} else {
-					_, qErr = store.Enqueue(context.Background(), sid, item)
-				}
-				if qErr != nil {
-					log.Printf("plume: adoptDraft persist queue item %q failed: %v", item.ID, qErr)
-					if firstErr == nil {
-						firstErr = qErr
-						failedOp = opName
-					}
-				}
-			}
-			// 批量转正写盘全部尝试完毕后仅按最终 SQLite 权威快照回滚自愈一次，避免中途部分失败的旧快照覆盖后续已落盘项。
-			if firstErr != nil {
-				t.recoverQueueWriteFailure(rt, store, view, sid, failedOp, opGen, true, firstErr)
-			}
-		}) {
-			log.Printf("plume: adoptDraft drop %d pending queue items for session %q: queue db writer closed", len(pending), sid)
-		}
-	}
-	if a.Draft != view {
+	// 同一活指针已接管该正式 ID 时幂等返回，绝不重复写盘队列、重复过继面板或重复广播开窗。
+	if a.Views != nil && a.Views[sid] == view && view.Id == sid {
 		return true
 	}
-	a.Draft = nil
+	// 同一主线程回调内先核对视图，再受理队列。拒收时原草稿继续持有完整待发项。
+	if !a.CanAttachSessionView(sid, view) || !t.submitDraftQueue(view, sid) {
+		t.recycleOrphanDraftSessionIfUnowned(sid, view)
+		return false
+	}
+	if !a.AttachSessionView(sid, view) {
+		t.recycleOrphanDraftSessionIfUnowned(sid, view)
+		return false
+	}
+	a.InsertSessionSummary(summary, 0)
+	if planMode {
+		a.AgentRuntime.Workflow.EnsureInit()
+		a.AgentRuntime.Workflow.PlanModeBySess[sid] = true
+	}
+	if a.RT != nil && a.RT.Agent != nil {
+		for _, item := range view.Queue {
+			if item.Steered {
+				a.RT.Agent.DeliveryBus().PushSteered(sid, item)
+			}
+		}
+	}
+	if !a.DetachDraftView(view) {
+		return true
+	}
 	a.Composer.DraftModelID = ""
 	a.Composer.DraftThinkingEffort = ""
 	if planMode {
@@ -235,20 +244,20 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 	// 因为当前草稿面板与浏览器草稿池归属正在转正的 view，即便建库期间主窗已切去其他会话也须同步过继，
 	// 且下层 panelCtrl.AdoptDraft 与 MigrateDraftBrowserSession 不会抢夺非空主窗焦点。
 	if t.AdoptDraftPanel != nil {
-		t.AdoptDraftPanel(summary.ID)
+		t.AdoptDraftPanel(sid)
 	}
 	if a.CurrentID == "" {
-		a.ActivePane().SessionID = summary.ID
-		a.CommitActiveSession(summary.ID)
-		a.History[a.HistoryIdx] = summary.ID
+		a.ActivePane().SessionID = sid
+		a.ReplaceCurrentHistory("", sid)
+		a.CommitActiveSession(sid)
 	}
 	if t.OnSessionOpened != nil {
-		t.OnSessionOpened(summary.ID)
+		t.OnSessionOpened(sid)
 	}
 	if t.Sessions != nil && t.Sessions.OnSplitSessionOpened != nil {
-		t.Sessions.OnSplitSessionOpened(summary.ID)
+		t.Sessions.OnSplitSessionOpened(sid)
 	} else {
-		a.SyncSplitOnSessionOpened(summary.ID)
+		a.SyncSplitOnSessionOpened(sid)
 	}
 	a.Signals.Notify(kit.DomainChat, kit.DomainSidebar, kit.DomainLayout)
 	if a.Host.RefreshTray != nil {
@@ -334,6 +343,10 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		}
 	}
 
+	// 停轮与删库并行。提交前保留待发项，删除失败时由原视图继续持有。
+	if a.SessionList.PendingDeletes[view.Id] {
+		return
+	}
 	orphaned := view.Disposed ||
 		(view.Id != "" && a.Views[view.Id] != view) ||
 		(view.Id == "" && a.Draft != view)
@@ -371,7 +384,8 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		view.PendingSendNow = nil
 		t.UnsteerSessionQueue(view, false)
 		if model, ok := a.ModelForSession(view.Id); ok {
-			meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin, interruptedPrev: true}
+			meta := queuedTurnMeta(*next)
+			meta.interruptedPrev = true
 			if t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...) && view.Cancel != nil {
 				return
 			}

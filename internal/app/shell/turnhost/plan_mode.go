@@ -4,11 +4,11 @@ package turnhost
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log"
 	"strings"
-	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 
@@ -154,7 +154,9 @@ func BuildPlanSessionLauncher(
 		if a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil || !a.RT.HasDispatch() || startTurn == nil {
 			return "", fmt.Errorf("plan handoff host unavailable")
 		}
-		src, err := a.RT.Data.Store.Get(ctx, req.SourceSessionID)
+		rt := a.RT
+		store := rt.Data.Store
+		src, err := store.Get(ctx, req.SourceSessionID)
 		if err != nil {
 			return "", err
 		}
@@ -167,9 +169,9 @@ func BuildPlanSessionLauncher(
 		}
 		toolCallID := strings.TrimSpace(req.ToolCallID)
 		if toolCallID == "" {
-			toolCallID = latestSubmitPlanCallID(ctx, a.RT.Data.Store, src.ID)
+			toolCallID = latestSubmitPlanCallID(ctx, store, src.ID)
 		}
-		created, err := a.RT.Data.Store.CreateWithOptions(ctx, session.CreateOptions{
+		created, err := store.CreateWithOptions(ctx, session.CreateOptions{
 			ProjectID:                  src.ProjectID,
 			CWD:                        src.CWD,
 			Title:                      title,
@@ -183,112 +185,138 @@ func BuildPlanSessionLauncher(
 		if err != nil {
 			return "", err
 		}
-		doneCh := make(chan error, 1)
-		var handoffState atomic.Int32 // 0=pending, 1=committing, 2=canceled
-		a.RT.Dispatch(func() {
-			// 与后台取消方原子争抢处置权，避免回调排队期间取消后仍注册视图或边启动边删库。
-			if ctx.Err() != nil || !handoffState.CompareAndSwap(0, 1) {
-				if handoffState.CompareAndSwap(0, 2) {
-					doneCh <- ctx.Err()
-				}
-				return
-			}
-			model, ok := resolveHandoffModel(a, chosenModelID, wantHarnessID)
-			if !ok && (wantHarnessID != "" || chosenModelID != "") {
-				doneCh <- fmt.Errorf("plan handoff bound engine/model unavailable (harness=%q model=%q); refusing silent fallback", wantHarnessID, chosenModelID)
-				return
-			}
-			// 继承原会话审批档位，确保外部引擎与权限模式完整带入新执行会话。
-			inheritedPerm := sessionops.ResolveSessionBasePermission(a, src.ID)
-			view := &state.SessionView{Id: created.ID, PermOverride: inheritedPerm, GroupExpanded: map[string]bool{}, QnavHovered: -1}
-			a.Views[created.ID] = view
-			a.Sessions = append([]session.Summary{created}, a.Sessions...)
-			if !ok {
-				model, ok = a.ModelForSession(created.ID)
-			}
-			if !ok {
-				model, ok = a.ActiveModel()
-			}
-			if !ok {
-				delete(a.Views, created.ID)
-				if len(a.Sessions) > 0 && a.Sessions[0].ID == created.ID {
-					a.Sessions = a.Sessions[1:]
-				}
-				doneCh <- fmt.Errorf("no available model for handoff session")
-				return
-			}
-			resolvedHarness := composerModelHarnessID(model)
-			if resolvedHarness == "" && wantHarnessID != "" {
-				resolvedHarness = wantHarnessID
-			}
-			needModelSync := model.Id != "" && created.Model != model.Id
-			needHarnessSync := resolvedHarness != "" && created.HarnessID != resolvedHarness
-			if needModelSync || needHarnessSync {
-				if needModelSync {
-					created.Model = model.Id
-				}
-				if needHarnessSync {
-					created.HarnessID = resolvedHarness
-				}
-				if len(a.Sessions) > 0 && a.Sessions[0].ID == created.ID {
-					a.Sessions[0].Model = created.Model
-					a.Sessions[0].HarnessID = created.HarnessID
-				}
-				store := a.RT.Data.Store
-				sid := created.ID
-				mid := created.Model
-				hid := created.HarnessID
-				eff := src.ThinkingEffort
-				doneTurn := a.RT.TrackTurn()
-				go func() {
-					defer doneTurn()
-					if needModelSync {
-						_, _ = store.SetModelAndThinking(context.Background(), sid, mid, eff)
-					}
-					if needHarnessSync {
-						_, _ = store.SetHarnessID(context.Background(), sid, hid)
-					}
-				}()
-			}
-			// 优先经标准 OpenSession 切换会话（保存旧草稿/面板、更新导航历史、清浮层）。
-			if h != nil && h.OpenSession != nil {
-				h.OpenSession(created.ID)
-			} else {
-				a.ActivePane().SessionID = created.ID
-				a.CommitActiveSession(created.ID)
-			}
-			view.Loading = false
-			a.RT.Collab.SpawnedReports().RegisterSibling(src.ID, created.ID, created.Title)
-			if !startTurn(view, req.Prompt, nil, false, model) {
-				view.Disposed = true
-				delete(a.Views, created.ID)
-				if len(a.Sessions) > 0 && a.Sessions[0].ID == created.ID {
-					a.Sessions = a.Sessions[1:]
-				}
-				notifyDomains(a, kit.DomainSidebar, kit.DomainChat, kit.DomainComposer)
-				doneCh <- fmt.Errorf("plan handoff start turn rejected")
-				return
-			}
-			notifyDomains(a, kit.DomainSidebar, kit.DomainChat, kit.DomainComposer)
-			deskwin.NotifyPopoutWindows(a)
-			doneCh <- nil
-		})
+		// CallUI 保证排队期取消的回调永不执行，已经取得提交权的回调完成后再判断是否补偿。
 		var handoffErr error
-		select {
-		case handoffErr = <-doneCh:
-		case <-ctx.Done():
-			if handoffState.CompareAndSwap(0, 2) {
-				handoffErr = ctx.Err()
-			} else {
-				handoffErr = <-doneCh
+		if !rt.CallUI(ctx, func() {
+			handoffErr = startPlanHandoff(a, h, startTurn, src, created, req.Prompt)
+		}) {
+			handoffErr = cmp.Or(ctx.Err(), context.Canceled)
+		}
+		if handoffErr == nil {
+			return created.ID, nil
+		}
+		delErr := store.DeleteOrphan(ctx, created.ID)
+		rt.Dispatch(func() {
+			if delErr != nil {
+				a.PushToast(ui.Toast{Title: locales.AppHistoryUpdateFailedToast(delErr.Error()), Type: "error"})
 			}
+			if a.Host.ReloadSessions != nil {
+				a.Host.ReloadSessions()
+			}
+		})
+		if delErr != nil {
+			return "", errors.Join(handoffErr, fmt.Errorf("delete orphan handoff session %s: %w", created.ID, delErr))
 		}
-		if handoffErr != nil {
-			_ = a.RT.Data.Store.Delete(context.WithoutCancel(ctx), created.ID)
-			return "", handoffErr
-		}
-		return created.ID, nil
+		return "", handoffErr
 	}
+}
+
+func startPlanHandoff(a *state.App, h *Host, startTurn sessionops.StartTurnFn, src, created session.Summary, prompt string) error {
+	rt := a.RT
+	chosenModelID, wantHarnessID := created.Model, created.HarnessID
+	model, ok := resolveHandoffModel(a, chosenModelID, wantHarnessID)
+	if !ok && (wantHarnessID != "" || chosenModelID != "") {
+		return fmt.Errorf("plan handoff bound engine/model unavailable (harness=%q model=%q); refusing silent fallback", wantHarnessID, chosenModelID)
+	}
+	// 继承原会话审批档位，确保外部引擎与权限模式完整带入新执行会话。
+	inheritedPerm := sessionops.ResolveSessionBasePermission(a, src.ID)
+	view, createdView := a.EnsureSessionView(created.ID)
+	if view == nil {
+		return fmt.Errorf("plan handoff session view unavailable for %q", created.ID)
+	}
+	prevPerm := view.PermOverride
+	view.PermOverride = inheritedPerm
+	a.InsertSessionSummary(created, 0)
+	rollbackUI := func(forgetReport bool) {
+		if forgetReport && rt.Collab != nil && rt.Collab.SpawnedReports() != nil {
+			rt.Collab.SpawnedReports().ForgetSession(created.ID)
+		}
+		if createdView {
+			view.Disposed = true
+			a.DetachSessionView(created.ID, view)
+		} else {
+			view.PermOverride = prevPerm
+		}
+		a.RemoveSessionSummaries(map[string]bool{created.ID: true})
+	}
+	if !ok {
+		model, ok = a.ModelForSession(created.ID)
+	}
+	if !ok {
+		model, ok = a.ActiveModel()
+	}
+	if !ok {
+		rollbackUI(false)
+		return fmt.Errorf("no available model for handoff session")
+	}
+	resolvedHarness := cmp.Or(composerModelHarnessID(model), wantHarnessID)
+	needModelSync := model.Id != "" && created.Model != model.Id
+	needHarnessSync := resolvedHarness != "" && created.HarnessID != resolvedHarness
+	if needModelSync || needHarnessSync {
+		created.Model = cmp.Or(model.Id, created.Model)
+		created.HarnessID = resolvedHarness
+		a.PatchSessionSummary(created.ID, func(row *session.Summary) {
+			row.Model = created.Model
+			row.HarnessID = created.HarnessID
+		})
+	}
+	if createdView {
+		view.Loading = false
+	}
+	if rt.Collab != nil && rt.Collab.SpawnedReports() != nil {
+		rt.Collab.SpawnedReports().RegisterSibling(src.ID, created.ID, created.Title)
+	}
+	// 先校验并受理发轮，确认启动后再切换主窗，避免拒启前提前改写来源窗格、草稿、历史与面板作用域或误发 session.opened。
+	if !startTurn(view, prompt, nil, false, model) {
+		rollbackUI(true)
+		notifyDomains(a, kit.DomainSidebar, kit.DomainChat, kit.DomainComposer)
+		return fmt.Errorf("plan handoff start turn rejected")
+	}
+	if needModelSync || needHarnessSync {
+		submitPlanHandoffModelSync(a, created.ID, created.Model, src.ThinkingEffort, created.HarnessID, needHarnessSync)
+	}
+	// 优先经标准 OpenSession 切换会话（保存旧草稿/面板、更新导航历史、清浮层）。
+	if h != nil && h.OpenSession != nil {
+		h.OpenSession(created.ID)
+	} else {
+		a.ActivePane().SessionID = created.ID
+		a.CommitActiveSession(created.ID)
+	}
+	notifyDomains(a, kit.DomainSidebar, kit.DomainChat, kit.DomainComposer)
+	deskwin.NotifyPopoutWindows(a)
+	return nil
+}
+
+func submitPlanHandoffModelSync(a *state.App, sid, modelID, effort, harnessID string, updateHarness bool) {
+	if a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+		return
+	}
+	rt := a.RT
+	store := rt.Data.Store
+	hasDispatch := rt.HasDispatch()
+	reportFailure := func(err error) {
+		log.Printf("plume: plan handoff persist model/harness failed for %q: %v", sid, err)
+		a.PushToast(ui.Toast{Title: locales.AppHistoryUpdateFailedToast(err.Error()), Type: "error"})
+		if a.Host.ReloadSessions != nil {
+			a.Host.ReloadSessions()
+		}
+	}
+	task := func() {
+		if _, err := store.SetModelThinkingAndHarness(context.Background(), sid, modelID, effort, harnessID, updateHarness); err != nil {
+			if hasDispatch {
+				rt.Dispatch(func() { reportFailure(err) })
+				return
+			}
+			log.Printf("plume: plan handoff persist model/harness failed for %q: %v", sid, err)
+		}
+	}
+	if rt.Data.DBWriter != nil {
+		if !rt.Data.DBWriter.Submit(task) {
+			reportFailure(context.Canceled)
+		}
+		return
+	}
+	rt.Spawn(task)
 }
 
 func composerModelHarnessID(m state.ComposerModel) string {

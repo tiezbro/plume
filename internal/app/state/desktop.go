@@ -376,15 +376,3 @@ func (a *App) ValidateChatWorkspaceRoot(raw string) (string, error) {
 func (a *App) InspectChatWorkspace(dir string) workspace.ChatWorkspaceInfo {
 	return workspace.InspectChatWorkspace(dir)
 }
-
-// CleanupChatWorkspaces 在后台协程中安全清理聊天工作区目录（纯值参数，无主线程字段访问）。
-func CleanupChatWorkspaces(configuredRoot, dataDir string, dirs []string, removeNonEmpty bool) {
-	for _, dir := range dirs {
-		if !workspace.IsChatWorkspacePath(configuredRoot, dataDir, dir) {
-			continue
-		}
-		if info := workspace.InspectChatWorkspace(dir); info.Exists && (removeNonEmpty || info.FileCount == 0) {
-			_ = workspace.RemoveChatWorkspace(configuredRoot, dataDir, dir)
-		}
-	}
-}

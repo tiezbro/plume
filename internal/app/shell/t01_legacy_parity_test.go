@@ -11,6 +11,7 @@ import (
 	"errors"
 	"image/png"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"plume/internal/infra/locales"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
 	webpreview "plume/internal/plugin/builtin/web/preview"
+	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
 )
 
@@ -344,6 +346,75 @@ func drainTestUpdates(h *harness) {
 	}
 }
 
+// attachBrowserPluginForTitleParity 仅启用内置浏览器插件并复用完整 wirePluginRuntimeV2 生产接线，
+// 先等 plume.browser 启动期目录变更回调落稳再接管运行态回调，隔离其余内置插件的异步 StartPane/OnCatalogChanged 噪声。
+func attachBrowserPluginForTitleParity(t *testing.T, h *harness) *pluginruntime.Runtime {
+	t.Helper()
+	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
+		return id == webbrowser.PluginID
+	})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginRT.Close(ctx)
+	})
+	h.app.pluginRT.Store(pluginRT)
+	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
+	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
+
+	browserReadyCatCh := make(chan struct{})
+	var readyCatOnce sync.Once
+	pluginRT.SetOnCatalogChangedCallback(func() {
+		for _, e := range pluginRT.CatalogSnapshot() {
+			if e.ID == webbrowser.PluginID && e.Phase == "ready" {
+				readyCatOnce.Do(func() { close(browserReadyCatCh) })
+				return
+			}
+		}
+	})
+	if err := h.app.bootstrapBuiltinPlugins(pluginRT, h.app.DataDir); err != nil {
+		t.Fatalf("bootstrapBuiltinPlugins 失败: %v", err)
+	}
+	h.applyUntil("等待 plume.browser 启动就绪并完成启动目录回调", func() bool {
+		select {
+		case <-browserReadyCatCh:
+			return true
+		default:
+			return false
+		}
+	})
+	unregV2, err := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
+	if err != nil {
+		t.Fatalf("wirePluginRuntimeV2 失败: %v", err)
+	}
+	t.Cleanup(unregV2)
+	drainTestUpdates(h)
+	return pluginRT
+}
+
+// waitBrowserMountAndTitleSettled 同步等待浏览器原生挂载提交、commitPendingNativeMount 锁外 OnInvalidate 派发落稳及目标标题同步完成。
+func waitBrowserMountAndTitleSettled(h *harness, browserKind, wantTitle string, pluginsBeforeMount uint64) {
+	h.t.Helper()
+	h.applyUntil("等待原生挂载、挂载域失效通知和初始面板标题同步完成", func() bool {
+		h.tester.Frame()
+		surfs := h.app.pluginUIMgr.ActiveNativeSurfaces(webbrowser.PluginID)
+		if len(surfs) == 0 {
+			return false
+		}
+		for _, surface := range surfs {
+			if !surface.MountCommitted {
+				return false
+			}
+		}
+		if h.app.Signals.Signal(kit.DomainPlugins).Peek() <= pluginsBeforeMount {
+			return false
+		}
+		meta, ok := h.app.pluginUIMgr.PanelMeta(0, browserKind)
+		return ok && meta.HasTitle && strings.TrimSpace(meta.Title) == wantTitle
+	})
+	drainTestUpdates(h)
+}
+
 // #164: 验证浏览器标题与局部刷新仅通知 kit.DomainPanel，不广播 kit.DomainPlugins，
 // 且空/重复标题零通知、后台标签变更不扰动外层面板域。
 func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
@@ -351,7 +422,7 @@ func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
 
 	drv := newE2EFakeWebDriver(t)
 	svc := h.app.web.EnsureServiceWithDriver(drv)
-	pluginRT := attachContractPluginsForCollabE2E(t, h)
+	pluginRT := attachBrowserPluginForTitleParity(t, h)
 	h.settle()
 
 	sess, err := h.store.Create(context.Background())
@@ -360,6 +431,8 @@ func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
 	}
 	sid := sess.ID
 	h.app.CommitActiveSession(sid)
+	drainTestUpdates(h)
+	pluginsBeforeMount := h.app.Signals.Signal(kit.DomainPlugins).Peek()
 	h.app.web.OpenBrowserPanel(sid)
 	h.settle()
 
@@ -384,18 +457,8 @@ func TestOnPageTitleUpdatedNarrowsSignalsAndDeduplicates(t *testing.T) {
 		t.Fatalf("OpenTab tab2: %v", err)
 	}
 	browserKind := h.app.web.PanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID)
-	// 首帧挂载完成也会通知面板和插件域，采样前先完成当前视图的挂载与 tab2 标题同步。
-	h.applyUntil("等待原生挂载和 tab2 初始面板标题同步完成", func() bool {
-		h.tester.Frame()
-		for _, surface := range h.app.pluginUIMgr.ActiveNativeSurfaces("") {
-			if !surface.MountCommitted {
-				return false
-			}
-		}
-		meta, ok := h.app.pluginUIMgr.PanelMeta(0, browserKind)
-		return ok && meta.HasTitle && strings.TrimSpace(meta.Title) == tab2.URL
-	})
-	drainTestUpdates(h)
+	// 首帧挂载完成会通过锁外 OnInvalidate 通知面板和插件域，采样前先确认挂载提交、失效通知与 tab2 标题同步全部落稳。
+	waitBrowserMountAndTitleSettled(h, browserKind, tab2.URL, pluginsBeforeMount)
 
 	panelSig := h.app.Signals.Signal(kit.DomainPanel)
 	pluginsSig := h.app.Signals.Signal(kit.DomainPlugins)
@@ -493,7 +556,7 @@ func TestOnPageTitleUpdatedRefreshesPopoutWindowWithoutDomainPlugins(t *testing.
 
 	drv := newE2EFakeWebDriver(t)
 	svc := h.app.web.EnsureServiceWithDriver(drv)
-	pluginRT := attachContractPluginsForCollabE2E(t, h)
+	pluginRT := attachBrowserPluginForTitleParity(t, h)
 	h.settle()
 
 	sess, err := h.store.Create(context.Background())
@@ -543,20 +606,11 @@ func TestOnPageTitleUpdatedRefreshesPopoutWindowWithoutDomainPlugins(t *testing.
 	}
 
 	// 2. 弹出独立浏览器窗后（主面板关闭）：标签变更必须通知 DomainPanel 刷新弹出窗，且不广播 DomainPlugins。
+	pluginsBeforeMount := pluginsSig.Peek()
 	h.app.web.OpenBrowserPanel(sid)
 	// 因为首次打开浏览器面板触发的原生挂载与初始标题同步也会通知 DomainPlugins，
-	// 所以先等待主窗首帧挂载落稳并排空事件队列，再弹出副窗采样，避免异步挂载迟落污染断言窗口。
-	h.applyUntil("等待浏览器面板首帧原生挂载与 tab1 标题同步完成", func() bool {
-		h.tester.Frame()
-		for _, surface := range h.app.pluginUIMgr.ActiveNativeSurfaces("") {
-			if !surface.MountCommitted {
-				return false
-			}
-		}
-		meta, ok := h.app.pluginUIMgr.PanelMeta(0, surfID)
-		return ok && meta.HasTitle && strings.TrimSpace(meta.Title) == tab1.URL
-	})
-	drainTestUpdates(h)
+	// 所以先等待主窗首帧挂载、锁外 OnInvalidate 与初始标题全部落稳并排空事件队列，再弹出副窗采样，避免异步挂载迟落污染断言窗口。
+	waitBrowserMountAndTitleSettled(h, surfID, tab1.URL, pluginsBeforeMount)
 	activeTab, ok := h.activePanelTab()
 	if !ok {
 		t.Fatal("expected active browser panel tab before popout")
@@ -594,7 +648,7 @@ func TestT1EnsureBrowserPopoutNotifiesPanelDomain(t *testing.T) {
 		return fw
 	}
 
-	attachContractPluginsForCollabE2E(t, h)
+	attachBrowserPluginForTitleParity(t, h)
 	h.settle()
 
 	sess, err := h.store.Create(context.Background())

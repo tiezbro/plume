@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"plume/internal/app/shell/sessionctl"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
 	statewf "plume/internal/app/state/workflow"
@@ -182,6 +183,14 @@ func TestPlanSessionLauncherCancelTimingAtomicOwnership(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("等待计划移交 UI 回调入队超时")
 	}
+	// 让列表先读出待移交行，再取消。补偿前排队的快照也不能短暂复活孤儿。
+	ctrl := sessionctl.New(a1)
+	a1.Host.ReloadSessions = ctrl.ReloadSessions
+	ctrl.ReloadSessions()
+	rt1.FlushDB()
+	if len(queuedUI) != 1 {
+		t.Fatalf("应有一份在途列表快照，实际 %d", len(queuedUI))
+	}
 	cancel1()
 	select {
 	case lErr := <-resCh1:
@@ -198,6 +207,21 @@ func TestPlanSessionLauncherCancelTimingAtomicOwnership(t *testing.T) {
 	}
 	if all, _ := store.List(ctx); len(all) != 1 {
 		t.Fatalf("已取消移交的新会话应已从数据库删除，剩余=%d", len(all))
+	}
+
+	for i := 0; i < 5; i++ {
+		rt1.FlushDB()
+		if len(queuedUI) == 0 {
+			break
+		}
+		fn := <-queuedUI
+		fn()
+		if len(a1.Sessions) != 1 || a1.Sessions[0].ID != origin.ID {
+			t.Fatalf("旧快照复活了已取消的计划会话：%+v", a1.Sessions)
+		}
+	}
+	if len(queuedUI) != 0 {
+		t.Fatal("补偿重读未收敛")
 	}
 
 	// 场景 2：UI 已抢占提交权并在 OpenSession 期间发生 ctx 取消 -> 后台取消方必须等待 UI 移交结果且绝不删库。
@@ -403,4 +427,198 @@ func TestPlanHandoffRefusesSilentFallbackWhenExternalEngineUninstalled(t *testin
 	if all, _ := store.List(ctx); len(all) != 1 {
 		t.Fatalf("failed handoff must clean up created session, remaining=%d", len(all))
 	}
+}
+
+func TestPlanHandoffU08CompensationModelSyncAndViewGeneration(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("missing_model_keeps_source_untouched_and_cleans_orphan", func(t *testing.T) {
+		store, err := session.Open(ctx, filepath.Join(t.TempDir(), "sessions.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		origin, err := store.CreateWithOptions(ctx, session.CreateOptions{CWD: t.TempDir(), Title: "Origin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir(), Store: store, Dispatch: func(fn func()) { fn() }})
+		t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+		a := &state.App{
+			RT:        rt,
+			CurrentID: origin.ID,
+			Sessions:  []session.Summary{origin},
+			Views:     map[string]*state.SessionView{origin.ID: {Id: origin.ID}},
+		}
+		a.EnsurePanes()
+		a.ActivePane().SessionID = origin.ID
+		var openCalls atomic.Int32
+		host := &Host{SessionOps: SessionOps{OpenSession: func(string) { openCalls.Add(1) }}}
+		launcher := BuildPlanSessionLauncher(a, host, func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment) bool {
+			t.Fatal("missing model must not call startTurn")
+			return true
+		})
+		if id, err := launcher(ctx, workflow.PlanHandoffRequest{SourceSessionID: origin.ID, Title: "No Model", Prompt: "go"}); err == nil || id != "" {
+			t.Fatalf("want missing model error, got id=%q err=%v", id, err)
+		}
+		if openCalls.Load() != 0 || a.CurrentID != origin.ID || a.ActivePane().SessionID != origin.ID {
+			t.Fatalf("missing model must not switch active session: opens=%d cur=%q pane=%q", openCalls.Load(), a.CurrentID, a.ActivePane().SessionID)
+		}
+		if len(a.Sessions) != 1 || len(a.Views) != 1 {
+			t.Fatalf("missing model must roll back summary and view: sessions=%d views=%d", len(a.Sessions), len(a.Views))
+		}
+		if all, _ := store.List(ctx); len(all) != 1 {
+			t.Fatalf("missing model must delete orphan DB row, remaining=%d", len(all))
+		}
+	})
+
+	t.Run("rejected_start_preserves_source_handles_head_shift_and_view_replacement", func(t *testing.T) {
+		store, err := session.Open(ctx, filepath.Join(t.TempDir(), "sessions.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		origin, err := store.CreateWithOptions(ctx, session.CreateOptions{CWD: t.TempDir(), Title: "Origin", Model: "p/m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir(), Store: store, Dispatch: func(fn func()) { fn() }})
+		t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+		a := &state.App{
+			RT:        rt,
+			CurrentID: origin.ID,
+			Prefs:     state.Preferences{PermissionMode: string(agent.PermissionAsk)},
+			Models:    []state.ComposerModel{{Id: "p/m1", ProviderID: "p", ModelID: "m1"}},
+			Sessions:  []session.Summary{origin},
+			Views:     map[string]*state.SessionView{origin.ID: {Id: origin.ID, PermOverride: agent.PermissionAuto}},
+		}
+		a.EnsurePanes()
+		a.ActivePane().SessionID = origin.ID
+		a.ActivePane().EnsureComposer().Input = "keep origin draft"
+
+		var openCalls atomic.Int32
+		host := &Host{SessionOps: SessionOps{OpenSession: func(string) { openCalls.Add(1) }}}
+		var createdView *state.SessionView
+		var replacementView *state.SessionView
+
+		launcher := BuildPlanSessionLauncher(a, host, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+			createdView = view
+			if openCalls.Load() != 0 {
+				t.Error("OpenSession must not be called before startTurn acceptance")
+			}
+			if view.PermOverride != agent.PermissionAuto {
+				t.Errorf("expected inherited PermOverride=auto, got %q", view.PermOverride)
+			}
+			// 模拟列表首位在受理期间插入了更新会话（列表首位变化）与目标视图换代。
+			a.InsertSessionSummary(session.Summary{ID: "head-newer", Title: "Newer Head"}, 0)
+			a.DetachSessionView(view.Id, view)
+			replacementView = &state.SessionView{Id: view.Id}
+			a.AttachSessionView(view.Id, replacementView)
+			return false
+		})
+		if id, err := launcher(ctx, workflow.PlanHandoffRequest{SourceSessionID: origin.ID, Title: "Rejected", Prompt: "go"}); err == nil || id != "" {
+			t.Fatalf("rejected startTurn must fail, got id=%q err=%v", id, err)
+		}
+		if openCalls.Load() != 0 || a.CurrentID != origin.ID || a.ActivePane().SessionID != origin.ID || a.ActivePane().EnsureComposer().Input != "keep origin draft" {
+			t.Fatalf("rejected startTurn must leave source pane/draft untouched: opens=%d cur=%q pane=%q draft=%q",
+				openCalls.Load(), a.CurrentID, a.ActivePane().SessionID, a.ActivePane().EnsureComposer().Input)
+		}
+		if createdView == nil || !createdView.Disposed {
+			t.Fatalf("rejected transient view must be marked Disposed: %+v", createdView)
+		}
+		if a.Views[createdView.Id] != replacementView || replacementView.Disposed {
+			t.Fatalf("rollback must not detach newer replacement view: got=%p want=%p disposed=%v",
+				a.Views[createdView.Id], replacementView, replacementView.Disposed)
+		}
+		if len(a.Sessions) != 2 || a.Sessions[0].ID != "head-newer" || a.Sessions[1].ID != origin.ID {
+			t.Fatalf("rollback must remove rejected ID by ID while keeping newer head row: %+v", a.Sessions)
+		}
+		if sib := rt.Collab.SpawnedReports().SiblingWaitState(origin.ID); len(sib.Active) != 0 {
+			t.Fatalf("rejected handoff must forget SpawnedReports entry: %+v", sib)
+		}
+		if all, _ := store.List(ctx); len(all) != 1 || all[0].ID != origin.ID {
+			t.Fatalf("rejected handoff must delete orphan DB record, got=%+v", all)
+		}
+	})
+
+	t.Run("model_sync_via_dbwriter_reports_failure_and_reconciles", func(t *testing.T) {
+		store, err := session.Open(ctx, filepath.Join(t.TempDir(), "sessions.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		origin, err := store.CreateWithOptions(ctx, session.CreateOptions{CWD: t.TempDir(), Title: "Bare Origin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir(), Store: store, Dispatch: func(fn func()) { fn() }})
+		t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+		var reloaded atomic.Int32
+		a := &state.App{
+			RT:        rt,
+			CurrentID: origin.ID,
+			Models:    []state.ComposerModel{{Id: "p/m1", ProviderID: "p", ModelID: "m1"}},
+			Sessions:  []session.Summary{origin},
+			Views:     map[string]*state.SessionView{origin.ID: {Id: origin.ID}},
+		}
+		a.Host.ReloadSessions = func() { reloaded.Add(1) }
+
+		var seq []string
+		host := &Host{SessionOps: SessionOps{OpenSession: func(id string) {
+			seq = append(seq, "open")
+			a.CommitActiveSession(id)
+		}}}
+		launcher := BuildPlanSessionLauncher(a, host, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+			seq = append(seq, "start")
+			// 关闭 DBWriter 模拟提交拒收：已受理发轮保留，但必须上报错误并触发对账重读。
+			rt.Data.DBWriter.Close()
+			return true
+		})
+		newID, err := launcher(ctx, workflow.PlanHandoffRequest{SourceSessionID: origin.ID, Title: "Sync Fail", Prompt: "go"})
+		if err != nil || newID == "" {
+			t.Fatalf("accepted handoff must succeed even if post-start model sync fails: id=%q err=%v", newID, err)
+		}
+		if strings.Join(seq, ",") != "start,open" {
+			t.Fatalf("OpenSession must run strictly after startTurn acceptance, got order=%v", seq)
+		}
+		if reloaded.Load() != 1 || len(a.PendingToasts) == 0 {
+			t.Fatalf("DBWriter rejection must report error toast and trigger ReloadSessions: reloaded=%d toasts=%+v", reloaded.Load(), a.PendingToasts)
+		}
+	})
+
+	t.Run("orphan_delete_failure_joins_error_toasts_and_reloads", func(t *testing.T) {
+		store, err := session.Open(ctx, filepath.Join(t.TempDir(), "sessions.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		origin, err := store.CreateWithOptions(ctx, session.CreateOptions{CWD: t.TempDir(), Title: "Origin", Model: "p/m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir(), Store: store, Dispatch: func(fn func()) { fn() }})
+		t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+		var reloaded atomic.Int32
+		a := &state.App{
+			RT:        rt,
+			CurrentID: origin.ID,
+			Models:    []state.ComposerModel{{Id: "p/m1", ProviderID: "p", ModelID: "m1"}},
+			Sessions:  []session.Summary{origin},
+			Views:     map[string]*state.SessionView{origin.ID: {Id: origin.ID}},
+		}
+		a.Host.ReloadSessions = func() { reloaded.Add(1) }
+
+		launcher := BuildPlanSessionLauncher(a, nil, func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment) bool {
+			// 在返回拒启前关闭 store，触发孤儿删库失败补偿路径。
+			_ = store.Close()
+			return false
+		})
+		_, err = launcher(ctx, workflow.PlanHandoffRequest{SourceSessionID: origin.ID, Title: "Delete Fail", Prompt: "go"})
+		if err == nil || !strings.Contains(err.Error(), "plan handoff start turn rejected") || !strings.Contains(err.Error(), "delete orphan handoff session") {
+			t.Fatalf("orphan delete failure must join primary and delete errors, got=%v", err)
+		}
+		if reloaded.Load() != 1 || len(a.PendingToasts) == 0 {
+			t.Fatalf("orphan delete failure must push error toast and trigger ReloadSessions: reloaded=%d toasts=%+v", reloaded.Load(), a.PendingToasts)
+		}
+	})
 }

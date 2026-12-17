@@ -146,25 +146,41 @@ func TestPointerPreferenceMarkdownControlsAndLinks(t *testing.T) {
 	bmp := ui.NewBitmap(img)
 	src := "[Plume Link](https://example.com)\n\n- [ ] 待办勾选\n\n![预览示例图](local.png)\n\n```go\nprintln(1)\n```\n"
 
+	opts := &markdown.Options{
+		OnLink:       func(string) {},
+		OnTask:       func(int, bool) {},
+		OnImageClick: func(string, string) {},
+		LoadImage:    func(string) (ui.ImageSource, error) { return bmp, nil },
+	}
 	tt := ui.NewTester(func() {
 		theme.BindPointerCursor(enabled)
-		markdown.View(src, &markdown.Options{
-			OnLink:       func(string) {},
-			OnTask:       func(int, bool) {},
-			OnImageClick: func(string, string) {},
-			LoadImage:    func(string) (ui.ImageSource, error) { return bmp, nil },
-		})
+		markdown.View(src, opts)
 	}, 480, 420)
 	defer tt.Close()
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, ok := tt.Find("预览示例图"); ok {
-			break
+	imageReady := func() bool {
+		if opts.ImageRevision() == 0 {
+			return false
 		}
-		time.Sleep(15 * time.Millisecond)
-		tt.Frame()
+		rect, ok := tt.Find("预览示例图")
+		// ImageLoading 骨架屏固定为 240x180（4:3），真实 48x32（3:2）可点击图片就绪后尺寸必定脱离骨架屏。
+		return ok && rect.W > 0 && rect.H > 0 && (rect.W != 240 || rect.H != 180)
+	}
+	if !imageReady() {
+		deadline := time.NewTimer(2 * time.Second)
+		defer deadline.Stop()
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for !imageReady() {
+			select {
+			case <-deadline.C:
+				rect, ok := tt.Find("预览示例图")
+				t.Fatalf("markdown image did not reach ImageReady before timeout: rev=%d found=%v rect=%+v", opts.ImageRevision(), ok, rect)
+			case <-ticker.C:
+				tt.Frame()
+			}
+		}
 	}
 
 	for _, on := range []bool{false, true, false} {

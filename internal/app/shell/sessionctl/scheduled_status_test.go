@@ -4,6 +4,7 @@ package sessionctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace/filechanges"
 	"plume/internal/core/workspace/scratch"
 	"plume/internal/plugin/runtime/capext"
 )
@@ -429,4 +431,124 @@ func TestMeasureInspectScheduledSessionsPerf(t *testing.T) {
 			sortU[len(sortU)/2], sortU[0], sortU[len(sortU)-1],
 			totalRuns, uiRuns)
 	}
+}
+
+func TestU08StartScheduledSessionRollbackHeadShiftAndViewSwap(t *testing.T) {
+	t.Run("new_session_reject_with_head_shift_and_undo_busy_rolls_back_by_id", func(t *testing.T) {
+		a, _, _ := newScheduledStatusTestApp(t)
+		a.AgentRuntime.Workflow.FileChanges = a.RT.Data.FileChanges
+		a.InsertSessionSummary(session.Summary{ID: "s-old", Title: "已有会话"}, 0)
+
+		releaseUndo, err := a.RT.Data.FileChanges.Lock.BeginUndoFor(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer releaseUndo()
+
+		var capturedView *state.SessionView
+		launchSum := session.Summary{ID: "s-sched-new", Title: "定时任务", TitleEdited: true, Model: "openai/gpt-5"}
+		startErr := StartScheduledSessionOnUI(a, launchSum, "run check", state.ComposerModel{Id: "openai/gpt-5"}, func(v *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+			capturedView = v
+			// 模拟启动期间有更高优先会话插到首位，使 s-sched-new 不再位于索引 0。
+			a.InsertSessionSummary(session.Summary{ID: "s-head", Title: "并发新首位"}, 0)
+			return false
+		})
+		if !errors.Is(startErr, filechanges.ErrUndoBusy) {
+			t.Fatalf("文件撤销锁定拒启应保留 ErrUndoBusy，got=%v", startErr)
+		}
+		if capturedView == nil || !capturedView.Disposed || a.Views["s-sched-new"] != nil {
+			t.Fatalf("拒启应标记并摘除本次新建临时视图: view=%v disposed=%v inMap=%v",
+				capturedView != nil, capturedView != nil && capturedView.Disposed, a.Views["s-sched-new"] != nil)
+		}
+		if len(a.Sessions) != 2 || a.Sessions[0].ID != "s-head" || a.Sessions[1].ID != "s-old" {
+			t.Fatalf("按 ID 回滚不得误删并发插入的首位会话: got=%+v", a.Sessions)
+		}
+	})
+
+	t.Run("view_swap_during_reject_does_not_detach_replacement_view", func(t *testing.T) {
+		a, _, _ := newScheduledStatusTestApp(t)
+		var replacement *state.SessionView
+		err := StartScheduledSessionOnUI(a, session.Summary{ID: "s-swap", Title: "换代会话"}, "prompt", state.ComposerModel{Id: "openai/gpt-5"}, func(v *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+			a.DetachSessionView("s-swap", v)
+			replacement = &state.SessionView{Id: "s-swap"}
+			a.AttachSessionView("s-swap", replacement)
+			return false
+		})
+		if err == nil {
+			t.Fatal("拒启应返回错误")
+		}
+		if a.Views["s-swap"] != replacement || replacement.Disposed {
+			t.Fatalf("拒启回滚不得摘除或销毁期间已换代的新视图: same=%v disposed=%v",
+				a.Views["s-swap"] == replacement, replacement.Disposed)
+		}
+	})
+
+	t.Run("existing_session_patch_preserves_unrelated_and_concurrent_fields_on_reject", func(t *testing.T) {
+		a, _, _ := newScheduledStatusTestApp(t)
+		existing := session.Summary{
+			ID:        "s-exist",
+			Title:     "原标题",
+			ProjectID: "proj-orig",
+			CWD:       "/orig",
+			Model:     "old/model",
+			HarnessID: "old-h",
+			Pinned:    true,
+			Unread:    true,
+			UpdatedAt: 100,
+		}
+		a.InsertSessionSummary(existing, 0)
+		existingView, _ := a.EnsureSessionView("s-exist")
+
+		launch := session.Summary{
+			ID:          "s-exist",
+			Title:       "定时覆盖标题",
+			TitleEdited: true,
+			ProjectID:   "proj-sched",
+			CWD:         "/sched",
+			Model:       "new/model",
+			HarnessID:   "new-h",
+			UpdatedAt:   200,
+		}
+		err := StartScheduledSessionOnUI(a, launch, "prompt", state.ComposerModel{Id: "new/model"}, func(v *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+			if v != existingView {
+				t.Fatal("应复用已有活视图")
+			}
+			cur, ok := a.FindSession("s-exist")
+			if !ok || !cur.Pinned || !cur.Unread || cur.Model != "new/model" || cur.CWD != "/sched" {
+				t.Fatalf("启动补丁应保留无关字段并应用本次字段: ok=%v cur=%+v", ok, cur)
+			}
+			// 模拟并发修改了 Title：回滚时只恢复仍等于本次启动值的字段，不得覆盖用户新标题。
+			a.PatchSessionSummary("s-exist", func(row *session.Summary) { row.Title = "用户新标题" })
+			return false
+		})
+		if err == nil {
+			t.Fatal("拒启应返回错误")
+		}
+		if a.Views["s-exist"] != existingView || existingView.Disposed {
+			t.Fatal("复用已有视图拒启后不得释放或摘除原视图")
+		}
+		got, ok := a.FindSession("s-exist")
+		if !ok || got.Title != "用户新标题" || got.Model != "old/model" || got.HarnessID != "old-h" ||
+			got.ProjectID != "proj-orig" || got.CWD != "/orig" || !got.Pinned || !got.Unread || got.UpdatedAt != 100 {
+			t.Fatalf("局部回滚结果异常: ok=%v got=%+v", ok, got)
+		}
+	})
+
+	t.Run("disposed_view_or_blank_id_refused_cleanly", func(t *testing.T) {
+		a, _, _ := newScheduledStatusTestApp(t)
+		a.Views["s-disp"] = &state.SessionView{Id: "s-disp", Disposed: true}
+		called := 0
+		if err := StartScheduledSessionOnUI(a, session.Summary{ID: "s-disp"}, "p", state.ComposerModel{}, func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment) bool {
+			called++
+			return true
+		}); err == nil || called != 0 || len(a.Sessions) != 0 {
+			t.Fatalf("已释放视图应拒绝启动且不修改会话列表: err=%v called=%d sessions=%d", err, called, len(a.Sessions))
+		}
+		if err := StartScheduledSessionOnUI(a, session.Summary{ID: "  "}, "p", state.ComposerModel{}, func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment) bool {
+			called++
+			return true
+		}); err == nil || called != 0 || len(a.Sessions) != 0 {
+			t.Fatalf("空白 ID 应拒绝启动: err=%v called=%d sessions=%d", err, called, len(a.Sessions))
+		}
+	})
 }

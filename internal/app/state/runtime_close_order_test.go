@@ -206,6 +206,14 @@ func TestRuntimeCloseOrderStrictStep3BeforeStep4DataDrain(t *testing.T) {
 		mu.Unlock()
 	}
 
+	// Step 1: 在 UI.Close 之后、LifeCancel 之前同步校验派发器已封闭并记录 step1，避免与 Step 2 取消唤醒竞态。
+	rt.OnClose(func() {
+		if rt.UI.CallUI(context.Background(), func() {}) {
+			t.Error("Step 1 之后 CallUI 必须立即返回 false")
+		}
+		add("step1:ui-closed")
+	})
+
 	// Step 2: 活跃 Turn 收到取消信号后记录 step2 并退出。
 	rt.Spawn(func() {
 		<-rt.LifeCtx.Done()
@@ -226,7 +234,6 @@ func TestRuntimeCloseOrderStrictStep3BeforeStep4DataDrain(t *testing.T) {
 		if rt.UI.CallUI(context.Background(), func() {}) {
 			t.Error("Step 1 之后 CallUI 必须立即返回 false")
 		}
-		add("step1:ui-closed")
 	}, nil)
 
 	want := []string{"step1:ui-closed", "step2:turn", "step3:plugins", "step4:db-final"}

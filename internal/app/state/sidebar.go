@@ -132,10 +132,12 @@ type SidebarGroupsCache struct {
 }
 
 type SessionListState struct {
-	Activity      map[string]SessionActivity
-	Menu          *SessionMenuState
-	Rename        *SessionRenameState
-	ConfirmDelete *SessionDeleteState
+	// PendingDeletes 在删库回包前隐藏侧栏行并阻止新轮次，保留原视图、草稿和历史供失败恢复。
+	PendingDeletes map[string]bool
+	Activity       map[string]SessionActivity
+	Menu           *SessionMenuState
+	Rename         *SessionRenameState
+	ConfirmDelete  *SessionDeleteState
 
 	ProjectSortMenuOpen  bool
 	ProjectSortBtnHandle ui.Element
@@ -341,14 +343,13 @@ func (a *App) IsRunning(sessionID string) bool {
 	return view != nil && view.Cancel != nil
 }
 
-// 侧栏分支与分组查询辅助。
+// FindSession 按会话 ID 只读查询摘要副本，与集合变更入口共用定位逻辑且不暴露底层切片元素地址。
 func (a *App) FindSession(id string) (session.Summary, bool) {
-	for _, s := range a.Sessions {
-		if s.ID == id {
-			return s, true
-		}
+	idx := a.sessionIndexByID(id)
+	if idx < 0 {
+		return session.Summary{}, false
 	}
-	return session.Summary{}, false
+	return a.Sessions[idx], true
 }
 
 // SessionActivity 返回会话的完成/失败角标状态。

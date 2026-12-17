@@ -23,6 +23,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
@@ -35,6 +36,8 @@ import (
 
 // turnLaunchMeta 描述出队或打断启动本轮时附加的来源与打断语义，与 Delivery 正交避免误标 Synthetic。
 type turnLaunchMeta struct {
+	queueItemID     string
+	cause           delivery.TurnCauseKind
 	origin          string
 	fromPlugin      string
 	interruptedPrev bool
@@ -122,10 +125,24 @@ func (t *Controller) startTurnCore(
 	fileRefs ...llm.FileAttachment,
 ) bool {
 	a := t.App
+	if view == nil || view.Disposed || a.SessionList.PendingDeletes[view.Id] {
+		return false
+	}
 	if t.rejectIfUndoing() {
 		return false
 	}
-	if view != nil && view.Id != "" && a.RT != nil && a.RT.Agent != nil {
+	// 只有通过启动守卫且写队列受理了出队操作，才能开始消费该消息。
+	if launchMeta.queueItemID != "" && !t.RemoveQueueItemDB(view.Id, launchMeta.queueItemID) {
+		return false
+	}
+	// 通过启动守卫后才消费唤醒来源，拒启时不能改变当前轮次的派生权限。
+	switch launchMeta.cause {
+	case delivery.CauseHuman:
+		sessionops.MarkHumanTurnStart(a.RT, view.Id)
+	case delivery.CauseReport:
+		sessionops.MarkBackgroundWakeCause(a.RT, view.Id)
+	}
+	if view.Id != "" && a.RT != nil && a.RT.Agent != nil {
 		// 主线程入口即刻抢占取消在途空闲压缩，封死创建后台协程前的竞态窗口。
 		a.RT.Agent.DeliveryBus().CancelIdle(view.Id)
 	}
@@ -376,13 +393,11 @@ func (t *Controller) ensureTurnSessionAndWorktree(
 			return "", false
 		}
 		if ctx.Err() != nil {
-			// 因为新会话尚未交接给 UI，取消后最佳努力回收孤儿空会话，失败不阻断取消收尾。
-			_ = store.Delete(context.WithoutCancel(ctx), summary.ID)
+			// 因为新会话尚未交接给 UI，取消后经脱离超时上下文回收孤儿空会话，删库失败一并上报并触发重读。
+			delErr := store.DeleteOrphan(ctx, summary.ID)
 			snap.UpdateAndNotify(func() {
 				t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
-				if t.Sessions != nil {
-					t.Sessions.ReloadSessions()
-				}
+				t.finishOrphanDeletionOnUI(summary.ID, delErr)
 			})
 			return "", false
 		}
@@ -463,15 +478,23 @@ func (t *Controller) runTurnInBackground(ctx context.Context, snap turnLaunchSna
 	res, err := t.executeTurn(ctx, store, turnAgent, snap.turnModel, snap.modelSnap, req, turnhost.BuildTurnCallbacks(deps), recomputePerm)
 	// 先于主线程 FinishReply 归还总线世代，确保续发新轮或调度空闲压缩时总线已干净回到 StateIdle。
 	finishBusTurn()
-	persistedChatCWD := finalizeTurnChatWorkspace(store, sessionID, snap.scopeSnap, snap.chatWSSnap)
+	persistedChatCWD, wsErr := finalizeTurnChatWorkspace(store, sessionID, snap.scopeSnap, snap.chatWSSnap)
 	snap.UpdateAndNotify(func() {
 		a := t.App
 		state.CloseThinkingTimer(curReply)
 		if snap.user != nil && res.UserSeq >= 0 {
 			snap.user.Seq = res.UserSeq
 		}
-		applyPersistedChatWorkspaceOnUI(a, sessionID, persistedChatCWD)
+		if wsErr == nil && persistedChatCWD != "" {
+			sessionops.ApplyPersistedChatWorkspace(a, sessionID, persistedChatCWD)
+		}
 		t.FinishReply(snap.view, curReply, res, err)
+		if wsErr != nil {
+			log.Printf("plume: finalize turn chat workspace failed for session %q: %v", sessionID, wsErr)
+			if !snap.view.Disposed && a.Views[sessionID] == snap.view {
+				a.PushToast(ui.Toast{Title: locales.AppHistoryUpdateFailedToast(wsErr.Error()), Type: "error"})
+			}
+		}
 		turnhost.RecoverReviewingOnTurnEnd(a, sessionID)
 		setproviders.HandleTurnProviderFailure(a, snap.modelSnap.ProviderID, err)
 		if t.Sessions != nil {
@@ -554,34 +577,6 @@ func (t *Controller) buildTurnExecutionRequest(
 		},
 	}
 	return deps, req
-}
-
-// UnsteerSessionQueue 清理会话在 DeliveryBus 中残留的插话项，并将队列中未消费的 Steered 项洗白回普通排队：
-// moveToTail=false（中断/报错/停止）保留在队首，moveToTail=true（轮末正常降级）挪至队尾，同步持久化 SQLite。
-func (t *Controller) UnsteerSessionQueue(view *state.SessionView, moveToTail bool) {
-	a := t.App
-	if view == nil {
-		return
-	}
-	if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
-		a.RT.Agent.DeliveryBus().ClearSteered(view.Id)
-	}
-	if !sessionops.UnsteerSessionQueueSlice(view, moveToTail) {
-		return
-	}
-	opGen := view.QueueOpGen
-	if view.Id == "" || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
-		return
-	}
-	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
-	if !t.SubmitQueueDB(func() {
-		if err := store.DemoteSteered(context.Background(), sid, moveToTail); err != nil {
-			t.recoverQueueWriteFailure(rt, store, view, sid, "DemoteSteered", opGen, true, err)
-		}
-	}) {
-		log.Printf("turnctl: drop DemoteSteered session=%s: queue db writer closed", sid)
-	}
-	t.NotifyQueueChanged()
 }
 
 // NotifyQueueChanged 通知主窗口与所有独立会话弹出窗口重绘排队条。

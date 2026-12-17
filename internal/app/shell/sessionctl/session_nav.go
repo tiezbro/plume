@@ -25,25 +25,23 @@ func (s *Controller) PrepareSessionSwitch(sessionID string) {
 	sessionops.PrepareSessionSwitch(s.App, sessionID)
 }
 
-// ReloadSessions 按选择写入顺序重读侧栏列表，过期回包在最新选择提交后重新读取。
+// ReloadSessions 按写队列顺序重读权威会话列表，复核请求代际、错误、选择修订与列表修订后发布。
 func (s *Controller) ReloadSessions() {
 	a := s.App
 	if a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
 		return
 	}
 	s.reloadGeneration++
-	generation, revision := s.reloadGeneration, s.selectionRevision
+	generation := s.reloadGeneration
+	selectionRev := s.selectionRevision
+	listRev := a.SessionListRevision()
 	rt, store := a.RT, a.RT.Data.Store
-	// 列表和选择共用串行队列，重读时必须已包含此前接收的模型与档位写入结果。
-	if !rt.Data.DBWriter.Submit(func() {
+	// 列表、选择与删除共用串行写队列，重读必须位于前序写操作之后并复核主线程快照修订号。
+	if rt.Data.DBWriter == nil || !rt.Data.DBWriter.Submit(func() {
+		deleteRev := store.DeleteRevision()
 		list, err := store.List(context.Background())
 		rt.Dispatch(func() {
 			if generation != s.reloadGeneration {
-				return
-			}
-			if revision != s.selectionRevision {
-				// 读取后仍可能发生新选择，丢弃旧快照并重读完整列表，保留其他属性和增删变化。
-				s.ReloadSessions()
 				return
 			}
 			if err != nil {
@@ -51,7 +49,12 @@ func (s *Controller) ReloadSessions() {
 				a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 				return
 			}
-			a.Sessions = list
+			if selectionRev != s.selectionRevision || listRev != a.SessionListRevision() || deleteRev != store.DeleteRevision() {
+				// 读取期间发生了选择、列表变更或后台删除，丢弃旧快照，重读最新列表。
+				s.ReloadSessions()
+				return
+			}
+			a.ReplaceSessionList(list)
 			a.Signals.Notify(kit.DomainSidebar)
 			if a.Host.RefreshTray != nil {
 				a.Host.RefreshTray()
@@ -182,10 +185,7 @@ func (s *Controller) OpenLooseNewChat() {
 	}
 	a.SelectDraftProject("")
 	a.SavePreferences()
-	if a.Draft != nil {
-		s.DisposeSessionView(a.Draft)
-		a.Draft = nil
-	}
+	a.DiscardDraftView(s.DisposeSessionView)
 	if a.CurrentID != "" {
 		s.OpenSession("")
 		return
@@ -200,7 +200,7 @@ func (s *Controller) OpenLooseNewChat() {
 func (s *Controller) OpenSession(sessionID string) {
 	a := s.App
 	sessionID, ok := sessionops.ResolveMainStageSessionID(a, sessionID)
-	if !ok {
+	if !ok || a.SessionList.PendingDeletes[sessionID] {
 		return
 	}
 	s.PrepareSessionSwitch(sessionID)
@@ -227,24 +227,18 @@ func (s *Controller) OpenSession(sessionID string) {
 	prevID := a.CurrentID
 	ps := a.ActivePaneScope()
 	keepFocus := sessionID == "" || (ps != nil && ps.ComposerFocusedLast)
-	if a.HistoryIdx < len(a.History)-1 {
-		a.History = a.History[:a.HistoryIdx+1]
-	}
-	a.History = append(a.History, sessionID)
-	a.HistoryIdx = len(a.History) - 1
+	a.PushHistory(sessionID)
 	s.commitSessionSwitch(prevID, sessionID, keepFocus)
 }
 
 // StepHistory 沿浏览历史前进或后退一步。
 func (s *Controller) StepHistory(delta int) {
 	a := s.App
-	next, ok := sidebarsess.HistoryStepTarget(a, delta)
+	targetID, ok := a.StepHistory(delta)
 	if !ok {
 		return
 	}
-	targetID := a.History[next]
 	s.PrepareSessionSwitch(targetID)
-	a.HistoryIdx = next
 	if targetID != "" {
 		sidebarsess.ExpandParentForSession(a, targetID)
 		sidebarsess.MarkSessionViewed(a, s.SidebarSess, targetID)
@@ -267,16 +261,14 @@ func (s *Controller) ShowSession(sessionID string) {
 		a.Signals.Notify(kit.DomainChat, kit.DomainComposer)
 		return
 	}
-	if a.Views[sessionID] != nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+	if a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
 		return
 	}
-	view := &state.SessionView{
-		Id:            sessionID,
-		Loading:       true,
-		GroupExpanded: map[string]bool{},
-		QnavHovered:   -1,
+	view, created := a.EnsureSessionView(sessionID)
+	if !created || view == nil {
+		return
 	}
-	a.Views[sessionID] = view
+	view.Loading = true
 	a.AgentRuntime.Workflow.EnsureInit()
 	startPlanRev := a.AgentRuntime.Workflow.PlanModeRev[sessionID]
 	rt, store := a.RT, a.RT.Data.Store
@@ -302,6 +294,9 @@ func (s *Controller) ShowSession(sessionID string) {
 			}
 		}
 		rt.Dispatch(func() {
+			if view.Disposed || a.Views[sessionID] != view {
+				return
+			}
 			if recErr != nil && reconcileRes.Pending > 0 {
 				a.PushToast(ui.Toast{Title: locales.AppSteerPersistFailedToast(recErr.Error()), Type: "error"})
 			}
@@ -320,12 +315,17 @@ func (s *Controller) applyLoadedSession(
 	err error,
 ) {
 	a := s.App
+	// 先校验当前映射仍指向发起加载的同一视图指针，防止过期回包改动加载态、误弹错误或误摘新视图。
+	if view == nil || a.Views[sessionID] != view {
+		return
+	}
 	view.Loading = false
-	if view.Disposed || a.Views[sessionID] != view {
+	if view.Disposed {
 		return
 	}
 	if err != nil {
-		delete(a.Views, sessionID)
+		view.Disposed = true
+		a.DetachSessionView(sessionID, view)
 		a.ErrorText = err.Error()
 		a.Signals.Notify(kit.DomainChat, kit.DomainOverlays)
 		return

@@ -176,6 +176,8 @@ run_static_gates() {
 				failed=1
 				echo "pre-commit FAIL [${name}]:" >&2
 				[ -s "$log" ] && cat "$log" >&2
+			elif [ "$name" = "check-concurrency" ] && [ -s "$log" ]; then
+				grep 'WARN \[APP_FIELD\]' "$log" || true
 			fi
 		done
 		pids=()

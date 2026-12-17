@@ -358,9 +358,10 @@ func TestCollabM2DeleteTreeAndArchiveCascade(t *testing.T) {
 	h.app.RT.Collab.Hub().EnqueueLetter(lArchC)
 
 	sidebarsess.SetSessionArchived(&h.app.App, &h.app.sidebar.sessions, archParent.ID, true)
-	h.applyUntil("等待归档落盘", func() bool {
+	h.applyUntil("等待归档落盘及子会话来信结清", func() bool {
 		s, gErr := h.store.Get(ctx, archParent.ID)
-		return gErr == nil && s.Archived
+		rec, ok := h.app.RT.Collab.Ledger().Get(lArchC.ID)
+		return gErr == nil && s.Archived && ok && rec.Fate == delivery.LetterClosed
 	})
 	if archTurnKilled {
 		t.Fatal("归档会话绝不能杀死正在运行的活跃轮次")

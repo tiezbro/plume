@@ -64,11 +64,12 @@ func TestStewardBoundariesClaimStopAndRequestResolution(t *testing.T) {
 		DataDir:         dataDir,
 		StopSession:     func(sid string) { stoppedSID = sid },
 		ResolveApproval: resolveApproval,
-		DeliverBackgroundBatchToView: func(v *state.SessionView, text string, meta *session.RecordDeliveryMeta) {
+		DeliverBackgroundBatchToView: func(v *state.SessionView, text string, meta *session.RecordDeliveryMeta) bool {
 			deliveredMsg = v.Id + ":" + text
 			if meta != nil {
 				deliveredBy = meta.FromPlugin
 			}
+			return true
 		},
 	})
 
@@ -247,5 +248,146 @@ func TestStewardBoundariesClaimStopAndRequestResolution(t *testing.T) {
 	asyncRT.Close(time.Second, nil, nil)
 	if _, err := noDispatchSteward.ResolvePluginUIRequest(ctx, "p", "surf", "plan-2", "decline", nil); err == nil {
 		t.Fatal("ResolvePluginUIRequest on closed runtime must fail")
+	}
+}
+
+func TestStewardPostMessageValidationRejectionAndViewLifecycleU10(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := session.Open(ctx, filepath.Join(dataDir, "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	activeSess, err := store.CreateWithOptions(ctx, session.CreateOptions{Title: "Active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archivedSess, err := store.CreateWithOptions(ctx, session.CreateOptions{Title: "Archived"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetArchived(ctx, archivedSess.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := state.NewRuntime(state.RuntimeOptions{DataDir: dataDir, Store: store})
+	t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+	rt.BindDispatch(func(fn func()) { fn() })
+
+	app := &state.App{
+		RT:      rt,
+		DataDir: dataDir,
+		Views:   map[string]*state.SessionView{},
+	}
+	app.InsertSessionSummary(activeSess, 0)
+	app.InsertSessionSummary(archivedSess, 1)
+
+	acceptDelivery := true
+	var gotMeta *session.RecordDeliveryMeta
+	var gotView *state.SessionView
+	steward := NewSteward(StewardDeps{
+		App:     app,
+		DataDir: dataDir,
+		DeliverBackgroundBatchToView: func(v *state.SessionView, _ string, meta *session.RecordDeliveryMeta) bool {
+			gotView = v
+			gotMeta = meta
+			return acceptDelivery
+		},
+	})
+
+	assertPosted := func(raw any, want bool) {
+		t.Helper()
+		m, ok := raw.(map[string]any)
+		if !ok || m["posted"] != want {
+			t.Fatalf("unexpected PostMessage result: got=%#v want posted=%v", raw, want)
+		}
+	}
+
+	// 1. 空白 sid/text、缺失会话、已归档会话均直接拒绝且不创建视图。
+	if res, err := steward.PostMessage(ctx, "com.example.st", "   ", "hello", ""); !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("blank sid must fail with os.ErrInvalid, got err=%v", err)
+	} else {
+		assertPosted(res, false)
+	}
+	if res, err := steward.PostMessage(ctx, "com.example.st", activeSess.ID, "  \t ", ""); !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("blank text must fail with os.ErrInvalid, got err=%v", err)
+	} else {
+		assertPosted(res, false)
+	}
+	if res, err := steward.PostMessage(ctx, "com.example.st", "missing-sid", "hello", ""); err == nil {
+		t.Fatal("missing session must fail")
+	} else {
+		assertPosted(res, false)
+	}
+	if res, err := steward.PostMessage(ctx, "com.example.st", archivedSess.ID, "hello", ""); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("archived session must fail with os.ErrPermission, got=%v", err)
+	} else {
+		assertPosted(res, false)
+	}
+	if len(app.Views) != 0 {
+		t.Fatalf("rejected invalid targets must not create views: %+v", app.Views)
+	}
+
+	// 2. 投递被拒且为临时新建视图：置 Disposed、摘除视图并返回 posted=false + 非空错误。
+	acceptDelivery = false
+	if res, err := steward.PostMessage(ctx, "com.example.st", activeSess.ID, "rejected", "relay"); err == nil {
+		t.Fatal("rejected delivery must return error")
+	} else {
+		assertPosted(res, false)
+	}
+	if gotView == nil || !gotView.Disposed || app.Views[activeSess.ID] != nil {
+		t.Fatalf("rejected transient view must be disposed and detached: view=%+v inMap=%v", gotView, app.Views[activeSess.ID] != nil)
+	}
+
+	// 3. 合法投递成功：保留 Kind="steward" 与 FromPlugin 来源标记。
+	acceptDelivery = true
+	if res, err := steward.PostMessage(ctx, "com.example.st", activeSess.ID, "ok msg", "relay"); err != nil {
+		t.Fatalf("valid PostMessage failed: %v", err)
+	} else {
+		assertPosted(res, true)
+	}
+	if gotMeta == nil || gotMeta.Kind != "steward" || gotMeta.FromPlugin != "com.example.st" {
+		t.Fatalf("steward delivery metadata mismatch: %+v", gotMeta)
+	}
+	liveView := app.Views[activeSess.ID]
+	if liveView == nil || liveView.Disposed {
+		t.Fatalf("accepted delivery must keep live view: %+v", liveView)
+	}
+
+	// 4. 已有活视图被拒收时保留原视图；已释放视图直接拒绝。
+	acceptDelivery = false
+	if res, err := steward.PostMessage(ctx, "com.example.st", activeSess.ID, "reject existing", ""); err == nil {
+		t.Fatal("rejected delivery on existing view must fail")
+	} else {
+		assertPosted(res, false)
+	}
+	if liveView.Disposed || app.Views[activeSess.ID] != liveView {
+		t.Fatalf("rejected delivery must not dispose pre-existing view: disposed=%v same=%v", liveView.Disposed, app.Views[activeSess.ID] == liveView)
+	}
+
+	liveView.Disposed = true
+	acceptDelivery = true
+	if res, err := steward.PostMessage(ctx, "com.example.st", activeSess.ID, "on disposed", ""); !errors.Is(err, os.ErrInvalid) {
+		t.Fatalf("disposed view must be rejected with os.ErrInvalid, got=%v", err)
+	} else {
+		assertPosted(res, false)
+	}
+
+	// 5. 无调度器或关闭运行时必须拒绝 PostMessage。
+	asyncRT := state.NewRuntime(state.RuntimeOptions{DataDir: dataDir})
+	t.Cleanup(func() { asyncRT.Close(time.Second, nil, nil) })
+	asyncRT.ExpectAsyncDispatch()
+	noDispatch := NewSteward(StewardDeps{
+		App:                          &state.App{RT: asyncRT, DataDir: dataDir},
+		DeliverBackgroundBatchToView: func(*state.SessionView, string, *session.RecordDeliveryMeta) bool { return true },
+	})
+	shortCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+	if res, err := noDispatch.PostMessage(shortCtx, "com.example.st", "s1", "hello", ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("PostMessage without dispatcher want DeadlineExceeded, got=%v", err)
+	} else {
+		assertPosted(res, false)
 	}
 }

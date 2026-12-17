@@ -196,8 +196,10 @@ func (a *view) activeDraftMediaKeepSet() map[string]bool {
 		a.visitDraftMediaPaths(addPath)
 	}
 	addView(a.draft)
-	for _, v := range a.views {
-		addView(v)
+	if a.views != nil {
+		for _, v := range a.views() {
+			addView(v)
+		}
 	}
 	return keep
 }

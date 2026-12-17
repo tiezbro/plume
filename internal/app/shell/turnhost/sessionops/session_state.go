@@ -75,6 +75,28 @@ func SessionHasDraftAttachments(a *state.App, sessionID string) bool {
 	return len(draft.Attachments) > 0 || len(draft.Quotes) > 0
 }
 
+// ApplyPersistedChatWorkspace 在主线程将存储已确认的散聊工作区路径补写到内存会话摘要。
+// 仅当会话仍存在、未归属项目、原工作目录为空且 cwd 非空时经 PatchSessionSummary 提交，返回是否实际发生更新。
+func ApplyPersistedChatWorkspace(a *state.App, sessionID, cwd string) bool {
+	sid := strings.TrimSpace(sessionID)
+	dir := strings.TrimSpace(cwd)
+	if a == nil || sid == "" || dir == "" {
+		return false
+	}
+	cur, ok := a.FindSession(sid)
+	if !ok || strings.TrimSpace(cur.ProjectID) != "" || strings.TrimSpace(cur.CWD) != "" {
+		return false
+	}
+	updated := false
+	return a.PatchSessionSummary(sid, func(row *session.Summary) {
+		if strings.TrimSpace(row.ProjectID) != "" || strings.TrimSpace(row.CWD) != "" {
+			return
+		}
+		row.CWD = dir
+		updated = true
+	}) && updated
+}
+
 // RecordTouchedFile 将本轮工具读写涉及的文件规范路径记入目标会话视图，供文件签快路径识别。
 func RecordTouchedFile(view *state.SessionView, cwd, toolName string, input json.RawMessage, diffPath string) {
 	if view == nil {
@@ -135,32 +157,6 @@ func RemoveQueueItemMemory(view *state.SessionView, itemID string) {
 			return
 		}
 	}
-}
-
-// UnsteerSessionQueueSlice 将会话内存队列中未消费的 Steered 项洗白为普通排队项，发生变更时推进 QueueOpGen 并返回 true。
-func UnsteerSessionQueueSlice(view *state.SessionView, moveToTail bool) bool {
-	if view == nil {
-		return false
-	}
-	var demoted, normal []session.QueueItem
-	for _, it := range view.Queue {
-		if it.Steered {
-			it.Steered = false
-			demoted = append(demoted, it)
-		} else {
-			normal = append(normal, it)
-		}
-	}
-	if len(demoted) == 0 {
-		return false
-	}
-	if moveToTail {
-		view.Queue = append(normal, demoted...)
-	} else {
-		view.Queue = append(demoted, normal...)
-	}
-	view.QueueOpGen++
-	return true
 }
 
 // RecordRetryWaiting 记录或合并单条助手消息最近一次请求波动的等待重试状态。

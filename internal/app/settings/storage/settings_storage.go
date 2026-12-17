@@ -10,6 +10,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/form"
@@ -53,7 +54,7 @@ func (a *view) cancelRunningViews(ids []string) {
 	}
 }
 
-// executePurgeSessions 按「后台只读预览 → 主线程先停跑命中会话 → 后台按冻结顶层 ID 级联删库 → 主线程收尾」顺序执行清理。
+// executePurgeSessions 按「后台只读预览 → 主线程先停跑命中会话 → DBWriter FIFO 按冻结顶层 ID 级联删库 → 主线程收尾」顺序执行清理。
 func (a *view) executePurgeSessions(
 	busyPtr *bool,
 	useCutoff bool,
@@ -101,33 +102,39 @@ func (a *view) executePurgeSessions(
 			a.cancelRunningViews(rootIDs)
 			a.cancelRunningViews(childIDs)
 			frozenRoots := append([]string(nil), rootIDs...)
-			go func() {
-				ids, derr := store.DeleteSessionsByIDs(context.Background(), frozenRoots)
-				update(func() {
-					*busyPtr = false
-					if derr != nil {
-						a.pushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(derr.Error()), Type: "error"})
-						a.signals.Notify(kit.DomainSettings)
-						return
-					}
-					a.host.CleanupDeletedSessions(ids)
-					if a.host.ForgetSessionScratchAsync != nil {
-						a.host.ForgetSessionScratchAsync(ids...)
-					}
-					if a.host.GarbageCollectMediaAsync != nil {
-						a.host.GarbageCollectMediaAsync()
-					}
-					if a.host.ReloadSessions != nil {
-						a.host.ReloadSessions()
-					}
-					a.refreshStorageInfo()
-					if len(ids) == 0 {
-						a.pushToast(ui.Toast{Title: noneToast()})
-						return
-					}
-					a.pushToast(ui.Toast{Title: doneToast(len(ids)), Type: "success"})
-				})
-			}()
+			accepted := state.SubmitSessionWrite(a.rt, func() ([]string, error) {
+				return store.DeleteSessionsByIDs(context.Background(), frozenRoots)
+			}, func(ids []string, derr error) {
+				*busyPtr = false
+				if derr != nil {
+					a.pushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(derr.Error()), Type: "error"})
+					a.signals.Notify(kit.DomainSettings)
+					return
+				}
+				a.host.CleanupDeletedSessions(ids)
+				if a.host.ForgetSessionScratchAsync != nil {
+					a.host.ForgetSessionScratchAsync(ids...)
+				}
+				if a.host.GarbageCollectMediaAsync != nil {
+					a.host.GarbageCollectMediaAsync()
+				}
+				// 删库提交完成后发起权威重读，使删除前已发出的在途重读快照失效。
+				if a.host.ReloadSessions != nil {
+					a.host.ReloadSessions()
+				}
+				a.signals.Notify(kit.DomainSettings)
+				a.refreshStorageInfo()
+				if len(ids) == 0 {
+					a.pushToast(ui.Toast{Title: noneToast()})
+					return
+				}
+				a.pushToast(ui.Toast{Title: doneToast(len(ids)), Type: "success"})
+			})
+			if !accepted {
+				*busyPtr = false
+				a.pushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(context.Canceled.Error()), Type: "error"})
+				a.signals.Notify(kit.DomainSettings)
+			}
 		})
 	}()
 }
@@ -150,38 +157,54 @@ func (a *view) deleteAllArchivedSessions() {
 	}
 	a.settings.ArchivedClearBusy = true
 	a.signals.Notify(kit.DomainSettings)
+	archivedSet := make(map[string]bool)
 	for _, item := range a.sessions() {
 		if item.Archived {
+			archivedSet[item.ID] = true
+		}
+	}
+	for _, item := range a.sessions() {
+		if archivedSet[item.ID] || archivedSet[item.ParentSessionID] || (item.IsSubsession() && archivedSet[item.ParentID()]) {
 			if v := a.viewByID(item.ID); v != nil && v.Cancel != nil {
 				v.Cancel()
 			}
 		}
 	}
-	store, update := a.rt.Data.Store, a.rt.Dispatch
-	go func() {
-		ids, err := store.DeleteAllArchived(context.Background())
-		update(func() {
-			a.settings.ArchivedClearBusy = false
-			if err != nil {
-				a.pushToast(ui.Toast{Title: locales.SettingsArchivedClearFailed(err.Error()), Type: "error"})
-				a.signals.Notify(kit.DomainSettings)
-				return
-			}
-			a.host.CleanupDeletedSessions(ids)
-			if a.host.ForgetSessionScratchAsync != nil {
-				a.host.ForgetSessionScratchAsync(ids...)
-			}
-			if a.host.GarbageCollectMediaAsync != nil {
-				a.host.GarbageCollectMediaAsync()
-			}
-			a.settings.ArchivedSelectMode = false
-			clear(a.settings.ArchivedSelected)
-			a.refreshStorageInfo()
-			if len(ids) > 0 {
-				a.pushToast(ui.Toast{Title: locales.SettingsArchivedClearDone(len(ids)), Type: "success"})
-			}
-		})
-	}()
+	store := a.rt.Data.Store
+	finish := func(ids []string, err error) {
+		a.settings.ArchivedClearBusy = false
+		if err != nil {
+			a.pushToast(ui.Toast{Title: locales.SettingsArchivedClearFailed(err.Error()), Type: "error"})
+			a.signals.Notify(kit.DomainSettings)
+			return
+		}
+		a.host.CleanupDeletedSessions(ids)
+		if a.host.ForgetSessionScratchAsync != nil {
+			a.host.ForgetSessionScratchAsync(ids...)
+		}
+		if a.host.GarbageCollectMediaAsync != nil {
+			a.host.GarbageCollectMediaAsync()
+		}
+		a.settings.ArchivedSelectMode = false
+		clear(a.settings.ArchivedSelected)
+		// 删库提交完成后发起权威重读，覆盖删除前已发出的在途旧快照（含已不在内存的记录）。
+		if a.host.ReloadSessions != nil {
+			a.host.ReloadSessions()
+		}
+		a.signals.Notify(kit.DomainSettings)
+		a.refreshStorageInfo()
+		if len(ids) > 0 {
+			a.pushToast(ui.Toast{Title: locales.SettingsArchivedClearDone(len(ids)), Type: "success"})
+		}
+	}
+	accepted := state.SubmitSessionWrite(a.rt, func() ([]string, error) {
+		return store.DeleteAllArchived(context.Background())
+	}, finish)
+	if !accepted {
+		a.settings.ArchivedClearBusy = false
+		a.pushToast(ui.Toast{Title: locales.SettingsArchivedClearFailed(context.Canceled.Error()), Type: "error"})
+		a.signals.Notify(kit.DomainSettings)
+	}
 }
 
 func formatBytes(n int64) string {

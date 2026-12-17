@@ -2,8 +2,11 @@
 package sessionops
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 
@@ -226,9 +229,12 @@ func SubmitInlineEditFor(
 
 // ForkAtMessageFor 从指定会话的目标消息分叉出新会话并切换打开，用户消息分叉时将正文与附件放回新会话草稿。
 func ForkAtMessageFor(a *state.App, sessionID string, msg *state.ChatMessage, openSession func(string)) {
+	if a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+		return
+	}
 	view := ResolveViewForMessage(a, sessionID, msg)
 	win := a.CurrentWindow()
-	if a == nil || win == nil || view == nil || view.Disposed || view.Id == "" || msg == nil || msg.Seq < 0 || a.RT.Data.Store == nil || win.Confirms.ForkingSession {
+	if win == nil || view == nil || view.Disposed || view.Id == "" || a.SessionList.PendingDeletes[view.Id] || msg == nil || msg.Seq < 0 || win.Confirms.ForkingSession {
 		return
 	}
 	win.Confirms.ForkingSession = true
@@ -242,27 +248,45 @@ func ForkAtMessageFor(a *state.App, sessionID string, msg *state.ChatMessage, op
 		cp.FileRefs = append([]llm.FileAttachment(nil), msg.FileRefs...)
 		restoreMsg = &cp
 	}
-	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
-	presets, lifeCtx, onForked := rt.Data.PromptPresets, rt.LifeCtx, rt.Ext.OnSessionForked
-	run := func(async bool) {
-		if lifeCtx != nil && lifeCtx.Err() != nil {
-			return
-		}
-		forked, err := store.Fork(context.Background(), sid, throughSeq)
-		if err == nil && presets != nil {
-			// 分叉成功即刻锁定父会话身份副本，防止原会话随后被删除导致继承丢失。
-			presets.ForRequest(forked.ID, sid, true)
-		}
-		if err == nil && onForked != nil && sid != "" && forked.ID != "" {
-			onForked(sid, forked.ID)
-		}
-		apply := func() {
+	rt, sid := a.RT, view.Id
+	var onForked func(string, string)
+	if rt.Ext != nil {
+		onForked = rt.Ext.OnSessionForked
+	}
+	run := func() {
+		result, err := forkSession(rt, sid, throughSeq, onForked)
+		rt.PostUI(func() {
+			defer result.unsubscribe()
 			win.Confirms.ForkingSession = false
+			a.Signals.Notify(kit.DomainOverlays)
 			if err != nil {
 				a.PushToast(ui.Toast{Title: locales.AppForkFailedToast(err.Error()), Type: "error"})
+				if result.summary.ID != "" && a.Host.ReloadSessions != nil {
+					a.Host.ReloadSessions()
+				}
 				return
 			}
-			a.Sessions = append([]session.Summary{forked}, a.Sessions...)
+			forked := result.summary
+			if result.targetDeleted.Load() || a.SessionList.PendingDeletes[forked.ID] {
+				return
+			}
+			target := a.Views[forked.ID]
+			if target != nil && target.Disposed {
+				return
+			}
+			invalid := view.Disposed || a.Views[sid] != view || result.sourceDeleted.Load()
+			if rt.LifeCtx != nil && rt.LifeCtx.Err() != nil {
+				a.PushToast(ui.Toast{Title: locales.AppForkFailedToast(rt.LifeCtx.Err().Error()), Type: "error"})
+				invalid = true
+			}
+			if invalid {
+				if target == nil {
+					cleanupForkedOrphan(a, rt, forked.ID)
+				}
+				return
+			}
+			// 重读可能先发布本次分叉。保留已经合并的摘要并继续打开与恢复草稿。
+			a.InsertSessionSummary(forked, 0)
 			if openSession != nil {
 				openSession(forked.ID)
 			}
@@ -272,19 +296,90 @@ func ForkAtMessageFor(a *state.App, sessionID string, msg *state.ChatMessage, op
 					RestoreSessionDraft(a, forked.ID, draft, atts, true)
 				}
 			}
-			a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar, kit.DomainChat)
-		}
-		if async {
-			rt.Dispatch(apply)
-			return
-		}
-		apply()
+			a.Signals.Notify(kit.DomainSidebar, kit.DomainChat)
+		})
 	}
-	if !rt.HasDispatch() {
-		run(false)
+	if rt.HasDispatch() {
+		rt.Spawn(run)
 		return
 	}
-	rt.Spawn(func() { run(true) })
+	run()
+}
+
+// 订阅从建库前持续到主线程接管，覆盖创建完成与 UI 回流之间的删除。
+type forkResult struct {
+	summary                      session.Summary
+	sourceDeleted, targetDeleted atomic.Bool
+	unsubscribe                  func()
+}
+
+func forkSession(rt *state.Runtime, sid string, throughSeq int, onForked func(string, string)) (*forkResult, error) {
+	store := rt.Data.Store
+	ctx := cmp.Or(rt.LifeCtx, context.Background())
+	result := &forkResult{}
+	var targetID atomic.Value
+	remove := store.OnDeleted(func(id string) {
+		if id == sid {
+			result.sourceDeleted.Store(true)
+		}
+		if id == targetID.Load() {
+			result.targetDeleted.Store(true)
+		}
+	})
+	unregister := rt.OnClose(remove)
+	result.unsubscribe = func() {
+		unregister()
+		remove()
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	forked, err := store.Fork(ctx, sid, throughSeq)
+	if err != nil {
+		return result, err
+	}
+	result.summary = forked
+	targetID.Store(forked.ID)
+	// 注册目标 ID 前可能已被删除。只有明确的缺行才表示目标已消失。
+	if _, err := store.Get(context.Background(), forked.ID); err != nil {
+		if errors.Is(err, session.ErrSessionNotFound) {
+			result.targetDeleted.Store(true)
+			return result, nil
+		}
+		return result, err
+	}
+	if !result.targetDeleted.Load() && rt.Data.PromptPresets != nil {
+		rt.Data.PromptPresets.ForRequest(forked.ID, sid, true)
+	}
+	if onForked != nil && !result.sourceDeleted.Load() && !result.targetDeleted.Load() && ctx.Err() == nil {
+		onForked(sid, forked.ID)
+	}
+	return result, nil
+}
+
+func cleanupForkedOrphan(a *state.App, rt *state.Runtime, id string) {
+	run := func() {
+		err := rt.Data.Store.DeleteOrphan(rt.LifeCtx, id)
+		if err == nil && rt.Data.PromptPresets != nil {
+			rt.Data.PromptPresets.Forget(id)
+		}
+		rt.PostUI(func() {
+			if err != nil {
+				a.PushToast(ui.Toast{Title: locales.AppForkFailedToast(err.Error()), Type: "error"})
+			} else {
+				a.RemoveSessionSummaries(map[string]bool{id: true})
+			}
+			if a.Host.ReloadSessions != nil {
+				a.Host.ReloadSessions()
+			}
+			a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+		})
+	}
+	if rt.HasDispatch() {
+		rt.Spawn(run)
+		return
+	}
+	run()
 }
 
 // ForgetSessionScratchAsync 异步回收被删会话的临时目录、身份预设、文件变更存档、权限覆写与 Agent 运行态。

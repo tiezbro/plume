@@ -300,6 +300,12 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		Steward: a.steward,
 		ExtraDeps: func(deps *capext.Deps) error {
 			deps.DesktopOps = a.screenHost
+			if rt != nil && a.sessions != nil {
+				controller := a.sessions
+				deps.OnSessionWrite = func(change capext.SessionWrite) {
+					rt.Dispatch(func() { controller.ApplyPluginSessionWrite(change) })
+				}
+			}
 			deps.WorktreeOps = a.sessions.WorktreeOps(store)
 			a.collab.BindCapextDeps(deps, store)
 			deps.SSHHost = a.ssh.EnsureService(a.DataDir)
