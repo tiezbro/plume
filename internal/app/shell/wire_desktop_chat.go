@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	chatcomposer "plume/internal/app/chat/composer"
@@ -33,6 +34,7 @@ import (
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/core/llm"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
 )
@@ -214,6 +216,9 @@ func (a *app) buildComposerHost(
 					return errors.New("clipboard unavailable")
 				}
 				return deskmedia.CopyMediaImageToClipboard(s, c.Clipboard(), relPath)
+			},
+			BuildMessageClipboardData: func(spoken string, images []llm.Content, fileRefs []llm.FileAttachment, rawText string, msgs locales.Messages) (transfer.Data, bool) {
+				return deskmedia.BuildMessageClipboardData(s, spoken, images, fileRefs, rawText, msgs)
 			},
 			CurrentScopeRoots: func() []string {
 				scope := sidebarproj.CurrentScope(s)

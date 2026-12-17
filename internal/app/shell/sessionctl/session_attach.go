@@ -2,6 +2,8 @@
 package sessionctl
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
@@ -192,12 +194,15 @@ func (s *Controller) TryPasteClipboardImage() bool {
 	return s.TryPasteClipboardImageFor(s.App.ActivePane())
 }
 
-// TryPasteClipboardImageFor 尝试从系统剪贴板读取本地文件或图片并添加到指定窗格（在光标处落下内联芯片）。
-// 先检查文件列表再检查位图，避免 macOS 访达复制非图片文件时把文件图标 TIFF 误贴成图片。
+// TryPasteClipboardImageFor 尝试从系统剪贴板读取 Plume 图文消息、本地文件或图片并添加到指定窗格（在光标处落下内联芯片）。
+// 先检查 Plume 私有图文载荷，再检查文件列表，最后检查位图，避免图文混排丢字或 macOS 访达复制非图片文件时把文件图标 TIFF 误贴成图片。
 func (s *Controller) TryPasteClipboardImageFor(cp *state.ChatPane) bool {
 	a := s.App
 	if cp == nil {
 		cp = a.ActivePane()
+	}
+	if s.tryPasteClipboardMessageFor(cp) {
+		return true
 	}
 	if a.Host.ReadClipboardFiles != nil {
 		if paths, err := a.Host.ReadClipboardFiles(); err == nil && len(paths) > 0 {
@@ -234,4 +239,45 @@ func (s *Controller) TryPasteClipboardImageFor(cp *state.ChatPane) bool {
 		deskwin.NotifyPopoutWindows(a)
 	}
 	return true
+}
+
+func (s *Controller) tryPasteClipboardMessageFor(cp *state.ChatPane) bool {
+	c := currentUIContextSafe()
+	if c == nil {
+		return false
+	}
+	cb := c.Clipboard()
+	if !slices.Contains(cb.Formats(), deskmedia.PlumeMessageClipboardFormat) {
+		return false
+	}
+	data := cb.Data(deskmedia.PlumeMessageClipboardFormat)
+	text, atts, oldLabels, ok := deskmedia.DecodeClipboardMessage(s.App, data)
+	if !ok || len(atts) == 0 {
+		return false
+	}
+	if len(atts) > kit.MaxAttachmentBatchCount {
+		s.App.PushToast(ui.Toast{
+			Title: locales.ChatAttachmentTooManyToast(kit.MaxAttachmentBatchCount, len(atts)-kit.MaxAttachmentBatchCount),
+			Type:  "warning",
+		})
+		atts = atts[:kit.MaxAttachmentBatchCount]
+		if len(oldLabels) > kit.MaxAttachmentBatchCount {
+			oldLabels = oldLabels[:kit.MaxAttachmentBatchCount]
+		}
+	}
+	cp.EnsureComposer().PendingFocus = true
+	chatcomposer.InsertClipboardMessageFor(s.App, s.ChatComposer, cp, text, atts, oldLabels, ui.Untrack(c.Locale))
+	if cp != nil && (cp.IsChild() || cp.IsPopout()) {
+		deskwin.NotifyPopoutWindows(s.App)
+	}
+	return true
+}
+
+func currentUIContextSafe() (c *ui.Context) {
+	defer func() {
+		if recover() != nil {
+			c = nil
+		}
+	}()
+	return ui.Current()
 }

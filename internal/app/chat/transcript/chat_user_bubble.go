@@ -4,9 +4,11 @@ package transcript
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	chatmd "plume/internal/app/chat/markdown"
@@ -14,6 +16,7 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
+	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
@@ -88,6 +91,7 @@ func (a *view) buildUserBubbleFor(
 	arriveTracker *anim.UserBubbleArriveTracker,
 	readColW func() float32,
 	chipCopyMap map[ui.Element]map[int]string,
+	chipMediaMap map[ui.Element]map[int]llm.Content,
 ) {
 	c, pal := ui.Current(), theme.Reader()
 	readMsgs := localeMsgsReader(c)
@@ -137,7 +141,7 @@ func (a *view) buildUserBubbleFor(
 				lbImages = append(lbImages, state.LightboxImage{Title: name, Path: image.Path, FromBubble: true})
 			}
 			a.buildUserBubbleImagesFor(cp, m, bubble.Files, lbImages, readMsgs, pal)
-			a.buildUserBubbleBodyFor(view, cp, m, bubble, lbImages, cwd, readColW, readMsgs, readRed, pal, chipCopyMap)
+			a.buildUserBubbleBodyFor(view, cp, m, bubble, lbImages, cwd, readColW, readMsgs, readRed, pal, chipCopyMap, chipMediaMap)
 			if key.persistErr {
 				ui.Row().Style(s.Padding(4, 4, 0, 0), s.Align(s.Center), s.Gap(4)).Children(func() {
 					ui.Text(func() string { return readMsgs().ChatSteerPersistPendingNote() }).Style(
@@ -252,6 +256,7 @@ func (a *view) buildUserBubbleBodyFor(
 	readRed func() bool,
 	pal ui.Reader[theme.Palette],
 	chipCopyMap map[ui.Element]map[int]string,
+	chipMediaMap map[ui.Element]map[int]llm.Content,
 ) {
 	spoken := bubble.Spoken
 	if strings.TrimSpace(spoken) == "" {
@@ -297,6 +302,7 @@ func (a *view) buildUserBubbleBodyFor(
 			if bubble.HasChips {
 				sid, msgs := paneSessionID(cp, view), ui.Untrack(readMsgs)
 				chipSegs := make([]display.InlineChipSegment, 0, len(bubble.Segments))
+				chipImages := make([]*llm.Content, 0, len(bubble.Segments))
 				for segIdx, seg := range bubble.Segments {
 					if seg.File == nil {
 						chipSegs = append(chipSegs, display.InlineChipSegment{Text: seg.Text})
@@ -309,10 +315,19 @@ func (a *view) buildUserBubbleBodyFor(
 						tip = msgs.ChatAttachmentFilenameOnly()
 					}
 					var previewFn func()
+					var imgCopy *llm.Content
 					if file.IsImage && file.ImageIndex >= 0 && file.ImageIndex < len(lbImages) {
 						targetIdx := file.ImageIndex
 						previewFn = func() { a.openImageLightboxFor(paneID(cp), lbImages, targetIdx) }
 					}
+					if file.IsImage && file.ImageIndex >= 0 && file.ImageIndex < len(m.Images) {
+						copiedImg := m.Images[file.ImageIndex]
+						if strings.TrimSpace(copiedImg.Label) == "" {
+							copiedImg.Label = file.Label
+						}
+						imgCopy = &copiedImg
+					}
+					chipImages = append(chipImages, imgCopy)
 					chipSegs = append(chipSegs, display.InlineChipSegment{
 						Chip: &display.InlineChipItem{
 							Key: paneScopedKey(cp, fmt.Sprintf("ubchip-%d-%d", m.Id, segIdx)), Label: file.Label,
@@ -331,6 +346,12 @@ func (a *view) buildUserBubbleBodyFor(
 				if len(copyMap) > 0 && chipCopyMap != nil {
 					chipCopyMap[paraEl] = copyMap
 					ui.OnCleanup(func() { delete(chipCopyMap, paraEl) })
+				}
+				if len(copyMap) > 0 && chipMediaMap != nil {
+					if mediaByOffset := mapChipOffsetsToImages(copyMap, chipImages); len(mediaByOffset) > 0 {
+						chipMediaMap[paraEl] = mediaByOffset
+						ui.OnCleanup(func() { delete(chipMediaMap, paraEl) })
+					}
 				}
 			} else {
 				bubbleMD := a.markdownOptionsForPane(cp, curP, cwd, m.Id, chatmd.KindBubble)
@@ -473,4 +494,71 @@ func (a *view) buildInlineMessageEditorFor(view *state.SessionView, cp *pane.Cha
 			})
 		})
 	})
+}
+
+type transcriptChipRegistry struct {
+	text  map[ui.Element]map[int]string
+	media map[ui.Element]map[int]llm.Content
+}
+
+func newTranscriptChipRegistry() *transcriptChipRegistry {
+	return &transcriptChipRegistry{
+		text:  map[ui.Element]map[int]string{},
+		media: map[ui.Element]map[int]llm.Content{},
+	}
+}
+
+func mapChipOffsetsToImages(copyMap map[int]string, chipImages []*llm.Content) map[int]llm.Content {
+	offsets := make([]int, 0, len(copyMap))
+	for off := range copyMap {
+		offsets = append(offsets, off)
+	}
+	slices.Sort(offsets)
+	var out map[int]llm.Content
+	for idx, off := range offsets {
+		if idx >= len(chipImages) || chipImages[idx] == nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[int]llm.Content, len(offsets))
+		}
+		out[off] = *chipImages[idx]
+	}
+	return out
+}
+
+func (a *view) copyDataForTranscriptSelection(
+	parts []ui.SelectedText,
+	chips *transcriptChipRegistry,
+	msgs locales.Messages,
+) transfer.Data {
+	if chips == nil {
+		return display.CopyDataForSelection(parts, nil)
+	}
+	if len(chips.media) > 0 && a.host.Composer != nil && a.host.Composer.BuildMessageClipboardData != nil {
+		var selectedImgs []llm.Content
+		for _, part := range parts {
+			byOff := chips.media[part.Element]
+			if len(byOff) == 0 {
+				continue
+			}
+			var matched []int
+			for off := range byOff {
+				if off >= part.Start && off < part.End {
+					matched = append(matched, off)
+				}
+			}
+			slices.Sort(matched)
+			for _, off := range matched {
+				selectedImgs = append(selectedImgs, byOff[off])
+			}
+		}
+		if len(selectedImgs) > 0 {
+			selectedText := display.FormatSelectedTexts(parts, chips.text)
+			if data, ok := a.host.Composer.BuildMessageClipboardData(selectedText, selectedImgs, nil, "", msgs); ok {
+				return data
+			}
+		}
+	}
+	return display.CopyDataForSelection(parts, chips.text)
 }

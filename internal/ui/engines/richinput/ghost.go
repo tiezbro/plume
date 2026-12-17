@@ -459,7 +459,7 @@ func handleEditorKey(
 		ui.Untrack(func() bool { return canShowGhostSuggestion(doc, value, opts, false) }) {
 		return acceptGhostSuggestion(st, value, opts, currentAvailW(), fontSize, lineHeight)
 	}
-	if (k == ui.KeyC || k == ui.KeyX) && mods == ui.Cmd && handleChipCopyOrCut(doc, c, k == ui.KeyX) {
+	if (k == ui.KeyC || k == ui.KeyX) && mods == ui.Cmd && handleChipCopyOrCut(doc, c, k == ui.KeyX, opts.BuildChipCopyData) {
 		syncDocToValue()
 		return true
 	}

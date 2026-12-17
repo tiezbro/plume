@@ -324,8 +324,26 @@ func selectionHasChip(t richtext.Text) bool {
 	return false
 }
 
-// handleChipCopyOrCut 当选区包含内联芯片时接管 copy/cut，确保外部粘贴保留【label】且不克隆重复的内部 ID。
-func handleChipCopyOrCut(doc *richtext.Document, c *ui.Context, isCut bool) bool {
+func selectedChipIDs(t richtext.Text) []string {
+	var ids []string
+	for _, para := range t.Paragraphs() {
+		for _, r := range para.Runs {
+			if meta, ok := chipMetaOf(r.Attributes); ok {
+				ids = append(ids, meta.ID)
+			}
+		}
+	}
+	return ids
+}
+
+// handleChipCopyOrCut 当选区包含内联芯片时接管 copy/cut，确保外部粘贴保留【label】且不克隆重复的内部 ID；
+// 若调用方提供 buildCopyData（如携带图片附件的多格式载荷），优先使用其返回的剪贴板数据。
+func handleChipCopyOrCut(
+	doc *richtext.Document,
+	c *ui.Context,
+	isCut bool,
+	buildCopyData func(plain, markdown string, chipIDs []string) (transfer.Data, bool),
+) bool {
 	if doc == nil {
 		return false
 	}
@@ -340,10 +358,19 @@ func handleChipCopyOrCut(doc *richtext.Document, c *ui.Context, isCut bool) bool
 	}
 	plain := chipAwarePlainText(slice)
 	md := SerializeMarkdown(slice)
-	c.Clipboard().SetData(transfer.New(transfer.NewItem(
-		transfer.Bytes(transfer.Text, []byte(plain)),
-		transfer.Bytes(transfer.Markdown, []byte(md)),
-	)))
+	wroteCustom := false
+	if buildCopyData != nil {
+		if data, ok := buildCopyData(plain, md, selectedChipIDs(slice)); ok {
+			c.Clipboard().SetData(data)
+			wroteCustom = true
+		}
+	}
+	if !wroteCustom {
+		c.Clipboard().SetData(transfer.New(transfer.NewItem(
+			transfer.Bytes(transfer.Text, []byte(plain)),
+			transfer.Bytes(transfer.Markdown, []byte(md)),
+		)))
+	}
 	if isCut {
 		doc.Edit(func(e *richtext.Edit) {
 			e.ReplaceString(a, z, "", richtext.Attributes{})

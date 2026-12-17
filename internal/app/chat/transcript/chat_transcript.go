@@ -38,7 +38,7 @@ type transcriptRowCtx struct {
 	initialMsgIDs     map[int]bool
 	arriveTracker     *anim.UserBubbleArriveTracker
 	tailHandoff       *chatrun.HandoffState
-	chipCopyMap       map[ui.Element]map[int]string
+	chips             *transcriptChipRegistry
 	bumpWindow        func()
 }
 
@@ -71,7 +71,7 @@ func (a *view) bindTranscriptScrollAndMenu(
 	wrap, selectHost ui.Element, listEl *ui.ListElement[state.TranscriptItem, string], scrollSt *ui.ScrollState,
 	snapMemo *ui.Memo[transcriptSnap], resizeAnchor *anim.ResizeScrollAnchor,
 	userDragging, followReleasedSig *ui.Signal[bool], focusedFrom *ui.Signal[string], quoteTick *ui.Signal[uint64],
-	chipCopyMap map[ui.Element]map[int]string, readRed func() bool, readMsgs func() locales.Messages,
+	chips *transcriptChipRegistry, readRed func() bool, readMsgs func() locales.Messages,
 	bumpWindow func(), stopHoldTimer func(), setHoldTimer func(time.Duration),
 	setFollowAnim func(ui.Animation), sid, sessionKey string, bottomInset func() float32,
 ) {
@@ -111,9 +111,9 @@ func (a *view) bindTranscriptScrollAndMenu(
 		}
 	})
 	selectHost.CopyData(func(parts []ui.SelectedText) transfer.Data {
-		return display.CopyDataForSelection(parts, chipCopyMap)
+		return a.copyDataForTranscriptSelection(parts, chips, ui.Untrack(readMsgs))
 	}).ContextMenu(func(menu *ui.Menu) {
-		if selQuote := display.FormatSelectedTexts(selectHost.SelectedTexts(), chipCopyMap); selQuote != "" {
+		if selQuote := display.FormatSelectedTexts(selectHost.SelectedTexts(), chips.text); selQuote != "" {
 			menu.Item(ui.Untrack(readMsgs).ChatQuoteToComposer()).OnClick(func() {
 				a.addQuoteForPane(cp, selQuote, focusedFrom.Peek())
 				vp.SelQuote.Dismiss()
@@ -313,7 +313,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 	wrapSize := wrap.Size()
 	arriveTracker := anim.NewUserBubbleArriveTracker()
 	tailHandoff := chatrun.NewHandoffState()
-	chipCopyMap := map[ui.Element]map[int]string{}
+	chips := newTranscriptChipRegistry()
 	for _, msg := range view.Messages {
 		if msg != nil {
 			initialMsgIDs[msg.Id] = true
@@ -333,7 +333,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 			rowCtx := &transcriptRowCtx{
 				view: view, cp: cp, vp: vp, mdOpts: mdOpts, readSnap: snapMemo.Get, readCols: colMetrics.Get,
 				readHoveredTurn: hoveredTurn.Get, readFollow: followMemo.Get, lastReplyRevealed: lastReplyRevealed,
-				initialMsgIDs: initialMsgIDs, arriveTracker: arriveTracker, tailHandoff: tailHandoff, chipCopyMap: chipCopyMap, bumpWindow: bumpWindow,
+				initialMsgIDs: initialMsgIDs, arriveTracker: arriveTracker, tailHandoff: tailHandoff, chips: chips, bumpWindow: bumpWindow,
 			}
 			selectHost := ui.Box().Key(paneScopedKey(cp, "transcript-sel-"+sessionKey)).Style(s.Width(s.Fill), s.Height(s.Fill)).Selectable()
 			listItemsMemo := ui.NewMemoFunc(func() []state.TranscriptItem { return snapMemo.Get().listItems }, transcriptItemsEqual)
@@ -428,7 +428,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 			})
 			a.bindTranscriptScrollAndMenu(
 				c, view, cp, vp, wrap, selectHost, listEl, scrollSt, snapMemo, resizeAnchor,
-				userDragging, followReleasedSig, focusedFrom, quoteTick, chipCopyMap, readRed, readMsgs,
+				userDragging, followReleasedSig, focusedFrom, quoteTick, chips, readRed, readMsgs,
 				bumpWindow, stopHoldTimer, setHoldTimer, setFollowAnim, sid, sessionKey,
 				func() float32 { return transcriptScrollbarBottomInset(floatingComposer, dockHSig.Get()) },
 			)
@@ -436,7 +436,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 				return followReleasedSig.Peek() || vp.Returning || userDragging.Peek() || c.Now().Before(vp.HoldUntil) || vp.Slack > 0 || ui.Untrack(snapMemo.Get).hasLater
 			})
 			buildTranscriptEdgeFades(paneScopedKey(cp, "transcript"), listEl, scrollSt, floatingComposer, dockHSig)
-			a.buildSelectionQuoteHostFor(view, cp, selectHost, listEl, scrollSt, focusedRowRect, focusedFrom, quoteTick, chipCopyMap, pal)
+			a.buildSelectionQuoteHostFor(view, cp, selectHost, listEl, scrollSt, focusedRowRect, focusedFrom, quoteTick, chips.text, pal)
 			a.buildQuestionNavFor(view, cp, snapMemo.Get, listW.Get, scrollSt, bumpWindow,
 				func() float32 { return transcriptScrollbarBottomInset(floatingComposer, dockHSig.Get()) + 2 })
 			bottom := floatingDockBottom(floatingComposer, dockHSig, 12, 16)
@@ -460,7 +460,7 @@ func (a *view) renderTranscriptRow(rc *transcriptRowCtx, it state.TranscriptItem
 	lastReplyRevealed := rc.lastReplyRevealed
 	freshMount := it.Msg != nil && rc.initialMsgIDs[it.Msg.Id]
 	arriveTracker := rc.arriveTracker
-	chipCopyMap := rc.chipCopyMap
+	chips := rc.chips
 	bumpWindow := rc.bumpWindow
 
 	rowKey := it.Key
@@ -501,7 +501,7 @@ func (a *view) renderTranscriptRow(rc *transcriptRowCtx, it state.TranscriptItem
 				freshMount,
 				arriveTracker,
 				readBubbleW,
-				chipCopyMap,
+				chips.text, chips.media,
 			)
 		}
 	case state.ItemThinking:

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/chat/modelmenu"
@@ -19,6 +20,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/commands"
+	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
@@ -38,16 +40,17 @@ type ChromeHost struct {
 	SelectSettingsProvider      func(id string)
 }
 
-// MediaHost 封装输入框附件、剪贴板贴图、引文移除与补全数据源回调（8 字段）。
+// MediaHost 封装输入框附件、剪贴板图文复制与贴图、引文移除与补全数据源回调。
 type MediaHost struct {
-	AddAttachmentsFromDialog func(cp *pane.ChatPane)
-	TryPasteClipboardImage   func(cp *pane.ChatPane) bool
-	RemoveQuote              func(id string)
-	MediaThumbBitmapState    func(path string, maxSide int) (*ui.Bitmap, bool)
-	OpenFilePreview          func(path string)
-	CopyImageToClipboard     func(path string) error
-	CurrentScopeRoots        func() []string
-	EngineSlashCommands      func(agentID, cwd string) []commands.Entry
+	AddAttachmentsFromDialog  func(cp *pane.ChatPane)
+	TryPasteClipboardImage    func(cp *pane.ChatPane) bool
+	RemoveQuote               func(id string)
+	MediaThumbBitmapState     func(path string, maxSide int) (*ui.Bitmap, bool)
+	OpenFilePreview           func(path string)
+	CopyImageToClipboard      func(path string) error
+	BuildMessageClipboardData func(spoken string, images []llm.Content, fileRefs []llm.FileAttachment, rawText string, msgs locales.Messages) (transfer.Data, bool)
+	CurrentScopeRoots         func() []string
+	EngineSlashCommands       func(agentID, cwd string) []commands.Entry
 }
 
 // SessionSyncHost 封装输入框跨窗口草稿同步、会话跳转、计划模式与快捷键转发回调。
@@ -299,6 +302,11 @@ func ApplyCompletionInsert(text string, startRune, endRune int, baseInsert strin
 // AttachPendingAttachmentsFor 为指定 ChatPane 追加附件编号并在光标处落下内联芯片。
 func AttachPendingAttachmentsFor(a *state.App, h *Host, cp *pane.ChatPane, added []state.PendingAttachment, locale string) {
 	newView(a, h).attachPendingAttachmentsFor(cp, added, locale)
+}
+
+// InsertClipboardMessageFor 在指定 ChatPane 当前光标/选区处无损粘贴含图消息（同步续编图片序号、重映射占位符并落地内联芯片）。
+func InsertClipboardMessageFor(a *state.App, h *Host, cp *pane.ChatPane, text string, added []state.PendingAttachment, oldLabels []string, locale string) {
+	newView(a, h).insertClipboardMessageFor(cp, text, added, oldLabels, locale)
 }
 
 // OpenSentAttachmentTargetFor 执行指定会话已发消息内联附件芯片的左键打开或预览动作。

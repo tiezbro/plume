@@ -4,15 +4,20 @@ package composer
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/i18n"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
+	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/richinput"
 	"plume/internal/ui/tokens/icons"
@@ -149,6 +154,134 @@ func (a *view) attachPendingAttachmentsFor(cp *pane.ChatPane, added []state.Pend
 	draft.AttachmentChips.Version++
 	a.syncDraftCrossWindow(pc)
 	a.signals.Notify(kit.DomainComposer)
+}
+
+// insertClipboardMessageFor 将从剪贴板解码出的 Plume 图文消息插入目标窗格当前光标/选区：
+// 纯图片消息复用 attachPendingAttachmentsFor；图文混排按当前草稿剩余同门类序号续编并单趟重写占位符，避免与既有芯片重名碰撞。
+func (a *view) insertClipboardMessageFor(cp *pane.ChatPane, text string, added []state.PendingAttachment, oldLabels []string, locale string) {
+	if len(added) == 0 {
+		return
+	}
+	if strings.TrimSpace(text) == "" {
+		a.attachPendingAttachmentsFor(cp, added, locale)
+		return
+	}
+	pc := a.composerBinding(cp)
+	draft := pc.draft
+	if locale == "" {
+		locale = draft.AttachmentChips.LastLocale
+	}
+	if locale == "" {
+		locale = i18n.Locale()
+	}
+	m := locales.In(locale)
+	ensureAttachmentLabelsFor(draft.Attachments, m)
+
+	seen := make(map[kit.AttachmentKind]int, len(draft.Attachments)+len(added))
+	for _, att := range draft.Attachments {
+		seen[resolveAttachmentKind(att)]++
+	}
+	p := theme.Compute(false, theme.AccentBlue, 0)
+	newChips := make([]richinput.InlineChip, len(added))
+	if draft.AttachmentChips.Inserted == nil {
+		draft.AttachmentChips.Inserted = map[string]bool{}
+	}
+	for i := range added {
+		kind := resolveAttachmentKind(added[i])
+		added[i].Kind = kind
+		seen[kind]++
+		added[i].Label = kit.AttachmentDisplayName(added[i].Name, kind, seen[kind], m)
+		draft.Attachments = append(draft.Attachments, added[i])
+		draft.AttachmentChips.Inserted[added[i].Id] = true
+		ic, col := kit.AttachmentIconAndColor(added[i].Name, kind, p)
+		newChips[i] = richinput.InlineChip{ID: added[i].Id, Label: added[i].Label, Icon: ic, IconColor: col, Muted: added[i].Bodiless}
+	}
+	rewritten := rewritePastedChipPlaceholders(text, oldLabels, newChips)
+	_, fontSize, lineH := a.composerChipMetrics(0)
+	draft.ComposerField.InsertMarkdownWithChipsAtCaret(rewritten, newChips, 0, fontSize, lineH, &draft.Input)
+	draft.AttachmentChips.LastLocale = locale
+	draft.AttachmentChips.Version++
+	// 若本次粘贴覆盖了选区内原有芯片，立即对账卸载被覆盖附件并原地顺延编号。
+	a.reconcileAttachmentsFromEditorFor(locale, pc, 0)
+	a.syncDraftCrossWindow(pc)
+	a.signals.Notify(kit.DomainComposer)
+}
+
+func rewritePastedChipPlaceholders(text string, oldLabels []string, newChips []richinput.InlineChip) string {
+	oldChips := make([]richinput.InlineChip, 0, len(newChips))
+	for i, ch := range newChips {
+		lbl := ""
+		if i < len(oldLabels) {
+			lbl = strings.TrimSpace(oldLabels[i])
+		}
+		if lbl == "" {
+			lbl = ch.Label
+		}
+		if lbl != "" {
+			oldChips = append(oldChips, richinput.InlineChip{ID: strconv.Itoa(i), Label: lbl})
+		}
+	}
+	placed := make([]bool, len(newChips))
+	hits := richinput.ScanChipPlaceholders(text, oldChips)
+	var body strings.Builder
+	cursor := 0
+	for _, hit := range hits {
+		body.WriteString(text[cursor:hit.Start])
+		if idx, err := strconv.Atoi(hit.Chip.ID); err == nil && idx >= 0 && idx < len(newChips) {
+			body.WriteString(richinput.PlaceholderFor(newChips[idx].Label))
+			placed[idx] = true
+		} else {
+			body.WriteString(text[hit.Start:hit.End])
+		}
+		cursor = hit.End
+	}
+	body.WriteString(text[cursor:])
+	rewritten := body.String()
+
+	var missing strings.Builder
+	for i, ch := range newChips {
+		if placed[i] {
+			continue
+		}
+		missing.WriteString(richinput.PlaceholderFor(ch.Label))
+	}
+	if missing.Len() == 0 {
+		return rewritten
+	}
+	if rewritten == "" {
+		return missing.String()
+	}
+	firstRune, _ := utf8.DecodeRuneInString(rewritten)
+	if !unicode.IsSpace(firstRune) && firstRune != '【' {
+		missing.WriteByte(' ')
+	}
+	missing.WriteString(rewritten)
+	return missing.String()
+}
+
+func (a *view) buildComposerChipCopyDataFor(pc paneComposer, plain string, chipIDs []string, msgs locales.Messages) (transfer.Data, bool) {
+	if a.host.BuildMessageClipboardData == nil || len(chipIDs) == 0 {
+		return transfer.Data{}, false
+	}
+	var imgs []llm.Content
+	for _, id := range chipIDs {
+		att, ok := findAttachmentByID(pc.draft.Attachments, id)
+		if !ok || !att.IsImage || att.Loading || strings.TrimSpace(att.MediaPath) == "" {
+			continue
+		}
+		imgs = append(imgs, llm.Content{
+			Type:       "image",
+			MediaType:  att.MediaType,
+			Path:       att.MediaPath,
+			Name:       att.Name,
+			Label:      att.Label,
+			SourcePath: att.SourcePath,
+		})
+	}
+	if len(imgs) == 0 {
+		return transfer.Data{}, false
+	}
+	return a.host.BuildMessageClipboardData(plain, imgs, nil, "", msgs)
 }
 
 // reconcileAttachmentsFromEditorFor 仅在用户主动编辑目标窗格输入框时触发：

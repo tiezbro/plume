@@ -230,6 +230,39 @@ func (s *State) ReplaceMarkdownWithChips(md string, value *string, chips []Inlin
 	s.pruneDrawnChips()
 }
 
+// InsertMarkdownWithChipsAtCaret 在当前光标或选区处以单步可撤销编辑插入含原子内联芯片的 Markdown 片段，
+// 光标落于插入内容末尾并同步写回 value。
+func (s *State) InsertMarkdownWithChipsAtCaret(md string, chips []InlineChip, availW, fontSize, lineHeight float32, value *string) {
+	s.rememberChipMetrics(availW, fontSize, lineHeight)
+	doc := s.EnsureDoc()
+	if !s.initialized {
+		s.SyncExternalWithChips(value, chips, s.lastAvailW, s.lastFontSize, s.lastLineHeight)
+	}
+	parsed := s.parseMarkdownWithChips(md, chips, s.lastAvailW, s.lastFontSize, s.lastLineHeight)
+	t := doc.Text()
+	anchor, caret := doc.Selection()
+	start, end := min(anchor, caret), max(anchor, caret)
+	start = max(0, min(start, t.Len()))
+	end = max(start, min(end, t.Len()))
+	replaceAll := start == 0 && end == t.Len()
+	nextCaret := start + parsed.Len()
+	doc.Edit(func(e *richtext.Edit) {
+		e.Replace(start, end, parsed)
+		if replaceAll {
+			for pStart, para := range parsed.Paragraphs() {
+				targetStyle := para.Style
+				e.FormatParagraphs(pStart, pStart, func(ps *richtext.ParagraphStyle) {
+					*ps = targetStyle
+				})
+			}
+		}
+		e.Select(nextCaret, nextCaret)
+	})
+	doc.SetTypingAttributes(richtext.Attributes{})
+	s.writeBackMarkdown(value)
+	s.bumpChips()
+}
+
 func (s *State) rememberChipMetrics(availW, fontSize, lineHeight float32) {
 	if availW > 0 {
 		s.lastAvailW = availW

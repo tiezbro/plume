@@ -2,11 +2,7 @@
 package media
 
 import (
-	"bytes"
 	"errors"
-	"image"
-	"image/png"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,17 +38,9 @@ func (a *view) copyMediaImageToClipboard(cb ui.Clipboard, relPath string) error 
 	if err != nil {
 		return err
 	}
-	pngBytes := raw
-	if http.DetectContentType(raw) != "image/png" {
-		img, _, decErr := image.Decode(bytes.NewReader(raw))
-		if decErr != nil {
-			return decErr
-		}
-		var buf bytes.Buffer
-		if encErr := png.Encode(&buf, img); encErr != nil {
-			return encErr
-		}
-		pngBytes = buf.Bytes()
+	pngBytes, err := encodeImageBytesAsPNG(raw)
+	if err != nil {
+		return err
 	}
 	cb.SetData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, pngBytes))))
 	return nil

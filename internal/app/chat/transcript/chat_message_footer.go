@@ -549,7 +549,7 @@ func (a *view) copyMiniButtonWithTipFor(view *state.SessionView, cp *pane.ChatPa
 	if tipFn == nil {
 		tipFn = locales.ChatCopyMessageTooltip
 	}
-	btn, _ := kit.CopyIconButton(kit.CopyButtonSpec{
+	spec := kit.CopyButtonSpec{
 		Key:      paneScopedKey(cp, fmt.Sprintf("copy-%d", m.Id)),
 		Label:    ui.Untrack(readMsgs).CommonCopy(),
 		Tooltip:  ui.Untrack(tipFn),
@@ -558,6 +558,18 @@ func (a *view) copyMiniButtonWithTipFor(view *state.SessionView, cp *pane.ChatPa
 		Size:     30,
 		IconSize: 15,
 		Radius:   theme.Peek().RBtn,
-	})
+	}
+	if m != nil && m.Mine && len(m.Images) > 0 && a.host.Composer != nil && a.host.Composer.BuildMessageClipboardData != nil {
+		buildClipboardData := a.host.Composer.BuildMessageClipboardData
+		spec.OnWrite = func(fallbackText string) {
+			c := ui.Current()
+			if data, ok := buildClipboardData(fallbackText, m.Images, m.FileRefs, m.Text, ui.Untrack(readMsgs)); ok {
+				c.Clipboard().SetData(data)
+				return
+			}
+			c.WriteClipboard(fallbackText)
+		}
+	}
+	btn, _ := kit.CopyIconButton(spec)
 	btn.Label(locales.CommonCopy).Tooltip(tipFn)
 }

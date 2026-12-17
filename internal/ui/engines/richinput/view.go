@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 
@@ -47,6 +48,7 @@ type Options struct {
 	OnChipContextMenu func(id string, m *ui.Menu)
 	OnKey             func(key ui.Key, mods ui.Modifiers) bool
 	OnComposeChange   func(preedit string) // 可选 IME 预编辑文本变更回调（空串表示退出组合态）
+	BuildChipCopyData func(plain, markdown string, chipIDs []string) (transfer.Data, bool)
 	OnPasteImage      func() bool
 	OnSubmit          func(later bool)
 	Menu              func(m *ui.Menu)
@@ -315,7 +317,7 @@ func (v *richInputViewCtx) buildEditorOptions() richtext.EditorOptions {
 			return handleEditorKey(v.c, v.st, v.doc, v.value, v.composingSig, v.opts, v.currentAvailW, v.layout.fontSize, v.layout.lineHeight, v.syncDocToValue, k, mods)
 		},
 		OnCommand: func(name string) bool {
-			if (name == "copy" || name == "cut") && handleChipCopyOrCut(v.doc, v.c, name == "cut") {
+			if (name == "copy" || name == "cut") && handleChipCopyOrCut(v.doc, v.c, name == "cut", v.opts.BuildChipCopyData) {
 				v.syncDocToValue()
 				return true
 			}

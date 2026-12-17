@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 
@@ -501,7 +502,16 @@ func (a *view) buildComposerRichInput(p composerRichInputParams) {
 			}
 			return kit.MatchComposerCommandTokens(locales.In(ui.Untrack(c.Locale)), pc.ac.Commands, skillNames, paraIndex, style, text)
 		},
-		OnPasteImage: func() bool { return a.tryPasteClipboardImageFor(pc) },
+		BuildChipCopyData: func(plain, _ string, chipIDs []string) (transfer.Data, bool) {
+			return a.buildComposerChipCopyDataFor(pc, plain, chipIDs, locales.In(ui.Untrack(c.Locale)))
+		},
+		OnPasteImage: func() bool {
+			if a.tryPasteClipboardImageFor(pc) {
+				syncInputSig()
+				return true
+			}
+			return false
+		},
 		OnSubmit: func(later bool) {
 			a.submitComposerForPane(pc, currentView(), later && !pc.cp.Child.SteerMode)
 			syncInputSig()

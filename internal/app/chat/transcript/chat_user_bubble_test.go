@@ -24,7 +24,7 @@ func TestUserBubbleReusesChipsUntilLocaleChanges(t *testing.T) {
 	tester := ui.NewTester(func() {
 		newView(app, &Host{}).buildUserBubbleFor(session, pane, message,
 			func() bool { return true }, func() bool { return false }, false, nil,
-			func() float32 { return 520 }, chips)
+			func() float32 { return 520 }, chips, nil)
 	}, 640, 320)
 	defer tester.Close()
 	tester.SetLocale("zh-Hans")
