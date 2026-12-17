@@ -82,6 +82,15 @@ func TestMagpieBidirectionalEditingWritesCredentialsOnly(t *testing.T) {
 	if _, ok := tester.Find(m.SettingsModelsSetupDisclosure()); ok {
 		t.Fatalf("Magpie 双向编辑页不应再渲染插件目录与连接说明，texts=%v", tester.Texts())
 	}
+	for _, unwanted := range []string{
+		m.ProviderSummary(llm.APIFormatLabel(llm.APIAnthropicMessages), 1),
+		m.SettingsModelsConnected(1),
+		m.SettingsModelsDisconnected(),
+	} {
+		if _, ok := tester.Find(unwanted); ok {
+			t.Fatalf("Magpie 标题栏不应再渲染冗余摘要或连接徽章 %q，texts=%v", unwanted, tester.Texts())
+		}
+	}
 
 	// 2. 通过 UI 切换 API 格式为 Chat Completions，验证写回 credentials.json 且保留未知键。
 	if err := tester.Click("Chat Completions"); err != nil {

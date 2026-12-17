@@ -83,6 +83,11 @@ func TestP7TestElapsedTickNoDomainSettingsBroadcastAndRenameKeepsFocus(t *testin
 	}, 1024, 860)
 	tester.Frame()
 
+	// 标题栏仅保留供应商名称，不再在名称下方重复展示 API 格式与模型数量摘要。
+	if summary := m.ProviderSummary(llm.APIFormatLabel(llm.APIOpenAIChat), 1); tester.HasText(summary) {
+		t.Fatalf("常规供应商标题栏不应渲染冗余摘要 %q，texts=%v", summary, tester.Texts())
+	}
+
 	// 1. 点击供应商标题重命名按钮进入重命名输入态并确认聚焦。
 	if err := tester.Click(m.ProviderRename()); err != nil {
 		t.Fatalf("点击供应商标题重命名按钮失败：%v", err)

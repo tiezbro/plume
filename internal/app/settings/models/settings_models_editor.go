@@ -130,7 +130,6 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 	st := &a.settings.SettingsModels
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	initProv := a.findDisplayProvider(providerID)
 	if initProv == nil {
 		return
@@ -165,7 +164,7 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 			buildProviderAvatar(ak.name, 36, !ak.enabled)
 		})
 
-		ui.Column().Style(s.Grow(1), s.Basis(160), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(theme.Space2)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Basis(160), s.MinWidth(0), s.MaxWidth(s.Percent(100))).Children(func() {
 			ui.Show(renamingMemo, func() {
 				nameSig := ui.NewSignal(st.DraftName)
 				commit := func() {
@@ -236,13 +235,6 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 					})
 				})
 			})
-			ui.Text(func() string {
-				_ = a.signals.Watch(kit.DomainSettings)
-				if cur := a.findDisplayProvider(providerID); cur != nil {
-					return m.ProviderSummary(llm.APIFormatLabel(cur.API), len(cur.Models))
-				}
-				return ""
-			}).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.SingleLine(true))
 		})
 
 		kit.SettingsSwitch("provider-enable-"+providerID, m.ProviderEnable(), enabledSig, func(on bool) {

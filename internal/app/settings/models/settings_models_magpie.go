@@ -10,23 +10,15 @@ import (
 
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state/kit"
-	"plume/internal/core/llm"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
-	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
-
-type magpieBadgeKey struct {
-	errText   string
-	connected bool
-	count     int
-}
 
 func (a *view) buildMagpieManagedEditor(m locales.Messages) {
 	st := &a.settings.SettingsModels
@@ -108,7 +100,6 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 	provID := setproviders.MagpieVirtualProviderID
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	enabledSig := ui.NewSignal(a.gateway.IsEnabled())
 	firstSync := true
 	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
@@ -143,7 +134,7 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 		}, func(ak providerAvatarKey) {
 			buildProviderAvatar(ak.name, 36, !ak.enabled)
 		})
-		ui.Column().Style(s.Grow(1), s.Basis(160), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(theme.Space2)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Basis(160), s.MinWidth(0), s.MaxWidth(s.Percent(100))).Children(func() {
 			if a.gateway.Connected {
 				ui.Show(renamingMemo, func() {
 					nameSig := ui.NewSignal(st.DraftName)
@@ -208,13 +199,6 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 					return curName()
 				}).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
 			}
-			ui.Text(func() string {
-				_ = a.signals.Watch(kit.DomainSettings)
-				if cur := a.findDisplayProvider(provID); cur != nil {
-					return m.ProviderSummary(llm.APIFormatLabel(cur.API), len(cur.Models))
-				}
-				return ""
-			}).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.SingleLine(true))
 		})
 
 		if a.gateway.Connected {
@@ -235,23 +219,5 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 				},
 			})
 		}
-		ui.DynamicOn(func() magpieBadgeKey {
-			_ = a.signals.Watch(kit.DomainSettings)
-			return magpieBadgeKey{errText: *a.gatewayError, connected: a.gateway.Connected, count: len(a.gateway.Models)}
-		}, func(bk magpieBadgeKey) {
-			badgeText, tone := m.SettingsModelsDisconnected(), display.BadgeNeutral
-			if bk.errText != "" {
-				badgeText, tone = m.SettingsModelsConfigError(), display.BadgeDanger
-			} else if bk.connected {
-				badgeText, tone = m.SettingsModelsConnected(bk.count), display.BadgeSuccess
-			}
-			display.Badge(display.BadgeSpec{
-				Text:     func() string { return badgeText },
-				Tone:     tone,
-				Dot:      true,
-				Outlined: true,
-				FontSize: theme.FontCaption,
-			})
-		})
 	})
 }
