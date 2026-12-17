@@ -51,18 +51,22 @@ type browserSettingsState struct {
 	lifeCancel context.CancelFunc
 
 	// 主线程独占状态（严禁加锁）。
-	disposed        bool
-	reqGen          uint64
-	bookmarksGen    uint64
-	bookmarksVer    uint64
-	profilesChecked bool
-	customFocused   bool
-	customDirty     bool
-	settings        pluginapi.BrowserSettingsView
-	bookmarks       []browserBookmark
-	engineAnchor    ui.Element
-	zoomAnchor      ui.Element
-	profileAnchor   ui.Element
+	disposed                 bool
+	reqGen                   uint64
+	bookmarksGen             uint64
+	bookmarksVer             uint64
+	fdaGuideGen              uint64
+	fdaGuideActive           bool
+	pendingAutoFDAGuide      bool
+	pendingFDABaselineSyncAt int64
+	profilesChecked          bool
+	customFocused            bool
+	customDirty              bool
+	settings                 pluginapi.BrowserSettingsView
+	bookmarks                []browserBookmark
+	engineAnchor             ui.Element
+	zoomAnchor               ui.Element
+	profileAnchor            ui.Element
 
 	revSig              *ui.Signal[uint64]
 	defaultOpenSig      *ui.Signal[bool]
@@ -255,7 +259,45 @@ func (st *browserSettingsState) applyAuthoritative(next pluginapi.BrowserSetting
 	if !st.customFocused && !st.customDirty && st.customDraftSig.Peek() != norm.CustomSearchURL {
 		st.customDraftSig.Set(norm.CustomSearchURL)
 	}
+	shouldOpenFDAGuide := st.consumePendingAutoFDAGuide(norm)
 	st.bumpRev()
+	if shouldOpenFDAGuide {
+		st.openFDAGuideIfIdle()
+	}
+}
+
+func (st *browserSettingsState) currentChromeLastSyncAt() int64 {
+	if st.settings.ChromeSyncStatus == nil {
+		return 0
+	}
+	return st.settings.ChromeSyncStatus.LastSyncAtUnix
+}
+
+func (st *browserSettingsState) armAutoFDAGuide() {
+	st.pendingAutoFDAGuide = true
+	st.pendingFDABaselineSyncAt = st.currentChromeLastSyncAt()
+}
+
+func (st *browserSettingsState) consumePendingAutoFDAGuide(norm pluginapi.BrowserSettingsView) bool {
+	if !st.pendingAutoFDAGuide {
+		return false
+	}
+	if !norm.ChromeCookieSync || !norm.ChromeSyncConfirmed {
+		st.pendingAutoFDAGuide = false
+		return false
+	}
+	status := norm.ChromeSyncStatus
+	if status == nil {
+		return false
+	}
+	if status.NeedsFDA {
+		st.pendingAutoFDAGuide = false
+		return true
+	}
+	if status.Paused || status.LastSyncAtUnix > st.pendingFDABaselineSyncAt {
+		st.pendingAutoFDAGuide = false
+	}
+	return false
 }
 
 func (st *browserSettingsState) setEngineMenuOpen(open bool) {

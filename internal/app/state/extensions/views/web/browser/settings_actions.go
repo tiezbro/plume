@@ -4,9 +4,11 @@ package browser
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/plugins/permissionflow"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -14,6 +16,31 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/feedback"
 )
+
+type fdaGuideFunc func(context.Context, permissionflow.Permission, permissionflow.GuideOptions) (permissionflow.Status, error)
+
+var fdaGuideRunner atomic.Pointer[fdaGuideFunc]
+
+func loadFDAGuideRunner() fdaGuideFunc {
+	if fn := fdaGuideRunner.Load(); fn != nil && *fn != nil {
+		return *fn
+	}
+	return permissionflow.Guide
+}
+
+func setFDAGuideRunnerForTest(fn fdaGuideFunc) fdaGuideFunc {
+	var prev fdaGuideFunc
+	if cur := fdaGuideRunner.Load(); cur != nil {
+		prev = *cur
+	}
+	if fn == nil {
+		fdaGuideRunner.Store(nil)
+		return prev
+	}
+	cp := fn
+	fdaGuideRunner.Store(&cp)
+	return prev
+}
 
 func (st *browserSettingsState) callSettingsRPC(
 	req pluginapi.WebBrowserSettingsRequest,
@@ -330,10 +357,13 @@ func (st *browserSettingsState) confirmEnableChromeSync() {
 		st.setNotice(feedback.NoticeDanger, err.Error())
 		return
 	}
+	// 开启同步后宿主异步探测 Chrome 目录权限，这里登记一次性意向，仅在首次探测返回 NeedsFDA 时自动拉起授权引导。
+	st.armAutoFDAGuide()
 	next := st.settings
 	next.ChromeCookieSync = true
 	next.ChromeSyncConfirmed = true
 	st.updateSettings(next, tok, func(saveErr error) {
+		st.pendingAutoFDAGuide = false
 		st.chromeSyncSig.Set(false)
 		st.setNotice(feedback.NoticeDanger, saveErr.Error())
 	})
@@ -341,6 +371,7 @@ func (st *browserSettingsState) confirmEnableChromeSync() {
 
 func (st *browserSettingsState) disableChromeSync() {
 	st.syncConfirmOpenSig.Set(false)
+	st.pendingAutoFDAGuide = false
 	next := st.settings
 	next.ChromeCookieSync = false
 	next.ChromeSyncConfirmed = false
@@ -348,10 +379,19 @@ func (st *browserSettingsState) disableChromeSync() {
 }
 
 func (st *browserSettingsState) syncChromeNow() {
+	st.runChromeSync(true)
+}
+
+func (st *browserSettingsState) syncChromeAfterGuide() {
+	st.runChromeSync(false)
+}
+
+func (st *browserSettingsState) runChromeSync(guideOnFDA bool) {
 	if !st.settings.ChromeSyncConfirmed {
 		st.setSyncConfirmOpen(true)
 		return
 	}
+	st.pendingAutoFDAGuide = false
 	tok, err := st.issueRequiredGesture("sync_chrome")
 	if err != nil {
 		st.setNotice(feedback.NoticeDanger, err.Error())
@@ -363,10 +403,62 @@ func (st *browserSettingsState) syncChromeNow() {
 		GestureToken: tok,
 	}, func(got pluginapi.BrowserSettingsView) {
 		st.applyAuthoritative(got)
+		if len(st.settings.ChromeProfiles) == 0 && st.chromeSyncSupported() {
+			st.loadProfiles(false)
+		}
 	}, func(syncErr error) {
-		st.setNotice(feedback.NoticeWarning, syncErr.Error())
-		st.loadSettings(false)
+		st.handleChromeSyncError(syncErr, guideOnFDA)
 	})
+}
+
+func (st *browserSettingsState) handleChromeSyncError(syncErr error, guideOnFDA bool) {
+	if isChromeSyncFDAError(syncErr) {
+		st.applyChromeSyncFDAFailure(guideOnFDA)
+		st.loadSettings(false)
+		return
+	}
+	st.callSettingsRPC(pluginapi.WebBrowserSettingsRequest{Op: "get"}, func(got pluginapi.BrowserSettingsView) {
+		st.applyAuthoritative(got)
+		if got.ChromeSyncStatus != nil && got.ChromeSyncStatus.NeedsFDA {
+			st.applyChromeSyncFDAFailure(guideOnFDA)
+			return
+		}
+		st.setNotice(feedback.NoticeWarning, formatChromeSyncErrorNotice(syncErr))
+	}, func(_ error) {
+		st.setNotice(feedback.NoticeWarning, formatChromeSyncErrorNotice(syncErr))
+	})
+}
+
+func (st *browserSettingsState) applyChromeSyncFDAFailure(guideOnFDA bool) {
+	if guideOnFDA {
+		st.clearNotice()
+		st.openFDAGuide()
+		return
+	}
+	st.setNotice(feedback.NoticeWarning, locales.BrowserSettingsChromePaused())
+}
+
+func isChromeSyncFDAError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "full disk access")
+}
+
+func formatChromeSyncErrorNotice(err error) string {
+	if err == nil {
+		return ""
+	}
+	lower := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(lower, "full disk access"):
+		return locales.BrowserSettingsChromeFdaNeeded()
+	case strings.Contains(lower, "only supported on macos"):
+		return locales.BrowserSettingsChromeSyncUnsupported()
+	default:
+		// 同步失败时后端错误会携带 permission_denied / webhost 等内部协议前缀，界面统一收敛为本地化暂停提示。
+		return locales.BrowserSettingsChromePaused()
+	}
 }
 
 func (st *browserSettingsState) confirmClearSiteData() {
@@ -389,21 +481,51 @@ func (st *browserSettingsState) confirmClearSiteData() {
 }
 
 func (st *browserSettingsState) openFDAGuide() {
+	st.startFDAGuide(true)
+}
+
+func (st *browserSettingsState) openFDAGuideIfIdle() {
+	st.startFDAGuide(false)
+}
+
+func (st *browserSettingsState) startFDAGuide(force bool) {
 	if st.disposed {
 		return
 	}
+	if !force && st.fdaGuideActive {
+		return
+	}
+	st.pendingAutoFDAGuide = false
+	st.fdaGuideGen++
+	gen := st.fdaGuideGen
 	runCtx := st.lifeCtx
 	uiCtx := st.uiCtx
+	st.fdaGuideActive = uiCtx != nil
+	guideFn := loadFDAGuideRunner()
 	// 因为 permissionflow.Guide 会阻塞等待系统授权界面返回，所以必须放后台协程并经 uiCtx.Post 回传主线程。
 	go func() {
-		if _, err := permissionflow.Guide(runCtx, permissionflow.FullDiskAccess, permissionflow.GuideOptions{}); err != nil && runCtx.Err() == nil {
-			if uiCtx != nil {
-				uiCtx.Post(func() {
-					if !st.disposed {
-						st.setNotice(feedback.NoticeWarning, locales.BrowserSettingsChromePaused())
-					}
-				})
-			}
+		status, err := guideFn(runCtx, permissionflow.FullDiskAccess, permissionflow.GuideOptions{Name: "Plume"})
+		if uiCtx != nil {
+			uiCtx.Post(func() {
+				st.finishFDAGuide(gen, status, err)
+			})
 		}
 	}()
+}
+
+func (st *browserSettingsState) finishFDAGuide(gen uint64, status permissionflow.Status, err error) {
+	if st.disposed || gen != st.fdaGuideGen {
+		return
+	}
+	st.fdaGuideActive = false
+	if err != nil {
+		if st.lifeCtx.Err() == nil {
+			st.setNotice(feedback.NoticeWarning, locales.BrowserSettingsChromePaused())
+		}
+		return
+	}
+	if status == permissionflow.Granted && st.settings.ChromeCookieSync && st.settings.ChromeSyncConfirmed {
+		// 因为用户刚刚完成完全磁盘访问权限授权，所以自动触发一次重试同步；若仍缺权限则不再循环拉起引导。
+		st.syncChromeAfterGuide()
+	}
 }
