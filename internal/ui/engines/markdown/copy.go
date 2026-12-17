@@ -206,7 +206,8 @@ func (st *viewState) srcAt(inf elemInfo, r int, end bool) int {
 
 func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
 	if len(parts) == 0 {
-		return st.doc.Source()
+		src := st.doc.Source()
+		return st.hardBreaks(src, 0, len(src))
 	}
 	runs := st.runs(parts)
 	if len(runs) == 1 && runs[0].st == st {
@@ -223,4 +224,45 @@ func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
 		b.WriteString(r.st.copyMarkdown(parts[r.from:r.to]))
 	}
 	return b.String()
+}
+
+// hardBreaks 在 HardBreaks 开启时将选区 [a, b) 内段落、标题与表格单元格中的软换行转为硬换行（\\\n），
+// 确保复制为 Markdown 粘贴到外部渲染器时保留界面所见的换行效果。
+func (st *viewState) hardBreaks(src string, a, b int) string {
+	if !st.o.HardBreaks || b <= a {
+		return src[a:b]
+	}
+	var at []int
+	for i := range st.doc.Len() {
+		blk := st.doc.Block(i)
+		switch blk.Kind {
+		case parser.Paragraph, parser.Heading, parser.TableCell:
+		default:
+			continue
+		}
+		if blk.End < a || blk.Start > b {
+			continue
+		}
+		for _, inl := range st.doc.Inlines(i) {
+			if inl.Kind == parser.SoftBreak && inl.Start >= a && inl.Start < b {
+				at = append(at, inl.Start)
+			}
+		}
+	}
+	if len(at) == 0 {
+		return src[a:b]
+	}
+	var out strings.Builder
+	prev := a
+	for _, o := range at {
+		out.WriteString(src[prev:o])
+		out.WriteString("\\\n")
+		if o+1 < b && src[o] == '\r' && src[o+1] == '\n' {
+			prev = o + 2
+		} else {
+			prev = o + 1
+		}
+	}
+	out.WriteString(src[prev:b])
+	return out.String()
 }

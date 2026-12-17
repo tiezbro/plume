@@ -39,9 +39,17 @@ func (st *viewState) syncList(r *blockRow, j, listDepth int, base spanStyle) {
 		item.alpha.Set(a)
 		item.number.Set(n)
 		item.task.Set(ib.Task)
-		item.line = lineAt(d.Source(), ib.Start)
 		if ib.Task != parser.NoTask {
-			item.label.Set(st.taskName(k))
+			// 任务项无障碍标签按首段修订号与终点缓存，避免流式每帧重复解析行内节点。
+			rev, end := uint32(0), 0
+			if k+1 < ib.Next && d.Block(k+1).Kind == parser.Paragraph {
+				d.Inlines(k + 1)
+				rev, end = d.Block(k+1).Revision(), d.Block(k+1).End
+			}
+			if rev != item.taskRev || end != item.taskEnd {
+				item.taskRev, item.taskEnd = rev, end
+				item.label.Set(st.taskName(k))
+			}
 		}
 		itemBase := base
 		if ib.Task == parser.Checked {
@@ -121,19 +129,44 @@ func (st *viewState) marker(list, item *blockRow, ordered bool, marker byte, dep
 					)
 				}))
 			default:
-				bullets := [...]string{"•", "◦", "▪"}
-				ui.Text(bullets[min(depth, 2)]).Style(style.Dynamic(func() style.Attr {
-					st.watchTheme()
-					return style.Of(
-						style.TextColor(st.th.Muted),
-						style.Width(st.th.Em(st.th.ListIndent)-st.th.Em(0.5)),
-						style.TextAlign(style.Center),
-						style.FontFeatures("tnum"),
-					)
-				}))
+				st.bullet(depth)
 			}
 		})
 	})
+}
+
+// bullet 直接用单个几何 Box 替代字体自带的 •/◦/▪ 字符绘制无序列表标记，
+// 避免不同字体字形偏小或基线偏移，按嵌套层级依次渲染实心圆、空心圆与圆角方块。
+func (st *viewState) bullet(depth int) {
+	level := min(depth, 2)
+	ui.Box().Style(style.Dynamic(func() style.Attr {
+		st.watchTheme()
+		d := max(float32(3.5), st.th.Em(0.30))
+		size := d
+		if level >= 2 {
+			size = max(float32(3.2), d*0.86)
+		}
+		lineH := st.th.FontSize * st.th.LineHeight
+		slotW := max(size, st.th.Em(st.th.ListIndent-0.5))
+		top := max(float32(0), (lineH-size)/2)
+		left := max(float32(0), (slotW-size)/2)
+		base := style.Of(
+			style.Width(size),
+			style.Height(size),
+			style.Margin(top, 0, top, left),
+			style.NoShrink(true),
+		)
+		switch level {
+		case 0:
+			return style.Of(base, style.Radius(size/2), style.Background(st.th.Muted))
+		case 1:
+			stroke := max(float32(1.0), size*0.24)
+			return style.Of(base, style.Radius(size/2), style.BorderWidth(stroke), style.BorderColor(st.th.Muted))
+		default:
+			rad := max(float32(0.75), size*0.2)
+			return style.Of(base, style.Radius(rad), style.Background(st.th.Muted))
+		}
+	}))
 }
 
 func (st *viewState) checkBox(item *blockRow) {
@@ -176,7 +209,9 @@ func (st *viewState) checkBox(item *blockRow) {
 		})
 		ui.Watch(checked, func(bool, bool) { cb.Repaint() })
 		if onTask := st.o.OnTask; onTask != nil {
-			cb.Style(style.Cursor(theme.ControlCursor())).Focusable().OnClick(func() { onTask(item.line, item.task.Peek() != parser.Checked) })
+			cb.Style(style.Cursor(theme.ControlCursor())).Focusable().OnClick(func() {
+				onTask(lineAt(st.doc.Source(), item.key.start), item.task.Peek() != parser.Checked)
+			})
 		} else {
 			cb.ReadOnly(true)
 		}

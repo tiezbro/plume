@@ -31,9 +31,11 @@ type tableCellOverlayStyle struct {
 
 type blockRow struct {
 	key                                         blockKey
-	i, pass, end, line, mergedEnd               int
+	i, pass, end, mergedEnd                     int
 	top, alpha, width                           *ui.Signal[float32]
 	rev                                         uint32
+	taskRev                                     uint32
+	taskEnd                                     int
 	imageRev, linkIconRev, resolveRev, themeRev uint64
 	resolveScope                                string
 	base                                        spanStyle
@@ -99,14 +101,18 @@ func (st *viewState) update(text string, streaming bool) {
 		st.initialShown = 0
 	}
 	shown, revealing := st.reveal.Step(text, streaming, st.o.Reveal)
+	edited := st.reveal.LastEdited()
 	activeStream := streaming || revealing
 	st.doc.SetStreaming(activeStream)
 
 	rawShown := text[:shown]
+	prevRawLen := len(st.lastRaw)
+	// 因为 Step 已比较过一次 text 与前次已展示前缀，未编辑且展示字节数不变时可直接判定原样未变。
+	sameRaw := !edited && len(rawShown) == prevRawLen && (len(rawShown) == 0 || st.pass > 0)
 	display, visibleEnd := rawShown, shown
 	repairTail := activeStream && st.o.Reveal != nil && st.o.Reveal.CompleteTail
 	if repairTail {
-		if st.tailCached && rawShown == st.lastRaw {
+		if st.tailCached && sameRaw {
 			display, visibleEnd = st.doc.Source(), st.tailEnd
 		} else {
 			display, visibleEnd = completeStreamTail(rawShown)
@@ -116,7 +122,7 @@ func (st *viewState) update(text string, streaming bool) {
 	if st.o.Reveal != nil && st.o.Reveal.CompleteTail {
 		st.reveal.MarkVisible(now, visibleEnd, activeStream, st.o.Reveal)
 	}
-	if !strings.HasPrefix(rawShown, st.lastRaw) {
+	if edited || len(rawShown) < prevRawLen {
 		if rawShown == "" || st.lastRaw == "" || rawShown[0] != st.lastRaw[0] {
 			st.gen++
 		}
@@ -124,11 +130,29 @@ func (st *viewState) update(text string, streaming bool) {
 			st.anchor = ui.Untrack(st.o.Anchor)
 		}
 	}
+	old := st.doc.Source()
 	st.lastRaw = rawShown
-	if display != st.doc.Source() {
+	// 纯追加且前后两帧均未启用尾语法改写时直接走 doc.Append，省去每帧 O(N) 全前缀字节比对；
+	// 首次静态加载（非流式且旧文档为空）保留 doc.Set 避免多余底层缓冲拷贝。
+	switch {
+	case sameRaw && repairTail == st.lastTailModified:
+	case !repairTail && !st.lastTailModified && !edited && len(old) == prevRawLen && len(display) >= len(old):
+		if len(display) > len(old) {
+			if len(old) == 0 && !activeStream {
+				st.doc.Set(display)
+			} else {
+				st.doc.Append(display[len(old):])
+			}
+			st.docVersion++
+		}
+	case len(display) > len(old) && strings.HasPrefix(display, old):
+		st.doc.Append(display[len(old):])
+		st.docVersion++
+	case display != old:
 		st.doc.Set(display)
 		st.docVersion++
 	}
+	st.lastTailModified = repairTail
 	if st.o.Reveal != nil && st.o.Reveal.StreamEffect != nil {
 		reduced := st.c.Preferences().ReduceMotion
 		darkMix := textColorDarkMix(st.th.Text)

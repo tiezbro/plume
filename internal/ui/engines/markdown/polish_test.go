@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"image"
 	"math"
 	"strings"
 	"testing"
@@ -437,12 +438,68 @@ func TestNestedListMarkers(t *testing.T) {
 		"   2. o1-b",
 		"2. o0-2",
 	}, "\n")
-	tt := ui.NewTester(func() { View(src, nil) }, 600, 800)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Background(style.RGB(255, 255, 255)), style.Grow(1)).Children(func() {
+			View(src, nil)
+		})
+	}, 600, 800)
+	tt.SetScale(2)
+	tt.Frame()
 	texts := tt.Texts()
-	for _, want := range []string{"•", "◦", "▪", "1.", "2.", "a.", "b.", "i.", "ii.", "iii.", "iv."} {
+	for _, want := range []string{"1.", "2.", "a.", "b.", "i.", "ii.", "iii.", "iv."} {
 		if !tt.HasText(want) {
-			t.Errorf("missing list marker %q in %q", want, texts)
+			t.Errorf("missing ordered list marker %q in %q", want, texts)
 		}
+	}
+	for _, legacy := range []string{"•", "◦", "▪"} {
+		if tt.HasText(legacy) {
+			t.Errorf("unordered marker should render as vector geometry instead of glyph %q", legacy)
+		}
+	}
+	img := tt.Image()
+	measureBullet := func(label string) (w, h int, centerDark bool) {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing list item %q", label)
+		}
+		const scale = 2
+		b := img.Bounds()
+		x0 := max(b.Min.X, int(r.X*scale)-48)
+		x1 := max(x0, int(r.X*scale)-4)
+		y0 := max(b.Min.Y, int(r.Y*scale))
+		y1 := min(b.Max.Y, int((r.Y+r.H)*scale))
+		isInk := func(x, y int) bool {
+			cr, cg, cb, _ := img.At(x, y).RGBA()
+			return cr>>8 < 235 || cg>>8 < 235 || cb>>8 < 235
+		}
+		minX, maxX := x1, x0-1
+		minY, maxY := y1, y0-1
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if isInk(x, y) {
+					minX, maxX = min(minX, x), max(maxX, x)
+					minY, maxY = min(minY, y), max(maxY, y)
+				}
+			}
+		}
+		if maxX < minX || maxY < minY {
+			t.Fatalf("no geometric bullet rendered to the left of %q (scan=%v)", label, image.Rect(x0, y0, x1, y1))
+		}
+		return maxX - minX + 1, maxY - minY + 1, isInk((minX+maxX)/2, (minY+maxY)/2)
+	}
+	w0, h0, solid0 := measureBullet("u0")
+	if w0 < 7 || h0 < 7 || !solid0 {
+		t.Errorf("depth-0 bullet should be solid disc >=7px@2x, got %dx%d solid=%v", w0, h0, solid0)
+	}
+	w1, h1, solid1 := measureBullet("u1")
+	if w1 < 7 || h1 < 7 || solid1 {
+		t.Errorf("depth-1 bullet should be hollow circle >=7px@2x, got %dx%d solid=%v", w1, h1, solid1)
+	}
+	w2, h2, solid2 := measureBullet("u2")
+	w3, h3, solid3 := measureBullet("u3")
+	if w2 < 6 || h2 < 6 || !solid2 || !solid3 || math.Abs(float64(w2-w3)) > 1 || math.Abs(float64(h2-h3)) > 1 {
+		t.Errorf("depth-2/3 bullets should be matching solid squares >=6px@2x, got d2=%dx%d(%v) d3=%dx%d(%v)",
+			w2, h2, solid2, w3, h3, solid3)
 	}
 	assertCleanTester(t, tt)
 

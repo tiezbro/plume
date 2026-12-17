@@ -95,7 +95,7 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 	if b < a {
 		a, b = b, a
 	}
-	body := d.Source()[a:b]
+	body := st.hardBreaks(d.Source(), a, b)
 	prefix := st.openAt(fi.block, a)
 	suffix := st.closeAt(li.block, b)
 	var lead, trail string

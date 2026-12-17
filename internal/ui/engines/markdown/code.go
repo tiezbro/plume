@@ -17,9 +17,18 @@ import (
 // 回调在代码块挂载时仅运行一次；请在绑定中读取 Code()、Open()、LineCount() 跟踪流式变化。
 type CodeBlockView struct {
 	Language, Info string
-	st             *viewState
-	r              *blockRow
-	cs             *codeState
+	// TabSize 指定代码块中制表符的列宽（<= 0 时默认 4 列），可在 CodeBlock / Code 钩子构建正文前设置。
+	TabSize float32
+	st      *viewState
+	r       *blockRow
+	cs      *codeState
+}
+
+func (b *CodeBlockView) tabSize() float32 {
+	if b.TabSize > 0 {
+		return b.TabSize
+	}
+	return 4
 }
 
 // Code 返回代码块全部文本（行尾带换行符）；在绑定中调用会自动订阅流式变更。
@@ -376,7 +385,7 @@ func (b *CodeBlockView) bodyEdges(fontSize, padTop, padRight, padBottom, padLeft
 		th := &st.th
 		base := style.Of(
 			style.Font(th.CodeFont), style.FontSize(fontSize),
-			style.LineHeight(th.CodeLineHeight), style.LetterSpacing(0), style.TabSize(4),
+			style.LineHeight(th.CodeLineHeight), style.LetterSpacing(0), style.TabSize(b.tabSize()),
 		)
 		if stretch {
 			return style.Of(base, style.AlignSelf(style.Stretch))

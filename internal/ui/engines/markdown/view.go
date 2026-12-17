@@ -210,37 +210,37 @@ type viewInput struct {
 }
 
 type viewState struct {
-	c                                *ui.Context
-	o                                *Options
-	doc                              *parser.Document
-	ext                              parser.Extensions
-	th                               Theme
-	gen, pass, tailEnd, initialShown int
-	docVersion, notesVersion         uint64
-	reveal                           revealState
-	lastRaw, anchor                  string
-	lastAnchor                       string
-	tailCached, ticking              bool
-	sb                               spanBuilder
-	fade                             func(src int) float32
-	streamEffect                     func(src int, base style.Color, fontSize float32) syntax.StreamSpanEffect
-	streamOverlayActive              bool
-	streamOverlayCfg                 syntax.StreamTextConfig
-	streamOverlayDark                float32
-	notes                            map[string]int
-	root, footnotes, cur             *blockRow
-	revealed                         *ui.Signal[bool]
-	tick, synced                     *ui.Signal[int]
-	imgTick, themeTick               *ui.Signal[uint64]
-	themeRev                         uint64
-	stopTick                         func()
-	elems                            map[uint64]elemNote
-	nested                           []*nestedView
-	texts                            []textRow
-	lastResolveRev                   uint64
-	lastResolveScope                 string
-	lastResolvers                    uint8
-	lastLinkIconRev, lastImageRev    uint64
+	c                                     *ui.Context
+	o                                     *Options
+	doc                                   *parser.Document
+	ext                                   parser.Extensions
+	th                                    Theme
+	gen, pass, tailEnd, initialShown      int
+	docVersion, notesVersion              uint64
+	reveal                                revealState
+	lastRaw, anchor                       string
+	lastAnchor                            string
+	tailCached, lastTailModified, ticking bool
+	sb                                    spanBuilder
+	fade                                  func(src int) float32
+	streamEffect                          func(src int, base style.Color, fontSize float32) syntax.StreamSpanEffect
+	streamOverlayActive                   bool
+	streamOverlayCfg                      syntax.StreamTextConfig
+	streamOverlayDark                     float32
+	notes                                 map[string]int
+	root, footnotes, cur                  *blockRow
+	revealed                              *ui.Signal[bool]
+	tick, synced                          *ui.Signal[int]
+	imgTick, themeTick                    *ui.Signal[uint64]
+	themeRev                              uint64
+	stopTick                              func()
+	elems                                 map[uint64]elemNote
+	nested                                []*nestedView
+	texts                                 []textRow
+	lastResolveRev                        uint64
+	lastResolveScope                      string
+	lastResolvers                         uint8
+	lastLinkIconRev, lastImageRev         uint64
 }
 
 type textRow struct {

@@ -75,7 +75,11 @@ type RevealState struct {
 	seededBytes   int
 	runeOffsets   []int
 	runeOffsetSrc string
+	lastEdited    bool
 }
+
+// LastEdited 报告最近一次 Step 是否判定输入文本未延续前次已展示前缀（发生编辑或文档切换）。
+func (rs *RevealState) LastEdited() bool { return rs.lastEdited }
 
 // RevealMark notes that the source from At on showed at time T.
 type RevealMark struct {
@@ -95,6 +99,7 @@ func (rs *RevealState) Step(src string, streaming bool, r *Reveal) (int, bool) {
 	// text a finished view is given shows at once, as does an edit.
 	// 用新传入的 len(src) 判断是否还有未放出的尾字，避免 Stream 切到 View 同帧追加末尾字符时漏打 revealMark。
 	edited := rs.shown > len(src) || !strings.HasPrefix(src, rs.src[:rs.shown])
+	rs.lastEdited = edited
 	tailPending := false
 	if r.StreamEffect != nil && rs.revealing && !edited {
 		tailPending = rs.frontRunes < float64(utf8.RuneCountInString(src))+r.StreamEffect().Normalized().FrontTailRunes()
