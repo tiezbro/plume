@@ -436,12 +436,16 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 	if !ok {
 		t.Fatalf("回合结束后状态胶囊丢失，texts=%q", tt.Texts())
 	}
-	likeBtn, ok := tt.AccessByRole(ui.RoleButton, "赞同这条回答")
-	if !ok {
-		t.Fatalf("回合结束后未找到快捷操作栏按钮，texts=%q", tt.Texts())
+	foundCopy := false
+	for _, acc := range tt.AccessAll() {
+		if acc.Role == ui.RoleButton && acc.Name == "复制" && acc.Bounds.H > 0 &&
+			acc.Bounds.Y > statusIdle.Bounds.Y+statusIdle.Bounds.H-1 {
+			foundCopy = true
+			break
+		}
 	}
-	if likeBtn.Bounds.Y < statusIdle.Bounds.Y+statusIdle.Bounds.H-1 {
-		t.Fatalf("非 busy 态快捷操作栏必须位于状态胶囊正下方：status=%+v footer=%+v", statusIdle.Bounds, likeBtn.Bounds)
+	if !foundCopy {
+		t.Fatalf("回合结束后未找到位于状态胶囊下方的快捷操作栏按钮，texts=%q", tt.Texts())
 	}
 	for _, acc := range tt.AccessAll() {
 		if acc.Role == ui.RoleText && strings.Contains(acc.Name, "tok/s") {

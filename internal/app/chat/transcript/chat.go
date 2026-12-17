@@ -603,6 +603,7 @@ func (a *view) returnToBottom(vp *state.TranscriptViewport, now time.Time, reduc
 	}
 	scrollSt := kit.EnsureScroll(&vp.ScrollState)
 	vp.Slack, vp.HoldUntil, vp.SlackHoldUntil = 0, time.Time{}, time.Time{}
+	vp.ClearTurnAnchor()
 	if reduced || (vp.ListEl != nil && vp.ListEl.AtEnd()) || scrollSt.MaxY()-scrollSt.Y() <= 1 {
 		vp.Returning = false
 		if vp.ListEl != nil {

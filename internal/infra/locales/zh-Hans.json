@@ -414,8 +414,6 @@
   "commonDone": "完成",
   "commonCopy": "复制",
   "commonCopied": "已复制",
-  "chatGoodResponse": "赞同这条回答",
-  "chatBadResponse": "不满意这条回答",
   "chatVersionPrev": "上一版回答",
   "chatVersionNext": "下一版回答",
   "chatVersionStatus": "第 {current} 版，共 {total} 版",

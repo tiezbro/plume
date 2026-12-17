@@ -1,11 +1,15 @@
-// chat_session_reveal.go 编排跨会话与「欢迎页 ↔ 对话流」切换的方向感知 ContentReveal 显影动效。
+// chat_session_reveal.go 编排跨会话切换 ContentReveal、发送上顶气泡/尾槽错峰显影与对话流边缘 GPU 羽化渐变。
 package transcript
 
 import (
+	"math"
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/session"
 	"plume/internal/ui/tokens/motion"
@@ -112,4 +116,240 @@ func (a *view) buildWelcomeWithReveal(cp *pane.ChatPane, animate bool, pal ui.Re
 			a.buildWelcomeFor(cp, func() { a.buildComposerCenteredFor(true, cp) })
 		})
 	})
+}
+
+// buildTranscriptEdgeFades 用 GPU 渐变代替整层遮罩；输入框下方补实底，避免消息从圆角底缝漏出。
+func buildTranscriptEdgeFades(
+	keyPrefix string,
+	vp *state.TranscriptViewport,
+	list *ui.ListElement[state.TranscriptItem, string],
+	scroll *ui.ScrollState,
+	floating bool,
+	dock *ui.Signal[float32],
+) {
+	pal := theme.Reader()
+	topHeight := ui.NewMemo(func() float32 {
+		offset := scroll.Y()
+		if offset <= 0.5 {
+			return 0
+		}
+		return float32(math.Round(float64(min(20, offset))))
+	})
+	ui.Show(func() bool { return topHeight.Get() > 0.5 }, func() {
+		topBox := ui.Box().Key(keyPrefix+"-edge-fade-top").Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.ZIndex(10),
+			s.Height(func() s.Length { return s.Px(topHeight.Get()) }),
+		).IgnoreInput(true)
+		topBox.Draw(func(painter *ui.Painter, rect ui.Rect) {
+			painter.FillGradient(rect, anim.PlumeEdgeFadeGradient(pal.Peek().Shell, 180), 0)
+		})
+		theme.RepaintOn(topBox, pal)
+	})
+
+	type bottomEdge struct{ fade, solid float32 }
+	bottom := ui.NewMemo(func() bottomEdge {
+		distance := max(0, scroll.MaxY()-scroll.Y())
+		suppressAway := vp != nil && (vp.TurnAnchor.Gliding || vp.TurnAnchor.PendingScroll)
+		away := !list.AtEnd() && distance > 1 && !suppressAway
+		var edge bottomEdge
+		if floating && dock.Get() > 24 {
+			edge.solid = float32(math.Round(float64(dock.Get() - 6)))
+			edge.fade = 12
+			if away {
+				edge.fade = float32(math.Round(float64(min(72, 24+distance*0.75))))
+			}
+		} else if away {
+			edge.fade = float32(math.Round(float64(min(26, distance))))
+		}
+		return edge
+	})
+	bottomHeight := func() float32 {
+		edge := bottom.Get()
+		return edge.fade + edge.solid
+	}
+	ui.Show(func() bool { return bottomHeight() > 0.5 }, func() {
+		bottomBox := ui.Box().Key(keyPrefix+"-edge-fade-bot").Style(
+			s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.ZIndex(10),
+			s.Height(func() s.Length { return s.Px(bottomHeight()) }),
+		).IgnoreInput(true)
+		bottomBox.Draw(func(painter *ui.Painter, rect ui.Rect) {
+			shell := pal.Peek().Shell
+			fadeHeight := min(rect.H, bottom.Peek().fade)
+			if fadeHeight > 0.5 {
+				painter.FillGradient(ui.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: fadeHeight}, anim.PlumeEdgeFadeGradient(shell, 0), 0)
+			}
+			if solidHeight := rect.H - fadeHeight; solidHeight > 0.5 {
+				painter.Fill(ui.Rect{X: rect.X, Y: rect.Y + fadeHeight, W: rect.W, H: solidHeight}, shell, 0)
+			}
+		})
+		ui.Watch(bottom.Get, func(_, _ bottomEdge) { bottomBox.Repaint() })
+		theme.RepaintOn(bottomBox, pal)
+	})
+}
+
+const (
+	// EasePlumeOut(0.61) 已完成 95.7% 位移；距 GlideEndAt 剩余 85ms 进入最后缓停尾段时即放行气泡弹出，
+	// 让滚动到顶与原生微弹自然衔接，避免画面已停在顶部却干等 ~85ms 才露脸。
+	turnAnchorBubbleLead                 = 85 * time.Millisecond
+	turnAnchorBubbleMaxWait              = turnAnchorGlideDuration - turnAnchorBubbleLead
+	turnAnchorTailPostGlideDelay         = 60 * time.Millisecond
+	turnAnchorTailDuration               = 170 * time.Millisecond
+	turnAnchorTailLiftY          float32 = 5
+)
+
+type turnAnchorTracker struct {
+	arrivedBubbles       map[int]bool
+	arrivedTails         map[int]bool
+	skipBubbleDelayMsgID int
+	glideGoal            float32
+}
+
+func newTurnAnchorTracker() *turnAnchorTracker {
+	return &turnAnchorTracker{
+		arrivedBubbles: map[int]bool{},
+		arrivedTails:   map[int]bool{},
+		glideGoal:      -1,
+	}
+}
+
+// turnAnchorWaitingForGlide 判断当前帧是否仍在等待视口快速上推至目标区域；
+// 滑行进入顶部最后 85ms 缓停尾段、用户中断滚动或短会话未溢出时立即放行，消除停稳后干等感且绝不卡死在透明态。
+func turnAnchorWaitingForGlide(vp *state.TranscriptViewport, now, mountAt time.Time) bool {
+	if vp == nil || now.Sub(mountAt) >= turnAnchorBubbleMaxWait {
+		return false
+	}
+	if vp.TurnAnchor.PendingScroll {
+		return true
+	}
+	if vp.TurnAnchor.Gliding {
+		if vp.TurnAnchor.GlideEndAt.IsZero() {
+			return true
+		}
+		return vp.TurnAnchor.GlideEndAt.Sub(now) > turnAnchorBubbleLead
+	}
+	return false
+}
+
+// turnAnchorTailReveal 计算视口上推到位后运行尾槽（Thinking...）的接力淡入进度，略晚于用户气泡原位弹出。
+func turnAnchorTailReveal(elapsed time.Duration) (alpha, y float32, done bool) {
+	if elapsed <= turnAnchorTailPostGlideDelay {
+		return 0, turnAnchorTailLiftY, false
+	}
+	t := elapsed - turnAnchorTailPostGlideDelay
+	if t >= turnAnchorTailDuration {
+		return 1, 0, true
+	}
+	p := anim.EasePlumeOut(float32(t) / float32(turnAnchorTailDuration))
+	return p, turnAnchorTailLiftY * (1 - p), false
+}
+
+// applyTurnAnchorBubbleArrive 编排上顶发送时的用户气泡出现时机：
+// 视口仍在平滑上推期间先保持完全隐藏，待视口滚到位落稳后直接在目标中上位置播放 Plume 原生 UserBubbleArriveTransform 微弹；
+// 若无需平滑上推（如首轮、历史分窗或远距离直跳），返回 false 直接复用标准 ApplyUserBubbleArrive。
+func applyTurnAnchorBubbleArrive(
+	tracker *turnAnchorTracker,
+	vp *state.TranscriptViewport,
+	row ui.Element,
+	msgID int,
+	sentAt time.Time,
+	freshMount, reduced bool,
+) bool {
+	if tracker != nil && msgID > 0 && tracker.arrivedBubbles[msgID] {
+		return true
+	}
+	if tracker == nil || vp == nil || vp.TurnAnchor.MsgID != msgID || msgID <= 0 {
+		return false
+	}
+	if reduced || theme.Peek().Reduced || freshMount || sentAt.IsZero() {
+		tracker.arrivedBubbles[msgID] = true
+		return true
+	}
+	if (!vp.TurnAnchor.PendingScroll && !vp.TurnAnchor.Gliding) || tracker.skipBubbleDelayMsgID == msgID {
+		return false
+	}
+	tracker.arrivedBubbles[msgID] = true
+	mountAt := ui.Current().Now()
+	y0, s0, _ := anim.UserBubbleArriveTransform(0)
+	alphaSig := ui.NewSignal(float32(0))
+	poseSig := ui.NewSignal(s.Transform{Y: y0, Scale: s0, OriginX: s.Frac(1), OriginY: s.Frac(0.5)})
+	row.Style(ui.LiveOpacity(alphaSig), ui.LivePose(poseSig))
+	popped := false
+	var popStartAt time.Time
+	loop := ui.OnFrame(func(f ui.Frame) bool {
+		if theme.Peek().Reduced {
+			alphaSig.Set(1)
+			poseSig.Set(s.Transform{})
+			return false
+		}
+		if !popped {
+			if turnAnchorWaitingForGlide(vp, f.Now, mountAt) {
+				return true
+			}
+			popped, popStartAt = true, f.Now
+			alphaSig.Set(1)
+		}
+		y, sc, done := anim.UserBubbleArriveTransform(f.Now.Sub(popStartAt))
+		if done {
+			poseSig.Set(s.Transform{})
+			return false
+		}
+		poseSig.Set(s.Transform{Y: y, Scale: sc, OriginX: s.Frac(1), OriginY: s.Frac(0.5)})
+		return true
+	})
+	ui.OnCleanup(func() {
+		loop.Stop()
+		if !popped {
+			delete(tracker.arrivedBubbles, msgID)
+		}
+	})
+	return true
+}
+
+// applyTurnAnchorTailReveal 在视口平滑上推期间隐藏末尾运行指示行，待视口滚到位且气泡弹出后接力柔和淡入。
+func applyTurnAnchorTailReveal(
+	tracker *turnAnchorTracker,
+	vp *state.TranscriptViewport,
+	row ui.Element,
+	reduced bool,
+) {
+	if tracker == nil || vp == nil || (!vp.TurnAnchor.Gliding && !vp.TurnAnchor.PendingScroll) || vp.TurnAnchor.MsgID <= 0 {
+		return
+	}
+	msgID := vp.TurnAnchor.MsgID
+	if tracker.skipBubbleDelayMsgID == msgID || tracker.arrivedTails[msgID] {
+		return
+	}
+	tracker.arrivedTails[msgID] = true
+	if reduced || theme.Peek().Reduced {
+		return
+	}
+	mountAt := ui.Current().Now()
+	a0, y0, _ := turnAnchorTailReveal(0)
+	alphaSig := ui.NewSignal(a0)
+	poseSig := ui.NewSignal(s.Transform{Y: y0})
+	row.Style(ui.LiveOpacity(alphaSig), ui.LivePose(poseSig))
+	released := false
+	var revealStartAt time.Time
+	loop := ui.OnFrame(func(f ui.Frame) bool {
+		if theme.Peek().Reduced {
+			alphaSig.Set(1)
+			poseSig.Set(s.Transform{})
+			return false
+		}
+		if !released {
+			if turnAnchorWaitingForGlide(vp, f.Now, mountAt) {
+				return true
+			}
+			released, revealStartAt = true, f.Now
+		}
+		a, y, done := turnAnchorTailReveal(f.Now.Sub(revealStartAt))
+		alphaSig.Set(a)
+		if done {
+			poseSig.Set(s.Transform{})
+			return false
+		}
+		poseSig.Set(s.Transform{Y: y})
+		return true
+	})
+	ui.OnCleanup(loop.Stop)
 }

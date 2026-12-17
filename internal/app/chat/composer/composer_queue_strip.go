@@ -120,7 +120,7 @@ func (a *view) buildQueueStripFor(view *state.SessionView, pc paneComposer) {
 					)
 					ui.Text(func() string {
 						a.watchDomains(kit.DomainChat)
-						if view.Cancel != nil {
+						if view.Cancel != nil || view.RevealPump.Pending {
 							return readMsgs().ChatQueueWaitingStatus()
 						}
 						return readMsgs().ChatQueuePausedStatus()

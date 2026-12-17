@@ -221,18 +221,7 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	// 4. 严格校验两回合的垂直几何顺序与零压盖：
 	//    第 1 回合：正文 < 第 1 回合胶囊 < 第 1 回合操作栏
 	//    第 2 回合：正文 < 第 2 回合胶囊 < 第 2 回合操作栏 < 输入框，且 0px 压盖。
-	var statusRects, likeRects []ui.Rect
-	for _, acc := range h.tester.AccessAll() {
-		if acc.Role == ui.RoleRegion && (acc.Name == "子智能体状态" || acc.Name == "Agent status") && acc.Bounds.H > 0 {
-			statusRects = append(statusRects, acc.Bounds)
-		}
-		if acc.Role == ui.RoleButton && acc.Name == "赞同这条回答" && acc.Bounds.H > 0 {
-			likeRects = append(likeRects, acc.Bounds)
-		}
-	}
-	if len(statusRects) < 1 || len(likeRects) < 1 {
-		t.Fatalf("应存在可见子智能体胶囊与操作栏按钮：status=%d like=%d texts=%q", len(statusRects), len(likeRects), h.tester.Texts())
-	}
+	var statusRects, copyRects []ui.Rect
 	r1ReplyRect, ok := h.tester.Find("ROUND1-REPLY-ANCHOR 全部 7 只子智能体已完成前端工程体检并整理出首轮基线结论。")
 	if !ok {
 		t.Fatalf("未找到第 1 回合正文锚点，texts=%q", h.tester.Texts())
@@ -241,25 +230,37 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	if !ok {
 		t.Fatalf("未找到第 2 回合正文锚点，texts=%q", h.tester.Texts())
 	}
-	if len(statusRects) < 2 || len(likeRects) < 2 {
-		t.Fatalf("1440x1080 视口下两回合均应完整呈现胶囊与操作栏：status=%d like=%d", len(statusRects), len(likeRects))
+	for _, acc := range h.tester.AccessAll() {
+		if acc.Role == ui.RoleRegion && (acc.Name == "子智能体状态" || acc.Name == "Agent status") && acc.Bounds.H > 0 {
+			statusRects = append(statusRects, acc.Bounds)
+		}
+		if acc.Role == ui.RoleButton && acc.Name == "复制" && acc.Bounds.H > 0 &&
+			acc.Bounds.Y > r1ReplyRect.Y && math.Abs(float64(acc.Bounds.X-r1ReplyRect.X)) < 40 {
+			copyRects = append(copyRects, acc.Bounds)
+		}
+	}
+	if len(statusRects) < 1 || len(copyRects) < 1 {
+		t.Fatalf("应存在可见子智能体胶囊与操作栏按钮：status=%d copy=%d texts=%q", len(statusRects), len(copyRects), h.tester.Texts())
+	}
+	if len(statusRects) < 2 || len(copyRects) < 2 {
+		t.Fatalf("1440x1080 视口下两回合均应完整呈现胶囊与操作栏：status=%d copy=%d", len(statusRects), len(copyRects))
 	}
 	if statusRects[0].Y <= r1ReplyRect.Y {
 		t.Fatalf("历史回合子智能体胶囊应位于第 1 回合正文下方：r1Reply=%+v r1Status=%+v", r1ReplyRect, statusRects[0])
 	}
-	if likeRects[0].Y < statusRects[0].Y+statusRects[0].H-2 {
-		t.Fatalf("历史回合操作栏必须位于历史回合胶囊之下：r1Status=%+v r1Like=%+v", statusRects[0], likeRects[0])
+	if copyRects[0].Y < statusRects[0].Y+statusRects[0].H-2 {
+		t.Fatalf("历史回合操作栏必须位于历史回合胶囊之下：r1Status=%+v r1Copy=%+v", statusRects[0], copyRects[0])
 	}
 	lastStatus := statusRects[len(statusRects)-1]
-	lastLike := likeRects[len(likeRects)-1]
+	lastCopy := copyRects[len(copyRects)-1]
 	if lastStatus.Y <= r2ReplyRect.Y {
 		t.Fatalf("最新回合子智能体胶囊应位于正文下方：reply=%+v status=%+v", r2ReplyRect, lastStatus)
 	}
-	if lastLike.Y < lastStatus.Y+lastStatus.H-2 {
-		t.Fatalf("最新回合操作栏必须位于子智能体胶囊之下（严禁倒置）：status=%+v footerLike=%+v", lastStatus, lastLike)
+	if lastCopy.Y < lastStatus.Y+lastStatus.H-2 {
+		t.Fatalf("最新回合操作栏必须位于子智能体胶囊之下（严禁倒置）：status=%+v footerCopy=%+v", lastStatus, lastCopy)
 	}
-	if lastLike.Y+lastLike.H >= composerRect.Y-2 {
-		t.Fatalf("最底端操作栏与底部输入框之间必须留白清晰且 0px 压盖：footerLike=%+v composer=%+v", lastLike, composerRect)
+	if lastCopy.Y+lastCopy.H >= composerRect.Y-2 {
+		t.Fatalf("最底端操作栏与底部输入框之间必须留白清晰且 0px 压盖：footerCopy=%+v composer=%+v", lastCopy, composerRect)
 	}
 
 	// 导出浅/深双主题 2× 默认态整屏截图（默认收起态停靠计划卡 + 7 只正文单行 + 双回合正确顺序 + 0px 压盖）。

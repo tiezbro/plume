@@ -95,6 +95,8 @@ func finishCurrentReply(d CallbackDeps, now time.Time) {
 	state.CloseThinkingTimer(cur)
 	cur.Done, cur.Retry, cur.FinishedAt = true, nil, now
 	d.MarkWaitingRetries(cur, "recovered")
+	// 切步或插话真正落入转录流时，兜底刷平尚未播完的残余时间线，杜绝两条助手回复并发打字。
+	cur.FlushReveal()
 	cur.SyncStream(false)
 }
 func recordUnread(d CallbackDeps) {
@@ -149,9 +151,9 @@ func attachStreamCallbacks(cb *agent.TurnCallbacks, d CallbackDeps) {
 			}
 			d.View.Messages = append(d.View.Messages, user)
 			if d.App != nil {
-				d.App.ResetTranscriptToLatestForSession(d.View)
+				d.App.AnchorTranscriptToSentMessageForSession(d.View, user.Id)
 			} else {
-				d.View.ResetToLatest()
+				d.View.AnchorSentMessage(user.Id)
 			}
 			// 气泡已落库并推入转录流后再撤排队条，彻底消除排队条消失的真空闪烁。
 			if d.OnSteeredRemoveItem != nil && copied.ID != "" {

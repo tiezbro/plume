@@ -496,6 +496,7 @@ func (a *view) syncVisiblePluginCardsForSnap(
 	view *state.SessionView,
 	listEl *ui.ListElement[state.TranscriptItem, string],
 	items []state.TranscriptItem,
+	turnAnchorIdx int,
 ) {
 	if a.host.SyncVisiblePluginCards == nil {
 		return
@@ -504,6 +505,8 @@ func (a *view) syncVisiblePluginCardsForSnap(
 	first, last := listEl.Visible()
 	if last <= first {
 		first, last = 0, len(items)
+	} else if turnAnchorIdx > 0 && last > turnAnchorIdx {
+		last = len(items)
 	}
 	for i := max(0, first); i < min(len(items), last); i++ {
 		recordVisiblePluginCardItem(items[i], sid, view, &vis)

@@ -188,8 +188,6 @@
   "commonDone": "Done",
   "commonCopy": "Copy",
   "commonCopied": "Copied",
-  "chatGoodResponse": "Good response",
-  "chatBadResponse": "Bad response",
   "chatVersionPrev": "Previous version",
   "chatVersionNext": "Next version",
   "chatVersionStatus": "Version {current} of {total}",

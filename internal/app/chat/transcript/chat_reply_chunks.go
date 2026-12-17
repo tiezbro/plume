@@ -386,6 +386,10 @@ type (
 		roundWeights                      []int
 		hasLater, holding                 bool
 		slack                             float32
+		anchoredItems                     []state.TranscriptItem
+		turnAnchorIdx                     int
+		turnAnchorMsgID                   int
+		turnMinH                          float32
 	}
 )
 
@@ -452,7 +456,7 @@ func (a *view) computeTranscriptSnap(
 	now time.Time,
 	slackMeasured float32,
 ) transcriptSnap {
-	return a.computeTranscriptSnapWithCache(view, cp, vp, scrollSt, sid, sessionKey, isChild, now, slackMeasured, nil)
+	return a.computeTranscriptSnapWithCache(view, cp, vp, scrollSt, sid, sessionKey, isChild, now, slackMeasured, nil, turnAnchorInputs{})
 }
 
 func (a *view) computeTranscriptSnapWithCache(
@@ -465,6 +469,7 @@ func (a *view) computeTranscriptSnapWithCache(
 	now time.Time,
 	slackMeasured float32,
 	taskGroupCache *TaskCapsuleGroupCache,
+	anchorIn turnAnchorInputs,
 ) transcriptSnap {
 	items, startRound, endRound, totalRounds, roundWeights := a.transcriptItemsWindowed(view, vp, view.Cancel != nil, a.prefs.ShowThinking, isChild)
 	if isChild && cp != nil && cp.Child.FilterReplyText != nil {
@@ -495,6 +500,7 @@ func (a *view) computeTranscriptSnapWithCache(
 		items = cards.SpliceUnifiedPlanInContext(items, state.TranscriptItem{Kind: state.ItemTodoCard, Key: "unified-plan-" + sessionKey, RoundIdx: -1})
 	}
 	holding := now.Before(vp.HoldUntil)
+	turnRes := reconcileTurnAnchorSnap(vp, scrollSt, items, hasLater, holding, anchorIn)
 	if !now.Before(vp.SlackHoldUntil) && vp.Slack > 0 {
 		needed := float32(0)
 		if slackMeasured > 0 && kit.ScrollY(scrollSt) > 0.5 && kit.ScrollMaxY(scrollSt) > 0.5 {
@@ -504,12 +510,13 @@ func (a *view) computeTranscriptSnapWithCache(
 			vp.Slack = 0
 		}
 	}
-	if vp.Slack > 0 {
+	slackIdx := len(items)
+	if vp.Slack > 0.5 {
 		items = append(items, state.TranscriptItem{Kind: state.ItemSlack, Key: "transcript-slack", RoundIdx: -1})
 	}
-	// 剥离全部非身份易变元数据改由 snapMemo 响应式读取，保证 ui.List 在流式与跨步全周期 0 销毁 0 重建。
+	// 剥离全部非身份易变元数据改由 snapMemo 响应式读取，保证 ui.List/ui.For 在流式与跨步全周期 0 销毁 0 重建。
 	groups := make(map[string]liveToolGroup, 4)
-	listItems := make([]state.TranscriptItem, len(items))
+	stripped := make([]state.TranscriptItem, len(items))
 	tail := liveTailState{running: view.Cancel != nil}
 	for i, it := range items {
 		row := it
@@ -531,7 +538,29 @@ func (a *view) computeTranscriptSnapWithCache(
 		row.IsLastRound = false
 		row.UserSeq = 0
 		row.TurnStats = nil
-		listItems[i] = row
+		stripped[i] = row
 	}
-	return transcriptSnap{items, listItems, groups, statusGroups, taskGroups, tail, startRound, endRound, totalRounds, roundWeights, hasLater, holding, vp.Slack}
+	listItems := stripped
+	var anchoredItems []state.TranscriptItem
+	turnAnchorMsgID := 0
+	if turnRes.anchorIdx > 0 && turnRes.anchorIdx < slackIdx {
+		turnAnchorMsgID = vp.TurnAnchor.MsgID
+		anchoredItems = stripped[turnRes.anchorIdx:slackIdx:slackIdx]
+		listItems = make([]state.TranscriptItem, 0, turnRes.anchorIdx+1+(len(stripped)-slackIdx))
+		listItems = append(listItems, stripped[:turnRes.anchorIdx]...)
+		listItems = append(listItems, state.TranscriptItem{
+			Kind:     state.ItemAnchoredTurn,
+			Key:      fmt.Sprintf("turn-anchor-%d", turnAnchorMsgID),
+			RoundIdx: items[turnRes.anchorIdx].RoundIdx,
+		})
+		if slackIdx < len(stripped) {
+			listItems = append(listItems, stripped[slackIdx:]...)
+		}
+	}
+	return transcriptSnap{
+		items: items, listItems: listItems, anchoredItems: anchoredItems, groups: groups, statusGroups: statusGroups,
+		taskGroups: taskGroups, tail: tail, startRound: startRound, endRound: endRound,
+		totalRounds: totalRounds, roundWeights: roundWeights, hasLater: hasLater,
+		holding: holding, slack: vp.Slack, turnAnchorIdx: turnRes.anchorIdx, turnAnchorMsgID: turnAnchorMsgID, turnMinH: turnRes.minHeight,
+	}
 }

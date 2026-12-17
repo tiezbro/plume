@@ -132,7 +132,7 @@ func TestInlineEditEscapeCancelsWithoutGlobalShortcutHijack(t *testing.T) {
 
 	tt := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell), s.Padding(12)).Children(func() {
-			newView(a, host).buildUserBubbleFor(sv, cp, msg, func() bool { return true }, func() bool { return false }, false, nil, func() float32 { return 520 }, nil, nil)
+			newView(a, host).buildUserBubbleFor(sv, cp, msg, func() bool { return true }, func() bool { return false }, false, nil, nil, func() float32 { return 520 }, nil, nil)
 		})
 	}, 640, 260)
 	tt.Frame()

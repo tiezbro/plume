@@ -147,6 +147,8 @@ func (t *Controller) startTurnCore(
 		// 主线程入口即刻抢占取消在途空闲压缩，封死创建后台协程前的竞态窗口。
 		a.RT.Agent.DeliveryBus().CancelIdle(view.Id)
 	}
+	t.cancelRevealPump(view)
+	t.flushTrailingReplyReveal(view)
 	user, reply, displayText, wasFirstTurn := t.appendTurnMessagesOnUI(view, text, images, isContinue, model, deliveryMeta, launchMeta, fileRefs)
 	ctx := t.armTurnCancelOnUI(view)
 	snap := t.captureTurnLaunchSnapshot(view, user, reply, text, displayText, images, isContinue, wasFirstTurn, model, deliveryMeta, launchMeta, fileRefs)
@@ -208,7 +210,11 @@ func (t *Controller) appendTurnMessagesOnUI(
 			user.SentAt = now
 		}
 		view.Messages = append(view.Messages, user)
-		a.ResetTranscriptToLatestForSession(view)
+		if deliveryMeta == nil {
+			a.AnchorTranscriptToSentMessageForSession(view, user.Id)
+		} else {
+			a.ResetTranscriptToLatestForSession(view)
+		}
 	}
 	reply = t.NewMessage(false, "", now)
 	reply.StartedAt = now
@@ -579,9 +585,10 @@ func (t *Controller) buildTurnExecutionRequest(
 				}
 			})
 		},
-		ProviderID: snap.modelSnap.ProviderID,
-		ModelID:    snap.modelSnap.ModelID,
-		Pricing:    snap.modelPricingSnap,
+		ProviderID:     snap.modelSnap.ProviderID,
+		ModelID:        snap.modelSnap.ModelID,
+		Pricing:        snap.modelPricingSnap,
+		ConsumeSteered: t.buildSteerRevealConsumer(ctx, snap, sessionID, curReply),
 		RemoveQueueItem: func(itemID string) {
 			t.RemoveQueueItemDB(sessionID, itemID)
 		},

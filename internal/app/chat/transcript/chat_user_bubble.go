@@ -89,6 +89,7 @@ func (a *view) buildUserBubbleFor(
 	readLastUser, readRunning func() bool,
 	freshMount bool,
 	arriveTracker *anim.UserBubbleArriveTracker,
+	turnTracker *turnAnchorTracker,
 	readColW func() float32,
 	chipCopyMap map[ui.Element]map[int]string,
 	chipMediaMap map[ui.Element]map[int]llm.Content,
@@ -103,7 +104,13 @@ func (a *view) buildUserBubbleFor(
 	row.OnHover(rowHovered.Set)
 
 	if !m.InlineEditing {
-		anim.ApplyUserBubbleArrive(arriveTracker, row, m.Id, m.SentAt, freshMount, reduced)
+		var vp *state.TranscriptViewport
+		if a.transcriptViewportFor != nil {
+			vp = a.transcriptViewportFor(cp, view)
+		}
+		if !applyTurnAnchorBubbleArrive(turnTracker, vp, row, m.Id, m.SentAt, freshMount, reduced) {
+			anim.ApplyUserBubbleArrive(arriveTracker, row, m.Id, m.SentAt, freshMount, reduced)
+		}
 	}
 
 	type bubbleKey struct {

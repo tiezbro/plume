@@ -510,6 +510,7 @@ func (t *Controller) dispatchSteeredBubbleWithResult(view *state.SessionView, it
 		if view.Disposed {
 			return
 		}
+		t.flushTrailingReplyReveal(view)
 		now := time.Now()
 		user := t.NewMessage(true, item.Text, now)
 		user.ClientID = item.ID
@@ -528,7 +529,7 @@ func (t *Controller) dispatchSteeredBubbleWithResult(view *state.SessionView, it
 		} else {
 			view.Messages = append(view.Messages, user)
 		}
-		t.App.ResetTranscriptToLatestForSession(view)
+		t.App.AnchorTranscriptToSentMessageForSession(view, user.Id)
 	})
 }
 

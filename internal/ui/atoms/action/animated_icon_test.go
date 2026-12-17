@@ -103,10 +103,6 @@ func TestAnimatedIconHoverMotionAndReducedMode(t *testing.T) {
 		{"play", icons.Play, true},
 		{"stop", icons.Stop, true},
 		{"pause", icons.Pause, true},
-		{"thumbs_up", icons.ThumbsUp, true},
-		{"thumbs_up_filled", icons.ThumbsUpFilled, true},
-		{"thumbs_down", icons.ThumbsDown, true},
-		{"thumbs_down_filled", icons.ThumbsDownFilled, true},
 		{"zap", icons.Zap, true},
 		{"pin", icons.Pin, true},
 		{"split", icons.Split, true},
@@ -317,7 +313,7 @@ func TestActionControlsDefaultEnableLucideAnimated(t *testing.T) {
 		}{
 			{"Plus", icons.Plus}, {"Settings", icons.Settings}, {"Search", icons.Search}, {"ArrowLeft", icons.ArrowLeft},
 			{"Copy", icons.Copy}, {"Trash2", icons.Trash2}, {"Pencil", icons.Pencil}, {"RotateCcw", icons.RotateCcw},
-			{"ThumbsUp", icons.ThumbsUp}, {"Send", icons.Send}, {"Brain", icons.Brain}, {"Shield", icons.Shield},
+			{"Send", icons.Send}, {"Brain", icons.Brain}, {"Shield", icons.Shield},
 			{"Bell", icons.Bell}, {"Clock", icons.Clock}, {"Sparkles", icons.Sparkles}, {"External", icons.ExternalLink},
 		}
 		hoverAll := ui.NewSignal(false)

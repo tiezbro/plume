@@ -23,7 +23,7 @@ func TestUserBubbleReusesChipsUntilLocaleChanges(t *testing.T) {
 	chips := map[ui.Element]map[int]string{}
 	tester := ui.NewTester(func() {
 		newView(app, &Host{}).buildUserBubbleFor(session, pane, message,
-			func() bool { return true }, func() bool { return false }, false, nil,
+			func() bool { return true }, func() bool { return false }, false, nil, nil,
 			func() float32 { return 520 }, chips, nil)
 	}, 640, 320)
 	defer tester.Close()

@@ -1,5 +1,5 @@
 // arc_chat_experience_test.go 端到端真渲染回归验证 Arc 风格 AI 对话体验：
-// Plume 品牌微动效徽标、可折叠思考行、工具胶囊 Pill、带语言顶栏代码块 Copy/Copied 反馈、赞/踩互斥与一键重试多版本 < 1 / 2 > 切换。
+// Plume 品牌微动效徽标、可折叠思考行、工具胶囊 Pill、带语言顶栏代码块 Copy/Copied 反馈与一键重试多版本 < 1 / 2 > 切换。
 package shell
 
 import (
@@ -245,30 +245,7 @@ func TestArcChatBrandThinkingToolPillCodeBlockAndVersions(t *testing.T) {
 	}
 	saveArcCheckPNG(t, outDir, "02_light_arc_chat", h.tester)
 
-	// 2. 验证底部操作栏赞/踩互斥反馈。
-	if err := h.tester.Click(m.ChatGoodResponse()); err != nil {
-		t.Fatalf("最新回复底栏应常显赞同按钮：%v", err)
-	}
-	h.settle()
-	if asst.Feedback != 1 {
-		t.Fatalf("点击赞同后 Feedback 应为 1，实际 %d", asst.Feedback)
-	}
-	if err := h.tester.Click(m.ChatBadResponse()); err != nil {
-		t.Fatalf("点击不满意按钮失败：%v", err)
-	}
-	h.settle()
-	if asst.Feedback != -1 {
-		t.Fatalf("点击不满意应互斥切换为 -1，实际 %d", asst.Feedback)
-	}
-	if err := h.tester.Click(m.ChatBadResponse()); err != nil {
-		t.Fatal(err)
-	}
-	h.settle()
-	if asst.Feedback != 0 {
-		t.Fatalf("再次点击应取消反馈归零，实际 %d", asst.Feedback)
-	}
-
-	// 3. 验证一键重新生成（Retry）产生第 2 版回复，并出现 < 2 / 2 > 版本切换器可无缝切回 1 / 2 与切回 2 / 2。
+	// 2. 验证一键重新生成（Retry）产生第 2 版回复，并出现 < 2 / 2 > 版本切换器可无缝切回 1 / 2 与切回 2 / 2。
 	h.model.next = make(chan string, 2)
 	if err := h.tester.Click(m.RetryConfirmButton()); err != nil {
 		t.Fatalf("点击回复底栏重新生成按钮失败：%v (texts=%q)", err, h.tester.Texts())

@@ -460,7 +460,7 @@ func (a *view) buildUserMessageActionsFor(
 }
 
 // buildReplyActionsFor 完全对齐 Arc 参考图：最新回复常显、历史回复悬停/聚焦平滑淡入，
-// 仅保留纯净图标按钮（版本切换 / 复制 / 重试 / 赞 / 踩），将时间戳与耗时速率收进悬停提示，零灰字噪点。
+// 仅保留纯净图标按钮（版本切换 / 复制 / 重试 / 分叉），将时间戳与耗时速率收进悬停提示，零灰字噪点。
 func (a *view) buildReplyActionsFor(
 	view *state.SessionView,
 	cp *pane.ChatPane,
@@ -478,15 +478,14 @@ func (a *view) buildReplyActionsFor(
 	readRed := a.reducedReader(pal)
 	sid := paneSessionID(cp, view)
 	_, verTotal := view.TurnVersionInfo(userSeq)
-	copiedSig, feedbackSig := ui.NewSignal(false), ui.NewSignal(m.Feedback)
+	copiedSig := ui.NewSignal(false)
 	alwaysStatic := isLastRound || verTotal >= 2
 	var opacityAttr s.Attr
 	if !alwaysStatic {
 		revealAlpha := anim.AnimateToOrJump(func() float32 {
-			fb := feedbackSig.Get()
 			copied := copiedSig.Get()
 			hov := (targetHovered != nil && targetHovered()) || (turnHovered != nil && turnHovered())
-			vis := fb != 0 || hov || hoverTarget.FocusWithin() || copied
+			vis := hov || hoverTarget.FocusWithin() || copied
 			return anim.FadeRevealOpacity(vis)
 		}, anim.HoverFadeAnimation(), readRed)
 		opacityAttr = ui.LiveOpacity(revealAlpha)
@@ -516,7 +515,7 @@ func (a *view) buildReplyActionsFor(
 	ui.Row().Key(paneScopedKey(cp, fmt.Sprintf("actions-%d", m.Id))).Style(
 		s.Height(30), s.Gap(4), s.Margin(0, 0, 0, leftOffset), s.Align(s.Center), opacityAttr,
 	).Children(func() {
-		a.buildArcReplyCoreControlsFor(view, cp, m, sid, userSeq, isLastRound, sessionRunning, metaTipFn, copiedSig, feedbackSig)
+		a.buildArcReplyCoreControlsFor(view, cp, m, sid, userSeq, isLastRound, sessionRunning, metaTipFn, copiedSig)
 		hookSID := sid
 		if hookSID == "" && a.currentID != nil {
 			hookSID = a.currentID()

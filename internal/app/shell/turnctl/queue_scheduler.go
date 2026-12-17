@@ -580,8 +580,10 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 		if !t.enqueueToViewWithDelivery(view, outText, images, isHuman, deliveryMeta, fileRefs...) {
 			return false
 		}
-		// 新项已入队，队首拒启时由原队列保留顺序。
-		t.PumpIdleQueueHead(view)
+		// 若上一条回复正处于前台快收尾播尾等待窗，则保持顺序等待播完再统一出队，不提前抢跑。
+		if !view.RevealPump.Pending {
+			t.PumpIdleQueueHead(view)
+		}
 		return true
 	}
 

@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	"plume/internal/app/state/anim"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
@@ -404,7 +403,7 @@ func parseNativeUIKeyIndex(key, prefix string) (int, bool) {
 	return n, err == nil
 }
 
-// buildArcReplyCoreControlsFor 渲染对齐 Arc 参考图的极简回复操作栏（< 1 / 2 > 版本切换、复制、重试、赞、踩）。
+// buildArcReplyCoreControlsFor 渲染对齐 Arc 参考图的极简回复操作栏（< 1 / 2 > 版本切换、复制、重试、分叉）。
 func (a *view) buildArcReplyCoreControlsFor(
 	view *state.SessionView,
 	cp *pane.ChatPane,
@@ -414,11 +413,9 @@ func (a *view) buildArcReplyCoreControlsFor(
 	isLastRound, sessionRunning bool,
 	metaTipFn func() string,
 	copiedSig *ui.Signal[bool],
-	feedbackSig *ui.Signal[int],
 ) {
 	c, pal := ui.Current(), theme.Reader()
 	readMsgs := localeMsgsReader(c)
-	readRed := a.reducedReader(pal)
 	curP := pal.Peek()
 	verActive, verTotal := view.TurnVersionInfo(userSeq)
 	if verTotal >= 2 {
@@ -484,45 +481,6 @@ func (a *view) buildArcReplyCoreControlsFor(
 			},
 		})
 	}
-	feedbackBtn := func(suffix string, offIcon, onIcon *ui.SVG, labelFn func() string, val int) {
-		isActive := ui.NewMemo(func() bool { return feedbackSig.Get() == val })
-		ui.DynamicOn(isActive.Get, func(active bool) {
-			ic := offIcon
-			if active {
-				ic = onIcon
-			}
-			btn := action.IconButton(action.IconSpec{
-				Key:      paneScopedKey(cp, fmt.Sprintf("reply-%s-%d", suffix, m.Id)),
-				Icon:     ic,
-				Label:    labelFn,
-				Tooltip:  labelFn,
-				Size:     30,
-				IconSize: 15,
-				Radius:   pal.Peek().RBtn,
-				Emphasis: active,
-				OnClick: func() {
-					if m.Feedback == val {
-						m.Feedback = 0
-					} else {
-						m.Feedback = val
-					}
-					feedbackSig.Set(m.Feedback)
-				},
-			})
-			if active && !ui.Untrack(readRed) {
-				anim.AnimateFrom(
-					btn,
-					s.Transform{Scale: 1.22, OriginX: s.Frac(0.5), OriginY: s.Frac(0.5)},
-					s.Transform{Scale: 1, OriginX: s.Frac(0.5), OriginY: s.Frac(0.5)},
-					1,
-					1,
-					ui.Animation{Duration: anim.PlumeDurationBase, Ease: anim.EasePlumeOut},
-				)
-			}
-		})
-	}
-	feedbackBtn("up", icons.ThumbsUp, icons.ThumbsUpFilled, func() string { return readMsgs().ChatGoodResponse() }, 1)
-	feedbackBtn("down", icons.ThumbsDown, icons.ThumbsDownFilled, func() string { return readMsgs().ChatBadResponse() }, -1)
 }
 
 func bindTranscriptRowFocusHover(rowEl ui.Element, it state.TranscriptItem, hoveredTurn *ui.Signal[int], focusedFrom *ui.Signal[string], focusedRowRect *ui.Signal[ui.Rect]) {

@@ -3,8 +3,10 @@
 package transcript
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	envview "plume/internal/app/state/environment"
 	"plume/internal/app/state/kit"
@@ -186,5 +188,38 @@ func bindDockHandoverController(
 			dockWantMemo.Get(),
 			ho,
 		)
+	})
+}
+
+func (a *view) buildTranscriptFloatEnvCard(view *state.SessionView, cp *pane.ChatPane, floatingComposer bool, dockHSig, listW *ui.Signal[float32]) {
+	envState := a.envCardStateFor(cp)
+	ui.Box().Key(paneScopedKey(cp, "transcript-float-cards")).Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+		floatingDockBottom(floatingComposer, dockHSig, 0, 0), s.ZIndex(25),
+	).PassThrough(true).Children(func() {
+		ui.DynamicOn(func() [3]bool {
+			a.watchDomains(kit.DomainLayout, kit.DomainOverlays)
+			if envState != nil {
+				_ = envState.Version()
+			}
+			ap := a.activePane()
+			owns := envState != nil && (cp.IsPopout() || !a.composer.Panes.IsSplit() || ap == nil || ap.ID == cp.ID)
+			return [3]bool{owns, owns && envState.DockedActive, owns && envState.OverlayOpen}
+		}, func(st [3]bool) {
+			if st[1] {
+				return
+			}
+			curWin := a.currentWindow()
+			prev := curWin.RenderPane
+			curWin.RenderPane = cp
+			if st[0] && a.host.BuildEnvironmentCard != nil {
+				w := a.paneInitialWidth(cp, 0)
+				if w <= 0 {
+					w = listW.Peek()
+				}
+				a.host.BuildEnvironmentCard(view, w)
+			}
+			curWin.RenderPane = prev
+		})
 	})
 }

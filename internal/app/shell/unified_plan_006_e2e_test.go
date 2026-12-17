@@ -107,8 +107,15 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 	if !ok {
 		t.Fatalf("Draft 态计划草案应默认展开并展示「批准执行」，texts=%q", h.tester.Texts())
 	}
-	likeAcc, ok := h.tester.AccessByRole(ui.RoleButton, "赞同这条回答")
-	if !ok {
+	var copyAcc ui.AccessInfo
+	foundCopy := false
+	for _, acc := range h.tester.AccessAll() {
+		if acc.Role == ui.RoleButton && acc.Name == "复制" && acc.Bounds.H > 0 && acc.Bounds.Y > replyRect.Y {
+			copyAcc, foundCopy = acc, true
+			break
+		}
+	}
+	if !foundCopy {
 		t.Fatalf("回复底部操作栏应保留，texts=%q", h.tester.Texts())
 	}
 	compRect, ok := h.tester.Find("消息")
@@ -118,8 +125,8 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 	if approveRect.Bounds.Y <= replyRect.Y {
 		t.Fatalf("计划草案应位于正文下方：reply=%+v approve=%+v", replyRect, approveRect.Bounds)
 	}
-	if approveRect.Bounds.Y <= likeAcc.Bounds.Y+likeAcc.Bounds.H-2 {
-		t.Fatalf("计划草案应位于底部操作栏之下、悬浮输入框之上（#021/#008）：footerLike=%+v approve=%+v", likeAcc.Bounds, approveRect.Bounds)
+	if approveRect.Bounds.Y <= copyAcc.Bounds.Y+copyAcc.Bounds.H-2 {
+		t.Fatalf("计划草案应位于底部操作栏之下、悬浮输入框之上（#021/#008）：footerCopy=%+v approve=%+v", copyAcc.Bounds, approveRect.Bounds)
 	}
 	if approveRect.Bounds.Y+approveRect.Bounds.H > compRect.Y {
 		t.Fatalf("计划草案绝不得压盖底部输入框：approve=%+v composer=%+v", approveRect.Bounds, compRect)

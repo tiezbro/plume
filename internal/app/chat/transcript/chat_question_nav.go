@@ -106,6 +106,7 @@ func collectNavQuestionsFor(msgs locales.Messages, items []state.TranscriptItem,
 
 func jumpToNavQuestion(vp *state.TranscriptViewport, q navQuestion, totalRounds int, roundWeights []int, bumpWindow func()) {
 	vp.Returning = false
+	freezeTurnAnchorOnUserScroll(vp)
 	if vp.ListEl != nil {
 		vp.ListEl.HoldPlace()
 	}
@@ -422,7 +423,8 @@ func (a *view) buildBackToLatestButton(
 		if readSnap().hasLater {
 			return true
 		}
-		return !listEl.AtEnd() && scrollSt.MaxY()-scrollSt.Y() > backToLatestThreshold && !vp.Returning
+		return !listEl.AtEnd() && scrollSt.MaxY()-scrollSt.Y() > backToLatestThreshold &&
+			!vp.Returning && !vp.TurnAnchor.PendingScroll && !vp.TurnAnchor.Gliding
 	}
 	ui.Row().Key(paneScopedKey(cp, "scroll-bottom-wrap")).Style(
 		s.Position(s.Absolute),

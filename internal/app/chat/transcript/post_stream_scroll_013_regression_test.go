@@ -281,7 +281,7 @@ func TestPostStream013Isomorphic120BottomAndTrackpadUpScroll(t *testing.T) {
 			var actionBtn ui.Rect
 			foundAction := false
 			for _, acc := range tt.AccessAll() {
-				if acc.Role == ui.RoleButton && (strings.Contains(acc.Name, "赞") || strings.Contains(acc.Name, "好") || acc.Name == "复制") {
+				if acc.Role == ui.RoleButton && acc.Name == "复制" {
 					if !foundAction || acc.Bounds.Y > actionBtn.Y {
 						actionBtn = acc.Bounds
 						foundAction = true
@@ -460,7 +460,7 @@ func TestPostStream013RacesOnDockGrowthAndPendingScrollToEnd(t *testing.T) {
 		tt.Frame()
 		var actionBtn ui.Rect
 		for _, acc := range tt.AccessAll() {
-			if acc.Role == ui.RoleButton && (strings.Contains(acc.Name, "赞") || strings.Contains(acc.Name, "好") || acc.Name == "复制") {
+			if acc.Role == ui.RoleButton && acc.Name == "复制" {
 				if acc.Bounds.Y > actionBtn.Y {
 					actionBtn = acc.Bounds
 				}

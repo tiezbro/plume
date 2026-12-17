@@ -2369,30 +2369,6 @@ func (msgs Messages) CommonCopied() string {
 	return Catalog.Format(msgs.locale, "commonCopied", nil)
 }
 
-// ChatGoodResponse says "赞同这条回答"
-// in the language the app shows.
-func ChatGoodResponse() string {
-	return i18n.Say(func(l string) string { return In(l).ChatGoodResponse() })
-}
-
-// ChatGoodResponse says "赞同这条回答"
-// in the language of msgs.
-func (msgs Messages) ChatGoodResponse() string {
-	return Catalog.Format(msgs.locale, "chatGoodResponse", nil)
-}
-
-// ChatBadResponse says "不满意这条回答"
-// in the language the app shows.
-func ChatBadResponse() string {
-	return i18n.Say(func(l string) string { return In(l).ChatBadResponse() })
-}
-
-// ChatBadResponse says "不满意这条回答"
-// in the language of msgs.
-func (msgs Messages) ChatBadResponse() string {
-	return Catalog.Format(msgs.locale, "chatBadResponse", nil)
-}
-
 // ChatVersionPrev says "上一版回答"
 // in the language the app shows.
 func ChatVersionPrev() string {

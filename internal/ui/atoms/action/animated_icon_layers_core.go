@@ -1,4 +1,4 @@
-// animated_icon_layers_core.go 定义导航箭头、编辑、复制、点赞踩、删除、播放控制与搜索等核心动作的 Lucide Animated 分段图层。
+// animated_icon_layers_core.go 定义导航箭头、编辑、复制、删除、播放控制与搜索等核心动作的 Lucide Animated 分段图层。
 // 每枚图标拆解后的全部子路径严格对齐 icons.go 的原版 24×24 路径，确保静息态像素级一致。
 package action
 
@@ -256,14 +256,6 @@ func animatedCoreIconLayers(icon *ui.SVG) []iconMotionLayer {
 		return []iconMotionLayer{
 			{suffix: "l", svg: animPauseLeft, hoverPos: s.Transform{X: -0.65}, anim: iconSpringSnappy},
 			{suffix: "r", svg: animPauseRgt, hoverPos: s.Transform{X: 0.65}, anim: iconSpringSnappy},
-		}
-	case icons.ThumbsUp, icons.ThumbsUpFilled:
-		return []iconMotionLayer{
-			{suffix: "hand", svg: icon, originX: 0.25, originY: 0.80, hasOrig: true, hoverPos: s.Transform{Y: -1.0, Rotate: -10}, anim: iconSpringBouncy},
-		}
-	case icons.ThumbsDown, icons.ThumbsDownFilled:
-		return []iconMotionLayer{
-			{suffix: "hand", svg: icon, originX: 0.25, originY: 0.20, hasOrig: true, hoverPos: s.Transform{Y: 0.9, Rotate: 10}, anim: iconSpringBouncy},
 		}
 	case icons.Zap:
 		return []iconMotionLayer{

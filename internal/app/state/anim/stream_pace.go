@@ -32,6 +32,8 @@ type StreamPace struct {
 	recent    float64
 	// gapMax 是最近观察到的最长停顿，按 paceGapTau 衰减。
 	gapMax float64
+	// fastTail 在后续排队或插话消息等待交接时置真，将结束清尾压缩到短窗口顺滑播完。
+	fastTail bool
 }
 
 const (
@@ -64,7 +66,16 @@ const (
 	paceHoldRelease = 250 * time.Millisecond
 	// paceHoldChars：半个词最多扣多少个字，再长的不是词（哈希、base64），照常放。
 	paceHoldChars = 24
+	// paceFastTailWindowMs：有待发排队/插话等待交接时，剩余长尾最多在约 420ms 内顺滑扫完。
+	paceFastTailWindowMs = 420.0
 )
+
+// EnableFastTail 开启结束快收尾模式，供排队或插话等待交接时压缩剩余未播积压。
+func (sp *StreamPace) EnableFastTail() {
+	if sp != nil {
+		sp.fastTail = true
+	}
+}
 
 func (sp *StreamPace) ms(now time.Time) float64 {
 	return float64(now.Sub(sp.origin)) / float64(time.Millisecond)
@@ -138,8 +149,9 @@ func (sp *StreamPace) planWithSpeed(text string, now time.Time, done bool, speed
 	}
 	t := sp.ms(now)
 	if len(text) <= sp.seenBytes {
-		if done && speedChPerSec > 0 {
-			sp.compressTailOnDone(t, float64(min(max(speedChPerSec, 20), 300)))
+		if done && (speedChPerSec > 0 || sp.fastTail) {
+			spd := float64(min(max(speedChPerSec, 20), 300))
+			sp.compressTailOnDone(t, spd)
 		}
 		return
 	}
@@ -219,10 +231,14 @@ func (sp *StreamPace) planWithSpeed(text string, now time.Time, done bool, speed
 		at = max(t, at+pace)
 		return at
 	})
+	if done && sp.fastTail {
+		sp.compressTailOnDone(t, 0)
+	}
 }
 
 // compressTailOnDone 在流结束时分级收敛剩余积压：短尾（<=140 字）约 85ms 利落收束不留底白；
-// 长篇极速模型提前完成时按温和加速速率（<=3.5s）优雅播完，避免瞬间糊脸吞没流式特效。
+// 长篇极速模型提前完成时按温和加速速率（<=3.5s）优雅播完，避免瞬间糊脸吞没流式特效；
+// 若已开启 fastTail（有待发队列/插话等待交接），则将长尾收敛至 <=420ms 顺滑扫完。
 func (sp *StreamPace) compressTailOnDone(t, spd float64) {
 	n := len(sp.births)
 	if n == 0 {
@@ -237,9 +253,13 @@ func (sp *StreamPace) compressTailOnDone(t, spd float64) {
 		return
 	}
 	var finishWindowMs float64
-	if rem <= 140 {
+	switch {
+	case rem <= 140:
 		finishWindowMs = 85.0
-	} else {
+	case sp.fastTail:
+		finishSpeed := min(340.0, max(spd*1.8, 220.0))
+		finishWindowMs = min(paceFastTailWindowMs, float64(rem)*1000.0/finishSpeed)
+	default:
 		finishSpeed := min(340.0, max(spd*1.8, 220.0))
 		finishWindowMs = min(3500.0, float64(rem)*1000.0/finishSpeed)
 	}

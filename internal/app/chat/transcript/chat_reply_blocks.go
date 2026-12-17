@@ -87,6 +87,7 @@ func (a *view) buildReplySegmentWithHandoffFor(
 	if m.Done && m.Pace == nil {
 		m.RevealedPrefix = max(m.RevealedPrefix, len(m.Text))
 		c := ui.Current()
+		m.SetLiveRevealSettled(true, c.Post)
 		if onReveal != nil {
 			c.Post(func() { onReveal(true) })
 		}
@@ -114,6 +115,7 @@ func (a *view) buildReplySegmentWithHandoffFor(
 	c, pal := ui.Current(), theme.Reader()
 	isReduced := a.reducedReader(pal)
 	m.Streamed = true
+	m.AcquireLiveRevealMount()
 	ss, vp := m.EnsureStream(), a.transcriptViewportFor(cp, view)
 	var wakeCancel func()
 	var advancePace func(time.Time)
@@ -134,7 +136,10 @@ func (a *view) buildReplySegmentWithHandoffFor(
 		needNextFrame = false
 		wakeLoop.Stop()
 	}
-	ui.OnCleanup(stopWake)
+	ui.OnCleanup(func() {
+		stopWake()
+		m.ReleaseLiveRevealMount(c.Post)
+	})
 	evalPace := func(now time.Time) (rendered string, streamDone, liveGrowth, suppressed bool, wake time.Time) {
 		raw := m.Text
 		if ss != nil {
@@ -150,6 +155,9 @@ func (a *view) buildReplySegmentWithHandoffFor(
 		cfg := markdown.DefaultStreamTextConfig()
 		if a.prefs != nil {
 			cfg = a.prefs.ResolvedStreamText()
+		}
+		if m.RevealGate.FastTail && m.Pace != nil {
+			m.Pace.EnableFastTail()
 		}
 		shown, nextWake := anim.AdvanceReplyPrefixFor(&m.Pace, raw, done, now, ui.Untrack(isReduced), string(cfg.ActiveUnit()), cfg.ActiveSpeed())
 		isStreaming, prefix := !done || shown < len(raw), raw
@@ -199,7 +207,8 @@ func (a *view) buildReplySegmentWithHandoffFor(
 	scheduleWake(c.Now(), initWake)
 	ui.Watch(func() uint64 {
 		a.watchDomains(kit.DomainChat, kit.DomainSettings)
-		h := kit.FnvMixUint64(kit.FnvMixUint64(kit.FnvMixBool(kit.FnvMixBool(0, m.Done), isReduced()), uint64(len(m.Text))), uint64(len(m.ToolCalls)))
+		flags := kit.FnvMixBool(kit.FnvMixBool(kit.FnvMixBool(0, m.Done), m.RevealGate.FastTail), isReduced())
+		h := kit.FnvMixUint64(kit.FnvMixUint64(flags, uint64(len(m.Text))), uint64(len(m.ToolCalls)))
 		if cp != nil && cp.Child.FilterReplyText != nil {
 			h = kit.FnvMixUint64(h, a.signals.Watch(kit.DomainPlugins))
 		}
@@ -213,13 +222,14 @@ func (a *view) buildReplySegmentWithHandoffFor(
 		if mdOpts != nil {
 			msgOpts.Reveal = mdOpts.Reveal
 		}
-		if onReveal != nil {
-			ui.Watch(suppressedSig.Get, func(sup, _ bool) {
-				if sup {
+		ui.Watch(suppressedSig.Get, func(sup, _ bool) {
+			if sup {
+				m.SetLiveRevealSettled(true, c.Post)
+				if onReveal != nil {
 					c.Post(func() { onReveal(true) })
 				}
-			})
-		}
+			}
+		})
 		ui.Show(func() bool { return !suppressedSig.Get() }, func() {
 			var mdEl *markdown.ViewElement
 			var caughtUp ui.Reader[bool]
@@ -285,6 +295,7 @@ func (a *view) buildReplySegmentWithHandoffFor(
 			}
 			maybePromote(initPK)
 			ui.Watch(readPromote, func(pk, _ promoteKey) {
+				m.SetLiveRevealSettled(pk.rs.rev, c.Post)
 				if onReveal != nil {
 					onReveal(pk.rs.rev)
 				}

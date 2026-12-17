@@ -385,12 +385,14 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 
 	// 停轮与删库并行。提交前保留待发项，删除失败时由原视图继续持有。
 	if a.SessionList.PendingDeletes[view.Id] {
+		t.cancelRevealPump(view)
 		return
 	}
 	orphaned := view.Disposed ||
 		(view.Id != "" && a.Views[view.Id] != view) ||
 		(view.Id == "" && a.Draft != view)
 	if orphaned {
+		t.cancelRevealPump(view)
 		view.PendingResend = nil
 		view.PendingSendNow = nil
 		view.Queue = nil
@@ -400,6 +402,7 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 	}
 
 	if view.PendingResend != nil {
+		t.cancelRevealPump(view)
 		if view.PendingSendNow != nil {
 			pending := view.PendingSendNow
 			view.PendingSendNow = nil
@@ -413,6 +416,7 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 	}
 
 	if view.PendingSendNow != nil {
+		t.cancelRevealPump(view)
 		next := view.PendingSendNow
 		view.PendingSendNow = nil
 		t.UnsteerSessionQueue(view, false)
@@ -427,23 +431,20 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		next.Steered = false
 		t.PrependToQueue(view, *next)
 	} else if !reply.Stopped && err == nil && len(view.Queue) > 0 {
+		if t.deferRevealPumpIfNeeded(view, reply) {
+			return
+		}
 		if _, started := t.PumpIdleQueueHead(view); started {
 			return
 		}
 	}
 	t.UnsteerSessionQueue(view, !reply.Stopped && err == nil)
 	if !reply.Stopped && err == nil && len(view.Queue) == 0 {
-		if view.Id != "" && a.RT != nil && a.RT.Collab != nil && a.RT.Collab.Hub() != nil && a.RT.Collab.Hub().ReadyCount(view.Id) > 0 && t.WakeCollabSession != nil {
-			t.WakeCollabSession(view.Id)
-			if view.Cancel != nil {
-				return
-			}
+		if t.hasPendingPostTurnWake(view) && t.deferRevealPumpIfNeeded(view, reply) {
+			return
 		}
-		if view.Id != "" && a.RT != nil && a.RT.Agent != nil && a.RT.Agent.DeliveryBus().PendingBackgroundNoticeCount(view.Id) > 0 {
-			t.OnBackgroundNoticesReady(view.Id)
-			if view.Cancel != nil {
-				return
-			}
+		if t.pumpPostTurnWakes(view) {
+			return
 		}
 		t.ScheduleIdleCompactionForView(view)
 	}
@@ -507,20 +508,23 @@ func (t *Controller) StopCurrent() {
 	t.StopSession(t.App.CurrentID)
 }
 
-// StopSession 停止指定会话的流式生成、洗白未消费插话项并取消待唤醒项。
+// StopSession 停止指定会话的流式生成、取消播尾出队等待、洗白未消费插话项并取消待唤醒项。
 func (t *Controller) StopSession(sessionID string) {
 	a := t.App
 	view := sessionops.ResolveSessionView(a, sessionID)
-	if view == nil || view.Cancel == nil {
+	if view == nil || (view.Cancel == nil && !view.RevealPump.Pending) {
 		return
 	}
+	t.cancelRevealPump(view)
 	view.PendingSendNow = nil
 	view.PendingResend = nil
 	t.UnsteerSessionQueue(view, false)
 	if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
 		a.RT.Agent.DeliveryBus().ClearBackgroundNotices(view.Id)
 	}
-	view.Cancel()
+	if view.Cancel != nil {
+		view.Cancel()
+	}
 	if canceled := turnhost.StopSessionRuntime(a, view.Id); canceled > 0 {
 		turnhost.NotifyStoppedWithWakeups(a, canceled)
 	}

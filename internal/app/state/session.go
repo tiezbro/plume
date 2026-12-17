@@ -52,6 +52,7 @@ type TranscriptViewport struct {
 	HoldUntil          time.Time
 	SlackHoldUntil     time.Time
 	Slack              float32
+	TurnAnchor         TranscriptTurnAnchor
 	OnHold             func()
 	UnreadWhileAway    int
 	QnavHovered        int
@@ -114,7 +115,8 @@ type ChatMessage struct {
 	Done   bool
 	Stream *StreamSignals
 	// pace 是这条回复每个字的放出时间线（对齐旧 Plume stream-pace.ts），换会话、重挂后接着原时间线演。
-	Pace *anim.StreamPace
+	Pace       *anim.StreamPace
+	RevealGate ReplyRevealGate
 	// streamed 标记流式输出；replyRevealedOnce 淡入完成后切为块级虚拟化行。
 	Streamed          bool
 	RevealedPrefix    int
@@ -145,8 +147,6 @@ type ChatMessage struct {
 	OutputTokens int
 	Usage        *llm.Usage
 	CopiedUntil  time.Time
-	// Feedback 记录用户对助手回答的轻量反馈（0=无，1=赞，-1=踩）。
-	Feedback int
 
 	// runStartedAt 供运行行按视图时钟 c.Now 计本轮耗时（历史与单测可直接预设）。
 	RunStartedAt time.Time
@@ -378,6 +378,7 @@ type SessionView struct {
 	TitleCancel context.CancelFunc
 	// pendingSendNow 在用户点「现在就发」打断当前轮后立刻接着发出。
 	PendingSendNow *session.QueueItem
+	RevealPump     RevealPumpState
 	// pendingResend 在连接/等重试期间确认切换模型后，等待旧轮收尾并原位截断重发。
 	PendingResend *PendingModelResend
 	// LastStop 记录本会话最近一轮非正常结束的原因，供转录尾部 ResumeRow 精确呈现。
@@ -492,6 +493,8 @@ const (
 	ItemModelSwitch
 	// ItemSlack 为贴底收起时的虚拟垫底行，避免把 List 最小高度撑破视口。
 	ItemSlack
+	// ItemAnchoredTurn 将新发送后的活跃回合包成单一最小高行，使流式未满屏期间行高恒定、满屏后原生交还 FollowEnd。
+	ItemAnchoredTurn
 	ItemShowEarlier
 	ItemShowLater
 )
