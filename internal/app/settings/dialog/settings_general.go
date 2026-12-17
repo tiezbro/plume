@@ -53,9 +53,6 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 				a.signals.Notify(kit.DomainSettings)
 			},
 		)
-		kit.SettingsRowIcon(icons.Shield, m.SettingsDefaultPermissionTitle(), m.SettingsDefaultPermissionDetail(), func() {
-			ui.Text(m.SettingsDefaultPermissionAlwaysOn()).Style(s.FontSize(12.5), s.TextColor(inkFaint))
-		})
 		a.buildPermissionModeRow(permissionLabels, m)
 		a.buildAlwaysAllowRow(m)
 		a.buildBoolSettingRowIcon(icons.Archive, "set-collapse-archive", m.SettingsCollapseArchiveTitle(), m.SettingsCollapseArchiveDetail(),

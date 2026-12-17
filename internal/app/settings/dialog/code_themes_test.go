@@ -126,7 +126,7 @@ func TestSettingsBatch1HeadlessRenderAndPreferredEditorReveal(t *testing.T) {
 		}
 	}
 
-	// 切换到常规页验证默认权限、平台与未安装外部编辑器/reveal 目标保留。
+	// 切换到常规页验证默认权限模式、平台展示，且不可配置的“默认权限 / 始终开启”行已移除，同时未安装外部编辑器/reveal 目标保留。
 	t.Cleanup(kit.SetEditorsCacheForTest([]kit.DetectedEditor{{ID: "zed", Name: "Zed"}}))
 	h.app.Settings.SettingsSection = state.SecGeneral
 	h.app.Prefs.PreferredEditor = kit.PreferredEditorReveal
@@ -134,10 +134,13 @@ func TestSettingsBatch1HeadlessRenderAndPreferredEditorReveal(t *testing.T) {
 		t.Fatal("PreferredEditor=reveal 时 preferredEditor 不应回退到已安装编辑器")
 	}
 	h.settle()
-	for _, want := range []string{"默认权限", "始终开启", "平台"} {
+	for _, want := range []string{"默认权限模式", "平台"} {
 		if !h.tester.HasText(want) {
 			t.Fatalf("常规页缺少预期文案 %q", want)
 		}
+	}
+	if h.tester.HasExactText("默认权限") || h.tester.HasText("始终开启") {
+		t.Fatalf("常规页不应再展示不可配置的“默认权限 / 始终开启”只读项")
 	}
 
 	h.app.Prefs.PreferredEditor = "cursor-missing-custom"

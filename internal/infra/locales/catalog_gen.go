@@ -17473,42 +17473,6 @@ func (msgs Messages) SettingsCodePreviewDark() string {
 	return Catalog.Format(msgs.locale, "settingsCodePreviewDark", nil)
 }
 
-// SettingsDefaultPermissionTitle says "默认权限"
-// in the language the app shows.
-func SettingsDefaultPermissionTitle() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsDefaultPermissionTitle() })
-}
-
-// SettingsDefaultPermissionTitle says "默认权限"
-// in the language of msgs.
-func (msgs Messages) SettingsDefaultPermissionTitle() string {
-	return Catalog.Format(msgs.locale, "settingsDefaultPermissionTitle", nil)
-}
-
-// SettingsDefaultPermissionDetail says "Plume 始终可以读取当前工作区内的文件。需要时它会请求额外的访问权限。"
-// in the language the app shows.
-func SettingsDefaultPermissionDetail() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsDefaultPermissionDetail() })
-}
-
-// SettingsDefaultPermissionDetail says "Plume 始终可以读取当前工作区内的文件。需要时它会请求额外的访问权限。"
-// in the language of msgs.
-func (msgs Messages) SettingsDefaultPermissionDetail() string {
-	return Catalog.Format(msgs.locale, "settingsDefaultPermissionDetail", nil)
-}
-
-// SettingsDefaultPermissionAlwaysOn says "始终开启"
-// in the language the app shows.
-func SettingsDefaultPermissionAlwaysOn() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsDefaultPermissionAlwaysOn() })
-}
-
-// SettingsDefaultPermissionAlwaysOn says "始终开启"
-// in the language of msgs.
-func (msgs Messages) SettingsDefaultPermissionAlwaysOn() string {
-	return Catalog.Format(msgs.locale, "settingsDefaultPermissionAlwaysOn", nil)
-}
-
 // SettingsPlatformTitle says "平台"
 // in the language the app shows.
 func SettingsPlatformTitle() string {
