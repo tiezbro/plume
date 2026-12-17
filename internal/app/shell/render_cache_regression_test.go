@@ -267,17 +267,19 @@ func TestMarkdownTableMeasureCacheInvalidatesOnCodeSizeImageRevAndCWD(t *testing
 	}
 }
 
-// P1-10：overlay.ContextMenu 与设置模型浮层按 Escape 必须正常关闭。
+// P1-10：坐标锚定 overlay.Popover 与设置模型浮层按 Escape 必须正常关闭。
 func TestPopoverEscapeClosesContextMenuAndSettingsPopovers(t *testing.T) {
 	closed := ui.NewSignal(false)
 	tester := ui.NewTester(func() {
 		ui.Show(func() bool { return !closed.Get() }, func() {
-			overlay.ContextMenu(overlay.ContextMenuSpec{
-				Key:     "esc-test-ctx",
-				Point:   ui.Point{X: 80, Y: 80},
-				Label:   "上下文测试菜单",
-				OnClose: func() { closed.Set(true) },
-				Body: func() {
+			overlay.Popover(overlay.PopoverSpec{
+				Key:       "esc-test-ctx",
+				FromPoint: true,
+				Point:     ui.Point{X: 80, Y: 80},
+				Role:      ui.RoleMenu,
+				Label:     func() string { return "上下文测试菜单" },
+				OnClose:   func() { closed.Set(true) },
+				Body: func(ui.Element) {
 					ui.Text("菜单项一")
 				},
 			})
@@ -287,7 +289,7 @@ func TestPopoverEscapeClosesContextMenuAndSettingsPopovers(t *testing.T) {
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
 	if !closed.Peek() {
-		t.Fatal("overlay.ContextMenu 按 Escape 应关闭，不应因 HandleEscape 反转而失灵")
+		t.Fatal("坐标锚定 overlay.Popover 按 Escape 应关闭，不应因 HandleEscape 反转而失灵")
 	}
 
 	h := newHarness(t)

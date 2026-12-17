@@ -19,20 +19,11 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/primitive"
-	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
 const deliveryDefaultRows = 3
-
-type deliveryCtxMenuState struct {
-	Open        bool
-	Path        string
-	DisplayPath string
-	IsDeleted   bool
-	Point       ui.Point
-}
 
 type deliveryRenderKey struct {
 	sig        string
@@ -217,18 +208,6 @@ func buildDeliveryCardContent(a *state.App, host *Host, view *state.SessionView,
 		}
 		buildDeliveryDiffPopover(ctx, target, &diffCacheKey, ui.Untrack(ctx.readMsgs))
 	})
-
-	var lastCtxMenu deliveryCtxMenuState
-	overlay.PopoverHostKeyed(func() string {
-		st := ctrl.ctxMenuSig.Get()
-		if !st.Open {
-			return ""
-		}
-		lastCtxMenu = st
-		return fmt.Sprintf("%s@%.0f,%.0f", st.Path, st.Point.X, st.Point.Y)
-	}, overlay.PopoverHostOptions{}, func(string) {
-		buildDeliveryContextMenu(host, ctrl, cacheKey, lastCtxMenu, ui.Untrack(ctx.readMsgs))
-	})
 }
 
 func buildDeliveryHeader(ctx *deliveryCardCtx, sum filechanges.Summary, allCanUndo bool, undoableIDs []string) {
@@ -381,17 +360,11 @@ func buildDeliveryFileRow(ctx *deliveryCardCtx, idx int, f filechanges.ChangedFi
 	row.OnHover(func(in bool) { ctrl.setRowHover(f.Path, in) })
 	row.OnFocus(func(in bool) { ctrl.setRowFocus(f.Path, in) })
 	row.OnPointer(func(ev ui.PointerEvent) {
-		if ev.Kind == ui.PointerPress && ev.Button == 0 {
+		if ev.Kind == ui.PointerPress && (ev.Button == 0 || ev.Button == 1) {
 			ctrl.clear()
 		}
 	})
-	row.OnMenuPress(func(at ui.Point) {
-		if at.X == 0 && at.Y == 0 {
-			b := row.Bounds()
-			at = ui.Point{X: b.X + 16, Y: b.Y + b.H}
-		}
-		ctrl.openContextMenu(f, at)
-	})
+	attachDeliveryRowContextMenu(ctx, row, f)
 	if h.OpenReviewPanel != nil {
 		row.OnClick(func() {
 			ctrl.clear()

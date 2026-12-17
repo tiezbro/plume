@@ -24,7 +24,7 @@
 | **L2-1 Atoms** | `atoms/edgefade/` | 纯 GPU Kage `ColorEffect` 四边预乘 Alpha 边缘渐隐与吸顶透明挖空原语（零 `ClipMask`） | `Spec`、`New`、`Attach`、`AttachVerticalScroll` |
 | **L2-1 Atoms** | `atoms/mascot/` | Arc 四大家族（Pebble / Ghost / Cube / Pixel）× 7 连续表情态纯 GPU 矢量骨骼角色引擎（终态 `0fps` 停钟） | `View`、`Variant`、`State`、`Options`、`ResolveColors`、`BlendPose` |
 | **L2-2 Molecules** | `molecules/form/` | Satin 零弹窗内联校验字段容器、单行输入、搜索框、草稿隔离数字框、液态分段器、开关、滑杆、下拉、颜色与日期区间选择 | `Field`、`TextField`、`SearchBox`、`PopoverSearchBar`、`NumberField`、`Switch`、`Segmented`、`Slider`、`Select`、`ColorField`、`DateRangePicker` |
-| **L2-2 Molecules** | `molecules/overlay/` (+`lightbox`) | 三层零蒙版锚点浮层套件、上下拉/右键/命令补全菜单、模态与确认框，以及单层共享元素飞入看图灯箱（2 包） | `Popover`、`PopoverHost`、`PointerHoverGate`、`Dropdown`、`MenuItem`、`ContextMenu`、`CommandMenu`、`BindDialogHost`、`ModalDialog`、`ConfirmDialog`、`lightbox.View` |
+| **L2-2 Molecules** | `molecules/overlay/` (+`lightbox`) | 三层零蒙版锚点浮层套件、上下拉/命令补全菜单、模态与确认框，以及单层共享元素飞入看图灯箱（2 包） | `Popover`、`PopoverHost`、`PointerHoverGate`、`MenuItem`、`MenuItemShell`、`CommandMenu`、`BindDialogHost`、`ModalDialog`、`ConfirmDialog`、`lightbox.View` |
 | **L2-2 Molecules** | `molecules/table/` | 设置分组块、设置行、环境卡片行、0 竖线 + `tnum` + `ui.For` 零重建重排数据表格与横向滚动滑块 | `SectionBlock`、`SettingRow`、`EnvironmentRow`、`EnvironmentSplitRow`、`Table`、`HorizontalScrollThumb` |
 | **L2-2 Molecules** | `molecules/docgrid/` | 百万格双向虚拟化只读办公文档与数据库网格（Excel/ODS/SQLite 多表标签切换、列宽缓存与截断统计条） | `Build`、`NewState`、`State`、`TableData`、`ComputeColumnWidths` |
 | **L2-2 Molecules** | `molecules/codeview/` | 零内部滚动条的命令行执行卡片、工具输出卡片与代码框（紧凑截断预览 + 一键原地展开） | `ExecCard`、`OutputCard`、`CodeBox`、`ClipSpansForPreview`、`BuildExpandToggleBar` |

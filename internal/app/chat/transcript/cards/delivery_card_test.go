@@ -101,8 +101,10 @@ func TestDeliveryCardVisualParityPopoverAndZeroFileSuppression(t *testing.T) {
 	a.AgentRuntime.Workflow.EnsureInit()
 	a.Sessions = []session.Summary{{ID: "sess-vis", CWD: ws}}
 
+	var previewOpenedPath string
 	host := &Host{
 		OpenReviewPanel:     func(string, string, string, string, string, filechanges.Summary) {},
+		OpenFilePreview:     func(p string) { previewOpenedPath = p },
 		RequestDeliveryUndo: func(string, string, string, string, []string) {},
 	}
 	darkSig := ui.NewSignal(false)
@@ -152,7 +154,34 @@ func TestDeliveryCardVisualParityPopoverAndZeroFileSuppression(t *testing.T) {
 	if popUndo, okPopUndo := tt.Find(m.DeliveryUndoFileTip()); okPopUndo && !(popUndo.Y < firstRow.Y) {
 		t.Fatalf("Diff 预览弹层应弹在文件行正上方，popUndo=%+v row=%+v", popUndo, firstRow)
 	}
-	// 移走鼠标关闭弹层，避免挡住后续展开按钮点击。
+	// 右键文件行应立即收起悬停预览弹层，并通过原生 Element.ContextMenu 触发预览打开动作。
+	tt.RightClickAt(ui.Point{X: firstRow.X + firstRow.W/2, Y: firstRow.Y + firstRow.H/2})
+	tt.Frame()
+	if entry.PreviewPath != "" {
+		t.Fatalf("右键文件行展开原生菜单时应立即收起悬停预览弹层，previewPath=%q", entry.PreviewPath)
+	}
+	wantMenu := []string{
+		m.MdContextOpenInFiles(),
+		m.SettingsRevealInFinder(),
+		"-",
+		m.MdContextCopyRelPath(),
+		m.MdContextCopyAbsPath(),
+	}
+	if !slices.Equal(tt.Menu(), wantMenu) {
+		t.Fatalf("文件行原生右键菜单项不符：got=%q want=%q", tt.Menu(), wantMenu)
+	}
+	if err := tt.ChooseMenuItem(m.MdContextOpenInFiles()); err != nil {
+		t.Fatalf("触发原生文件行右键菜单「在预览中打开」失败：%v", err)
+	}
+	tt.Frame()
+	wantReadme := filepath.Join(ws, "README.md")
+	if resolved, err := filepath.EvalSymlinks(wantReadme); err == nil {
+		wantReadme = resolved
+	}
+	if previewOpenedPath != wantReadme {
+		t.Fatalf("原生右键菜单打开文件回调路径不符：got=%q want=%q", previewOpenedPath, wantReadme)
+	}
+	// 移走鼠标避免挡住后续展开按钮点击。
 	tt.MoveTo(ui.Point{X: 2, Y: 2})
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()

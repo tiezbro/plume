@@ -33,7 +33,6 @@ type deliveryHoverCtrl struct {
 	c              *ui.Context
 	entry          *statewf.DeliveryEntry
 	previewPathSig *ui.Signal[string]
-	ctxMenuSig     *ui.Signal[deliveryCtxMenuState]
 	disposed       bool
 	popHovered     bool
 	openCancel     func()
@@ -44,7 +43,6 @@ func newDeliveryHoverCtrl(c *ui.Context, entry *statewf.DeliveryEntry) *delivery
 	return &deliveryHoverCtrl{
 		c: c, entry: entry,
 		previewPathSig: ui.NewSignal(entry.PreviewPath),
-		ctxMenuSig:     ui.NewSignal(deliveryCtxMenuState{}),
 	}
 }
 
@@ -81,9 +79,6 @@ func (d *deliveryHoverCtrl) setRowHover(path string, in bool) {
 		return
 	}
 	if in {
-		if d.ctxMenuSig.Peek().Open {
-			return
-		}
 		cancelFn(&d.hideCancel)
 		d.entry.LeaveSince = time.Time{}
 		expectedHover := d.c.Now()
@@ -94,7 +89,7 @@ func (d *deliveryHoverCtrl) setRowHover(path string, in bool) {
 		cancelFn(&d.openCancel)
 		d.openCancel = d.c.After(deliveryHoverOpenDelay, func() {
 			d.openCancel = nil
-			if !d.disposed && d.entry != nil && d.entry.HoverPath == path && d.entry.HoverSince.Equal(expectedHover) && !d.ctxMenuSig.Peek().Open {
+			if !d.disposed && d.entry != nil && d.entry.HoverPath == path && d.entry.HoverSince.Equal(expectedHover) {
 				d.entry.PreviewPath = path
 				d.previewPathSig.Set(path)
 			}
@@ -128,7 +123,7 @@ func (d *deliveryHoverCtrl) setRowFocus(path string, in bool) {
 		return
 	}
 	if in {
-		if !d.ctxMenuSig.Peek().Open && path != d.entry.DismissedFocusPath {
+		if path != d.entry.DismissedFocusPath {
 			d.entry.DismissedFocusPath = ""
 			d.stopTimers()
 			d.entry.PreviewFocus, d.entry.PreviewPath, d.entry.LeaveSince = true, path, time.Time{}
@@ -159,15 +154,6 @@ func (d *deliveryHoverCtrl) dismissEscape(path string) {
 	d.popHovered = false
 	d.previewPathSig.Set("")
 }
-
-func (d *deliveryHoverCtrl) openContextMenu(f filechanges.ChangedFile, pt ui.Point) {
-	d.clear()
-	d.ctxMenuSig.Set(deliveryCtxMenuState{
-		Open: true, Path: f.Path, DisplayPath: f.DisplayPath, IsDeleted: f.IsDeleted, Point: pt,
-	})
-}
-
-func (d *deliveryHoverCtrl) closeContextMenu() { d.ctxMenuSig.Set(deliveryCtxMenuState{}) }
 
 func (d *deliveryHoverCtrl) maybeScheduleHide() {
 	if d.disposed || d.entry == nil || d.entry.PreviewFocus || d.popHovered || d.hideCancel != nil {
@@ -337,40 +323,35 @@ func buildDeliveryDiffPopover(
 	})
 }
 
-func buildDeliveryContextMenu(h *Host, ctrl *deliveryHoverCtrl, cacheKey string, st deliveryCtxMenuState, m locales.Messages) {
-	addItem := func(key string, icon *ui.SVG, label string, action func()) {
-		overlay.MenuItem(overlay.MenuItemSpec{
-			Key:   key,
-			Icon:  icon,
-			Title: label,
-			Label: label,
-			OnClick: func() {
-				ctrl.closeContextMenu()
-				action()
-			},
+func attachDeliveryRowContextMenu(ctx *deliveryCardCtx, row ui.Element, f filechanges.ChangedFile) {
+	h := ctx.host
+	ctrl := ctx.ctrl
+	c := ctrl.c
+	row.ContextMenu(func(menu *ui.Menu) {
+		// ContextMenu 构建回调运行在 reactive Watch 内，不可同步写信号；
+		// 指针右键已由 OnPointer 同步清态，此处通过 Post 兜底键盘菜单键/Ctrl+单击打开场景。
+		ctrl.stopTimers()
+		if ctrl.previewPathSig.Peek() != "" && c != nil {
+			c.Post(ctrl.clear)
+		}
+		m := ui.Untrack(ctx.readMsgs)
+		if !f.IsDeleted {
+			if h.OpenFilePreview != nil {
+				menu.Item(m.MdContextOpenInFiles()).OnClick(func() {
+					h.OpenFilePreview(f.Path)
+				})
+			}
+			menu.Item(m.SettingsRevealInFinder()).OnClick(func() {
+				mygo.Shell.ShowItemInFolder(f.Path)
+			})
+			menu.Separator()
+		}
+		menu.Item(m.MdContextCopyRelPath()).OnClick(func() {
+			c.WriteClipboard(f.DisplayPath)
 		})
-	}
-	overlay.ContextMenu(overlay.ContextMenuSpec{
-		Key: "delivery-ctx-" + cacheKey, Point: st.Point, Label: st.DisplayPath, OnClose: ctrl.closeContextMenu,
-		Body: func() {
-			if h.OpenFilePreview != nil && !st.IsDeleted {
-				addItem("dctx-open", icons.ExternalLink, m.MdContextOpenInFiles(), func() {
-					h.OpenFilePreview(st.Path)
-				})
-			}
-			if !st.IsDeleted {
-				addItem("dctx-reveal", icons.FolderOpen, m.SettingsRevealInFinder(), func() {
-					mygo.Shell.ShowItemInFolder(st.Path)
-				})
-			}
-			overlay.MenuSeparator()
-			addItem("dctx-copy-rel", icons.Copy, m.MdContextCopyRelPath(), func() {
-				ui.Current().WriteClipboard(st.DisplayPath)
-			})
-			addItem("dctx-copy-abs", icons.Copy, m.MdContextCopyAbsPath(), func() {
-				ui.Current().WriteClipboard(st.Path)
-			})
-		},
+		menu.Item(m.MdContextCopyAbsPath()).OnClick(func() {
+			c.WriteClipboard(f.Path)
+		})
 	})
 }
 
