@@ -40,7 +40,7 @@ func AttachNativeHorizontalPhysics(
 		now := drv.c.Now()
 		reduced := drv.isReduced()
 		if ev.DX == 0 && ev.DY == 0 {
-			if drv.ph.handleTouchEnded(now, drv.axis.pos(), resolveScrollGesture(ev), !reduced && !opts.DisableBounce) {
+			if drv.ph.handleTouchEnded(now, drv.axis.pos(), drv.ph.touch.observe(now, ev), !reduced && !opts.DisableBounce) {
 				drv.afterScroll(now)
 				return true
 			}
@@ -97,7 +97,7 @@ func (ph *nativeScrollPhysics) handleHorizontalScroll(
 	if axis.pos == nil || axis.maxPos == nil {
 		return false
 	}
-	gesture := resolveScrollGesture(ev)
+	gesture := ph.touch.observe(now, ev)
 	if ev.DX == 0 {
 		// Shift + 鼠标滚轮转横滚：永远视为鼠标滚轮，若存在残余触控板横向回弹则立即打断归零并放行给 MyGo 原生横滚。
 		if ev.Mods&ui.Shift != 0 && ev.DY != 0 {
@@ -126,7 +126,7 @@ func (ph *nativeScrollPhysics) handleHorizontalScroll(
 		return false
 	}
 	dt := ph.sampleDeltaTime(now)
-	if gesture.AllowsBounce(ev) {
+	if gesture.allowBounce {
 		return ph.handleAxisTrackpad(axis, maxX, ev.DX, viewW, dt, now, ev, gesture, !reduced && !disableBounce, claim)
 	}
 	return ph.handleAxisMouse(axis, maxX, ev.DX, now, ev, reduced, false, claim)

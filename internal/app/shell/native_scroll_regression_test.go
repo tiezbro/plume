@@ -16,7 +16,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state/anim"
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/app/state/kit"
 	coremarket "plume/internal/core/commands/market"
@@ -89,7 +88,7 @@ func TestNativeScrollTranscriptRubberbandWheelInterruptAndIsolation(t *testing.T
 	// 1. 顶部触控板下拉越界：ScrollState.Y 必须保持在 0，对话正文区域像素发生 GPU 下移，松手回弹且淡出后像素完全归位。
 	restRegion := cropImageRegion(h.tester.Image(), 200, 80, 1000, 420)
 	for range 4 {
-		h.tester.Scroll(ui.Point{X: cx, Y: cy}, 0, -45)
+		h.tester.SendScroll(ui.Point{X: cx, Y: cy}, ui.ScrollEvent{DY: -45, Precise: true, Phase: ui.ScrollMoved})
 		h.tester.Advance(16 * time.Millisecond)
 	}
 	if kit.ScrollY(v.ScrollState) != 0 {
@@ -99,6 +98,7 @@ func TestNativeScrollTranscriptRubberbandWheelInterruptAndIsolation(t *testing.T
 	if bytes.Equal(restRegion, stretchedRegion) {
 		t.Fatal("顶部橡皮筋越界拉伸应通过纯 GPU Translate 真实下移对话正文像素")
 	}
+	h.tester.SendScroll(ui.Point{X: cx, Y: cy}, ui.ScrollEvent{Precise: true, Phase: ui.ScrollEnded})
 	// 等待回弹收敛 + 800ms 滚动条自动淡出（280ms）后，对话正文区域像素必须与静止基线完全一致（零亚像素残留）。
 	for range 120 {
 		h.tester.Advance(16 * time.Millisecond)
@@ -171,7 +171,7 @@ func TestNativeScrollTranscriptRubberbandWheelInterruptAndIsolation(t *testing.T
 	h.tester.Frame()
 	h.settle()
 	for range 4 {
-		h.tester.Scroll(ui.Point{X: cx, Y: cy}, 0, -50)
+		h.tester.SendScroll(ui.Point{X: cx, Y: cy}, ui.ScrollEvent{DY: -50, Precise: true, Phase: ui.ScrollMoved})
 		h.tester.Advance(16 * time.Millisecond)
 	}
 	h.app.sessions.OpenSession(sB.ID)
@@ -320,7 +320,7 @@ func TestNativeScrollMarket78ConnectorsSmoothAndZeroPostStopJitter(t *testing.T)
 	// 2. 中段连续 45 帧触控板滚动并测量真实壳层单帧平均耗时，再拉回顶部撞边回弹。
 	scrollStart := time.Now()
 	for range 45 {
-		h.tester.Scroll(ui.Point{X: cx, Y: cy}, 0, 22)
+		h.tester.SendScroll(ui.Point{X: cx, Y: cy}, ui.ScrollEvent{DY: 22, Precise: true, Phase: ui.ScrollMoved})
 		h.tester.Advance(16 * time.Millisecond)
 	}
 	scrollAvg := time.Since(scrollStart) / 45
@@ -333,9 +333,10 @@ func TestNativeScrollMarket78ConnectorsSmoothAndZeroPostStopJitter(t *testing.T)
 	kit.EnsureScroll(&hub.HubScroll).ScrollTo(0, 0)
 	h.tester.Frame()
 	for range 3 {
-		h.tester.Scroll(ui.Point{X: cx, Y: cy}, 0, -40)
+		h.tester.SendScroll(ui.Point{X: cx, Y: cy}, ui.ScrollEvent{DY: -40, Precise: true, Phase: ui.ScrollMoved})
 		h.tester.Advance(16 * time.Millisecond)
 	}
+	h.tester.SendScroll(ui.Point{X: cx, Y: cy}, ui.ScrollEvent{Precise: true, Phase: ui.ScrollEnded})
 	for range 90 {
 		h.tester.Advance(16 * time.Millisecond)
 	}
@@ -380,12 +381,6 @@ func TestNativeScrollMarket78ConnectorsSmoothAndZeroPostStopJitter(t *testing.T)
 }
 
 func TestNativeScrollSmoothMouseZeroBounceAndHorizontalTrackpadBounce(t *testing.T) {
-	var curGesture anim.ScrollGestureInfo
-	restore := anim.SetScrollGestureResolver(func(ev ui.ScrollEvent) anim.ScrollGestureInfo {
-		return curGesture
-	})
-	defer restore()
-
 	h := newHarness(t)
 	setproviders.SetGateway(&h.app.App, &h.app.settings.providers, testGateway)
 	h.app.SidebarOpen = false
@@ -436,15 +431,14 @@ func TestNativeScrollSmoothMouseZeroBounceAndHorizontalTrackpadBounce(t *testing
 	y1 := min(h.tester.Image().Bounds().Max.Y, int(cellRect.Y)+160)
 	restPix := cropImageRegion(h.tester.Image(), x0, y0, x1, y1)
 
-	// 1. 平滑滚轮鼠标（Logi Options+ / Mos：Precise=true, Phase=None）竖向顶部越界：严格 0px 位移、零回弹。
-	curGesture = anim.ScrollGestureInfo{Known: true, Precise: true, Phase: anim.ScrollPhaseNone, RealTouchGesture: false}
+	// 1. 平滑滚轮鼠标（Logi Options+ / Mos：Precise=true, Phase=ScrollNoPhase）竖向顶部越界：严格 0px 位移、零回弹。
 	for range 4 {
 		h.tester.Scroll(ui.Point{X: tx, Y: ty}, 0, -45)
 		h.tester.Advance(16 * time.Millisecond)
 	}
 	afterSmoothMouseV := cropImageRegion(h.tester.Image(), x0, y0, x1, y1)
 	if !bytes.Equal(restPix, afterSmoothMouseV) {
-		t.Fatal("平滑滚轮鼠标（Precise=true, Phase=None）在竖向顶边越界滚绝不可产生任何橡皮筋像素位移")
+		t.Fatal("平滑滚轮鼠标（Precise=true, Phase=ScrollNoPhase）在竖向顶边越界滚绝不可产生任何橡皮筋像素位移")
 	}
 
 	// 2. 平滑滚轮鼠标在宽表格左端越界横滚：严格 0px 位移、零回弹。
@@ -454,21 +448,19 @@ func TestNativeScrollSmoothMouseZeroBounceAndHorizontalTrackpadBounce(t *testing
 	}
 	afterSmoothMouseH := cropImageRegion(h.tester.Image(), x0, y0, x1, y1)
 	if !bytes.Equal(restPix, afterSmoothMouseH) {
-		t.Fatal("平滑滚轮鼠标（Precise=true, Phase=None）在宽表格左端越界横滚绝不可产生任何橡皮筋像素位移")
+		t.Fatal("平滑滚轮鼠标（Precise=true, Phase=ScrollNoPhase）在宽表格左端越界横滚绝不可产生任何橡皮筋像素位移")
 	}
 
-	// 3. 真实触控板（Precise=true, Phase=Changed）在宽表格左端越界横划：真实产生 GPU 横向橡皮筋位移，抬手后干净复位。
-	curGesture = anim.ScrollGestureInfo{Known: true, Precise: true, Phase: anim.ScrollPhaseChanged, RealTouchGesture: true}
+	// 3. 真实触控板（Precise=true, Phase=ScrollMoved）在宽表格左端越界横划：真实产生 GPU 横向橡皮筋位移，抬手后干净复位。
 	for range 4 {
-		h.tester.Scroll(ui.Point{X: tx, Y: ty}, -45, 0)
+		h.tester.SendScroll(ui.Point{X: tx, Y: ty}, ui.ScrollEvent{DX: -45, Precise: true, Phase: ui.ScrollMoved})
 		h.tester.Advance(16 * time.Millisecond)
 	}
 	stretchedH := cropImageRegion(h.tester.Image(), x0, y0, x1, y1)
 	if bytes.Equal(restPix, stretchedH) {
 		t.Fatal("触控板在宽表格左端越界横划应产生真实 GPU 横向橡皮筋位移")
 	}
-	curGesture = anim.ScrollGestureInfo{Known: true, Precise: true, Phase: anim.ScrollPhaseEnded, RealTouchGesture: true}
-	h.tester.Scroll(ui.Point{X: tx, Y: ty}, 0, 0)
+	h.tester.SendScroll(ui.Point{X: tx, Y: ty}, ui.ScrollEvent{Precise: true, Phase: ui.ScrollEnded})
 	for range 90 {
 		h.tester.Advance(16 * time.Millisecond)
 	}

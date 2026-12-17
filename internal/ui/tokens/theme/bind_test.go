@@ -105,3 +105,90 @@ func TestBindZeroRebuildOklabTransitionAndFocusPreserved(t *testing.T) {
 		t.Fatalf("unexpected owned writes: %v", ow)
 	}
 }
+
+func TestAttachTooltipNativePlacementAndHoverCoexistence(t *testing.T) {
+	darkSig := ui.NewSignal(false)
+	hoverCounts := map[string]int{}
+
+	tt := ui.NewTester(func() {
+		res := theme.NewResolver(func() theme.Target {
+			return theme.Target{
+				Dark:     darkSig.Get(),
+				Accent:   theme.AccentBlue,
+				Contrast: 0.5,
+				Reduced:  true,
+			}
+		})
+		theme.Bind(res)
+
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill),
+			s.Padding(120, 180), s.Gap(24),
+		).Children(func() {
+			add := func(name string, placement theme.TooltipPlacement) {
+				btn := ui.Box().Style(s.Width(80), s.Height(28)).Label(name)
+				theme.AttachTooltipWithHover(btn, "tip-"+name, placement, func(in bool) {
+					if in {
+						hoverCounts[name]++
+					}
+				})
+			}
+			add("top", theme.TooltipTop)
+			add("bottom", theme.TooltipBottom)
+			add("right", theme.TooltipRight)
+			add("left", theme.TooltipLeft)
+		})
+	}, 520, 420)
+	defer tt.Close()
+	tt.Frame()
+
+	cases := []struct {
+		name  string
+		check func(btn, tip ui.Rect) bool
+	}{
+		{name: "top", check: func(btn, tip ui.Rect) bool { return tip.Y+tip.H <= btn.Y }},
+		{name: "bottom", check: func(btn, tip ui.Rect) bool { return tip.Y >= btn.Y+btn.H }},
+		{name: "right", check: func(btn, tip ui.Rect) bool { return tip.X >= btn.X+btn.W }},
+		{name: "left", check: func(btn, tip ui.Rect) bool { return tip.X+tip.W <= btn.X }},
+	}
+
+	for _, tc := range cases {
+		btn, ok := tt.AccessNamed(tc.name)
+		if !ok {
+			t.Fatalf("missing button %q", tc.name)
+		}
+		tt.MoveTo(ui.Point{X: btn.Bounds.X + btn.Bounds.W/2, Y: btn.Bounds.Y + btn.Bounds.H/2})
+		for range 8 {
+			tt.Advance(100 * time.Millisecond)
+			tt.Frame()
+		}
+		tip, ok := tt.AccessByRole(ui.RoleTooltip, "")
+		if !ok {
+			t.Fatalf("tooltip %q not shown", tc.name)
+		}
+		if !tc.check(btn.Bounds, tip.Bounds) {
+			t.Fatalf("tooltip %q placed on wrong side: btn=%+v tip=%+v", tc.name, btn.Bounds, tip.Bounds)
+		}
+		if hoverCounts[tc.name] != 1 {
+			t.Fatalf("onHover for %q expected 1 enter, got %d", tc.name, hoverCounts[tc.name])
+		}
+		if tc.name == "bottom" {
+			// Tooltip 显示期间热切深浅模式不得重建或泄漏无跟踪读取。
+			darkSig.Set(true)
+			tt.Frame()
+		}
+		tt.MoveTo(ui.Point{X: 4, Y: 4})
+		tt.Advance(500 * time.Millisecond)
+		tt.Frame()
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("unexpected owned writes: %v", ow)
+	}
+}

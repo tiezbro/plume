@@ -1,4 +1,4 @@
-// motion_scroll.go 透传滚动锚点、手势与两级吸顶原语，并提供换句防闪保持与数字递增显示。
+// motion_scroll.go 透传滚动锚点与两级吸顶原语，并提供换句防闪保持与数字递增显示。
 package anim
 
 import (
@@ -22,28 +22,6 @@ type ResizeScrollAnchor = layout.ResizeScrollAnchor
 
 // NewResizeScrollAnchor 创建用于虚拟列表宽度拖拽重排的阅读锚点锁定器。
 func NewResizeScrollAnchor() *ResizeScrollAnchor { return layout.NewResizeScrollAnchor() }
-
-// ScrollPhase 与 ScrollGestureInfo 透传 L2 原子层滚动手势阶段类型与常量，供壳层桥接平台监听器。
-type (
-	ScrollPhase           = layout.ScrollPhase
-	ScrollGestureInfo     = layout.ScrollGestureInfo
-	ScrollGestureResolver = layout.ScrollGestureResolver
-)
-
-const (
-	ScrollPhaseNone       = layout.ScrollPhaseNone
-	ScrollPhaseBegan      = layout.ScrollPhaseBegan
-	ScrollPhaseStationary = layout.ScrollPhaseStationary
-	ScrollPhaseChanged    = layout.ScrollPhaseChanged
-	ScrollPhaseEnded      = layout.ScrollPhaseEnded
-	ScrollPhaseCancelled  = layout.ScrollPhaseCancelled
-	ScrollPhaseMayBegin   = layout.ScrollPhaseMayBegin
-)
-
-// SetScrollGestureResolver 注册全局只读滚动手势解析器并返回恢复函数。
-func SetScrollGestureResolver(fn ScrollGestureResolver) func() {
-	return layout.SetScrollGestureResolver(fn)
-}
 
 // BindWindowScrollClaim 在窗口根作用域登记并托管当前窗口的滚动认领条目，窗口卸载时自动释放。
 func BindWindowScrollClaim(c *ui.Context) {

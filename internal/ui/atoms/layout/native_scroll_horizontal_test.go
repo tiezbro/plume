@@ -9,18 +9,7 @@ import (
 )
 
 func TestNativeScrollSmoothMouseZeroBounceVerticalAndHorizontal(t *testing.T) {
-	// 模拟 macOS 监听器命中：平滑滚轮鼠标（Logi Options+ / Mos / LinearMouse）Precise=true 但 Phase=0、MomentumPhase=0。
-	restore := SetScrollGestureResolver(func(ev ui.ScrollEvent) ScrollGestureInfo {
-		return ScrollGestureInfo{
-			Known:            true,
-			Precise:          ev.Precise,
-			Phase:            ScrollPhaseNone,
-			MomentumPhase:    ScrollPhaseNone,
-			RealTouchGesture: false,
-		}
-	})
-	defer restore()
-
+	// 平滑滚轮鼠标（Logi Options+ / Mos / LinearMouse）Precise=true 但 Phase=ScrollNoPhase、Momentum=false。
 	t0 := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
 
 	// 1. 竖向滚动：平滑滚轮鼠标在顶边/底边绝不触发回弹；中段保留直通原生滚动。
@@ -72,17 +61,6 @@ func TestNativeScrollSmoothMouseZeroBounceVerticalAndHorizontal(t *testing.T) {
 }
 
 func TestNativeScrollFakeMomentumWithoutRealTouchZeroBounce(t *testing.T) {
-	restore := SetScrollGestureResolver(func(ev ui.ScrollEvent) ScrollGestureInfo {
-		return ScrollGestureInfo{
-			Known:            true,
-			Precise:          true,
-			Phase:            ScrollPhaseNone,
-			MomentumPhase:    ScrollPhaseChanged,
-			RealTouchGesture: false,
-		}
-	})
-	defer restore()
-
 	ph := &nativeScrollPhysics{lastScrollVel: -1500}
 	posY := float32(0)
 	axis := stubScrollAxis(&posY, 600)
@@ -90,60 +68,43 @@ func TestNativeScrollFakeMomentumWithoutRealTouchZeroBounce(t *testing.T) {
 
 	took := ph.handleScroll(t0, ui.ScrollEvent{DY: -30, Precise: true, Momentum: true}, axis, 400, false, NativeScrollOptions{}, nil)
 	if took || ph.bouncing || ph.overVisual != 0 {
-		t.Fatalf("未经真实手指触摸却仅伪造 MomentumPhase 的驱动不得触发回弹：took=%v bouncing=%v over=%.2f", took, ph.bouncing, ph.overVisual)
+		t.Fatalf("未经真实手指触摸却仅伪造 Momentum 的驱动不得触发回弹：took=%v bouncing=%v over=%.2f", took, ph.bouncing, ph.overVisual)
 	}
 }
 
 func TestNativeScrollTrackpadImmediateEndedBounceAndMomentumHandoff(t *testing.T) {
-	var curGesture ScrollGestureInfo
-	restore := SetScrollGestureResolver(func(ev ui.ScrollEvent) ScrollGestureInfo {
-		return curGesture
-	})
-	defer restore()
-
 	t0 := time.Date(2026, 12, 7, 15, 10, 0, 0, time.UTC)
 
-	// 场景 A：触控板停顿轻抬手（DX=0, DY=0, Phase=Ended）无需等待 40ms，0ms 立即启弹。
+	// 场景 A：触控板停顿轻抬手（DX=0, DY=0, Phase=ScrollEnded）无需等待 40ms，0ms 立即启弹。
 	phA := &nativeScrollPhysics{}
 	posA := float32(0)
 	axisA := stubScrollAxis(&posA, 600)
-	curGesture = ScrollGestureInfo{Known: true, Precise: true, Phase: ScrollPhaseChanged, RealTouchGesture: true}
-	if !phA.handleScroll(t0, ui.ScrollEvent{DY: -36, Precise: true}, axisA, 400, false, NativeScrollOptions{}, nil) {
+	if !phA.handleScroll(t0, ui.ScrollEvent{DY: -36, Precise: true, Phase: ui.ScrollMoved}, axisA, 400, false, NativeScrollOptions{}, nil) {
 		t.Fatal("触控板顶边下拉应产生橡皮筋拉伸")
 	}
 	if phA.bouncing || phA.overVisual >= 0 {
 		t.Fatalf("手指仍在板上时不应开始回弹且应有负向拉伸：bouncing=%v over=%.2f", phA.bouncing, phA.overVisual)
 	}
-	curGesture = ScrollGestureInfo{Known: true, Precise: true, Phase: ScrollPhaseEnded, RealTouchGesture: true}
-	if !phA.handleScroll(t0.Add(12*time.Millisecond), ui.ScrollEvent{DX: 0, DY: 0, Precise: true}, axisA, 400, false, NativeScrollOptions{}, nil) {
-		t.Fatal("触控板 PhaseEnded 抬手事件应立即消费以触发 0ms 回弹重绘帧")
+	if !phA.handleScroll(t0.Add(12*time.Millisecond), ui.ScrollEvent{DX: 0, DY: 0, Precise: true, Phase: ui.ScrollEnded}, axisA, 400, false, NativeScrollOptions{}, nil) {
+		t.Fatal("触控板 ScrollEnded 抬手事件应立即消费以触发 0ms 回弹重绘帧")
 	}
 	if !phA.bouncing || phA.overVel != 0 {
 		t.Fatalf("触控板抬手后应 0ms 启动回弹：bouncing=%v vel=%.2f", phA.bouncing, phA.overVel)
 	}
 
-	// 场景 B：快速甩手抬起（Phase=Ended 后 8ms 紧接同向 MomentumBegan），必须完整保留柔和惯性初速度。
+	// 场景 B：快速甩手抬起（ScrollEnded 后 8ms 紧接同向 Momentum），必须完整保留柔和惯性初速度。
 	phB := &nativeScrollPhysics{lastScrollVel: -1500}
 	posB := float32(0)
 	axisB := stubScrollAxis(&posB, 600)
-	curGesture = ScrollGestureInfo{Known: true, Precise: true, Phase: ScrollPhaseChanged, RealTouchGesture: true}
-	phB.handleScroll(t0, ui.ScrollEvent{DY: -12, Precise: true}, axisB, 400, false, NativeScrollOptions{}, nil)
-	curGesture = ScrollGestureInfo{Known: true, Precise: true, Phase: ScrollPhaseEnded, RealTouchGesture: true}
-	phB.handleScroll(t0.Add(4*time.Millisecond), ui.ScrollEvent{DX: 0, DY: 0, Precise: true}, axisB, 400, false, NativeScrollOptions{}, nil)
-	curGesture = ScrollGestureInfo{Known: true, Precise: true, Phase: ScrollPhaseNone, MomentumPhase: ScrollPhaseBegan, RealTouchGesture: true}
+	phB.handleScroll(t0, ui.ScrollEvent{DY: -12, Precise: true, Phase: ui.ScrollMoved}, axisB, 400, false, NativeScrollOptions{}, nil)
+	phB.handleScroll(t0.Add(4*time.Millisecond), ui.ScrollEvent{DX: 0, DY: 0, Precise: true, Phase: ui.ScrollEnded}, axisB, 400, false, NativeScrollOptions{}, nil)
 	phB.handleScroll(t0.Add(12*time.Millisecond), ui.ScrollEvent{DY: -26, Precise: true, Momentum: true}, axisB, 400, false, NativeScrollOptions{}, nil)
 	if !phB.bouncing || phB.overVel >= -150 {
-		t.Fatalf("PhaseEnded 后 8ms 紧接同向惯性应保留柔和撞边动量而非被归零按死：bouncing=%v vel=%.2f", phB.bouncing, phB.overVel)
+		t.Fatalf("ScrollEnded 后 8ms 紧接同向惯性应保留柔和撞边动量而非被归零按死：bouncing=%v vel=%.2f", phB.bouncing, phB.overVel)
 	}
 }
 
 func TestNativeScrollHorizontalTrackpadBounceAndMouseZeroBounceEndToEnd(t *testing.T) {
-	var curGesture ScrollGestureInfo
-	restore := SetScrollGestureResolver(func(ev ui.ScrollEvent) ScrollGestureInfo {
-		return curGesture
-	})
-	defer restore()
-
 	hst := ui.NewScrollState()
 	var overX ui.Reader[float32]
 	p := testLayoutPalette(false)
@@ -176,9 +137,8 @@ func TestNativeScrollHorizontalTrackpadBounceAndMouseZeroBounceEndToEnd(t *testi
 	}
 
 	// 1. 触控板双指在左端向左拉越界：产生负向橡皮筋且不污染 ScrollState.X，抬手后干净归零。
-	curGesture = ScrollGestureInfo{Known: true, Precise: true, Phase: ScrollPhaseChanged, RealTouchGesture: true}
 	for range 3 {
-		tester.Scroll(ui.Point{X: 180, Y: 40}, -35, 0)
+		tester.SendScroll(ui.Point{X: 180, Y: 40}, ui.ScrollEvent{DX: -35, Precise: true, Phase: ui.ScrollMoved})
 		tester.Advance(16 * time.Millisecond)
 	}
 	if hst.X() != 0 {
@@ -187,15 +147,13 @@ func TestNativeScrollHorizontalTrackpadBounceAndMouseZeroBounceEndToEnd(t *testi
 	if overX.Peek() >= -5 {
 		t.Fatalf("触控板左端越界应产生有效负向横向橡皮筋位移，got=%.2f", overX.Peek())
 	}
-	curGesture = ScrollGestureInfo{Known: true, Precise: true, Phase: ScrollPhaseEnded, RealTouchGesture: true}
-	tester.Scroll(ui.Point{X: 180, Y: 40}, 0, 0)
+	tester.SendScroll(ui.Point{X: 180, Y: 40}, ui.ScrollEvent{Precise: true, Phase: ui.ScrollEnded})
 	tester.Advance(700 * time.Millisecond)
 	if overX.Peek() != 0 {
 		t.Fatalf("触控板横向回弹收敛后应彻底归零，got=%.2f", overX.Peek())
 	}
 
-	// 2. 切换为平滑滚轮鼠标（Precise=true, Phase=None）在左端越界滚：严格 0px 回弹。
-	curGesture = ScrollGestureInfo{Known: true, Precise: true, Phase: ScrollPhaseNone, RealTouchGesture: false}
+	// 2. 切换为平滑滚轮鼠标（Precise=true, Phase=ScrollNoPhase）在左端越界滚：严格 0px 回弹。
 	for range 4 {
 		tester.Scroll(ui.Point{X: 180, Y: 40}, -40, 0)
 		tester.Advance(16 * time.Millisecond)
@@ -205,7 +163,6 @@ func TestNativeScrollHorizontalTrackpadBounceAndMouseZeroBounceEndToEnd(t *testi
 	}
 
 	// 3. 传统鼠标横向滚动中段正常推进，滚到右端贴边同样 0px 回弹。
-	curGesture = ScrollGestureInfo{Known: true, Precise: false, Phase: ScrollPhaseNone, RealTouchGesture: false}
 	tester.Wheel(ui.Point{X: 180, Y: 40}, 120, 0, false, 0)
 	tester.Advance(220 * time.Millisecond)
 	if hst.X() < 100 {

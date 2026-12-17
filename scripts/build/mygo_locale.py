@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""为 MyGo beta.12 应用语言统计与安装器补丁，并复用内容哈希缓存避免击穿 GOCACHE。
+"""为 MyGo beta.13 应用语言统计与安装器补丁，并复用内容哈希缓存避免击穿 GOCACHE。
 
 设计原则：
 1. 按 MyGo 版本、module Sum 与两份 patch 的 SHA-256 生成确定性缓存目录
@@ -27,7 +27,7 @@ except ImportError:  # Windows 等无 fcntl 平台降级为无锁原子替换
     fcntl = None
 
 MYGO_MODULE = "github.com/egoist/mygo"
-EXPECTED_VERSION = "v1.0.0-beta.12"
+EXPECTED_VERSION = "v1.0.0-beta.13"
 
 
 def _resolve_patch_cache_root() -> Path:

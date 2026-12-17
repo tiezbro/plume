@@ -49,7 +49,6 @@ import (
 	sidebarrail "plume/internal/app/sidebar/rail"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
-	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
@@ -57,7 +56,6 @@ import (
 	"plume/internal/core/session"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/infra/locales"
-	"plume/internal/infra/platform"
 	collabsidechat "plume/internal/plugin/builtin/collab/sidechat"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/ui/engines/pluginsurface"
@@ -305,26 +303,6 @@ func (a *app) closeDeviceServices() {
 	}
 	if a.actions != nil {
 		a.actions.Close()
-	}
-}
-
-func installScrollGestureBridge() func() {
-	stopMon := platform.InstallMacScrollPhaseMonitor()
-	restore := anim.SetScrollGestureResolver(func(ev ui.ScrollEvent) anim.ScrollGestureInfo {
-		if m, ok := platform.LookupMacScrollWheelMeta(time.Now(), ev.DX, ev.DY, ev.Precise, ev.Momentum); ok {
-			return anim.ScrollGestureInfo{
-				Known:            true,
-				Precise:          m.Precise,
-				Phase:            anim.ScrollPhase(m.Phase),
-				MomentumPhase:    anim.ScrollPhase(m.MomentumPhase),
-				RealTouchGesture: m.RealTouchGesture,
-			}
-		}
-		return anim.ScrollGestureInfo{Precise: ev.Precise}
-	})
-	return func() {
-		restore()
-		stopMon()
 	}
 }
 

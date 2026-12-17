@@ -1,9 +1,8 @@
-// tooltip.go 提供可控锚定方向（上/下/右/左）的统一 Tooltip 附加原语，避免边缘按钮遮挡系统红绿灯或相邻控件。
+// tooltip.go 提供统一 Tooltip 视觉样式与锚定方向（上/下/右/左）附加原语，
+// 直接委托 MyGo 原生 Element.Tooltip / TooltipPlacement 与 Context.SetTooltipStyle 管理显隐与定位。
 package theme
 
 import (
-	"time"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -22,26 +21,24 @@ const (
 	TooltipLeft
 )
 
-func tooltipCardAttr(r ui.Reader[Palette]) s.Attr {
+// tooltipCardStyle 生成供 Context.SetTooltipStyle 使用的纯常量卡片样式。
+// MyGo 原生 Tooltip 经 tip.baseStyle 合入窗口样式，仅允许常量属性，因此由主题同步器在色板变化时推送更新。
+func tooltipCardStyle(cur Palette) s.Attr {
+	lightBg := cur.Ink.MixOklab(cur.Shell, 0.08)
+	bg := lightBg.MixOklab(cur.Float, cur.DarkMix)
+	fg := cur.Shell.MixOklab(cur.Ink, cur.DarkMix)
+	border := s.Transparent.MixOklab(cur.LineFloat, cur.DarkMix)
+	shadowAlpha := Lerp(0.18, 0.36, cur.DarkMix)
 	return s.Of(
 		s.MaxWidth(320),
 		s.Padding(5, 8),
 		s.Radius(6),
 		s.BorderWidth(1),
 		s.FontSize(12),
-		StyleOf(r, func(cur Palette) s.Attr {
-			lightBg := cur.Ink.MixOklab(cur.Shell, 0.08)
-			bg := lightBg.MixOklab(cur.Float, cur.DarkMix)
-			fg := cur.Shell.MixOklab(cur.Ink, cur.DarkMix)
-			border := s.Transparent.MixOklab(cur.LineFloat, cur.DarkMix)
-			shadowAlpha := Lerp(0.18, 0.36, cur.DarkMix)
-			return s.Of(
-				s.Background(bg),
-				s.TextColor(fg),
-				s.BorderColor(border),
-				s.Shadow(s.BoxShadow{Y: 3, Blur: 10, Color: s.RGBA(0, 0, 0, shadowAlpha)}),
-			)
-		}),
+		s.Background(bg),
+		s.TextColor(fg),
+		s.BorderColor(border),
+		s.Shadow(s.BoxShadow{Y: 3, Blur: 10, Color: s.RGBA(0, 0, 0, shadowAlpha)}),
 	)
 }
 
@@ -50,87 +47,24 @@ func AttachTooltip[V ui.StringValue](anchor ui.Element, text V, placement Toolti
 	return AttachTooltipWithHover(anchor, text, placement, nil)
 }
 
-// AttachTooltipWithHover 为锚点控件附加指定方向 Tooltip，并与调用方自有的 onHover 回调安全串联（避免覆写单槽 OnHover）。
+// AttachTooltipWithHover 为锚点控件附加指定方向 Tooltip，并保留调用方自有的 onHover 回调。
 func AttachTooltipWithHover[V ui.StringValue](anchor ui.Element, text V, placement TooltipPlacement, onHover func(bool)) ui.Element {
-	readText := func() string {
-		switch v := any(text).(type) {
-		case string:
-			return v
-		case func() string:
-			return v()
-		case ui.Reader[string]:
-			return v.Get()
-		default:
-			return ""
-		}
+	// MyGo 原生 Element.Tooltip 由引擎 tipState 直接跟踪悬停与键盘焦点，不占用元素 OnHover 槽位。
+	if onHover != nil {
+		anchor.OnHover(onHover)
 	}
 	if sVal, ok := any(text).(string); ok && sVal == "" {
-		if onHover != nil {
-			anchor.OnHover(onHover)
-		}
 		return anchor
 	}
-	if placement == TooltipTop {
-		if onHover != nil {
-			anchor.OnHover(onHover)
-		}
-		return anchor.Tooltip(text)
-	}
-	anchor.Description(text)
-	place := ui.Placement{Side: ui.SideBottom, Align: s.Center, Offset: 6, EdgeMargin: 6}
+	anchor.Tooltip(text)
 	switch placement {
+	case TooltipBottom:
+		return anchor.TooltipPlacement(ui.Placement{Side: ui.SideBottom, Align: s.Center, Offset: 6, EdgeMargin: 6})
 	case TooltipRight:
-		place = ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 8, EdgeMargin: 6}
+		return anchor.TooltipPlacement(ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 8, EdgeMargin: 6})
 	case TooltipLeft:
-		place = ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8, EdgeMargin: 6}
+		return anchor.TooltipPlacement(ui.Placement{Side: ui.SideLeft, Align: s.Center, Offset: 8, EdgeMargin: 6})
+	default:
+		return anchor
 	}
-	open := ui.NewSignal(false)
-	c := ui.Current()
-	var cancel func()
-	var dismissed bool
-	stopTimer := func() {
-		if cancel != nil {
-			cancel()
-			cancel = nil
-		}
-	}
-	ui.OnCleanup(stopTimer)
-	anchor.OnHover(func(in bool) {
-		if onHover != nil {
-			onHover(in)
-		}
-		stopTimer()
-		if !in {
-			dismissed = false
-			open.Set(false)
-			return
-		}
-		if dismissed {
-			return
-		}
-		delay := c.Theme().TooltipDelay
-		if delay <= 0 {
-			delay = 600 * time.Millisecond
-		}
-		cancel = c.After(delay, func() {
-			if !dismissed && ui.Untrack(readText) != "" {
-				open.Set(true)
-			}
-		})
-	}).OnPointer(func(ev ui.PointerEvent) {
-		if ev.Kind == ui.PointerPress {
-			dismissed = true
-			stopTimer()
-			open.Set(false)
-		}
-	})
-	r := Reader()
-	ui.Show(func() bool { return open.Get() && readText() != "" }, func() {
-		ui.AttachTo(anchor, place, func(tip ui.Element) {
-			tip.Role(ui.RoleTooltip).IgnoreInput(true).Style(tooltipCardAttr(r)).Children(func() {
-				ui.Text(text)
-			})
-		})
-	})
-	return anchor
 }

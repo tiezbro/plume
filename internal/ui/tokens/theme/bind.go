@@ -80,7 +80,8 @@ func boundWindow(c *ui.Context) (windowBinding, bool) {
 	return wb, ok && wb.palette != nil
 }
 
-// Bind 将当前窗口的响应式 Palette 读取器（及 Resolver 携带的字体同步读取器）绑定到 ui.Context，作用域卸载时自动解绑。
+// Bind 将当前窗口的响应式 Palette 读取器（及 Resolver 携带的字体同步读取器）绑定到 ui.Context，
+// 同步注册窗口原生 Tooltip 卡片样式，并在作用域卸载时自动解绑。
 func Bind(r ui.Reader[Palette]) {
 	c := safeCurrentContext()
 	if c == nil || r == nil {
@@ -96,9 +97,12 @@ func Bind(r ui.Reader[Palette]) {
 	boundMu.Lock()
 	windowBindings[c] = wb
 	boundMu.Unlock()
+	c.SetTooltipStyle(tooltipCardStyle(r.Peek()))
 	ui.OnCleanup(func() {
+		cleared := false
 		boundMu.Lock()
 		if wb := windowBindings[c]; wb.palette == r {
+			cleared = true
 			wb.palette, wb.font = nil, nil
 			if wb.pointer == nil {
 				delete(windowBindings, c)
@@ -107,6 +111,9 @@ func Bind(r ui.Reader[Palette]) {
 			}
 		}
 		boundMu.Unlock()
+		if cleared {
+			c.SetTooltipStyle(s.Attr{})
+		}
 	})
 }
 

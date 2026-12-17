@@ -6,7 +6,7 @@ tool github.com/egoist/mygo/cmd/mygo
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v1.0.0-beta.12
+	github.com/egoist/mygo v1.0.0-beta.13
 	github.com/evanw/esbuild v0.27.4
 	github.com/klauspost/compress v1.18.6
 	github.com/wJiaaa/plume/pkg v1.0.0

@@ -146,18 +146,11 @@ func Run() {
 		a.ReplaceSessionList(sessions)
 		turnhost.PruneStartupPresetsAsync(a.RT, sessions)
 	}
-	// 先取消全局监听，再由 Runtime 关闭插件并排空写队列，最后关闭 SQLite。
-	var stopScrollMonitor func()
-	defer func() {
-		if stopScrollMonitor != nil {
-			stopScrollMonitor()
-		}
-	}()
+	// 先由 Runtime 关闭插件并排空写队列，最后关闭 SQLite。
 	defer a.close()
 	defer cancelApp()
 
 	mygo.App.WhenReady(func() {
-		stopScrollMonitor = installScrollGestureBridge()
 		options := mygo.WindowOptions{
 			Title:          "Plume",
 			Width:          1240,

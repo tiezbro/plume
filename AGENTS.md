@@ -30,7 +30,7 @@
 
 ## 3) 项目结构速览
 
-Plume 是基于 Go `1.27.4` 与 MyGo `v1.0.0-beta.12` 的单进程原生 GPU 渲染桌面应用（完整原子化分层架构与依赖图见 [`ARCHITECTURE.md`](ARCHITECTURE.md)）：
+Plume 是基于 Go `1.27.4` 与 MyGo `v1.0.0-beta.13` 的单进程原生 GPU 渲染桌面应用（完整原子化分层架构与依赖图见 [`ARCHITECTURE.md`](ARCHITECTURE.md)）：
 
 - `main.go`、`automation_e2e.go`、`resources/icon.png`：极薄根入口（≤ 30 / ≤ 15 行）与唯一安装包图标源。
 - `pkg/`：独立纯 Go 标准库契约子模块（`module github.com/wJiaaa/plume/pkg`，Go `1.22.0`，零第三方、零 cgo）。

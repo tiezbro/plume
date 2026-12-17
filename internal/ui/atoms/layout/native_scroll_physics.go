@@ -52,6 +52,7 @@ type nativeScrollPhysics struct {
 	hasLastY   bool
 	lastStepAt time.Time
 	edgeHot    bool
+	touch      scrollGestureTracker
 }
 
 // stopBounce 仅收敛当前越界位移与弹簧状态，绝不重置 momentumBouncedDir，杜绝尾部惯性在静止后再次弹飞。
@@ -175,10 +176,10 @@ func (ph *nativeScrollPhysics) sampleDeltaTime(now time.Time) float32 {
 	return dt
 }
 
-// handleTouchEnded 处理触控板明确抬手（NSEventPhaseEnded/Cancelled，往往 DX==0 && DY==0）：
+// handleTouchEnded 处理触控板明确抬手（ui.ScrollEnded / ui.ScrollCanceled，往往 DX==0 && DY==0）：
 // 若当前正处于橡皮筋拉伸态，立即 0ms 启动回弹并标记 32ms 惯性衔接窗口，返回 true 触发即刻首帧。
-func (ph *nativeScrollPhysics) handleTouchEnded(now time.Time, pos float32, gesture ScrollGestureInfo, allowBounce bool) bool {
-	if !allowBounce || !gesture.IsTouchEnded() || ph.bouncing {
+func (ph *nativeScrollPhysics) handleTouchEnded(now time.Time, pos float32, gesture scrollGestureState, allowBounce bool) bool {
+	if !allowBounce || !gesture.touchEnded || ph.bouncing {
 		return false
 	}
 	if abs32(ph.overVisual) < bounceStopVisual && abs32(ph.overRaw) <= 0.05 {
@@ -203,7 +204,7 @@ func (ph *nativeScrollPhysics) handleScroll(
 	if axis.pos == nil || axis.maxPos == nil {
 		return false
 	}
-	gesture := resolveScrollGesture(ev)
+	gesture := ph.touch.observe(now, ev)
 	if ev.DY == 0 {
 		return ph.handleTouchEnded(now, axis.pos(), gesture, !reduced && !opts.DisableBounce && !opts.GuardNested)
 	}
@@ -230,7 +231,7 @@ func (ph *nativeScrollPhysics) handleScroll(
 		return ph.handleNested(now, ev, axis, reduced, opts, claim)
 	}
 	dt := ph.sampleDeltaTime(now)
-	if gesture.AllowsBounce(ev) {
+	if gesture.allowBounce {
 		return ph.handleAxisTrackpad(axis, maxY, ev.DY, viewH, dt, now, ev, gesture, !reduced && !opts.DisableBounce, claim)
 	}
 	return ph.handleAxisMouse(axis, maxY, ev.DY, now, ev, reduced, opts.DisableWheel, claim)
@@ -238,9 +239,9 @@ func (ph *nativeScrollPhysics) handleScroll(
 
 func (ph *nativeScrollPhysics) handleAxisTrackpad(
 	axis scrollAxis, maxPos, delta, viewDim, dt float32, now time.Time,
-	ev ui.ScrollEvent, gesture ScrollGestureInfo, allowBounce bool, claim *innerScrollClaim,
+	ev ui.ScrollEvent, gesture scrollGestureState, allowBounce bool, claim *innerScrollClaim,
 ) bool {
-	momentum := gesture.IsMomentum(ev)
+	momentum := gesture.momentum
 	if !momentum {
 		ph.momentumBouncedDir = 0
 	}

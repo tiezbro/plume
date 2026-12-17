@@ -62,6 +62,7 @@ type themeSyncKey struct {
 	cardHover s.Color
 	input     s.Color
 	elevated  s.Color
+	float     s.Color
 	line      s.Color
 	lineFloat s.Color
 	ink       s.Color
@@ -82,6 +83,7 @@ func makeThemeSyncKey(p Palette, uiFont string) themeSyncKey {
 		cardHover: p.CardHover,
 		input:     p.Input,
 		elevated:  p.Elevated,
+		float:     p.Float,
 		line:      p.Line,
 		lineFloat: p.LineFloat,
 		ink:       p.Ink,
@@ -131,6 +133,7 @@ func (cache *contextThemeSyncer) apply(c *ui.Context, p Palette, uiFont string) 
 		c.DisableAnimations()
 	}
 	c.SetThemes(&cache.lightBuf[nextSlot], &cache.darkBuf[nextSlot])
+	c.SetTooltipStyle(tooltipCardStyle(p))
 }
 
 // windowSyncerFor 返回当前窗口上下文复用的双缓冲主题/字体同步器，并在作用域卸载时注销。
