@@ -2,6 +2,7 @@
 package icons
 
 import (
+	"math"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -74,5 +75,57 @@ func TestBrandBadgesRenderTrueMulticolorPixels(t *testing.T) {
 		if chromatic < 24 {
 			t.Fatalf("彩色官方图标 %s 使用 ui.Image 渲染后应保留充足真实彩色像素，实际 chromatic=%d", b.Name, chromatic)
 		}
+	}
+}
+
+// TestBrandBadgesUniformCircleBoundsAndCenter 回归验证所有工具胶囊品牌徽章采用统一圆形口径与垂直居中重心，
+// 避免堆叠徽章簇出现方圆大小不一或高低错位。
+func TestBrandBadgesUniformCircleBoundsAndCenter(t *testing.T) {
+	badges := []*BrandBadge{
+		BadgeSkill, BadgeGit, BadgeFileEdit, BadgePython,
+		BadgeBrowser, BadgeTerminal, BadgeTypeScript, BadgeJavaScript,
+		BadgeTodo, BadgeFileCode, BadgeFolder, BadgeYouTube, BadgeGo, BadgeGitHub,
+	}
+	var minH, maxH int
+	for i, b := range badges {
+		tester := ui.NewTester(func() {
+			ui.Box().Style(
+				s.Width(s.Fill), s.Height(s.Fill),
+				s.Background(s.Hex("#ffffff")),
+				s.Align(s.Center), s.Justify(s.Center),
+			).Children(func() {
+				ui.Image(b.SVGFor(false)).Fit(ui.Contain).Style(s.Width(15), s.Height(15))
+			})
+		}, 24, 24)
+		tester.SetScale(2)
+		tester.Frame()
+		img := tester.Image()
+		y0, y1 := 999, -1
+		for y := 0; y < img.Bounds().Dy(); y++ {
+			for x := 0; x < img.Bounds().Dx(); x++ {
+				px := img.RGBAAt(x, y)
+				if 255-int(px.R) > 12 || 255-int(px.G) > 12 || 255-int(px.B) > 12 {
+					y0, y1 = min(y0, y), max(y1, y)
+				}
+			}
+		}
+		if y1 < y0 {
+			t.Fatalf("徽章 %s 未渲染出可见像素", b.Name)
+		}
+		h := y1 - y0 + 1
+		mid := float64(y0+y1) / 2.0
+		wantMid := float64(img.Bounds().Dy()-1) / 2.0
+		if math.Abs(mid-wantMid) > 1.0 {
+			t.Fatalf("徽章 %s 2x 垂直中线=%.2f 偏离画布中线=%.2f（y=[%d,%d]）", b.Name, mid, wantMid, y0, y1)
+		}
+		if i == 0 || h < minH {
+			minH = h
+		}
+		if i == 0 || h > maxH {
+			maxH = h
+		}
+	}
+	if maxH-minH > 2 {
+		t.Fatalf("胶囊品牌徽章 2x 渲染高度应保持统一正圆口径，实际 minH=%d maxH=%d", minH, maxH)
 	}
 }

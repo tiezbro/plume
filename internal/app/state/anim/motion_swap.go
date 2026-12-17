@@ -191,6 +191,54 @@ func plumeSwapContentCore[K ui.StringValue, W motion.Float32Value](
 	})
 }
 
+// OpticalSingleLineShiftY 按当前窗口字体的真实 Ascent/Descent 度量计算单行文本的视觉上移补偿量，
+// 用于抵消 macOS 系统字体等顶部留白偏大导致的文字相对同行图标/容器偏下问题。
+func OpticalSingleLineShiftY(c *ui.Context, fontSize float32) float32 {
+	if c == nil || fontSize <= 0 {
+		return 0
+	}
+	l := c.ShapeText("另外1A", s.Of(s.FontSize(fontSize), s.FontFeatures("tnum")), 0)
+	if l == nil || len(l.Lines) == 0 {
+		return 0
+	}
+	ln := l.Lines[0]
+	boxMidAboveBase := ln.Baseline - ln.Height/2
+	visualMidAboveBase := fontSize * 0.33
+	shift := boxMidAboveBase - visualMidAboveBase
+	if shift <= 0 {
+		return 0
+	}
+	return min(shift, fontSize*0.14)
+}
+
+// OpticalSingleLineBoxHeight 返回规整到整数逻辑像素的单行换句容器高度，消除亚像素高度尾巴引起的上下取整错位。
+func OpticalSingleLineBoxHeight(c *ui.Context, fontSize float32, sample string) float32 {
+	boxH := float32(math.Round(float64(fontSize * 1.44)))
+	if c != nil && sample != "" && fontSize > 0 {
+		l := c.ShapeText(sample, s.Of(s.FontSize(fontSize), s.FontFeatures("tnum")), 0)
+		if l != nil && l.Height > 0 {
+			boxH = max(boxH, float32(math.Ceil(float64(l.Height))))
+		}
+	}
+	return boxH
+}
+
+// OpticalSingleLineMarginAttr 返回响应主题字体变更的底部补偿边距，使单行文本墨水中线与同行图标/容器精准对齐。
+func OpticalSingleLineMarginAttr(c *ui.Context, fontSize float32) s.Attr {
+	if c == nil || fontSize <= 0 {
+		return s.Attr{}
+	}
+	return s.Dynamic(func() s.Attr {
+		// 订阅窗口主题字体变更，确保用户切换 UI 字体栈后零重建重算光学偏移。
+		_ = c.Theme()
+		shift := OpticalSingleLineShiftY(c, fontSize)
+		if shift <= 0 {
+			return s.Attr{}
+		}
+		return s.Margin(0, 0, shift*2, 0)
+	})
+}
+
 // plumeAnimatedText 是一句纯文字的换句：按 swapKey 错峰换句并隔离旧句快照（退场期冻结旧文案防重影），
 // 同一 swapKey 里字变了仅平滑缓动宽度。
 func plumeAnimatedText[K, T ui.StringValue, BC, LC ColorValue](
@@ -210,8 +258,8 @@ func plumeAnimatedText[K, T ui.StringValue, BC, LC ColorValue](
 	c := ui.Current()
 	fontStyle := s.Of(s.FontSize(fontSize), s.FontFeatures("tnum"))
 	initStr := ui.Untrack(readText)
-	initLayout := c.ShapeText(initStr, fontStyle, 0)
-	boxH := max(initLayout.Height, fontSize*1.45)
+	boxH := OpticalSingleLineBoxHeight(c, fontSize, initStr)
+	opticalMargin := OpticalSingleLineMarginAttr(c, fontSize)
 
 	lastText := ui.Untrack(readText)
 	readSafeText := func() string {
@@ -275,6 +323,7 @@ func plumeAnimatedText[K, T ui.StringValue, BC, LC ColorValue](
 				TabularNums:   true,
 				SingleLine:    true,
 				Glide:         func() bool { return !reduced },
+				ExtraStyle:    []s.Attr{opticalMargin},
 			})
 			return
 		}
@@ -282,6 +331,7 @@ func plumeAnimatedText[K, T ui.StringValue, BC, LC ColorValue](
 			s.FontSize(fontSize),
 			s.FontFeatures("tnum"),
 			textColorAttr(baseCol),
+			opticalMargin,
 			s.Dynamic(func() s.Attr {
 				if moving.Get() && (isCapped == nil || !isCapped()) {
 					return s.NoWrap(true)

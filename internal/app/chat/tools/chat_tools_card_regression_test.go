@@ -4,7 +4,10 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -349,4 +352,215 @@ func absInt(v int) int {
 		return -v
 	}
 	return v
+}
+
+// TestToolGroupSummaryPillVerticalAlignment2x 在 2x Retina 无头真渲染下核验工具调用摘要胶囊的垂直对齐：
+// 1. 胶囊总高规整为 26pt（无亚像素尾巴）；
+// 2. 左侧语义图标、中间中英文主文案、句尾 +2/−2 符号与数字、右侧 4 枚品牌徽章与最右侧箭头均居中于胶囊中线；
+// 3. 悬停、点击展开与收起交互态正常且无 Untracked / StaticEffects。
+func TestToolGroupSummaryPillVerticalAlignment2x(t *testing.T) {
+	a := &state.App{}
+	a.Prefs.ReduceMotion = "on"
+	a.Composer.Panes.Primary = state.NewChatPane("primary", state.ModeFull)
+	a.Composer.Panes.Primary.SessionID = "s-align-2x"
+
+	skillIn, _ := json.Marshal(map[string]any{"name": "check"})
+	gitIn, _ := json.Marshal(map[string]any{"command": "git status"})
+	pyIn, _ := json.Marshal(map[string]any{"command": "python3 -c 'print(1)'"})
+	readIn1, _ := json.Marshal(map[string]any{"path": "README.md"})
+	readIn2, _ := json.Marshal(map[string]any{"path": "Makefile"})
+	grepIn, _ := json.Marshal(map[string]any{"pattern": "plume"})
+	editIn, _ := json.Marshal(map[string]any{"path": "README.md"})
+
+	members := []state.ToolGroupMember{
+		{Call: &state.ToolCallEntry{Id: "c1", Name: "skill", Input: skillIn, Result: "ok", Done: true}},
+		{Call: &state.ToolCallEntry{Id: "c2", Name: "bash", Input: gitIn, Result: "clean", Done: true}},
+		{Call: &state.ToolCallEntry{Id: "c3", Name: "bash", Input: pyIn, Result: "1", Done: true}},
+		{Call: &state.ToolCallEntry{Id: "c4", Name: "read", Input: readIn1, Result: "readme", Done: true}},
+		{Call: &state.ToolCallEntry{Id: "c5", Name: "read", Input: readIn2, Result: "make", Done: true}},
+		{Call: &state.ToolCallEntry{Id: "c6", Name: "grep", Input: grepIn, Result: "hit", Done: true}},
+		{Call: &state.ToolCallEntry{Id: "c7", Name: "edit", Input: editIn, Result: "ok", Done: true, DiffAdded: 2, DiffRemoved: 2}},
+	}
+	sv := &state.SessionView{Id: "s-align-2x"}
+	v := newView(a, nil)
+
+	tester := ui.NewTester(func() {
+		p := theme.Compute(false, s.Hex("#339cff"), 0.5)
+		theme.ApplyContextWithFont(p, "")
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Background(p.Shell)).Children(func() {
+			v.buildToolGroupFor(sv, a.Composer.Panes.Primary, "grp-align", members, false)
+		})
+	}, 760, 260)
+	tester.SetScale(2)
+	for range 6 {
+		tester.Advance(24 * time.Millisecond)
+		tester.Frame()
+	}
+
+	pillRect, ok := tester.Find("另外 1 个调用，运行 2 个命令，查看 2 个文件，搜索 1 次，修改 1 个文件")
+	if !ok {
+		t.Fatalf("未找到工具组摘要胶囊，texts=%q", tester.Texts())
+	}
+	if math.Abs(float64(pillRect.H-26)) > 0.05 {
+		t.Fatalf("摘要胶囊高度应规整为 26pt（零亚像素尾巴），实际 rect=%+v", pillRect)
+	}
+
+	img := tester.Image()
+	pxY0 := int(math.Round(float64(pillRect.Y * 2)))
+	pxY1 := int(math.Round(float64((pillRect.Y+pillRect.H)*2))) - 1
+	pxX0 := int(math.Round(float64(pillRect.X * 2)))
+	pxX1 := int(math.Round(float64((pillRect.X+pillRect.W)*2))) - 1
+	pillMid := float64(pxY0+pxY1) / 2.0
+	pillBg := img.RGBAAt(pxX0+8, pxY0+4)
+
+	measureRegionMid := func(x0, x1 int, thresh int) (minY, maxY int, mid float64, ok bool) {
+		minY, maxY = 99999, -1
+		for y := pxY0 + 3; y <= pxY1-3; y++ {
+			for x := max(pxX0+2, x0); x <= min(pxX1-2, x1); x++ {
+				px := img.RGBAAt(x, y)
+				if maxColorDiff(px, pillBg) > thresh {
+					if y < minY {
+						minY = y
+					}
+					if y > maxY {
+						maxY = y
+					}
+				}
+			}
+		}
+		if maxY < minY {
+			return 0, 0, 0, false
+		}
+		return minY, maxY, float64(minY+maxY) / 2.0, true
+	}
+
+	// 1. 左侧图标（距胶囊左缘约 9..24pt => 18..48px）、中间主文案、右侧徽章簇与最右侧箭头。
+	_, _, leadMid, okLead := measureRegionMid(pxX0+16, pxX0+48, 22)
+	_, _, textMid, okText := measureRegionMid(pxX0+56, pxX0+260, 22)
+	_, _, chevMid, okChev := measureRegionMid(pxX1-46, pxX1-14, 22)
+	if !okLead || !okText || !okChev {
+		t.Fatalf("未能采到胶囊内元素像素：lead=%v text=%v chev=%v", okLead, okText, okChev)
+	}
+	for name, mid := range map[string]float64{"左侧图标": leadMid, "中间主文案": textMid, "右侧箭头": chevMid} {
+		if math.Abs(mid-pillMid) > 1.5 {
+			t.Fatalf("%s 2x 垂直中线=%.2f 偏离胶囊中线=%.2f 超过 1.5px", name, mid, pillMid)
+		}
+	}
+	if math.Abs(textMid-leadMid) > 1.5 {
+		t.Fatalf("中间主文案(%.2f) 与左侧图标(%.2f) 2x 中线落差超过 1.5px", textMid, leadMid)
+	}
+
+	// 2. 检测绿色 +2、红色 −2（分别核验符号与数字各自中线）及右侧彩色徽章像素垂直居中。
+	type xSpan struct{ minX, maxX, minY, maxY int }
+	greenCols := map[int][2]int{}
+	redCols := map[int][2]int{}
+	badgeMin, badgeMax := 99999, -1
+	for y := pxY0 + 3; y <= pxY1-3; y++ {
+		for x := pxX0 + 260; x <= pxX1-46; x++ {
+			px := img.RGBAAt(x, y)
+			// 4 枚 18pt 重叠徽章宽 60pt(120px) + 6pt 间距 + 12pt 箭头 + 10pt 右内边距 = 88pt(176px)。
+			if x >= pxX1-178 {
+				if maxColorDiff(px, pillBg) > 22 {
+					badgeMin, badgeMax = min(badgeMin, y), max(badgeMax, y)
+				}
+				continue
+			}
+			if int(px.G)-int(px.R) > 35 && int(px.G)-int(px.B) > 15 {
+				if cur, exists := greenCols[x]; exists {
+					greenCols[x] = [2]int{min(cur[0], y), max(cur[1], y)}
+				} else {
+					greenCols[x] = [2]int{y, y}
+				}
+			}
+			if int(px.R)-int(px.G) > 45 && int(px.R)-int(px.B) > 35 {
+				if cur, exists := redCols[x]; exists {
+					redCols[x] = [2]int{min(cur[0], y), max(cur[1], y)}
+				} else {
+					redCols[x] = [2]int{y, y}
+				}
+			}
+		}
+	}
+	splitSignAndDigit := func(cols map[int][2]int) (sign, digit xSpan, ok bool) {
+		var xs []int
+		for x := range cols {
+			xs = append(xs, x)
+		}
+		if len(xs) < 4 {
+			return xSpan{}, xSpan{}, false
+		}
+		for i := 0; i < len(xs); i++ {
+			for j := i + 1; j < len(xs); j++ {
+				if xs[j] < xs[i] {
+					xs[i], xs[j] = xs[j], xs[i]
+				}
+			}
+		}
+		split := -1
+		for i := 1; i < len(xs); i++ {
+			if xs[i]-xs[i-1] > 1 {
+				split = i
+				break
+			}
+		}
+		if split <= 0 || split >= len(xs) {
+			return xSpan{}, xSpan{}, false
+		}
+		build := func(sub []int) xSpan {
+			sp := xSpan{minX: sub[0], maxX: sub[len(sub)-1], minY: 99999, maxY: -1}
+			for _, x := range sub {
+				yr := cols[x]
+				sp.minY, sp.maxY = min(sp.minY, yr[0]), max(sp.maxY, yr[1])
+			}
+			return sp
+		}
+		return build(xs[:split]), build(xs[split:]), true
+	}
+	plusSign, plusDigit, okGreen := splitSignAndDigit(greenCols)
+	minusSign, minusDigit, okRed := splitSignAndDigit(redCols)
+	if badgeMax < badgeMin || !okGreen || !okRed {
+		t.Fatalf("未检测到 +2/−2 或品牌徽章像素：okGreen=%v okRed=%v badge=[%d,%d]", okGreen, okRed, badgeMin, badgeMax)
+	}
+	badgeMid := float64(badgeMin+badgeMax) / 2.0
+	if math.Abs(badgeMid-pillMid) > 1.0 {
+		t.Fatalf("右侧彩色徽章簇 2x 垂直中线=%.2f 偏离胶囊中线=%.2f 超过 1.0px", badgeMid, pillMid)
+	}
+	plusSignMid, plusDigitMid := float64(plusSign.minY+plusSign.maxY)/2.0, float64(plusDigit.minY+plusDigit.maxY)/2.0
+	minusSignMid, minusDigitMid := float64(minusSign.minY+minusSign.maxY)/2.0, float64(minusDigit.minY+minusDigit.maxY)/2.0
+	if math.Abs(plusSignMid-plusDigitMid) > 1.5 {
+		t.Fatalf("+ 号中线(%.2f) 与数字 2 中线(%.2f) 2x 偏差超过 1.5px", plusSignMid, plusDigitMid)
+	}
+	if math.Abs(minusSignMid-minusDigitMid) > 1.5 {
+		t.Fatalf("− 号中线(%.2f) 与数字 2 中线(%.2f) 2x 偏差超过 1.5px", minusSignMid, minusDigitMid)
+	}
+
+	// 3. 核验悬停、点击展开与收起交互态正常且无响应式泄露。
+	tester.MoveTo(ui.Point{X: pillRect.X + pillRect.W/2, Y: pillRect.Y + pillRect.H/2})
+	tester.Frame()
+	tester.ClickAt(ui.Point{X: pillRect.X + pillRect.W/2, Y: pillRect.Y + pillRect.H/2})
+	for range 6 {
+		tester.Advance(24 * time.Millisecond)
+		tester.Frame()
+	}
+	if !sv.IsGroupOpen("grp-align") {
+		t.Fatal("点击摘要胶囊应展开工具列表")
+	}
+	tester.ClickAt(ui.Point{X: pillRect.X + pillRect.W/2, Y: pillRect.Y + pillRect.H/2})
+	for range 6 {
+		tester.Advance(24 * time.Millisecond)
+		tester.Frame()
+	}
+	if sv.IsGroupOpen("grp-align") {
+		t.Fatal("再次点击摘要胶囊应收起工具列表")
+	}
+	_ = image.Rectangle{}
+	saveToolVisualPNG(t, "12_summary_pill_vertical_align_2x", tester)
+	assertCleanReactive(t, tester)
+}
+
+func maxColorDiff(a, b color.RGBA) int {
+	dr := absInt(int(a.R) - int(b.R))
+	dg := absInt(int(a.G) - int(b.G))
+	db := absInt(int(a.B) - int(b.B))
+	return max(dr, max(dg, db))
 }

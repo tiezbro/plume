@@ -27,6 +27,21 @@ type toolMarks struct {
 	added, removed int
 }
 
+func toolMarkStatusText(m locales.Messages, status string) string {
+	switch status {
+	case "failed":
+		return m.ToolStatusFailed()
+	case "stopped":
+		return m.ToolStatusStopped()
+	case "denied":
+		return m.ToolStatusCanceled()
+	case "unanswered":
+		return m.ToolStatusNoAnswer()
+	default:
+		return ""
+	}
+}
+
 // toolMarkSpans 对齐旧 Marks：和标签同字号，每个记号左边空 6px（.tool-mark），−N 紧跟 +N 时只空 4px（ml-1）。
 func toolMarkSpans(m locales.Messages, p theme.Palette, marks toolMarks, fontSize float32) []ui.Span {
 	var spans []ui.Span
@@ -37,15 +52,12 @@ func toolMarkSpans(m locales.Messages, p theme.Palette, marks toolMarks, fontSiz
 		}
 		spans = append(spans, ui.Span{Text: text, Style: s.Of(attrs...)})
 	}
-	switch marks.status {
-	case "failed":
-		add(m.ToolStatusFailed(), p.Danger, 6, false)
-	case "stopped":
-		add(m.ToolStatusStopped(), p.InkFaint, 6, false)
-	case "denied":
-		add(m.ToolStatusCanceled(), p.InkFaint, 6, false)
-	case "unanswered":
-		add(m.ToolStatusNoAnswer(), p.InkFaint, 6, false)
+	if stText := toolMarkStatusText(m, marks.status); stText != "" {
+		col := p.InkFaint
+		if marks.status == "failed" {
+			col = p.Danger
+		}
+		add(stText, col, 6, false)
 	}
 	if marks.added > 0 {
 		add("+"+strconv.Itoa(marks.added), p.Ok, 6, true)
@@ -58,6 +70,73 @@ func toolMarkSpans(m locales.Messages, p theme.Palette, marks toolMarks, fontSiz
 		add("−"+strconv.Itoa(marks.removed), p.Danger, gap, true)
 	}
 	return spans
+}
+
+func toolMarkSignLift(c *ui.Context, fontSize float32, isMinus bool) float32 {
+	if fontSize <= 0 {
+		return 0
+	}
+	// 显式中文主字体（如 PingFang SC）的 Unicode 减号（U+2212）已自带数字中线对齐；
+	// 系统/西文主字体下行框顶部留白偏高，加号与减号默认对齐小写 x-height，须单独微抬至数字中线。
+	if isMinus && anim.OpticalSingleLineShiftY(c, fontSize) <= fontSize*0.03 {
+		return 0
+	}
+	return fontSize * 0.075
+}
+
+func renderToolMarkRuns(c *ui.Context, pal ui.Reader[theme.Palette], read func() toolMarks, fontSize float32) {
+	ui.Show(func() bool { return read().status != "" }, func() {
+		ui.Text(func() string {
+			return toolMarkStatusText(locales.In(c.Locale()), read().status)
+		}).Style(
+			s.FontSize(fontSize),
+			s.Padding(0, 0, 0, 6),
+			s.TextColor(func() s.Color {
+				cur := pal.Get()
+				if read().status == "failed" {
+					return cur.Danger
+				}
+				return cur.InkFaint
+			}),
+		)
+	})
+	ui.Show(func() bool { return read().added > 0 }, func() {
+		okCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ok })
+		ui.Text("+").Style(
+			s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(okCol), s.Padding(0, 0, 0, 6),
+			s.Dynamic(func() s.Attr {
+				_ = c.Theme()
+				if lift := toolMarkSignLift(c, fontSize, false); lift > 0 {
+					return s.Y(-lift)
+				}
+				return s.Attr{}
+			}),
+		)
+		ui.Text(func() string { return strconv.Itoa(read().added) }).Style(
+			s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(okCol),
+		)
+	})
+	ui.Show(func() bool { return read().removed > 0 }, func() {
+		dangerCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger })
+		ui.Text("−").Style(
+			s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(dangerCol),
+			s.Dynamic(func() s.Attr {
+				_ = c.Theme()
+				gap := float32(6)
+				if read().added > 0 {
+					gap = 4
+				}
+				pad := s.Padding(0, 0, 0, gap)
+				if lift := toolMarkSignLift(c, fontSize, true); lift > 0 {
+					return s.Of(pad, s.Y(-lift))
+				}
+				return pad
+			}),
+		)
+		ui.Text(func() string { return strconv.Itoa(read().removed) }).Style(
+			s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(dangerCol),
+		)
+	})
 }
 func toolLabelSpans(lbl ToolCallLabel, verbCol, subjectCol, noteCol s.Color, fontSize float32) []ui.Span {
 	spans := make([]ui.Span, 0, 3)
@@ -76,7 +155,8 @@ func toolLabelSpans(lbl ToolCallLabel, verbCol, subjectCol, noteCol s.Color, fon
 type toolWordsState struct {
 	swapKey, plain string
 	glide          bool
-	words, marks   []ui.Span
+	words          []ui.Span
+	marks          toolMarks
 }
 
 // toolWordsSwap 画工具标题或工具行的那句话。swapKey 换了才交叉淡入淡出，同一 swapKey 内字变长只缓宽度。
@@ -84,26 +164,26 @@ func toolWordsSwap(key string, read func() toolWordsState, fontSize float32, red
 	c := ui.Current()
 	pal := theme.Reader()
 	baseStyle := s.Of(s.FontSize(fontSize), s.FontFeatures("tnum"))
+	opticalMargin := anim.OpticalSingleLineMarginAttr(c, fontSize)
 	swapKeyMemo := ui.NewMemo(func() string { return read().swapKey })
 	widthMemo := ui.NewMemo(func() float32 {
 		st := read()
+		markSpans := toolMarkSpans(locales.In(c.Locale()), theme.Palette{}, st.marks, fontSize)
 		if st.glide {
 			w := c.ShapeText(st.plain, baseStyle, 0).Width
-			if len(st.marks) > 0 {
-				w += c.ShapeRichText(st.marks, baseStyle, 0).Width
+			if len(markSpans) > 0 {
+				w += c.ShapeRichText(markSpans, baseStyle, 0).Width
 			}
 			return w
 		}
-		all := append(append(make([]ui.Span, 0, len(st.words)+len(st.marks)), st.words...), st.marks...)
+		all := append(append(make([]ui.Span, 0, len(st.words)+len(markSpans)), st.words...), markSpans...)
 		if len(all) == 0 {
 			return 0
 		}
 		return c.ShapeRichText(all, baseStyle, 0).Width
 	})
-	initSt, initH := ui.Untrack(read), fontSize*1.45
-	if initSt.plain != "" {
-		initH = max(initH, c.ShapeText(initSt.plain, baseStyle, 0).Height)
-	}
+	initSt := ui.Untrack(read)
+	initH := anim.OpticalSingleLineBoxHeight(c, fontSize, initSt.plain)
 	anim.PlumeSwapContentOnBg(key, swapKeyMemo, widthMemo, initH, anim.SwapStyleSwap, reduced, fadeBg, func(moving ui.Reader[bool]) {
 		snap := ui.Untrack(read)
 		same := func() toolWordsState {
@@ -113,8 +193,10 @@ func toolWordsSwap(key string, read func() toolWordsState, fontSize float32, red
 			}
 			return snap
 		}
-		combine := func(st toolWordsState) []ui.Span {
-			return append(append(make([]ui.Span, 0, len(st.words)+len(st.marks)), st.words...), st.marks...)
+		readMarks := func() toolMarks { return same().marks }
+		hasMarks := func() bool {
+			mk := same().marks
+			return mk.status != "" || mk.added > 0 || mk.removed > 0
 		}
 		ui.DynamicOn(func() bool { return same().glide }, func(isGlide bool) {
 			if isGlide {
@@ -126,18 +208,32 @@ func toolWordsSwap(key string, read func() toolWordsState, fontSize float32, red
 					TabularNums:   true,
 					SingleLine:    true,
 					Glide:         func() bool { return !reduced },
+					ExtraStyle:    []s.Attr{opticalMargin},
 				})
-				ui.Show(func() bool { return len(same().marks) > 0 }, func() {
-					ui.Spans(func() []ui.Span { return same().marks }).Style(s.NoWrap(true), s.NoShrink(true))
+				ui.Show(hasMarks, func() {
+					ui.RichText(func() {
+						renderToolMarkRuns(c, pal, readMarks, fontSize)
+					}).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.NoWrap(true), s.NoShrink(true), opticalMargin)
 				})
 				return
 			}
-			ui.Spans(func() []ui.Span { return combine(same()) }).Style(s.Dynamic(func() s.Attr {
-				if moving.Get() {
-					return s.NoWrap(true)
-				}
-				return s.Of(s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-			}))
+			// 将主文案与句尾状态/增删行记号合入同一 RichText 段落：
+			// 1. 显式设置段落自身 FontSize，避免继承默认主题字号导致行框偏高与基线下沉；
+			// 2. +/− 符号以独立 posed run 抬升至数字中线，既不撑高行框又保持整句连贯可读。
+			ui.RichText(func() {
+				ui.Spans(func() []ui.Span { return same().words })
+				renderToolMarkRuns(c, pal, readMarks, fontSize)
+			}).Style(
+				s.FontSize(fontSize),
+				s.FontFeatures("tnum"),
+				opticalMargin,
+				s.Dynamic(func() s.Attr {
+					if moving.Get() {
+						return s.NoWrap(true)
+					}
+					return s.Of(s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				}),
+			)
 		})
 	})
 }

@@ -45,8 +45,14 @@ func (a *view) buildGroupBadgesAndSources(sid, cwd string, pal ui.Reader[theme.P
 		if sig.ws > 0 {
 			ui.Text(func() string {
 				return locales.In(c.Locale()).ToolWebSourcesCount(sig.ws)
-			}).
-				Style(s.FontSize(12), s.TextColor(palFaint(pal)), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
+			}).Style(
+				s.FontSize(12),
+				s.TextColor(palFaint(pal)),
+				s.FontFeatures("tnum"),
+				s.SingleLine(true),
+				s.NoShrink(true),
+				anim.OpticalSingleLineMarginAttr(c, 12),
+			)
 		}
 	})
 }
@@ -230,7 +236,7 @@ func (a *view) renderToolGroupWrap(
 							} else if !glide {
 								words = []ui.Span{{Text: text, Style: s.Of(s.FontSize(12.5), s.FontFeatures("tnum"), s.TextColor(fg))}}
 							}
-							return toolWordsState{swKey, text, glide, words, toolMarkSpans(curM, curP, marks, 12.5)}
+							return toolWordsState{swKey, text, glide, words, marks}
 						}, 12.5, a.reduceMotion(), func() s.Color { return chipBg().Over(pal.Peek().Shell) })
 						a.buildGroupBadgesAndSources(sid, cwd, pal, snapMemo, heldKey, chipBg)
 						ui.DynamicOn(func() *state.ChatMessage {
@@ -466,10 +472,10 @@ func (a *view) buildToolCallRow(sv *state.SessionView, cp *state.ChatPane, group
 						renderToolLeadingIcon(ik, tc.Name, ToolCallColoredBadge(tc), a.reduceMotion())
 					})
 					toolWordsSwap(itemKey+"-swap", func() toolWordsState {
-						curP, curM, rs := pal.Get(), readMsgs(), rMemo.Get()
-						var marks []ui.Span
+						curP, rs := pal.Get(), rMemo.Get()
+						var marks toolMarks
 						if !rs.live {
-							marks = toolMarkSpans(curM, curP, toolMarks{rs.statusMark, rs.added, rs.removed}, 13)
+							marks = toolMarks{rs.statusMark, rs.added, rs.removed}
 						}
 						return toolWordsState{toolSwapKey("row", rs.live, rs.lbl), rs.lbl.plainText(), rs.live, toolLabelSpans(rs.lbl, verbCol(), curP.Ink, curP.InkFaint, 13), marks}
 					}, 13, a.reduceMotion(), nil)
@@ -477,7 +483,7 @@ func (a *view) buildToolCallRow(sv *state.SessionView, cp *state.ChatPane, group
 						ui.Text(func() string { return readMsgs().ApprovalWaitingTag() }).Style(
 							s.FontSize(12), s.FontWeight(500),
 							s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Warning })),
-							s.SingleLine(true), s.NoShrink(true),
+							s.SingleLine(true), s.NoShrink(true), anim.OpticalSingleLineMarginAttr(c, 12),
 						)
 					})
 					anim.ToolChevron(
@@ -488,7 +494,14 @@ func (a *view) buildToolCallRow(sv *state.SessionView, cp *state.ChatPane, group
 						a.reduceMotion(),
 					)
 					ui.Show(func() bool { return rMemo.Get().running && !tc.StartedAt.IsZero() }, func() {
-						ui.Text(elapsedClockSignal(tc.StartedAt).Get).Style(s.FontSize(12), s.TextColor(palFaint(pal)), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
+						ui.Text(elapsedClockSignal(tc.StartedAt).Get).Style(
+							s.FontSize(12),
+							s.TextColor(palFaint(pal)),
+							s.FontFeatures("tnum"),
+							s.SingleLine(true),
+							s.NoShrink(true),
+							anim.OpticalSingleLineMarginAttr(c, 12),
+						)
 					})
 				})
 			},

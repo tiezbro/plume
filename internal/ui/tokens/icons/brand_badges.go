@@ -106,9 +106,9 @@ var (
 		`<circle cx="12" cy="12" r="10.5" fill="#eef0f3"/><path d="M6.4 8.2 9.1 16l2.4-5.6L13.9 16l2.7-7.8M17.6 8.2h-2M8.4 8.2h-2" fill="none" stroke="#374151" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`,
 		`<circle cx="12" cy="12" r="10.5" fill="#32353b"/><path d="M6.4 8.2 9.1 16l2.4-5.6L13.9 16l2.7-7.8M17.6 8.2h-2M8.4 8.2h-2" fill="none" stroke="#f3f4f6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`)
 
-	// YouTube 红底白三角徽标
+	// YouTube 红底白三角徽标（统一 r=10.5 圆形底板以对齐堆叠胶囊徽标簇）
 	BadgeYouTube = dualBadge("youtube", "YouTube",
-		`<rect x="2.2" y="5" width="19.6" height="14" rx="4.2" fill="#ef4444"/><polygon points="10,8.7 15.8,12 10,15.3" fill="#ffffff"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#ef4444"/><polygon points="9.6,8.2 16.4,12 9.6,15.8" fill="#ffffff"/>`,
 		"")
 
 	// Reddit 橙色徽标
@@ -121,14 +121,14 @@ var (
 		`<circle cx="12" cy="12" r="10.5" fill="#00add8"/><path d="M10.2 10.2a2.6 2.6 0 1 0 0 3.6h.8v-1.6h-1.4M15.4 9.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8Z" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`,
 		"")
 
-	// TypeScript 官方蓝方标
+	// TypeScript 官方蓝标（统一 r=10.5 圆底并居中文字重心）
 	BadgeTypeScript = dualBadge("ts", "TypeScript",
-		`<rect x="2.5" y="2.5" width="19" height="19" rx="4.5" fill="#3178c6"/><path d="M6.8 10.5h4.8M9.2 10.5v6.2M16.8 11.4a1.8 1.8 0 0 0-2.6.4c-.3.9.4 1.4 1.5 1.8 1.2.4 1.7 1 1.4 2a2 2 0 0 1-3.1.8" fill="none" stroke="#ffffff" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#3178c6"/><path d="M6.6 9.3h4.6M8.9 9.3v5.8M16.6 10.2a1.7 1.7 0 0 0-2.5.4c-.3.8.4 1.3 1.4 1.7 1.1.4 1.6.9 1.3 1.8a1.9 1.9 0 0 1-3 .7" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`,
 		"")
 
-	// JavaScript 琥珀黄方标
+	// JavaScript 琥珀黄标（统一 r=10.5 圆底并居中文字重心）
 	BadgeJavaScript = dualBadge("js", "JavaScript",
-		`<rect x="2.5" y="2.5" width="19" height="19" rx="4.5" fill="#f5c518"/><path d="M10.5 9.8v5.5a1.6 1.6 0 0 1-2.8 1M16.8 11.2a1.7 1.7 0 0 0-2.5.4c-.3.9.4 1.3 1.4 1.7 1.2.4 1.6 1 1.3 1.9a1.9 1.9 0 0 1-3 .8" fill="none" stroke="#1f2328" stroke-width="1.8" stroke-linecap="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#f5c518"/><path d="M10.4 8.9v5.2a1.5 1.5 0 0 1-2.6.9M16.5 10.2a1.6 1.6 0 0 0-2.4.4c-.3.8.4 1.2 1.3 1.6 1.1.4 1.5.9 1.2 1.8a1.8 1.8 0 0 1-2.8.7" fill="none" stroke="#1f2328" stroke-width="1.75" stroke-linecap="round"/>`,
 		"")
 
 	// Python 蓝黄双色官方徽标
@@ -146,55 +146,55 @@ var (
 		`<circle cx="12" cy="12" r="10.5" fill="#2496ed"/><rect x="7" y="10" width="2.2" height="2" rx="0.4" fill="#ffffff"/><rect x="9.7" y="10" width="2.2" height="2" rx="0.4" fill="#ffffff"/><rect x="12.4" y="10" width="2.2" height="2" rx="0.4" fill="#ffffff"/><rect x="9.7" y="7.5" width="2.2" height="2" rx="0.4" fill="#ffffff"/><path d="M6 13h11.2c-.4 2.5-2.6 4.2-5.6 4.2-3.1 0-5.4-1.6-5.6-4.2Z" fill="#ffffff"/>`,
 		"")
 
-	// Git 官方朱橙分叉徽标
+	// Git 官方朱橙分叉徽标（统一 r=10.5 圆形底板与垂直居中节点）
 	BadgeGit = dualBadge("git", "Git",
-		`<rect x="3" y="3" width="18" height="18" rx="4.5" fill="#f05032"/><circle cx="9.2" cy="8.5" r="1.5" fill="#ffffff"/><circle cx="15" cy="11.5" r="1.5" fill="#ffffff"/><circle cx="9.2" cy="15.8" r="1.5" fill="#ffffff"/><path d="M9.2 10v4.3M10.5 9.2l3.3 1.7" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#f05032"/><circle cx="9.2" cy="8.2" r="1.5" fill="#ffffff"/><circle cx="15" cy="11.6" r="1.5" fill="#ffffff"/><circle cx="9.2" cy="15.8" r="1.5" fill="#ffffff"/><path d="M9.2 9.7v4.6M10.5 8.9l3.3 1.9" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>`,
 		"")
 
-	// 彩色语义工具图标（替代单薄灰线）
+	// 彩色语义工具图标（统一 r=10.5 正圆口径与几何居中重心，替代单薄灰线）
 	BadgeBrowser = dualBadge("browser", "Browser",
-		`<circle cx="12" cy="12" r="10.2" fill="#e0f2fe" stroke="#38bdf8" stroke-width="1"/><circle cx="12" cy="12" r="7.4" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/><polygon points="15.8,8.2 13.4,13.4 8.2,15.8 10.6,10.6" fill="#2563eb"/><polygon points="15.8,8.2 13.4,13.4 10.6,10.6" fill="#ef4444"/><circle cx="12" cy="12" r="1.15" fill="#ffffff"/>`,
-		`<circle cx="12" cy="12" r="10.2" fill="#0f2942" stroke="#38bdf8" stroke-width="1"/><circle cx="12" cy="12" r="7.4" fill="#172554" stroke="#60a5fa" stroke-width="1.5"/><polygon points="15.8,8.2 13.4,13.4 8.2,15.8 10.6,10.6" fill="#60a5fa"/><polygon points="15.8,8.2 13.4,13.4 10.6,10.6" fill="#f87171"/><circle cx="12" cy="12" r="1.15" fill="#f8fafc"/>`)
+		`<circle cx="12" cy="12" r="10.5" fill="#e0f2fe" stroke="#38bdf8" stroke-width="0.9"/><circle cx="12" cy="12" r="7.4" fill="#ffffff" stroke="#2563eb" stroke-width="1.5"/><polygon points="15.8,8.2 13.4,13.4 8.2,15.8 10.6,10.6" fill="#2563eb"/><polygon points="15.8,8.2 13.4,13.4 10.6,10.6" fill="#ef4444"/><circle cx="12" cy="12" r="1.15" fill="#ffffff"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#0f2942" stroke="#38bdf8" stroke-width="0.9"/><circle cx="12" cy="12" r="7.4" fill="#172554" stroke="#60a5fa" stroke-width="1.5"/><polygon points="15.8,8.2 13.4,13.4 8.2,15.8 10.6,10.6" fill="#60a5fa"/><polygon points="15.8,8.2 13.4,13.4 10.6,10.6" fill="#f87171"/><circle cx="12" cy="12" r="1.15" fill="#f8fafc"/>`)
 
 	BadgeWeb = dualBadge("web", "Web",
-		`<circle cx="12" cy="12" r="10.2" fill="#e0f2fe"/><circle cx="12" cy="12" r="7.2" fill="none" stroke="#0284c7" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="3.4" ry="7.2" fill="none" stroke="#0ea5e9" stroke-width="1.5"/><path d="M5 12h14" stroke="#0284c7" stroke-width="1.5"/>`,
-		`<circle cx="12" cy="12" r="10.2" fill="#0c2d48"/><circle cx="12" cy="12" r="7.2" fill="none" stroke="#38bdf8" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="3.4" ry="7.2" fill="none" stroke="#7dd3fc" stroke-width="1.5"/><path d="M5 12h14" stroke="#38bdf8" stroke-width="1.5"/>`)
+		`<circle cx="12" cy="12" r="10.5" fill="#e0f2fe"/><circle cx="12" cy="12" r="7.2" fill="none" stroke="#0284c7" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="3.4" ry="7.2" fill="none" stroke="#0ea5e9" stroke-width="1.5"/><path d="M5 12h14" stroke="#0284c7" stroke-width="1.5"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#0c2d48"/><circle cx="12" cy="12" r="7.2" fill="none" stroke="#38bdf8" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="3.4" ry="7.2" fill="none" stroke="#7dd3fc" stroke-width="1.5"/><path d="M5 12h14" stroke="#38bdf8" stroke-width="1.5"/>`)
 
 	BadgeSearch = dualBadge("search", "Search",
-		`<circle cx="12" cy="12" r="10.2" fill="#dbeafe"/><circle cx="11" cy="11" r="4.4" fill="#93c5fd" stroke="#2563eb" stroke-width="1.7"/><path d="m14.4 14.4 3.1 3.1" stroke="#2563eb" stroke-width="1.9" stroke-linecap="round"/>`,
-		`<circle cx="12" cy="12" r="10.2" fill="#172554"/><circle cx="11" cy="11" r="4.4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.7"/><path d="m14.4 14.4 3.1 3.1" stroke="#60a5fa" stroke-width="1.9" stroke-linecap="round"/>`)
+		`<circle cx="12" cy="12" r="10.5" fill="#dbeafe"/><circle cx="11" cy="11" r="4.4" fill="#93c5fd" stroke="#2563eb" stroke-width="1.7"/><path d="m14.4 14.4 3.1 3.1" stroke="#2563eb" stroke-width="1.9" stroke-linecap="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#172554"/><circle cx="11" cy="11" r="4.4" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.7"/><path d="m14.4 14.4 3.1 3.1" stroke="#60a5fa" stroke-width="1.9" stroke-linecap="round"/>`)
 
 	BadgeTerminal = dualBadge("terminal", "Terminal",
-		`<rect x="2.5" y="3.5" width="19" height="17" rx="4.2" fill="#1e293b"/><path d="m7.2 9.4 3.2 2.6-3.2 2.6" fill="none" stroke="#34d399" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.2 14.8h4.5" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round"/>`,
-		`<rect x="2.5" y="3.5" width="19" height="17" rx="4.2" fill="#273244"/><path d="m7.2 9.4 3.2 2.6-3.2 2.6" fill="none" stroke="#4ade80" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.2 14.8h4.5" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/>`)
+		`<circle cx="12" cy="12" r="10.5" fill="#1e293b"/><path d="m7.2 9.4 3.2 2.6-3.2 2.6" fill="none" stroke="#34d399" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.2 14.8h4.5" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#273244"/><path d="m7.2 9.4 3.2 2.6-3.2 2.6" fill="none" stroke="#4ade80" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.2 14.8h4.5" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/>`)
 
 	BadgeFileCode = dualBadge("file-code", "File",
-		`<path d="M6.2 2.8h7.4l4.2 4.2v14.2a1.6 1.6 0 0 1-1.6 1.6H6.2a1.6 1.6 0 0 1-1.6-1.6V4.4a1.6 1.6 0 0 1 1.6-1.6Z" fill="#3b82f6"/><path d="M13.6 2.8v4.2h4.2" fill="#93c5fd"/><path d="M8.4 12.6h7.2M8.4 16h5" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round"/>`,
-		"")
+		`<circle cx="12" cy="12" r="10.5" fill="#dbeafe"/><path d="M8.6 6.2h4.4l3 3v7.6a1.1 1.1 0 0 1-1.1 1.1H8.6a1.1 1.1 0 0 1-1.1-1.1V7.3a1.1 1.1 0 0 1 1.1-1.1Z" fill="#3b82f6"/><path d="M13 6.2v3h3" fill="#93c5fd"/><path d="M9.6 12.6h4.8M9.6 15h3.4" stroke="#ffffff" stroke-width="1.35" stroke-linecap="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#172554"/><path d="M8.6 6.2h4.4l3 3v7.6a1.1 1.1 0 0 1-1.1 1.1H8.6a1.1 1.1 0 0 1-1.1-1.1V7.3a1.1 1.1 0 0 1 1.1-1.1Z" fill="#3b82f6"/><path d="M13 6.2v3h3" fill="#93c5fd"/><path d="M9.6 12.6h4.8M9.6 15h3.4" stroke="#ffffff" stroke-width="1.35" stroke-linecap="round"/>`)
 
 	BadgeFileEdit = dualBadge("file-edit", "Edit",
-		`<circle cx="12" cy="12" r="10.2" fill="#fef3c7"/><path d="M15.4 6.8a1.9 1.9 0 0 1 2.7 2.7l-7.2 7.2-3.4.8.8-3.4 7.1-7.3Z" fill="#f59e0b" stroke="#b45309" stroke-width="1.1" stroke-linejoin="round"/>`,
-		`<circle cx="12" cy="12" r="10.2" fill="#451a03"/><path d="M15.4 6.8a1.9 1.9 0 0 1 2.7 2.7l-7.2 7.2-3.4.8.8-3.4 7.1-7.3Z" fill="#fbbf24" stroke="#f59e0b" stroke-width="1.1" stroke-linejoin="round"/>`)
+		`<circle cx="12" cy="12" r="10.5" fill="#fef3c7"/><path d="M14.7 6.8a1.9 1.9 0 0 1 2.7 2.7l-7.2 7.2-3.4.8.8-3.4 7.1-7.3Z" fill="#f59e0b" stroke="#b45309" stroke-width="1.1" stroke-linejoin="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#451a03"/><path d="M14.7 6.8a1.9 1.9 0 0 1 2.7 2.7l-7.2 7.2-3.4.8.8-3.4 7.1-7.3Z" fill="#fbbf24" stroke="#f59e0b" stroke-width="1.1" stroke-linejoin="round"/>`)
 
 	BadgeFileCreate = dualBadge("file-create", "Create",
-		`<circle cx="12" cy="12" r="10.2" fill="#d1fae5"/><path d="M12 7.5v9M7.5 12h9" stroke="#059669" stroke-width="2.1" stroke-linecap="round"/>`,
-		`<circle cx="12" cy="12" r="10.2" fill="#064e3b"/><path d="M12 7.5v9M7.5 12h9" stroke="#34d399" stroke-width="2.1" stroke-linecap="round"/>`)
+		`<circle cx="12" cy="12" r="10.5" fill="#d1fae5"/><path d="M12 7.5v9M7.5 12h9" stroke="#059669" stroke-width="2.1" stroke-linecap="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#064e3b"/><path d="M12 7.5v9M7.5 12h9" stroke="#34d399" stroke-width="2.1" stroke-linecap="round"/>`)
 
 	BadgeFolder = dualBadge("folder", "Folder",
-		`<path d="M3.5 7.5a2 2 0 0 1 2-2h4.1l1.8 2h7.1a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-10Z" fill="#f59e0b"/><path d="M3.5 10h17v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V10Z" fill="#fbbf24"/>`,
-		"")
+		`<circle cx="12" cy="12" r="10.5" fill="#fef3c7"/><path d="M6.8 8.7a1.3 1.3 0 0 1 1.3-1.3h2.7l1.2 1.3h4.6a1.3 1.3 0 0 1 1.3 1.3v5.3a1.3 1.3 0 0 1-1.3 1.3H8.1a1.3 1.3 0 0 1-1.3-1.3V8.7Z" fill="#f59e0b"/><path d="M6.8 10.4h11.1v4.9a1.3 1.3 0 0 1-1.3 1.3H8.1a1.3 1.3 0 0 1-1.3-1.3v-4.9Z" fill="#fbbf24"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#451a03"/><path d="M6.8 8.7a1.3 1.3 0 0 1 1.3-1.3h2.7l1.2 1.3h4.6a1.3 1.3 0 0 1 1.3 1.3v5.3a1.3 1.3 0 0 1-1.3 1.3H8.1a1.3 1.3 0 0 1-1.3-1.3V8.7Z" fill="#d97706"/><path d="M6.8 10.4h11.1v4.9a1.3 1.3 0 0 1-1.3 1.3H8.1a1.3 1.3 0 0 1-1.3-1.3v-4.9Z" fill="#fbbf24"/>`)
 
 	BadgeMCP = dualBadge("mcp", "MCP",
-		`<circle cx="12" cy="12" r="10.2" fill="#ede9fe"/><path d="M9.5 7v3.5M14.5 7v3.5M8 10.5h8v2a4 4 0 0 1-8 0v-2ZM12 16.5V19" fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`,
-		`<circle cx="12" cy="12" r="10.2" fill="#2e1065"/><path d="M9.5 7v3.5M14.5 7v3.5M8 10.5h8v2a4 4 0 0 1-8 0v-2ZM12 16.5V19" fill="none" stroke="#a78bfa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`)
+		`<circle cx="12" cy="12" r="10.5" fill="#ede9fe"/><path d="M9.5 6.8v3.5M14.5 6.8v3.5M8 10.3h8v2a4 4 0 0 1-8 0v-2ZM12 16.3v2.5" fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#2e1065"/><path d="M9.5 6.8v3.5M14.5 6.8v3.5M8 10.3h8v2a4 4 0 0 1-8 0v-2ZM12 16.3v2.5" fill="none" stroke="#a78bfa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`)
 
 	BadgeTodo = dualBadge("todo", "Todo",
-		`<rect x="3.5" y="3.5" width="17" height="17" rx="4.5" fill="#ecfdf5" stroke="#10b981" stroke-width="1.4"/><path d="m7.8 10.2 1.7 1.7 3.2-3.4M7.8 15.2h8.4" fill="none" stroke="#059669" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`,
-		`<rect x="3.5" y="3.5" width="17" height="17" rx="4.5" fill="#064e3b" stroke="#34d399" stroke-width="1.4"/><path d="m7.8 10.2 1.7 1.7 3.2-3.4M7.8 15.2h8.4" fill="none" stroke="#34d399" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`)
+		`<circle cx="12" cy="12" r="10.5" fill="#ecfdf5" stroke="#10b981" stroke-width="0.9"/><path d="m7.8 9.8 1.7 1.7 3.2-3.4M7.8 14.8h8.4" fill="none" stroke="#059669" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#064e3b" stroke="#34d399" stroke-width="0.9"/><path d="m7.8 9.8 1.7 1.7 3.2-3.4M7.8 14.8h8.4" fill="none" stroke="#34d399" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`)
 
 	BadgeSkill = dualBadge("skill", "Skill",
-		`<circle cx="12" cy="12" r="10.2" fill="#e0e7ff"/><path d="M6.8 8.3c1.6 0 3.2.5 4.4 1.5v6.8c-1.2-.9-2.8-1.4-4.4-1.4V8.3Zm10.4 0c-1.6 0-3.2.5-4.4 1.5v6.8c1.2-.9 2.8-1.4 4.4-1.4V8.3Z" fill="#818cf8" stroke="#4f46e5" stroke-width="1.3" stroke-linejoin="round"/>`,
-		`<circle cx="12" cy="12" r="10.2" fill="#1e1b4b"/><path d="M6.8 8.3c1.6 0 3.2.5 4.4 1.5v6.8c-1.2-.9-2.8-1.4-4.4-1.4V8.3Zm10.4 0c-1.6 0-3.2.5-4.4 1.5v6.8c1.2-.9 2.8-1.4 4.4-1.4V8.3Z" fill="#6366f1" stroke="#a5b4fc" stroke-width="1.3" stroke-linejoin="round"/>`)
+		`<circle cx="12" cy="12" r="10.5" fill="#e0e7ff"/><path d="M6.8 7.85c1.6 0 3.2.5 4.4 1.5v6.8c-1.2-.9-2.8-1.4-4.4-1.4v-6.9Zm10.4 0c-1.6 0-3.2.5-4.4 1.5v6.8c1.2-.9 2.8-1.4 4.4-1.4v-6.9Z" fill="#818cf8" stroke="#4f46e5" stroke-width="1.3" stroke-linejoin="round"/>`,
+		`<circle cx="12" cy="12" r="10.5" fill="#1e1b4b"/><path d="M6.8 7.85c1.6 0 3.2.5 4.4 1.5v6.8c-1.2-.9-2.8-1.4-4.4-1.4v-6.9Zm10.4 0c-1.6 0-3.2.5-4.4 1.5v6.8c1.2-.9 2.8-1.4 4.4-1.4v-6.9Z" fill="#6366f1" stroke="#a5b4fc" stroke-width="1.3" stroke-linejoin="round"/>`)
 )
 
 // ResolveBrandBadgeForHost 根据域名返回对应官方品牌彩色图标，未命中特定品牌时返回彩色地球。

@@ -231,10 +231,15 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 		iconDim := max(float32(10.5), size*0.84)
 		const leftGap float32 = 2
 		const rightGap float32 = 3.5
+		// 正文大写字母与汉字视觉中线位于基线上方约 0.35*size；按此拆解 Height/Depth 使图标中心与文字中线重合，
+		// 避免旧 0.84/0.16 固定比例导致图标下沉并掉出英文基线。
+		capMid := size * 0.35
+		objHeight := min(iconDim, iconDim/2+capMid)
+		objDepth := max(float32(0), iconDim-objHeight)
 		return markdown.InlineObject{
 			Width:  leftGap + iconDim + rightGap,
-			Height: iconDim * 0.84,
-			Depth:  iconDim * 0.16,
+			Height: objHeight,
+			Depth:  objDepth,
 			Draw: func(painter *ui.Painter, r ui.Rect) {
 				cur := pal.Peek()
 				var col s.Color
