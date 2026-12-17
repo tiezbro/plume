@@ -544,6 +544,18 @@ func TestOnPageTitleUpdatedRefreshesPopoutWindowWithoutDomainPlugins(t *testing.
 
 	// 2. 弹出独立浏览器窗后（主面板关闭）：标签变更必须通知 DomainPanel 刷新弹出窗，且不广播 DomainPlugins。
 	h.app.web.OpenBrowserPanel(sid)
+	// 因为首次打开浏览器面板触发的原生挂载与初始标题同步也会通知 DomainPlugins，
+	// 所以先等待主窗首帧挂载落稳并排空事件队列，再弹出副窗采样，避免异步挂载迟落污染断言窗口。
+	h.applyUntil("等待浏览器面板首帧原生挂载与 tab1 标题同步完成", func() bool {
+		h.tester.Frame()
+		for _, surface := range h.app.pluginUIMgr.ActiveNativeSurfaces("") {
+			if !surface.MountCommitted {
+				return false
+			}
+		}
+		meta, ok := h.app.pluginUIMgr.PanelMeta(0, surfID)
+		return ok && meta.HasTitle && strings.TrimSpace(meta.Title) == tab1.URL
+	})
 	drainTestUpdates(h)
 	activeTab, ok := h.activePanelTab()
 	if !ok {

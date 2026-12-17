@@ -67,12 +67,12 @@ func TestPhase3CSteerBoundaryPromotionTranscriptAndColdUnsteer(t *testing.T) {
 	h.app.NewModel = func(magpie.Gateway, string) agent.Model { return bm }
 
 	h.sendByEnter("先分析整体架构")
+	h.applyUntil("会话已建库", func() bool { return h.app.CurrentID != "" })
 	select {
 	case <-bm.step1Entered:
 	case <-time.After(3 * time.Second):
 		t.Fatal("第 1 步未进入模型")
 	}
-	h.applyUntil("会话已建库", func() bool { return h.app.CurrentID != "" })
 	sid := h.app.CurrentID
 	view := h.app.Views[sid]
 
@@ -250,11 +250,11 @@ func TestPhase3CSteeredQueueClearedOnStopAndTurnEndNoDuplicateSend(t *testing.T)
 
 	// 启动一轮在途对话并在运行中提升一条队列项为 Steered（同步写入 DeliveryBus）。
 	h.sendByEnter("开始执行长任务")
-	<-enteredCh
 	h.applyUntil("等待会话ID落库回写", func() bool {
 		v := h.app.CurrentView()
 		return v != nil && v.Id != ""
 	})
+	<-enteredCh
 	view := h.app.CurrentView()
 	h.app.turns.EnqueueToView(view, "普通排队尾巴", nil)
 	h.app.turns.EnqueueToView(view, "待插话消息", nil)

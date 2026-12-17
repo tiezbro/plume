@@ -68,6 +68,7 @@ func TestComposerBusyDeliverySteerVsFollowUpAndCmdEnter(t *testing.T) {
 
 	// 开启第 1 轮并停在运行中。
 	h.app.turns.SendFromComposer("第 1 轮普通消息")
+	h.applyUntil("第 1 轮会话建库并接管草稿", func() bool { return h.app.CurrentID != "" })
 	select {
 	case <-bm.started:
 	case <-time.After(3 * time.Second):

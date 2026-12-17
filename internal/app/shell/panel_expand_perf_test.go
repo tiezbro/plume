@@ -353,6 +353,7 @@ func TestLongReplyChunkVirtualizationAndStreamingPromotion(t *testing.T) {
 	h.app.sessions.OpenSession("")
 	h.settle()
 	h.app.turns.Send("请实时流式输出 8 节分析")
+	h.applyUntil("实时流式新会话建库并接管草稿", func() bool { return h.app.CurrentID != "" })
 	h.model.next <- liveReply[:mid]
 	h.applyUntil("收到流式前半段", func() bool {
 		v := h.app.CurrentView()
