@@ -171,13 +171,32 @@ func (rt *Runtime) BindExtendedCapabilities(deps capext.Deps) {
 		}
 	}
 	if deps.Store != nil {
+		store := deps.Store
 		lookup := func(ctx context.Context, pluginID, sid string) bool {
-			summary, err := deps.Store.Get(ctx, sid)
+			summary, err := store.Get(ctx, sid)
 			return err == nil && summary.Steward != "" && summary.Steward == pluginID
 		}
+		ownerLookup := func(ctx context.Context, sid string) string {
+			summary, err := store.Get(ctx, sid)
+			if err != nil {
+				return ""
+			}
+			return strings.TrimSpace(summary.Owner)
+		}
 		rt.capGate.SetSessionSteward(lookup)
+		if rt.obsHub != nil {
+			rt.obsHub.SetSessionOwnerLookup(ownerLookup)
+		}
 		if rt.host != nil {
 			rt.host.SetSessionStewardLookup(lookup)
+			rt.host.SetSessionOwnerLookup(ownerLookup)
+		}
+	} else {
+		if rt.obsHub != nil {
+			rt.obsHub.SetSessionOwnerLookup(nil)
+		}
+		if rt.host != nil {
+			rt.host.SetSessionOwnerLookup(nil)
 		}
 	}
 	rt.manifestResMu.Lock()

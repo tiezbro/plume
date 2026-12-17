@@ -69,6 +69,9 @@ type Summary struct {
 	ForkedFrom      string           `json:"forkedFrom,omitempty"`
 	SpawnedFromMeta *SpawnedFromInfo `json:"spawnedFromMeta,omitempty"`
 	Steward         string           `json:"steward,omitempty"`
+	Restricted      bool             `json:"restricted,omitempty"`
+	IsolatedContext bool             `json:"isolatedContext,omitempty"`
+	RequireWorktree bool             `json:"requireWorktree,omitempty"`
 	PinModel        bool             `json:"pinModel,omitempty"`
 	Pinned          bool             `json:"pinned,omitempty"`
 	Archived        bool             `json:"archived,omitempty"`
@@ -261,6 +264,9 @@ type CreateOptions struct {
 	HarnessID                  string
 	PinModel                   bool
 	Steward                    string
+	Restricted                 bool
+	IsolatedContext            bool
+	RequireWorktree            bool
 	AllowReportWithoutToolCall bool
 }
 
@@ -402,6 +408,9 @@ func (s *Store) CreateWithOptions(ctx context.Context, opts CreateOptions) (Summ
 			ForkedFrom:      strings.TrimSpace(opts.ForkedFrom),
 			SpawnedFromMeta: spawnMeta,
 			Steward:         strings.TrimSpace(opts.Steward),
+			Restricted:      opts.Restricted,
+			IsolatedContext: opts.IsolatedContext,
+			RequireWorktree: opts.RequireWorktree,
 			PinModel:        opts.PinModel,
 			Model:           strings.TrimSpace(opts.Model),
 			ThinkingEffort:  strings.TrimSpace(opts.ThinkingEffort),

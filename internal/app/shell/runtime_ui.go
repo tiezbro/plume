@@ -3,6 +3,7 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -185,6 +186,34 @@ func (a *app) publishObservation(topic, sessionID string, payload any) {
 	}
 }
 
+func (a *app) publishAssistantDelta(sessionID, delta string) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" || delta == "" {
+		return
+	}
+	rt := a.pluginRT.Load()
+	if rt == nil {
+		return
+	}
+	hub := rt.ObservationHub()
+	if hub == nil {
+		rt.PublishObservationEvent("assistant.delta", sid, delta, true)
+		return
+	}
+	var payload json.RawMessage
+	if tid := a.activeTurnID(sid); tid != "" {
+		payload, _ = json.Marshal(map[string]string{"turnId": tid})
+	}
+	hub.Publish(pluginapi.SessionEventBody{Event: "draft.assistant.delta", SessionID: sid, Draft: delta, Payload: payload})
+}
+
+func (a *app) activeTurnID(sessionID string) string {
+	if a == nil || a.turns == nil {
+		return ""
+	}
+	return a.turns.ActiveTurnID(sessionID)
+}
+
 // publishTurnStarted 在后台安全广播回合开始观察载荷并通知定时任务与浏览器宿主（严禁访问非线程安全 UI 状态）。
 func (a *app) publishTurnStarted(sessionID, parentID, _ string) {
 	sid := strings.TrimSpace(sessionID)
@@ -194,6 +223,7 @@ func (a *app) publishTurnStarted(sessionID, parentID, _ string) {
 	a.collab.Scheduled().OnTurnStarted(sid)
 	a.web.OnTurnStarted(sid)
 	a.publishObservation("turn.started", sid, pluginruntime.SessionLifecyclePayload{
+		TurnID:   a.activeTurnID(sid),
 		ParentID: strings.TrimSpace(parentID),
 	}.WithTimestamp(time.Now()))
 }
@@ -207,6 +237,7 @@ func (a *app) publishTurnFinished(sessionID, outcome string) {
 	a.publishLifecycle(pluginapi.HookEvent{
 		Name:      pluginapi.EventTurnFinished,
 		SessionID: sid,
+		TurnID:    a.activeTurnID(sid),
 		Outcome:   capabilities.NormalizeHookOutcome(outcome),
 	})
 	a.sessions.OnWorktreeTurnFinished(sid)

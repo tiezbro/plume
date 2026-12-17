@@ -166,7 +166,11 @@ func (h *DefaultHarness) prepareStepContext(
 	}
 
 	var stored *prompt.FrozenPrompt
+	isolated := false
 	if store != nil && req.SessionID != "" {
+		if sum, sErr := store.Get(ctx, req.SessionID); sErr == nil && sum.IsolatedContext {
+			isolated = true
+		}
 		if rec, err := store.Context(ctx, req.SessionID); err == nil && len(rec.Prompt) > 0 {
 			var fp prompt.FrozenPrompt
 			if uErr := json.Unmarshal(rec.Prompt, &fp); uErr == nil && fp.Head > 0 {
@@ -191,7 +195,10 @@ func (h *DefaultHarness) prepareStepContext(
 	if modelName == "" {
 		modelName = strings.TrimSpace(req.ModelID)
 	}
-	projInsts := prompt.LoadProjectInstructions(req.Scope.CWD)
+	var projInsts []prompt.ProjectInstruction
+	if !isolated {
+		projInsts = prompt.LoadProjectInstructions(req.Scope.CWD)
+	}
 	var memFiles []session.MemoryFileToken
 	for _, pi := range projInsts {
 		memFiles = append(memFiles, session.MemoryFileToken{
@@ -201,7 +208,7 @@ func (h *DefaultHarness) prepareStepContext(
 			Tokens: compaction.EstimateTextTokens(pi.Content),
 		})
 	}
-	if lc.MemoryFiles != nil {
+	if !isolated && lc.MemoryFiles != nil {
 		memFiles = append(memFiles, lc.MemoryFiles(req.SessionID, req.Scope.CWD)...)
 	}
 	var resourceSchemes []prompt.ResourceSchemeInfo
@@ -232,9 +239,9 @@ func (h *DefaultHarness) prepareStepContext(
 		Persona:             persona,
 	})
 	pctx := buildPromptHookContext(req)
-	freshSections = appendHookPromptSections(freshSections, req.Scope.CWD, req.Scope.ExtraRoots, hooks)
+	freshSections = appendHookPromptSections(freshSections, req.Scope.CWD, req.Scope.ExtraRoots, hooks, isolated)
 	freshSections = appendSessionPromptSections(freshSections, pctx, hooks, false)
-	isTopLevel := !req.Prompt.IsSubsession && !req.Prompt.IsSidechat
+	isTopLevel := !req.Prompt.IsSubsession && !req.Prompt.IsSidechat && !isolated
 	if isTopLevel && !req.Prompt.IsStewarded {
 		freshSections = append(freshSections, prompt.Section{ID: "choices", Text: workflow.ChoicesPrompt})
 	}
@@ -375,9 +382,13 @@ func applyBeforeModelHooks(ctx context.Context, history []llm.Message, hooks []a
 	return msgs
 }
 
-func appendHookPromptSections(sections []prompt.Section, cwd string, extraRoots []string, hooks []agent.Hook) []prompt.Section {
+func appendHookPromptSections(sections []prompt.Section, cwd string, extraRoots []string, hooks []agent.Hook, isolated bool) []prompt.Section {
 	for i, hk := range hooks {
 		if hk.SystemPrompt == nil {
+			continue
+		}
+		if isolated && strings.TrimSpace(hk.Name) == "plume.context" {
+			// 聚合 plume.context 钩子无 sessionID 参数，隔离会话必须跳过以防串入同工作区主会话记忆与隐式技能。
 			continue
 		}
 		if extra := strings.TrimSpace(hk.SystemPrompt(cwd, extraRoots)); extra != "" {

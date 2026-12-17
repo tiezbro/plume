@@ -11,7 +11,11 @@ import (
 	"time"
 )
 
-var errCoordinatorUninitialized = errors.New("worktree coordinator is not initialized")
+var (
+	errCoordinatorUninitialized = errors.New("worktree coordinator is not initialized")
+	// ErrWorktreeFallbackForbidden 表示策略要求严格隔离工作树，禁止在缺失或恢复失败时回退主仓库。
+	ErrWorktreeFallbackForbidden = errors.New("worktree fallback to primary repository is forbidden")
+)
 
 // WorktreeInitFunc 定义工作树创建或重新检出后执行的初始化回调（如项目 setup 脚本）。
 type WorktreeInitFunc func(ctx context.Context, worktreePath, projectRoot string) error
@@ -24,6 +28,7 @@ type TurnWorkspaceRequest struct {
 	FallbackCWD      string
 	IsNewSession     bool
 	WorktreeSelected *bool
+	RequireWorktree  bool
 	RunInit          WorktreeInitFunc
 }
 
@@ -229,6 +234,9 @@ func (c *Coordinator) prepareExistingSessionWorkspace(ctx context.Context, req T
 		return TurnWorkspaceResult{CWD: req.FallbackCWD}, err
 	}
 	if !ok || !rec.HasActiveWorktree() {
+		if req.RequireWorktree {
+			return TurnWorkspaceResult{FellBack: true}, ErrWorktreeFallbackForbidden
+		}
 		return TurnWorkspaceResult{CWD: req.FallbackCWD}, nil
 	}
 
@@ -243,6 +251,12 @@ func (c *Coordinator) prepareExistingSessionWorkspace(ctx context.Context, req T
 	}
 
 	res, err := c.engine.EnsureCheckedOut(ctx, sid, fallbackCWD)
+	if req.RequireWorktree && (!res.Found || res.FellBack) {
+		if err != nil {
+			return TurnWorkspaceResult{FellBack: res.FellBack, Record: res.Record, HasRecord: res.Found}, err
+		}
+		return TurnWorkspaceResult{FellBack: true, Record: res.Record, HasRecord: res.Found}, ErrWorktreeFallbackForbidden
+	}
 	if err != nil {
 		if res.Found && (res.Restored || res.FellBack) {
 			st := ProbeSession(ctx, res.Record)

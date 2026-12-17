@@ -571,14 +571,15 @@ func (c *DefaultCollabSubsessionCoordinator) CancelTask(ctx context.Context, req
 			cancelled = c.cfg.TaskLedger.CancelForParent(pid, reason)
 		}
 		ids := make([]string, 0, len(cancelled))
+		var stopErrs map[string]string
 		for _, rec := range cancelled {
 			ids = append(ids, rec.ID)
 			if req.StopSession && rec.ChildSessionID != "" {
-				c.stopChildSession(ctx, rec.ChildSessionID)
+				stopErrs = recordChildStopError(stopErrs, rec.ChildSessionID, c.stopChildSession(ctx, rec.ChildSessionID))
 			}
 		}
 		return pluginapi.SubsessionCancelTaskResponse{
-			OK: true, Cancelled: len(ids), CancelledIDs: ids, Version: c.cfg.TaskLedger.ParentVersion(pid),
+			OK: true, Cancelled: len(ids), CancelledIDs: ids, StopErrors: stopErrs, Version: c.cfg.TaskLedger.ParentVersion(pid),
 		}, nil
 	}
 	if tid == "" && cid == "" {
@@ -595,12 +596,13 @@ func (c *DefaultCollabSubsessionCoordinator) CancelTask(ctx context.Context, req
 	if rec.ID == "" {
 		return pluginapi.SubsessionCancelTaskResponse{OK: true, Cancelled: 0}, nil
 	}
+	var stopErrs map[string]string
 	if req.StopSession && rec.ChildSessionID != "" {
-		c.stopChildSession(ctx, rec.ChildSessionID)
+		stopErrs = recordChildStopError(stopErrs, rec.ChildSessionID, c.stopChildSession(ctx, rec.ChildSessionID))
 	}
 	snap := taskRecordToSnapshot(rec)
 	resp := pluginapi.SubsessionCancelTaskResponse{
-		OK: true, Task: &snap, Version: c.cfg.TaskLedger.ParentVersion(rec.ParentSessionID),
+		OK: true, Task: &snap, StopErrors: stopErrs, Version: c.cfg.TaskLedger.ParentVersion(rec.ParentSessionID),
 	}
 	if changed {
 		resp.Cancelled, resp.CancelledIDs = 1, []string{rec.ID}
@@ -608,18 +610,18 @@ func (c *DefaultCollabSubsessionCoordinator) CancelTask(ctx context.Context, req
 	return resp, nil
 }
 
-func (c *DefaultCollabSubsessionCoordinator) stopChildSession(ctx context.Context, sessionID string) {
+func (c *DefaultCollabSubsessionCoordinator) stopChildSession(ctx context.Context, sessionID string) error {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
-		return
+		return nil
 	}
 	if c.cfg.StopSession != nil {
-		_ = c.cfg.StopSession(ctx, sid) // 取消任务级联停跑子会话，单个失败不中断其余任务清理
-		return
+		return c.cfg.StopSession(ctx, sid)
 	}
 	if c.cfg.SessionOps != nil {
-		_ = c.cfg.SessionOps.StopSession(ctx, sid) // 回退经 SessionOps 停跑子会话
+		return c.cfg.SessionOps.StopSession(ctx, sid)
 	}
+	return nil
 }
 
 func (c *DefaultCollabSubsessionCoordinator) lookupTask(taskID, sessionID string) (delivery.TaskRecord, bool) {

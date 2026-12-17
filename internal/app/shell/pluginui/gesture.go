@@ -338,8 +338,15 @@ func (m *Manager) consumeGestureToken(pluginID, surfaceID, token string) error {
 	if rec.pluginID != pluginID || rec.surfaceID != surfaceID || rec.actionID != "" || rec.targetID != "" {
 		return pluginapi.NewError(pluginapi.CodePermissionDenied, "gestureToken does not belong to caller surface")
 	}
-	if inst := m.st.instances[surfaceID]; inst != nil && rec.mountSeq != 0 && inst.mountSeq != rec.mountSeq {
+	inst := m.st.instances[surfaceID]
+	if inst == nil || inst.desc.PluginID != pluginID {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "gestureToken caller surface is no longer mounted")
+	}
+	if rec.mountSeq != 0 && inst.mountSeq != rec.mountSeq {
 		return pluginapi.NewError(pluginapi.CodePermissionDenied, "gestureToken mountSeq mismatch")
+	}
+	if rec.instanceGeneration != "" && inst.instanceGeneration != "" && rec.instanceGeneration != inst.instanceGeneration {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "gestureToken instanceGeneration mismatch")
 	}
 	delete(m.st.gestures, token)
 	if !now.Before(rec.expiresAt) {
@@ -348,13 +355,33 @@ func (m *Manager) consumeGestureToken(pluginID, surfaceID, token string) error {
 	return nil
 }
 
-// handleRequestDecision 强校验表面归属与一次性宿主手势令牌后，将 request.{answer,decline,allowAuto} 路由至 ResolveRequestFn。
+func boundRequestIDFromContext(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var ctxObj struct {
+		RequestID string `json:"requestId"`
+	}
+	if json.Unmarshal(trimmed, &ctxObj) != nil {
+		return ""
+	}
+	return strings.TrimSpace(ctxObj.RequestID)
+}
+
+// handleRequestDecision 强校验表面归属、实例代际、绑定 requestId 与一次性宿主手势令牌后，将 request.{answer,decline,allowAuto} 路由至 ResolveRequestFn。
 func (m *Manager) handleRequestDecision(ctx context.Context, pluginID, surfaceID string, req BridgeRequest) (json.RawMessage, error) {
-	var handle WebViewHandle
+	var (
+		handle     WebViewHandle
+		instGen    string
+		boundReqID string
+	)
 	if m != nil && m.st != nil {
 		m.mu.RLock()
 		if inst := m.st.instances[surfaceID]; inst != nil && inst.desc.PluginID == pluginID {
 			handle = inst.handle
+			instGen = strings.TrimSpace(inst.instanceGeneration)
+			boundReqID = boundRequestIDFromContext(inst.desc.InitialContext)
 		}
 		m.mu.RUnlock()
 	}
@@ -364,6 +391,15 @@ func (m *Manager) handleRequestDecision(ctx context.Context, pluginID, surfaceID
 	reqID := strings.TrimSpace(req.RequestID)
 	if reqID == "" {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, req.Kind+" requires requestId")
+	}
+	// request_card 表面或显式绑定了 requestId 的表面只能裁决其绑定的那一条请求，阻断同插件跨请求裁决。
+	if boundReqID != "" && boundReqID != reqID {
+		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "requestId does not match bound surface request")
+	}
+	if instGen != "" {
+		if activeGen := strings.TrimSpace(m.activePluginGeneration(pluginID)); activeGen != "" && activeGen != instGen {
+			return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "stale plugin instance generation cannot resolve request")
+		}
 	}
 	action := strings.TrimPrefix(strings.TrimSpace(req.Kind), "request.")
 	decision := firstNonEmptyStr(req.Decision, action)

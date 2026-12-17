@@ -55,6 +55,12 @@ func (s *RolePolicyStore) ClearAll() {
 	s.policies.Clear()
 }
 
+// Has 报告指定子会话当前是否已登记角色工具策略。
+func (s *RolePolicyStore) Has(sessionID string) bool {
+	_, ok := s.Lookup(sessionID)
+	return ok
+}
+
 // Lookup 查询指定子会话当前生效的角色工具策略。
 func (s *RolePolicyStore) Lookup(sessionID string) (capext.RoleToolPolicy, bool) {
 	if sid := strings.TrimSpace(sessionID); s != nil && sid != "" {
@@ -75,16 +81,20 @@ func (s *RolePolicyStore) WrapToolFilter(base agent.SessionToolFilter, store *se
 		if t != nil && !collabOwnerScopedToolAllowed(store, sessionID, t) {
 			return false
 		}
-		pol, ok := s.Lookup(sessionID)
-		if t == nil || !ok {
+		if t == nil {
 			return true
+		}
+		pol, ok := s.Lookup(sessionID)
+		if !ok {
+			// 受限会话在宿主重启或 ClearAll 后策略缺失时必须 fail-closed，拒绝暴露全部工具。
+			return !isRestrictedSession(store, sessionID)
 		}
 		name := strings.ToLower(strings.TrimSpace(t.Definition().Name))
 		shortName := name[strings.LastIndex(name, "/")+1:]
 		if matchesPolicyToolList(pol.ToolDenylist, name, shortName) {
 			return false
 		}
-		if len(pol.ToolAllowlist) > 0 && !matchesPolicyToolList(pol.ToolAllowlist, name, shortName) {
+		if (pol.StrictAllowlist || len(pol.ToolAllowlist) > 0) && !matchesPolicyToolList(pol.ToolAllowlist, name, shortName) {
 			return false
 		}
 		return !pol.ReadOnly || t.ReadOnly() || shortName == collabsubagents.ToolYield || shortName == "todo_write"
@@ -120,15 +130,32 @@ func (rolePolicyPromptHook) DynamicPromptSections(agent.PromptHookContext) []pro
 
 // AgentHook 返回挂入 agent.Registry 的角色提示词与只读会话判定 Hook。
 func (s *RolePolicyStore) AgentHook() agent.Hook {
+	return s.AgentHookWithStore(nil)
+}
+
+// AgentHookWithStore 返回带会话库校验的角色提示词与只读会话判定 Hook；受限会话策略缺失时默认按只读 fail-closed。
+func (s *RolePolicyStore) AgentHookWithStore(store *session.Store) agent.Hook {
 	return agent.Hook{
 		Name:       RolePolicyHookName,
 		Order:      15,
 		PromptHook: rolePolicyPromptHook{store: s},
 		SessionReadOnly: func(sessionID string) bool {
 			pol, ok := s.Lookup(sessionID)
-			return ok && pol.ReadOnly
+			if !ok {
+				return isRestrictedSession(store, sessionID)
+			}
+			return pol.ReadOnly
 		},
 	}
+}
+
+func isRestrictedSession(store *session.Store, sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if store == nil || sid == "" {
+		return false
+	}
+	sum, err := store.Get(context.Background(), sid)
+	return err == nil && sum.Restricted
 }
 
 // collabOwnerScopedToolAllowed 对专属隐藏会话归属工具执行双向 fail-closed 隔离：

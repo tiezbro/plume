@@ -9,6 +9,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -67,6 +68,8 @@ type Controller struct {
 	draftAdoptTimeout           time.Duration
 	EngineRunner                turnengine.Runner
 	activeEngines               sync.Map
+	activeTurnIDs               sync.Map
+	turnSeq                     atomic.Uint64
 	pendingTransfers            sync.Map
 
 	engineOnce      sync.Once
@@ -356,6 +359,12 @@ func (t *Controller) prepareTurnWorkspaceForTurn(
 		FallbackCWD:      snap.scopeSnap.CWD,
 		IsNewSession:     snap.sessionID == "",
 		WorktreeSelected: snap.worktreeSelected,
+	}
+	if store != nil && sessionID != "" {
+		if sum, sErr := store.Get(ctx, sessionID); sErr == nil && sum.RequireWorktree {
+			wsReq.RequireWorktree = true
+			snap.scopeSnap.ExtraRoots = nil
+		}
 	}
 	if snap.runWorktreeInit != nil {
 		initFn, projID := snap.runWorktreeInit, snap.worktreeProjectID

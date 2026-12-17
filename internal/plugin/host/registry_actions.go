@@ -407,10 +407,11 @@ func (h *Host) EmitSessionEventTo(pluginID string, body pluginapi.SessionEventBo
 		h.mu.RUnlock()
 		return cerr
 	}
-	if cand.Manifest.Observe != pluginapi.StewardObserveAll {
+	obs := cand.Manifest.Observe
+	if obs != pluginapi.StewardObserveAll && obs != pluginapi.StewardObserveOwned {
 		ep.mu.Unlock()
 		h.mu.RUnlock()
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin does not declare observe=all")
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin does not declare observe=all or observe=owned")
 	}
 	var inst *runningInstance
 	if ep.state == StateReady && ep.activeInst != nil {
@@ -419,6 +420,12 @@ func (h *Host) EmitSessionEventTo(pluginID string, body pluginapi.SessionEventBo
 	ep.mu.Unlock()
 	h.mu.RUnlock()
 
+	if obs == pluginapi.StewardObserveOwned {
+		lookup := loadCallback(&h.cbMu, &h.sessionOwnerLookup)
+		if lookup == nil || !strings.EqualFold(strings.TrimSpace(lookup(context.Background(), body.SessionID)), id) {
+			return pluginapi.NewError(pluginapi.CodePermissionDenied, "session is not owned by plugin")
+		}
+	}
 	if inst == nil {
 		return nil
 	}

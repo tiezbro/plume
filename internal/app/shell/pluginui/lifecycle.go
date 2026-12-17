@@ -118,11 +118,31 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	if pg != nil {
 		m.st.boundPages[pg] = pageBinding{pluginID: norm.PluginID, surfaceID: norm.SurfaceID}
 	}
-	evicted = append(evicted, collectLRUEvictions(m.st, norm.SurfaceID, norm.Slot, win, norm.WindowID)...)
+	var delayedEvict []*surfaceInstance
+	for _, cand := range collectLRUEvictions(m.st, norm.SurfaceID, norm.Slot, win, norm.WindowID) {
+		if cand != nil && !isCardSlot(cand.desc.Slot) && cand.handle != nil && cand.page != nil && !cand.handle.IsDestroyed() {
+			// 在异步 flush 握手期间临时保留页面与实例绑定，确保页面可合法调用 view.save 与 surface.flush_ack。
+			m.st.instances[cand.desc.SurfaceID] = cand
+			m.st.boundPages[cand.page] = pageBinding{pluginID: cand.desc.PluginID, surfaceID: cand.desc.SurfaceID}
+			delayedEvict = append(delayedEvict, cand)
+			continue
+		}
+		evicted = append(evicted, cand)
+	}
 	snap := *inst
 	mounted = &snap
 	m.mu.Unlock()
 
+	if len(delayedEvict) > 0 {
+		m.flushBeforeEvict(delayedEvict)
+		m.mu.Lock()
+		for _, cand := range delayedEvict {
+			if m.st != nil && m.st.instances[cand.desc.SurfaceID] == cand {
+				evicted = append(evicted, detachSurfaceLocked(m.st, cand.desc.SurfaceID))
+			}
+		}
+		m.mu.Unlock()
+	}
 	m.teardownAll(evicted, "lru_evicted")
 	m.attachSurfaceReadyGuard(mountCtx, handle.WebView(), norm.SurfaceID, mountSeq)
 	if lErr := handle.LoadURL(SurfaceURL(norm.PluginID, norm.SurfaceID, norm.Entry)); lErr != nil {

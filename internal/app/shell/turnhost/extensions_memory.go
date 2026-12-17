@@ -146,7 +146,7 @@ func (src *storeSessionSource) ListEndedSessions(ctx context.Context) ([]memory.
 			cwd = src.rt.Ext.ExtBundle.SessionCWD(sum.ID)
 		}
 		entry := memory.EndedSession{
-			ID: sum.ID, CWD: cwd, IsSubsession: sum.IsSubsession(),
+			ID: sum.ID, CWD: cwd, IsSubsession: sum.IsSubsession() || sum.SessionKind() == session.SessionKindStandalone || sum.IsolatedContext,
 			IsRunning: running, EndedAt: time.UnixMilli(sum.UpdatedAt),
 		}
 		if !running {

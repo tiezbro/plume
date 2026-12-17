@@ -329,8 +329,9 @@ func stewardNormalizeDecision(raw string) (string, error) {
 }
 
 const (
-	// DefaultDraftThrottleInterval 是草稿流按 (pluginID, sessionID) 节流合批的默认时间窗口（50ms）。
+	// DefaultDraftThrottleInterval 是草稿流按 (pluginID, sessionID, turnID, event) 节流合批的默认时间窗口（50ms）。
 	DefaultDraftThrottleInterval = 50 * time.Millisecond
+	maxDraftChunkBytes           = 48 * 1024
 )
 
 type obsTimer interface {
@@ -355,6 +356,8 @@ type obsSubscriber struct {
 type obsDraftKey struct {
 	pluginID  string
 	sessionID string
+	turnID    string
+	event     string
 }
 
 type obsPendingDraft struct {
@@ -362,16 +365,28 @@ type obsPendingDraft struct {
 	timer  obsTimer
 }
 
-// ObservationHub 管理跨会话观察订阅并分发 session.event；草稿流按每 (pluginID, sessionID) 50ms 节流合批且仅保留最新快照。
+// ObservationHub 管理跨会话观察订阅并分发 session.event；支持 observe="all" 与 "owned"，
+// 草稿快照按最新值覆盖，.delta 草稿按 (plugin, session, turn, event) 保序拼合并在非草稿终态前冲刷。
 type ObservationHub struct {
 	emit     func(pluginID string, body pluginapi.SessionEventBody)
 	interval time.Duration
 	clock    obsClock
 
-	mu      sync.Mutex
-	closed  bool
-	subs    map[string]obsSubscriber
-	pending map[obsDraftKey]*obsPendingDraft
+	mu          sync.Mutex
+	closed      bool
+	ownerLookup func(ctx context.Context, sessionID string) string
+	subs        map[string]obsSubscriber
+	pending     map[obsDraftKey]*obsPendingDraft
+}
+
+// SetSessionOwnerLookup 绑定可信会话归属插件查询，用于过滤 observe="owned" 订阅者。
+func (h *ObservationHub) SetSessionOwnerLookup(fn func(ctx context.Context, sessionID string) string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.ownerLookup = fn
+	h.mu.Unlock()
 }
 
 // NewObservationHub 构造带默认 50ms 草稿节流合批能力的跨会话观察分发中心。
@@ -414,7 +429,7 @@ func (h *ObservationHub) Subscribe(pluginID string, scope pluginapi.StewardObser
 	if h.closed {
 		return
 	}
-	if scope != pluginapi.StewardObserveAll {
+	if scope != pluginapi.StewardObserveAll && scope != pluginapi.StewardObserveOwned {
 		delete(h.subs, id)
 		h.cancelPluginDraftsLocked(id)
 		return
@@ -456,8 +471,9 @@ func (h *ObservationHub) Publish(ev pluginapi.SessionEventBody) {
 		return
 	}
 	cloned := obsCloneEvent(ev)
+	owner := h.resolveSessionOwner(cloned.SessionID)
 	if obsIsDraftEvent(cloned) {
-		h.publishDraft(cloned)
+		h.publishDraft(cloned, owner)
 		return
 	}
 
@@ -466,15 +482,19 @@ func (h *ObservationHub) Publish(ev pluginapi.SessionEventBody) {
 		h.mu.Unlock()
 		return
 	}
+	flushed := h.drainSessionDraftsLocked(cloned.SessionID, owner)
 	targets := make([]string, 0, len(h.subs))
 	for id, sub := range h.subs {
-		if sub.scope == pluginapi.StewardObserveAll {
+		if obsCanReceive(id, sub, owner) {
 			targets = append(targets, id)
 		}
 	}
 	emit := h.emit
 	h.mu.Unlock()
 
+	for _, item := range flushed {
+		emitDraftChunked(emit, item.pluginID, item.body)
+	}
 	sort.Strings(targets)
 	for _, id := range targets {
 		emit(id, obsCloneEvent(cloned))
@@ -499,20 +519,32 @@ func (h *ObservationHub) Close() {
 	h.mu.Unlock()
 }
 
-func (h *ObservationHub) publishDraft(ev pluginapi.SessionEventBody) {
+func (h *ObservationHub) publishDraft(ev pluginapi.SessionEventBody, owner string) {
+	turnID := extractEventTurnID(ev.Payload)
+	isDelta := strings.HasSuffix(strings.ToLower(ev.Event), ".delta") && turnID != ""
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || len(h.subs) == 0 {
 		return
 	}
 	for id, sub := range h.subs {
-		if sub.scope != pluginapi.StewardObserveAll || !sub.includeDrafts {
+		if !sub.includeDrafts || !obsCanReceive(id, sub, owner) {
 			continue
 		}
 		key := obsDraftKey{pluginID: id, sessionID: ev.SessionID}
+		if isDelta {
+			key.turnID, key.event = turnID, ev.Event
+		}
 		if slot, exists := h.pending[key]; exists {
-			// 在当前 50ms 窗口内仅覆盖最新快照，不重建定时器也不积压额外协程。
-			slot.latest = obsCloneEvent(ev)
+			if isDelta {
+				// 增量流式事件（如 draft.assistant.delta）在 50ms 窗口内保序拼合，避免覆盖丢字。
+				slot.latest.Draft += ev.Draft
+				if len(ev.Payload) > 0 {
+					slot.latest.Payload = obsCloneEvent(ev).Payload
+				}
+			} else {
+				slot.latest = obsCloneEvent(ev)
+			}
 			continue
 		}
 		slot := &obsPendingDraft{latest: obsCloneEvent(ev)}
@@ -524,6 +556,7 @@ func (h *ObservationHub) publishDraft(ev pluginapi.SessionEventBody) {
 }
 
 func (h *ObservationHub) flushDraft(key obsDraftKey, slot *obsPendingDraft) {
+	owner := h.resolveSessionOwner(key.sessionID)
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -540,10 +573,51 @@ func (h *ObservationHub) flushDraft(key obsDraftKey, slot *obsPendingDraft) {
 	ev := cur.latest
 	h.mu.Unlock()
 
-	if !subOK || sub.scope != pluginapi.StewardObserveAll || !sub.includeDrafts || emit == nil {
+	if !subOK || !sub.includeDrafts || !obsCanReceive(key.pluginID, sub, owner) || emit == nil {
 		return
 	}
-	emit(key.pluginID, ev)
+	emitDraftChunked(emit, key.pluginID, ev)
+}
+
+type obsFlushedItem struct {
+	pluginID string
+	body     pluginapi.SessionEventBody
+}
+
+func (h *ObservationHub) drainSessionDraftsLocked(sessionID, owner string) []obsFlushedItem {
+	var out []obsFlushedItem
+	for k, slot := range h.pending {
+		if k.sessionID != sessionID {
+			continue
+		}
+		if slot.timer != nil {
+			slot.timer.Stop()
+			slot.timer = nil
+		}
+		delete(h.pending, k)
+		if sub, ok := h.subs[k.pluginID]; ok && sub.includeDrafts && obsCanReceive(k.pluginID, sub, owner) {
+			out = append(out, obsFlushedItem{pluginID: k.pluginID, body: slot.latest})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].pluginID < out[j].pluginID })
+	return out
+}
+
+func (h *ObservationHub) resolveSessionOwner(sessionID string) string {
+	h.mu.Lock()
+	fn := h.ownerLookup
+	hasOwned := false
+	for _, sub := range h.subs {
+		if sub.scope == pluginapi.StewardObserveOwned {
+			hasOwned = true
+			break
+		}
+	}
+	h.mu.Unlock()
+	if !hasOwned || fn == nil || sessionID == "" {
+		return ""
+	}
+	return strings.TrimSpace(fn(context.Background(), sessionID))
 }
 
 func (h *ObservationHub) cancelPluginDraftsLocked(pluginID string) {
@@ -557,18 +631,4 @@ func (h *ObservationHub) cancelPluginDraftsLocked(pluginID string) {
 		}
 		delete(h.pending, k)
 	}
-}
-
-func obsIsDraftEvent(ev pluginapi.SessionEventBody) bool {
-	kind := strings.ToLower(strings.TrimSpace(ev.Event))
-	return kind == "draft" || strings.HasPrefix(kind, "draft.") || ev.Draft != ""
-}
-
-func obsCloneEvent(ev pluginapi.SessionEventBody) pluginapi.SessionEventBody {
-	if len(ev.Payload) > 0 {
-		cp := make(json.RawMessage, len(ev.Payload))
-		copy(cp, ev.Payload)
-		ev.Payload = cp
-	}
-	return ev
 }

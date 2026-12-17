@@ -498,12 +498,14 @@ func forkRecordsIntoSession(ctx context.Context, store *session.Store, srcID, ds
 }
 
 func hasRoleToolPolicy(req pluginapi.SubsessionLaunchRequest) bool {
-	return req.Role != "" || req.ReadOnly || len(req.ToolAllowlist) > 0 || len(req.ToolDenylist) > 0 || req.SystemPromptAppend != ""
+	return req.Role != "" || req.ReadOnly || req.ToolAllowlist != nil || len(req.ToolDenylist) > 0 || req.SystemPromptAppend != ""
 }
 
-func buildRoleToolPolicy(sessionID string, req pluginapi.SubsessionLaunchRequest) RoleToolPolicy {
+func buildRoleToolPolicy(ctx context.Context, sessionID string, req pluginapi.SubsessionLaunchRequest) RoleToolPolicy {
+	readOnly := req.ReadOnly || subsessionScopeFlags(ctx).ReadOnly
+	strict := req.ToolAllowlist != nil
 	allow := slices.Clone(req.ToolAllowlist)
-	if req.ReadOnly && len(allow) > 0 {
+	if readOnly && len(allow) > 0 {
 		filtered := make([]string, 0, len(allow))
 		for _, name := range allow {
 			if !isWriteOrExecToolName(name, "") {
@@ -513,7 +515,7 @@ func buildRoleToolPolicy(sessionID string, req pluginapi.SubsessionLaunchRequest
 		allow = filtered
 	}
 	return RoleToolPolicy{
-		SessionID: sessionID, Role: req.Role, ReadOnly: req.ReadOnly,
+		SessionID: sessionID, Role: req.Role, ReadOnly: readOnly, StrictAllowlist: strict,
 		ToolAllowlist: allow, ToolDenylist: slices.Clone(req.ToolDenylist),
 		SystemPromptAppend: req.SystemPromptAppend,
 	}
@@ -549,4 +551,73 @@ func latestAssistantText(msgs []llm.Message) string {
 		}
 	}
 	return ""
+}
+
+func isOwnedSubsessionScope(scope string) bool {
+	return scope == "owned-readonly" || scope == "owned-worktree"
+}
+
+func (h *sessionHandler) enforceOwnedSubsessionAction(ctx context.Context, req capgate.Request, action string) error {
+	scope := capgate.CapabilityScope(req.Caller, pluginapi.CapSessionsSubsession)
+	if !isOwnedSubsessionScope(scope) {
+		return nil
+	}
+	switch action {
+	case "launch":
+		if h.deps.CollabSubsessionOps == nil {
+			return pluginapi.NewError(pluginapi.CodeUnsupported, "collab subsession operations are required for scoped launch")
+		}
+		return nil
+	case "start", "wait", "report":
+		sid, err := resolvePayloadSessionID(req.Payload, req.SessionID)
+		if err != nil {
+			return pluginapi.NewError(pluginapi.CodePermissionDenied, "scoped subsession "+action+" requires explicit owned sessionId")
+		}
+		return h.requireOwnedSession(ctx, req.Caller, sid)
+	case "list_tools":
+		if sid, err := resolvePayloadSessionID(req.Payload, req.SessionID); err == nil && sid != "" {
+			return h.requireOwnedSession(ctx, req.Caller, sid)
+		}
+		return nil
+	default:
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("sessions.subsession action %q denied under scope %q", action, scope))
+	}
+}
+
+func prepareScopedLaunch(ctx context.Context, caller capgate.CallerIdentity, in pluginapi.SubsessionLaunchRequest) (context.Context, pluginapi.SubsessionLaunchRequest, error) {
+	callerID := strings.TrimSpace(caller.PluginID)
+	reqOwner := strings.TrimSpace(in.Owner)
+	if callerID != "" && !strings.HasPrefix(callerID, "plume.") && reqOwner != "" && !strings.EqualFold(reqOwner, callerID) {
+		return ctx, in, pluginapi.NewError(pluginapi.CodePermissionDenied, "external plugin cannot forge session owner")
+	}
+	scope := capgate.CapabilityScope(caller, pluginapi.CapSessionsSubsession)
+	if !isOwnedSubsessionScope(scope) {
+		return ctx, in, nil
+	}
+	if callerID == "" {
+		return ctx, in, pluginapi.NewError(pluginapi.CodePermissionDenied, "scoped launch requires authenticated caller pluginId")
+	}
+	if reqOwner != "" && !strings.EqualFold(reqOwner, callerID) {
+		return ctx, in, pluginapi.NewError(pluginapi.CodePermissionDenied, "scoped launch owner must match calling plugin")
+	}
+	if strings.TrimSpace(in.ParentSessionID) != "" || strings.TrimSpace(in.ForkFromSessionID) != "" || strings.TrimSpace(in.Steward) != "" {
+		return ctx, in, pluginapi.NewError(pluginapi.CodePermissionDenied, "scoped launch forbids parentSessionId, forkFromSessionId, and steward")
+	}
+	in.Owner = callerID
+	if scope == "owned-readonly" {
+		if in.UseWorktree || in.RunWorktreeInit {
+			return ctx, in, pluginapi.NewError(pluginapi.CodePermissionDenied, "owned-readonly scope forbids worktree creation")
+		}
+		in.ReadOnly = true
+		return WithSubsessionScopeFlags(ctx, SubsessionScopeFlags{Restricted: true, ReadOnly: true, IsolatedContext: true}), in, nil
+	}
+	if in.RunWorktreeInit {
+		return ctx, in, pluginapi.NewError(pluginapi.CodePermissionDenied, "owned-worktree scope forbids runWorktreeInit")
+	}
+	if !in.ReadOnly && !in.UseWorktree {
+		return ctx, in, pluginapi.NewError(pluginapi.CodePermissionDenied, "owned-worktree writable launch requires useWorktree=true")
+	}
+	return WithSubsessionScopeFlags(ctx, SubsessionScopeFlags{
+		Restricted: true, IsolatedContext: true, RequireWorktree: in.UseWorktree,
+	}), in, nil
 }

@@ -79,7 +79,11 @@ func (h *sessionHandler) handleRead(ctx context.Context, req capgate.Request) (j
 	if err := capgate.ContextError(ctx); err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if err := h.enforceOwnedRead(ctx, req, action); err != nil {
+		return nil, err
+	}
+	switch action {
 	case "list":
 		return h.readList(ctx, req)
 	case "get":
@@ -441,7 +445,11 @@ func (h *sessionHandler) handleWrite(ctx context.Context, req capgate.Request) (
 	if err := capgate.ContextError(ctx); err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if err := h.enforceOwnedWrite(ctx, req, action); err != nil {
+		return nil, err
+	}
+	switch action {
 	case "create":
 		return h.writeCreate(ctx, req)
 	case "settitle", "set_title":
@@ -590,4 +598,30 @@ func (h *sessionHandler) writeDelete(ctx context.Context, req capgate.Request) (
 	}
 	h.committed(SessionWrite{DeletedIDs: []string{sid}})
 	return MarshalJSON(map[string]any{"ok": true, "deleted": true, "sessionId": sid})
+}
+
+func requireOwnedSessionByStore(ctx context.Context, store *session.Store, caller capgate.CallerIdentity, sessionID string) error {
+	callerID, sid := strings.TrimSpace(caller.PluginID), strings.TrimSpace(sessionID)
+	if callerID == "" || sid == "" || store == nil {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "owned scope requires valid caller and sessionId")
+	}
+	sum, err := store.Get(ctx, sid)
+	if err != nil || !strings.EqualFold(strings.TrimSpace(sum.Owner), callerID) {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "session does not belong to calling plugin")
+	}
+	return nil
+}
+
+func filterOwnedWorktreeList(ctx context.Context, store *session.Store, caller capgate.CallerIdentity, res pluginapi.WorktreeListResponse) pluginapi.WorktreeListResponse {
+	callerID := strings.TrimSpace(caller.PluginID)
+	kept := make([]pluginapi.WorktreeManagedItem, 0, len(res.Items))
+	if callerID != "" && store != nil {
+		for _, item := range res.Items {
+			if sum, err := store.Get(ctx, strings.TrimSpace(item.SessionID)); err == nil && strings.EqualFold(strings.TrimSpace(sum.Owner), callerID) {
+				kept = append(kept, item)
+			}
+		}
+	}
+	res.Items = kept
+	return res
 }

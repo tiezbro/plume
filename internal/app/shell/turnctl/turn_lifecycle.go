@@ -114,6 +114,34 @@ func (t *Controller) recycleOrphanDraftSessionIfUnowned(sid string, expected *st
 	}()
 }
 
+// ActiveTurnID 返回指定会话当前正在执行的真实 turnId（并发安全，零锁）。
+func (t *Controller) ActiveTurnID(sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if t == nil || sid == "" {
+		return ""
+	}
+	if v, ok := t.activeTurnIDs.Load(sid); ok {
+		s, _ := v.(string)
+		return s
+	}
+	return ""
+}
+
+func (t *Controller) nextTurnID(sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = "draft"
+	}
+	return fmt.Sprintf("turn-%s-%d-%d", sid, time.Now().UnixNano(), t.turnSeq.Add(1))
+}
+
+func (t *Controller) setActiveTurnID(sessionID, turnID string) {
+	sid, tid := strings.TrimSpace(sessionID), strings.TrimSpace(turnID)
+	if t != nil && sid != "" && tid != "" {
+		t.activeTurnIDs.Store(sid, tid)
+	}
+}
+
 // AdoptDraft 是新对话在会话库里建好了：记到它的 id 下，人还停在新对话上的话就换成它；
 // 返回 true 表示草稿视图已成功接纳，false 表示该草稿已被丢弃或存在 ID 冲突。
 func (t *Controller) AdoptDraft(view *state.SessionView, summary session.Summary) bool {
@@ -352,6 +380,7 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		if t.OnTurnFinished != nil {
 			t.OnTurnFinished(view.Id, outcome)
 		}
+		t.activeTurnIDs.Delete(strings.TrimSpace(view.Id))
 	}
 
 	// 停轮与删库并行。提交前保留待发项，删除失败时由原视图继续持有。

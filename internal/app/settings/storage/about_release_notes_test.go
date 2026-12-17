@@ -92,6 +92,11 @@ func TestAboutPageAlwaysDisplaysLocalizedCurrentVersionNotes(t *testing.T) {
 	if !strings.Contains(zh036, "阅读排版") || strings.Contains(zh036, "Reading & Typography") || !strings.Contains(en036, "Reading & Typography") || strings.Contains(en036, "防误触") {
 		t.Fatalf("v0.3.6 关于页双语更新日志切分异常：zh=%q en=%q", zh036, en036)
 	}
+	zh037 := CurrentVersionAboutNotes("0.3.7", "zh-Hans")
+	en037 := CurrentVersionAboutNotes("0.3.7", "en")
+	if !strings.Contains(zh037, "Word / PPT") || strings.Contains(zh037, "Word & PPT") || !strings.Contains(en037, "Word & PPT") || strings.Contains(en037, "定时任务") {
+		t.Fatalf("v0.3.7 关于页双语更新日志切分异常：zh=%q en=%q", zh037, en037)
+	}
 	bilingual := "## 中文\n- 仅中文可见\n## English\n- English only"
 	if got := SelectAboutReleaseNotes(bilingual, "en-US"); got != "- English only" {
 		t.Fatalf("SelectAboutReleaseNotes 英文切分失败：%q", got)

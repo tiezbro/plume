@@ -54,6 +54,7 @@ type RoleToolPolicy struct {
 	SessionID          string
 	Role               string
 	ReadOnly           bool
+	StrictAllowlist    bool
 	ToolAllowlist      []string
 	ToolDenylist       []string
 	SystemPromptAppend string
@@ -86,6 +87,7 @@ type CollabSubsessionConfig struct {
 	RunWorktreeInit    func(ctx context.Context, sessionID, projectID, projectRoot, worktreePath string) error
 	ApplyRolePolicy    func(ctx context.Context, policy RoleToolPolicy) error
 	ClearRolePolicy    func(ctx context.Context, sessionID string) error
+	HasRolePolicy      func(sessionID string) bool
 	StartTurn          func(ctx context.Context, req SubsessionTurnRequest) (turnID string, err error)
 	StopSession        func(ctx context.Context, sessionID string) error
 	OnSessionCreated   func(ctx context.Context, sum session.Summary)
@@ -203,10 +205,13 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 		})
 	}
 
-	// 5. 可选角色工具边界与 TaskLedger 入账。
-	if hasRoleToolPolicy(req) && c.cfg.ApplyRolePolicy != nil {
-		policy := buildRoleToolPolicy(created.ID, req)
-		if err := c.cfg.ApplyRolePolicy(ctx, policy); err != nil {
+	// 5. 可选角色工具边界与 TaskLedger 入账；受限会话强制登记策略，缺失处理器时拒绝启动。
+	restricted := createOpts.Restricted
+	if restricted && c.cfg.ApplyRolePolicy == nil {
+		return fail(pluginapi.NewError(pluginapi.CodeUnsupported, "role policy handler is required for restricted session"))
+	}
+	if (restricted || hasRoleToolPolicy(req)) && c.cfg.ApplyRolePolicy != nil {
+		if err := c.cfg.ApplyRolePolicy(ctx, buildRoleToolPolicy(ctx, created.ID, req)); err != nil {
 			return fail(err)
 		}
 		if c.cfg.ClearRolePolicy != nil {
@@ -234,7 +239,10 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 		}
 	}
 
-	// 6. 可选立即启动首轮。
+	// 6. 先完成宿主会话登记与快照就位，再允许启动首轮，避免首轮读取到缺失的 CWD/模型/权限。
+	if c.cfg.OnSessionCreated != nil {
+		c.cfg.OnSessionCreated(ctx, created)
+	}
 	var turnID string
 	if req.StartTurn {
 		turnID, err = c.runStartTurn(ctx, SubsessionTurnRequest{
@@ -244,9 +252,6 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 		if err != nil {
 			return fail(err)
 		}
-	}
-	if c.cfg.OnSessionCreated != nil {
-		c.cfg.OnSessionCreated(ctx, created)
 	}
 	return pluginapi.SubsessionLaunchResponse{
 		OK: true, SessionID: created.ID, ParentSessionID: req.ParentSessionID, TaskID: req.TaskID,
@@ -268,6 +273,9 @@ func (c *DefaultCollabSubsessionCoordinator) Start(
 	prompt := strings.TrimSpace(req.Prompt)
 	if !req.IsContinue && prompt == "" {
 		return pluginapi.SubsessionStartResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "sessions.subsession start requires non-empty prompt")
+	}
+	if err := c.ensureRestrictedPolicyReady(ctx, sid); err != nil {
+		return pluginapi.SubsessionStartResponse{}, err
 	}
 	turnID, rawRes, err := c.startTurnWithRaw(ctx, SubsessionTurnRequest{
 		SessionID: sid, Prompt: prompt, Model: strings.TrimSpace(req.Model),
@@ -446,6 +454,8 @@ func (c *DefaultCollabSubsessionCoordinator) buildCreateOptions(ctx context.Cont
 		ProjectID: projID, CWD: cwd, ForkedFrom: req.ForkFromSessionID,
 		Title: req.Title, TitleEdited: req.Title != "", Model: req.Model,
 		ThinkingEffort: req.ThinkingEffort, PinModel: req.PinModel, Steward: req.Steward,
+		Restricted: isRestrictedLaunch(ctx, req), IsolatedContext: isIsolatedLaunch(ctx, req),
+		RequireWorktree: req.UseWorktree && (subsessionScopeFlags(ctx).RequireWorktree || isRestrictedLaunch(ctx, req)),
 	}
 	if req.ParentSessionID == "" {
 		opts.Owner = req.Owner
@@ -532,4 +542,57 @@ func (c *DefaultCollabSubsessionCoordinator) startTurnWithRaw(ctx context.Contex
 		return "", raw, nil
 	}
 	return "", nil, pluginapi.NewError(pluginapi.CodeUnsupported, "subsession start handler is not configured")
+}
+
+type subsessionScopeFlagsKey struct{}
+
+// SubsessionScopeFlags 描述由宿主能力网关注入的受限派生上下文标记（不可由插件请求载荷伪造）。
+type SubsessionScopeFlags struct {
+	Restricted      bool
+	ReadOnly        bool
+	IsolatedContext bool
+	RequireWorktree bool
+}
+
+// WithSubsessionScopeFlags 将宿主能力网关核定的受限派生标记写入上下文。
+func WithSubsessionScopeFlags(ctx context.Context, flags SubsessionScopeFlags) context.Context {
+	return context.WithValue(ctx, subsessionScopeFlagsKey{}, flags)
+}
+
+func subsessionScopeFlags(ctx context.Context) SubsessionScopeFlags {
+	if ctx == nil {
+		return SubsessionScopeFlags{}
+	}
+	f, _ := ctx.Value(subsessionScopeFlagsKey{}).(SubsessionScopeFlags)
+	return f
+}
+
+func isRestrictedLaunch(ctx context.Context, req pluginapi.SubsessionLaunchRequest) bool {
+	if subsessionScopeFlags(ctx).Restricted {
+		return true
+	}
+	owner := strings.TrimSpace(req.Owner)
+	return owner != "" && !strings.HasPrefix(owner, "plume.")
+}
+
+func isIsolatedLaunch(ctx context.Context, req pluginapi.SubsessionLaunchRequest) bool {
+	if subsessionScopeFlags(ctx).IsolatedContext {
+		return true
+	}
+	owner := strings.TrimSpace(req.Owner)
+	return owner != "" && !strings.HasPrefix(owner, "plume.")
+}
+
+func (c *DefaultCollabSubsessionCoordinator) ensureRestrictedPolicyReady(ctx context.Context, sid string) error {
+	if c == nil || c.cfg.Store == nil || c.cfg.HasRolePolicy == nil {
+		return nil
+	}
+	sum, err := c.cfg.Store.Get(ctx, sid)
+	if err != nil || !sum.Restricted {
+		return nil
+	}
+	if !c.cfg.HasRolePolicy(sid) {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "restricted session role policy is missing or expired; create a new session")
+	}
+	return nil
 }

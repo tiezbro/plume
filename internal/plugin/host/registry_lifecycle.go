@@ -383,3 +383,8 @@ func (h *Host) SetSessionStewardLookup(lookup func(context.Context, string, stri
 		h.capGate.SetSessionSteward(lookup)
 	}
 }
+
+// SetSessionOwnerLookup 绑定可信会话归属插件查询，供 observe="owned" 事件投递执行双重 fail-closed 复核。
+func (h *Host) SetSessionOwnerLookup(lookup func(context.Context, string) string) {
+	storeCallback(h, &h.sessionOwnerLookup, lookup)
+}

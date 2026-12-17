@@ -23,7 +23,7 @@ func ValidateSectionCounts(uiAssets, provides, events, interceptors, commands, r
 func ValidateActivationAndScopes(mode, reason, observe, manage string) error {
 	if (mode != "" && mode != "onDemand" && mode != "onStartup") ||
 		(reason != "" && !IsValidDisplayText(reason, 1, 256)) ||
-		(observe != "" && observe != "all") ||
+		(observe != "" && observe != "all" && observe != "owned") ||
 		(manage != "" && manage != "sessions") {
 		return fmt.Errorf("invalid activation, observe, or manage field")
 	}

@@ -90,7 +90,7 @@ func NewCoordinatorWorktreeOps(coord *wt.Coordinator, hooks CoordinatorWorktreeH
 func registerWorktreeCollabHandlers(r *capimpl.Router, deps Deps) {
 	if r != nil {
 		registerAudited(r, deps, pluginapi.CapWorktree, func(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
-			return handleWorktreeAction(ctx, deps.WorktreeOps, req)
+			return handleWorktreeAction(ctx, deps, req)
 		})
 	}
 }
@@ -115,14 +115,20 @@ func resolveWorktreeSID(explicit, fallback, action string) (string, error) {
 	return sid, nil
 }
 
-func handleWorktreeAction(ctx context.Context, ops WorktreeOps, req capgate.Request) (json.RawMessage, error) {
+func handleWorktreeAction(ctx context.Context, deps Deps, req capgate.Request) (json.RawMessage, error) {
+	ops := deps.WorktreeOps
 	if err := capgate.ContextError(ctx); err != nil {
 		return nil, err
 	}
 	if ops == nil {
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "workspace.worktree capability is not configured")
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	ownedScope := capgate.CapabilityScope(req.Caller, pluginapi.CapWorktree) == "owned"
+	if ownedScope && action != pluginapi.WorktreeActionStatus && action != pluginapi.WorktreeActionList && action != pluginapi.WorktreeActionRemove {
+		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("workspace.worktree action %q denied under owned scope", req.Action))
+	}
+	switch action {
 	case pluginapi.WorktreeActionStatus:
 		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.WorktreeStatusRequest) (pluginapi.WorktreeStatusResponse, error) {
 			in.SessionID, in.ProjectID = strings.TrimSpace(in.SessionID), strings.TrimSpace(in.ProjectID)
@@ -135,10 +141,27 @@ func handleWorktreeAction(ctx context.Context, ops WorktreeOps, req capgate.Requ
 			if in.ProjectID != "" && !IsSafeID(in.ProjectID) {
 				return pluginapi.WorktreeStatusResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid projectId")
 			}
+			if ownedScope {
+				if in.SessionID == "" {
+					return pluginapi.WorktreeStatusResponse{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "workspace.worktree status requires owned sessionId")
+				}
+				if err := requireOwnedSessionByStore(c, deps.Store, req.Caller, in.SessionID); err != nil {
+					return pluginapi.WorktreeStatusResponse{}, err
+				}
+			}
 			return ops.Status(c, in)
 		})
 	case pluginapi.WorktreeActionList:
-		return invokeWorktreeOp(ctx, req.Payload, ops.List)
+		if !ownedScope {
+			return invokeWorktreeOp(ctx, req.Payload, ops.List)
+		}
+		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.WorktreeListRequest) (pluginapi.WorktreeListResponse, error) {
+			res, err := ops.List(c, in)
+			if err != nil {
+				return res, err
+			}
+			return filterOwnedWorktreeList(c, deps.Store, req.Caller, res), nil
+		})
 	case pluginapi.WorktreeActionGetConfig:
 		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, _ pluginapi.WorktreeGetConfigRequest) (pluginapi.WorktreeConfigResponse, error) {
 			return ops.GetConfig(c)
@@ -173,6 +196,11 @@ func handleWorktreeAction(ctx context.Context, ops WorktreeOps, req capgate.Requ
 			var err error
 			if in.SessionID, err = resolveWorktreeSID(in.SessionID, req.SessionID, "remove"); err != nil {
 				return pluginapi.WorktreeRemoveResponse{}, err
+			}
+			if ownedScope {
+				if err := requireOwnedSessionByStore(c, deps.Store, req.Caller, in.SessionID); err != nil {
+					return pluginapi.WorktreeRemoveResponse{}, err
+				}
 			}
 			return ops.Remove(c, in)
 		})

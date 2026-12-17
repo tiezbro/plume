@@ -49,8 +49,8 @@ func TestV21VersionRangesAndNegotiation(t *testing.T) {
 	if V2_1Range != (VersionRange{Major: 2, MinMinor: 0, MaxMinor: 1}) {
 		t.Fatalf("unexpected V2_1Range: %+v", V2_1Range)
 	}
-	if HostAPIRange != V2_5Range {
-		t.Fatalf("expected HostAPIRange == V2_5Range, got %+v", HostAPIRange)
+	if HostAPIRange != V2_6Range {
+		t.Fatalf("expected HostAPIRange == V2_6Range, got %+v", HostAPIRange)
 	}
 	if MaxEnginesPerManifest != 8 || MaxBinariesPerCap != 16 || MaxStdioChunkBytes != 180*1024 {
 		t.Fatalf("unexpected v2.1 constants: engines=%d binaries=%d chunk=%d", MaxEnginesPerManifest, MaxBinariesPerCap, MaxStdioChunkBytes)

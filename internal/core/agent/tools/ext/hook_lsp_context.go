@@ -62,6 +62,9 @@ func BuildTurnContext(bundle *Bundle, sessionID, cwd string) TurnContextResult {
 		return res
 	}
 	sid := strings.TrimSpace(sessionID)
+	if sid != "" && bundle.IsSessionIsolated != nil && bundle.IsSessionIsolated(sid) {
+		return res
+	}
 	if sid == "" && cwd != "" {
 		sid = bundle.SessionForWorkspace(cwd)
 	}
@@ -190,6 +193,9 @@ func buildContextHook(bundle *Bundle) agent.Hook {
 				return history
 			}
 			sid := SessionIDFromContext(ctx)
+			if sid != "" && bundle.IsSessionIsolated != nil && bundle.IsSessionIsolated(sid) {
+				return history
+			}
 			cwd := bundle.SessionCWD(sid)
 			if sid == "" {
 				bundle.mu.RLock()

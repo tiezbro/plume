@@ -58,7 +58,7 @@
         "reason": { "type": "string", "minLength": 1, "maxLength": 256 }
       }
     },
-    "observe": { "enum": ["", "all"] },
+    "observe": { "enum": ["", "all", "owned"] },
     "manage": { "enum": ["", "sessions"] },
     "inject": {
       "type": "array",

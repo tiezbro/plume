@@ -17,6 +17,31 @@ import (
 )
 
 var aboutEmbeddedNotes = map[string]string{
+	"0.3.7": `<!-- lang:zh-Hans -->
+### 文档预览与界面体验
+- **Word / PPT 预览升级**：全面提升 Word 与 PPT 预览排版保真度（主题色、样式、合并表格、图形与分页），长文档支持按视口懒渲染。
+- **已归档聊天分组折叠**：「设置 › 已归档」支持按项目分组折叠与滚动贴顶标题栏，便于浏览大量历史会话。
+- **外观体系与插件宿主整合**：移除旧版内置换肤工坊，统一收敛至新版外观底座（含全通道 WCAG 对比度校验、冷启动快照与壁纸协调），并完成主壳组合根收敛与插件五宿主拆分。
+- **内置浏览器细节优化**：修复内置浏览器地址栏聚焦同步问题，补齐缩放按钮无障碍标签。
+
+### 对话稳定性与定时任务修复
+- **插话与撤销发送防丢**：修复外部引擎已受理插话在本地保存失败后重开消失或残留队列复活的问题，启动与重开会话自动原子对账恢复；修复文件撤销期间发送消息丢失草稿与队首任务的问题。
+- **首轮停止与草稿隔离**：修复新对话首轮绑定会话时停止卡在生成中或失效接管迟发的问题；修复清空独立会话窗输入后残留草稿冲掉下次发送的问题；收紧发送时面板与浏览器上下文脱敏。
+- **定时任务与配置迁移**：定时任务绑定单次执行代次，防止同会话追问覆盖调度结果并修复误报运行态；延后清理旧版插件设置，避免启动中断或部分失败导致配置丢失。
+- **并发与同步修复**：修复目录变更时的 MCP 同步竞态、侧聊默认模型并发回写与删除会话时的冗余派发。
+
+<!-- lang:en -->
+### Document Preview & UI Experience
+- **Word & PPT preview upgrades**: Improved layout fidelity for Word and PowerPoint previews (theme colors, styles, merged tables, shapes, and pagination) with viewport-based lazy rendering for long documents.
+- **Collapsible archived groups**: Added per-project collapsible groups and sticky headers in **Settings › Archived** for easier browsing.
+- **Unified appearance & plugin hosts**: Replaced the legacy built-in Skin Studio with a streamlined appearance core (WCAG contrast checks, cold-start snapshots, and wallpaper coordination), and split the shell into focused plugin hosts.
+- **In-app browser polish**: Fixed address-bar focus synchronization and added accessibility labels for zoom buttons.
+
+### Chat Stability & Scheduled Tasks
+- **Protected steered messages & undo sends**: Preserved external-engine accepted steer messages when local persistence fails and reconciled them on startup or reopen; fixed losing drafts or queued head items while reverting files.
+- **First-turn stop & draft isolation**: Fixed stopping during first-turn session binding getting stuck or firing stale handoffs; fixed cleared detached-window inputs being overwritten by stale drafts; tightened panel and browser context redaction on send.
+- **Scheduled tasks & settings migration**: Bound each scheduled run to a single execution generation so follow-up messages never overwrite run results, fixed stale running states, and deferred legacy plugin-setting cleanup to prevent config loss.
+- **Concurrency fixes**: Resolved MCP sync races on directory changes, concurrent default-model writes in side chat, and redundant dispatches when deleting sessions.`,
 	"0.3.6": `<!-- lang:zh-Hans -->
 ### 阅读排版与 Markdown 渲染
 - **新增「设置 › 阅读排版」**：内置通透（默认）、清雅、纯净、紧凑与自定义 5 套预设，支持实时浅/深与三场景预览、拖动草稿预览及折叠进阶参数。
@@ -187,7 +212,7 @@ func CurrentVersionAboutNotes(version, locale string) string {
 	clean := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	raw := aboutEmbeddedNotes[clean]
 	if raw == "" {
-		raw = aboutEmbeddedNotes["0.3.6"]
+		raw = aboutEmbeddedNotes["0.3.7"]
 	}
 	return SelectAboutReleaseNotes(raw, locale)
 }
