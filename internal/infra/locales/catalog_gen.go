@@ -19453,18 +19453,6 @@ func (msgs Messages) PersonalizationSampleRules() string {
 	return Catalog.Format(msgs.locale, "personalizationSampleRules", nil)
 }
 
-// PersonalizationCustomDetail says "支持 Markdown 语法；项目根目录的 PLUME.md / AGENTS.md / CLAUDE.md …"
-// in the language the app shows.
-func PersonalizationCustomDetail() string {
-	return i18n.Say(func(l string) string { return In(l).PersonalizationCustomDetail() })
-}
-
-// PersonalizationCustomDetail says "支持 Markdown 语法；项目根目录的 PLUME.md / AGENTS.md / CLAUDE.md …"
-// in the language of msgs.
-func (msgs Messages) PersonalizationCustomDetail() string {
-	return Catalog.Format(msgs.locale, "personalizationCustomDetail", nil)
-}
-
 // PersonalizationToneSection says "个性与语气偏好"
 // in the language the app shows.
 func PersonalizationToneSection() string {

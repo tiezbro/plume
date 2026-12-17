@@ -13,22 +13,20 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
 func buildProjectMemorySection(r ui.Reader[theme.Palette], st *State, host Host, ic Icons, reducedFn func() bool) {
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	ui.Column().Key("memory-files-section").Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
 		ui.DynamicOn(st.pageRev.Get, func(uint64) {
 			wsRoot, wsName := activeWorkspace(st, host)
 			hasProjectData := st.HasProject && (len(st.Project.LearnedEntries) > 0 || strings.TrimSpace(st.Project.SummaryRaw) != "")
 
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-				ui.Text(locales.MemProjectSectionTitle).Style(s.FontSize(theme.FontH3), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
-				ui.Spacer()
-				if st.HasProject {
+			var clearAllAction func()
+			if st.HasProject {
+				clearAllAction = func() {
 					action.Button(action.ButtonSpec{
 						Key:      "memory-clear-project-all",
 						Label:    locales.MemClearAllProjectAction,
@@ -47,7 +45,8 @@ func buildProjectMemorySection(r ui.Reader[theme.Palette], st *State, host Host,
 						},
 					})
 				}
-			})
+			}
+			table.SectionHeader(locales.MemProjectSectionTitle, clearAllAction)
 
 			if wsRoot == "" {
 				feedback.Banner(feedback.BannerSpec{
@@ -160,13 +159,6 @@ func buildProjectMemorySection(r ui.Reader[theme.Palette], st *State, host Host,
 					},
 				}, ic)
 			})
-
-			if !st.IsWorktree {
-				ui.Row().Key("memory-worktree-hint").Style(s.Width(s.Fill), s.Padding(0, theme.Space4), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-					ui.Icon(ic.GitBranch).Style(s.Width(12), s.Height(12), s.TextColor(inkFaint), s.NoShrink(true))
-					ui.Text(locales.MemWorktreeGeneralHint).Style(s.FontSize(theme.FontLabel), s.TextColor(inkFaint))
-				})
-			}
 		})
 	})
 }

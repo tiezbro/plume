@@ -1601,7 +1601,6 @@
   "settingsNavPersonalization": "Personalization",
   "personalizationInstructionsTitle": "Custom instructions",
   "personalizationSampleRules": "e.g., Keep answers concise; list affected files before editing; never run git push automatically.",
-  "personalizationCustomDetail": "Markdown is supported. Project instruction files (PLUME.md / AGENTS.md / CLAUDE.md) take precedence over global instructions.",
   "personalizationToneSection": "Personality and tone",
   "personalizationToneTitle": "Tone",
   "personalizationToneDetail": "Applies immediately to the next turn",

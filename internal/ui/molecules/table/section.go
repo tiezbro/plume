@@ -37,23 +37,30 @@ func SectionBlockWithAction(title string, headerAction func(), rows func()) {
 	ReactiveSectionBlock(titleFn, headerAction, rows)
 }
 
+// SectionHeader 渲染设置分组标准顶栏：左侧浅灰小号响应式分组标题，右侧可选头部操作槽。
+func SectionHeader(titleFn func() string, headerAction func()) {
+	if titleFn == nil && headerAction == nil {
+		return
+	}
+	r := theme.Reader()
+	ui.Row().Style(sectionHeadRowStyle).Children(func() {
+		if titleFn != nil {
+			ui.Text(titleFn).Style(sectionTitleBaseStyle, s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
+		} else {
+			ui.Spacer()
+		}
+		if headerAction != nil {
+			ui.Box().Style(sectionActionWrapStyle).Children(headerAction)
+		}
+	})
+}
+
 // ReactiveSectionBlock 渲染支持响应式分组标题与右侧头部操作的设置分组容器：
 // 浅色模式下以纯净雪白浮卡配空气微影悬浮于珍珠白画布上，去掉内部贯穿横线以保持整洁呼吸感。
 func ReactiveSectionBlock(titleFn func() string, headerAction func(), rows func()) {
 	r := theme.Reader()
 	ui.Column().Style(sectionOuterStyle).Children(func() {
-		if titleFn != nil || headerAction != nil {
-			ui.Row().Style(sectionHeadRowStyle).Children(func() {
-				if titleFn != nil {
-					ui.Text(titleFn).Style(sectionTitleBaseStyle, s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
-				} else {
-					ui.Spacer()
-				}
-				if headerAction != nil {
-					ui.Box().Style(sectionActionWrapStyle).Children(headerAction)
-				}
-			})
-		}
+		SectionHeader(titleFn, headerAction)
 		ui.Column().Style(
 			sectionCardBaseStyle,
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {

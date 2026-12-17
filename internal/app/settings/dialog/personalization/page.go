@@ -43,8 +43,6 @@ func buildInstructionsSection(m locales.Messages, st *State, host Host) {
 	c := ui.Current()
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	okColor := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ok })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
 
@@ -63,9 +61,8 @@ func buildInstructionsSection(m locales.Messages, st *State, host Host) {
 		return headerBtnState{showSaved: showSavedMemo.Get(), dirty: dirtyMemo.Get()}
 	})
 
-	ui.Column().Key("pers-inst-sec").Style(s.Width(s.Fill), s.Gap(theme.Space10)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
-			ui.Text(m.PersonalizationInstructionsTitle()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink), s.Grow(1), s.MinWidth(0))
+	ui.Column().Key("pers-inst-sec").Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
+		table.SectionHeader(func() string { return m.PersonalizationInstructionsTitle() }, func() {
 			ui.DynamicOn(headerState.Get, func(hs headerBtnState) {
 				if hs.showSaved {
 					ui.Row().Key("pers-inst-saved").Style(
@@ -149,11 +146,6 @@ func buildInstructionsSection(m locales.Messages, st *State, host Host) {
 		ui.Show(hasErr, func() {
 			ui.Text(st.instErrSig).Style(s.FontSize(theme.FontCaption), s.TextColor(danger))
 		})
-
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(theme.Space6)).Children(func() {
-			ui.Icon(icons.Info).Style(s.Width(13), s.Height(13), s.TextColor(inkFaint), s.Margin(2, 0, 0, 0), s.NoShrink(true))
-			ui.Text(m.PersonalizationCustomDetail()).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted), s.Grow(1), s.MinWidth(0))
-		})
 	})
 }
 
@@ -162,8 +154,8 @@ func buildToneSection(m locales.Messages, st *State, _ Host) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
-	ui.Column().Key("pers-tone-sec").Style(s.Width(s.Fill), s.Gap(theme.Space10)).Children(func() {
-		ui.Text(m.PersonalizationToneSection()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
+	ui.Column().Key("pers-tone-sec").Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
+		table.SectionHeader(func() string { return m.PersonalizationToneSection() }, nil)
 
 		ui.Row().Key("pers-tone-card").Style(
 			s.Width(s.Fill), s.Wrap(true), s.Padding(theme.Space12, theme.Space16),

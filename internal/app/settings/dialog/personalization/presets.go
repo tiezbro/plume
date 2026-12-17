@@ -11,6 +11,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -20,8 +21,8 @@ func buildPresetsSection(m locales.Messages, st *State, host Host) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
-	ui.Column().Key("pers-presets-sec").Style(s.Width(s.Fill), s.Gap(theme.Space10)).Children(func() {
-		ui.Text(m.PromptPresetsTitle()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
+	ui.Column().Key("pers-presets-sec").Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
+		table.SectionHeader(func() string { return m.PromptPresetsTitle() }, nil)
 
 		ui.DynamicOn(st.presetsRev.Get, func(uint64) {
 			view := st.PresetsView

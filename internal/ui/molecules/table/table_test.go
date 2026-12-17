@@ -195,3 +195,39 @@ func TestSettingRowWrapsOnNarrowWidthAndStaysSingleLineWide(t *testing.T) {
 	}
 	assertCleanReactive(t, narrow)
 }
+
+func TestSectionHeaderReactiveTitleAndOptionalAction(t *testing.T) {
+	p := theme.Compute(true, s.Hex("#339cff"), 0.5)
+	titleSig := ui.NewSignal("用户记忆")
+	clicked := false
+
+	tester := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		theme.With(p, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
+				SectionHeader(titleSig.Get, func() {
+					ui.ButtonBase().Label("清空全部").OnClick(func() { clicked = true }).Children(func() {
+						ui.Text("清空全部").Style(s.FontSize(12), s.TextColor(p.Ink))
+					})
+				})
+			})
+		})
+	}, 480, 120)
+	tester.Frame()
+
+	if !tester.HasText("用户记忆") || !tester.HasText("清空全部") {
+		t.Fatalf("SectionHeader 应渲染标题与右侧操作：texts=%v", tester.Texts())
+	}
+	titleSig.Set("项目记忆")
+	tester.Frame()
+	if !tester.HasText("项目记忆") || tester.HasText("用户记忆") {
+		t.Fatalf("SectionHeader 标题应响应式更新：texts=%v", tester.Texts())
+	}
+	if err := tester.Click("清空全部"); err != nil {
+		t.Fatalf("点击 SectionHeader 右侧操作失败：%v", err)
+	}
+	if !clicked {
+		t.Fatal("点击 SectionHeader 右侧操作应触发回调")
+	}
+	assertCleanReactive(t, tester)
+}

@@ -163,12 +163,9 @@ func buildUserMemorySection(r ui.Reader[theme.Palette], st *State, host Host, ic
 	if host.Store != nil {
 		userPath = host.Store.UserMemoryFilePath()
 	}
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 
 	ui.Column().Key("memory-user-section").Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-			ui.Text(locales.MemUserSectionTitle).Style(s.FontSize(theme.FontH3), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
-		})
+		table.SectionHeader(locales.MemUserSectionTitle, nil)
 
 		ui.Column().Key("memory-user-card").Style(
 			s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
