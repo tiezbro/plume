@@ -47,6 +47,9 @@ type scrollPhysicsDriver struct {
 	c             *ui.Context
 	ph            *nativeScrollPhysics
 	overSig       *ui.Signal[float32]
+	liveY         *ui.Signal[float32]
+	liveMaxY      *ui.Signal[float32]
+	syncScroll    bool
 	axis          scrollAxis
 	reducedFn     func() bool
 	horizontal    bool
@@ -111,6 +114,19 @@ func (d *scrollPhysicsDriver) isReduced() bool {
 func (d *scrollPhysicsDriver) syncFromState(pos, maxPos float32, scrolling bool) {
 	if d.disposed {
 		return
+	}
+	if d.syncScroll && d.liveY != nil && d.liveMaxY != nil {
+		livePos, liveMax := pos, maxPos
+		if d.axis.pos != nil && d.axis.maxPos != nil {
+			livePos, liveMax = d.axis.pos(), d.axis.maxPos()
+		}
+		if d.liveY.Peek() != livePos {
+			d.liveY.Set(livePos)
+		}
+		if d.liveMaxY.Peek() != liveMax {
+			d.liveMaxY.Set(liveMax)
+		}
+		pos, maxPos = livePos, liveMax
 	}
 	if d.applyingWheel {
 		d.ph.lastY, d.ph.hasLastY = pos, true
@@ -220,11 +236,31 @@ func (d *scrollPhysicsDriver) handleListWheel(now time.Time, ev ui.ScrollEvent, 
 		d.stopWheelGlide()
 		return false
 	}
+	if d.wheelActive && d.wheelRem*ev.DY > 0 && now.After(d.wheelStart) {
+		// 先把上次事件到此刻已滑过的距离同步落账，避免高频滚轮持续重置 wheelStart 导致滑行停滞。
+		d.stepWheelGlide(now)
+	}
 	curY := d.axis.pos()
 	atStartPush := curY <= 0.5 && ev.DY < 0
 	atEndPush := curY >= maxY-0.5 && ev.DY > 0
 	if atStartPush || atEndPush {
 		d.stopWheelGlide()
+		if d.syncScroll {
+			if atStartPush && curY > 0 {
+				d.applyingWheel = true
+				d.axis.setPos(0)
+				d.applyingWheel = false
+				d.ph.lastY = 0
+				return true
+			}
+			if atEndPush && curY < maxY {
+				d.applyingWheel = true
+				d.axis.setPos(maxY)
+				d.applyingWheel = false
+				d.ph.lastY = maxY
+				return true
+			}
+		}
 		return false
 	}
 	if claim != nil {
@@ -268,6 +304,9 @@ func (d *scrollPhysicsDriver) stepWheelGlide(now time.Time) bool {
 			d.ph.lastY = nextY
 		}
 		return false
+	}
+	if now.Before(d.wheelStart) {
+		d.wheelStart = now
 	}
 	elapsed := now.Sub(d.wheelStart)
 	t := float32(elapsed) / float32(listWheelGlideDuration)

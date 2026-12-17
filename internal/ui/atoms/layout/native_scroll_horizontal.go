@@ -127,7 +127,9 @@ func (ph *nativeScrollPhysics) handleHorizontalScroll(
 	}
 	dt := ph.sampleDeltaTime(now)
 	if gesture.allowBounce {
-		return ph.handleAxisTrackpad(axis, maxX, ev.DX, viewW, dt, now, ev, gesture, !reduced && !disableBounce, claim)
+		return ph.handleAxisTrackpad(axis, maxX, ev.DX, viewW, dt, now, ev, gesture, trackpadScrollPolicy{
+			allowBounce: !reduced && !disableBounce,
+		}, claim)
 	}
-	return ph.handleAxisMouse(axis, maxX, ev.DX, now, ev, reduced, false, claim)
+	return ph.handleAxisMouse(axis, maxX, ev.DX, now, ev, mouseScrollPolicy{reduced: reduced}, claim)
 }

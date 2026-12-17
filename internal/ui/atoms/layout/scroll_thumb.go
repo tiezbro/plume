@@ -75,6 +75,9 @@ type OverlayScrollbarSpec struct {
 	OnUserDrag     func()
 	OnDragState    func(dragging bool)
 	ScrollIntentFn func() (dir int, at time.Time)
+	LiveY          func() float32  // 可选帧前实时竖向滚动位置读取器（nil 时回退到 State.Y）
+	LiveMaxY       func() float32  // 可选帧前实时最大滚动量读取器（nil 时回退到 State.MaxY）
+	OnJumpScroll   func(y float32) // 可选拖拽同步跳转回调（nil 时直接调 ScrollElement/State.ScrollTo）
 }
 
 type overlayScrollbarCfg struct {
@@ -84,6 +87,8 @@ type overlayScrollbarCfg struct {
 	bottomInset    func() float32
 	rightInset     float32
 	readViewH      func() float32
+	readY          func() float32
+	readMaxY       func() float32
 	readOverscroll func() float32
 	readHostHov    func() bool
 	readEdgeHot    func() bool
@@ -102,6 +107,8 @@ func normalizeOverlayScrollbarSpec(spec OverlayScrollbarSpec) overlayScrollbarCf
 		},
 		rightInset:     spec.RightInset,
 		readViewH:      spec.ViewHeight,
+		readY:          spec.LiveY,
+		readMaxY:       spec.LiveMaxY,
 		readOverscroll: spec.Overscroll,
 		readHostHov:    spec.HostHovered,
 		readEdgeHot:    spec.EdgeHovered,
@@ -114,6 +121,12 @@ func normalizeOverlayScrollbarSpec(spec OverlayScrollbarSpec) overlayScrollbarCf
 	}
 	if cfg.readViewH == nil {
 		cfg.readViewH = func() float32 { return 0 }
+	}
+	if cfg.readY == nil {
+		cfg.readY = spec.State.Y
+	}
+	if cfg.readMaxY == nil {
+		cfg.readMaxY = spec.State.MaxY
 	}
 	if cfg.readOverscroll == nil {
 		cfg.readOverscroll = func() float32 { return 0 }
@@ -215,7 +228,7 @@ func (rt *overlayScrollbarRuntime) bindScrollWake() {
 	// 监听滚动偏移与越界变化：发生真实移动时唤醒滚动条并在 800ms 静止后自动淡出。
 	type scrollSample struct{ y, over float32 }
 	ui.Watch(func() scrollSample {
-		return scrollSample{y: rt.st.Y(), over: rt.cfg.readOverscroll()}
+		return scrollSample{y: rt.cfg.readY(), over: rt.cfg.readOverscroll()}
 	}, func(cur, _ scrollSample) {
 		if !rt.hasLastY {
 			rt.hasLastY = true
@@ -240,7 +253,10 @@ func (rt *overlayScrollbarRuntime) bindMetricsAndMotion() {
 		if rt.cfg.spec.ScrollIntentFn != nil {
 			extDir, extAt = rt.cfg.spec.ScrollIntentFn()
 		}
-		return rt.stab.resolve(rt.c.Now(), rt.cfg.readViewH(), rt.cfg.topInset, rt.cfg.bottomInset(), rt.st.Y(), rt.st.MaxY(), rt.cfg.readOverscroll(), rt.reducedFn(), extDir, extAt)
+		return rt.stab.resolve(
+			rt.c.Now(), rt.cfg.readViewH(), rt.cfg.topInset, rt.cfg.bottomInset(),
+			rt.cfg.readY(), rt.cfg.readMaxY(), rt.cfg.readOverscroll(), rt.reducedFn(), extDir, extAt,
+		)
 	})
 
 	targetOpacityFn := func() float32 {
@@ -284,6 +300,11 @@ func (rt *overlayScrollbarRuntime) bindMetricsAndMotion() {
 }
 
 func (rt *overlayScrollbarRuntime) jumpScrollY(target float32) {
+	if rt.cfg.spec.OnJumpScroll != nil {
+		rt.cfg.spec.OnJumpScroll(target)
+		rt.lastY = target
+		return
+	}
 	curX := ui.Untrack(rt.st.X)
 	if rt.cfg.spec.ScrollElement.Valid() {
 		rt.cfg.spec.ScrollElement.ScrollTo(curX, target)
@@ -295,8 +316,8 @@ func (rt *overlayScrollbarRuntime) jumpScrollY(target float32) {
 
 func (rt *overlayScrollbarRuntime) pageJump(dir float32) {
 	m := rt.metrics.Peek()
-	maxY := ui.Untrack(rt.st.MaxY)
-	curY := ui.Untrack(rt.st.Y)
+	maxY := ui.Untrack(rt.cfg.readMaxY)
+	curY := ui.Untrack(rt.cfg.readY)
 	curX := ui.Untrack(rt.st.X)
 	pageStep := max(float32(48), m.viewH*overlayBarPageJumpRatio)
 	target := min(maxY, max(float32(0), curY+dir*pageStep))
@@ -322,7 +343,7 @@ func (rt *overlayScrollbarRuntime) handleGrabPointer(ev ui.PointerEvent) {
 		rt.updateGrabDrag(ev)
 	case ui.PointerRelease, ui.PointerCancel:
 		if rt.draggingSig.Peek() {
-			rt.stab.syncFromDrag(rt.dragThumbTopSig.Peek(), rt.dragStartThumbH, rt.metrics.Peek().trackH, ui.Untrack(rt.st.Y), ui.Untrack(rt.st.MaxY))
+			rt.stab.syncFromDrag(rt.dragThumbTopSig.Peek(), rt.dragStartThumbH, rt.metrics.Peek().trackH, ui.Untrack(rt.cfg.readY), ui.Untrack(rt.cfg.readMaxY))
 			rt.setDragging(false)
 			rt.bumpActive()
 		}
@@ -337,8 +358,8 @@ func (rt *overlayScrollbarRuntime) beginGrabDrag(ev ui.PointerEvent) {
 		rt.cfg.spec.OnUserDrag()
 	}
 	rt.dragStartWinY = ev.Window.Y
-	curY := ui.Untrack(rt.st.Y)
-	curMaxY := ui.Untrack(rt.st.MaxY)
+	curY := ui.Untrack(rt.cfg.readY)
+	curMaxY := ui.Untrack(rt.cfg.readMaxY)
 	rt.dragLastObsStY, rt.dragTargetY = curY, curY
 	m0 := rt.metrics.Peek()
 	if m0.travel <= 0 {
@@ -369,8 +390,8 @@ func (rt *overlayScrollbarRuntime) updateGrabDrag(ev ui.PointerEvent) {
 		return
 	}
 	rt.dragThumbTopSig.Set(nextTop)
-	stY := ui.Untrack(rt.st.Y)
-	curMaxY := ui.Untrack(rt.st.MaxY)
+	stY := ui.Untrack(rt.cfg.readY)
+	curMaxY := ui.Untrack(rt.cfg.readMaxY)
 	baseY := rt.dragTargetY
 	if stY != rt.dragLastObsStY {
 		baseY, rt.dragLastObsStY = stY, stY
@@ -482,7 +503,7 @@ func OverlayScrollbar(spec OverlayScrollbarSpec) {
 
 	hasOverflow := ui.NewMemo(func() bool {
 		vh := cfg.readViewH()
-		return spec.State.MaxY() > 1 && vh-cfg.topInset-cfg.bottomInset() > overlayBarMinSquish+4
+		return cfg.readMaxY() > 1 && vh-cfg.topInset-cfg.bottomInset() > overlayBarMinSquish+4
 	})
 
 	ui.Show(hasOverflow, func() {

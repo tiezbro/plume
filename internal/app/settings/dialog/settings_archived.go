@@ -116,18 +116,15 @@ func (a *view) buildArchivedPage(m locales.Messages) {
 					FitContent:  true,
 					TopInset:    4,
 					BottomInset: func() float32 { return 4 },
+					Sticky:      sticky,
 					OnScrollElement: func(sc ui.Element) {
 						sticky.AttachScroll(sc)
 						edgefade.Attach(sc, func() edgefade.Spec {
-							tc := float32(math.Ceil(float64(sticky.TopClear.Get())))
-							tf, bf := sticky.TopFade.Get(), sticky.BotFade.Get()
-							if tc <= 0.5 && tf > 0.5 {
-								tf = min(tf, max(float32(0), scrollSt.Y()))
+							return edgefade.Spec{
+								TopClear:   float32(math.Ceil(float64(sticky.TopClear.Get()))),
+								TopFade:    sticky.TopFade.Get(),
+								BottomFade: sticky.BotFade.Get(),
 							}
-							if bf > 0.5 {
-								bf = min(bf, max(float32(0), scrollSt.MaxY()-scrollSt.Y()))
-							}
-							return edgefade.Spec{TopClear: tc, TopFade: tf, BottomFade: bf}
 						})
 					},
 				}, func() {

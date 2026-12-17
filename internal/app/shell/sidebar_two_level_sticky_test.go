@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -469,4 +470,207 @@ func TestSidebarTwoLevelStickyActionsAnchorsAndViewportModes(t *testing.T) {
 		t.Fatalf("窄窗抽屉内两级吸顶未生效：ok1=%v ok2=%v", ok1, ok2)
 	}
 	assertNear(t, "窄窗抽屉内 L2 紧贴 L1 下沿 28px", l2Drawer.Y-secDrawer.Y, 28)
+}
+
+// 场景 6：顶部留白固定在滚动容器外缘，起滚时「项目」与首个项目行不得先上滚 8px 或单帧越界跳位。
+func TestSidebarTopSectionMarginFixedNoUpwardScroll(t *testing.T) {
+	h := newHarness(t)
+	h.tester.SetVibrancy(true)
+	proj := sidebarproj.CreateProject(&h.app.App, &h.app.sidebar.projects, "AlphaProj", []string{t.TempDir()})
+	for i := 1; i <= 5; i++ {
+		seedNamedProjectSession(t, h, proj.ID, proj.Path, fmt.Sprintf("固定顶距验证项目会话 %02d", i))
+	}
+	for i := 1; i <= 16; i++ {
+		seedNamedSession(t, h, fmt.Sprintf("固定顶距验证自由会话 %02d", i))
+	}
+	refreshHarnessSessions(t, h)
+
+	secTop0, ok := h.tester.Find("项目")
+	if !ok {
+		t.Fatal("初始静止态找不到「项目」分组标题")
+	}
+	projTop0, ok := h.tester.Find("项目 AlphaProj")
+	if !ok {
+		t.Fatal("初始静止态找不到首个项目「项目 AlphaProj」")
+	}
+	assertNear(t, "静止态首个项目应紧贴「项目」下沿 28px", projTop0.Y-secTop0.Y, 28)
+
+	assertLockedY := func(label string, got, want float32) {
+		t.Helper()
+		if got < want-0.5 || got > want+0.5 {
+			t.Fatalf("%s: got=%.2f, want=%.2f (±0.5)", label, got, want)
+		}
+	}
+
+	// 1. 连续小步向下滚动（覆盖 1/3/8/16/40px 区间）：无论首帧还是稳态，「项目」与「AlphaProj」纵坐标都应原地固定。
+	for _, dy := range []float32{1, 2, 5, 8, 24} {
+		h.tester.Scroll(ui.Point{X: 120, Y: 300}, 0, dy)
+		h.tester.Frame()
+		secFrame, ok1 := h.tester.Find("项目")
+		projFrame, ok2 := h.tester.Find("项目 AlphaProj")
+		if !ok1 || !ok2 {
+			t.Fatalf("起滚 dy=%.0f 首帧找不到顶部标题：ok1=%v ok2=%v", dy, ok1, ok2)
+		}
+		assertLockedY(fmt.Sprintf("起滚 dy=%.0f 首帧「项目」不得上移", dy), secFrame.Y, secTop0.Y)
+		assertLockedY(fmt.Sprintf("起滚 dy=%.0f 首帧首个项目不得上移", dy), projFrame.Y, projTop0.Y)
+
+		h.settle()
+		secSettled, ok1 := h.tester.Find("项目")
+		projSettled, ok2 := h.tester.Find("项目 AlphaProj")
+		if !ok1 || !ok2 {
+			t.Fatalf("起滚 dy=%.0f 稳态找不到顶部标题：ok1=%v ok2=%v", dy, ok1, ok2)
+		}
+		assertLockedY(fmt.Sprintf("起滚 dy=%.0f 稳态「项目」不得上移", dy), secSettled.Y, secTop0.Y)
+		assertLockedY(fmt.Sprintf("起滚 dy=%.0f 稳态首个项目不得上移", dy), projSettled.Y, projTop0.Y)
+	}
+	if h.app.SidebarScroll.Y() <= 20 {
+		t.Fatalf("下方会话列表应正常滚动，实际 Scroll.Y=%.1f", h.app.SidebarScroll.Y())
+	}
+
+	// 2. 滚回顶部后，再做一次单步快滚（12px），验证不会出现同步 Sync 读取旧 Bounds 导致的单帧上窜。
+	h.tester.Scroll(ui.Point{X: 120, Y: 300}, 0, -240)
+	h.settle()
+	if h.app.SidebarScroll.Y() > 0.5 {
+		t.Fatalf("滚回顶部后 Scroll.Y 应归零，实际 %.1f", h.app.SidebarScroll.Y())
+	}
+	secBack, ok1 := h.tester.Find("项目")
+	projBack, ok2 := h.tester.Find("项目 AlphaProj")
+	if !ok1 || !ok2 {
+		t.Fatalf("滚回顶部后找不到标题：ok1=%v ok2=%v", ok1, ok2)
+	}
+	assertLockedY("滚回顶部后「项目」纵坐标不变", secBack.Y, secTop0.Y)
+	assertLockedY("滚回顶部后首个项目纵坐标不变", projBack.Y, projTop0.Y)
+
+	h.tester.Scroll(ui.Point{X: 120, Y: 300}, 0, 12)
+	h.tester.Frame()
+	secFast, ok1 := h.tester.Find("项目")
+	projFast, ok2 := h.tester.Find("项目 AlphaProj")
+	if !ok1 || !ok2 {
+		t.Fatalf("单步快滚首帧找不到标题：ok1=%v ok2=%v", ok1, ok2)
+	}
+	assertLockedY("单步快滚首帧「项目」不得上窜", secFast.Y, secTop0.Y)
+	assertLockedY("单步快滚首帧首个项目不得上窜", projFast.Y, projTop0.Y)
+
+	h.settle()
+	if u := h.tester.Untracked(); len(u) > 0 {
+		t.Fatalf("存在 Untracked 读取 (%d): %v", len(u), u)
+	}
+	if se := h.tester.StaticEffects(); len(se) > 0 {
+		t.Fatalf("存在 StaticEffects (%d): %v", len(se), se)
+	}
+}
+
+// 场景 7：高速鼠标滚轮与触控板起滚/跨项目推挤/回顶的「首帧真渲染像素校验」——
+// 直接比对每次滚动事件后第 1 帧上屏像素，验证两级吸顶、TopClear 与 ScrollView 严格同帧零滞后（无 1 帧上窜虚影或压字）。
+func TestSidebarStickyZeroLagFirstFrameOnFastScroll(t *testing.T) {
+	h := newHarness(t)
+	h.tester.SetVibrancy(true)
+	projA := sidebarproj.CreateProject(&h.app.App, &h.app.sidebar.projects, "AlphaProj", []string{t.TempDir()})
+	projB := sidebarproj.CreateProject(&h.app.App, &h.app.sidebar.projects, "BetaProj", []string{t.TempDir()})
+	for i := 1; i <= 5; i++ {
+		seedNamedProjectSession(t, h, projA.ID, projA.Path, fmt.Sprintf("首帧零虚影超长测试项目会话 %02d", i))
+	}
+	for i := 1; i <= 4; i++ {
+		seedNamedProjectSession(t, h, projB.ID, projB.Path, fmt.Sprintf("次项目接力超长测试会话 %02d", i))
+	}
+	for i := 1; i <= 16; i++ {
+		seedNamedSession(t, h, fmt.Sprintf("自由聊天垫底会话 %02d", i))
+	}
+	refreshHarnessSessions(t, h)
+
+	secTop0, ok := h.tester.Find("项目")
+	if !ok {
+		t.Fatal("初始静止态找不到「项目」")
+	}
+	projTop0, ok := h.tester.Find("项目 AlphaProj")
+	if !ok {
+		t.Fatal("初始静止态找不到「项目 AlphaProj」")
+	}
+	refImg := h.tester.Image()
+	outerTop := refImg.RGBAAt(40, 20)
+
+	assertTopHeadersExactPixels := func(stage string) {
+		t.Helper()
+		curImg := h.tester.Image()
+		// 直接比对整条 L1「项目」与 L2「AlphaProj」吸顶带的像素，任何 1 帧上窜、消失、重影或下方文字穿透都会立即触发大像素差。
+		x0, x1 := int(secTop0.X), int(secTop0.X+secTop0.W-4)
+		y0, y1 := int(secTop0.Y), int(projTop0.Y+projTop0.H)
+		maxDiff := 0
+		absDiff := func(u, v uint8) int {
+			if u > v {
+				return int(u - v)
+			}
+			return int(v - u)
+		}
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				a, b := curImg.RGBAAt(x, y), refImg.RGBAAt(x, y)
+				d := max(absDiff(a.R, b.R), max(absDiff(a.G, b.G), max(absDiff(a.B, b.B), absDiff(a.A, b.A))))
+				if d > maxDiff {
+					maxDiff = d
+				}
+			}
+		}
+		if maxDiff > 4 {
+			t.Fatalf("%s 首帧顶部吸顶带像素偏离静止态（存在 1 帧上窜虚影或透字）：maxDiff=%d rect=(%d,%d)-(%d,%d)",
+				stage, maxDiff, x0, y0, x1, y1)
+		}
+	}
+
+	// 1. 快速鼠标滚轮（Precise=false）从 scrollY=0 向下猛滚：逐帧检查（含第 1 帧上屏像素），严禁首帧上窜虚影。
+	h.tester.Wheel(ui.Point{X: 120, Y: 300}, 0, 96, false, 0)
+	assertTopHeadersExactPixels("快滚鼠标滚轮 dy=96 第 1 帧")
+	for step := 1; step <= 8; step++ {
+		h.tester.Advance(16 * time.Millisecond)
+		assertTopHeadersExactPixels(fmt.Sprintf("快滚鼠标滚轮滑行第 %d 帧", step+1))
+	}
+	if h.app.SidebarScroll.Y() < 40 {
+		t.Fatalf("鼠标滚轮滑行后应已明显下滚，实际 Scroll.Y=%.1f", h.app.SidebarScroll.Y())
+	}
+
+	// 2. 从滚过状态快速滚轮回顶：逐帧检查，顶部标题同样零跳位、零残影。
+	h.tester.Wheel(ui.Point{X: 120, Y: 300}, 0, -160, false, 0)
+	assertTopHeadersExactPixels("快速回顶滚轮第 1 帧")
+	for step := 1; step <= 10; step++ {
+		h.tester.Advance(16 * time.Millisecond)
+		assertTopHeadersExactPixels(fmt.Sprintf("快速回顶滚轮第 %d 帧", step+1))
+	}
+	if h.app.SidebarScroll.Y() > 0.5 {
+		t.Fatalf("快速回顶后 Scroll.Y 应归零，实际 %.1f", h.app.SidebarScroll.Y())
+	}
+
+	// 3. 平滑滚轮鼠标（如 Logi Options+/Mos/LinearMouse：Precise=true 且 Phase=ScrollNoPhase）：
+	// 走 handleAxisMouse 路径，高速单帧起滚与回顶同样必须 0 帧滞后、零虚影。
+	h.tester.Wheel(ui.Point{X: 120, Y: 300}, 0, 36, true, 0)
+	assertTopHeadersExactPixels("平滑滚轮鼠标 dy=36 第 1 帧")
+	h.tester.Wheel(ui.Point{X: 120, Y: 300}, 0, 36, true, 0)
+	assertTopHeadersExactPixels("平滑滚轮鼠标连滚 dy=36 第 1 帧")
+	h.tester.Wheel(ui.Point{X: 120, Y: 300}, 0, -90, true, 0)
+	assertTopHeadersExactPixels("平滑滚轮鼠标快速回顶第 1 帧")
+	if h.app.SidebarScroll.Y() > 0.5 {
+		t.Fatalf("平滑滚轮鼠标回顶后 Scroll.Y 应归零，实际 %.1f", h.app.SidebarScroll.Y())
+	}
+
+	// 4. 触控板单帧大步长起滚（dy=28）：不额外补 Frame()，第 1 帧像素必须立刻稳在原地。
+	h.tester.SendScroll(ui.Point{X: 120, Y: 300}, ui.ScrollEvent{DY: 28, Precise: true, Phase: ui.ScrollMoved})
+	assertTopHeadersExactPixels("触控板单帧大步起滚 dy=28 第 1 帧")
+
+	// 5. 跨项目（AlphaProj -> BetaProj）快速鼠标滚轮推挤：每一帧 L1「项目」必须零像素抖动且右侧空白区零底层文字穿帮。
+	h.tester.Wheel(ui.Point{X: 120, Y: 300}, 0, 220, false, 0)
+	for step := 0; step < 12; step++ {
+		if step > 0 {
+			h.tester.Advance(16 * time.Millisecond)
+		}
+		img := h.tester.Image()
+		if leak := maxLumaDiffFrom(img, int(secTop0.X+60), int(secTop0.Y), int(secTop0.X+secTop0.W-4), int(secTop0.Y+secTop0.H), outerTop); leak > 2 {
+			t.Fatalf("跨项目快滚推挤第 %d 帧 L1「项目」区出现底层文字穿帮或色差：maxDiff=%d", step, leak)
+		}
+	}
+	h.settle()
+	if u := h.tester.Untracked(); len(u) > 0 {
+		t.Fatalf("存在 Untracked 读取 (%d): %v", len(u), u)
+	}
+	if se := h.tester.StaticEffects(); len(se) > 0 {
+		t.Fatalf("存在 StaticEffects (%d): %v", len(se), se)
+	}
 }

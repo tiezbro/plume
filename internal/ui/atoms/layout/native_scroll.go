@@ -37,6 +37,10 @@ type NativeScrollOptions struct {
 	EdgeFadeColor  func() s.Color // 可选上下渐隐虚化遮罩底色读取器（nil 时不绘制，支持主题零重建同步）
 	EdgeFadeHeight float32        // 上下渐隐遮罩高度（<=0 时默认 26）
 
+	// Sticky 绑定需与滚动内容严格同帧同步的两级吸顶控制器（可选）。
+	// 绑定后 NativeScroll 在绘制前同步推进滚轮滑行、触控板位移与滑块拖拽，
+	// 并立即刷新吸顶槽、ClipInset 与 Overlay 滚动条，消除 ScrollState 帧末回写导致的 1 帧滞后虚影。
+	Sticky *TwoLevelStickyController
 	// OnScrollElement 可选回调，允许调用方在内部 ui.ScrollView 上附加自定义样式或读取几何。
 	OnScrollElement func(sc ui.Element)
 	// OnScrollEvent 可选只读回调，在每次滚轮输入到达时通知业务层（如取消自动跟随）。
@@ -49,11 +53,13 @@ type NativeScrollOptions struct {
 	OnOverflow func(overflow bool)
 	// listWheelGlide 仅供 AttachNativeListPhysics 内部启用虚拟列表外接鼠标滚轮 150ms 平滑滑行。
 	listWheelGlide bool
+	// syncScroll 仅供 NativeScroll 绑定 Sticky 时内部启用帧前同步滚轮与触控板驱动。
+	syncScroll bool
 }
 
 // attachVerticalScrollChrome 为竖向滚动容器与虚拟列表统一挂载物理驱动、右缘悬停探测、滚轮入口与 Overlay 滚动条。
 func attachVerticalScrollChrome(
-	key string, wrap, scrollEl ui.Element, st *ui.ScrollState, opts NativeScrollOptions,
+	key string, wrap, scrollEl ui.Element, st *ui.ScrollState, opts NativeScrollOptions, liveMetrics func() (float32, float32),
 ) (*scrollPhysicsDriver, func() float32, func() bool) {
 	claim := sharedScrollClaim(ui.Current())
 	palReader := theme.Reader()
@@ -65,6 +71,43 @@ func attachVerticalScrollChrome(
 
 	drv := mountScrollPhysics(key, scrollEl, st, false)
 	drv.reducedFn = func() bool { return ui.Untrack(reducedFn) }
+	if effOpts.Sticky != nil && liveMetrics != nil {
+		effOpts.syncScroll = true
+		drv.syncScroll = true
+		drv.liveY = ui.NewSignal(ui.Untrack(st.Y))
+		drv.liveMaxY = ui.NewSignal(ui.Untrack(st.MaxY))
+		effOpts.Sticky.bindLivePos(liveMetrics)
+		drv.axis = scrollAxis{
+			pos: func() float32 {
+				y, _ := liveMetrics()
+				return y
+			},
+			maxPos: func() float32 {
+				_, maxY := liveMetrics()
+				return maxY
+			},
+			scrolling: func() bool { return ui.Untrack(st.Scrolling) },
+			setPos: func(v float32) {
+				curX := ui.Untrack(st.X)
+				if scrollEl.Valid() {
+					scrollEl.ScrollTo(curX, v)
+				} else {
+					st.ScrollTo(curX, v)
+				}
+				y, maxY := liveMetrics()
+				if scrollEl.Valid() {
+					v = y
+				}
+				if drv.liveY.Peek() != v {
+					drv.liveY.Set(v)
+				}
+				if drv.liveMaxY.Peek() != maxY {
+					drv.liveMaxY.Set(maxY)
+				}
+				effOpts.Sticky.SyncAt(v, maxY)
+			},
+		}
+	}
 	hostHoveredSig := ui.NewSignal(false)
 	edgeHotSig := ui.NewSignal(false)
 	var scrollIntentDir int
@@ -121,7 +164,7 @@ func attachVerticalScrollChrome(
 			noteIntent(ev.DY, now)
 		}
 		reduced := drv.isReduced()
-		if effOpts.listWheelGlide && !reduced && !effOpts.DisableWheel && !effOpts.GuardNested &&
+		if (effOpts.listWheelGlide || effOpts.syncScroll) && !reduced && !effOpts.DisableWheel && !effOpts.GuardNested &&
 			!ev.Precise && ev.DY != 0 && ev.Mods&(ui.Ctrl|ui.Cmd) == 0 && !(ev.Mods&ui.Shift != 0 && ev.DX == 0) && abs32(ev.DX) <= abs32(ev.DY) {
 			if drv.handleListWheel(now, ev, claim) {
 				return true
@@ -140,11 +183,21 @@ func attachVerticalScrollChrome(
 	})
 
 	if !opts.HideScrollbar {
+		var liveYFn, liveMaxYFn func() float32
+		var onJumpScroll func(float32)
+		if drv.syncScroll && drv.liveY != nil && drv.liveMaxY != nil {
+			liveYFn = drv.liveY.Get
+			liveMaxYFn = drv.liveMaxY.Get
+			onJumpScroll = drv.axis.setPos
+		}
 		OverlayScrollbar(OverlayScrollbarSpec{
 			Key:           key + "-sb",
 			State:         st,
 			ScrollElement: scrollEl,
 			ViewHeight:    viewHeightFn,
+			LiveY:         liveYFn,
+			LiveMaxY:      liveMaxYFn,
+			OnJumpScroll:  onJumpScroll,
 			Overscroll:    drv.overSig.Get,
 			HostHovered:   hostHoveredSig.Get,
 			EdgeHovered:   func() bool { return edgeHotSig.Get() && hostHoveredSig.Get() },
@@ -187,10 +240,23 @@ func NativeScroll(key string, st *ui.ScrollState, opts NativeScrollOptions, chil
 		if opts.OnScrollElement != nil {
 			opts.OnScrollElement(sc)
 		}
-		drv, viewHeightFn, _ := attachVerticalScrollChrome(key, wrap, sc, st, opts)
+		var content ui.Element
+		var liveMetrics func() (float32, float32)
+		if opts.Sticky != nil {
+			liveMetrics = func() (float32, float32) {
+				if sc.Valid() && content.Valid() {
+					sb, cb := sc.LayoutBounds(), content.LayoutBounds()
+					if sb.H > 0 {
+						return max(float32(0), sb.Y-cb.Y), max(float32(0), cb.H-sb.H)
+					}
+				}
+				return ui.Untrack(st.Y), ui.Untrack(st.MaxY)
+			}
+		}
+		drv, viewHeightFn, _ := attachVerticalScrollChrome(key, wrap, sc, st, opts, liveMetrics)
 
 		sc.Children(func() {
-			content := ui.Column().Key(key+"-native-body").Style(
+			content = ui.Column().Key(key+"-native-body").Style(
 				s.Width(s.Fill),
 				ui.LivePose(func() s.Transform {
 					ry := float32(math.Round(float64(-drv.overSig.Get())))
@@ -277,7 +343,7 @@ func AttachNativeListPhysics(
 		return ui.NewSignal(float32(0))
 	}
 	opts.listWheelGlide = true
-	drv, _, _ := attachVerticalScrollChrome(key, wrap, listEl, st, opts)
+	drv, _, _ := attachVerticalScrollChrome(key, wrap, listEl, st, opts, nil)
 	listEl.Style(ui.LivePose(func() s.Transform {
 		ry := float32(math.Round(float64(-drv.overSig.Get())))
 		if ry == 0 {

@@ -64,7 +64,7 @@ func quantizeClearUp2(v float32) float32 {
 func ComputeTwoLevelSticky(topY, scrollY, maxY float32, l1s, l2s []StickyBand) StickyLayout {
 	var out StickyLayout
 	if maxY-scrollY > 0.5 {
-		out.BotFade = stickyBottomFade
+		out.BotFade = min(stickyBottomFade, max(float32(0), maxY-scrollY))
 	}
 	if scrollY <= 0.5 {
 		return out
@@ -102,7 +102,7 @@ func ComputeTwoLevelSticky(topY, scrollY, maxY float32, l1s, l2s []StickyBand) S
 		}
 	}
 	if !hasL1 {
-		out.TopFade = stickyBaseTopFade
+		out.TopFade = min(stickyBaseTopFade, max(float32(0), scrollY))
 		return out
 	}
 
@@ -160,10 +160,10 @@ func ComputeTwoLevelSticky(topY, scrollY, maxY float32, l1s, l2s []StickyBand) S
 	pushing := out.GroupPushY < -0.5 || out.L2PushY < -0.5
 	if pushing {
 		out.TopClear = quantizeClearUp2(visH + 1)
-		out.TopFade = stickyPushingFade
+		out.TopFade = min(stickyPushingFade, max(float32(0), scrollY))
 	} else {
 		out.TopClear = stackH
-		out.TopFade = stickySteadyFade
+		out.TopFade = min(stickySteadyFade, max(float32(0), scrollY))
 	}
 	if out.GroupPushY < -0.5 {
 		out.OuterTopFade = quantizeFadeUp2(min(stickyOuterFadeMax, -out.GroupPushY))
@@ -206,6 +206,7 @@ type StickyPair struct {
 type TwoLevelStickyController struct {
 	scroll                  *ui.ScrollState
 	revFn                   func() uint64
+	livePosFn               func() (float32, float32)
 	scrollEl                ui.Element
 	scrollSize              ui.Reader[ui.Size]
 	Pair                    *ui.Signal[StickyPair]
@@ -214,6 +215,20 @@ type TwoLevelStickyController struct {
 	TopClear                *ui.Signal[float32]
 	TopFade, BotFade        *ui.Signal[float32]
 	l1Entries, l2Entries    []stickyRegEntry
+}
+
+func (st *TwoLevelStickyController) bindLivePos(fn func() (float32, float32)) {
+	st.livePosFn = fn
+}
+
+func (st *TwoLevelStickyController) readLiveScroll() (float32, float32) {
+	if st.livePosFn != nil {
+		return st.livePosFn()
+	}
+	if st.scroll != nil {
+		return ui.Untrack(st.scroll.Y), ui.Untrack(st.scroll.MaxY)
+	}
+	return 0, 0
 }
 
 // NewTwoLevelStickyController 创建两级透明吸顶控制器，绑定滚动状态与外部结构/折叠变更版本号读取器。
@@ -307,7 +322,8 @@ func snapshotStickyEntries(entries []stickyRegEntry) []StickyBand {
 		if !e.headEl.Valid() || !e.wrapEl.Valid() {
 			continue
 		}
-		hr, wr := e.headEl.Bounds(), e.wrapEl.Bounds()
+		// 使用 LayoutBounds 同步读取当前帧 xe.scrollY 后的真实排版坐标，且不被橡皮筋 LivePose 干扰。
+		hr, wr := e.headEl.LayoutBounds(), e.wrapEl.LayoutBounds()
 		if hr.H <= 0 || wr.H <= 0 {
 			continue
 		}
@@ -323,14 +339,20 @@ func snapshotStickyEntries(entries []stickyRegEntry) []StickyBand {
 
 // Sync 基于最新布局与滚动位置复算两级吸顶槽状态并刷新底层 ScrollView Alpha 挖空与羽化遮罩。
 func (st *TwoLevelStickyController) Sync() {
+	sy, maxY := st.readLiveScroll()
+	st.SyncAt(sy, maxY)
+}
+
+// SyncAt 在帧绘制前按指定实时滚动位置（scrollY, maxY）同步复算两级吸顶与裁剪遮罩，
+// 消除 ScrollState.afterPresent 晚 1 帧回写引发的高速滚动跳位与虚影。
+func (st *TwoLevelStickyController) SyncAt(sy, maxY float32) {
 	if !st.scrollEl.Valid() || st.scroll == nil {
 		return
 	}
-	scb := st.scrollEl.Bounds()
+	scb := st.scrollEl.LayoutBounds()
 	if scb.H <= 1 {
 		return
 	}
-	sy, maxY := ui.Untrack(st.scroll.Y), ui.Untrack(st.scroll.MaxY)
 	l1Bands := snapshotStickyEntries(st.l1Entries)
 	if len(st.l1Entries) > 0 && len(l1Bands) == 0 {
 		// 因为树结构刚重建时新注册分组头尚未经历首次排版（Bounds.H == 0），若此刻用空切片写回
@@ -376,11 +398,13 @@ func (st *TwoLevelStickyController) RevealCollapsed(isL2 bool, id string) {
 	if isL2 {
 		entries, anchorOff = st.l2Entries, 28
 	}
+	sy, maxY := st.readLiveScroll()
 	for _, e := range entries {
 		if e.id == id && e.headEl.Valid() {
-			if hr := e.headEl.Bounds(); hr.H > 0 {
-				if target, ok := RevealStickyCollapseTarget(st.scrollEl.Bounds().Y, ui.Untrack(st.scroll.Y), anchorOff, hr.Y); ok {
-					st.scroll.ScrollTo(0, target)
+			if hr := e.headEl.LayoutBounds(); hr.H > 0 {
+				if target, ok := RevealStickyCollapseTarget(st.scrollEl.LayoutBounds().Y, sy, anchorOff, hr.Y); ok {
+					st.scrollEl.ScrollTo(0, target)
+					st.SyncAt(target, maxY)
 				}
 			}
 			return

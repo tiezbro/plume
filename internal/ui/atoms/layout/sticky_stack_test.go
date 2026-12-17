@@ -103,6 +103,18 @@ func TestComputeTwoLevelStickyAllTransitions(t *testing.T) {
 			t.Fatalf("collapsed L1 must exit sticky immediately: %+v", gotClosed)
 		}
 	})
+
+	t.Run("near-top-and-near-bottom-fades-ramp-smoothly", func(t *testing.T) {
+		l1 := []StickyBand{{ID: "projects", Open: true, HeadY: topY - 3, HeadH: 28, WrapBottom: topY + 300, Height: 28}}
+		nearTop := ComputeTwoLevelSticky(topY, 3, 400, l1, nil)
+		if nearTop.TopClear != 28 || nearTop.TopFade != 3 {
+			t.Fatalf("scrollY=3 should ramp TopFade to 3 while keeping TopClear=28, got %+v", nearTop)
+		}
+		nearBot := ComputeTwoLevelSticky(topY, 395, 400, l1, nil)
+		if nearBot.BotFade != 5 {
+			t.Fatalf("maxY-scrollY=5 should ramp BotFade to 5, got %+v", nearBot)
+		}
+	})
 }
 
 func TestTwoLevelStickyControllerSyncPreservesPairBeforeLayout(t *testing.T) {

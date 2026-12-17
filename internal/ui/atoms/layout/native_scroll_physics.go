@@ -215,7 +215,12 @@ func (ph *nativeScrollPhysics) handleScroll(
 	if axis.scrolling != nil && axis.scrolling() {
 		ph.cancelBounce()
 		ph.momentumBouncedDir = 0
-		return false
+		if !opts.syncScroll {
+			return false
+		}
+		if axis.setPos != nil {
+			axis.setPos(axis.pos())
+		}
 	}
 	if claim != nil && claim.matched(now, ev) {
 		return false
@@ -232,15 +237,28 @@ func (ph *nativeScrollPhysics) handleScroll(
 	}
 	dt := ph.sampleDeltaTime(now)
 	if gesture.allowBounce {
-		return ph.handleAxisTrackpad(axis, maxY, ev.DY, viewH, dt, now, ev, gesture, !reduced && !opts.DisableBounce, claim)
+		return ph.handleAxisTrackpad(axis, maxY, ev.DY, viewH, dt, now, ev, gesture, trackpadScrollPolicy{
+			allowBounce: !reduced && !opts.DisableBounce,
+			syncPrecise: opts.syncScroll,
+		}, claim)
 	}
-	return ph.handleAxisMouse(axis, maxY, ev.DY, now, ev, reduced, opts.DisableWheel, claim)
+	return ph.handleAxisMouse(axis, maxY, ev.DY, now, ev, mouseScrollPolicy{
+		reduced:      reduced,
+		disableWheel: opts.DisableWheel,
+		syncScroll:   opts.syncScroll,
+	}, claim)
+}
+
+type trackpadScrollPolicy struct {
+	allowBounce bool
+	syncPrecise bool
 }
 
 func (ph *nativeScrollPhysics) handleAxisTrackpad(
 	axis scrollAxis, maxPos, delta, viewDim, dt float32, now time.Time,
-	ev ui.ScrollEvent, gesture scrollGestureState, allowBounce bool, claim *innerScrollClaim,
+	ev ui.ScrollEvent, gesture scrollGestureState, policy trackpadScrollPolicy, claim *innerScrollClaim,
 ) bool {
+	allowBounce, syncPrecise := policy.allowBounce, policy.syncPrecise
 	momentum := gesture.momentum
 	if !momentum {
 		ph.momentumBouncedDir = 0
@@ -315,10 +333,48 @@ func (ph *nativeScrollPhysics) handleAxisTrackpad(
 	atStartPush := curPos <= 0.5 && delta < 0
 	atEndPush := curPos >= maxPos-0.5 && delta > 0
 	if !atStartPush && !atEndPush {
-		if claim != nil {
-			claim.mark(now, ev)
+		if !syncPrecise {
+			if claim != nil {
+				claim.mark(now, ev)
+			}
+			return false
 		}
-		return false
+		// 因为启用了帧前同步吸顶（syncScroll），触控板中段位移须在 Pass 1 直接落到 ScrollTo 并同帧刷新吸顶，
+		// 杜绝 Pass 2 改写 xe.scrollY 后 ScrollState 晚 1 帧同步导致的吸顶跳位。
+		rawNext := curPos + delta
+		if rawNext >= 0 && rawNext <= maxPos {
+			if claim != nil {
+				claim.mark(now, ev)
+			}
+			if axis.setPos != nil {
+				axis.setPos(rawNext)
+			}
+			ph.lastY, ph.hasLastY = rawNext, true
+			return true
+		}
+		if rawNext < 0 {
+			if axis.setPos != nil {
+				axis.setPos(0)
+			}
+			curPos = 0
+			ph.lastY, ph.hasLastY = 0, true
+			delta = rawNext
+			atStartPush = true
+		} else {
+			if axis.setPos != nil {
+				axis.setPos(maxPos)
+			}
+			curPos = maxPos
+			ph.lastY, ph.hasLastY = maxPos, true
+			delta = rawNext - maxPos
+			atEndPush = true
+		}
+		if !allowBounce {
+			if claim != nil {
+				claim.mark(now, ev)
+			}
+			return true
+		}
 	}
 	if !allowBounce {
 		return false
@@ -350,9 +406,15 @@ func (ph *nativeScrollPhysics) handleAxisTrackpad(
 	return true
 }
 
+type mouseScrollPolicy struct {
+	reduced      bool
+	disableWheel bool
+	syncScroll   bool
+}
+
 func (ph *nativeScrollPhysics) handleAxisMouse(
 	axis scrollAxis, maxPos, delta float32, now time.Time, ev ui.ScrollEvent,
-	reduced, disableWheel bool, claim *innerScrollClaim,
+	policy mouseScrollPolicy, claim *innerScrollClaim,
 ) bool {
 	if ph.bouncing || abs32(ph.overVisual) > 0 || abs32(ph.overRaw) > 0 {
 		ph.cancelBounce()
@@ -364,15 +426,29 @@ func (ph *nativeScrollPhysics) handleAxisMouse(
 		if claim != nil {
 			claim.mark(now, ev)
 		}
-		if reduced && !ev.Precise && !disableWheel {
+		if (policy.syncScroll && (ev.Precise || policy.reduced || policy.disableWheel)) ||
+			(policy.reduced && !ev.Precise && !policy.disableWheel) {
 			nextPos := min(maxPos, max(float32(0), curPos+delta))
 			if axis.setPos != nil {
 				axis.setPos(nextPos)
 			}
-			ph.lastY = nextPos
+			ph.lastY, ph.hasLastY = nextPos, true
 			return true
 		}
 		return false
+	}
+	// 启用帧前同步吸顶时，将残留于 (0, 0.5] 或 [maxPos-0.5, maxPos) 的亚像素直接归边，防止落入 Pass 2 异步起滚。
+	if policy.syncScroll && axis.setPos != nil {
+		if atStartPush && curPos > 0 {
+			axis.setPos(0)
+			ph.lastY, ph.hasLastY = 0, true
+			return true
+		}
+		if atEndPush && curPos < maxPos {
+			axis.setPos(maxPos)
+			ph.lastY, ph.hasLastY = maxPos, true
+			return true
+		}
 	}
 	// 所有鼠标滚轮（含平滑滚轮鼠标）抵边一律静默停稳、零越界、零回弹。
 	return false

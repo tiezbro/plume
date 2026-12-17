@@ -71,23 +71,21 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 		timeTickSig.Set(timeTickSig.Peek() + 1)
 	})
 
-	ui.Box().Key(keyPrefix+"sidebar-scroll-host").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+	// 因为 8px 顶部留白若放在可滚 listCol 内部，起滚会先把首个分组头向上滚走 8px 再触发吸顶，所以这里固定在滚动容器外缘。
+	ui.Box().Key(keyPrefix+"sidebar-scroll-host").Style(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Margin(8, 0, 0, 0),
+	).Children(func() {
 		layout.NativeScroll(keyPrefix+"sidebar-scroll", scroll, layout.NativeScrollOptions{
 			TopInset: 4, BottomInset: func() float32 { return 4 },
+			Sticky: sticky,
 			OnScrollElement: func(sc ui.Element) {
 				sticky.AttachScroll(sc)
 				edgefade.Attach(sc, func() edgefade.Spec {
-					tc := float32(math.Ceil(float64(sticky.TopClear.Get())))
-					tf, bf := sticky.TopFade.Get(), sticky.BotFade.Get()
-					if scroll != nil {
-						if tc <= 0.5 && tf > 0.5 {
-							tf = min(tf, max(float32(0), scroll.Y()))
-						}
-						if bf > 0.5 {
-							bf = min(bf, max(float32(0), scroll.MaxY()-scroll.Y()))
-						}
+					return edgefade.Spec{
+						TopClear:   float32(math.Ceil(float64(sticky.TopClear.Get()))),
+						TopFade:    sticky.TopFade.Get(),
+						BottomFade: sticky.BotFade.Get(),
 					}
-					return edgefade.Spec{TopClear: tc, TopFade: tf, BottomFade: bf}
 				})
 			},
 		}, func() {
@@ -124,7 +122,7 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 					return func() bool { return !a.isSectionCollapsed(secKey) }
 				}
 
-				listCol := ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10))
+				listCol := ui.Column().Style(s.Width(s.Fill), s.Padding(0, 10, 8, 10))
 				listColSize := listCol.Size()
 				listCol.Children(func() {
 					if len(pinned) > 0 {
