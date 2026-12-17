@@ -140,12 +140,6 @@ func (a *view) hooksSettingsHost() hooksset.Host {
 	}
 	h := hooksset.Host{
 		Projects: projects, Reduced: a.reduceMotion(),
-		OnViewRecords: func() {
-			if a.host.OpenHookRunsModal != nil {
-				// 设置页为全局运行记录入口，传空 sessionID 展示全部会话记录。
-				a.host.OpenHookRunsModal("")
-			}
-		},
 		OnChanged: func() {
 			if a.host.RefreshPendingHooks != nil {
 				a.host.RefreshPendingHooks(a.currentSessionCWD())
@@ -154,11 +148,7 @@ func (a *view) hooksSettingsHost() hooksset.Host {
 		},
 	}
 	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil {
-		b := a.rt.Ext.ExtBundle
-		h.Store = b.HooksStore
-		if b.Hooks != nil && b.Hooks.Records() != nil {
-			h.RecentRecordsCount = len(b.Hooks.Records().RecentAll())
-		}
+		h.Store = a.rt.Ext.ExtBundle.HooksStore
 	}
 	return h
 }

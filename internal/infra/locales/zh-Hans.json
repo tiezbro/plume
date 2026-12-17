@@ -7570,15 +7570,10 @@
   "hooksScopeProject": "项目",
   "hooksProjectsGroup": "项目工作区",
   "hooksNoProjectsHint": "当前没有可用项目工作区，请先添加或打开项目后再配置项目级钩子。",
-  "hooksViewRecords": "查看运行记录（最近 500 条）",
   "hooksAddHook": "新建钩子",
   "hooksEditHook": "编辑钩子",
   "hooksDeleteHook": "删除钩子",
   "hooksRefresh": "刷新",
-  "hooksShowAllEvents": "显示全部 9 个事件",
-  "hooksShowConfiguredOnly": "仅看已配置",
-  "hooksBoundaryBannerTitle": "内置引擎与外部引擎的钩子物理边界",
-  "hooksBoundaryBannerDetail": "Plume 内置默认引擎全链路支持 6 大洋葱拦截钩子（prompt.submit、model.context、tool.approve、tool.execute、step.end、context.compact）与全部 9 类生命周期事件。使用外部智能体引擎（如 Codex、AGY 等 CLI）时，仅在宿主可控边界触发：发送前入口的 UserPromptSubmit（prompt.submit），以及外部引擎调用宿主经 mcpbridge 暴露工具时的 PreToolUse / PermissionRequest / PostToolUse / PostToolUseFailure（tool.approve / tool.execute）；外部 CLI 内部工具调用、上下文整理与压缩由外部引擎自行管理。",
   "hooksPendingBannerTitle": "当前项目有 {count} 条待审核钩子指纹",
   "@hooksPendingBannerTitle": {
     "placeholders": {
@@ -7593,7 +7588,6 @@
   "hooksEmptyGlobalDetail": "全局钩子保存在用户配置目录，对所有会话立即生效，适合通知提醒、审计日志或通用校验。",
   "hooksEmptyProjectTitle": "该项目还没有配置钩子",
   "hooksEmptyProjectDetail": "通过此处新建的项目钩子会写入 .plume/config.json 并自动加入当前工作区的信任列表。",
-  "hooksEmptyEventHint": "暂未配置钩子",
   "hooksMatcherAll": "匹配全部 (*)",
   "hooksModeShell": "Shell",
   "hooksModeProcess": "进程",

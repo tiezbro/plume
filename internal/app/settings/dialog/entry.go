@@ -62,7 +62,6 @@ type Host struct {
 	MemorySummarizeDisabledReason     func() string
 	NotifyPopoutWindows               func()
 	OpenFilePreviewAtLine             func(filePath string, line int)
-	OpenHookRunsModal                 func(sessionID string)
 	OpenOnboarding                    func()
 	OpenSession                       func(sessionID string)
 	OpenSessionDeleteConfirm          func(s session.Summary)

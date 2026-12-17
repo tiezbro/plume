@@ -1,5 +1,5 @@
-// hooks_page_test.go 无头测试「设置 › 钩子」页面：9 事件分组、作用域切换与待审核指纹提示、
-// 信任/拒绝审核、新建项目钩子自动调用 SaveProjectHooks(..., true) 自动信任、FocusBind Esc 真失焦、删除二次确认与运行记录入口。
+// hooks_page_test.go 无头测试「设置 › 钩子」页面：仅渲染已配置事件分组、作用域切换与待审核指纹提示、
+// 信任/拒绝审核、新建项目钩子自动调用 SaveProjectHooks(..., true) 自动信任、FocusBind Esc 真失焦与删除二次确认。
 package hooks
 
 import (
@@ -14,7 +14,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func TestHooksPageProjectPendingTrustApproveRejectAndRecords(t *testing.T) {
+func TestHooksPageProjectPendingTrustApproveReject(t *testing.T) {
 	dataDir := t.TempDir()
 	projRoot := t.TempDir()
 	store := corehooks.NewStore(dataDir)
@@ -44,18 +44,13 @@ func TestHooksPageProjectPendingTrustApproveRejectAndRecords(t *testing.T) {
 	}
 	fp := corehooks.Fingerprint(corehooks.EventPreToolUse, "bash", seed.Events[corehooks.EventPreToolUse][0].Hooks[0])
 
-	recordsClicked := false
 	st := NewState()
 	st.SelectProject("p1")
 	host := Host{
-		Store:              store,
-		Reduced:            true,
-		RecentRecordsCount: 12,
+		Store:   store,
+		Reduced: true,
 		Projects: []ProjectChoice{
 			{ID: "p1", Name: "Demo Repo", RootPath: projRoot},
-		},
-		OnViewRecords: func() {
-			recordsClicked = true
 		},
 	}
 
@@ -70,10 +65,21 @@ func TestHooksPageProjectPendingTrustApproveRejectAndRecords(t *testing.T) {
 
 	tester.Frame()
 
-	// 1. 验证全部 9 个生命周期事件均已渲染，且出现待审核指纹数提示条及徽标信息。
+	// 1. 验证仅渲染已配置的事件分组，不展示未配置事件、引擎边界横幅、运行记录按钮或筛选切换按钮。
+	if _, ok := tester.Find(string(corehooks.EventPreToolUse)); !ok {
+		t.Fatalf("缺少已配置的事件分组 %q，texts=%v", corehooks.EventPreToolUse, tester.Texts())
+	}
 	for _, ev := range corehooks.AllEvents {
-		if _, ok := tester.Find(string(ev)); !ok {
-			t.Fatalf("缺少生命周期事件分组 %q，texts=%v", ev, tester.Texts())
+		if ev == corehooks.EventPreToolUse {
+			continue
+		}
+		if _, ok := tester.Find(string(ev)); ok {
+			t.Fatalf("未配置的事件分组 %q 不应渲染，texts=%v", ev, tester.Texts())
+		}
+	}
+	for _, removed := range []string{"内置引擎与外部引擎的钩子物理边界", "查看运行记录", "仅看已配置", "显示全部 9 个事件", "暂未配置钩子"} {
+		if tester.HasText(removed) {
+			t.Fatalf("已删除元素 %q 不应继续渲染，texts=%v", removed, tester.Texts())
 		}
 	}
 	if _, ok := tester.Find("当前项目有 1 条待审核钩子指纹"); !ok {
@@ -85,15 +91,7 @@ func TestHooksPageProjectPendingTrustApproveRejectAndRecords(t *testing.T) {
 		}
 	}
 
-	// 2. 点击「查看运行记录（最近 500 条）」按钮。
-	if err := tester.Click("查看运行记录（最近 500 条） · 12"); err != nil {
-		t.Fatalf("点击查看运行记录按钮失败：%v", err)
-	}
-	if !recordsClicked {
-		t.Fatal("点击查看运行记录未触发 OnViewRecords 回调")
-	}
-
-	// 3. 点击「信任」按钮 -> 校验 TrustApproved 与提示条消失。
+	// 2. 点击「信任」按钮 -> 校验 TrustApproved 与提示条消失。
 	if err := tester.Click("信任"); err != nil {
 		t.Fatalf("点击信任按钮失败：%v", err)
 	}
@@ -108,7 +106,7 @@ func TestHooksPageProjectPendingTrustApproveRejectAndRecords(t *testing.T) {
 		t.Fatal("全部审核后待审核指纹提示条应消失")
 	}
 
-	// 4. 点击「拒绝」按钮 -> 校验 TrustRejected。
+	// 3. 点击「拒绝」按钮 -> 校验 TrustRejected。
 	if err := tester.Click("拒绝"); err != nil {
 		t.Fatalf("点击拒绝按钮失败：%v", err)
 	}
@@ -154,6 +152,16 @@ func TestHooksEditorProjectAutoTrustFocusBindAndDeleteConfirm(t *testing.T) {
 	}, 900, 960)
 
 	tester.Frame()
+
+	// 空态下仅展示空态卡片，不渲染任何未配置事件分组。
+	if !tester.HasText("该项目还没有配置钩子") {
+		t.Fatalf("空态应展示项目空态卡片，texts=%v", tester.Texts())
+	}
+	for _, ev := range corehooks.AllEvents {
+		if _, ok := tester.Find(string(ev)); ok {
+			t.Fatalf("空态下不应渲染未配置事件分组 %q，texts=%v", ev, tester.Texts())
+		}
+	}
 
 	// 1. 打开新建钩子弹窗 -> 命令输入框经 FocusBind 自动获焦 -> 按 Esc 先退出输入框焦点而不关窗。
 	st.Editor.OpenCreate(corehooks.EventPostToolUse)
@@ -235,6 +243,12 @@ func TestHooksEditorProjectAutoTrustFocusBindAndDeleteConfirm(t *testing.T) {
 	tester.Frame()
 	if inspAfterDel := store.InspectWorkspace(projRoot); len(inspAfterDel.Trusted) != 0 || len(inspAfterDel.Pending) != 0 {
 		t.Fatalf("确认删除后项目钩子应为空：trusted=%d pending=%d", len(inspAfterDel.Trusted), len(inspAfterDel.Pending))
+	}
+	if _, ok := tester.Find(string(corehooks.EventPostToolUse)); ok {
+		t.Fatalf("删除全部钩子后不应残留空的 %q 分组，texts=%v", corehooks.EventPostToolUse, tester.Texts())
+	}
+	if !tester.HasText("该项目还没有配置钩子") {
+		t.Fatalf("删除全部钩子后应恢复项目空态卡片，texts=%v", tester.Texts())
 	}
 
 	// 4. 验证 BlockEscape 拆分：输入框聚焦时点击暗幕可直接关闭，Saving=true 时仍阻止。
@@ -330,6 +344,12 @@ func TestHooksGlobalScopeCreateEditAndProjectDropdownSwitch(t *testing.T) {
 	if err != nil || len(userSet.Events[corehooks.EventUserPromptSubmit]) != 0 || len(userSet.Events[corehooks.EventSessionStart]) != 1 {
 		t.Fatalf("编辑切换事件未正确迁移：err=%v set=%+v", err, userSet)
 	}
+	if _, ok := tester.Find(string(corehooks.EventSessionStart)); !ok {
+		t.Fatalf("迁移后应渲染已配置的 %q 分组，texts=%v", corehooks.EventSessionStart, tester.Texts())
+	}
+	if _, ok := tester.Find(string(corehooks.EventUserPromptSubmit)); ok {
+		t.Fatalf("迁移后已清空的 %q 分组不应残留，texts=%v", corehooks.EventUserPromptSubmit, tester.Texts())
+	}
 
 	// 2. 切换到项目作用域并通过项目下拉选择 Beta。
 	if err := tester.Click("项目"); err != nil {
@@ -361,40 +381,4 @@ func assertNoReactiveIssues(t *testing.T, tester *ui.Tester) {
 	if got := tester.StaticEffects(); len(got) != 0 {
 		t.Fatalf("期望 StaticEffects() 为空，实际=%v", got)
 	}
-}
-
-func TestHooksPageDisplaysEnginePhysicalBoundaryBanner(t *testing.T) {
-	store := corehooks.NewStore(t.TempDir())
-	st := NewState()
-	host := Host{Store: store, Reduced: true}
-
-	p := theme.Compute(false, theme.AccentBlue, 0.5)
-	p.Reduced = true
-	tester := ui.NewTester(func() {
-		c := ui.Current()
-		c.Root().Style(s.Background(p.Shell))
-		BuildPage(st, host)
-	}, 900, 960)
-
-	tester.Frame()
-	joined := ""
-	for _, txt := range tester.Texts() {
-		joined += txt + "\n"
-	}
-	for _, want := range []string{
-		"内置引擎与外部引擎的钩子物理边界",
-		"prompt.submit",
-		"model.context",
-		"tool.approve",
-		"tool.execute",
-		"step.end",
-		"context.compact",
-		"UserPromptSubmit",
-		"mcpbridge",
-	} {
-		if !tester.HasText(want) {
-			t.Fatalf("Hooks 设置页物理边界说明缺少关键词 %q，实际文本：\n%s", want, joined)
-		}
-	}
-	assertNoReactiveIssues(t, tester)
 }

@@ -35881,18 +35881,6 @@ func (msgs Messages) HooksNoProjectsHint() string {
 	return Catalog.Format(msgs.locale, "hooksNoProjectsHint", nil)
 }
 
-// HooksViewRecords says "查看运行记录（最近 500 条）"
-// in the language the app shows.
-func HooksViewRecords() string {
-	return i18n.Say(func(l string) string { return In(l).HooksViewRecords() })
-}
-
-// HooksViewRecords says "查看运行记录（最近 500 条）"
-// in the language of msgs.
-func (msgs Messages) HooksViewRecords() string {
-	return Catalog.Format(msgs.locale, "hooksViewRecords", nil)
-}
-
 // HooksAddHook says "新建钩子"
 // in the language the app shows.
 func HooksAddHook() string {
@@ -35939,54 +35927,6 @@ func HooksRefresh() string {
 // in the language of msgs.
 func (msgs Messages) HooksRefresh() string {
 	return Catalog.Format(msgs.locale, "hooksRefresh", nil)
-}
-
-// HooksShowAllEvents says "显示全部 9 个事件"
-// in the language the app shows.
-func HooksShowAllEvents() string {
-	return i18n.Say(func(l string) string { return In(l).HooksShowAllEvents() })
-}
-
-// HooksShowAllEvents says "显示全部 9 个事件"
-// in the language of msgs.
-func (msgs Messages) HooksShowAllEvents() string {
-	return Catalog.Format(msgs.locale, "hooksShowAllEvents", nil)
-}
-
-// HooksShowConfiguredOnly says "仅看已配置"
-// in the language the app shows.
-func HooksShowConfiguredOnly() string {
-	return i18n.Say(func(l string) string { return In(l).HooksShowConfiguredOnly() })
-}
-
-// HooksShowConfiguredOnly says "仅看已配置"
-// in the language of msgs.
-func (msgs Messages) HooksShowConfiguredOnly() string {
-	return Catalog.Format(msgs.locale, "hooksShowConfiguredOnly", nil)
-}
-
-// HooksBoundaryBannerTitle says "内置引擎与外部引擎的钩子物理边界"
-// in the language the app shows.
-func HooksBoundaryBannerTitle() string {
-	return i18n.Say(func(l string) string { return In(l).HooksBoundaryBannerTitle() })
-}
-
-// HooksBoundaryBannerTitle says "内置引擎与外部引擎的钩子物理边界"
-// in the language of msgs.
-func (msgs Messages) HooksBoundaryBannerTitle() string {
-	return Catalog.Format(msgs.locale, "hooksBoundaryBannerTitle", nil)
-}
-
-// HooksBoundaryBannerDetail says "Plume 内置默认引擎全链路支持 6 大洋葱拦截钩子（prompt.submit、model.context、tool.approve、tool…"
-// in the language the app shows.
-func HooksBoundaryBannerDetail() string {
-	return i18n.Say(func(l string) string { return In(l).HooksBoundaryBannerDetail() })
-}
-
-// HooksBoundaryBannerDetail says "Plume 内置默认引擎全链路支持 6 大洋葱拦截钩子（prompt.submit、model.context、tool.approve、tool…"
-// in the language of msgs.
-func (msgs Messages) HooksBoundaryBannerDetail() string {
-	return Catalog.Format(msgs.locale, "hooksBoundaryBannerDetail", nil)
 }
 
 // HooksPendingBannerTitle says "当前项目有 {count} 条待审核钩子指纹"
@@ -36071,18 +36011,6 @@ func HooksEmptyProjectDetail() string {
 // in the language of msgs.
 func (msgs Messages) HooksEmptyProjectDetail() string {
 	return Catalog.Format(msgs.locale, "hooksEmptyProjectDetail", nil)
-}
-
-// HooksEmptyEventHint says "暂未配置钩子"
-// in the language the app shows.
-func HooksEmptyEventHint() string {
-	return i18n.Say(func(l string) string { return In(l).HooksEmptyEventHint() })
-}
-
-// HooksEmptyEventHint says "暂未配置钩子"
-// in the language of msgs.
-func (msgs Messages) HooksEmptyEventHint() string {
-	return Catalog.Format(msgs.locale, "hooksEmptyEventHint", nil)
 }
 
 // HooksMatcherAll says "匹配全部 (*)"

@@ -1,4 +1,4 @@
-// rows.go 渲染 9 大生命周期事件分组容器与单条钩子行（含匹配词、模式、超时、后台标记、项目信任徽标与操作按钮）。
+// rows.go 渲染已配置生命周期事件分组容器与单条钩子行（含匹配词、模式、超时、后台标记、项目信任徽标与操作按钮）。
 package hooks
 
 import (
@@ -21,7 +21,7 @@ func buildEventGroups(st *State, host Host, grouped map[corehooks.Event][]HookEn
 	ui.Column().Key("hooks-event-groups").Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
 		for _, ev := range corehooks.AllEvents {
 			items := grouped[ev]
-			if !st.ShowAllEvents && len(items) == 0 {
+			if len(items) == 0 {
 				continue
 			}
 			buildSingleEventGroup(st, host, ev, items, ic)
@@ -33,7 +33,6 @@ func buildSingleEventGroup(st *State, host Host, ev corehooks.Event, items []Hoo
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	lineSoft := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineSoft })
 	ui.Column().Key("hooks-group-"+string(ev)).Style(
 		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
@@ -69,16 +68,6 @@ func buildSingleEventGroup(st *State, host Host, ev corehooks.Event, items []Hoo
 				},
 			})
 		})
-
-		if len(items) == 0 {
-			ui.Row().Key("hooks-group-empty-"+string(ev)).Style(
-				s.Width(s.Fill), s.Padding(theme.Space8, theme.Space16),
-				s.BorderColor(lineSoft), s.BorderWidth(1, 0, 0, 0),
-			).Children(func() {
-				ui.Text(locales.HooksEmptyEventHint).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
-			})
-			return
-		}
 
 		for _, raw := range items {
 			entry := raw

@@ -32,11 +32,9 @@ type Icons struct {
 	Add     *ui.SVG
 	Edit    *ui.SVG
 	Delete  *ui.SVG
-	History *ui.SVG
 	Approve *ui.SVG
 	Reject  *ui.SVG
 	Alert   *ui.SVG
-	Info    *ui.SVG
 	Shield  *ui.SVG
 	Refresh *ui.SVG
 }
@@ -56,11 +54,9 @@ func (ic Icons) Resolve() Icons {
 		Add:     pick(ic.Add, icons.Plus),
 		Edit:    pick(ic.Edit, icons.Pencil),
 		Delete:  pick(ic.Delete, icons.Trash2),
-		History: pick(ic.History, icons.History),
 		Approve: pick(ic.Approve, icons.CheckCircle),
 		Reject:  pick(ic.Reject, icons.XCircle),
 		Alert:   pick(ic.Alert, icons.CircleAlert),
-		Info:    pick(ic.Info, icons.Info),
 		Shield:  pick(ic.Shield, icons.ShieldAlert),
 		Refresh: pick(ic.Refresh, icons.RefreshCw),
 	}
@@ -68,13 +64,11 @@ func (ic Icons) Resolve() Icons {
 
 // Host 由设置壳层注入的钩子存储、项目列表与外部动作回调（零 *state.App 耦合）。
 type Host struct {
-	Store              *corehooks.Store
-	Projects           []ProjectChoice
-	Reduced            bool
-	RecentRecordsCount int
-	Icons              Icons
-	OnViewRecords      func()
-	OnChanged          func()
+	Store     *corehooks.Store
+	Projects  []ProjectChoice
+	Reduced   bool
+	Icons     Icons
+	OnChanged func()
 }
 
 func eventDescriptionText(ev corehooks.Event) string {

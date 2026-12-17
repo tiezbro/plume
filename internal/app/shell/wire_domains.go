@@ -114,7 +114,6 @@ func (a *app) wireSettingsHosts() {
 		},
 		NotifyPopoutWindows:   func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
 		OpenFilePreviewAtLine: func(p string, line int) { panelpreview.OpenFilePreviewAtLine(s, &a.panels.preview, p, line) },
-		OpenHookRunsModal:     bind1(s, turnhost.OpenHookRunsModal),
 		OpenOnboarding: func() {
 			deskonboarding.Open(&a.desktop.onboarding, &a.onboarding, time.Now())
 			if a.screenHost != nil {

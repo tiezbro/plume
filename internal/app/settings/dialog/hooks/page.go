@@ -1,10 +1,8 @@
-// page.go 渲染「设置 › 钩子」主页面壳层：标题栏与运行记录入口、顶部全局/项目作用域切换与项目下拉、
-// 待审核指纹计数提示条、错误横幅与空态卡片，并组合 9 大生命周期事件分组列表。
+// page.go 渲染「设置 › 钩子」主页面壳层：标题栏、顶部全局/项目作用域切换与项目下拉、
+// 待审核指纹计数提示条、错误横幅与空态卡片，并按生命周期事件分组展示已配置钩子。
 package hooks
 
 import (
-	"fmt"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -31,15 +29,8 @@ func BuildPage(st *State, host Host) {
 	ic := host.Icons.Resolve()
 
 	ui.Column().Key("hooks-settings-page").Style(s.Width(s.Fill), s.Gap(theme.Space16)).Children(func() {
-		buildHeader(host, ic)
+		buildHeader(ic)
 		buildScopeBar(st, host, ic)
-		feedback.Banner(feedback.BannerSpec{
-			Key:    "hooks-engine-boundary-banner",
-			Tone:   feedback.BannerInfo,
-			Icon:   ic.Info,
-			Title:  locales.HooksBoundaryBannerTitle,
-			Detail: locales.HooksBoundaryBannerDetail,
-		})
 
 		ui.DynamicOn(st.pageRev.Get, func(uint64) {
 			grouped := entriesByEvent(st)
@@ -80,39 +71,19 @@ func BuildPage(st *State, host Host) {
 
 			if totalCount == 0 {
 				buildEmptyCard(st, ic)
+			} else {
+				buildEventGroups(st, host, grouped, ic)
 			}
-
-			buildEventGroups(st, host, grouped, ic)
 		})
 	})
 }
 
-func buildHeader(host Host, ic Icons) {
+func buildHeader(ic Icons) {
 	table.PageHeader(table.PageHeaderSpec{
 		Key:      "hooks-header",
 		Icon:     ic.Hook,
 		Title:    locales.HooksTitle,
 		Subtitle: locales.HooksSubtitle,
-		Actions: func() {
-			recordsLabel := locales.HooksViewRecords
-			if host.RecentRecordsCount > 0 {
-				cnt := host.RecentRecordsCount
-				recordsLabel = func() string { return fmt.Sprintf("%s · %d", locales.HooksViewRecords(), cnt) }
-			}
-			action.Button(action.ButtonSpec{
-				Key:      "hooks-view-records-btn",
-				Label:    recordsLabel,
-				Icon:     ic.History,
-				Tone:     action.ToneOutline,
-				Size:     action.SizeMD,
-				Disabled: func() bool { return host.OnViewRecords == nil },
-				OnClick: func() {
-					if host.OnViewRecords != nil {
-						host.OnViewRecords()
-					}
-				},
-			})
-		},
 	})
 }
 
@@ -158,24 +129,6 @@ func buildScopeBar(st *State, host Host, ic Icons) {
 		})
 
 		ui.Spacer()
-
-		ui.DynamicOn(st.showAllSig.Get, func(showAll bool) {
-			filterLabel := locales.HooksShowConfiguredOnly
-			if !showAll {
-				filterLabel = locales.HooksShowAllEvents
-			}
-			action.Button(action.ButtonSpec{
-				Key:   "hooks-filter-events-btn",
-				Label: filterLabel,
-				Tone:  action.ToneGhost,
-				Size:  action.SizeSM,
-				OnClick: func() {
-					st.ShowAllEvents = !st.ShowAllEvents
-					st.showAllSig.Set(st.ShowAllEvents)
-					st.notifyPage()
-				},
-			})
-		})
 
 		action.IconButton(action.IconSpec{
 			Key:      "hooks-refresh-btn",

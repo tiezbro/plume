@@ -150,7 +150,6 @@ type State struct {
 	SelectedProjectID string
 	ProjectMenuOpen   bool
 	ProjectAnchor     ui.Element
-	ShowAllEvents     bool
 
 	LoadedKey   string
 	UserSet     corehooks.HookSet
@@ -165,7 +164,6 @@ type State struct {
 	// 内部 MyGo 1.0 细粒度响应式信号（惰性初始化）。
 	pageRev        *ui.Signal[uint64]
 	scopeSegSig    *ui.Signal[int]
-	showAllSig     *ui.Signal[bool]
 	projectMenuSig *ui.Signal[bool]
 	editorOpenSig  *ui.Signal[bool]
 	editorRev      *ui.Signal[uint64]
@@ -175,9 +173,9 @@ type State struct {
 	deleteRev      *ui.Signal[uint64]
 }
 
-// NewState 创建「设置 › 钩子」页的强类型状态实例，默认展示全部事件分组。
+// NewState 创建「设置 › 钩子」页的强类型状态实例。
 func NewState() *State {
-	return &State{ShowAllEvents: true}
+	return &State{}
 }
 
 func scopeSegValue(sc Scope) int {
@@ -193,7 +191,6 @@ func (s *State) ensureSignals() {
 	}
 	s.pageRev = ui.NewSignal(uint64(0))
 	s.scopeSegSig = ui.NewSignal(scopeSegValue(s.Scope))
-	s.showAllSig = ui.NewSignal(s.ShowAllEvents)
 	s.projectMenuSig = ui.NewSignal(s.ProjectMenuOpen)
 	s.editorOpenSig = ui.NewSignal(s.Editor.Open)
 	s.editorRev = ui.NewSignal(uint64(0))
@@ -209,9 +206,6 @@ func (s *State) Notify() {
 	wantSeg := scopeSegValue(s.Scope)
 	if s.scopeSegSig.Peek() != wantSeg {
 		s.scopeSegSig.Set(wantSeg)
-	}
-	if s.showAllSig.Peek() != s.ShowAllEvents {
-		s.showAllSig.Set(s.ShowAllEvents)
 	}
 	s.projectMenuSig.Set(s.ProjectMenuOpen)
 
