@@ -30,7 +30,8 @@ type DeliveryEntry struct {
 	Signature          string
 	PendingSig         string
 	Summary            filechanges.Summary
-	Expanded           bool
+	Expanded           bool // 顶栏整卡是否展开显示文件列表（默认 false，收起为单行摘要栏）
+	ShowAll            bool // 文件数超过阈值时，展开态内是否已二次展开全部剩余文件
 	Undoing            bool
 	HoverPath          string
 	HoverSince         time.Time

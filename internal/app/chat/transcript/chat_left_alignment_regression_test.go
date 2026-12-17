@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -283,13 +284,15 @@ func TestTranscriptLeftAlignmentCleanCardsAndToolRowHover(t *testing.T) {
 		t.Fatalf("底部操作栏复制图标左缘应与正文左缘齐平：copyIconLeft=%d colLeft=%d copyRect=%+v", copyIconLeft, colLeft, copyRect)
 	}
 
-	// 6. 验证底部文件交付卡外框左缘对齐正文、右缘与 shell 卡片对齐、且头部 FileDiff 图标与下方文件名左缘齐平。
+	// 6. 验证底部文件交付卡外框左缘对齐正文、右缘与 shell 卡片对齐；点击顶栏展开后标题文字与下方文件名左缘齐平。
 	delivTitleRect, okDT := tt.Find(m.DeliveryCardTitle(1))
-	delivFileRect, okDF := tt.Find("fibonacci.py")
-	if !okDT || !okDF {
-		t.Fatalf("未找到文件交付卡标题或文件行：title=%v file=%v texts=%q", okDT, okDF, tt.Texts())
+	if !okDT {
+		t.Fatalf("未找到文件交付卡标题：texts=%q", tt.Texts())
 	}
-	delivCardLeft := firstNonBgX(img, pLight.Shell, colLeft-20, int(delivTitleRect.X)-10, int(delivTitleRect.Y), int(delivTitleRect.Y+delivTitleRect.H), 4)
+	if slices.Contains(tt.Texts(), "fibonacci.py") {
+		t.Fatalf("交付卡默认应收起为单行摘要栏，不应在展开前显示文件行，texts=%q", tt.Texts())
+	}
+	delivCardLeft := firstNonBgX(img, pLight.Shell, colLeft-20, int(delivTitleRect.X)-2, int(delivTitleRect.Y), int(delivTitleRect.Y+delivTitleRect.H), 4)
 	if math.Abs(float64(delivCardLeft-colLeft)) > 1.5 {
 		t.Fatalf("文件交付卡左外框应与正文左缘齐平：delivCardLeft=%d colLeft=%d", delivCardLeft, colLeft)
 	}
@@ -298,10 +301,22 @@ func TestTranscriptLeftAlignmentCleanCardsAndToolRowHover(t *testing.T) {
 	if math.Abs(float64(shellCardRight-delivCardRight)) > 2 {
 		t.Fatalf("多条工具展开的 shell 卡片右外框应与交付卡右外框等宽齐平：shellRight=%d delivRight=%d", shellCardRight, delivCardRight)
 	}
-	hdrIconLeft := firstNonBgX(img, pLight.Shell, delivCardLeft+3, int(delivTitleRect.X)-2, int(delivTitleRect.Y)+2, int(delivTitleRect.Y+delivTitleRect.H)-2, 20)
-	fileTextLeft := firstNonBgX(img, pLight.Shell, delivCardLeft+3, int(delivFileRect.X)+12, int(delivFileRect.Y)+2, int(delivFileRect.Y+delivFileRect.H)-2, 20)
-	if math.Abs(float64(hdrIconLeft-fileTextLeft)) > 2 {
-		t.Fatalf("交付卡头部图标与下方文件名左缘应齐平：hdrIconLeft=%d fileTextLeft=%d", hdrIconLeft, fileTextLeft)
+	if err := tt.Click(m.DeliveryCardTitle(1)); err != nil {
+		t.Fatalf("点击交付卡顶栏展开失败：%v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(360 * time.Millisecond)
+	tt.Frame()
+	delivTitleRect, okDT = tt.Find(m.DeliveryCardTitle(1))
+	delivFileRect, okDF := tt.Find("fibonacci.py")
+	if !okDT || !okDF {
+		t.Fatalf("展开交付卡后应同时找到标题与文件行：title=%v file=%v texts=%q", okDT, okDF, tt.Texts())
+	}
+	expandedImg := tt.Image()
+	hdrTextLeft := firstNonBgX(expandedImg, pLight.Shell, delivCardLeft+3, int(delivTitleRect.X)+12, int(delivTitleRect.Y)+2, int(delivTitleRect.Y+delivTitleRect.H)-2, 20)
+	fileTextLeft := firstNonBgX(expandedImg, pLight.Shell, delivCardLeft+3, int(delivFileRect.X)+12, int(delivFileRect.Y)+2, int(delivFileRect.Y+delivFileRect.H)-2, 20)
+	if math.Abs(float64(hdrTextLeft-fileTextLeft)) > 2 {
+		t.Fatalf("交付卡顶栏标题与下方文件名左缘应齐平：hdrTextLeft=%d fileTextLeft=%d", hdrTextLeft, fileTextLeft)
 	}
 
 	// 7. 悬停工具子行：核验悬停高亮底色左缘与正文/胶囊外框（colLeft）齐平且完整显示。

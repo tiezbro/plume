@@ -16,6 +16,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/filechanges"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -119,6 +120,12 @@ func TestT1DeliveryPopoverRefreshesMountedDiffOnThemeFlip(t *testing.T) {
 		})
 	}, 720, 480)
 	defer tt.Close()
+	tt.Frame()
+
+	// 交付卡默认收起，先点击顶栏展开后再悬停文件行。
+	if err := tt.Click(locales.In("").DeliveryCardTitle(1)); err != nil {
+		t.Fatalf("展开交付卡失败：%v", err)
+	}
 	tt.Frame()
 
 	rowRect, ok := tt.Find("README.md")

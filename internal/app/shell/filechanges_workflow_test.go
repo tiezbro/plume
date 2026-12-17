@@ -128,8 +128,15 @@ func TestDeliveryCardRenderAndReviewPanelOpen(t *testing.T) {
 	if !h.tester.HasText("已修改 1 个文件") {
 		t.Fatalf("轮末应渲染文件交付卡标题，当前画面文本：%q", h.tester.Texts())
 	}
+	if h.tester.HasText("app.toml") {
+		t.Fatalf("文件交付卡默认应收起为单行摘要栏，当前画面文本：%q", h.tester.Texts())
+	}
+	if err := h.tester.Click("已修改 1 个文件"); err != nil {
+		t.Fatalf("点击交付卡顶栏展开失败: %v", err)
+	}
+	h.settle()
 	if !h.tester.HasText("app.toml") {
-		t.Fatalf("文件交付卡应展示修改后的文件名 app.toml，当前画面文本：%q", h.tester.Texts())
+		t.Fatalf("点击顶栏展开后应展示修改后的文件名 app.toml，当前画面文本：%q", h.tester.Texts())
 	}
 
 	// 点击交付卡「审核」打开隐藏的 PanelReview 面板。
@@ -305,7 +312,8 @@ func TestDeliveryCardVisualParityWithElectron(t *testing.T) {
 	h.settle()
 	saveTopbarCropPNG(t, outDir, "01_light_collapsed", h.tester.Image())
 
-	// 1. 顶栏按钮顺序：全部可撤时先「撤销」再「审核」。
+	// 1. 默认收起态：顶栏按钮顺序（先「撤销」再「审核」），且不渲染文件行与旧展开底栏。
+	m := locales.In("zh")
 	undoRect, okUndo := h.tester.Find("撤销")
 	reviewRect, okReview := h.tester.Find("审核")
 	if !okUndo || !okReview {
@@ -314,8 +322,21 @@ func TestDeliveryCardVisualParityWithElectron(t *testing.T) {
 	if !(undoRect.X < reviewRect.X) {
 		t.Fatalf("「撤销」应在「审核」左侧，undo=%+v review=%+v", undoRect, reviewRect)
 	}
+	if h.tester.HasText("app.toml") || h.tester.HasText(m.DeliveryShowMoreFiles(1)) {
+		t.Fatalf("交付卡默认应收起为单行摘要栏且不露出二级展开栏，画面=%q", h.tester.Texts())
+	}
 
-	// 2. 文件行排版：目录前缀 cfg/ 在文件名 app.toml 左侧且同一行，无 M/A/D 字母徽标。
+	// 2. 点击顶栏标题展开全部 4 个文件，并移开指针避免停留触发悬停 Diff 弹层。
+	if err := h.tester.Click(m.DeliveryCardTitle(4)); err != nil {
+		t.Fatalf("点击交付卡顶栏展开失败：%v", err)
+	}
+	h.tester.MoveTo(ui.Point{X: 2, Y: 2})
+	h.settle()
+	if !h.tester.HasText("icons.go") {
+		t.Fatalf("点击顶栏展开后应一次性露出全部 4 个文件含 icons.go，画面=%q", h.tester.Texts())
+	}
+
+	// 3. 文件行排版：目录前缀 cfg/ 在文件名 app.toml 左侧且同一行，无 M/A/D 字母徽标。
 	dirRect, okDir := h.tester.Find("cfg/")
 	nameRect, okName := h.tester.Find("app.toml")
 	if !okDir || !okName {
@@ -328,17 +349,6 @@ func TestDeliveryCardVisualParityWithElectron(t *testing.T) {
 		if slices.Contains(h.tester.Texts(), badge) {
 			t.Fatalf("文件行不应渲染多余的 %s 状态字母徽标，画面=%q", badge, h.tester.Texts())
 		}
-	}
-
-	// 3. 展开其余 1 个文件并移开指针避免停留触发悬停 Diff 弹层，随后切深色主题渲染验证。
-	m := locales.In("zh")
-	if err := h.tester.Click(m.DeliveryShowMoreFiles(1)); err != nil {
-		t.Fatalf("点击展开其余文件失败：%v", err)
-	}
-	h.tester.MoveTo(ui.Point{X: 2, Y: 2})
-	h.settle()
-	if !h.tester.HasText("icons.go") {
-		t.Fatalf("展开后应露出第 4 个文件 icons.go，画面=%q", h.tester.Texts())
 	}
 	saveTopbarCropPNG(t, outDir, "02_light_expanded", h.tester.Image())
 

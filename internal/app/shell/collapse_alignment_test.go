@@ -147,8 +147,8 @@ func TestDeliveryCardExpandFooterSmoothCollapseAndInertOnClose(t *testing.T) {
 	h.app.Sessions = []session.Summary{sess}
 
 	mgr := h.app.AgentRuntime.Workflow.FileChanges
-	toolCalls := make([]*state.ToolCallEntry, 0, 5)
-	for i := 1; i <= 5; i++ {
+	toolCalls := make([]*state.ToolCallEntry, 0, 7)
+	for i := 1; i <= 7; i++ {
 		relPath := fmt.Sprintf("pkg/file%d.go", i)
 		absPath := filepath.Join(cwd, relPath)
 		if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
@@ -176,21 +176,21 @@ func TestDeliveryCardExpandFooterSmoothCollapseAndInertOnClose(t *testing.T) {
 	view := &state.SessionView{
 		Id: sess.ID,
 		Messages: []*state.ChatMessage{
-			{Id: 1, Seq: 0, Mine: true, Text: "修改五个文件", Done: true},
+			{Id: 1, Seq: 0, Mine: true, Text: "修改七个文件", Done: true},
 			{Id: 2, Seq: 1, Done: true, ToolCalls: toolCalls},
-			{Id: 3, Seq: 2, Text: "已修改 5 个文件。", Done: true},
+			{Id: 3, Seq: 2, Text: "已修改 7 个文件。", Done: true},
 		},
 	}
 	h.app.Views[sess.ID] = view
 	h.app.CurrentID = sess.ID
 	h.notifyAll()
 	h.settle()
-	h.applyUntil("等待 5 文件交付卡异步摘要加载", func() bool {
+	h.applyUntil("等待 7 文件交付卡异步摘要加载", func() bool {
 		if h.app.AgentRuntime.Workflow.Delivery == nil {
 			return false
 		}
 		for _, e := range h.app.AgentRuntime.Workflow.Delivery.Entries {
-			if e != nil && len(e.Summary.Files) == 5 && e.PendingSig == "" {
+			if e != nil && len(e.Summary.Files) == 7 && e.PendingSig == "" {
 				return true
 			}
 		}
@@ -199,61 +199,187 @@ func TestDeliveryCardExpandFooterSmoothCollapseAndInertOnClose(t *testing.T) {
 	h.settle()
 
 	m := locales.In("zh")
+	titleText := m.DeliveryCardTitle(7)
 	expandText := m.DeliveryShowMoreFiles(2)
 	collapseText := m.DeliveryCollapseFiles()
-	footClosed, ok := h.tester.Find(expandText)
+	titleRect, ok := h.tester.Find(titleText)
 	if !ok {
-		t.Fatalf("找不到交付卡底部展开按钮 %q，画面=%q", expandText, h.tester.Texts())
+		t.Fatalf("找不到交付卡顶栏标题 %q，画面=%q", titleText, h.tester.Texts())
 	}
-	if h.tester.HasText("file5.go") {
-		t.Fatal("折叠态不应显示第 5 个文件")
+	if h.tester.HasText(expandText) {
+		t.Fatalf("默认收起态不应渲染二级展开栏，画面=%q", h.tester.Texts())
+	}
+	if h.tester.HasText("file1.go") || h.tester.HasText("file7.go") {
+		t.Fatal("默认收起态不应显示任何文件行")
 	}
 
-	// 展开：55ms 时底部按钮处于平滑下移中段，355ms 后落定且露出第 5 个文件。
-	if err := h.tester.Click(expandText); err != nil {
-		t.Fatalf("点击展开更多文件失败: %v", err)
+	// 沿卡片左边框向下扫描实绘底缘，验证整块文件列表的平滑高度展开与回落。
+	measureCardBottom := func() int {
+		img := h.tester.Image()
+		b := img.Bounds()
+		bg := img.RGBAAt(max(0, int(titleRect.X)-24), int(titleRect.Y+titleRect.H/2))
+		diffPx := func(x, y int) bool {
+			px := img.RGBAAt(x, y)
+			dr := int(px.R) - int(bg.R)
+			dg := int(px.G) - int(bg.G)
+			db := int(px.B) - int(bg.B)
+			if dr < 0 {
+				dr = -dr
+			}
+			if dg < 0 {
+				dg = -dg
+			}
+			if db < 0 {
+				db = -db
+			}
+			return max(dr, max(dg, db)) > 4
+		}
+		borderX := -1
+		scanY := int(titleRect.Y + titleRect.H/2)
+		for x := max(b.Min.X, int(titleRect.X)-24); x < int(titleRect.X); x++ {
+			if diffPx(x, scanY) {
+				borderX = x
+				break
+			}
+		}
+		if borderX < 0 {
+			return -1
+		}
+		bottomY := scanY
+		for y := scanY; y < b.Max.Y-2; y++ {
+			if diffPx(borderX, y) || diffPx(borderX+1, y) {
+				bottomY = y
+			} else if y > bottomY+8 {
+				break
+			}
+		}
+		return bottomY
 	}
+	bottomClosed := measureCardBottom()
+	if bottomClosed <= 0 {
+		t.Fatalf("无法定位收起态交付卡左边框，titleRect=%+v", titleRect)
+	}
+
+	// 1. 第一级展开：点击顶栏标题后 55ms 处于平滑展开中段，355ms 后露出前 5 个文件与「展开其余 2 个文件」。
+	if err := h.tester.Click(titleText); err != nil {
+		t.Fatalf("点击交付卡顶栏展开失败: %v", err)
+	}
+	h.tester.MoveTo(ui.Point{X: 2, Y: 2})
+	h.tester.Advance(55 * time.Millisecond)
+	h.tester.Frame()
+	bottomMid := measureCardBottom()
+	h.tester.Advance(300 * time.Millisecond)
+	h.tester.Frame()
+	bottomOpen5 := measureCardBottom()
+	if !(bottomMid > bottomClosed+4 && bottomMid < bottomOpen5-4) {
+		t.Fatalf("一级展开 55ms 时交付卡底缘应平滑下移：closed=%d mid=%d open5=%d", bottomClosed, bottomMid, bottomOpen5)
+	}
+	if !h.tester.HasText("file1.go") || !h.tester.HasText("file5.go") {
+		t.Fatalf("一级展开落定后应显示前 5 个文件，画面=%q", h.tester.Texts())
+	}
+	if h.tester.HasText("file6.go") || h.tester.HasText("file7.go") {
+		t.Fatalf("超过 5 个文件时一级展开默认应折叠第 6/7 个文件，画面=%q", h.tester.Texts())
+	}
+	footClosed, ok := h.tester.Find(expandText)
+	if !ok {
+		t.Fatalf("找不到二级展开按钮 %q，画面=%q", expandText, h.tester.Texts())
+	}
+
+	// 2. 第二级展开与收起：点击「展开其余 2 个文件」平滑下移并露出 file7.go；收起途中 IgnoreInput 生效。
+	if err := h.tester.Click(expandText); err != nil {
+		t.Fatalf("点击展开其余文件失败: %v", err)
+	}
+	h.tester.MoveTo(ui.Point{X: 2, Y: 2})
 	h.tester.Advance(55 * time.Millisecond)
 	h.tester.Frame()
 	footMid, ok := h.tester.Find(collapseText)
 	if !ok {
-		t.Fatalf("展开中找不到底部按钮 %q", collapseText)
+		t.Fatalf("二级展开中找不到底部按钮 %q", collapseText)
 	}
 	h.tester.Advance(300 * time.Millisecond)
 	h.tester.Frame()
 	footOpen, ok := h.tester.Find(collapseText)
 	if !ok {
-		t.Fatalf("展开落定找不到底部按钮 %q", collapseText)
+		t.Fatalf("二级展开落定找不到底部按钮 %q", collapseText)
 	}
 	if !(footMid.Y > footClosed.Y+2 && footMid.Y < footOpen.Y-2) {
-		t.Fatalf("展开 55ms 时底部按钮应平滑下移：closed=%.1f mid=%.1f open=%.1f", footClosed.Y, footMid.Y, footOpen.Y)
+		t.Fatalf("二级展开 55ms 时底部按钮应平滑下移：closed=%.1f mid=%.1f open=%.1f", footClosed.Y, footMid.Y, footOpen.Y)
 	}
-	if !h.tester.HasText("file5.go") {
-		t.Fatal("展开落定后应显示 file5.go")
+	if !h.tester.HasText("file7.go") {
+		t.Fatal("二级展开落定后应显示 file7.go")
 	}
 
-	// 收起：55ms 时 file5.go 仍在平滑收缩中，且点击不触发打开审核面板（IgnoreInput 生效）。
 	if err := h.tester.Click(collapseText); err != nil {
-		t.Fatalf("点击收起更多文件失败: %v", err)
+		t.Fatalf("点击二级收起失败: %v", err)
+	}
+	h.tester.Advance(55 * time.Millisecond)
+	h.tester.Frame()
+	if !h.tester.HasText("file7.go") {
+		t.Fatal("二级收起 55ms 途中多余文件不应瞬间消失")
+	}
+	_ = h.tester.Click("file7.go")
+	h.tester.Frame()
+	if h.app.panelCtrl.IsPanelOpen() {
+		t.Fatal("二级收起动画途中多余文件行不应接收点击并打开审核面板")
+	}
+	h.tester.Advance(300 * time.Millisecond)
+	h.tester.Frame()
+	if h.tester.HasText("file7.go") {
+		t.Fatal("二级收起 355ms 后多余文件应彻底卸载")
+	}
+	footFinal, _ := h.tester.Find(expandText)
+	if math.Abs(float64(footFinal.Y-footClosed.Y)) > 1 {
+		t.Fatalf("二级收起落定后底部按钮应回到前 5 行下方：got=%.1f want=%.1f", footFinal.Y, footClosed.Y)
+	}
+
+	// 3. 第一级收起：再次点击顶栏标题，55ms 时 file5.go 仍在平滑收缩中且点击不打开审核面板（IgnoreInput 生效）。
+	if err := h.tester.Click(titleText); err != nil {
+		t.Fatalf("点击交付卡顶栏收起失败: %v", err)
 	}
 	h.tester.Advance(55 * time.Millisecond)
 	h.tester.Frame()
 	if !h.tester.HasText("file5.go") {
-		t.Fatal("收起 55ms 途中多余文件不应瞬间消失")
+		t.Fatal("一级收起 55ms 途中文件列表不应瞬间消失")
 	}
 	_ = h.tester.Click("file5.go")
 	h.tester.Frame()
 	if h.app.panelCtrl.IsPanelOpen() {
-		t.Fatal("收起动画途中多余文件行不应接收点击并打开审核面板")
+		t.Fatal("一级收起动画途中文件行不应接收点击并打开审核面板")
 	}
 	h.tester.Advance(300 * time.Millisecond)
 	h.tester.Frame()
-	if h.tester.HasText("file5.go") {
-		t.Fatal("收起 355ms 后多余文件应彻底卸载")
+	if h.tester.HasText("file1.go") || h.tester.HasText("file5.go") {
+		t.Fatal("一级收起 355ms 后全部文件应彻底卸载")
 	}
-	footFinal, _ := h.tester.Find(expandText)
-	if math.Abs(float64(footFinal.Y-footClosed.Y)) > 1 {
-		t.Fatalf("收起落定后底部按钮应回到初始纵坐标：got=%.1f want=%.1f", footFinal.Y, footClosed.Y)
+	bottomFinal := measureCardBottom()
+	if math.Abs(float64(bottomFinal-bottomClosed)) > 2 {
+		t.Fatalf("一级收起落定后卡片底缘应回到初始单行高度：got=%d want=%d", bottomFinal, bottomClosed)
+	}
+
+	// 4. ReduceMotion=on 时点击顶栏与二级展开均单帧瞬开与单帧瞬收。
+	h.app.Prefs.ReduceMotion = "on"
+	h.notifyAll()
+	h.tester.Frame()
+	if err := h.tester.Click(titleText); err != nil {
+		t.Fatalf("ReduceMotion 下一级展开失败: %v", err)
+	}
+	h.tester.Frame()
+	if !h.tester.HasText("file5.go") || h.tester.HasText("file7.go") {
+		t.Fatal("ReduceMotion=on 时点击顶栏应单帧直呈前 5 个文件")
+	}
+	if err := h.tester.Click(expandText); err != nil {
+		t.Fatalf("ReduceMotion 下二级展开失败: %v", err)
+	}
+	h.tester.Frame()
+	if !h.tester.HasText("file7.go") {
+		t.Fatal("ReduceMotion=on 时点击二级展开应单帧直呈全部 7 个文件")
+	}
+	if err := h.tester.Click(titleText); err != nil {
+		t.Fatalf("ReduceMotion 下一级收起失败: %v", err)
+	}
+	h.tester.Frame()
+	if h.tester.HasText("file1.go") || h.tester.HasText("file7.go") {
+		t.Fatal("ReduceMotion=on 时再次点击顶栏应单帧收起全部文件")
 	}
 }
 

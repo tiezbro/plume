@@ -124,10 +124,43 @@ func TestDeliveryCardVisualParityPopoverAndZeroFileSuppression(t *testing.T) {
 	saveDeliveryTestPNG(t, outDir, "01_light_collapsed", tt)
 
 	m := locales.In("")
+	titleText := m.DeliveryCardTitle(4)
 	undoRect, okUndo := tt.Find(m.DeliveryUndoButton())
 	reviewRect, okReview := tt.Find(m.DeliveryReviewButton())
 	if !okUndo || !okReview || !(undoRect.X < reviewRect.X) {
 		t.Fatalf("顶栏应先「撤销」再「审核」，undo=%+v(%v) review=%+v(%v) texts=%q", undoRect, okUndo, reviewRect, okReview, tt.Texts())
+	}
+	if tt.HasText("README.md") || tt.HasText("icons.go") {
+		t.Fatalf("交付卡默认应收起为单行摘要栏，不应直接展示文件行，texts=%q", tt.Texts())
+	}
+	if tt.HasText(m.DeliveryShowMoreFiles(1)) {
+		t.Fatalf("默认收起态不应渲染底部展开栏，texts=%q", tt.Texts())
+	}
+	toggleAcc, okToggle := tt.AccessByRole(ui.RoleButton, titleText)
+	if !okToggle || toggleAcc.Expanded {
+		t.Fatalf("默认收起态顶栏折叠按钮应暴露 Expanded=false，ok=%v acc=%+v", okToggle, toggleAcc)
+	}
+
+	// 点击顶栏标题展开全部 4 个文件（无底部“展开其余”栏）。
+	if err := tt.Click(titleText); err != nil {
+		t.Fatalf("点击交付卡顶栏展开失败：%v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	saveDeliveryTestPNG(t, outDir, "02_light_expanded", tt)
+
+	toggleAcc, okToggle = tt.AccessByRole(ui.RoleButton, titleText)
+	if !okToggle || !toggleAcc.Expanded {
+		t.Fatalf("展开态顶栏折叠按钮应暴露 Expanded=true，ok=%v acc=%+v", okToggle, toggleAcc)
+	}
+	for _, wantName := range []string{"README.md", "app.toml", "delivery.go", "icons.go"} {
+		if !tt.HasText(wantName) {
+			t.Fatalf("点击顶栏展开后应一次性露出全部文件 %q，texts=%q", wantName, tt.Texts())
+		}
+	}
+	if tt.HasText(m.DeliveryShowMoreFiles(1)) || tt.HasText(m.DeliveryCollapseFiles()) {
+		t.Fatalf("文件数 ≤ 5 时展开态不应渲染底部展开/收起栏，texts=%q", tt.Texts())
 	}
 	for _, badge := range []string{"M", "A", "D"} {
 		if slices.Contains(tt.Texts(), badge) {
@@ -146,7 +179,7 @@ func TestDeliveryCardVisualParityPopoverAndZeroFileSuppression(t *testing.T) {
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-	saveDeliveryTestPNG(t, outDir, "02_light_hover_popover", tt)
+	saveDeliveryTestPNG(t, outDir, "03_light_hover_popover", tt)
 	entry := a.AgentRuntime.Workflow.Delivery.Entry(view.UiKey() + ":delivery-t1-3")
 	if entry.PreviewPath == "" {
 		t.Fatalf("悬停 750ms 后应弹出 Diff 预览弹层")
@@ -181,18 +214,10 @@ func TestDeliveryCardVisualParityPopoverAndZeroFileSuppression(t *testing.T) {
 	if previewOpenedPath != wantReadme {
 		t.Fatalf("原生右键菜单打开文件回调路径不符：got=%q want=%q", previewOpenedPath, wantReadme)
 	}
-	// 移走鼠标避免挡住后续展开按钮点击。
+	// 移走鼠标并切深色主题。
 	tt.MoveTo(ui.Point{X: 2, Y: 2})
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-
-	// 展开更多文件 + 切深色主题。
-	if err := tt.Click(m.DeliveryShowMoreFiles(1)); err != nil {
-		t.Fatalf("点击展开其余文件失败：%v", err)
-	}
-	tt.Advance(400 * time.Millisecond)
-	tt.Frame()
-	saveDeliveryTestPNG(t, outDir, "03_light_expanded", tt)
 
 	darkSig.Set(true)
 	tt.SetDark(true)
@@ -201,6 +226,18 @@ func TestDeliveryCardVisualParityPopoverAndZeroFileSuppression(t *testing.T) {
 	tt.Frame()
 	saveDeliveryTestPNG(t, outDir, "04_dark_expanded", tt)
 
+	// 再次点击顶栏应整块收起为单行摘要栏。
+	if err := tt.Click(titleText); err != nil {
+		t.Fatalf("再次点击顶栏收起失败：%v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	saveDeliveryTestPNG(t, outDir, "05_dark_collapsed", tt)
+	if entry.Expanded || tt.HasText("README.md") || tt.HasText("icons.go") {
+		t.Fatalf("再次点击顶栏后应收起并卸载全部文件行，expanded=%v texts=%q", entry.Expanded, tt.Texts())
+	}
+
 	// 外部修改文件导致部分文件不可撤时，隐藏顶栏「撤销」按钮，保留「审核」。
 	if err := os.WriteFile(firstPath, []byte("mode = 'external'\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -208,7 +245,7 @@ func TestDeliveryCardVisualParityPopoverAndZeroFileSuppression(t *testing.T) {
 	a.AgentRuntime.Workflow.Delivery.Bump()
 	a.Signals.Notify(kit.DomainChat)
 	tt.Frame()
-	saveDeliveryTestPNG(t, outDir, "05_dark_no_undo", tt)
+	saveDeliveryTestPNG(t, outDir, "06_dark_no_undo", tt)
 	if tt.HasText(m.DeliveryUndoButton()) {
 		t.Fatalf("存在不可撤销文件时顶栏应隐藏「撤销」，texts=%q", tt.Texts())
 	}
@@ -240,6 +277,153 @@ func TestDeliveryCardVisualParityPopoverAndZeroFileSuppression(t *testing.T) {
 		t.Fatalf("零净文件变更但带警告时不应渲染交付卡，texts=%q", ttWarn.Texts())
 	}
 	assertCleanReactive(t, ttWarn)
+}
+
+func TestDeliveryCardMoreThanFiveFilesTwoLevelCollapse(t *testing.T) {
+	outDir := strings.TrimSpace(os.Getenv("PLUME_DELIVERY_VISUAL_DIR"))
+	dataDir := t.TempDir()
+	ws := t.TempDir()
+	mgr := filechanges.NewManager(dataDir)
+
+	rels := []string{
+		"pkg/file1.go", "pkg/file2.go", "pkg/file3.go", "pkg/file4.go",
+		"pkg/file5.go", "pkg/file6.go", "pkg/file7.go",
+	}
+	var toolCalls []*state.ToolCallEntry
+	for _, relPath := range rels {
+		abs := filepath.Join(ws, relPath)
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte("package pkg\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rel, bPtr, bStat, warn, err := mgr.CaptureBeforeToolWrite(abs, dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := "package pkg\n// edited\n"
+		if err := os.WriteFile(abs, []byte(after), 0o644); err != nil {
+			rel()
+			t.Fatal(err)
+		}
+		ref := mgr.RecordAfterToolWrite("sess-7files", ws, abs, bPtr, bStat, after, warn)
+		rel()
+		toolCalls = append(toolCalls, &state.ToolCallEntry{Id: relPath, Name: "write", Done: true, Changes: ref})
+	}
+
+	view := &state.SessionView{
+		Id: "sess-7files",
+		Messages: []*state.ChatMessage{
+			{Id: 1, Seq: 0, Mine: true, Text: "修改 7 个文件", Done: true},
+			{Id: 2, Seq: 1, Done: true, ToolCalls: toolCalls},
+			{Id: 3, Seq: 2, Text: "已完成。", Done: true},
+		},
+	}
+	a := &state.App{
+		DataDir:   dataDir,
+		CurrentID: "sess-7files",
+		Views:     map[string]*state.SessionView{"sess-7files": view},
+		RT:        &state.Runtime{},
+	}
+	a.AgentRuntime.Workflow.FileChanges = mgr
+	a.AgentRuntime.Workflow.EnsureInit()
+	a.Sessions = []session.Summary{{ID: "sess-7files", CWD: ws}}
+
+	host := &Host{OpenReviewPanel: func(string, string, string, string, string, filechanges.Summary) {}}
+	tt := ui.NewTester(func() {
+		p := kit.PlumePalette(true, theme.AccentBlue, 0)
+		theme.With(p, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell), s.Padding(40, 28, 24, 28)).Children(func() {
+				BuildDeliveryCard(a, host, view, "delivery-7", view.Messages[1:])
+			})
+		})
+	}, 720, 480)
+	tt.Frame()
+
+	m := locales.In("")
+	titleText := m.DeliveryCardTitle(7)
+	showMoreText := m.DeliveryShowMoreFiles(2)
+	collapseText := m.DeliveryCollapseFiles()
+
+	// 1. 默认单行收起态：不露出任何文件，也不露出二级展开栏。
+	if !tt.HasText(titleText) {
+		t.Fatalf("应渲染顶栏标题 %q，texts=%q", titleText, tt.Texts())
+	}
+	if tt.HasText("file1.go") || tt.HasText(showMoreText) {
+		t.Fatalf("默认单行收起态不应渲染文件行或二级展开栏，texts=%q", tt.Texts())
+	}
+
+	// 2. 点击顶栏：展开列表但默认仅展示前 5 行 + 底部「展开其余 2 个文件」。
+	if err := tt.Click(titleText); err != nil {
+		t.Fatalf("点击顶栏展开失败：%v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	saveDeliveryTestPNG(t, outDir, "07_dark_7files_first5", tt)
+
+	for _, want := range []string{"file1.go", "file2.go", "file3.go", "file4.go", "file5.go", showMoreText} {
+		if !tt.HasText(want) {
+			t.Fatalf("展开 7 文件交付卡后应显示 %q，texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("file6.go") || tt.HasText("file7.go") {
+		t.Fatalf("超过 5 个文件时首次展开应折叠第 6/7 个文件，texts=%q", tt.Texts())
+	}
+	// 真渲染像素防回归：局部 theme.With(dark) 懒挂载展开后，文件名应沿用深色 Ink 高亮前景而非脱出作用域变黑。
+	f1Rect, okF1 := tt.Find("file1.go")
+	if !okF1 {
+		t.Fatalf("找不到 file1.go 坐标，texts=%q", tt.Texts())
+	}
+	img7 := tt.Image()
+	peakLuma := 0.0
+	for y := int(f1Rect.Y); y < int(f1Rect.Y+f1Rect.H); y++ {
+		for x := int(f1Rect.X); x < int(f1Rect.X+f1Rect.W); x++ {
+			c := img7.RGBAAt(x, y)
+			luma := 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
+			if luma > peakLuma {
+				peakLuma = luma
+			}
+		}
+	}
+	if peakLuma < 150 {
+		t.Fatalf("深色局部主题下懒挂载文件行 file1.go 前景应明亮可读，peakLuma=%.1f rect=%+v", peakLuma, f1Rect)
+	}
+
+	// 3. 点击底部「展开其余 2 个文件」：露出第 6、7 行，按钮切换为「收起文件列表」。
+	if err := tt.Click(showMoreText); err != nil {
+		t.Fatalf("点击二级展开失败：%v", err)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	saveDeliveryTestPNG(t, outDir, "08_dark_7files_all7", tt)
+
+	if !tt.HasText("file6.go") || !tt.HasText("file7.go") || !tt.HasText(collapseText) {
+		t.Fatalf("点击二级展开后应露出全部 7 个文件及收起按钮，texts=%q", tt.Texts())
+	}
+
+	// 4. 点击底部「收起文件列表」回到前 5 行。
+	if err := tt.Click(collapseText); err != nil {
+		t.Fatalf("点击二级收起失败：%v", err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("file6.go") || !tt.HasText("file5.go") || !tt.HasText(showMoreText) {
+		t.Fatalf("点击二级收起后应回到前 5 行与展开按钮，texts=%q", tt.Texts())
+	}
+
+	// 5. 再次点击顶栏整张卡片收起回单行。
+	if err := tt.Click(titleText); err != nil {
+		t.Fatalf("点击顶栏整卡收起失败：%v", err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("file1.go") || tt.HasText(showMoreText) {
+		t.Fatalf("点击顶栏后应整卡收起为单行摘要栏，texts=%q", tt.Texts())
+	}
+	assertCleanReactive(t, tt)
 }
 
 func TestSpliceAgentStatusGroupsPlacesCapsuleBeforeItemTailAndFooter(t *testing.T) {

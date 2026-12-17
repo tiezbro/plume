@@ -23,7 +23,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-const deliveryDefaultRows = 3
+const deliveryDefaultRows = 5
 
 type deliveryRenderKey struct {
 	sig        string
@@ -33,7 +33,8 @@ type deliveryRenderKey struct {
 	undoCount  int
 }
 
-// BuildDeliveryCard 在最末已结算回合底部渲染「文件交付卡」（样式与交互对齐旧版 plume.delivery）。
+// BuildDeliveryCard 在最末已结算回合底部渲染「文件交付卡」，默认收起为单行摘要栏，
+// 点击顶栏平滑展开/收起列表；文件超过 5 个时列表内默认展示前 5 行并提供二级展开。
 func BuildDeliveryCard(a *state.App, h *Host, view *state.SessionView, turnKey string, turnMsgs []*state.ChatMessage) {
 	host := h.orEmpty()
 	if a == nil || view == nil || len(turnMsgs) == 0 {
@@ -171,7 +172,24 @@ func buildDeliveryCardContent(a *state.App, host *Host, view *state.SessionView,
 	}
 
 	expandedSig := ui.NewSignal(entry.Expanded)
+	showAllSig := ui.NewSignal(entry.ShowAll)
 	diffCacheKey := ""
+	popoutPane := ctx.windowPopoutPane()
+	var bodyShown ui.Reader[float32]
+
+	onToggle := func() {
+		ctrl.clear()
+		next := !expandedSig.Peek()
+		shrinking := float32(0)
+		if !next && bodyShown != nil {
+			shrinking = bodyShown.Peek()
+		}
+		if view != nil {
+			ctx.holdTranscript(popoutPane, view, ui.Current().Now(), shrinking)
+		}
+		entry.Expanded = next
+		expandedSig.Set(next)
+	}
 
 	ui.Column().Key("delivery-card-"+cacheKey).Style(
 		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
@@ -179,21 +197,27 @@ func buildDeliveryCardContent(a *state.App, host *Host, view *state.SessionView,
 			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card.Alpha(0.30)), s.BorderColor(cur.Line))
 		}),
 	).Children(func() {
-		buildDeliveryHeader(ctx, sum, allCanUndo, undoableIDs)
+		buildDeliveryHeader(ctx, sum, allCanUndo, undoableIDs, expandedSig, onToggle)
 
-		ui.Column().Style(s.Width(s.Fill), s.Padding(3)).Children(func() {
-			baseCount := min(len(sum.Files), deliveryDefaultRows)
-			for idx, item := range sum.Files[:baseCount] {
-				buildDeliveryFileRow(ctx, idx, item)
-			}
-			if len(sum.Files) > deliveryDefaultRows {
-				extraShown := anim.PlumeCollapseDynamic("delivery-extra-"+cacheKey, expandedSig, ctx.readRed, func() {
-					for idx, item := range sum.Files[deliveryDefaultRows:] {
-						buildDeliveryFileRow(ctx, deliveryDefaultRows+idx, item)
-					}
-				})
-				buildDeliveryExpandFooter(ctx, expandedSig, len(sum.Files)-deliveryDefaultRows, extraShown)
-			}
+		bodyShown = anim.PlumeCollapseDynamic("delivery-body-"+cacheKey, expandedSig, ctx.readRed, func() {
+			// 分割线放在折叠列表顶缘，确保默认收起态呈现干净的单行摘要卡片且展开时随内容平滑露出。
+			ui.Column().Key("delivery-list-"+cacheKey).Style(
+				s.Width(s.Fill), s.Padding(3), s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(palLineSoft(pal)),
+			).Children(func() {
+				baseCount := min(len(sum.Files), deliveryDefaultRows)
+				for idx, item := range sum.Files[:baseCount] {
+					buildDeliveryFileRow(ctx, idx, item)
+				}
+				if len(sum.Files) > deliveryDefaultRows {
+					extraShown := anim.PlumeCollapseDynamic("delivery-extra-"+cacheKey, showAllSig, ctx.readRed, func() {
+						for idx, item := range sum.Files[deliveryDefaultRows:] {
+							buildDeliveryFileRow(ctx, deliveryDefaultRows+idx, item)
+						}
+					})
+					buildDeliveryExpandFooter(ctx, showAllSig, len(sum.Files)-deliveryDefaultRows, extraShown)
+				}
+			})
 		})
 	})
 
@@ -210,7 +234,14 @@ func buildDeliveryCardContent(a *state.App, host *Host, view *state.SessionView,
 	})
 }
 
-func buildDeliveryHeader(ctx *deliveryCardCtx, sum filechanges.Summary, allCanUndo bool, undoableIDs []string) {
+func buildDeliveryHeader(
+	ctx *deliveryCardCtx,
+	sum filechanges.Summary,
+	allCanUndo bool,
+	undoableIDs []string,
+	expandedSig *ui.Signal[bool],
+	onToggle func(),
+) {
 	h := ctx.host
 	ctrl := ctx.ctrl
 	entry := ctx.entry
@@ -219,22 +250,63 @@ func buildDeliveryHeader(ctx *deliveryCardCtx, sum filechanges.Summary, allCanUn
 	detailSize := ctx.detailSize
 	captionSize := ctx.captionSize
 	popoutPane := ctx.windowPopoutPane()
-	// 左内边距 9px 配合 15px FileDiff SVG 内缩 ~1.9px，与下方文件行 3+8=11px 文字左缘严格光学齐平。
+
+	hotSig := ui.NewSignal(false)
+	onHover, onFocus := makeHotStateHandlers(hotSig)
+	chevCol := anim.ChevronHoverColor(
+		pal,
+		hotSig,
+		func(cur theme.Palette) s.Color { return cur.InkMuted },
+		func(cur theme.Palette) s.Color { return cur.Ink },
+	)
+	chevDeg := theme.AnimateToOrJump(func() float32 {
+		if expandedSig.Get() {
+			return 90
+		}
+		return 0
+	}, ui.Animation{Duration: anim.PlumeDurationBase, Ease: anim.EasePlumeOut}, ctx.readRed)
+
+	titleFn := func() string { return readMsgs().DeliveryCardTitle(len(sum.Files)) }
+
+	// 外层左内边距 3px 配合左侧触发区 8px 内边距，使标题文字与下方文件行 3+8=11px 左缘严格光学齐平。
 	ui.Row().Key("delivery-hd-"+entry.TurnKey).Style(
-		s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 6, 4, 9),
-		s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
+		s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 6, 4, 3),
+		s.Gap(6), s.Align(s.Center),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Background(cur.Ink.Alpha(0.025)), s.BorderColor(cur.LineSoft))
+			return s.Background(cur.Ink.Alpha(0.025))
 		}),
 	).Children(func() {
-		ui.Icon(icons.FileDiff).Style(s.Width(15), s.Height(15), s.TextColor(palMuted(pal)), s.Shrink(0))
-		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return readMsgs().DeliveryCardTitle(len(sum.Files)) }).Style(
-				s.FontSize(detailSize), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(pal)),
-				s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
-			)
-			buildDeliveryCounts(sum.TotalAdded, sum.TotalRemoved, captionSize)
+		toggle := primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        "delivery-toggle-" + ctx.cacheKey,
+			Label:      titleFn,
+			Tone:       primitive.ToneBare,
+			Radius:     primitive.RadiusSM,
+			MinHeight:  theme.HeightCompact,
+			Padding:    s.Padding(0, theme.Space8),
+			Justify:    s.Start,
+			Expanded:   expandedSig.Get,
+			ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+			OnHover:    onHover,
+			OnClick:    onToggle,
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.MaxWidth(s.Percent(100))).Children(func() {
+					ui.Text(titleFn).Style(
+						s.FontSize(detailSize), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(pal)),
+						s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
+					)
+					ui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+						buildDeliveryCounts(pal, sum.TotalAdded, sum.TotalRemoved, captionSize)
+						ui.Icon(icons.Chevron).Key("delivery-chev-"+ctx.cacheKey).Style(
+							s.Width(12), s.Height(12), s.Shrink(0), s.TextColor(chevCol.Get),
+							ui.LivePose(func() s.Transform {
+								return s.Transform{Rotate: chevDeg.Get(), OriginX: s.Frac(0.5), OriginY: s.Frac(0.5)}
+							}),
+						)
+					})
+				})
+			},
 		})
+		toggle.OnFocus(onFocus)
 		ui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(4)).Children(func() {
 			if allCanUndo && len(undoableIDs) > 0 && h.RequestDeliveryUndo != nil {
 				buildDeliveryHeadButton(pal, deliveryHeadBtnSpec{
@@ -374,14 +446,14 @@ func buildDeliveryFileRow(ctx *deliveryCardCtx, idx int, f filechanges.ChangedFi
 	}
 
 	row.Children(func() {
-		buildDeliveryFileName(f.DisplayPath, detailSize)
-		buildDeliveryCounts(f.Added, f.Removed, captionSize)
+		buildDeliveryFileName(pal, f.DisplayPath, detailSize)
+		buildDeliveryCounts(pal, f.Added, f.Removed, captionSize)
 	})
 }
 
 func buildDeliveryExpandFooter(
 	ctx *deliveryCardCtx,
-	expandedSig *ui.Signal[bool],
+	showAllSig *ui.Signal[bool],
 	hiddenCount int,
 	extraShown ui.Reader[float32],
 ) {
@@ -395,7 +467,7 @@ func buildDeliveryExpandFooter(
 	readMsgs := ctx.readMsgs
 	popoutPane := ctx.windowPopoutPane()
 	labelFn := func() string {
-		if expandedSig.Get() {
+		if showAllSig.Get() {
 			return readMsgs().DeliveryCollapseFiles()
 		}
 		return readMsgs().DeliveryShowMoreFiles(hiddenCount)
@@ -409,10 +481,10 @@ func buildDeliveryExpandFooter(
 		Padding:  s.Padding(0, theme.Space8),
 		Gap:      theme.Space4,
 		Justify:  s.Center,
-		Expanded: expandedSig.Get,
+		Expanded: showAllSig.Get,
 		OnClick: func() {
 			ctrl.clear()
-			next := !expandedSig.Peek()
+			next := !showAllSig.Peek()
 			shrinking := float32(0)
 			if !next && extraShown != nil {
 				shrinking = extraShown.Peek()
@@ -420,12 +492,12 @@ func buildDeliveryExpandFooter(
 			if view != nil {
 				ctx.holdTranscript(popoutPane, view, ui.Current().Now(), shrinking)
 			}
-			entry.Expanded = next
-			expandedSig.Set(next)
+			entry.ShowAll = next
+			showAllSig.Set(next)
 		},
 		Children: func(_ primitive.InteractiveState) {
 			ui.Text(labelFn).Style(s.FontSize(captionSize), s.SingleLine(true))
-			anim.RotatingDropdownChevron(expandedSig, 13, palMuted(pal), ui.Untrack(readRed))
+			anim.RotatingDropdownChevron(showAllSig, 13, palMuted(pal), ui.Untrack(readRed))
 		},
 	})
 }

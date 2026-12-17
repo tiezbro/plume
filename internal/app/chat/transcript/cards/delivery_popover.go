@@ -191,7 +191,7 @@ func buildDeliveryDiffPopover(
 	if anchor == nil || !anchor.Valid() {
 		return
 	}
-	pal := theme.Reader()
+	pal := ctx.pal
 	curP := pal.Peek()
 	wantKey := f.Path + ":" + entry.Signature
 	var (
@@ -269,8 +269,8 @@ func buildDeliveryDiffPopover(
 					s.Shrink(0), s.Width(s.Fill), s.Padding(8, 12), s.Gap(12), s.Align(s.Center),
 					s.BorderWidth(0, 0, 1, 0), s.BorderColor(palLineSoft(pal)),
 				).Children(func() {
-					buildDeliveryFileName(f.DisplayPath, detailSize)
-					buildDeliveryCounts(f.Added, f.Removed, captionSize)
+					buildDeliveryFileName(pal, f.DisplayPath, detailSize)
+					buildDeliveryCounts(pal, f.Added, f.Removed, captionSize)
 					if h.RequestDeliveryUndo != nil {
 						tipFn := func() string {
 							if !f.CanUndo && f.UndoReason != "" {
@@ -442,9 +442,9 @@ func findChangedFile(files []filechanges.ChangedFile, path string) (filechanges.
 	return filechanges.ChangedFile{}, false
 }
 
-// buildDeliveryFileName 按旧版 FileName 渲染「dir/」(InkMuted) +「name」(Ink) 紧密拼接的单行路径。
-func buildDeliveryFileName(displayPath string, fontSize float32) {
-	pal := theme.Reader()
+// buildDeliveryFileName 渲染「dir/」(InkMuted) +「name」(Ink) 紧密拼接的单行路径，
+// 由调用方透传响应式色板 Reader，避免懒挂载折叠子树脱出局部 theme.With 作用域。
+func buildDeliveryFileName(pal ui.Reader[theme.Palette], displayPath string, fontSize float32) {
 	dir, name := splitFileDisplay(displayPath)
 	ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
 		if dir != "" {
@@ -456,9 +456,8 @@ func buildDeliveryFileName(displayPath string, fontSize float32) {
 	})
 }
 
-// buildDeliveryCounts 按旧版 Counts 渲染界面字体 + tnum 的 +added / −removed 统计。
-func buildDeliveryCounts(added, removed int, fontSize float32) {
-	pal := theme.Reader()
+// buildDeliveryCounts 渲染界面字体 + tnum 的 +added / −removed 统计，显式沿用调用方色板 Reader。
+func buildDeliveryCounts(pal ui.Reader[theme.Palette], added, removed int, fontSize float32) {
 	ui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(5)).Children(func() {
 		ui.Text(fmt.Sprintf("+%d", added)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palOk(pal)), s.SingleLine(true))
 		ui.Text(fmt.Sprintf("−%d", removed)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palDanger(pal)), s.SingleLine(true))
