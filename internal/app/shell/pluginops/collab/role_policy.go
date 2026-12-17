@@ -128,13 +128,8 @@ func (rolePolicyPromptHook) DynamicPromptSections(agent.PromptHookContext) []pro
 	return nil
 }
 
-// AgentHook 返回挂入 agent.Registry 的角色提示词与只读会话判定 Hook。
-func (s *RolePolicyStore) AgentHook() agent.Hook {
-	return s.AgentHookWithStore(nil)
-}
-
-// AgentHookWithStore 返回带会话库校验的角色提示词与只读会话判定 Hook；受限会话策略缺失时默认按只读 fail-closed。
-func (s *RolePolicyStore) AgentHookWithStore(store *session.Store) agent.Hook {
+// AgentHook 返回带会话库校验的角色提示词与只读会话判定 Hook；受限会话策略缺失时默认按只读 fail-closed。
+func (s *RolePolicyStore) AgentHook(store *session.Store) agent.Hook {
 	return agent.Hook{
 		Name:       RolePolicyHookName,
 		Order:      15,

@@ -58,6 +58,7 @@ type managerState struct {
 	surfaceOverlays                                                                 map[string]surfaceOverlayState
 	viewCache                                                                       map[viewCacheKey]any
 	flushWaiters                                                                    map[string]chan struct{}
+	flushingPages                                                                   map[*mygo.Page]*surfaceInstance
 }
 
 func newManagerState() *managerState {

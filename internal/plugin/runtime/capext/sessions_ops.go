@@ -571,19 +571,6 @@ func obsCloneEvent(ev pluginapi.SessionEventBody) pluginapi.SessionEventBody {
 	return ev
 }
 
-func (h *sessionHandler) requireOwnedSession(ctx context.Context, caller capgate.CallerIdentity, sessionID string) error {
-	callerID := strings.TrimSpace(caller.PluginID)
-	sid := strings.TrimSpace(sessionID)
-	if callerID == "" || sid == "" || h == nil || h.deps.Store == nil {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "owned scope requires valid caller and sessionId")
-	}
-	sum, err := h.deps.Store.Get(ctx, sid)
-	if err != nil || !strings.EqualFold(strings.TrimSpace(sum.Owner), callerID) {
-		return pluginapi.NewError(pluginapi.CodePermissionDenied, "session does not belong to calling plugin")
-	}
-	return nil
-}
-
 func (h *sessionHandler) enforceOwnedRead(ctx context.Context, req capgate.Request, action string) error {
 	if capgate.CapabilityScope(req.Caller, pluginapi.CapSessionsRead) != "owned" {
 		return nil
@@ -596,7 +583,7 @@ func (h *sessionHandler) enforceOwnedRead(ctx context.Context, req capgate.Reque
 		if err != nil {
 			return err
 		}
-		return h.requireOwnedSession(ctx, req.Caller, sid)
+		return requireOwnedSessionByStore(ctx, h.deps.Store, req.Caller, sid)
 	default:
 		return pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("sessions.read action %q denied under owned scope", action))
 	}
@@ -613,7 +600,7 @@ func (h *sessionHandler) enforceOwnedWrite(ctx context.Context, req capgate.Requ
 	if err != nil {
 		return err
 	}
-	return h.requireOwnedSession(ctx, req.Caller, sid)
+	return requireOwnedSessionByStore(ctx, h.deps.Store, req.Caller, sid)
 }
 
 func recordChildStopError(errs map[string]string, sessionID string, err error) map[string]string {

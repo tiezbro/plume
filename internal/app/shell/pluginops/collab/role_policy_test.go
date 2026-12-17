@@ -137,7 +137,7 @@ func TestRolePolicyStoreMatchDenyPriorityAndReadOnlyExceptions(t *testing.T) {
 	if !filter(sid, stubRoleTool{name: "plume.fs/read_file", readOnly: true}) {
 		t.Fatal("Allowlist 中的短名应匹配带命名空间前缀的只读工具")
 	}
-	hook := roles.AgentHook()
+	hook := roles.AgentHook(nil)
 	if hook.Name != RolePolicyHookName || !hook.SessionReadOnly(sid) || hook.SessionReadOnly("other") {
 		t.Fatalf("AgentHook 只读态不符合预期: name=%q ro=%v", hook.Name, hook.SessionReadOnly(sid))
 	}

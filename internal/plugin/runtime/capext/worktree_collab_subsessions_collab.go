@@ -573,10 +573,10 @@ func (h *sessionHandler) enforceOwnedSubsessionAction(ctx context.Context, req c
 		if err != nil {
 			return pluginapi.NewError(pluginapi.CodePermissionDenied, "scoped subsession "+action+" requires explicit owned sessionId")
 		}
-		return h.requireOwnedSession(ctx, req.Caller, sid)
+		return requireOwnedSessionByStore(ctx, h.deps.Store, req.Caller, sid)
 	case "list_tools":
 		if sid, err := resolvePayloadSessionID(req.Payload, req.SessionID); err == nil && sid != "" {
-			return h.requireOwnedSession(ctx, req.Caller, sid)
+			return requireOwnedSessionByStore(ctx, h.deps.Store, req.Caller, sid)
 		}
 		return nil
 	default:

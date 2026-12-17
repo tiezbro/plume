@@ -381,8 +381,11 @@ func (s *Steward) ResolvePluginUIRequest(
 		if pid == "" || surfID == "" {
 			return fmt.Errorf("pluginId and surfaceId are required: %w", os.ErrPermission)
 		}
-		if strings.HasPrefix(surfID, "ext:") && !strings.HasPrefix(surfID, "ext:"+pid+":") {
-			return fmt.Errorf("surface %q does not belong to plugin %q: %w", surfID, pid, os.ErrPermission)
+		if strings.HasPrefix(surfID, "ext:") {
+			suffix, owned := strings.CutPrefix(surfID, "ext:"+pid+":")
+			if !owned || strings.TrimSpace(suffix) == "" {
+				return fmt.Errorf("surface %q does not belong to plugin %q: %w", surfID, pid, os.ErrPermission)
+			}
 		}
 		pa := findPendingApproval(s.app.AgentRuntime.Approvals, "", reqID)
 		if pa == nil || pa.Answering {

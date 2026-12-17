@@ -3,9 +3,7 @@ package sessionctl
 
 import (
 	"context"
-	"fmt"
 	"log"
-	"os"
 
 	"github.com/egoist/mygo/ui"
 
@@ -196,20 +194,6 @@ func (s *Controller) OpenLooseNewChat() {
 	s.ShowSession("")
 	sidebarproj.OnWorkspaceChanged(a, s.SidebarProj)
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainSidebar, kit.DomainLayout)
-}
-
-// OpenSessionChecked 校验目标会话可落入主舞台后再切换，对无顶层祖先的隐藏独立会话返回明确错误。
-func (s *Controller) OpenSessionChecked(sessionID string) error {
-	if s == nil || s.App == nil {
-		return fmt.Errorf("session controller unavailable: %w", os.ErrInvalid)
-	}
-	if sessionID != "" {
-		if _, ok := sessionops.ResolveMainStageSessionID(s.App, sessionID); !ok {
-			return fmt.Errorf("session %q is hidden and cannot be opened on main stage: %w", sessionID, os.ErrNotExist)
-		}
-	}
-	s.OpenSession(sessionID)
-	return nil
 }
 
 // OpenSession 换到 sessionID 这个会话，"" 是新对话；隐藏子会话自动折回顶层父会话，后退、前进、草稿、双分屏焦点与面板状态跟着走。

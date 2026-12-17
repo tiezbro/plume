@@ -487,7 +487,7 @@ func (h *Host) AttachRuntime(pluginRT *pluginruntime.Runtime, store *session.Sto
 		rt.Agent.SetSessionToolFilter(h.roles.WrapToolFilter(base, store))
 		if reg := rt.Agent.Registry(); reg != nil {
 			// 使用具名插件命名空间注册，确保解除运行时绑定时可通过 RemovePluginHook 彻底卸载。
-			reg.RegisterPluginHook(RolePolicyHookName, h.roles.AgentHookWithStore(store))
+			reg.RegisterPluginHook(RolePolicyHookName, h.roles.AgentHook(store))
 			hookRegistered = true
 		}
 	}

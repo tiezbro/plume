@@ -532,8 +532,12 @@ func (m *Manager) authorizeCallerInstance(pluginID, surfaceID string, caller *my
 	}
 	inst := m.st.instances[surfaceID]
 	if inst == nil || inst.desc.PluginID != pluginID || inst.page != caller || inst.handle == nil {
-		m.mu.RUnlock()
-		return nil, false
+		flushing := m.st.flushingPages[caller]
+		if flushing == nil || flushing.desc.PluginID != pluginID || flushing.desc.SurfaceID != surfaceID || flushing.handle == nil {
+			m.mu.RUnlock()
+			return nil, false
+		}
+		inst = flushing
 	}
 	handle := inst.handle
 	m.mu.RUnlock()

@@ -333,8 +333,45 @@ func (m *Manager) ackSurfaceFlush(token string) {
 	}
 }
 
+// evictAfterFlushAsync 在受控后台协程中等待已就绪的被驱逐页面完成 beforeUnmount 落盘握手后再回收，
+// 避免阻塞 UI 主线程渲染帧与 WebView RunLoop；仅回收仍留在 flushingPages 中的原实例，防止与 Close 或重挂载冲突。
+func (m *Manager) evictAfterFlushAsync(list []*surfaceInstance) {
+	if m == nil || len(list) == 0 {
+		return
+	}
+	go func() {
+		m.flushBeforeEvict(list)
+		if m.st == nil {
+			return
+		}
+		var evicted []*surfaceInstance
+		m.mu.Lock()
+		if !m.st.closed {
+			for _, inst := range list {
+				if inst == nil || inst.page == nil {
+					continue
+				}
+				if m.st.flushingPages[inst.page] == inst {
+					delete(m.st.flushingPages, inst.page)
+					delete(m.st.boundPages, inst.page)
+					evicted = append(evicted, inst)
+				}
+			}
+		}
+		m.mu.Unlock()
+		m.teardownAll(evicted, "lru_evicted")
+	}()
+}
+
 func (m *Manager) flushBeforeEvict(list []*surfaceInstance) {
+	var lifeDone <-chan struct{}
+	if m.lifeCtx != nil {
+		lifeDone = m.lifeCtx.Done()
+	}
 	for _, inst := range list {
+		if m.lifeCtx != nil && m.lifeCtx.Err() != nil {
+			return
+		}
 		if inst == nil || inst.handle == nil || inst.handle.IsDestroyed() {
 			continue
 		}
@@ -366,6 +403,14 @@ func (m *Manager) flushBeforeEvict(list []*surfaceInstance) {
 		timer := time.NewTimer(lruFlushHandshakeTimeout)
 		select {
 		case <-ch:
+		case <-lifeDone:
+			m.mu.Lock()
+			if m.st != nil {
+				delete(m.st.flushWaiters, tok)
+			}
+			m.mu.Unlock()
+			timer.Stop()
+			return
 		case <-timer.C:
 			m.mu.Lock()
 			if m.st != nil {

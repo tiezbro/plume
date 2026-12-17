@@ -120,9 +120,13 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	}
 	var delayedEvict []*surfaceInstance
 	for _, cand := range collectLRUEvictions(m.st, norm.SurfaceID, norm.Slot, win, norm.WindowID) {
-		if cand != nil && !isCardSlot(cand.desc.Slot) && cand.handle != nil && cand.page != nil && !cand.handle.IsDestroyed() {
-			// 在异步 flush 握手期间临时保留页面与实例绑定，确保页面可合法调用 view.save 与 surface.flush_ack。
-			m.st.instances[cand.desc.SurfaceID] = cand
+		if cand != nil && cand.ready && !isCardSlot(cand.desc.Slot) && cand.handle != nil && cand.page != nil && !cand.handle.IsDestroyed() {
+			// 仅对已首帧就绪的非卡片页面执行异步落盘握手，并将其隔离在 flushingPages 中，
+			// 既保障页面可合法调用 view.save 与 surface.flush_ack，又不占用活跃配额或阻塞主线程渲染帧。
+			if m.st.flushingPages == nil {
+				m.st.flushingPages = make(map[*mygo.Page]*surfaceInstance)
+			}
+			m.st.flushingPages[cand.page] = cand
 			m.st.boundPages[cand.page] = pageBinding{pluginID: cand.desc.PluginID, surfaceID: cand.desc.SurfaceID}
 			delayedEvict = append(delayedEvict, cand)
 			continue
@@ -134,14 +138,7 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	m.mu.Unlock()
 
 	if len(delayedEvict) > 0 {
-		m.flushBeforeEvict(delayedEvict)
-		m.mu.Lock()
-		for _, cand := range delayedEvict {
-			if m.st != nil && m.st.instances[cand.desc.SurfaceID] == cand {
-				evicted = append(evicted, detachSurfaceLocked(m.st, cand.desc.SurfaceID))
-			}
-		}
-		m.mu.Unlock()
+		m.evictAfterFlushAsync(delayedEvict)
 	}
 	m.teardownAll(evicted, "lru_evicted")
 	m.attachSurfaceReadyGuard(mountCtx, handle.WebView(), norm.SurfaceID, mountSeq)
@@ -317,9 +314,17 @@ func (m *Manager) Close() {
 	var stoppedRelays []*ptyRelay
 	if m.st != nil {
 		m.mu.Lock()
-		if !m.st.closed || len(m.st.instances) > 0 || len(m.st.boundPages) > 0 || len(m.st.nativeInstances) > 0 || len(m.st.termRelays) > 0 {
+		if !m.st.closed || len(m.st.instances) > 0 || len(m.st.boundPages) > 0 ||
+			len(m.st.nativeInstances) > 0 || len(m.st.termRelays) > 0 ||
+			len(m.st.flushWaiters) > 0 || len(m.st.flushingPages) > 0 {
 			m.st.closed = true
 			for _, inst := range m.st.instances {
+				if inst != nil {
+					removed = append(removed, inst)
+				}
+			}
+			for pg, inst := range m.st.flushingPages {
+				delete(m.st.flushingPages, pg)
 				if inst != nil {
 					removed = append(removed, inst)
 				}
@@ -351,6 +356,12 @@ func (m *Manager) Close() {
 			clear(m.st.lastPanelMounts)
 			m.st.surfaceOverlays = map[string]surfaceOverlayState{}
 			clear(m.st.viewCache)
+			for tok, ch := range m.st.flushWaiters {
+				delete(m.st.flushWaiters, tok)
+				if ch != nil {
+					close(ch)
+				}
+			}
 		}
 		m.mu.Unlock()
 	}
@@ -488,6 +499,7 @@ func (m *Manager) UnbindPage(pg *mygo.Page) {
 	}
 	m.mu.Lock()
 	delete(m.st.boundPages, pg)
+	delete(m.st.flushingPages, pg)
 	m.mu.Unlock()
 }
 

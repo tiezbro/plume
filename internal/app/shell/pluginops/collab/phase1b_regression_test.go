@@ -30,7 +30,7 @@ func TestRolePolicyStoreStrictEmptyAndRestrictedFailClosed(t *testing.T) {
 
 	roles := NewRolePolicyStore()
 	filter := roles.WrapToolFilter(nil, st)
-	hook := roles.AgentHookWithStore(st)
+	hook := roles.AgentHook(st)
 	readTool := stubRoleTool{name: "read", readOnly: true}
 	writeTool := stubRoleTool{name: "write", readOnly: false}
 

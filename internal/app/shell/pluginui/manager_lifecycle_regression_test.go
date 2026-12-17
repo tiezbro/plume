@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -327,6 +328,133 @@ func TestEnsureMountedReplaceAndDelayedTeardownUseOriginalMountSeq(t *testing.T)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for UnmountUI(B)")
+	}
+}
+
+func TestEnsureMountedDelayedLRUEvictAsyncNonBlockingReuseAndClose(t *testing.T) {
+	extractFlushToken := func(scripts []string) string {
+		const needle = `"token":"`
+		for _, js := range scripts {
+			if idx := strings.Index(js, needle); idx >= 0 {
+				rest := js[idx+len(needle):]
+				if end := strings.IndexByte(rest, '"'); end > 0 {
+					return rest[:end]
+				}
+			}
+		}
+		return ""
+	}
+	waitFlushToken := func(t *testing.T, fw *fakeWebView) string {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			fw.mu.Lock()
+			tok := extractFlushToken(fw.evalScripts)
+			fw.mu.Unlock()
+			if tok != "" {
+				return tok
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for beforeUnmount flush token")
+		return ""
+	}
+
+	// 场景 1：非卡片页面触发 LRU 驱逐时 EnsureMounted 立即返回（不阻塞 120ms），收到 flush_ack 后异步卸载。
+	rt := newRecordingMountSeqRuntime()
+	var created []*fakeWebView
+	mgr := NewManager(ManagerConfig{
+		Runtime: rt,
+		WebViewFactory: func(_ *mygo.Window, opts mygo.WebViewOptions) (WebViewHandle, error) {
+			fw := newFakeWebView(opts)
+			fw.pg = new(mygo.Page)
+			created = append(created, fw)
+			return fw, nil
+		},
+	})
+	defer mgr.Close()
+
+	for i := 0; i < MaxActivePanelWebViews; i++ {
+		sid := fmt.Sprintf("panel-%d", i)
+		if _, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+			PluginID: "com.flush.ui", SurfaceID: sid, Slot: uischema.SlotPanel,
+		}); err != nil {
+			t.Fatalf("mount %s: %v", sid, err)
+		}
+		mgr.MarkSurfaceReady(sid)
+	}
+	start := time.Now()
+	if _, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+		PluginID: "com.flush.ui", SurfaceID: "panel-overflow", Slot: uischema.SlotPanel,
+	}); err != nil {
+		t.Fatalf("mount panel-overflow: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= lruFlushHandshakeTimeout {
+		t.Fatalf("EnsureMounted must not block UI thread for flush handshake, took %v", elapsed)
+	}
+	if _, _, panels := mgr.ActiveCounts(); panels != MaxActivePanelWebViews {
+		t.Fatalf("active panel cap must stay <= %d during async flush, got %d", MaxActivePanelWebViews, panels)
+	}
+	tok := waitFlushToken(t, created[0])
+	if _, err := mgr.HandleBridgeCall(context.Background(), "com.flush.ui", "panel-0", created[0].pg, BridgeRequest{
+		Kind: "surface.flush_ack", Target: tok,
+	}); err != nil {
+		t.Fatalf("surface.flush_ack: %v", err)
+	}
+	select {
+	case body := <-rt.unmountCh:
+		if body.SurfaceID != "panel-0" || body.Reason != "lru_evicted" {
+			t.Fatalf("expected panel-0 lru_evicted, got %+v", body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async lru_evicted UnmountUI")
+	}
+	if !created[0].IsDestroyed() {
+		t.Fatal("evicted panel-0 handle must be destroyed after flush_ack")
+	}
+
+	// 场景 2：在驱逐握手窗口内重新打开同名页面，新实例独立存活，旧实例落盘后仅销毁自身不误伤新实例。
+	if _, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+		PluginID: "com.flush.ui", SurfaceID: "panel-overflow-2", Slot: uischema.SlotPanel,
+	}); err != nil {
+		t.Fatalf("mount panel-overflow-2: %v", err)
+	}
+	tok2 := waitFlushToken(t, created[1])
+	oldPanel1 := created[1]
+	if _, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+		PluginID: "com.flush.ui", SurfaceID: "panel-1", Slot: uischema.SlotPanel,
+	}); err != nil {
+		t.Fatalf("remount panel-1 during flush window: %v", err)
+	}
+	newPanel1 := created[len(created)-1]
+	if _, err := mgr.HandleBridgeCall(context.Background(), "com.flush.ui", "panel-1", oldPanel1.pg, BridgeRequest{
+		Kind: "surface.flush_ack", Target: tok2,
+	}); err != nil {
+		t.Fatalf("surface.flush_ack old panel-1: %v", err)
+	}
+	select {
+	case body := <-rt.unmountCh:
+		if body.SurfaceID != "panel-1" || body.Reason != "lru_evicted" {
+			t.Fatalf("expected old panel-1 lru_evicted, got %+v", body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for old panel-1 async UnmountUI")
+	}
+	if !oldPanel1.IsDestroyed() {
+		t.Fatal("old panel-1 handle must be destroyed after flush_ack")
+	}
+	if cur, ok := mgr.Instance("panel-1"); !ok || cur.handle != newPanel1 || newPanel1.IsDestroyed() {
+		t.Fatal("newly mounted panel-1 must remain active and intact after old page finishes flush")
+	}
+
+	// 场景 3：握手等待期间调用 Close 必须立即清空 flushWaiters 与 flushingPages 且销毁句柄、无死锁。
+	mgr.Close()
+	mgr.mu.Lock()
+	remainingWaiters := len(mgr.st.flushWaiters)
+	remainingFlushing := len(mgr.st.flushingPages)
+	mgr.mu.Unlock()
+	if remainingWaiters != 0 || remainingFlushing != 0 {
+		t.Fatalf("Close must drain flushWaiters and flushingPages, got waiters=%d flushing=%d", remainingWaiters, remainingFlushing)
 	}
 }
 

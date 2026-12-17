@@ -40,9 +40,12 @@ func TestResolvePluginUIRequestOwnershipAndRestrictedGuard(t *testing.T) {
 	if _, err := steward.ResolvePluginUIRequest(ctx, "dev.example.bots", "ext:dev.example.bots:main", "req-bots", "decline", nil); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("restricted session approval must reject bridge resolution, got %v", err)
 	}
-	// 2. 跨插件 surface 前缀伪造拒绝。
+	// 2. 跨插件 surface 前缀伪造与空槽位后缀拒绝。
 	if _, err := steward.ResolvePluginUIRequest(ctx, "dev.evil", "ext:plume.ssh:card", "req-ssh", "decline", nil); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("mismatched surface prefix must be rejected, got %v", err)
+	}
+	if _, err := steward.ResolvePluginUIRequest(ctx, "plume.ssh", "ext:plume.ssh:", "req-ssh", "decline", nil); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("empty surface slot suffix must be rejected, got %v", err)
 	}
 	// 3. 跨插件裁决 plume.ssh 会话拒绝；plume.ssh 自身表面允许 decline。
 	if _, err := steward.ResolvePluginUIRequest(ctx, "plume.other", "ext:plume.other:card", "req-ssh", "decline", nil); !errors.Is(err, os.ErrPermission) {
