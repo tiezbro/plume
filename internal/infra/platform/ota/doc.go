@@ -1,8 +1,8 @@
 // Package ota 提供 Plume 跨平台在线自动更新与二进制差分增量更新（Online & Delta OTA）的 L0 基础设施。
 //
-// 本包仅依赖 Go 标准库、仓库既有压缩库（klauspost/compress/zstd）与 L0 原子持久化原语
-// （internal/infra/storage/{atomicfile,jsonstore}），严格保持零 GUI / 零 mygo 依赖，
-// 覆盖以下核心能力：
+// 本包仅依赖 Go 标准库、仓库既有压缩库（klauspost/compress/zstd）、零 GUI 系统代理包
+// （github.com/egoist/mygo/netproxy）与 L0 原子持久化原语（internal/infra/storage/{atomicfile,jsonstore}），
+// 严格保持零 GUI 依赖，覆盖以下核心能力：
 //   - UpdateManifest 协议定义、SemVer 版本比较（防降级攻击）与 Ed25519 清单/产物双层验签；
 //   - 跨平台确定性基线打包与哈希计算（统一 macOS .app、Windows 应用目录与 Linux 单二进制的基线指纹）；
 //   - 纯 Go 二进制差分（BSDiff 字节减法流 + zstd 高压缩）生成与低内存流式合成校验；

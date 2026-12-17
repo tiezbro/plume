@@ -1,6 +1,6 @@
 // dropdown_unify_regression_test.go 逐帧像素回归测试 #010：
 // 验证受控 Popover 关闭中途完整保留菜单文字/图标绝不出现惨白空壳、退场期 IgnoreInput 零拦截且不吞 Escape、
-// 半途折返、MotionCrisp/Instant/ReduceMotion、Dropdown 固定右勾槽对齐、WidthMatchAnchor、ClosePolicy、键盘导航与 MenuItemShell。
+// 半途折返、MotionCrisp/Instant/ReduceMotion、Popover 固定右勾槽对齐、WidthMatchAnchor、ClosePolicy 与 MenuItemShell。
 package overlay
 
 import (
@@ -258,7 +258,7 @@ func TestPopoverMotionPresetsCrispInstantAndReduced(t *testing.T) {
 	})
 }
 
-func TestDropdownReserveCheckSlotWidthMatchAnchorKeyboardAndClosePolicy(t *testing.T) {
+func TestPopoverReserveCheckSlotWidthMatchAnchorAndClosePolicy(t *testing.T) {
 	p := theme.Compute(false, s.Hex("#339cff"), 0.5)
 	p.Reduced = true
 	var anchor ui.Element
@@ -274,59 +274,72 @@ func TestDropdownReserveCheckSlotWidthMatchAnchorKeyboardAndClosePolicy(t *testi
 			ui.ButtonBase().Key("dd-anchor").Style(s.Width(240), s.Height(32), s.Background(p.Card)).Label("选择器").Ref(&anchor)
 		})
 		theme.With(p, func() {
-			Dropdown(DropdownSpec{
-				Key:       "std-dropdown",
-				Open:      open.Get,
-				Anchor:    anchor,
-				Placement: PlacementBottom,
-				Align:     AlignStart,
-				WidthMode: WidthMatchAnchor,
-				Label:     "统一菜单",
-				OnClose:   func() { open.Set(false) },
-				Header:    func() { ui.Text("头部插槽").Style(s.Padding(6, 10), s.FontSize(11), s.TextColor(p.InkFaint)) },
-				Footer:    func() { ui.Text("底栏插槽").Style(s.Padding(6, 10), s.FontSize(11), s.TextColor(p.InkFaint)) },
-				Items: func() []DropdownItem {
-					return []DropdownItem{
-						{Key: "opt-a", Title: "任务甲", TrailingText: "21s", Selected: true, OnSelect: func() { picked = "A" }},
-						{Key: "opt-disabled", Title: "禁用项", Disabled: true, OnSelect: func() { picked = "DISABLED" }},
-						{Key: "opt-b", Title: "任务乙", TrailingText: "14s", Selected: false, OnSelect: func() { picked = "B" }},
-					}
+			Popover(PopoverSpec{
+				Key:         "std-popover-menu",
+				Open:        open.Get,
+				Anchor:      anchor,
+				Placement:   PlacementBottom,
+				Align:       AlignStart,
+				WidthMode:   WidthMatchAnchor,
+				Surface:     SurfaceMenu,
+				ClosePolicy: CloseOnSelect,
+				Label:       func() string { return "统一菜单" },
+				OnClose:     func() { open.Set(false) },
+				Header:      func() { ui.Text("头部插槽").Style(s.Padding(6, 10), s.FontSize(11), s.TextColor(p.InkFaint)) },
+				Footer:      func() { ui.Text("底栏插槽").Style(s.Padding(6, 10), s.FontSize(11), s.TextColor(p.InkFaint)) },
+				Body: func(_ ui.Element) {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						MenuItem(MenuItemSpec{
+							Key: "opt-a", Title: "任务甲", TrailingText: "21s",
+							Selected: func() bool { return true }, ReserveCheckSlot: true,
+							OnClick: func() {
+								open.Set(false)
+								picked = "A"
+							},
+						})
+						MenuItem(MenuItemSpec{
+							Key: "opt-disabled", Title: "禁用项", Disabled: true, ReserveCheckSlot: true,
+							OnClick: func() { picked = "DISABLED" },
+						})
+						MenuItem(MenuItemSpec{
+							Key: "opt-b", Title: "任务乙", TrailingText: "14s", ReserveCheckSlot: true,
+							OnClick: func() {
+								open.Set(false)
+								picked = "B"
+							},
+						})
+					})
 				},
 			})
-			Dropdown(DropdownSpec{
-				Key:         "keep-dropdown",
+			Popover(PopoverSpec{
+				Key:         "keep-popover-menu",
 				Open:        keepOpen.Get,
 				Anchor:      anchor,
 				Placement:   PlacementBottom,
 				Width:       200,
+				Surface:     SurfaceMenu,
 				ClosePolicy: KeepOpen,
-				Label:       "多选保持打开",
+				Label:       func() string { return "多选保持打开" },
 				OnClose:     func() { keepOpen.Set(false) },
-				CustomRow: func(item DropdownItem, st DropdownRowState, activate func()) {
-					MenuItemShell(MenuItemShellSpec{
-						Key:              item.Key + "-shell",
-						Label:            func() string { return item.Title },
-						Selected:         func() bool { return st.Selected },
-						Active:           st.Active,
-						ReserveCheckSlot: true,
-						PointerGate:      st.Gate,
-						OnHover:          st.OnHover,
-						OnClick:          activate,
-					}, func() {
-						ui.Text(item.Title).Style(s.FontSize(13), s.TextColor(p.Ink))
+				Body: func(_ ui.Element) {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						MenuItemShell(MenuItemShellSpec{
+							Key:              "k-1-shell",
+							Label:            func() string { return "多选项一" },
+							Selected:         func() bool { return true },
+							ReserveCheckSlot: true,
+							OnClick:          func() { keepPicked++ },
+						}, func() {
+							ui.Text("多选项一").Style(s.FontSize(13), s.TextColor(p.Ink))
+						})
 					})
-				},
-				Items: func() []DropdownItem {
-					return []DropdownItem{
-						{Key: "k-1", Title: "多选项一", Selected: true, OnSelect: func() { keepPicked++ }},
-					}
 				},
 			})
 		})
 	}, 520, 420)
 	tt.Frame()
 
-	// 1. 打开统一 Dropdown：校验 WidthMatchAnchor 对齐触发器宽 240px、插槽渲染与右勾占位槽消除元数据错位。
+	// 1. 打开 Popover 菜单：校验 WidthMatchAnchor 对齐触发器宽 240px、插槽渲染与右勾占位槽消除元数据错位。
 	open.Set(true)
 	tt.Frame()
 	tt.Frame()
@@ -352,20 +365,20 @@ func TestDropdownReserveCheckSlotWidthMatchAnchorKeyboardAndClosePolicy(t *testi
 		t.Fatalf("ReserveCheckSlot 应保证选中行与未选中行右侧元数据右缘严格对齐：selectedRight=%.1f unselectedRight=%.1f", right1, right2)
 	}
 
-	// 2. 键盘 ↓ 自动跳过禁用项切到「任务乙」，Enter 确认并遵循 CloseOnSelect 自动关闭。
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
-	tt.Key(0, ui.KeyEnter)
+	// 2. 点击「任务乙」触发回调并遵循 CloseOnSelect 自动关闭。
+	if err := tt.Click("任务乙"); err != nil {
+		t.Fatalf("点击任务乙失败：%v", err)
+	}
 	tt.Frame()
 	if picked != "B" || open.Peek() {
-		t.Fatalf("键盘 ↓ 跳过禁用项 + Enter 应选中 B 并自动关闭：picked=%q open=%v", picked, open.Peek())
+		t.Fatalf("点击任务乙应选中 B 并自动关闭：picked=%q open=%v", picked, open.Peek())
 	}
 
-	// 3. 验证 KeepOpen + CustomRow(MenuItemShell)：点击后触发回调且菜单保持打开。
+	// 3. 验证 KeepOpen + MenuItemShell：点击后触发回调且菜单保持打开。
 	keepOpen.Set(true)
 	tt.Frame()
 	if err := tt.Click("多选项一"); err != nil {
-		t.Fatalf("点击 CustomRow(MenuItemShell) 失败：%v", err)
+		t.Fatalf("点击 MenuItemShell 失败：%v", err)
 	}
 	tt.Frame()
 	if keepPicked != 1 || !keepOpen.Peek() {

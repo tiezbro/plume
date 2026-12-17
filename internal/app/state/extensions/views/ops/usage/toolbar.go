@@ -1,5 +1,5 @@
 // toolbar.go 实现使用统计顶部筛选工具条：5 档时间区间、4 档自动刷新、手动刷新与 CSV 导出按钮、
-// 供应商筛选下拉菜单（overlay.Dropdown）、防抖搜索框及条件展开的自定义日期区间选择器。
+// 供应商筛选下拉菜单（overlay.Popover + overlay.MenuItem）、防抖搜索框及条件展开的自定义日期区间选择器。
 package usage
 
 import (
@@ -93,7 +93,7 @@ func buildToolbar(st *usageViewState, c *ui.Context) {
 			})
 		})
 
-		// 第二行：供应商筛选按钮（配 overlay.Dropdown）+ 模型/供应商搜索框
+		// 第二行：供应商筛选按钮（配 overlay.Popover）+ 模型/供应商搜索框
 		ui.Row().Key("usage-toolbar-row2").Style(
 			s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space8), s.Align(s.Center),
 		).Children(func() {
@@ -135,47 +135,7 @@ func buildToolbar(st *usageViewState, c *ui.Context) {
 				},
 			})
 
-			overlay.Dropdown(overlay.DropdownSpec{
-				Key:         "usage-provider-dropdown",
-				Open:        st.providerMenuOpenSig.Get,
-				Anchor:      provBtn,
-				Placement:   overlay.PlacementBottom,
-				Align:       overlay.AlignStart,
-				Width:       overlay.PopoverWidthDefault,
-				MaxHeight:   280,
-				Surface:     overlay.SurfaceMenu,
-				ClosePolicy: overlay.CloseOnSelect,
-				OnClose: func() {
-					st.providerMenuOpenSig.Set(false)
-				},
-				Items: func() []overlay.DropdownItem {
-					_ = st.reportRevSig.Get()
-					lm := liveMsgs(c)
-					curProv := strings.TrimSpace(st.providerSig.Get())
-					providers := st.providers
-					items := make([]overlay.DropdownItem, 0, len(providers)+1)
-					items = append(items, overlay.DropdownItem{
-						Key:      "usage-prov-opt-all",
-						Title:    lm.UsageProviderAll(),
-						Selected: curProv == "",
-						OnSelect: func() {
-							st.selectProvider("")
-						},
-					})
-					for _, prov := range providers {
-						name := prov
-						items = append(items, overlay.DropdownItem{
-							Key:      "usage-prov-opt-" + name,
-							Title:    name,
-							Selected: strings.EqualFold(curProv, name),
-							OnSelect: func() {
-								st.selectProvider(name)
-							},
-						})
-					}
-					return items
-				},
-			})
+			buildProviderPopover(st, c, provBtn)
 
 			ui.DynamicOn(c.Locale, func(loc string) {
 				lm := locales.In(loc)
@@ -226,6 +186,145 @@ func (st *usageViewState) selectProvider(provider string) {
 	st.providerSig.Set(provider)
 	st.hoveredBucketSig.Set(-1)
 	st.loadReport()
+}
+
+type providerOption struct {
+	key   string
+	value string
+	title string
+}
+
+func buildProviderPopover(st *usageViewState, c *ui.Context, anchor ui.Element) {
+	overlay.PopoverHost(st.providerMenuOpenSig.Get, overlay.PopoverHostOptions{}, func() {
+		gate := overlay.NewPointerHoverGate()
+		readOptions := func() []providerOption {
+			lm := liveMsgs(c)
+			opts := make([]providerOption, 0, len(st.providers)+1)
+			opts = append(opts, providerOption{
+				key:   "usage-prov-opt-all",
+				value: "",
+				title: lm.UsageProviderAll(),
+			})
+			for _, prov := range st.providers {
+				opts = append(opts, providerOption{
+					key:   "usage-prov-opt-" + prov,
+					value: prov,
+					title: prov,
+				})
+			}
+			return opts
+		}
+		initCur := strings.TrimSpace(st.providerSig.Peek())
+		initActive := 0
+		for i, prov := range st.providers {
+			if strings.EqualFold(initCur, prov) {
+				initActive = i + 1
+				break
+			}
+		}
+		activeSig := ui.NewSignal(initActive)
+		keyedSig := ui.NewSignal(false)
+
+		closeMenu := func() {
+			st.providerMenuOpenSig.Set(false)
+		}
+		choose := func(idx int) {
+			total := len(st.providers) + 1
+			if idx < 0 || idx >= total {
+				return
+			}
+			target := ""
+			if idx > 0 {
+				target = st.providers[idx-1]
+			}
+			closeMenu()
+			st.selectProvider(target)
+		}
+		moveActive := func(delta int) {
+			total := len(st.providers) + 1
+			if total == 0 {
+				return
+			}
+			next := (activeSig.Peek() + delta) % total
+			if next < 0 {
+				next += total
+			}
+			gate.LockKeyboard()
+			keyedSig.Set(true)
+			activeSig.Set(next)
+		}
+
+		overlay.Popover(overlay.PopoverSpec{
+			Key:         "usage-provider-dropdown",
+			Anchor:      anchor,
+			Placement:   overlay.PlacementBottom,
+			Align:       overlay.AlignStart,
+			Width:       overlay.PopoverWidthDefault,
+			MaxHeight:   280,
+			Surface:     overlay.SurfaceMenu,
+			ClosePolicy: overlay.CloseOnSelect,
+			OnClose:     closeMenu,
+			OnCard: func(card ui.Element) {
+				card.OnPointerMove(func(lx, ly float32) {
+					gate.ObserveMove(card, lx, ly)
+				})
+				card.OverlayShortcut(0, ui.KeyDown, func() { moveActive(1) })
+				card.OverlayShortcut(0, ui.KeyUp, func() { moveActive(-1) })
+				card.OverlayShortcut(0, ui.KeyHome, func() {
+					gate.LockKeyboard()
+					keyedSig.Set(true)
+					activeSig.Set(0)
+				})
+				card.OverlayShortcut(0, ui.KeyEnd, func() {
+					gate.LockKeyboard()
+					keyedSig.Set(true)
+					activeSig.Set(len(st.providers))
+				})
+				card.OverlayShortcut(0, ui.KeyEnter, func() {
+					choose(activeSig.Peek())
+				})
+			},
+			Body: func(_ ui.Element) {
+				var latest []providerOption
+				ui.DynamicOn(func() string {
+					rev := st.reportRevSig.Get()
+					latest = readOptions()
+					return fmt.Sprintf("%d|%s|%d", rev, c.Locale(), len(latest))
+				}, func(_ string) {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+						for i, opt := range latest {
+							idx := i
+							val := opt.value
+							overlay.MenuItem(overlay.MenuItemSpec{
+								Key:              opt.key,
+								Title:            opt.title,
+								ReserveCheckSlot: true,
+								PointerGate:      gate,
+								Selected: func() bool {
+									cur := strings.TrimSpace(st.providerSig.Get())
+									if val == "" {
+										return cur == ""
+									}
+									return strings.EqualFold(cur, val)
+								},
+								Active: func() bool {
+									return keyedSig.Get() && activeSig.Get() == idx
+								},
+								OnHover: func() {
+									gate.MarkPointerSelect(idx)
+									keyedSig.Set(false)
+									activeSig.Set(idx)
+								},
+								OnClick: func() {
+									choose(idx)
+								},
+							})
+						}
+					})
+				})
+			},
+		})
+	})
 }
 
 const customDateDebounceDelay = 300 * time.Millisecond

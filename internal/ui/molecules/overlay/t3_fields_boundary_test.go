@@ -1,4 +1,4 @@
-// t3_fields_boundary_test.go 覆盖 overlay 包全部 9 个单入口结构体（CommandMenuItem、CommandMenuSpec、ModalDialogSpec、ConfirmDialogSpec、DropdownRowState、DropdownSpec、MenuItemSpec、MenuItemShellSpec、PopoverSpec）的静态、热更新、nil、空串、false、首行 0 与无选中、动态 AnchorRect 及 BlockClose/BlockEscape 边界。
+// t3_fields_boundary_test.go 覆盖 overlay 包单入口结构体（CommandMenuItem、CommandMenuSpec、ModalDialogSpec、ConfirmDialogSpec、MenuItemSpec、MenuItemShellSpec、PopoverSpec）的静态、热更新、nil、空串、false、首行 0 与无选中、动态 AnchorRect 及 BlockClose/BlockEscape 边界。
 package overlay
 
 import (
@@ -223,18 +223,15 @@ func TestT3ModalAndConfirmDialogBlockCloseEscapeBoundaries(t *testing.T) {
 	assertOverlayClean(t, tt)
 }
 
-func TestT3PopoverDropdownAndMenuItemBoundaries(t *testing.T) {
+func TestT3PopoverAndMenuItemBoundaries(t *testing.T) {
 	pal := theme.Compute(false, s.Hex("#339cff"), 0.5)
 	popRect := ui.NewSignal(ui.Rect{X: 20, Y: 20, W: 80, H: 24})
 	popLbl := ui.NewSignal("信息浮层")
-	ddRect := ui.NewSignal(ui.Rect{X: 140, Y: 20, W: 100, H: 24})
-	ddItems := ui.NewSignalFunc([]DropdownItem{{Key: "d1", Title: "第一项"}}, nil)
 	itemSel := ui.NewSignal(false)
 	itemAct := ui.NewSignal(false)
 	shellLbl := ui.NewSignal("自定义项")
 
-	var popCard, ddCard ui.Element
-	var lastRowStateActive bool
+	var popCard ui.Element
 	tt := ui.NewTester(func() {
 		theme.With(pal, func() {
 			ui.Column().Style(s.Width(280), s.Gap(4)).Children(func() {
@@ -268,42 +265,19 @@ func TestT3PopoverDropdownAndMenuItemBoundaries(t *testing.T) {
 					ui.Text("浮层内容")
 				},
 			})
-
-			// DropdownSpec + DropdownRowState: 动态 AnchorRect + Items + Active
-			Dropdown(DropdownSpec{
-				Key:        "t3-dd-dyn",
-				Open:       func() bool { return true },
-				AnchorRect: ddRect.Get,
-				Items:      ddItems.Get,
-				Placement:  PlacementBottom,
-				CustomRow: func(it DropdownItem, st DropdownRowState, _ func()) {
-					ui.Box().Key("t3-dd-row-" + it.Key).Ref(&ddCard).Style(s.Padding(4, 8)).Children(func() {
-						ui.Text(func() string {
-							lastRowStateActive = st.Active != nil && st.Active()
-							return it.Title
-						})
-					})
-				},
-			})
 		})
 	}, 640, 420)
 	defer tt.Close()
 	tt.Frame()
 
-	if !popCard.Valid() || !ddCard.Valid() {
-		t.Fatal("Popover 与 Dropdown 卡片应成功挂载")
+	if !popCard.Valid() {
+		t.Fatal("Popover 卡片应成功挂载")
 	}
 	popX0 := popCard.Bounds().X
-	ddX0 := ddCard.Bounds().X
-	if !tt.HasText("第一项") {
-		t.Fatalf("Dropdown 初始项未渲染: %v", tt.Texts())
-	}
 
-	// 动态更新 AnchorRect、Label、Items、Selected/Active
+	// 动态更新 AnchorRect、Label、Selected/Active
 	popRect.Set(ui.Rect{X: 120, Y: 20, W: 80, H: 24})
 	popLbl.Set("Info Popover")
-	ddRect.Set(ui.Rect{X: 260, Y: 20, W: 100, H: 24})
-	ddItems.Set([]DropdownItem{{Key: "d2", Title: "更新后的项"}})
 	itemSel.Set(true)
 	itemAct.Set(true)
 	shellLbl.Set("Custom Shell")
@@ -312,12 +286,5 @@ func TestT3PopoverDropdownAndMenuItemBoundaries(t *testing.T) {
 	if popCard.Bounds().X <= popX0+50 {
 		t.Fatalf("PopoverSpec AnchorRect 动态更新后卡片应跟随右移: before=%v after=%v", popX0, popCard.Bounds().X)
 	}
-	if ddCard.Bounds().X <= ddX0+50 {
-		t.Fatalf("DropdownSpec AnchorRect 动态更新后卡片应跟随右移: before=%v after=%v", ddX0, ddCard.Bounds().X)
-	}
-	if !tt.HasText("更新后的项") {
-		t.Fatalf("DropdownSpec Items 热更新后未刷新: %v", tt.Texts())
-	}
-	_ = lastRowStateActive
 	assertOverlayClean(t, tt)
 }

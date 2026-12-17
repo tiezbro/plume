@@ -3,7 +3,9 @@
 package diffstream
 
 import (
+	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -345,16 +347,61 @@ func (c *DiffStateCache) evictOverflow() {
 
 // ParseUnifiedPatch 解析单文件多 hunk unified diff，将其还原为供 editor.DiffState 展示的旧/新双边文本。
 //
-// 会过滤 diff --git / index / mode / rename / Binary / --- / +++ 等文件头元数据，
-// 规范化 CRLF 行尾，正确处理 `\ No newline at end of file` 的末行无换行语义，
-// 且仅在多处 hunk 之间保留 `@@` 分隔行，避免单 hunk 首行出现多余的元信息行。
+// 主路径委托 MyGo 原生 editor.ParsePatch 处理标准 git diff / unified diff（含文件头过滤、二进制判定、
+// 空格裁剪空上下文行与 `\ No newline` 语义）；当外部源传入截断补丁或 hunk 行数与头声明不一致时，
+// 自动回退到宽松行扫描，确保界面不丢块。仅在多处 hunk 之间保留 `@@` 分隔行，避免单 hunk 首行出现多余元信息。
 func ParseUnifiedPatch(patch string) (oldText, newText string) {
 	if strings.TrimSpace(patch) == "" {
 		return "", ""
 	}
-	norm := strings.TrimSuffix(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
-	lines := strings.Split(norm, "\n")
+	norm := strings.ReplaceAll(patch, "\r\n", "\n")
 
+	if files, err := editor.ParsePatch(norm); err == nil {
+		var acc unifiedPatchAccumulator
+		hunkCnt := 0
+		for _, f := range files {
+			if f.Binary {
+				continue
+			}
+			for _, h := range f.Hunks {
+				hunkCnt++
+				acc.lastSide = patchSideNone
+				// 仅在多处 hunk 之间插入 @@ 分隔行，避免单 hunk 首行出现非源码行，同时防止跨段变更粘连。
+				if hunkCnt > 1 {
+					acc.addBoth(formatPatchHunkHeader(h))
+					acc.lastSide = patchSideNone
+				}
+				for _, line := range h.Lines {
+					acc.applyHunkLine(line)
+				}
+			}
+		}
+		return acc.finish()
+	}
+
+	return parseUnifiedPatchLoose(norm)
+}
+
+func formatPatchHunkHeader(h editor.PatchHunk) string {
+	oldRange := formatHunkRange(h.OldStart, h.OldLines)
+	newRange := formatHunkRange(h.NewStart, h.NewLines)
+	if h.Section != "" {
+		return fmt.Sprintf("@@ -%s +%s @@ %s", oldRange, newRange, h.Section)
+	}
+	return fmt.Sprintf("@@ -%s +%s @@", oldRange, newRange)
+}
+
+func formatHunkRange(start, count int) string {
+	if count == 1 {
+		return strconv.Itoa(start)
+	}
+	return fmt.Sprintf("%d,%d", start, count)
+}
+
+// parseUnifiedPatchLoose 在 editor.ParsePatch 因截断或 hunk 计数偏差报错时提供宽松兜底，
+// 仅消费已进入 `@@` hunk 的变更与上下文行，避免把文件头或二进制声明误当正文。
+func parseUnifiedPatchLoose(norm string) (oldText, newText string) {
+	lines := strings.Split(strings.TrimSuffix(norm, "\n"), "\n")
 	var acc unifiedPatchAccumulator
 	inHunk := false
 	hunkCnt := 0
@@ -369,48 +416,22 @@ func ParseUnifiedPatch(patch string) (oldText, newText string) {
 			inHunk = true
 			hunkCnt++
 			acc.lastSide = patchSideNone
-			// 仅在多处 hunk 之间插入 @@ 分隔行，避免单 hunk 首行出现非源码行，同时防止跨段变更粘连。
 			if hunkCnt > 1 {
 				acc.addBoth(line)
 				acc.lastSide = patchSideNone
 			}
 			continue
 		}
-		if !inHunk && isUnifiedHeaderLine(line) {
-			continue
-		}
-		if strings.HasPrefix(line, `\ No newline`) {
-			acc.markNoTrailingNewline()
+		if !inHunk {
 			continue
 		}
 		if line == "" {
-			// 兼容部分工具裁剪空上下文行前导空格的情况；仅在 hunk 内且后续仍有行时视作空上下文行。
-			if inHunk && i < len(lines)-1 && !strings.HasPrefix(lines[i+1], "diff --git ") {
+			if i < len(lines)-1 && !strings.HasPrefix(lines[i+1], "diff --git ") {
 				acc.addBoth("")
 			}
 			continue
 		}
-
-		// 进入 hunk 后按首字符 +/-/空格 区分增删与上下文，
-		// 避免误吞诸如删除 "-- comment"（写作 "--- comment"）的代码行。
-		switch line[0] {
-		case '+':
-			if !inHunk && strings.HasPrefix(line, "+++") {
-				continue
-			}
-			acc.addNew(line[1:])
-		case '-':
-			if !inHunk && strings.HasPrefix(line, "---") {
-				continue
-			}
-			acc.addOld(line[1:])
-		case ' ':
-			acc.addBoth(line[1:])
-		default:
-			if inHunk {
-				acc.addBoth(line)
-			}
-		}
+		acc.applyHunkLine(line)
 	}
 
 	return acc.finish()
@@ -429,6 +450,27 @@ type unifiedPatchAccumulator struct {
 	lastSide uint8
 	oldNoNL  bool
 	newNoNL  bool
+}
+
+func (a *unifiedPatchAccumulator) applyHunkLine(line string) {
+	if strings.HasPrefix(line, `\ No newline`) {
+		a.markNoTrailingNewline()
+		return
+	}
+	if line == "" {
+		a.addBoth("")
+		return
+	}
+	switch line[0] {
+	case '+':
+		a.addNew(line[1:])
+	case '-':
+		a.addOld(line[1:])
+	case ' ':
+		a.addBoth(line[1:])
+	default:
+		a.addBoth(line)
+	}
 }
 
 func (a *unifiedPatchAccumulator) addOld(line string) {
@@ -477,36 +519,6 @@ func (a *unifiedPatchAccumulator) finish() (oldText, newText string) {
 		}
 	}
 	return oldText, newText
-}
-
-var unifiedHeaderPrefixes = [...]string{
-	"index ",
-	"--- ",
-	"+++ ",
-	"old mode ",
-	"new mode ",
-	"new file mode ",
-	"deleted file mode ",
-	"similarity index ",
-	"dissimilarity index ",
-	"rename from ",
-	"rename to ",
-	"copy from ",
-	"copy to ",
-	"Binary files ",
-	"GIT binary patch",
-}
-
-func isUnifiedHeaderLine(line string) bool {
-	if line == "---" || line == "+++" {
-		return true
-	}
-	for _, p := range unifiedHeaderPrefixes {
-		if strings.HasPrefix(line, p) {
-			return true
-		}
-	}
-	return false
 }
 
 // BuildEditorDiffState 根据文件路径与旧/新双边文本构造标准 editor.DiffState。

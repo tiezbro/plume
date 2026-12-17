@@ -428,6 +428,12 @@ func TestParseUnifiedPatchBoundaries(t *testing.T) {
 		if newText != "++counter\nkeep\n" {
 			t.Fatalf("hunk 内 +++ 新增行被误吞：got=%q", newText)
 		}
+
+		validPatch := "--- a/doc.md\n+++ b/doc.md\n@@ -1,3 +1,2 @@\n----\n--- sql comment\n+++counter\n keep\n"
+		oldValid, newValid := ParseUnifiedPatch(validPatch)
+		if oldValid != oldText || newValid != newText {
+			t.Fatalf("标准计数补丁与宽松兜底结果应一致：old=%q new=%q", oldValid, newValid)
+		}
 	})
 
 	t.Run("added deleted binary and empty patches", func(t *testing.T) {

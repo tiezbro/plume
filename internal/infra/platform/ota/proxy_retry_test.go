@@ -1,60 +1,54 @@
-// proxy_retry_test.go 验证 macOS/Windows 系统代理解析、绕过规则、清单瞬时 503 重试与代理失败安全直连回落。
+// proxy_retry_test.go 验证基于 mygo/netproxy 的系统代理路由、回环直连与清单瞬时 503 重试行为。
 package ota
 
 import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"runtime"
 	"sync/atomic"
 	"testing"
 )
 
-func TestParseDarwinAndWindowsSystemProxyAndBypass(t *testing.T) {
-	scutilOut := `<dictionary> {
-  ExceptionsList : <array> {
-    0 : *.local
-    1 : 169.254/16
-    2 : internal.corp.example
-  }
-  HTTPEnable : 1
-  HTTPPort : 7890
-  HTTPProxy : 127.0.0.1
-  HTTPSEnable : 1
-  HTTPSPort : 7890
-  HTTPSProxy : 127.0.0.1
-  SOCKSEnable : 1
-  SOCKSPort : 7891
-  SOCKSProxy : 127.0.0.1
-}`
-	macCfg := parseDarwinScutilProxy(scutilOut)
-	if macCfg.httpsProxy != "http://127.0.0.1:7890" || macCfg.socksProxy != "socks5://127.0.0.1:7891" {
-		t.Fatalf("macOS scutil 代理解析异常：%+v", macCfg)
-	}
-	ghURL, _ := url.Parse("https://github.com/wJiaaa/plume/releases/latest/download/update-darwin-arm64.json")
-	gotMac, err := pickSystemProxyURL(macCfg, ghURL)
-	if err != nil || gotMac == nil || gotMac.String() != "http://127.0.0.1:7890" {
-		t.Fatalf("GitHub HTTPS 请求应命中 macOS 系统代理：got=%v err=%v", gotMac, err)
-	}
-	bypassURL, _ := url.Parse("https://foo.local/manifest.json")
-	if gotBypass, _ := pickSystemProxyURL(macCfg, bypassURL); gotBypass != nil {
-		t.Fatalf("命中 ExceptionsList *.local 应绕过代理，got=%v", gotBypass)
+func TestResolveSystemProxyDelegatesToNetproxy(t *testing.T) {
+	if got, err := resolveSystemProxy(nil); err != nil || got != nil {
+		t.Fatalf("nil 请求应安全返回直连，got=%v err=%v", got, err)
 	}
 
-	winCfg := parseWindowsProxyServer("http=127.0.0.1:10809;https=127.0.0.1:10809;socks=127.0.0.1:10808", "<local>;*.lan;10.0.0.0/8")
-	gotWin, err := pickSystemProxyURL(winCfg, ghURL)
-	if err != nil || gotWin == nil || gotWin.String() != "http://127.0.0.1:10809" {
-		t.Fatalf("Windows 分协议代理解析异常：got=%v err=%v", gotWin, err)
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+	t.Setenv("NO_PROXY", "bypass.example.com")
+
+	ghReq, err := http.NewRequest(http.MethodGet, "https://github.com/wJiaaa/plume/releases/latest/download/update-darwin-arm64.json", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	intranetURL, _ := url.Parse("https://intranet/update.json")
-	if gotLocal, _ := pickSystemProxyURL(winCfg, intranetURL); gotLocal != nil {
-		t.Fatalf("Windows <local> 规则应绕过无点内网主机，got=%v", gotLocal)
+	gotProxy, err := resolveSystemProxy(ghReq)
+	if err != nil || gotProxy == nil || gotProxy.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("GitHub HTTPS 请求应命中代理：got=%v err=%v", gotProxy, err)
 	}
-	lanURL, _ := url.Parse("https://10.1.2.3/update.json")
-	if gotCIDR, _ := pickSystemProxyURL(winCfg, lanURL); gotCIDR != nil {
-		t.Fatalf("Windows CIDR 绕过规则未生效，got=%v", gotCIDR)
+
+	loopReq, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:18080/update.json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotLoop, err := resolveSystemProxy(loopReq); err != nil || gotLoop != nil {
+		t.Fatalf("回环地址应绕过代理直连，got=%v err=%v", gotLoop, err)
+	}
+
+	bypassReq, err := http.NewRequest(http.MethodGet, "https://bypass.example.com/update.json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotBypass, err := resolveSystemProxy(bypassReq); err != nil || gotBypass != nil {
+		t.Fatalf("命中 NO_PROXY 应绕过代理，got=%v err=%v", gotBypass, err)
+	}
+
+	if defaultOTAProxyTransport.Proxy == nil {
+		t.Fatal("defaultOTAProxyTransport 应配置系统代理函数")
+	}
+	if defaultOTADirectTransport.Proxy != nil {
+		t.Fatal("defaultOTADirectTransport 应保持直连无代理")
 	}
 }
 

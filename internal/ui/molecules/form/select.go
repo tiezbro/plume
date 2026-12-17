@@ -1,5 +1,5 @@
 // select.go 提供扁平克制的标准下拉选择触发器（Select），组合 primitive.ClickableBox、primitive.Text
-// 与全站统一 DropdownChevron（0°↔180° 对称旋转），与 overlay.Popover / overlay.Dropdown 组合承载选项菜单。
+// 与全站统一 DropdownChevron（0°↔180° 对称旋转），与 overlay.Popover 组合承载选项菜单。
 package form
 
 import (
