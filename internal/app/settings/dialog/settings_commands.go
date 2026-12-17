@@ -3,13 +3,11 @@ package dialog
 
 import (
 	"errors"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	commandsview "plume/internal/app/settings/commands"
-	memset "plume/internal/app/settings/dialog/memory"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/commands"
@@ -126,25 +124,6 @@ func (a *view) buildCommandsSettingsPage(m locales.Messages) {
 		}
 	}
 	commandsview.BuildPage(m, st, host)
-	a.buildCommandDiagnosticsExtras(st, host)
-}
-
-func (a *view) buildCommandDiagnosticsExtras(st *commandsview.State, _ commandsview.Host) {
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.ExtBundle == nil || a.rt.Ext.ExtBundle.Commands == nil {
-		return
-	}
-	memset.BuildCommandDiagnosticsSection(memset.CommandDiagnosticsHost{
-		Manager:    a.rt.Ext.ExtBundle.Commands,
-		AppDataDir: *a.dataDir,
-		WorkspaceDir: func() string {
-			_ = st.WatchRev()
-			_ = a.signals.Watch(kit.DomainSettings)
-			return strings.TrimSpace(a.commandsSettingsActiveCWD())
-		},
-		OnOpenDir: func(dir string) {
-			a.openLocalPath(dir)
-		},
-	})
 }
 
 func (a *view) buildCommandsSettingsOverlays() {

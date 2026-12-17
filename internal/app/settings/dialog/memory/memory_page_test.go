@@ -1,6 +1,6 @@
-// memory_page_test.go 无头测试「设置 › 个性化 › 记忆」与命令增强只读诊断片段：
+// memory_page_test.go 无头测试「设置 › 个性化 › 记忆」：
 // 3 独立开关与关闭项目记忆隐藏 learn 提示、Git 工作树归属主仓提示、生效记忆文件与最后进提示词时间、
-// 只读查看弹窗、清空/删除二次确认弹窗（取消保留、确认删除），以及 4 目录优先级/遮蔽来源/加载错/内置只读命令。
+// 只读查看弹窗与清空/删除二次确认弹窗（取消保留、确认删除）。
 package memory
 
 import (
@@ -15,7 +15,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	corememory "plume/internal/core/commands/memory"
-	"plume/internal/core/commands/skills"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
@@ -239,125 +238,6 @@ func TestMemoryPageThreeSwitchesWorktreeReadOnlyPreviewAndClearConfirm(t *testin
 	tester.Frame()
 	if usersAfter, err := store.ListUserEntries(); err != nil || len(usersAfter) != 0 {
 		t.Fatalf("确认清空后用户记忆应为空：err=%v len=%d", err, len(usersAfter))
-	}
-	assertNoReactiveIssues(t, tester)
-}
-
-func TestCommandDiagnosticsSectionFourDirsShadowsErrorsAndBuiltins(t *testing.T) {
-	appData := t.TempDir()
-	ws := t.TempDir()
-	claudeHome := t.TempDir()
-
-	// 在 4 个扫描目录制造同名遮蔽 + 损坏 frontmatter 诊断。
-	projPlume := filepath.Join(ws, ".plume", "commands")
-	userPlume := filepath.Join(appData, "commands")
-	projClaude := filepath.Join(ws, ".claude", "commands")
-	userClaude := filepath.Join(claudeHome, "commands")
-	for _, dir := range []string{projPlume, userPlume, projClaude, userClaude} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatalf("创建命令目录 %s 失败：%v", dir, err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(projPlume, "deploy.md"), []byte("---\ndescription: 项目发布\n---\n发布项目\n"), 0o600); err != nil {
-		t.Fatalf("写入项目 deploy.md 失败：%v", err)
-	}
-	if err := os.WriteFile(filepath.Join(userClaude, "deploy.md"), []byte("---\ndescription: Claude 个人发布\n---\n被遮蔽\n"), 0o600); err != nil {
-		t.Fatalf("写入个人 .claude deploy.md 失败：%v", err)
-	}
-	if err := os.WriteFile(filepath.Join(userPlume, "broken.md"), []byte("---\ndescription: 未闭合 frontmatter\n没有结束分隔符\n"), 0o600); err != nil {
-		t.Fatalf("写入损坏 broken.md 失败：%v", err)
-	}
-
-	mgr := &skills.CommandManager{
-		AppDataDir: appData,
-		ClaudeHome: claudeHome,
-	}
-
-	p := theme.Compute(true, theme.AccentEmerald, 0.5)
-	p.Reduced = true
-	tester := ui.NewTester(func() {
-		c := ui.Current()
-		c.Root().Style(s.Background(p.Shell))
-		theme.With(p, func() {
-			BuildCommandDiagnosticsSection(CommandDiagnosticsHost{
-				Manager:      mgr,
-				WorkspaceDir: func() string { return ws },
-			})
-		})
-	}, 900, 1080)
-
-	tester.Frame()
-
-	// 验证 4 目录优先级标签、遮蔽来源、加载错明细与内置只读命令均正确渲染。
-	for _, expect := range []string{
-		"#1", "#2", "#3", "#4",
-		"项目 (.plume)", "个人 (.plume)", "项目 (.claude)", "个人 (.claude)",
-		"/deploy", "frontmatter 未闭合",
-		"/commands", "/clear", "/compact", "/plan", "只读",
-	} {
-		if _, ok := tester.Find(expect); !ok {
-			t.Fatalf("命令诊断片段缺少预期项 %q，texts=%v", expect, tester.Texts())
-		}
-	}
-	assertNoReactiveIssues(t, tester)
-}
-
-func TestCommandDiagnosticsCacheTTLWorkspaceSwitchAndManualRefresh(t *testing.T) {
-	appData := t.TempDir()
-	wsA := t.TempDir()
-	wsB := t.TempDir()
-	claudeHome := t.TempDir()
-	mgr := &skills.CommandManager{
-		AppDataDir: appData,
-		ClaudeHome: claudeHome,
-	}
-
-	wsSig := ui.NewSignal(wsA)
-	scanCount := 0
-	p := theme.Compute(false, theme.AccentBlue, 0.5)
-	p.Reduced = true
-	tester := ui.NewTester(func() {
-		c := ui.Current()
-		c.Root().Style(s.Background(p.Shell))
-		BuildCommandDiagnosticsSection(CommandDiagnosticsHost{
-			Manager:      mgr,
-			WorkspaceDir: wsSig.Get,
-			CacheTTL:     2 * time.Second,
-			OnScan:       func() { scanCount++ },
-		})
-	}, 900, 1080)
-
-	// 1. 连续多帧（模拟 60Hz 重绘）在同一工作区与 2s TTL 内，只能扫盘 1 次。
-	tester.Frame()
-	tester.Advance(16 * time.Millisecond)
-	tester.Frame()
-	tester.Advance(16 * time.Millisecond)
-	tester.Frame()
-	if scanCount != 1 {
-		t.Fatalf("60Hz 连续重绘在 TTL 内应命中缓存仅扫盘 1 次，got=%d", scanCount)
-	}
-
-	// 2. 超过 2s TTL 后自动重扫 1 次。
-	tester.Advance(3 * time.Second)
-	tester.Frame()
-	if scanCount != 2 {
-		t.Fatalf("超过 TTL 后应重扫 1 次，got=%d", scanCount)
-	}
-
-	// 3. 点击「刷新命令诊断」按钮立即强制重扫。
-	if err := tester.Click("刷新命令诊断"); err != nil {
-		t.Fatalf("点击刷新命令诊断按钮失败：%v", err)
-	}
-	tester.Frame()
-	if scanCount != 3 {
-		t.Fatalf("点击手动刷新后应立即重扫，got=%d", scanCount)
-	}
-
-	// 4. 切换工作区目录时缓存键变更，立即重扫。
-	wsSig.Set(wsB)
-	tester.Frame()
-	if scanCount != 4 {
-		t.Fatalf("切换工作区目录后应立即重扫，got=%d", scanCount)
 	}
 	assertNoReactiveIssues(t, tester)
 }

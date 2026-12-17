@@ -1,5 +1,4 @@
-// Package memory 实现「设置 › 个性化 › 记忆」管理页与可嵌入「设置 › 命令」页的轻量只读诊断片段
-// BuildCommandDiagnosticsSection。
+// Package memory 实现「设置 › 个性化 › 记忆」管理页。
 //
 // 职责边界与不变量：
 //   - 本包位于 internal/app/settings/dialog/memory，严格遵守 ADR-0005，零横向依赖 panel/desktop/sidebar/chat；

@@ -1,11 +1,9 @@
-// regression_p7_test.go 验证 P7 设置主弹窗、重试数字框连按、个性化/记忆二次打开清脏草稿、左侧导航图标色与命令诊断切换项目。
+// regression_p7_test.go 验证 P7 设置主弹窗、重试数字框连按、个性化/记忆二次打开清脏草稿与左侧导航图标色。
 package dialog_test
 
 import (
 	"bytes"
 	"image"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +16,7 @@ import (
 	"plume/internal/app/state/kit"
 	toolsext "plume/internal/core/agent/tools/ext"
 	corememory "plume/internal/core/commands/memory"
-	"plume/internal/core/commands/skills"
 	"plume/internal/core/llm"
-	"plume/internal/core/workspace/project"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -283,58 +279,4 @@ func TestP7SettingsMainDialogNavIconExitModalAndShortcuts(t *testing.T) {
 	}
 
 	assertCleanDialogTestSignals(t, tester)
-}
-
-func TestP7CommandsDiagnosticsReactsToWorkspaceSwitch(t *testing.T) {
-	h := newSettingsHarness(t)
-	h.app.Prefs.ReduceMotion = "on"
-	h.app.RT.Ext.ExtBundle = &toolsext.Bundle{
-		Commands: &skills.CommandManager{
-			AppDataDir: h.app.DataDir,
-			ClaudeHome: t.TempDir(),
-		},
-	}
-	dirA := filepath.Join(t.TempDir(), "alpha-repo")
-	dirB := filepath.Join(t.TempDir(), "beta-repo")
-	if err := os.MkdirAll(filepath.Join(dirA, ".plume", "commands"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(dirB, ".plume", "commands"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dirA, ".plume", "commands", "only-alpha.md"), []byte("# alpha"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dirB, ".plume", "commands", "only-beta.md"), []byte("# beta"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	projA, err := project.New(dirA, "AlphaProj")
-	if err != nil {
-		t.Fatal(err)
-	}
-	projB, err := project.New(dirB, "BetaProj")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.app.Projects = []project.Project{projA, projB}
-	cmdSt := setdialog.CommandsState(&h.app.App, &h.app.dialogHost)
-	cmdSt.ShownProject = projA.Path
-	h.app.Settings.SettingsOpen = true
-	h.app.Settings.SettingsSection = state.SecCommands
-	h.settle()
-
-	if !hasTextContaining(h.tester, projA.Path) {
-		t.Fatalf("初始命令诊断区应显示项目 A 路径 %q，texts=%q", projA.Path, h.tester.Texts())
-	}
-
-	// 切换顶部项目下拉到 BetaProj：下方 4 目录命令诊断区应立即切换到 projB.Path。
-	cmdSt.ShownProject = projB.Path
-	cmdSt.Notify()
-	h.app.Signals.Notify(kit.DomainSettings)
-	h.settle()
-
-	if !hasTextContaining(h.tester, projB.Path) {
-		t.Fatalf("切换命令页顶部项目后，下方命令诊断区应立即切换至 %q，texts=%q", projB.Path, h.tester.Texts())
-	}
-	assertCleanDialogTestSignals(t, h.tester)
 }

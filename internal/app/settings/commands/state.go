@@ -140,15 +140,6 @@ func (s *State) notifyForm() {
 	s.formRev.Set(s.formRev.Peek() + 1)
 }
 
-// WatchRev 订阅命令设置页的视图修订信号，供外部只读诊断区块随顶部项目切换实时同步。
-func (s *State) WatchRev() uint64 {
-	if s == nil {
-		return 0
-	}
-	s.ensureSignals()
-	return s.pageRev.Get()
-}
-
 func (s *State) setScopeMenuOpen(open bool) {
 	if s == nil {
 		return

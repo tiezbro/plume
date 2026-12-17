@@ -7810,18 +7810,7 @@
       }
     }
   },
-  "memCmdDiagTitle": "命令目录与发现诊断",
-  "memCmdDiagSubtitle": "实时按 4 目录优先级扫描（兼读 .plume 与 .claude），同名命令由高优先级或内置只读命令胜出。",
-  "memCmdSourcesTitle": "扫描目录优先级（高 → 低）",
-  "memCmdShadowsTitle": "遮蔽来源",
-  "memCmdShadowsEmpty": "当前无被遮蔽的同名自定义命令。",
-  "memCmdErrorsTitle": "加载错与告警明细",
-  "memCmdErrorsEmpty": "所有命令文件均正常解析，无加载错误。",
-  "memCmdBuiltinsTitle": "内置只读命令",
   "memCmdReadOnlyBadge": "只读",
-  "memCmdDirExistsBadge": "已扫描",
-  "memCmdDirMissingBadge": "未创建",
-  "memCmdDiagRefreshLabel": "刷新命令诊断",
   "scriptsTitle": "项目脚本",
   "scriptsSubtitle": "配置常用命令，在会话环境卡片里一键运行，或在新建工作树时自动初始化。",
   "scriptsScopeLabel": "配置范围",
