@@ -243,6 +243,8 @@ func (a *app) wirePanelHosts() {
 		OpenSideChatSession:     a.collab.OpenSideChatSession,
 		OpenSession:             a.sessions.OpenSession,
 		OpenPluginSlot:          a.actions.OpenPluginSlot,
+		HasModalBackdropOpen:    func() bool { return deskbridge.HasModalBackdropOpen(s, &a.desktop.bridge) },
+		AttachFilePaths:         a.sessions.AttachFilePathsFor,
 	}
 	a.panelCtrl = panelframe.NewController(s, &a.panels.frame)
 }

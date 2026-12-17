@@ -114,7 +114,12 @@ func (a *view) buildFilesPane(ref statewf.PanelTabRef) {
 		_ = panelRev.Get()
 		return len(st.Roots) > 0
 	}, func() {
-		ui.Column().Key(fmt.Sprintf("files-pane-%d", tabID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		ui.Column().Key(fmt.Sprintf("files-pane-%d", tabID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).OnFileDrop(func(files []string) {
+			if len(files) == 0 {
+				return
+			}
+			a.handleFilesDropCopy(st, files)
+		}).Children(func() {
 			a.buildFilesToolbar(tabID, st, querySig)
 			a.buildFilesSubBars(tabID, st, panelRev)
 

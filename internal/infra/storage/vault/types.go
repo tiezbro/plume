@@ -21,16 +21,23 @@ const (
 )
 
 var (
-	// ErrKeyUnreadable 表示 vault.key 因权限、锁占或 I/O 故障无法读取（绝不可新建密钥覆盖）。
+	// ErrKeyUnreadable 表示主密钥因权限、锁占、钥匙串异常或 I/O 故障无法读取（绝不可新建密钥覆盖）。
 	ErrKeyUnreadable = errors.New("vault: key file unreadable")
-	// ErrKeyInvalid 表示 vault.key 已存在但字节长度不等于 KeyBytes。
+	// ErrKeyInvalid 表示主密钥已存在但字节长度不等于 KeyBytes。
 	ErrKeyInvalid = errors.New("vault: key file invalid length")
 	// ErrStoreUnreadable 表示 credentials.json 因非 ENOENT 的 I/O 错误无法读取。
 	ErrStoreUnreadable = errors.New("vault: credentials store unreadable")
+	// ErrSecretNotFound 表示外部凭据存储（如系统钥匙串）中尚未写入目标主密钥。
+	ErrSecretNotFound = errors.New("vault: secret not found")
 )
 
-// KeyBackend 预留可选的系统钥匙串（Keychain / Credential Manager）主密钥托管扩展接口；
-// 默认未配置时使用 <dataDir>/vault.key 0600 文件。
+// SecretStore 抽象系统凭据存储（如 mygo.Secrets），保持 L0 vault 零桌面库依赖。
+type SecretStore interface {
+	Get(key string) ([]byte, error)
+	Set(key string, value []byte) error
+}
+
+// KeyBackend 抽象主密钥托管后端（默认在配置 SecretStore 时走系统钥匙串，否则使用 <dataDir>/vault.key 0600 文件）。
 type KeyBackend interface {
 	LoadKey(create bool) ([]byte, error)
 }

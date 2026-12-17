@@ -11,6 +11,7 @@ import (
 	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	stateprefs "plume/internal/app/state/prefs"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/motion"
@@ -171,7 +172,7 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 			).IgnoreInput(func() bool {
 				_ = c.signals.Watch(kit.DomainPanel)
 				return !c.IsPanelOpen()
-			})
+			}).OnFileDrop(c.handlePanelChromeDrop)
 			theme.RepaintOn(body, pal)
 			body.Children(func() {
 				if live.InCardHeader {
@@ -408,5 +409,46 @@ func (c *Controller) buildSinglePanelTabContent(ref statewf.PanelTabRef, bodyW, 
 		}
 	default:
 		c.buildPluginPanelTabContent(ref, bodyW)
+	}
+}
+
+// handlePanelChromeDrop 处理落点在面板顶栏、边沿留白或只读子会话面板内的外部文件拖放：
+// 终端与文件树交给当前页签；侧边聊天/子智能体仅路由给面板内可写子窗格（只读态直接拦截防误挂主聊天）；其余面板回落至激活主窗格。
+func (c *Controller) handlePanelChromeDrop(files []string) {
+	if c == nil || len(files) == 0 || !c.IsPanelOpen() {
+		return
+	}
+	if c.host.HasModalBackdropOpen != nil && c.host.HasModalBackdropOpen() {
+		return
+	}
+	act, ok := c.ActiveTab()
+	if !ok {
+		if c.host.AttachFilePaths != nil && c.activePane != nil {
+			c.host.AttachFilePaths(c.activePane(), files)
+		}
+		return
+	}
+	switch state.PanelTabKind(act.Kind) {
+	case state.PanelTerminal:
+		if c.host.Terminal != nil {
+			terminal.PasteExternalDropPaths(c.host.Terminal, act.ID, files)
+		}
+		return
+	case state.PanelFiles:
+		if c.handleFilesDropForTab != nil {
+			c.handleFilesDropForTab(act.ID, files)
+		}
+		return
+	case state.PanelTabKind("side-chat"), state.PanelTabKind("subagents"),
+		state.PanelTabKind(stateprefs.CanonicalPanelKindSideChat), state.PanelTabKind(stateprefs.CanonicalPanelKindSubagents):
+		if c.childPaneWithinRect != nil && c.panelHandle.Valid() {
+			if child := c.childPaneWithinRect(c.panelHandle.Bounds()); child != nil && c.host.AttachFilePaths != nil {
+				c.host.AttachFilePaths(child, files)
+			}
+		}
+		return
+	}
+	if c.host.AttachFilePaths != nil && c.activePane != nil {
+		c.host.AttachFilePaths(c.activePane(), files)
 	}
 }

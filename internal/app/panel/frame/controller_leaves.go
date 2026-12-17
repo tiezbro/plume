@@ -597,18 +597,6 @@ func (c *Controller) SyncOpenPanelsWorkspace(force bool) {
 	}
 }
 
-// HandleFilesExternalDrop 将外部拖入路径派发给当前激活的文件树标签页。
-func (c *Controller) HandleFilesExternalDrop(paths []string) bool {
-	if c == nil || len(paths) == 0 || !c.IsPanelOpen() || c.handleFilesDropForTab == nil {
-		return false
-	}
-	act, ok := c.ActiveTab()
-	if !ok || act.Kind != string(state.PanelFiles) {
-		return false
-	}
-	return c.handleFilesDropForTab(act.ID, paths)
-}
-
 func (c *Controller) tabStartScroll(tabID int) *ui.ScrollState {
 	if c == nil || tabID <= 0 {
 		return nil

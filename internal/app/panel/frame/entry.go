@@ -74,6 +74,8 @@ type Host struct {
 	OpenPreviewArtifact     func(sessionID, snapID string)
 	OpenSession             func(sessionID string)
 	OpenPluginSlot          func(pluginID, slotID string)
+	HasModalBackdropOpen    func() bool
+	AttachFilePaths         func(cp *state.ChatPane, paths []string)
 }
 
 func (h *Host) orEmpty() *Host {
@@ -199,11 +201,6 @@ func FlushPendingPanelHeaderActions(a *state.App, h *Host) {
 // ForceClosePanelTab 跳过关闭确认直接移除并清理指定面板标签页。
 func ForceClosePanelTab(a *state.App, h *Host, id int) {
 	h.Controller(a).Close(id, true)
-}
-
-// HandleFilesExternalDrop 将外部拖入路径派发给当前激活的文件树标签页。
-func HandleFilesExternalDrop(a *state.App, h *Host, paths []string) bool {
-	return h.Controller(a).HandleFilesExternalDrop(paths)
 }
 
 // HandlePanelTabScrollInput 处理面板标签条的横向滚轮映射逻辑（供滚轮事件与单测共用）。

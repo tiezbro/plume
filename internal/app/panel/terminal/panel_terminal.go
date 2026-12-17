@@ -360,7 +360,12 @@ func (a *view) buildTerminalPane(ref statewf.PanelTabRef, frozenW func() float32
 		}
 		a.syncTerminalAppearance(st, pal)
 
-		ui.Column().Key(fmt.Sprintf("panel-pane-%d", st.ID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		ui.Column().Key(fmt.Sprintf("panel-pane-%d", st.ID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).OnFileDrop(func(files []string) {
+			if len(files) == 0 {
+				return
+			}
+			PasteExternalDropPaths(a.host, st.ID, files)
+		}).Children(func() {
 			ui.Show(func() bool {
 				_ = panelRev.Get()
 				return st.SearchOpen && st.Term != nil

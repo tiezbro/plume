@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/hkdf"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,7 +15,7 @@ import (
 	"time"
 )
 
-func TestVaultSealUnsealByteCompatibleWithLegacyElectronLayout(t *testing.T) {
+func TestVaultSealUnsealAndPluginIsolation(t *testing.T) {
 	dir := t.TempDir()
 	v := New(dir)
 
@@ -59,24 +57,10 @@ func TestVaultSealUnsealByteCompatibleWithLegacyElectronLayout(t *testing.T) {
 	ct := raw[28:]
 	plain, err := gcm.Open(nil, iv, append(append([]byte(nil), ct...), tag...), nil)
 	if err != nil || string(plain) != "sk-ant-secret-123" {
-		t.Fatalf("按旧版 [IV|Tag|CT] 布局独立验签失败：plain=%q err=%v", plain, err)
+		t.Fatalf("按 [IV|Tag|CT] 布局独立验签失败：plain=%q err=%v", plain, err)
 	}
 
-	// 3. 构造纯旧版 Node.js 格式密文（独立生成并按 IV|Tag|CT 打包），验证 DecryptLegacyProvider 与 Unseal 均可解密。
-	legacyKey := bytes.Repeat([]byte{0x42}, KeyBytes)
-	legacyIV := bytes.Repeat([]byte{0x11}, IVBytes)
-	lb, _ := aes.NewCipher(legacyKey)
-	lgcm, _ := cipher.NewGCM(lb)
-	lctTag := lgcm.Seal(nil, legacyIV, []byte("legacy-api-key"), nil)
-	lraw := append(append(append([]byte(nil), legacyIV...), lctTag[len(lctTag)-16:]...), lctTag[:len(lctTag)-16]...)
-	legacySealed := ProviderPrefix + base64.StdEncoding.EncodeToString(lraw)
-
-	gotLegacy, ok := DecryptLegacyProvider(legacyKey, legacySealed)
-	if !ok || gotLegacy != "legacy-api-key" {
-		t.Fatalf("DecryptLegacyProvider 解密旧版密文失败：got=%q ok=%v", gotLegacy, ok)
-	}
-
-	// 4. 验证插件密钥 HKDF-SHA256(key, salt="", info="plume plugin secrets\x00"+plugin) 跨插件隔离与旧版互操作。
+	// 3. 验证插件密钥 HKDF-SHA256 跨插件隔离。
 	pA := v.PluginSecrets("plume.search")
 	pB := v.PluginSecrets("plume.mcp")
 	if _, ok, err := pA.Unseal("plume-sealed:v1:AAAA"); err != nil || ok {
@@ -91,19 +75,6 @@ func TestVaultSealUnsealByteCompatibleWithLegacyElectronLayout(t *testing.T) {
 	}
 	if _, ok, err := pB.Unseal(pSealed); err != nil || ok {
 		t.Fatalf("不同插件命名空间不应解开其他插件密文：ok=%v err=%v", ok, err)
-	}
-	// 用原始 HKDF 参数手动验证 DecryptLegacyPlugin 精确一致。
-	derived, err := hkdf.Key(sha256.New, legacyKey, nil, "plume plugin secrets\x00plume.old", KeyBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pRaw, err := sealBytes(derived, []byte("old-plugin-secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldPluginSealed := PluginPrefix + base64.StdEncoding.EncodeToString(pRaw)
-	if got, ok := DecryptLegacyPlugin(legacyKey, "plume.old", oldPluginSealed); !ok || got != "old-plugin-secret" {
-		t.Fatalf("DecryptLegacyPlugin 解密失败：got=%q ok=%v", got, ok)
 	}
 }
 
@@ -393,7 +364,11 @@ func TestDerivePluginKeyAndResetCacheRace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("轮换后 Seal 失败：%v", err)
 	}
-	plain, ok := DecryptLegacyPlugin(newKey, "demo-plugin", sealedNew)
+	subKey, err := DerivePluginKey(newKey, "demo-plugin")
+	if err != nil {
+		t.Fatalf("派生新插件子钥失败：%v", err)
+	}
+	plain, ok := unsealEncoded(subKey, sealedNew[len(PluginPrefix):])
 	if !ok || plain != "after-rotate" {
 		t.Fatalf("轮换后插件密文未使用新主密钥派生子钥：plain=%q ok=%v", plain, ok)
 	}

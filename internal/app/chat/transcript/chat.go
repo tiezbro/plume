@@ -134,8 +134,14 @@ func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 		if dragOver.Set(false); isModalOpen() || len(files) == 0 {
 			return
 		}
-		if !isChild && !isPopout && a.host.FocusPane != nil {
-			a.host.FocusPane(cp)
+		if !isChild && !isPopout {
+			if win := a.windowForPane(cp); win != nil {
+				win.SetConfirmTarget(cp.ID, cp.SessionID)
+			}
+			if a.host.FocusPane != nil {
+				a.host.FocusPane(cp)
+			}
+			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 		}
 		if a.host.AttachFilePaths != nil {
 			a.host.AttachFilePaths(cp, files)

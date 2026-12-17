@@ -2,20 +2,13 @@
 package bridge
 
 import (
-	"github.com/egoist/mygo/ui"
-
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 )
 
-// Host 定义桌面原生桥接（菜单、托盘、拖放、窗口按钮与模态门控）所需的最小跨大域回调契约。
+// Host 定义桌面原生桥接（菜单、托盘、窗口按钮与模态门控）所需的最小跨大域回调契约。
 type Host struct {
-	FocusPane                    func(target *state.ChatPane)
-	ActivePanelDropTarget        func() (open bool, rect ui.Rect, kind state.PanelTabKind, tabID int)
-	AttachFilePaths              func(cp *state.ChatPane, paths []string)
 	CloseAllSessionTerminals     func()
-	HandleFilesExternalDrop      func(paths []string) bool
-	HandleTerminalExternalDrop   func(tabID int, paths []string) bool
 	HasDiagnosticsModalOpen      func() bool
 	HasExtensionsModalOpen       func() bool
 	HasFocusedPopoutWindow       func() bool
@@ -56,10 +49,6 @@ type view struct {
 	mainWindow                func() *state.WindowScope
 	closeSettings             func()
 	leavePluginRailPage       func()
-	childPaneAtPoint          func(x, y float32) *state.ChatPane
-	childPaneWithinRect       func(rect ui.Rect) *state.ChatPane
-	paneAtPoint               func(x, y float32) *state.ChatPane
-	activePane                func() *state.ChatPane
 	hasProjectDialog          func() bool
 	hasSettingsModelsOverlay  func() bool
 	retryConfirmationInWindow func(*state.RetryConfirmState, string) bool
@@ -80,10 +69,6 @@ func newView(a *state.App, h *Host) *view {
 	v.mainWindow = a.MainWindow
 	v.closeSettings = a.CloseSettings
 	v.leavePluginRailPage = a.LeavePluginRailPage
-	v.childPaneAtPoint = a.ChildPaneAtPoint
-	v.childPaneWithinRect = a.ChildPaneWithinRect
-	v.paneAtPoint = a.PaneAtPoint
-	v.activePane = a.ActivePane
 	v.hasProjectDialog = a.HasProjectDialog
 	v.hasSettingsModelsOverlay = a.HasSettingsModelsOverlay
 	v.retryConfirmationInWindow = a.RetryConfirmationInWindow
@@ -109,15 +94,6 @@ func ChangeLocale(a *state.App, tag string) {
 
 func CurrentChosenLocale(a *state.App) string {
 	return newView(a, nil).currentChosenLocale()
-}
-
-func DispatchFileDrop(a *state.App, h *Host, paths []string, x, y float32) {
-	newView(a, h).dispatchFileDrop(paths, x, y)
-}
-
-// ResolveFileDropPane 返回拖放坐标 (x, y) 命中的可见聊天窗格；未命中时回落当前激活窗格。
-func ResolveFileDropPane(a *state.App, x, y float32) *state.ChatPane {
-	return newView(a, nil).resolveFileDropPane(x, y)
 }
 
 func HasBlockingNavModal(a *state.App, h *Host, allowSettings, allowCmdK bool) bool {

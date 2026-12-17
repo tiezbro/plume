@@ -1,4 +1,4 @@
-// crypto.go 实现与旧版 Electron 字节级兼容的 AES-256-GCM 加解密、HKDF-SHA256 插件子密钥派生与旧版只读导入解密。
+// crypto.go 实现 AES-256-GCM 加解密与 HKDF-SHA256 插件子密钥派生。
 package vault
 
 import (
@@ -119,32 +119,12 @@ func (v *Vault) derivePluginKey(plugin string, create bool) ([]byte, error) {
 	return derived, nil
 }
 
-// DerivePluginKey 使用主密钥按标准 HKDF-SHA256 派生指定插件的 32 字节子密钥（供旧版单向导入器复用）。
+// DerivePluginKey 使用主密钥按标准 HKDF-SHA256 派生指定插件的 32 字节子密钥。
 func DerivePluginKey(masterKey []byte, plugin string) ([]byte, error) {
 	if len(masterKey) != KeyBytes {
 		return nil, fmt.Errorf("%w: got %d bytes", ErrKeyInvalid, len(masterKey))
 	}
 	return hkdf.Key(sha256.New, masterKey, nil, pluginHKDFInfoPrefix+plugin, KeyBytes)
-}
-
-// DecryptLegacyProvider 使用只读旧版 ~/.plume/vault.key 字节在内存中解密旧供应商密文（v1:...），绝不拷贝旧钥匙。
-func DecryptLegacyProvider(legacyMasterKey []byte, sealed string) (string, bool) {
-	if len(legacyMasterKey) != KeyBytes || !strings.HasPrefix(sealed, ProviderPrefix) {
-		return "", false
-	}
-	return unsealEncoded(legacyMasterKey, sealed[len(ProviderPrefix):])
-}
-
-// DecryptLegacyPlugin 使用只读旧版 ~/.plume/vault.key 在内存中解密旧插件密文（plume-sealed:v1:...）。
-func DecryptLegacyPlugin(legacyMasterKey []byte, oldPluginName, sealed string) (string, bool) {
-	if len(legacyMasterKey) != KeyBytes || !IsPluginSealed(sealed) {
-		return "", false
-	}
-	subKey, err := DerivePluginKey(legacyMasterKey, oldPluginName)
-	if err != nil {
-		return "", false
-	}
-	return unsealEncoded(subKey, sealed[len(PluginPrefix):])
 }
 
 // sealBytes 按 [IV[12] | AuthTag[16] | Ciphertext] 布局执行 AES-256-GCM 加密（无 AAD）。

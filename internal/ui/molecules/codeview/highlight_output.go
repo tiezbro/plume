@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/syntax"
 
 	"plume/internal/ui/tokens/theme"
 )
@@ -91,13 +92,13 @@ func FormatOutput(raw, toolHint string, isErr bool, maxRunes int, truncNotice, f
 		}
 	}
 	if hint != "" && !isToolNameNotCodeLang(hint) {
-		if lang := editor.LanguageNamed(hint); lang != nil && lang.Tokenizer != nil {
+		if lang := syntax.LanguageNamed(hint); lang != nil && lang.Tokenizer != nil {
 			return FormattedOutput{
 				Kind:      KindCode,
 				KindTag:   hint,
 				Text:      text,
 				LineCount: lineCount,
-				Spans:     tokenizeEditorLines(lines, lang.Tokenizer, fontFamily, size, ct, sp),
+				Spans:     tokenizeSyntaxLines(lines, lang.Tokenizer, fontFamily, size, ct, sp),
 				Truncated: truncated,
 			}
 		}
@@ -239,50 +240,6 @@ func tokenizeTerminalLines(lines []string, font string, size float32, ct *editor
 			} else {
 				out = append(out, ui.Span{Text: line, Style: style.Of(style.Font(font), style.FontSize(size), style.TextColor(sp.text))})
 			}
-		}
-	}
-	return out
-}
-
-func tokenizeEditorLines(lines []string, tok editor.Tokenizer, font string, size float32, ct *editor.Theme, sp syntaxPalette) []ui.Span {
-	out := make([]ui.Span, 0, len(lines)*4)
-	var state uint64
-	for i, line := range lines {
-		if i > 0 {
-			out = append(out, ui.Span{Text: "\n", Style: style.Of(style.Font(font), style.FontSize(size), style.TextColor(sp.text))})
-		}
-		toks, next := tok.Tokenize(line, state, nil)
-		state = next
-		pos := 0
-		for _, tk := range toks {
-			end := min(tk.End, len(line))
-			if end > pos {
-				col := sp.text
-				weight := 0
-				italic := false
-				if ct != nil {
-					if c := ct.TokenColor(tk.Kind); c.A > 0 {
-						col = c
-					}
-					if s := ct.Tokens[tk.Kind]; s.Bold {
-						weight = 600
-					} else if s.Italic {
-						italic = true
-					}
-				}
-				attrs := []style.Attr{style.Font(font), style.FontSize(size), style.TextColor(col)}
-				if weight > 0 {
-					attrs = append(attrs, style.FontWeight(style.Weight(weight)))
-				}
-				if italic {
-					attrs = append(attrs, style.Italic(true))
-				}
-				out = append(out, ui.Span{Text: line[pos:end], Style: style.Of(attrs...)})
-			}
-			pos = max(pos, end)
-		}
-		if pos < len(line) {
-			out = append(out, ui.Span{Text: line[pos:], Style: style.Of(style.Font(font), style.FontSize(size), style.TextColor(sp.text))})
 		}
 	}
 	return out

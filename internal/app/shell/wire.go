@@ -38,6 +38,7 @@ import (
 	sidebarrail "plume/internal/app/sidebar/rail"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/commands"
 	"plume/internal/core/workspace/filechanges"
@@ -385,33 +386,26 @@ func (a *app) wireDesktopHosts() {
 	a.sessions.OnSplitSessionOpened = a.stage.OnSessionOpened
 }
 
+func (a *app) handleRootFileDrop(files []string) {
+	if len(files) == 0 || deskbridge.HasModalBackdropOpen(&a.App, &a.desktop.bridge) {
+		return
+	}
+	target := a.ActivePane()
+	if target != nil && !target.IsChild() && !target.IsPopout() {
+		a.MainWindow().SetConfirmTarget(target.ID, target.SessionID)
+		a.sessions.FocusPane(target)
+		a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	}
+	a.sessions.AttachFilePathsFor(target, files)
+}
+
 func (a *app) buildDesktopBridgeHost() deskbridge.Host {
 	s := &a.App
 	return deskbridge.Host{
-		FocusPane: a.sessions.FocusPane,
-		ActivePanelDropTarget: func() (bool, ui.Rect, state.PanelTabKind, int) {
-			if a.panelCtrl == nil || !a.panelCtrl.IsPanelOpen() {
-				return false, ui.Rect{}, "", 0
-			}
-			ref, ok := a.panelCtrl.ActiveTab()
-			if !ok {
-				return false, ui.Rect{}, "", 0
-			}
-			var rect ui.Rect
-			if handle := a.panelCtrl.PanelHandle(); handle.Valid() {
-				rect = handle.Bounds()
-			}
-			return true, rect, state.PanelTabKind(ref.Kind), ref.ID
-		},
-		AttachFilePaths:          a.sessions.AttachFilePathsFor,
 		CloseAllSessionTerminals: func() { deskwin.CloseAllSessionTerminals(s, &a.desktop.windows) },
-		HandleFilesExternalDrop:  func(paths []string) bool { return a.panelCtrl.HandleFilesExternalDrop(paths) },
-		HandleTerminalExternalDrop: func(tabID int, paths []string) bool {
-			return panelterminal.PasteExternalDropPaths(&a.panels.terminal, tabID, paths)
-		},
-		HasDiagnosticsModalOpen: bind0R(s, panelframe.HasDiagnosticsModalOpen),
-		HasExtensionsModalOpen:  bind0R(s, turnhost.HasExtensionsModalOpen),
-		HasFocusedPopoutWindow:  s.HasFocusedPopoutAtomic,
+		HasDiagnosticsModalOpen:  bind0R(s, panelframe.HasDiagnosticsModalOpen),
+		HasExtensionsModalOpen:   bind0R(s, turnhost.HasExtensionsModalOpen),
+		HasFocusedPopoutWindow:   s.HasFocusedPopoutAtomic,
 		HasMainGitDialog: func() bool {
 			return panelgit.HasMainGitDialog(&a.panels.git, a.panelCtrl.MainTabIDsByKind(state.PanelGit))
 		},

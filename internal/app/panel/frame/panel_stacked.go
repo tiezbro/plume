@@ -240,7 +240,7 @@ func (c *Controller) buildStackedBottomPanel(snapMemo *ui.Memo[stackedStageSnap]
 		body := ui.Column().Key("panel-body").Style(
 			s.Height(func() s.Length { return s.Px(snapMemo.Get().bodyH) }),
 			s.NoShrink(true), s.Width(s.Fill), s.Background(shellBg),
-		).IgnoreInput(func() bool { return !snapMemo.Get().panelOpen })
+		).IgnoreInput(func() bool { return !snapMemo.Get().panelOpen }).OnFileDrop(c.handlePanelChromeDrop)
 		body.DrawOver(func(painter *ui.Painter, r ui.Rect) {
 			if prog := snapMemo.Peek().panelProgress; prog < 0.999 {
 				painter.Fill(r, pal.Peek().Shell.Alpha(1-prog), 0)

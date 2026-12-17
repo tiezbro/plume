@@ -148,6 +148,7 @@ type Controller struct {
 	views                func() map[string]*state.SessionView
 	currentWindow        func() *state.WindowScope
 	activePane           func() *state.ChatPane
+	childPaneWithinRect  func(ui.Rect) *state.ChatPane
 	activeSessionID      func() string
 	activeStageSessionID func() string
 	currentProject       func() *project.Project
@@ -288,6 +289,7 @@ func (c *Controller) bindApp(a *state.App) {
 	c.views = func() map[string]*state.SessionView { return a.Views }
 	c.currentWindow = a.CurrentWindow
 	c.activePane = a.ActivePane
+	c.childPaneWithinRect = a.ChildPaneWithinRect
 	c.activeSessionID = a.ActiveSessionID
 	c.activeStageSessionID = a.ActiveStageSessionID
 	c.currentProject = a.CurrentProject

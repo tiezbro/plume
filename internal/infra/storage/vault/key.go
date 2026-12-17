@@ -39,7 +39,7 @@ func WithKeyBackend(b KeyBackend) Option {
 	return func(v *Vault) { v.backend = b }
 }
 
-// New 创建绑定到 dataDir 的加密密钥库实例；目录与 vault.key 均为惰性创建。
+// New 创建绑定到 dataDir 的加密密钥库实例；未显式传入 WithKeyBackend 时自动使用已注册的默认外部凭据后端，主密钥按需惰性创建。
 func New(dataDir string, opts ...Option) *Vault {
 	v := &Vault{
 		dir:        dataDir,
@@ -52,6 +52,9 @@ func New(dataDir string, opts ...Option) *Vault {
 		if opt != nil {
 			opt(v)
 		}
+	}
+	if v.backend == nil {
+		v.backend = defaultBackendFor(dataDir)
 	}
 	return v
 }
@@ -103,41 +106,47 @@ func (v *Vault) loadKeyWithEpoch(create bool) ([]byte, uint64, error) {
 		return append([]byte(nil), v.cachedKey...), v.keyEpoch, nil
 	}
 
-	existing, err := readKeyFile(v.keyFile)
+	loaded, err := loadFileKey(v.dir, v.keyFile, create, v.nowFn)
+	if err != nil || loaded == nil {
+		return nil, v.keyEpoch, err
+	}
+	v.cachedKey = loaded
+	return append([]byte(nil), v.cachedKey...), v.keyEpoch, nil
+}
+
+func loadFileKey(dir, keyFile string, create bool, nowFn func() time.Time) ([]byte, error) {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	existing, err := readKeyFile(keyFile)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	if existing != nil {
 		if len(existing) == KeyBytes {
-			v.cachedKey = existing
-			return append([]byte(nil), v.cachedKey...), v.keyEpoch, nil
+			return existing, nil
 		}
 		if !create {
-			return nil, 0, fmt.Errorf("%w: got %d bytes", ErrKeyInvalid, len(existing))
+			return nil, fmt.Errorf("%w: got %d bytes", ErrKeyInvalid, len(existing))
 		}
 		// 仅当读取到损坏长度的密钥文件时，先改名备份再生成新密钥，保留取证副本。
-		backup := fmt.Sprintf("%s.bad-%d", v.keyFile, v.nowFn().UnixMilli())
-		if rerr := atomicfile.RenameWithRetry(v.keyFile, backup); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			return nil, 0, fmt.Errorf("%w: backup corrupted key: %v", ErrKeyUnreadable, rerr)
+		backup := fmt.Sprintf("%s.bad-%d", keyFile, nowFn().UnixMilli())
+		if rerr := atomicfile.RenameWithRetry(keyFile, backup); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: backup corrupted key: %v", ErrKeyUnreadable, rerr)
 		}
 	}
 	if !create {
-		return nil, v.keyEpoch, nil
+		return nil, nil
 	}
 
-	if err := os.MkdirAll(v.dir, 0o700); err != nil {
-		return nil, 0, fmt.Errorf("%w: mkdir %s: %v", ErrKeyUnreadable, v.dir, err)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("%w: mkdir %s: %v", ErrKeyUnreadable, dir, err)
 	}
 	fresh := make([]byte, KeyBytes)
 	if _, err := rand.Read(fresh); err != nil {
-		return nil, 0, fmt.Errorf("vault: generate master key: %w", err)
+		return nil, fmt.Errorf("vault: generate master key: %w", err)
 	}
-	published, err := publishKeyFile(v.keyFile, fresh)
-	if err != nil {
-		return nil, 0, err
-	}
-	v.cachedKey = published
-	return append([]byte(nil), v.cachedKey...), v.keyEpoch, nil
+	return publishKeyFile(keyFile, fresh)
 }
 
 // readKeyFile 严格区分「不存在 (nil, nil)」与「存在但不可读 (ErrKeyUnreadable)」；

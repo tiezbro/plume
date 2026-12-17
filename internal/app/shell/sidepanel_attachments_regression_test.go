@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	deskbridge "plume/internal/app/desktop/bridge"
 	"plume/internal/app/state"
 	"plume/internal/app/state/prefs"
 	"plume/internal/core/agent/delivery"
@@ -307,7 +306,7 @@ func TestSidePanelAttachmentsSubagentsActiveAndReadOnly(t *testing.T) {
 	}
 	panelCenterX := h.panelRect().X + h.panelRect().W/2
 	panelCenterY := h.panelRect().Y + h.panelRect().H/2
-	deskbridge.DispatchFileDrop(&h.app.App, &h.app.desktop.bridge, []string{specPath}, panelCenterX, panelCenterY)
+	h.tester.DropFiles(ui.Point{X: panelCenterX, Y: panelCenterY}, specPath)
 	h.settle()
 	if len(h.app.Composer.Attachments) != 0 {
 		t.Fatalf("拖放到只读子智能体面板应拦截，不应误挂到主聊天，mainAtts=%d", len(h.app.Composer.Attachments))

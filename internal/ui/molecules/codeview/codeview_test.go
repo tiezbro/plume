@@ -149,6 +149,21 @@ func TestFormatOutputKindsAndHighlighting(t *testing.T) {
 		}
 	})
 
+	t.Run("Shell 词法高亮复用 mygo/ui/syntax 且文本无损", func(t *testing.T) {
+		cmd := "export FOO=\"hello $USER\" && echo 42 # done"
+		spans := TokenizeShell(cmd, "monospace", 12, nil, p)
+		var joined strings.Builder
+		for _, sp := range spans {
+			joined.WriteString(sp.Text)
+		}
+		if joined.String() != cmd {
+			t.Fatalf("Shell 词法切分不应丢失或改写字符：got=%q want=%q", joined.String(), cmd)
+		}
+		if n := distinctRenderedColors(t, spans, p); n < 3 {
+			t.Fatalf("Shell 命令应具备至少 3 种词法颜色，实际 %d", n)
+		}
+	})
+
 	t.Run("错误输出保留危险态且支持超长截断", func(t *testing.T) {
 		raw := "main.go:18: undefined: foo\nexit status 1"
 		out := FormatOutput(raw, "bash", true, 16, "[truncated]", "monospace", 12, nil, p)
