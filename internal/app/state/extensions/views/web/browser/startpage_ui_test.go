@@ -164,8 +164,8 @@ func TestStartPageNoFlickerContextMenuCRUDLongPressAndBgPopover(t *testing.T) {
 	// 1. 右键空白处 -> 添加应用 -> 切换模式与颜色 0 重建
 	th.tester.RightClickAt(ui.Point{X: 36, Y: 48})
 	th.tester.Frame()
-	if err := th.tester.ChooseMenuItem(m.BrowserStartMenuAddApp()); err != nil {
-		t.Fatalf("点击空白右键「添加应用」失败：%v (menu=%q)", err, th.tester.Menu())
+	if err := th.tester.Click(m.BrowserStartMenuAddApp()); err != nil {
+		t.Fatalf("点击空白右键「添加应用」失败：%v", err)
 	}
 	th.tester.Frame()
 	th.ctrl.appModal.urlSig.Set("https://linear.app")
@@ -188,13 +188,13 @@ func TestStartPageNoFlickerContextMenuCRUDLongPressAndBgPopover(t *testing.T) {
 		t.Fatalf("网格应立即显示新增的 Linear 应用，texts=%q", th.tester.Texts())
 	}
 
-	// 1.5 右键应用图标应命中应用专属原生右键菜单（而非空白背景菜单），并可打开编辑弹窗。
+	// 1.5 右键应用图标应命中应用专属 Satin 右键菜单（而非空白背景菜单），并可打开编辑弹窗。
 	if err := th.tester.RightClick("Linear"); err != nil {
 		t.Fatalf("右键 Linear 应用图标失败：%v", err)
 	}
 	th.tester.Frame()
-	if err := th.tester.ChooseMenuItem(m.BrowserStartMenuEditApp()); err != nil {
-		t.Fatalf("点击应用右键菜单「编辑应用」失败：%v (menu=%q)", err, th.tester.Menu())
+	if err := th.tester.Click(m.BrowserStartMenuEditApp()); err != nil {
+		t.Fatalf("点击应用右键菜单「编辑应用」失败：%v", err)
 	}
 	th.tester.Frame()
 	if !th.ctrl.appModalOpenSig.Peek() || th.ctrl.appModal.nameSig.Peek() != "Linear" {

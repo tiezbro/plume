@@ -208,6 +208,16 @@ func (c *startPageController) buildAppTile(
 		}
 	})
 
+	openAppCtxMenu := func(at ui.Point) {
+		c.cancelAppLongPress()
+		c.cancelBgLongPress()
+		if at.X == 0 && at.Y == 0 && elRef.Valid() {
+			b := elRef.Bounds()
+			at = ui.Point{X: b.X + b.W/2, Y: b.Y + b.H}
+		}
+		c.openContextMenu(spCtxMenuState{point: at, appID: app.ID, appURL: app.URL})
+	}
+
 	tile.Children(func() {
 		btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
 			Key:              fmt.Sprintf("sp-app-btn-%s-%s", panelKey, app.ID),
@@ -252,6 +262,10 @@ func (c *startPageController) buildAppTile(
 		btn.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
 			case ui.PointerPress:
+				if ev.Button == 1 {
+					openAppCtxMenu(ev.Window)
+					return
+				}
 				if ev.Button != 0 {
 					return
 				}
@@ -326,7 +340,7 @@ func (c *startPageController) buildAppTile(
 				dragRev.Set(dragRev.Peek() + 1)
 			}
 		})
-		c.attachAppContextMenu(btn, app.ID)
+		btn.OnMenuPress(openAppCtxMenu)
 
 		ui.Show(c.editSig.Get, func() {
 			primitive.ClickableBox(primitive.ClickableBoxSpec{
@@ -482,78 +496,87 @@ func (c *startPageController) renderAppIconBox(r ui.Reader[theme.Palette], app S
 	})
 }
 
-func (c *startPageController) fillBlankContextMenu(menu *ui.Menu) {
+func (c *startPageController) buildContextMenu(panelKey string) {
+	st := c.ctxMenu
 	m := panelLocNow()
-	menu.Item(m.BrowserStartMenuAddApp()).OnClick(func() {
-		c.openAddAppModal()
-	})
-	arrangeLbl := m.BrowserStartMenuArrange()
-	if c.editSig.Peek() {
-		arrangeLbl = m.BrowserStartMenuDoneArrange()
+	addItem := func(key string, icon *ui.SVG, title string, danger bool, onClick func()) {
+		overlay.MenuItem(overlay.MenuItemSpec{
+			Key:    key,
+			Icon:   icon,
+			Title:  title,
+			Label:  title,
+			Danger: danger,
+			OnClick: func() {
+				c.ctxMenuOpenSig.Set(false)
+				onClick()
+			},
+		})
 	}
-	menu.Item(arrangeLbl).OnClick(func() {
-		c.setEditMode(!c.editSig.Peek())
-	})
-	menu.Separator()
-	menu.Item(m.BrowserStartMenuBackground()).OnClick(func() {
-		c.openBackgroundPanel()
-	})
-}
+	overlay.Popover(overlay.PopoverSpec{
+		Key:       "sp-ctx-menu-" + panelKey,
+		FromPoint: true,
+		Point:     st.point,
+		Placement: overlay.PlacementBottom,
+		Align:     overlay.AlignStart,
+		Width:     168,
+		MaxHeight: overlay.PopoverMaxHeight,
+		Role:      ui.RoleMenu,
+		Label:     func() string { return m.BrowserPluginName() },
+		OnClose: func() {
+			c.ctxMenuOpenSig.Set(false)
+		},
+		Body: func(_ ui.Element) {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				if st.appID != "" {
+					var target StartPageAppItem
+					found := false
+					for _, a := range c.snapshot().Apps {
+						if a.ID == st.appID {
+							target = a
+							found = true
+							break
+						}
+					}
+					if found {
+						addItem("sp-ctx-open", icons.ExternalLink, m.BrowserStartMenuOpenApp(), false, func() {
+							if c.openInput != nil {
+								c.openInput(target.URL)
+							}
+						})
+						addItem("sp-ctx-edit", icons.Pencil, m.BrowserStartMenuEditApp(), false, func() {
+							c.openEditAppModal(target)
+						})
+						arrangeLbl := m.BrowserStartMenuArrange()
+						if c.editSig.Peek() {
+							arrangeLbl = m.BrowserStartMenuDoneArrange()
+						}
+						addItem("sp-ctx-arr", icons.Grid2x2, arrangeLbl, false, func() {
+							c.setEditMode(!c.editSig.Peek())
+						})
+						overlay.MenuSeparator()
+						addItem("sp-ctx-del", icons.Trash2, m.BrowserStartMenuDeleteApp(), true, func() {
+							c.requestDeleteApp(target)
+						})
+						return
+					}
+				}
 
-func (c *startPageController) attachBlankContextMenu(stage ui.Element) {
-	uiCtx := ui.Current()
-	stage.ContextMenu(func(menu *ui.Menu) {
-		c.cancelBgLongPress()
-		// ContextMenu 构建回调运行在 reactive Watch 内，通过 Post 关闭其他轻浮层避免触发 OwnedWrites。
-		if uiCtx != nil && (c.engineMenuOpenSig.Peek() || c.bgPanelOpenSig.Peek()) {
-			uiCtx.Post(c.closeLightPopovers)
-		}
-		c.fillBlankContextMenu(menu)
-	})
-}
-
-func (c *startPageController) attachAppContextMenu(btn ui.Element, appID string) {
-	uiCtx := ui.Current()
-	btn.ContextMenu(func(menu *ui.Menu) {
-		c.cancelAppLongPress()
-		c.cancelBgLongPress()
-		// ContextMenu 构建回调运行在 reactive Watch 内，通过 Post 关闭其他轻浮层避免触发 OwnedWrites。
-		if uiCtx != nil && (c.engineMenuOpenSig.Peek() || c.bgPanelOpenSig.Peek()) {
-			uiCtx.Post(c.closeLightPopovers)
-		}
-		var target StartPageAppItem
-		found := false
-		for _, a := range c.snapshot().Apps {
-			if a.ID == appID {
-				target = a
-				found = true
-				break
-			}
-		}
-		if !found {
-			c.fillBlankContextMenu(menu)
-			return
-		}
-		m := panelLocNow()
-		menu.Item(m.BrowserStartMenuOpenApp()).OnClick(func() {
-			if c.openInput != nil {
-				c.openInput(target.URL)
-			}
-		})
-		menu.Item(m.BrowserStartMenuEditApp()).OnClick(func() {
-			c.openEditAppModal(target)
-		})
-		arrangeLbl := m.BrowserStartMenuArrange()
-		if c.editSig.Peek() {
-			arrangeLbl = m.BrowserStartMenuDoneArrange()
-		}
-		menu.Item(arrangeLbl).OnClick(func() {
-			c.setEditMode(!c.editSig.Peek())
-		})
-		menu.Separator()
-		menu.Item(m.BrowserStartMenuDeleteApp()).Danger().OnClick(func() {
-			c.requestDeleteApp(target)
-		})
+				addItem("sp-ctx-add", icons.Plus, m.BrowserStartMenuAddApp(), false, func() {
+					c.openAddAppModal()
+				})
+				arrangeLbl := m.BrowserStartMenuArrange()
+				if c.editSig.Peek() {
+					arrangeLbl = m.BrowserStartMenuDoneArrange()
+				}
+				addItem("sp-ctx-arrange", icons.Grid2x2, arrangeLbl, false, func() {
+					c.setEditMode(!c.editSig.Peek())
+				})
+				overlay.MenuSeparator()
+				addItem("sp-ctx-bg", icons.Image, m.BrowserStartMenuBackground(), false, func() {
+					c.openBackgroundPanel()
+				})
+			})
+		},
 	})
 }
 

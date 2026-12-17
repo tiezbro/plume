@@ -22,6 +22,12 @@ const (
 
 var spDefaultIconColors = []string{"blue", "indigo", "violet", "emerald", "cyan", "amber", "rose", "slate"}
 
+type spCtxMenuState struct {
+	point  ui.Point
+	appID  string
+	appURL string
+}
+
 type spAppModalState struct {
 	editID      string
 	urlSig      *ui.Signal[string]
@@ -86,6 +92,8 @@ type startPageController struct {
 	// 独立浮层/弹窗显隐开关（打开期间恒为 true，绝不因内部交互重挂载暗幕与卡片）
 	engineMenuOpenSig  *ui.Signal[bool]
 	bgPanelOpenSig     *ui.Signal[bool]
+	ctxMenuOpenSig     *ui.Signal[bool]
+	ctxMenuRevSig      *ui.Signal[uint64]
 	appModalOpenSig    *ui.Signal[bool]
 	engineModalOpenSig *ui.Signal[bool]
 	delConfirmOpenSig  *ui.Signal[bool]
@@ -97,6 +105,7 @@ type startPageController struct {
 
 	engineAnchor ui.Element
 	bgBtnAnchor  ui.Element
+	ctxMenu      spCtxMenuState
 	appModal     spAppModalState
 	engineModal  spEngineModalState
 	delConfirm   spDeleteConfirmState
@@ -128,6 +137,8 @@ func newStartPageController(deps *StartPageDeps, openInput func(raw string)) *st
 		editSig:            ui.NewSignal(false),
 		engineMenuOpenSig:  ui.NewSignal(false),
 		bgPanelOpenSig:     ui.NewSignal(false),
+		ctxMenuOpenSig:     ui.NewSignal(false),
+		ctxMenuRevSig:      ui.NewSignal[uint64](0),
 		appModalOpenSig:    ui.NewSignal(false),
 		engineModalOpenSig: ui.NewSignal(false),
 		delConfirmOpenSig:  ui.NewSignal(false),
@@ -193,6 +204,8 @@ func (c *startPageController) consumeEscape() bool {
 		c.closeAppModal()
 	case c.bgPanelOpenSig.Peek():
 		c.bgPanelOpenSig.Set(false)
+	case c.ctxMenuOpenSig.Peek():
+		c.ctxMenuOpenSig.Set(false)
 	case c.engineMenuOpenSig.Peek():
 		c.engineMenuOpenSig.Set(false)
 	case c.editSig.Peek():
@@ -212,6 +225,7 @@ func (c *startPageController) resetTransient() {
 	c.cancelDrag()
 	c.engineMenuOpenSig.Set(false)
 	c.bgPanelOpenSig.Set(false)
+	c.ctxMenuOpenSig.Set(false)
 	c.closeAppModal()
 	c.closeAddEngineModal()
 	c.delConfirmOpenSig.Set(false)
@@ -221,8 +235,17 @@ func (c *startPageController) resetTransient() {
 }
 
 func (c *startPageController) closeLightPopovers() {
+	c.ctxMenuOpenSig.Set(false)
 	c.engineMenuOpenSig.Set(false)
 	c.bgPanelOpenSig.Set(false)
+}
+
+func (c *startPageController) openContextMenu(st spCtxMenuState) {
+	c.engineMenuOpenSig.Set(false)
+	c.bgPanelOpenSig.Set(false)
+	c.ctxMenu = st
+	c.ctxMenuOpenSig.Set(true)
+	c.ctxMenuRevSig.Set(c.ctxMenuRevSig.Peek() + 1)
 }
 
 func (c *startPageController) openAddAppModal() {
@@ -289,6 +312,7 @@ func (c *startPageController) closeAddEngineModal() {
 }
 
 func (c *startPageController) openBackgroundPanel() {
+	c.ctxMenuOpenSig.Set(false)
 	c.engineMenuOpenSig.Set(false)
 	c.bgPanelOpenSig.Set(true)
 }
@@ -322,6 +346,7 @@ func (c *startPageController) cancelDrag() {
 func (c *startPageController) hasAnyOverlay() bool {
 	return c.engineMenuOpenSig.Peek() ||
 		c.bgPanelOpenSig.Peek() ||
+		c.ctxMenuOpenSig.Peek() ||
 		c.appModalOpenSig.Peek() ||
 		c.engineModalOpenSig.Peek() ||
 		c.delConfirmOpenSig.Peek()

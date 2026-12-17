@@ -66,7 +66,7 @@ func (c *startPageController) build(r ui.Reader[theme.Palette], uiCtx *ui.Contex
 	// 局部无黑幕背景浮层或 iOS 抖动整理态激活且无更高层模态弹窗时，由门控 Esc 快捷键负责退出。
 	spEscMemo := ui.NewMemo(func() bool {
 		if c.delConfirmOpenSig.Get() || c.engineModalOpenSig.Get() || c.appModalOpenSig.Get() ||
-			c.engineMenuOpenSig.Get() {
+			c.ctxMenuOpenSig.Get() || c.engineMenuOpenSig.Get() {
 			return false
 		}
 		return c.bgPanelOpenSig.Get() || c.editSig.Get()
@@ -96,9 +96,24 @@ func (c *startPageController) build(r ui.Reader[theme.Palette], uiCtx *ui.Contex
 					return s.Of(s.Justify(s.Center), s.Padding(theme.Space24, theme.Space20, 56, theme.Space20), s.Gap(theme.Space24))
 				}),
 			)
+			openBlankCtxMenu := func(at ui.Point) {
+				c.cancelBgLongPress()
+				if (at.X != 0 || at.Y != 0) && c.pointHitsApp(at) {
+					return
+				}
+				if at.X == 0 && at.Y == 0 && emptyHost.Valid() {
+					b := emptyHost.Bounds()
+					at = ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+				}
+				c.openContextMenu(spCtxMenuState{point: at})
+			}
 			stage.OnPointer(func(ev ui.PointerEvent) {
 				switch ev.Kind {
 				case ui.PointerPress:
+					if ev.Button == 1 {
+						openBlankCtxMenu(ev.Window)
+						return
+					}
 					if ev.Button != 0 || c.hasAnyOverlay() || c.pointHitsForeground(ev.Window) {
 						return
 					}
@@ -135,7 +150,7 @@ func (c *startPageController) build(r ui.Reader[theme.Palette], uiCtx *ui.Contex
 					c.cancelBgLongPress()
 				}
 			})
-			c.attachBlankContextMenu(stage)
+			stage.OnMenuPress(openBlankCtxMenu)
 
 			stage.Children(func() {
 				// 居中轻磨砂通透胶囊搜索栏（起始页专属空白输入，绝不残留上次打开 URL）
@@ -182,6 +197,9 @@ func (c *startPageController) build(r ui.Reader[theme.Palette], uiCtx *ui.Contex
 		c.buildBottomBgTrigger(r, p.PanelKey)
 		ui.Show(c.bgPanelOpenSig.Get, func() { c.buildBackgroundPopoverPanel(r, uiCtx, availWFn) })
 		ui.Show(c.engineMenuOpenSig.Get, func() { c.buildEngineSwitcherPopover(r, p.PanelKey) })
+		ui.Show(c.ctxMenuOpenSig.Get, func() {
+			ui.DynamicOn(c.ctxMenuRevSig.Get, func(uint64) { c.buildContextMenu(p.PanelKey) })
+		})
 		ui.Show(c.appModalOpenSig.Get, func() { c.buildAppEditorDialog(r, uiCtx) })
 		ui.Show(c.engineModalOpenSig.Get, func() { c.buildAddEngineDialog(r) })
 		ui.Show(c.delConfirmOpenSig.Get, func() { c.buildDeleteConfirmDialog() })
@@ -399,6 +417,7 @@ func (c *startPageController) buildSearchCapsule(
 			Align:            s.Center,
 			ShrinkZero:       true,
 			OnClick: func() {
+				c.ctxMenuOpenSig.Set(false)
 				c.bgPanelOpenSig.Set(false)
 				c.engineMenuOpenSig.Set(!c.engineMenuOpenSig.Peek())
 			},
