@@ -23,23 +23,25 @@ type SettingsReactiveSignals struct {
 	RetryOpenKind   *ui.Signal[llm.FailureKind]
 	PluginDetailRev *ui.Signal[uint64]
 
-	AppearanceRev     *ui.Signal[uint64]
-	Theme             *ui.Signal[string]
-	ModeColors        *ui.Signal[prefs.AppearanceColorsSnap]
-	ModePrefs         *ui.Signal[prefs.AppearanceModeSnap]
-	FontSize          *ui.Signal[float32]
-	FontSmoothing     *ui.Signal[bool]
-	Vibrancy          *ui.Signal[bool]
-	DiffMarkers       *ui.Signal[string]
-	WideChat          *ui.Signal[bool]
-	TodoPosition      *ui.Signal[string]
-	RunningIndicator  *ui.Signal[string]
-	ReduceMotion      *ui.Signal[string]
-	InteractionMotion *ui.Signal[prefs.MotionSnapshot]
-	MotionDraft       *ui.Signal[prefs.MotionDraftSnap]
-	UsePointerCursor  *ui.Signal[bool]
-	CodeStyle         *ui.Signal[prefs.CodeAppearanceSnap]
-	StreamText        *ui.Signal[markdown.StreamTextConfig]
+	AppearanceRev      *ui.Signal[uint64]
+	Theme              *ui.Signal[string]
+	ModeColors         *ui.Signal[prefs.AppearanceColorsSnap]
+	ModePrefs          *ui.Signal[prefs.AppearanceModeSnap]
+	FontSize           *ui.Signal[float32]
+	FontSmoothing      *ui.Signal[bool]
+	Vibrancy           *ui.Signal[bool]
+	DiffMarkers        *ui.Signal[string]
+	WideChat           *ui.Signal[bool]
+	TodoPosition       *ui.Signal[string]
+	RunningIndicator   *ui.Signal[string]
+	ReduceMotion       *ui.Signal[string]
+	InteractionMotion  *ui.Signal[prefs.MotionSnapshot]
+	MotionDraft        *ui.Signal[prefs.MotionDraftSnap]
+	MarkdownStyle      *ui.Signal[prefs.MarkdownStyleSnapshot]
+	MarkdownStyleDraft *ui.Signal[prefs.MarkdownStyleDraftSnap]
+	UsePointerCursor   *ui.Signal[bool]
+	CodeStyle          *ui.Signal[prefs.CodeAppearanceSnap]
+	StreamText         *ui.Signal[markdown.StreamTextConfig]
 
 	GeneralRev               *ui.Signal[uint64]
 	AutoTitle                *ui.Signal[bool]
@@ -112,6 +114,8 @@ func (a *App) SettingsSignals() *SettingsReactiveSignals {
 		ReduceMotion:             ui.NewSignal(p.ReduceMotionMode()),
 		InteractionMotion:        ui.NewSignal(p.MotionSnapshot()),
 		MotionDraft:              ui.NewSignal(prefs.MotionDraftSnap{}),
+		MarkdownStyle:            ui.NewSignal(p.MarkdownStyleSnapshot()),
+		MarkdownStyleDraft:       ui.NewSignal(prefs.MarkdownStyleDraftSnap{}),
 		UsePointerCursor:         ui.NewSignal(p.UsePointerCursorEnabled()),
 		CodeStyle:                ui.NewSignal(p.CodeAppearanceSnap(fonts.CodeCustomOpen)),
 		StreamText:               ui.NewSignal(p.ResolvedStreamText()),
@@ -179,6 +183,7 @@ func (a *App) syncAppearanceSignals(s *SettingsReactiveSignals) {
 	changed = syncSettingsSignal(s.RunningIndicator, p.RunningIndicatorStyle()) || changed
 	changed = syncSettingsSignal(s.ReduceMotion, p.ReduceMotionMode()) || changed
 	changed = syncSettingsSignal(s.InteractionMotion, p.MotionSnapshot()) || changed
+	changed = syncSettingsSignal(s.MarkdownStyle, p.MarkdownStyleSnapshot()) || changed
 	changed = syncSettingsSignal(s.UsePointerCursor, p.UsePointerCursorEnabled()) || changed
 	changed = syncSettingsSignal(s.CodeStyle, p.CodeAppearanceSnap(fonts.CodeCustomOpen)) || changed
 	changed = syncSettingsSignal(s.StreamText, p.ResolvedStreamText()) || changed
@@ -292,18 +297,26 @@ func (a *App) bindWindowAppearanceInternal(palette ui.Reader[theme.Palette], acc
 		return a.WatchReduceMotion()
 	})
 	var readDraft func() prefs.MotionDraftSnap
+	var readMDDraft func() prefs.MarkdownStyleDraftSnap
 	if acceptDraft {
 		readDraft = ss.MotionDraft.Get
+		readMDDraft = ss.MarkdownStyleDraft.Get
+	}
+	readSkinView := func() skinstudio.View {
+		_ = a.Signals.Watch(kit.DomainTheme)
+		_ = a.Signals.Watch(kit.DomainPlugins)
+		return a.SkinStudio.View
 	}
 	prefs.BindWindowMotion(
 		ss.InteractionMotion.Get,
 		readDraft,
-		func() skinstudio.View {
-			_ = a.Signals.Watch(kit.DomainTheme)
-			_ = a.Signals.Watch(kit.DomainPlugins)
-			return a.SkinStudio.View
-		},
+		readSkinView,
 		reducedMemo.Get,
+	)
+	prefs.BindWindowMarkdownStyle(
+		ss.MarkdownStyle.Get,
+		readMDDraft,
+		readSkinView,
 	)
 }
 
@@ -319,7 +332,9 @@ func (a *App) ReconcileSkinMotionOwner(owner string) {
 			a.SkinStudio.View = latest
 		}
 	}
-	if a.Prefs.ReconcileMotionPluginOwner(owner, view) {
+	motionChanged := a.Prefs.ReconcileMotionPluginOwner(owner, view)
+	mdChanged := a.Prefs.ReconcileMarkdownPluginOwner(owner, view)
+	if motionChanged || mdChanged {
 		a.SavePreferences()
 		a.SyncSettingsSignals()
 		a.Signals.Notify(kit.DomainSettings, kit.DomainTheme)

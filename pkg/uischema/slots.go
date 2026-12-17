@@ -309,7 +309,83 @@ func (m SkinMotionSpec) Validate() error {
 	}
 }
 
-// SkinManifest 描述插件通过清单零 IPC 声明的主题皮肤色板、底纹与可选交互动效建议。
+// SkinMarkdownSpec 描述插件皮肤可选声明的轻量阅读排版建议（白名单字段）。
+// 仅在用户主动选择该插件排版或开启「跟随当前皮肤」时生效，严禁覆盖用户自定义设置。
+type SkinMarkdownSpec struct {
+	Preset        string `json:"preset"`
+	InlineStyle   string `json:"inlineStyle,omitempty"`
+	InlineTintPct *int   `json:"inlineTintPct,omitempty"`
+	CodeStyle     string `json:"codeStyle,omitempty"`
+	LineHeightPct *int   `json:"lineHeightPct,omitempty"`
+}
+
+// 皮肤插件允许声明的阅读排版数值边界（与内部 markdownstyle 契约保持一致）。
+const (
+	MinSkinMarkdownInlineTintPct = 0
+	MaxSkinMarkdownInlineTintPct = 14
+	MinSkinMarkdownLineHeightPct = 145
+	MaxSkinMarkdownLineHeightPct = 195
+)
+
+// Clone 返回 SkinMarkdownSpec 的深拷贝，隔离内部指针字段。
+func (m *SkinMarkdownSpec) Clone() *SkinMarkdownSpec {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if m.InlineTintPct != nil {
+		v := *m.InlineTintPct
+		cp.InlineTintPct = &v
+	}
+	if m.LineHeightPct != nil {
+		v := *m.LineHeightPct
+		cp.LineHeightPct = &v
+	}
+	return &cp
+}
+
+// Validate 校验皮肤阅读排版建议的预设枚举、行内/代码块风格枚举、数值区间与交叉约束。
+func (m SkinMarkdownSpec) Validate() error {
+	switch m.Preset {
+	case "airy", "codex", "minimal", "compact":
+	default:
+		return fmt.Errorf("unsupported skin markdown preset %q", m.Preset)
+	}
+	switch m.InlineStyle {
+	case "", "none", "tint", "pill", "outline":
+	default:
+		return fmt.Errorf("unsupported skin markdown inlineStyle %q", m.InlineStyle)
+	}
+	if m.InlineTintPct != nil {
+		v := *m.InlineTintPct
+		if v < MinSkinMarkdownInlineTintPct || v > MaxSkinMarkdownInlineTintPct {
+			return fmt.Errorf(
+				"skin markdown inlineTintPct %d out of range [%d, %d]",
+				v, MinSkinMarkdownInlineTintPct, MaxSkinMarkdownInlineTintPct,
+			)
+		}
+		if m.InlineStyle == "none" && v != 0 {
+			return fmt.Errorf("skin markdown inlineStyle %q must not declare non-zero inlineTintPct", m.InlineStyle)
+		}
+	}
+	switch m.CodeStyle {
+	case "", "card", "floating", "borderless", "terminal":
+	default:
+		return fmt.Errorf("unsupported skin markdown codeStyle %q", m.CodeStyle)
+	}
+	if m.LineHeightPct != nil {
+		v := *m.LineHeightPct
+		if v < MinSkinMarkdownLineHeightPct || v > MaxSkinMarkdownLineHeightPct {
+			return fmt.Errorf(
+				"skin markdown lineHeightPct %d out of range [%d, %d]",
+				v, MinSkinMarkdownLineHeightPct, MaxSkinMarkdownLineHeightPct,
+			)
+		}
+	}
+	return nil
+}
+
+// SkinManifest 描述插件通过清单零 IPC 声明的主题皮肤色板、底纹、可选交互动效与阅读排版建议。
 type SkinManifest struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
@@ -318,6 +394,7 @@ type SkinManifest struct {
 	Dark        map[string]string `json:"dark,omitempty"`
 	Backdrop    *SkinBackdropSpec `json:"backdrop,omitempty"`
 	Motion      *SkinMotionSpec   `json:"motion,omitempty"`
+	Markdown    *SkinMarkdownSpec `json:"markdown,omitempty"`
 }
 
 // DecodeSkinManifest 严格解码并校验主题皮肤清单：
@@ -364,10 +441,60 @@ func DecodeSkinManifest(raw []byte) (SkinManifest, error) {
 		}
 		motionSpec = spec
 	}
-	// 拒绝大小写变体伪装的 motion 键（避免宽松 json.Unmarshal 静默吞并如 "Motion"）。
+	var markdownSpec *SkinMarkdownSpec
+	if md := root.Get("markdown"); md != nil {
+		if md.Kind == strictjson.KindNull {
+			return SkinManifest{}, fmt.Errorf("skin markdown must not be null")
+		}
+		optFields := []string{"inlineStyle", "inlineTintPct", "codeStyle", "lineHeightPct"}
+		if err := md.CheckObjectFields([]string{"preset"}, optFields); err != nil {
+			return SkinManifest{}, fmt.Errorf("skin markdown: %w", err)
+		}
+		preset, err := md.ReqString("preset")
+		if err != nil {
+			return SkinManifest{}, fmt.Errorf("skin markdown: %w", err)
+		}
+		inlineStyle, err := md.OptString("inlineStyle")
+		if err != nil {
+			return SkinManifest{}, fmt.Errorf("skin markdown: %w", err)
+		}
+		codeStyle, err := md.OptString("codeStyle")
+		if err != nil {
+			return SkinManifest{}, fmt.Errorf("skin markdown: %w", err)
+		}
+		spec := &SkinMarkdownSpec{
+			Preset:      preset,
+			InlineStyle: inlineStyle,
+			CodeStyle:   codeStyle,
+		}
+		if tintNode := md.Get("inlineTintPct"); tintNode != nil {
+			v, err := tintNode.AsInt64()
+			if err != nil {
+				return SkinManifest{}, fmt.Errorf("skin markdown inlineTintPct: %w", err)
+			}
+			iv := int(v)
+			spec.InlineTintPct = &iv
+		}
+		if lhNode := md.Get("lineHeightPct"); lhNode != nil {
+			v, err := lhNode.AsInt64()
+			if err != nil {
+				return SkinManifest{}, fmt.Errorf("skin markdown lineHeightPct: %w", err)
+			}
+			iv := int(v)
+			spec.LineHeightPct = &iv
+		}
+		if err := spec.Validate(); err != nil {
+			return SkinManifest{}, err
+		}
+		markdownSpec = spec
+	}
+	// 拒绝大小写变体伪装的 motion/markdown 键（避免宽松 json.Unmarshal 静默吞并如 "Motion"/"Markdown"）。
 	for _, f := range root.Fields {
 		if f.Key != "motion" && equalFoldASCII(f.Key, "motion") {
 			return SkinManifest{}, fmt.Errorf("skin motion key must be exact lowercase %q, got %q", "motion", f.Key)
+		}
+		if f.Key != "markdown" && equalFoldASCII(f.Key, "markdown") {
+			return SkinManifest{}, fmt.Errorf("skin markdown key must be exact lowercase %q, got %q", "markdown", f.Key)
 		}
 	}
 	var sm SkinManifest
@@ -375,6 +502,7 @@ func DecodeSkinManifest(raw []byte) (SkinManifest, error) {
 		return SkinManifest{}, err
 	}
 	sm.Motion = motionSpec
+	sm.Markdown = markdownSpec
 	if err := sm.Validate(); err != nil {
 		return SkinManifest{}, err
 	}
@@ -429,6 +557,11 @@ func (s SkinManifest) Validate() error {
 	}
 	if s.Motion != nil {
 		if err := s.Motion.Validate(); err != nil {
+			return fmt.Errorf("skin %q: %w", s.ID, err)
+		}
+	}
+	if s.Markdown != nil {
+		if err := s.Markdown.Validate(); err != nil {
 			return fmt.Errorf("skin %q: %w", s.ID, err)
 		}
 	}

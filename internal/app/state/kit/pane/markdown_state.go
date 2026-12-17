@@ -8,6 +8,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/codetheme"
+	"plume/internal/ui/tokens/markdownstyle"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -32,6 +33,7 @@ type MdThemeKey struct {
 	InlineCode      codetheme.InlineSpec
 	InlineBorder    bool
 	LetterSpacingEm float32
+	MarkdownProfile markdownstyle.Profile
 }
 
 const (

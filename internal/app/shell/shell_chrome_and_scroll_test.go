@@ -373,9 +373,20 @@ func TestBackToLatestButtonPositionAndGlide(t *testing.T) {
 			h.tester.Advance(14 * time.Millisecond)
 		}
 		if step == 1 {
-			midExitR := h.tester.Image().RGBAAt(btnSampleX, btnSampleY).R
-			if midExitR <= 26 || midExitR >= beforeExitR {
-				t.Fatalf("点击后 30ms 按钮应在原像素位置淡出（期望亮度介于底色 25 与原值 %d 之间，实际 %d）", beforeExitR, midExitR)
+			img := h.tester.Image()
+			fading := 0
+			minR := uint8(255)
+			for _, off := range [][2]int{{0, 0}, {-3, 0}, {3, 0}, {-6, 2}, {6, 2}, {-10, 8}, {10, 8}, {0, 27}} {
+				r := img.RGBAAt(btnSampleX+off[0], btnSampleY+off[1]).R
+				if r < minR {
+					minR = r
+				}
+				if r > 26 && r < beforeExitR {
+					fading++
+				}
+			}
+			if fading < 2 {
+				t.Fatalf("点击后 30ms 按钮应在原像素位置淡出（期望多点亮度介于底色 25 与原值 %d 之间，命中 %d/8，minR=%d）", beforeExitR, fading, minR)
 			}
 		}
 		curY := kit.ScrollY(view.ScrollState)

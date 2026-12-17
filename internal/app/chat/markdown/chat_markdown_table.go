@@ -17,6 +17,7 @@ import (
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/markdownstyle"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -108,7 +109,9 @@ type mdTableGridCtx struct {
 	aligns       []parser.Align
 	mc           *TableMeasureCache
 	colAnims     []*ui.Animated
+	fontSize     float32
 	padX, padY   float32
+	readProf     func() markdownstyle.Profile
 	wrappedSig   *ui.Signal[bool]
 	availWMemo   *ui.Memo[float32]
 	naturalWMemo *ui.Memo[float32]
@@ -183,10 +186,19 @@ func buildMarkdownTableGrid(ctx mdTableGridCtx, hscroll *ui.ScrollState, headRow
 						}
 						return s.Of(s.Background(bg), s.BorderColor(cur.Line))
 					}))
-				} else if ctx.isReplyBody && rowIdx < len(ctx.mc.rows)-1 {
-					rowAttrs = append(rowAttrs, s.BorderWidth(0, 0, 1, 0), s.BorderColor(theme.ColorOf(ctx.pal, func(cur theme.Palette) s.Color {
-						return cur.LineSoft
-					})))
+				} else {
+					idx := rowIdx
+					isNotLast := ctx.isReplyBody && idx < len(ctx.mc.rows)-1
+					rowAttrs = append(rowAttrs, theme.StyleOf(ctx.pal, func(cur theme.Palette) s.Attr {
+						var attr s.Attr
+						if isNotLast {
+							attr = s.Of(s.BorderWidth(0, 0, 1, 0), s.BorderColor(cur.LineSoft))
+						}
+						if idx%2 == 0 && ctx.readProf != nil && ctx.readProf().Params.TableZebra {
+							attr = s.Of(attr, s.Background(cur.Ink.Alpha(theme.Lerp(0.036, 0.048, cur.DarkMix))))
+						}
+						return attr
+					}))
 				}
 				rowEl := ui.Row().Role(ui.RoleRow).Style(rowAttrs...)
 				if rd.header && rowIdx == 0 {
@@ -211,12 +223,18 @@ func buildMarkdownTableCell(ctx mdTableGridCtx, rd tableRowData, colIdx, cols in
 		wrapCells := ctx.wrappedSig.Get()
 		fillParent := wrapCells || !ctx.overflowMemo.Get()
 		colW := ctx.colAnims[colIdx].Get()
-		rightPad := ctx.padX
+		padX, padY := ctx.padX, ctx.padY
+		if ctx.readProf != nil && ctx.fontSize > 0 {
+			em := markdownstyle.TableCellPaddingEm(ctx.readProf().Params.TableDensity)
+			padX = ctx.fontSize * em[0]
+			padY = ctx.fontSize * em[1]
+		}
+		rightPad := padX
 		if rd.header && wrapCells && colIdx == cols-1 {
 			// 换行态按钮常驻表头右上角，为末列表头文字留出避让空间。
 			rightPad = 44
 		}
-		base := s.Padding(ctx.padY, rightPad, ctx.padY, ctx.padX)
+		base := s.Padding(padY, rightPad, padY, padX)
 		if !ctx.colAnims[colIdx].Settled() {
 			base = s.Of(base, s.Overflow(s.Clip))
 		}
@@ -403,7 +421,7 @@ func (a *view) buildMarkdownTable(
 	var headRowSize ui.Reader[ui.Size]
 	gridCtx := mdTableGridCtx{
 		tableKey: tableKey, isReplyBody: isReplyBody, pal: pal, aligns: b.Align, mc: mc, colAnims: colAnims,
-		padX: padX, padY: padY, wrappedSig: wrappedSig,
+		fontSize: th.FontSize, padX: padX, padY: padY, readProf: a.watchMarkdownProfile, wrappedSig: wrappedSig,
 		availWMemo: availWMemo, naturalWMemo: naturalWMemo, overflowMemo: overflowMemo,
 	}
 

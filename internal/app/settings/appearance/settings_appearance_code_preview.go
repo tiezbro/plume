@@ -11,6 +11,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/codetheme"
+	"plume/internal/ui/tokens/markdownstyle"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -22,16 +23,16 @@ func (a *view) buildCodeAppearancePreviewRow(m locales.Messages, lightSpec, dark
 	lineHeight := cs.LineHeight
 	letterSpacingPx := codeSize * cs.LetterSpacingEm
 	codeFont := a.resolvedCodeFont()
-	resolveInline := func(cur theme.Palette) (inlineBg, inlineFg, borderCol s.Color) {
+	resolveInline := func(cur theme.Palette) markdownstyle.InlineSurface {
 		fallbackCodeBg := cur.CodeBg
 		if fallbackCodeBg.A == 0 {
 			fallbackCodeBg = cur.Shell.Mix(s.RGB(0, 0, 0), kit.LerpFloat32(0.04, 0.18, cur.DarkMix))
 		}
-		inlineBg, inlineFg = codetheme.ResolveInlineColors(cur, fallbackCodeBg, lightSpec, darkSpec, cs.InlineCode)
-		if cs.InlineCodeBorder {
-			borderCol = inlineFg.Alpha(0.14)
-		}
-		return inlineBg, inlineFg, borderCol
+		prof := markdownstyle.Reader().Get()
+		inlineSpec := cs.InlineCode
+		inlineSpec.Mode = string(prof.Params.InlineColorMode)
+		rawBg, rawFg := codetheme.ResolveInlineColors(cur, fallbackCodeBg, lightSpec, darkSpec, inlineSpec)
+		return markdownstyle.ResolveInlineSurface(cur, prof, rawBg, rawFg, inlineSpec.Mode == codetheme.InlineModeApp)
 	}
 
 	ui.Column().Key("code-appearance-preview").Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(10)).Children(func() {
@@ -53,20 +54,18 @@ func (a *view) buildCodeAppearancePreviewRow(m locales.Messages, lightSpec, dark
 					}
 					if i%2 == 1 {
 						ui.Box().Style(
-							s.Padding(1, 5.5), s.Radius(5.5),
 							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								bg, _, bCol := resolveInline(cur)
-								if bCol.A > 0 {
-									return s.Of(s.Background(bg), s.BorderWidth(1), s.BorderColor(bCol))
+								surf := resolveInline(cur)
+								if surf.HideBackground {
+									return s.Attr{}
 								}
-								return s.Background(bg)
+								return s.Of(s.Padding(1, surf.PaddingX), s.Radius(surf.Radius), s.Background(surf.Background))
 							}),
 						).Children(func() {
 							tAttrs := []s.Attr{
 								s.Font(codeFont), s.FontSize(inlineSize),
 								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-									_, fg, _ := resolveInline(cur)
-									return fg
+									return resolveInline(cur).Foreground
 								})),
 							}
 							if cs.LetterSpacingEm != 0 {

@@ -38,12 +38,23 @@ func ConvertPluginSkinManifest(pluginID string, sm uischema.SkinManifest) ([]Stu
 			SurfaceRhythm: sm.Motion.SurfaceRhythm,
 		}
 	}
+	var markdownSug *MarkdownSuggestion
+	if sm.Markdown != nil {
+		cp := sm.Markdown.Clone()
+		markdownSug = &MarkdownSuggestion{
+			Preset:        cp.Preset,
+			InlineStyle:   cp.InlineStyle,
+			InlineTintPct: cp.InlineTintPct,
+			CodeStyle:     cp.CodeStyle,
+			LineHeightPct: cp.LineHeightPct,
+		}
+	}
 	if hasLight {
 		name := strings.TrimSpace(sm.Name)
 		if hasDark {
 			name = truncateSkinName(name + " (Light)")
 		}
-		sk, err := buildExternalVariant(pid, sm.ID, name, "light", builtinPresets[0].Colors, lightInteractionTokens, sm.Light, sm.Backdrop, motionSug)
+		sk, err := buildExternalVariant(pid, sm.ID, name, "light", builtinPresets[0].Colors, lightInteractionTokens, sm.Light, sm.Backdrop, motionSug, markdownSug)
 		if err != nil {
 			return nil, err
 		}
@@ -54,7 +65,7 @@ func ConvertPluginSkinManifest(pluginID string, sm uischema.SkinManifest) ([]Stu
 		if hasLight {
 			name = truncateSkinName(name + " (Dark)")
 		}
-		sk, err := buildExternalVariant(pid, sm.ID, name, "dark", builtinPresets[1].Colors, darkInteractionTokens, sm.Dark, sm.Backdrop, motionSug)
+		sk, err := buildExternalVariant(pid, sm.ID, name, "dark", builtinPresets[1].Colors, darkInteractionTokens, sm.Dark, sm.Backdrop, motionSug, markdownSug)
 		if err != nil {
 			return nil, err
 		}
@@ -73,6 +84,7 @@ func buildExternalVariant(
 	rawTokens map[string]string,
 	bdSpec *uischema.SkinBackdropSpec,
 	motionSug *MotionSuggestion,
+	markdownSug *MarkdownSuggestion,
 ) (StudioSkin, error) {
 	colors := defaultColors
 	tokens := copyTokens(defaultTokens)
@@ -136,6 +148,7 @@ func buildExternalVariant(
 		Tokens:         validated.Tokens,
 		Background:     validated.Background.Clone(),
 		Motion:         motionSug.Clone(),
+		Markdown:       markdownSug.Clone(),
 	}, nil
 }
 
@@ -226,6 +239,10 @@ func (s *Store) SetExternalSkins(owner string, skins []StudioSkin) {
 		if cp.Motion != nil && !cp.Motion.Valid() {
 			// 隔离非法动效建议，保持皮肤色板本身兼容可用。
 			cp.Motion = nil
+		}
+		if cp.Markdown != nil && !cp.Markdown.Valid() {
+			// 隔离非法阅读排版建议，保持皮肤色板本身兼容可用。
+			cp.Markdown = nil
 		}
 		cp.Builtin = false
 		cp.PluginID = pid

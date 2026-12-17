@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/ui/engines/markdown"
+	"plume/internal/ui/tokens/markdownstyle"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -22,11 +23,16 @@ func releaseNotesMarkdownTheme(p theme.Palette) *markdown.Theme {
 	th.StrongWeight = int(theme.WeightSemibold)
 	th.Muted = p.InkFaint
 	th.Link = p.Accent
-	th.Code = p.Ink
-	th.CodeBackground = p.Ink.Alpha(theme.Lerp(0.095, 0.14, p.DarkMix))
-	th.CodeSize = 0.9
-	th.CodeRadius = 4
-	th.InlineCodeMargin = 0.15
+	inlineSurf := markdownstyle.ResolveCompactInlineSurface(p)
+	th.Code = inlineSurf.Foreground
+	th.CodeBackground = inlineSurf.Background
+	th.HideCodeBackground = inlineSurf.HideBackground
+	th.CodePaddingX = inlineSurf.PaddingX
+	th.CodeRadius = inlineSurf.Radius
+	th.CodeRadiusExplicit = inlineSurf.RadiusExplicit
+	th.CodeSize = 0.88
+	th.InlineCodeMargin = inlineSurf.Margin
+	th.InlineCodeInheritBold = inlineSurf.InheritBold
 	th.BlockSpacing = 0.55
 	th.ItemSpacing = 0.3
 	th.ListIndent = 1.35

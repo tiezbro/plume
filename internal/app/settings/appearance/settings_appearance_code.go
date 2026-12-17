@@ -1,9 +1,8 @@
-// settings_appearance_code.go 渲染外观页的「代码外观」分组：浅/深代码高亮选择、行内代码三模式配色、双主题实时预览、代码字号/行高与独立重置。
+// settings_appearance_code.go 渲染外观页的「代码外观」分组：浅/深代码高亮选择、阅读排版跳转入口、双主题实时预览、代码字号/行高与独立重置。
 package appearance
 
 import (
 	"math"
-	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,17 +10,19 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/prefs"
+	"plume/internal/core/skinstudio"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/table"
 	"plume/internal/ui/tokens/codetheme"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/markdownstyle"
 	"plume/internal/ui/tokens/theme"
 )
 
 var (
-	inlineCodeModeValues     = []string{codetheme.InlineModeApp, codetheme.InlineModeSyntax, codetheme.InlineModeCustom}
 	codeLineHeightPresetVals = []float32{1.4, 1.6, 1.8, 2.0}
 	codePreviewSampleLines   = []string{
 		"// 把名字招呼一下",
@@ -121,37 +122,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 			})
 		})
 
-		kit.SettingsRow(m.SettingsInlineCodeTitle(), m.SettingsInlineCodeDetail(), func() {
-			modeSig := watchFineSignal(ss.CodeStyle, func() int {
-				cur := a.prefs.ResolvedInlineCodeMode()
-				for i, v := range inlineCodeModeValues {
-					if v == cur {
-						return i
-					}
-				}
-				return 0
-			})
-			labels := []string{m.SettingsInlineCodeApp(), m.SettingsInlineCodeSyntax(), m.SettingsInlineCodeCustom()}
-			anim.PlumeSegmented("set-inline-code-mode", modeSig, labels, false, func(idx int) {
-				a.prefs.InlineCodeMode = inlineCodeModeValues[idx]
-				a.saveAndNotify(kit.DomainSettings)
-			})
-		})
-
-		customInlineSig := watchFineSignal(ss.CodeStyle, func() bool {
-			return a.prefs.ResolvedInlineCodeMode() == codetheme.InlineModeCustom
-		})
-		ui.Show(customInlineSig, func() {
-			a.buildInlineCodeCustomRows(m, darkMemo)
-		})
-
-		kit.SettingsRow(m.SettingsInlineCodeBorderTitle(), m.SettingsInlineCodeBorderDetail(), func() {
-			borderSig := watchFineSignal(ss.CodeStyle, func() bool { return a.prefs.InlineCodeBorderEnabled() })
-			kit.SettingsSwitch("set-inline-code-border", m.SettingsInlineCodeBorderTitle(), borderSig, func(on bool) {
-				a.prefs.InlineCodeBorder = state.BoolPtr(on)
-				a.saveAndNotify(kit.DomainSettings)
-			})
-		})
+		a.buildReadingEntryRow(m)
 
 		type codePreviewKey struct {
 			style    state.CodeAppearanceSnap
@@ -249,88 +220,42 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 	})
 }
 
-func (a *view) buildInlineCodeCustomRows(m locales.Messages, darkMemo *ui.Memo[bool]) {
+func (a *view) buildReadingEntryRow(m locales.Messages) {
 	ss := a.settingsSignals()
-	type inlineSyncKey struct {
-		dark  bool
-		style state.CodeAppearanceSnap
-	}
-	syncMemo := ui.NewMemo(func() inlineSyncKey {
-		return inlineSyncKey{dark: darkMemo.Get(), style: ss.CodeStyle.Get()}
-	})
-	readBg := func() string {
-		if darkMemo.Peek() {
-			return a.prefs.ResolvedInlineCodeDarkBg()
-		}
-		return a.prefs.ResolvedInlineCodeLightBg()
-	}
-	readFg := func() string {
-		if darkMemo.Peek() {
-			return a.prefs.ResolvedInlineCodeDarkFg()
-		}
-		return a.prefs.ResolvedInlineCodeLightFg()
-	}
-	isAutoFg := func() bool {
-		savedFg := a.prefs.InlineCodeLightFg
-		if darkMemo.Peek() {
-			savedFg = a.prefs.InlineCodeDarkFg
-		}
-		return savedFg == "" || strings.EqualFold(readFg(), codetheme.ReadableInk(readBg()))
-	}
-
 	r := theme.Reader()
-	buildReactiveAppearanceRow(r, icons.Code, func() string {
-		if darkMemo.Get() {
-			return m.SettingsInlineCodeDarkBg()
-		}
-		return m.SettingsInlineCodeLightBg()
-	}, func() {
-		buildColorFieldWithPicker(a, "set-inline-bg", m.SettingsInlineCodeLightBg(), syncMemo, readBg, false, func(hex string) {
-			nextFg := readFg()
-			if isAutoFg() {
-				nextFg = codetheme.ReadableInk(hex)
-			}
-			if darkMemo.Peek() {
-				a.prefs.InlineCodeDarkBg = hex
-				a.prefs.InlineCodeDarkFg = nextFg
-			} else {
-				a.prefs.InlineCodeLightBg = hex
-				a.prefs.InlineCodeLightFg = nextFg
-			}
-			a.saveAndNotify(kit.DomainSettings)
-		})
-	})
-
-	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	autoFgMemo := ui.NewMemo(func() bool {
-		_ = syncMemo.Get()
-		return isAutoFg()
-	})
-
-	ui.Row().Style(
-		s.Width(s.Fill), s.Wrap(true), s.Padding(14, theme.Space16),
-		s.GapX(theme.Space16), s.GapY(theme.Space10), s.Align(s.Center),
-	).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Gap(3)).Children(func() {
+	kit.SettingsRowIcon(icons.BookOpen, m.SettingsAppearanceReadingEntryTitle(), m.SettingsAppearanceReadingEntryDetail(), func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(func() string {
-				if darkMemo.Get() {
-					return m.SettingsInlineCodeDarkFg()
+				snap := ss.MarkdownStyle.Get()
+				var sv skinstudio.View
+				if a.skinStudioView != nil {
+					sv = a.skinStudioView()
 				}
-				return m.SettingsInlineCodeLightFg()
-			}).Style(s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
-			ui.Show(autoFgMemo, func() {
-				ui.Text(m.SettingsInlineCodeFollowsBg()).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint)).Selectable()
-			})
-		})
-		ui.Box().Style(s.NoShrink(true), s.MaxWidth(s.Percent(100))).Children(func() {
-			buildColorFieldWithPicker(a, "set-inline-fg", m.SettingsInlineCodeLightFg(), syncMemo, readFg, false, func(hex string) {
-				if darkMemo.Peek() {
-					a.prefs.InlineCodeDarkFg = hex
-				} else {
-					a.prefs.InlineCodeLightFg = hex
+				_, meta := prefs.ResolveMarkdownStyleSnapshot(snap, sv)
+				if meta.EffectiveSource == prefs.MarkdownCustom {
+					return m.SettingsReadingPresetCustom()
 				}
-				a.saveAndNotify(kit.DomainSettings)
+				if meta.SkinName != "" && (meta.EffectiveSource == prefs.MarkdownPlugin || meta.EffectiveSource == prefs.MarkdownSkin) {
+					return meta.SkinName
+				}
+				switch meta.Preset {
+				case markdownstyle.PresetCodex:
+					return m.SettingsReadingPresetCodex()
+				case markdownstyle.PresetMinimal:
+					return m.SettingsReadingPresetMinimal()
+				case markdownstyle.PresetCompact:
+					return m.SettingsReadingPresetCompact()
+				default:
+					return m.SettingsReadingPresetAiry()
+				}
+			}).Style(
+				s.FontSize(12), s.SingleLine(true),
+				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+			)
+			kit.SettingsButton("appearance-open-reading", m.SettingsAppearanceReadingEntryAction(), func() {
+				if a.openSettings != nil {
+					a.openSettings(state.SecReading)
+				}
 			})
 		})
 	})

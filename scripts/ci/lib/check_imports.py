@@ -365,6 +365,9 @@ ALLOWED_MATRIX = {
         "plume/internal/ui/tokens/theme",
     },
     "plume/internal/ui/tokens/icons": set(),
+    "plume/internal/ui/tokens/markdownstyle": {
+        "plume/internal/ui/tokens/theme",
+    },
     "plume/internal/ui/tokens/motion": set(),
     "plume/internal/ui/tokens/theme": {
         "plume/internal/ui/tokens/motion",

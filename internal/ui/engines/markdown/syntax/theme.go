@@ -42,6 +42,8 @@ type Theme struct {
 	// LinkUnderline is the opacity of links' resting underline: 0.4. It
 	// turns solid while hovered; a negative value disables it.
 	LinkUnderline float32
+	// LinkUnderlineHoverOnly 为真且 LinkUnderline >= 0 时，链接静息态隐藏下划线，仅在悬停或聚焦时显示。
+	LinkUnderlineHoverOnly bool
 	// Deleted colors struck text: Muted by default.
 	Deleted Color
 
@@ -55,6 +57,12 @@ type Theme struct {
 	InlineCodeMargin float32
 	// CodeRadius sets inline code corner radius in DIPs; zero falls back to max(3, size/4).
 	CodeRadius float32
+	// HideCodeBackground 为真时跳过行内代码背景绘制，防止 Resolve 将零值 CodeBackground 回退至默认底色。
+	HideCodeBackground bool
+	// CodeRadiusExplicit 为真时允许 CodeRadius == 0 精确呈现直角，不回退至默认圆角。
+	CodeRadiusExplicit bool
+	// InlineCodeInheritBold 为真时粗体与标题中的行内代码继承加粗字重。
+	InlineCodeInheritBold bool
 	// Kbd colors the background of <kbd> keys in the prose font. Its
 	// padding is in DIPs, and its radius follows the window theme.
 	// KbdBorder draws a 1px keycap outline with a 2px bottom edge when set.
@@ -83,6 +91,8 @@ type Theme struct {
 
 	// Rule colors thematic breaks and the rules of headings.
 	Rule Color
+	// HideRule 为真时隐藏分割线与标题下横线，避免零值 Rule 回退默认线色。
+	HideRule bool
 
 	// CodeBlockBackground and CodeBlockBorder color code blocks, with
 	// corners of CodeBlockRadius DIPs (the window theme's Radius plus 2)
@@ -91,6 +101,9 @@ type Theme struct {
 	CodeBlockBackground, CodeBlockBorder Color
 	CodeBlockRadius, CodeBlockPadding    float32
 	CodeColors                           *editor.Theme
+	// CodeWrapSet 为真时以 CodeWrap 覆盖 Options.WrapCode，支持切主题时原地切换代码块折行。
+	CodeWrapSet bool
+	CodeWrap    bool
 
 	// TableBorder colors a table's lines, TableHeader the background of
 	// its header row, and TableStripe that of every other row (none by
@@ -236,11 +249,17 @@ func Resolve(th *Theme, def *Theme) Theme {
 		out.StrongWeight = def.StrongWeight
 	}
 	c(&out.Code, out.Text)
-	c(&out.CodeBackground, def.CodeBackground)
+	if out.HideCodeBackground {
+		out.CodeBackground = Color{}
+	} else {
+		c(&out.CodeBackground, def.CodeBackground)
+	}
 	f(&out.CodeSize, def.CodeSize)
 	f(&out.CodePaddingX, def.CodePaddingX)
 	f(&out.InlineCodeMargin, def.InlineCodeMargin)
-	f(&out.CodeRadius, def.CodeRadius)
+	if !out.CodeRadiusExplicit {
+		f(&out.CodeRadius, def.CodeRadius)
+	}
 	c(&out.Kbd, out.CodeBackground)
 	c(&out.KbdBorder, def.KbdBorder)
 	f(&out.KbdRadius, def.KbdRadius)
@@ -273,7 +292,11 @@ func Resolve(th *Theme, def *Theme) Theme {
 	for k := range out.Alerts {
 		c(&out.Alerts[k], def.Alerts[k])
 	}
-	c(&out.Rule, def.Rule)
+	if out.HideRule {
+		out.Rule = Color{}
+	} else {
+		c(&out.Rule, def.Rule)
+	}
 	c(&out.CodeBlockBackground, def.CodeBlockBackground)
 	c(&out.CodeBlockBorder, def.CodeBlockBorder)
 	f(&out.CodeBlockRadius, def.CodeBlockRadius)

@@ -17,6 +17,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/markdownstyle"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -134,7 +135,7 @@ func (a *view) optionsForPane(target *state.ChatPane, p theme.Palette, cwd strin
 	initTheme := a.themeForKind(p, kind)
 	opts := &markdown.Options{
 		Theme:          func() *markdown.Theme { return initTheme },
-		WrapCode:       true,
+		WrapCode:       a.resolvedMarkdownProfile().Params.CodeWrap,
 		ShareSelection: true,
 	}
 	opts.ShareImageCache(a.sharedImageCacheFor(target, kind))
@@ -164,7 +165,7 @@ func (a *view) optionsForSession(p theme.Palette, cwd, sessionID string, msgID i
 	initTheme := a.themeForKind(p, kind)
 	opts := &markdown.Options{
 		Theme:          func() *markdown.Theme { return initTheme },
-		WrapCode:       true,
+		WrapCode:       a.resolvedMarkdownProfile().Params.CodeWrap,
 		ShareSelection: true,
 	}
 	opts.ShareImageCache(a.sharedImageCacheFor(nil, kind))
@@ -194,9 +195,12 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 
 	opts.StripEmoji = kind == KindReply || kind == KindThinking
 	opts.HardBreaks = true
-	if theme.IsBound() {
+	if theme.IsBound() || markdownstyle.IsBound() {
 		opts.Theme = func() *markdown.Theme {
-			_ = a.signals.Watch(kit.DomainSettings)
+			if a.signals != nil {
+				_ = a.signals.Watch(kit.DomainSettings)
+			}
+			_ = a.watchMarkdownProfile()
 			return a.themeForKind(pal.Get(), kind)
 		}
 	}

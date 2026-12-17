@@ -21,26 +21,29 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/gitutil"
+	"plume/internal/ui/tokens/markdownstyle"
 )
 
 func TestBodyMarkdownFontSizeIsInterfacePlusOneAndWideChatScalesWithWindow(t *testing.T) {
 	h := newHarness(t)
 	p := kit.PlumePalette(false, setdialog.AccentPresets[0].Color, 0.6)
 
-	// 默认界面字号 14 -> 正文阅读字号对齐 Electron (--text-body = --plume-ui-size = 14)，气泡字号同样为 14。
+	// 默认界面字号 14 -> 正文阅读字号 14，行高与间距遵循默认「通透」阅读排版预设。
+	defProf := markdownstyle.DefaultProfile()
 	th := chatmd.ReplyMarkdownTheme(&h.app.App, p)
-	if th.FontSize != 14 || th.LineHeight != 1.72 || th.LetterSpacing != 0 || th.StrongWeight != 600 {
-		t.Fatalf("默认正文主题参数不符：size=%v lh=%v ls=%v weight=%v", th.FontSize, th.LineHeight, th.LetterSpacing, th.StrongWeight)
+	if th.FontSize != 14 || th.LineHeight != defProf.LineHeight || th.LetterSpacing != 0 || th.StrongWeight != 600 {
+		t.Fatalf("默认正文主题参数不符：size=%v lh=%v ls=%v weight=%v wantLH=%v",
+			th.FontSize, th.LineHeight, th.LetterSpacing, th.StrongWeight, defProf.LineHeight)
 	}
-	if th.Em(th.BlockSpacing) != 12 || th.Em(th.ItemSpacing) != 6 || th.Em(th.ListIndent) != 22 {
-		t.Fatalf("正文段距、列表项间距与缩进不符：%v %v %v", th.Em(th.BlockSpacing), th.Em(th.ItemSpacing), th.Em(th.ListIndent))
+	if th.BlockSpacing != defProf.BlockSpacing || th.ItemSpacing != defProf.ItemSpacing || th.ListIndent != defProf.ListIndent {
+		t.Fatalf("正文段距、列表项间距与缩进不符：%v %v %v", th.BlockSpacing, th.ItemSpacing, th.ListIndent)
 	}
 	bth := chatmd.BubbleMarkdownTheme(&h.app.App, p)
 	if bth.FontSize != 14 {
 		t.Fatalf("用户气泡字号应保持界面字号 14，got=%v", bth.FontSize)
 	}
-	if th.CodeBackground != p.Ink.Alpha(0.04) || bth.CodeBackground != p.InlineCodeBg || bth.InlineCodeMargin != 0 {
-		t.Fatalf("助手回复与用户气泡的行内代码样式应独立：%v %v", th.CodeBackground, bth.CodeBackground)
+	if th.CodeBackground != p.Ink.Alpha(0.04) || bth.CodeBackground != th.CodeBackground || bth.InlineCodeMargin != defProf.InlineMargin {
+		t.Fatalf("助手回复与用户气泡的行内代码样式应统一遵循阅读排版：%v %v", th.CodeBackground, bth.CodeBackground)
 	}
 
 	h.app.Prefs.FontSize = 16

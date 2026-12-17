@@ -410,7 +410,12 @@ func (st *viewState) content(r *blockRow) {
 	case parser.Heading:
 		st.heading(r)
 	case parser.ThematicBreak:
-		ui.Box().Style(style.Height(0.5), style.Background(st.themeColor(func(t *Theme) style.Color { return t.Rule })), style.AlignSelf(style.Stretch))
+		ui.Show(func() bool {
+			st.watchTheme()
+			return !st.th.HideRule
+		}, func() {
+			ui.Box().Style(style.Height(0.5), style.Background(st.themeColor(func(t *Theme) style.Color { return t.Rule })), style.AlignSelf(style.Stretch), style.Width(style.Fill))
+		})
 	case parser.CodeBlock:
 		st.codeBlock(r)
 	case parser.HTMLBlock:
@@ -437,7 +442,10 @@ func (st *viewState) content(r *blockRow) {
 			return
 		}
 		ui.Row().Style(style.Align(style.Stretch)).Children(func() {
-			ui.Box().Style(style.Width(th.QuoteBarWidth), style.Background(st.themeColor(func(t *Theme) style.Color { return t.QuoteBar })), style.NoShrink(true))
+			ui.Box().Style(style.Dynamic(func() style.Attr {
+				st.watchTheme()
+				return style.Of(style.Width(st.th.QuoteBarWidth), style.Background(st.th.QuoteBar), style.NoShrink(true))
+			}))
 			ui.Column().Style(
 				style.Grow(1),
 				style.MinWidth(0),
@@ -460,16 +468,31 @@ func (st *viewState) heading(r *blockRow) {
 		st.text(r, style.Of(style.FontWeight(style.Weight(600)), style.TextColor(colFn))).Role(ui.RoleHeading).Level(r.key.level)
 		return
 	}
-	size := th.Em(h.Size)
-	s := style.Of(style.FontSize(size), style.FontWeight(style.Weight(h.Weight)), style.TextColor(colFn),
-		optAttr(h.LineHeight != 0, style.LineHeight(h.LineHeight)), optAttr(h.LetterSpacing != 0, style.LetterSpacing(size*h.LetterSpacing)))
+	s := style.Dynamic(func() style.Attr {
+		st.watchTheme()
+		curTh := &st.th
+		curH := curTh.Headings[lvl]
+		size := curTh.Em(curH.Size)
+		return style.Of(
+			style.FontSize(size),
+			style.FontWeight(style.Weight(curH.Weight)),
+			style.TextColor(curH.Color),
+			optAttr(curH.LineHeight != 0, style.LineHeight(curH.LineHeight)),
+			optAttr(curH.LetterSpacing != 0, style.LetterSpacing(size*curH.LetterSpacing)),
+		)
+	})
 	if !h.Rule {
 		st.text(r, s).Role(ui.RoleHeading).Level(r.key.level)
 		return
 	}
 	ui.Column().Style(style.Gap(th.Em(0.3))).Children(func() {
 		st.text(r, s).Role(ui.RoleHeading).Level(r.key.level)
-		ui.Box().Style(style.Height(1), style.Background(st.themeColor(func(t *Theme) style.Color { return t.Rule })))
+		ui.Show(func() bool {
+			st.watchTheme()
+			return !st.th.HideRule
+		}, func() {
+			ui.Box().Style(style.Height(1), style.Background(st.themeColor(func(t *Theme) style.Color { return t.Rule })))
+		})
 	})
 }
 

@@ -16,6 +16,8 @@ func (st *viewState) syncList(r *blockRow, j, listDepth int, base spanStyle) {
 	d, th, b := st.doc, &st.th, st.doc.Block(j)
 	if r.width == nil {
 		r.width = ui.NewSignal(th.Em(th.ListIndent))
+	} else if !b.Ordered && r.themeRev != st.themeRev {
+		r.width.Set(th.Em(th.ListIndent))
 	}
 	items := st.kidsOf(r)
 	n := b.Number
@@ -50,7 +52,7 @@ func (st *viewState) syncList(r *blockRow, j, listDepth int, base spanStyle) {
 		n++
 	}
 	st.setKids(r, &items)
-	if b.Ordered && (r.listOrderedCount != items.n || r.listOrderedStart != b.Number || r.listOrderedMarker != b.Marker) {
+	if b.Ordered && (r.listOrderedCount != items.n || r.listOrderedStart != b.Number || r.listOrderedMarker != b.Marker || r.themeRev != st.themeRev) {
 		r.listOrderedCount, r.listOrderedStart, r.listOrderedMarker = items.n, b.Number, b.Marker
 		widest := orderedMarker(b.Number, listDepth, b.Marker)
 		if items.n > 1 {
@@ -68,6 +70,7 @@ func (st *viewState) syncList(r *blockRow, j, listDepth int, base spanStyle) {
 		l := st.c.ShapeText(widest, style.Of(style.Font(th.Font), style.FontSize(th.FontSize), style.FontFeatures("tnum")), 0)
 		r.width.Set(max(th.Em(th.ListIndent), l.Width+th.Em(0.5)))
 	}
+	r.themeRev = st.themeRev
 }
 
 func (st *viewState) taskName(j int) string {
@@ -119,12 +122,15 @@ func (st *viewState) marker(list, item *blockRow, ordered bool, marker byte, dep
 				}))
 			default:
 				bullets := [...]string{"•", "◦", "▪"}
-				ui.Text(bullets[min(depth, 2)]).Style(
-					style.TextColor(st.mutedColor()),
-					style.Width(th.Em(th.ListIndent)-th.Em(0.5)),
-					style.TextAlign(style.Center),
-					style.FontFeatures("tnum"),
-				)
+				ui.Text(bullets[min(depth, 2)]).Style(style.Dynamic(func() style.Attr {
+					st.watchTheme()
+					return style.Of(
+						style.TextColor(st.th.Muted),
+						style.Width(st.th.Em(st.th.ListIndent)-st.th.Em(0.5)),
+						style.TextAlign(style.Center),
+						style.FontFeatures("tnum"),
+					)
+				}))
 			}
 		})
 	})
