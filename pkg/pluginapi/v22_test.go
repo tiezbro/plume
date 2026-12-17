@@ -40,6 +40,7 @@ func TestV22CapabilitiesSettingsNavGroupAndShortcutScope(t *testing.T) {
 		],
 		"uiSlots": [
 			{"kind": "native_settings", "id": "settings", "title": "Capture", "icon": "camera", "settingsNavGroup": "agent", "order": 70},
+			{"kind": "general_settings", "id": "general-prefs", "title": "Quick Toggle", "icon": "git-fork", "order": 30},
 			{"kind": "composer_item", "id": "trigger", "icon": "camera"}
 		]
 	}`
@@ -50,10 +51,18 @@ func TestV22CapabilitiesSettingsNavGroupAndShortcutScope(t *testing.T) {
 	if m.UISlots[0].SettingsNavGroup != SettingsNavAgent {
 		t.Fatalf("unexpected settingsNavGroup: %q", m.UISlots[0].SettingsNavGroup)
 	}
+	if m.UISlots[1].Kind != UISlotGeneralSettings {
+		t.Fatalf("unexpected general_settings slot: %+v", m.UISlots[1])
+	}
 
 	badSlot := strings.Replace(raw, `"kind": "native_settings"`, `"kind": "composer_chip"`, 1)
 	if _, err := ParseManifest([]byte(badSlot)); err == nil {
 		t.Fatal("expected settingsNavGroup on non-settings slot to fail")
+	}
+
+	badGeneralNav := strings.Replace(raw, `"kind": "native_settings"`, `"kind": "general_settings"`, 1)
+	if _, err := ParseManifest([]byte(badGeneralNav)); err == nil {
+		t.Fatal("expected settingsNavGroup on general_settings slot to fail")
 	}
 
 	badGroup := strings.Replace(raw, `"settingsNavGroup": "agent"`, `"settingsNavGroup": "unknown"`, 1)

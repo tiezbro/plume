@@ -80,8 +80,8 @@ func TestManifestValidationAndExternalIdentityPortability(t *testing.T) {
 	if len(parsed.Tools) != 4 {
 		t.Fatalf("expected 4 tools, got %d", len(parsed.Tools))
 	}
-	if len(parsed.UISlots) != 5 {
-		t.Fatalf("expected 5 uiSlots, got %d", len(parsed.UISlots))
+	if len(parsed.UISlots) != 6 {
+		t.Fatalf("expected 6 uiSlots, got %d", len(parsed.UISlots))
 	}
 
 	slotKinds := make(map[pluginapi.UISlotKind]pluginapi.UISlotDecl, len(parsed.UISlots))
@@ -97,10 +97,17 @@ func TestManifestValidationAndExternalIdentityPortability(t *testing.T) {
 		pluginapi.UISlotComposerAbove,
 		pluginapi.UISlotEnvironmentSection,
 		pluginapi.UISlotNativeSettings,
+		pluginapi.UISlotGeneralSettings,
 	} {
 		if _, ok := slotKinds[want]; !ok {
 			t.Fatalf("missing required UISlot %q in manifest", want)
 		}
+	}
+	if navGroup := slotKinds[pluginapi.UISlotNativeSettings].SettingsNavGroup; navGroup != "" {
+		t.Fatalf("native_settings must omit SettingsNavGroup (general toggle embedded via general_settings), got %q", navGroup)
+	}
+	if genSlot := slotKinds[pluginapi.UISlotGeneralSettings]; genSlot.ID != GeneralSettingsSlotID || genSlot.SettingsNavGroup != "" {
+		t.Fatalf("unexpected general_settings slot decl: %+v", genSlot)
 	}
 }
 

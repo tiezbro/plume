@@ -68,6 +68,7 @@ func buildFull27BuiltinCatalogAndKeys() ([]ExternalSlotEntry, []NativeViewKey) {
 		{pid: "plume.scheduled", kind: pluginapi.UISlotNativeSettings, id: "settings"},
 		{pid: "plume.scheduled", kind: pluginapi.UISlotComposerAbove, id: "alert"},
 		{pid: "plume.spawn-session", kind: pluginapi.UISlotNativeSettings, id: "settings"},
+		{pid: "plume.spawn-session", kind: pluginapi.UISlotGeneralSettings, id: "general-settings"},
 		{pid: "plume.spawn-session", kind: pluginapi.UISlotEnvironmentSection, id: "started-sessions"},
 		{pid: "plume.ssh", kind: pluginapi.UISlotNativeSettings, id: "settings"},
 		{pid: "plume.pull-requests", kind: pluginapi.UISlotEnvironmentSection, id: "env-pr"},

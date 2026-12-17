@@ -393,7 +393,7 @@
             "welcome_line", "composer_hint", "delete_note", "session_menu_item",
             "queue_action", "quote_action", "mentions", "tool_line", "skin",
             "reply_transform", "link_opener", "terminal_opener", "terminal_runner",
-            "native_settings", "rail_meter", "page_sidebar", "start_pane_item",
+            "native_settings", "general_settings", "rail_meter", "page_sidebar", "start_pane_item",
             "sidebar_footer_item", "modal"
           ]
         },

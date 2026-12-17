@@ -28,7 +28,7 @@ const externalSlotPrefix, defaultCardHeight, defaultSettingsHeight = "ext:", flo
 
 var (
 	slotIconMap = map[string]*ui.SVG{
-		"grid": icons.LayoutGrid, "code": icons.Code2, "terminal": icons.Terminal, "git": icons.GitBranch, "camera": icons.Camera, "scissors": icons.Scissors,
+		"grid": icons.LayoutGrid, "code": icons.Code2, "terminal": icons.Terminal, "git": icons.GitBranch, "git-fork": icons.GitFork, "camera": icons.Camera, "scissors": icons.Scissors,
 		"settings": icons.Settings, "search": icons.Search, "bell": icons.Bell, "clock": icons.Clock, "folder": icons.FolderOpen, "pin": icons.Pin,
 		"file": icons.FileText, "file-text": icons.FileText, "file-search": icons.FileSearch, "globe": icons.Globe, "sparkles": icons.Sparkles,
 		"wrench": icons.Wrench, "download": icons.Download, "eraser": icons.Eraser, "house": icons.House, "home": icons.House,

@@ -89,6 +89,7 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 		)
 		a.buildPreferredEditorRow(m)
 		a.buildChatWorkspaceRootRow(m)
+		a.buildGeneralPluginSettingsRows(m)
 	})
 
 	a.buildRetrySettingsSection(m)
@@ -131,6 +132,29 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 			ui.Text(runtime.GOOS).Style(s.Font("monospace"), s.FontSize(12.5), s.TextColor(inkFaint))
 		})
 	})
+}
+
+func (a *view) buildGeneralPluginSettingsRows(m locales.Messages) {
+	p := a.pluginSlots()
+	if p == nil || p.BuildGeneralSettings == nil {
+		return
+	}
+	if p.RefreshGeneralSettings != nil {
+		ss := a.settingsSignals()
+		// 仅在设置弹窗真实打开（排除空闲预热帧）及插件目录热更新时按需挂载常规页嵌入槽位，避免无谓唤醒 onDemand 插件。
+		ui.Watch(func() [2]uint64 {
+			openFlag := uint64(0)
+			if ss.Open.Get() {
+				openFlag = 1
+			}
+			return [2]uint64{openFlag, a.signals.Watch(kit.DomainPlugins)}
+		}, func(next, _ [2]uint64) {
+			if next[0] == 1 {
+				p.RefreshGeneralSettings()
+			}
+		})
+	}
+	p.BuildGeneralSettings(m)
 }
 
 func (a *view) buildBoolSettingRowIcon(icon *ui.SVG, key, title, detail string, sig *ui.Signal[bool], onChange func(bool)) {

@@ -1358,6 +1358,7 @@ func TestBuiltinViewRoundTrip(t *testing.T) {
 			{"plume.scheduled", pluginapi.UISlotNativeSettings, "settings"},
 			{"plume.scheduled", pluginapi.UISlotComposerAbove, "alert"},
 			{"plume.spawn-session", pluginapi.UISlotNativeSettings, "settings"},
+			{"plume.spawn-session", pluginapi.UISlotGeneralSettings, "general-settings"},
 			{"plume.spawn-session", pluginapi.UISlotEnvironmentSection, "started-sessions"},
 			{"plume.side-chat", pluginapi.UISlotQuoteAction, "ask-side-chat"},
 			{"plume.side-chat", pluginapi.UISlotQueueAction, "open-in-side-chat"},

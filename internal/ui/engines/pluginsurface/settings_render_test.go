@@ -456,6 +456,107 @@ func TestNativeSettingsSegmentedShowsCurrentValueBadgeAndFillsWidth(t *testing.T
 	assertCleanReactive(t, tester)
 }
 
+func TestGeneralSettingsInlineRenderToggleAndHide(t *testing.T) {
+	var gotEv uischema.ActionEvent
+	var gotOwner string
+	st := NewState(func(owner, _, _, _ string, ev uischema.ActionEvent) error {
+		gotOwner = owner
+		gotEv = ev
+		return nil
+	})
+	st.SetSurfaces([]Surface{{
+		Owner:      "plume.spawn-session",
+		OwnerName:  "开新会话与移交",
+		Generation: "g1",
+		SurfaceID:  "general-settings",
+		SlotID:     "general-settings",
+		Revision:   1,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotGeneralSettings,
+			ID:            "general-settings",
+			Title:         "不应渲染的冗余标题",
+			Icon:          "git-fork",
+			Nodes: []uischema.Node{
+				{
+					Kind:           uischema.NodeToggle,
+					ID:             "offers_enabled",
+					Label:          "另开会话前先问我",
+					Tooltip:        "你在对话里提了一件和手上的事无关的新任务时，先问你要另开一个会话。",
+					Value:          true,
+					SubmitOnChange: true,
+				},
+			},
+		},
+	}})
+
+	p := testPalette(false)
+	p.Reduced = true
+	tester := ui.NewTester(func() {
+		theme.Bind(ui.NewSignal(p))
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			st.BuildSlot(uischema.SlotGeneralSettings)
+		})
+	}, 640, 260)
+	defer tester.Close()
+	tester.Frame()
+
+	if !tester.HasText("另开会话前先问我") || !tester.HasText("你在对话里提了一件和手上的事无关的新任务时，先问你要另开一个会话。") {
+		t.Fatalf("general_settings 行文案未渲染: texts=%q", tester.Texts())
+	}
+	if tester.HasText("不应渲染的冗余标题") {
+		t.Fatalf("general_settings 嵌入式行不应渲染卡片标题头: texts=%q", tester.Texts())
+	}
+	// 点击左侧文案不应触发开关切换，与常规页原生设置行交互一致。
+	if err := tester.Click("你在对话里提了一件和手上的事无关的新任务时，先问你要另开一个会话。"); err != nil {
+		t.Fatalf("点击左侧说明文案失败: %v", err)
+	}
+	tester.Frame()
+	if gotOwner != "" {
+		t.Fatalf("点击 general_settings 左侧说明文案不应触发开关回调: owner=%q ev=%+v", gotOwner, gotEv)
+	}
+	// 仅点击右侧 Switch 控件本身才触发切换回调。
+	var swBounds ui.Rect
+	foundSwitch := false
+	for _, n := range tester.AccessAll() {
+		if n.Role == ui.RoleSwitch && n.Name == "另开会话前先问我" {
+			swBounds = n.Bounds
+			foundSwitch = true
+			break
+		}
+	}
+	if !foundSwitch || swBounds.W <= 0 || swBounds.H <= 0 {
+		t.Fatalf("未找到 general_settings Switch 无障碍节点: accessible=%+v", tester.AccessAll())
+	}
+	tester.ClickAt(ui.Point{X: swBounds.X + swBounds.W/2, Y: swBounds.Y + swBounds.H/2})
+	tester.Frame()
+	if gotOwner != "plume.spawn-session" || gotEv.Slot != uischema.SlotGeneralSettings || gotEv.ActionID != "offers_enabled" || string(gotEv.Values["offers_enabled"]) != "false" {
+		t.Fatalf("general_settings 动作回传异常: owner=%q ev=%+v", gotOwner, gotEv)
+	}
+
+	// 动态隐藏：Disabled=true 且空 Nodes 时清空占位。
+	st.SetSurfaces([]Surface{{
+		Owner:      "plume.spawn-session",
+		OwnerName:  "开新会话与移交",
+		Generation: "g1",
+		SurfaceID:  "general-settings",
+		SlotID:     "general-settings",
+		Revision:   2,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotGeneralSettings,
+			ID:            "general-settings",
+			Icon:          "git-fork",
+			Disabled:      true,
+		},
+	}})
+	tester.Frame()
+	if tester.HasText("另开会话前先问我") {
+		t.Fatalf("Disabled 空节点 general_settings 应隐藏行: texts=%q", tester.Texts())
+	}
+	assertCleanReactive(t, tester)
+}
+
 func TestNativeSettingsVisualSnapshots(t *testing.T) {
 	outDir := strings.TrimSpace(os.Getenv("PLUME_PLUGINSURFACE_SNAPSHOT_DIR"))
 	if outDir == "" {

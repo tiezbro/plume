@@ -400,6 +400,7 @@ export const UI_SLOT_KINDS = [
   "link_opener",
   "terminal_opener",
   "terminal_runner",
+  "general_settings",
   "rail_meter",
   "page_sidebar",
   "start_pane_item",

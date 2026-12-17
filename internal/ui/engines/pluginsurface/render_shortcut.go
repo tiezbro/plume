@@ -22,7 +22,7 @@ var surfaceIconMap = map[string]*ui.SVG{
 	"camera": icons.Camera, "scissors": icons.Scissors, "folder": icons.FolderOpen,
 	"pin": icons.Pin, "download": icons.Download, "eraser": icons.Eraser,
 	"rotate-ccw": icons.RotateCcw, "grid": icons.LayoutGrid, "code": icons.Code2,
-	"terminal": icons.Terminal, "git": icons.GitBranch, "settings": icons.Settings,
+	"terminal": icons.Terminal, "git": icons.GitBranch, "git-fork": icons.GitFork, "settings": icons.Settings,
 	"search": icons.Search, "bell": icons.Bell, "clock": icons.Clock,
 	"file": icons.FileText, "globe": icons.Globe, "sparkles": icons.Sparkles,
 	"wrench": icons.Wrench, "house": icons.House, "home": icons.House,

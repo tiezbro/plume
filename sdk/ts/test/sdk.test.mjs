@@ -3540,6 +3540,8 @@ test("UI slot presentation, I21 external entry rejection, StartPaneItem validati
 
   assert.ok(UI_SLOT_KINDS.includes("start_pane_item"));
   assert.equal(isValidUISlotKind("start_pane_item"), true);
+  assert.ok(UI_SLOT_KINDS.includes("general_settings"));
+  assert.equal(isValidUISlotKind("general_settings"), true);
   assert.ok(CAPABILITIES.includes("sessions.peer"));
   assert.equal(isValidCapability("sessions.peer"), true);
 

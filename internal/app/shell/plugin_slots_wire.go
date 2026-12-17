@@ -367,12 +367,14 @@ func (a *app) panelFramePluginSlots() panelframe.PluginSlotsHost {
 
 func (a *app) settingsDialogPluginSlots() *setdialog.PluginSlotsHost {
 	return &setdialog.PluginSlotsHost{
-		Catalog:            a.actions.PluginCatalog,
-		SetEnabled:         a.actions.SetPluginEnabled,
-		IsEnabled:          a.actions.IsPluginEnabled,
-		HasSettings:        func(pluginID string) bool { return a.extUI != nil && a.extUI.HasPluginSettings(pluginID) },
-		HasChildOverlay:    func(pluginID string) bool { return a.extUI.HasSettingsChildOverlay(pluginID) },
-		BuildSettings:      func(pluginID string, _ locales.Messages) { a.extUI.BuildPluginSettingsBody(pluginID) },
-		SettingsNavEntries: func(m locales.Messages) []stateplugins.SettingsNavEntry { return a.extUI.SettingsNavEntries(m) },
+		Catalog:                a.actions.PluginCatalog,
+		SetEnabled:             a.actions.SetPluginEnabled,
+		IsEnabled:              a.actions.IsPluginEnabled,
+		HasSettings:            func(pluginID string) bool { return a.extUI != nil && a.extUI.HasPluginSettings(pluginID) },
+		HasChildOverlay:        func(pluginID string) bool { return a.extUI.HasSettingsChildOverlay(pluginID) },
+		BuildSettings:          func(pluginID string, _ locales.Messages) { a.extUI.BuildPluginSettingsBody(pluginID) },
+		BuildGeneralSettings:   func(_ locales.Messages) { a.extUI.BuildGeneralSettingsRows() },
+		RefreshGeneralSettings: func() { a.extUI.RefreshGeneralSettings() },
+		SettingsNavEntries:     func(m locales.Messages) []stateplugins.SettingsNavEntry { return a.extUI.SettingsNavEntries(m) },
 	}
 }

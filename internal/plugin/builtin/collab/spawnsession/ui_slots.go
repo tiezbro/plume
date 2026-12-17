@@ -1,4 +1,4 @@
-// ui_slots.go 处理原生轻槽位（environment_section / native_settings）的 ui.action 交互、
+// ui_slots.go 处理原生轻槽位（environment_section / native_settings / general_settings）的 ui.action 交互、
 // composer_above 实时 composer.updated 事件推送、worktree 状态探测及 ui.publish 发布。
 package spawnsession
 
@@ -42,7 +42,10 @@ func (s *spawnService) handleUIAction(ctx context.Context, req pluginapi.UIActio
 		surfaceID = ev.DocumentID
 	}
 
-	if (hasEv && ev.Slot == uischema.SlotNativeSettings) || req.SlotID == SettingsSlotID || surfaceID == SettingsSlotID {
+	isSettingsAction := (hasEv && (ev.Slot == uischema.SlotNativeSettings || ev.Slot == uischema.SlotGeneralSettings)) ||
+		req.SlotID == SettingsSlotID || surfaceID == SettingsSlotID ||
+		req.SlotID == GeneralSettingsSlotID || surfaceID == GeneralSettingsSlotID
+	if isSettingsAction {
 		return s.handleSettingsAction(ctx, targetHost, actionID, ev.Values)
 	}
 
@@ -71,7 +74,7 @@ func (s *spawnService) handleSettingsAction(
 				return err
 			}
 		}
-		if err := s.publishSettings(ctx, host); err != nil {
+		if err := s.publishNativeSettings(ctx, host); err != nil {
 			return err
 		}
 		if host != nil && had {
@@ -117,6 +120,13 @@ func (s *spawnService) probeSessionWorktree(ctx context.Context, host *pluginsdk
 }
 
 func (s *spawnService) publishSettings(ctx context.Context, host *pluginsdk.Host) error {
+	if err := s.publishNativeSettings(ctx, host); err != nil {
+		return err
+	}
+	return s.publishGeneralSettings(ctx, host)
+}
+
+func (s *spawnService) publishNativeSettings(ctx context.Context, host *pluginsdk.Host) error {
 	targetHost := s.resolveHost(host)
 	if targetHost == nil {
 		return nil
@@ -138,6 +148,23 @@ func (s *spawnService) publishSettings(ctx context.Context, host *pluginsdk.Host
 
 	doc := buildSettingsDocument(locale, offers, dismissedCount, activeLinks)
 	return s.publishDocument(ctx, targetHost, SettingsSlotID, SettingsSlotID, doc)
+}
+
+func (s *spawnService) publishGeneralSettings(ctx context.Context, host *pluginsdk.Host) error {
+	targetHost := s.resolveHost(host)
+	if targetHost == nil {
+		return nil
+	}
+	s.mu.Lock()
+	offers := s.offersEnabled
+	locale := s.locale
+	s.mu.Unlock()
+	if locale == "" {
+		locale = targetHost.Locale()
+	}
+
+	doc := buildGeneralSettingsDocument(locale, offers)
+	return s.publishDocument(ctx, targetHost, GeneralSettingsSlotID, GeneralSettingsSlotID, doc)
 }
 
 func (s *spawnService) publishComposerAbove(ctx context.Context, host *pluginsdk.Host, sid string) error {

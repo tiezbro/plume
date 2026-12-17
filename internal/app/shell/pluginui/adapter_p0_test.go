@@ -610,6 +610,69 @@ func TestWelcomeLineSlotOnDemandMountAndDisabled(t *testing.T) {
 	}
 }
 
+func TestGeneralSettingsSlotOnDemandMountAndRender(t *testing.T) {
+	mgr, rt, _ := newTestHarness(t)
+	surfaces := pluginsurface.NewState(nil)
+	slots := []ExternalSlotEntry{
+		{
+			PluginID: "com.demo.general", DisplayName: "Demo", Generation: "g1",
+			Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotGeneralSettings, ID: "general-settings", Title: "Demo General", Icon: "git-fork"},
+		},
+	}
+	adapter := NewExternalUIAdapter(ExternalUIAdapterConfig{
+		Manager:   mgr,
+		Surfaces:  surfaces,
+		CatalogFn: func() []ExternalSlotEntry { return slots },
+	})
+
+	// 1. 连续调用 RefreshGeneralSettings 应按 (surfaceID, generation) 去重仅发送一次 MountUI。
+	adapter.RefreshGeneralSettings()
+	adapter.RefreshGeneralSettings()
+	select {
+	case req := <-rt.mountCh:
+		if req.Kind != pluginapi.UISlotGeneralSettings || req.SlotID != "general-settings" || req.SurfaceID != "ext:com.demo.general:general-settings" {
+			t.Fatalf("unexpected general_settings MountUI request: %+v", req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for general_settings MountUI")
+	}
+	select {
+	case extra := <-rt.mountCh:
+		t.Fatalf("expected deduplicated general_settings MountUI, got extra %+v", extra)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// 2. 文档发布后 BuildGeneralSettingsRows 实时渲染嵌入式行，不产生左侧动态导航项。
+	if nav := adapter.SettingsNavEntries(locales.In("zh-Hans")); len(nav) != 0 {
+		t.Fatalf("general_settings 不应注册独立左侧导航项，got=%+v", nav)
+	}
+	surfaces.SetSurfaces([]pluginsurface.Surface{{
+		Owner: "com.demo.general", OwnerName: "Demo", Generation: "g1", SurfaceID: "general-settings", SlotID: "general-settings", Revision: 1,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotGeneralSettings,
+			ID:            "general-settings",
+			Icon:          "git-fork",
+			Nodes: []uischema.Node{
+				{Kind: uischema.NodeToggle, ID: "demo_flag", Label: "常规页插件开关", Tooltip: "嵌入常规页的插件行", Value: true, SubmitOnChange: true},
+			},
+		},
+	}})
+
+	tt := ui.NewTester(func() {
+		p := theme.Compute(true, theme.AccentBlue, 0.5)
+		p.Reduced = true
+		theme.Bind(ui.NewSignal(p))
+		adapter.BuildGeneralSettingsRows()
+	}, 640, 220)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("常规页插件开关") || !tt.HasText("嵌入常规页的插件行") {
+		t.Fatalf("BuildGeneralSettingsRows 未渲染目标行，texts=%q", tt.Texts())
+	}
+	assertNoReactiveIssues(t, tt)
+}
+
 func assertNoReactiveIssues(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if u := tt.Untracked(); len(u) > 0 {

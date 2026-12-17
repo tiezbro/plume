@@ -21,7 +21,7 @@ func TestSlotKindClassification(t *testing.T) {
 	nativeSlots := []SlotKind{
 		SlotComposerItem, SlotComposerChip, SlotComposerAbove, SlotSessionToolbar,
 		SlotTurnFooter, SlotReplyAction, SlotEnvSection, SlotSessionMark,
-		SlotWelcomeLine, SlotComposerHint, SlotDeleteNote, SlotNativeSettings, SlotRailMeter,
+		SlotWelcomeLine, SlotComposerHint, SlotDeleteNote, SlotNativeSettings, SlotGeneralSettings, SlotRailMeter,
 	}
 	for _, s := range nativeSlots {
 		if s.IsHTMLSurface() || !s.IsNativeSlot() || !s.Valid() {
@@ -34,6 +34,42 @@ func TestSlotKindClassification(t *testing.T) {
 		if bad.Valid() || bad.IsHTMLSurface() || bad.IsNativeSlot() {
 			t.Fatalf("invalid slot %q should not be valid", bad)
 		}
+	}
+}
+
+func TestGeneralSettingsDocumentValidation(t *testing.T) {
+	validDoc := Document{
+		SchemaVersion: SchemaVersion,
+		Slot:          SlotGeneralSettings,
+		ID:            "general-settings",
+		Icon:          "git-fork",
+		Nodes: []Node{
+			{Kind: NodeToggle, ID: "offers_enabled", Label: "另开会话前先问我", Value: true, Tooltip: "说明文字", SubmitOnChange: true},
+		},
+	}
+	if err := validDoc.Validate(); err != nil {
+		t.Fatalf("valid general_settings doc rejected: %v", err)
+	}
+
+	hiddenDoc := Document{
+		SchemaVersion: SchemaVersion,
+		Slot:          SlotGeneralSettings,
+		ID:            "general-settings",
+		Icon:          "git-fork",
+		Disabled:      true,
+	}
+	if err := hiddenDoc.Validate(); err != nil {
+		t.Fatalf("disabled empty general_settings doc should be allowed for dynamic hide: %v", err)
+	}
+
+	emptyEnabled := Document{
+		SchemaVersion: SchemaVersion,
+		Slot:          SlotGeneralSettings,
+		ID:            "general-settings",
+		Icon:          "git-fork",
+	}
+	if err := emptyEnabled.Validate(); err == nil {
+		t.Fatal("enabled general_settings doc with empty nodes must be rejected")
 	}
 }
 

@@ -383,3 +383,15 @@ func progressRatio(n uischema.Node) float32 {
 	}
 	return float32(min(1, max(0, val/maxV)))
 }
+
+func shouldUseSegmentedSelect(n uischema.Node) bool {
+	if len(n.Options) < 2 || len(n.Options) > 5 {
+		return false
+	}
+	for _, opt := range n.Options {
+		if utf8.RuneCountInString(strings.TrimSpace(opt.Label)) > 8 {
+			return false
+		}
+	}
+	return true
+}

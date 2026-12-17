@@ -174,7 +174,7 @@ func (s *spawnService) handleSessionRemoved(ctx context.Context, host *pluginsdk
 	if originID != "" {
 		s.refreshSessionSurfaces(ctx, host, originID)
 	}
-	_ = s.publishSettings(ctx, host)
+	_ = s.publishNativeSettings(ctx, host)
 	return nil
 }
 

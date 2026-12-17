@@ -51,23 +51,24 @@ const (
 
 // 原生轻槽位（由 MyGo 主渲染树零 WebView 绘制）。
 const (
-	SlotComposerItem   SlotKind = "composer_item"
-	SlotComposerChip   SlotKind = "composer_chip"
-	SlotComposerAbove  SlotKind = "composer_above"
-	SlotSessionToolbar SlotKind = "session_toolbar"
-	SlotTurnFooter     SlotKind = "turn_footer"
-	SlotReplyAction    SlotKind = "reply_action"
-	SlotEnvSection     SlotKind = "env_section"
-	SlotSessionMark    SlotKind = "session_mark"
-	SlotWelcomeLine    SlotKind = "welcome_line"
-	SlotComposerHint   SlotKind = "composer_hint"
-	SlotDeleteNote     SlotKind = "delete_note"
-	SlotNativeSettings SlotKind = "native_settings"
-	SlotRailMeter      SlotKind = "rail_meter"
-	SlotPageSidebar    SlotKind = "page_sidebar"
-	SlotStartPaneItem  SlotKind = "start_pane_item"
-	SlotSidebarFooter  SlotKind = "sidebar_footer_item"
-	SlotModal          SlotKind = "modal"
+	SlotComposerItem    SlotKind = "composer_item"
+	SlotComposerChip    SlotKind = "composer_chip"
+	SlotComposerAbove   SlotKind = "composer_above"
+	SlotSessionToolbar  SlotKind = "session_toolbar"
+	SlotTurnFooter      SlotKind = "turn_footer"
+	SlotReplyAction     SlotKind = "reply_action"
+	SlotEnvSection      SlotKind = "env_section"
+	SlotSessionMark     SlotKind = "session_mark"
+	SlotWelcomeLine     SlotKind = "welcome_line"
+	SlotComposerHint    SlotKind = "composer_hint"
+	SlotDeleteNote      SlotKind = "delete_note"
+	SlotNativeSettings  SlotKind = "native_settings"
+	SlotGeneralSettings SlotKind = "general_settings"
+	SlotRailMeter       SlotKind = "rail_meter"
+	SlotPageSidebar     SlotKind = "page_sidebar"
+	SlotStartPaneItem   SlotKind = "start_pane_item"
+	SlotSidebarFooter   SlotKind = "sidebar_footer_item"
+	SlotModal           SlotKind = "modal"
 )
 
 // IsHTMLSurface 报告该槽位是否属于第一层隔离 HTML 大页槽位。
@@ -86,7 +87,7 @@ func (s SlotKind) IsNativeSlot() bool {
 	switch s {
 	case SlotComposerItem, SlotComposerChip, SlotComposerAbove, SlotSessionToolbar,
 		SlotTurnFooter, SlotReplyAction, SlotEnvSection, SlotSessionMark,
-		SlotWelcomeLine, SlotComposerHint, SlotDeleteNote, SlotNativeSettings,
+		SlotWelcomeLine, SlotComposerHint, SlotDeleteNote, SlotNativeSettings, SlotGeneralSettings,
 		SlotRailMeter, SlotPageSidebar, SlotStartPaneItem, SlotSidebarFooter, SlotModal:
 		return true
 	default:

@@ -195,7 +195,7 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 		t.Fatalf("expected HostActionOpenSession to sess-wt-child, got %+v", actions[len(actions)-1])
 	}
 
-	// 4. native_settings 切换「另开会话前先问我」开关并持久化至插件 KV。
+	// 4. general_settings 与 native_settings 联动切换「另开会话前先问我」开关并持久化至插件 KV。
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: SettingsSlotID,
 		SlotID:    SettingsSlotID,
@@ -203,16 +203,34 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("MountUI settings failed: %v", err)
 	}
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: GeneralSettingsSlotID,
+		SlotID:    GeneralSettingsSlotID,
+		Kind:      pluginapi.UISlotGeneralSettings,
+	}); err != nil {
+		t.Fatalf("MountUI general_settings failed: %v", err)
+	}
+	waitForPublishedDoc(t, h, SettingsSlotID, "native_settings without duplicate text node", func(doc uischema.Document) bool {
+		for _, n := range doc.Nodes {
+			if n.Kind == uischema.NodeText {
+				return false
+			}
+		}
+		return doc.Slot == uischema.SlotNativeSettings && len(doc.Nodes) == 3
+	})
+	waitForPublishedDoc(t, h, GeneralSettingsSlotID, "initial general_settings toggle", func(doc uischema.Document) bool {
+		return doc.Slot == uischema.SlotGeneralSettings && len(doc.Nodes) == 1 && doc.Nodes[0].Kind == uischema.NodeToggle
+	})
 	toggleEv, _ := json.Marshal(uischema.ActionEvent{
-		DocumentID: SettingsSlotID,
-		Slot:       uischema.SlotNativeSettings,
+		DocumentID: GeneralSettingsSlotID,
+		Slot:       uischema.SlotGeneralSettings,
 		Revision:   1,
 		ActionID:   ctrlOffersEnabled,
 		Values:     map[string]json.RawMessage{ctrlOffersEnabled: json.RawMessage(`false`)},
 	})
 	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
-		SurfaceID: SettingsSlotID,
-		SlotID:    SettingsSlotID,
+		SurfaceID: GeneralSettingsSlotID,
+		SlotID:    GeneralSettingsSlotID,
 		ActionID:  ctrlOffersEnabled,
 		Payload:   toggleEv,
 	}); err != nil {
@@ -226,8 +244,15 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 	if err := json.Unmarshal(rawSet, &saved); err != nil || saved.OffersEnabled() {
 		t.Fatalf("expected offers=false persisted in KV, got %s err=%v", string(rawSet), err)
 	}
+	waitForPublishedDoc(t, h, SettingsSlotID, "native_settings synced offers=false", func(doc uischema.Document) bool {
+		if len(doc.Nodes) == 0 {
+			return false
+		}
+		v, ok := doc.Nodes[0].BoolValue()
+		return ok && !v
+	})
 
-	// 5. 切换界面语言至 en（locale.changed）：设置页与环境区同步切换为英文文案。
+	// 5. 切换界面语言至 en（locale.changed）：设置页、常规页嵌入开关与环境区同步切换为英文文案。
 	if err := h.EmitStateSync(pluginapi.StateSyncBody{
 		Scope: pluginapi.StateScopeLocale,
 		Data:  json.RawMessage(`{"locale":"en"}`),
@@ -237,6 +262,9 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 
 	waitForPublishedDoc(t, h, SettingsSlotID, "English settings title after locale.changed", func(doc uischema.Document) bool {
 		return doc.Title == enTexts.pluginName
+	})
+	waitForPublishedDoc(t, h, GeneralSettingsSlotID, "English general_settings label after locale.changed", func(doc uischema.Document) bool {
+		return len(doc.Nodes) == 1 && doc.Nodes[0].Label == enTexts.settingsOffersLabel
 	})
 	waitForPublishedDoc(t, h, srcEnvSurf, "English env_section title after locale.changed", func(doc uischema.Document) bool {
 		return doc.Title == enTexts.envSectionTitle

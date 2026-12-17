@@ -1,4 +1,4 @@
-// ui_documents.go 纯函数构建 native_settings 与 environment_section 的 uischema.Document、
+// ui_documents.go 纯函数构建 native_settings、general_settings 与 environment_section 的 uischema.Document、
 // composer.updated 业务事件载荷，并提供 SurfaceID 编解码与 ui.action 字段读取辅助函数。
 package spawnsession
 
@@ -39,11 +39,6 @@ func buildSettingsDocument(locale string, offersEnabled bool, dismissedCount, ac
 				Tooltip:        sanitizeSingleLine(txt.settingsOffersDesc, uischema.MaxTooltipRunes),
 				SubmitOnChange: true,
 			},
-			{
-				Kind:  uischema.NodeText,
-				Text:  txt.settingsOffersDesc,
-				Muted: true,
-			},
 			{Kind: uischema.NodeDivider},
 			{
 				Kind:  uischema.NodeRow,
@@ -69,6 +64,27 @@ func buildSettingsDocument(locale string, offersEnabled bool, dismissedCount, ac
 						Disabled: dismissedCount == 0,
 					},
 				},
+			},
+		},
+	}
+}
+
+func buildGeneralSettingsDocument(locale string, offersEnabled bool) uischema.Document {
+	txt := textsForLocale(locale)
+	return uischema.Document{
+		SchemaVersion: uischema.SchemaVersion,
+		Slot:          uischema.SlotGeneralSettings,
+		ID:            GeneralSettingsSlotID,
+		Icon:          "git-fork",
+		Priority:      pluginPriority,
+		Nodes: []uischema.Node{
+			{
+				Kind:           uischema.NodeToggle,
+				ID:             ctrlOffersEnabled,
+				Label:          txt.settingsOffersLabel,
+				Value:          offersEnabled,
+				Tooltip:        sanitizeSingleLine(txt.settingsOffersDesc, uischema.MaxTooltipRunes),
+				SubmitOnChange: true,
 			},
 		},
 	}

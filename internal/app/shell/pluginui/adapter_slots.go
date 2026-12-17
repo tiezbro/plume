@@ -597,3 +597,16 @@ func (a *ExternalUIAdapter) CurrentWelcomeLine(_ string) (string, bool) {
 func (a *ExternalUIAdapter) RefreshWelcomeLine(_ context.Context, _ string) {
 	a.ensureNativeSlotsMounted(a.slotsByKind(pluginapi.UISlotWelcomeLine, ""), pluginapi.UISlotWelcomeLine)
 }
+
+// RefreshGeneralSettings 按 (surfaceID, generation) 去重异步触发声明了 general_settings 槽位的插件挂载。
+func (a *ExternalUIAdapter) RefreshGeneralSettings() {
+	if a == nil {
+		return
+	}
+	a.ensureNativeSlotsMounted(a.slotsByKind(pluginapi.UISlotGeneralSettings, ""), pluginapi.UISlotGeneralSettings)
+}
+
+// BuildGeneralSettingsRows 渲染所有已启用插件嵌入「设置 › 常规」行为分组的 general_settings 原生行。
+func (a *ExternalUIAdapter) BuildGeneralSettingsRows() bool {
+	return a != nil && a.cfg.Surfaces != nil && a.cfg.Surfaces.BuildSlot(uischema.SlotGeneralSettings)
+}

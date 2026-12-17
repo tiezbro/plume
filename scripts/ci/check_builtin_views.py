@@ -167,6 +167,7 @@ UISLOT_ENUM_MAP: dict[str, str] = {
     "UISlotTerminalOpener": "terminal_opener",
     "UISlotTerminalRunner": "terminal_runner",
     "UISlotNativeSettings": "native_settings",
+    "UISlotGeneralSettings": "general_settings",
     "UISlotRailMeter": "rail_meter",
     "UISlotPageSidebar": "page_sidebar",
     "UISlotStartPaneItem": "start_pane_item",

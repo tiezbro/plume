@@ -36,7 +36,13 @@ func (s *spawnService) handleUIMount(ctx context.Context, req pluginapi.UIMountR
 		s.mu.Lock()
 		s.settingsActive = true
 		s.mu.Unlock()
-		return s.publishSettings(ctx, targetHost)
+		return s.publishNativeSettings(ctx, targetHost)
+
+	case pluginapi.UISlotGeneralSettings:
+		s.mu.Lock()
+		s.settingsActive = true
+		s.mu.Unlock()
+		return s.publishGeneralSettings(ctx, targetHost)
 
 	case pluginapi.UISlotComposerAbove:
 		if sid == "" {

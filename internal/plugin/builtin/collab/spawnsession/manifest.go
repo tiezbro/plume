@@ -32,8 +32,10 @@ const (
 	ComposerAboveSlotID = "spawn-composer-above"
 	// EnvSectionSlotID 是环境区「关联会话」分区（UISlotEnvironmentSection）的槽位标识。
 	EnvSectionSlotID = "started-sessions"
-	// SettingsSlotID 是常规设置项（UISlotNativeSettings）的槽位与文档标识。
+	// SettingsSlotID 是插件详情完整设置项（UISlotNativeSettings）的槽位与文档标识。
 	SettingsSlotID = "settings"
+	// GeneralSettingsSlotID 是嵌入「设置 › 常规」行为分组的快捷开关槽位（UISlotGeneralSettings）标识。
+	GeneralSettingsSlotID = "general-settings"
 
 	// CmdViewLinked 是 Cmd+K 跳转到最高优先级关联会话的命令标识。
 	CmdViewLinked = "spawnsession-view-linked"
@@ -421,12 +423,19 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				Order: envSectionOrder,
 			},
 			{
-				Kind:             pluginapi.UISlotNativeSettings,
-				ID:               SettingsSlotID,
-				Title:            zhTexts.pluginName,
-				Icon:             "git-fork",
-				SettingsNavGroup: pluginapi.SettingsNavBasic,
-				Order:            pluginPriority,
+				// 不声明 SettingsNavGroup，避免在左侧设置导航独占一级菜单；完整配置收纳于插件详情，核心开关由 general_settings 嵌入「常规」页。
+				Kind:  pluginapi.UISlotNativeSettings,
+				ID:    SettingsSlotID,
+				Title: zhTexts.pluginName,
+				Icon:  "git-fork",
+				Order: pluginPriority,
+			},
+			{
+				Kind:  pluginapi.UISlotGeneralSettings,
+				ID:    GeneralSettingsSlotID,
+				Title: zhTexts.settingsOffersLabel,
+				Icon:  "git-fork",
+				Order: pluginPriority,
 			},
 		},
 	}
