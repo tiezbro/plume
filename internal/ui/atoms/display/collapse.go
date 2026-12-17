@@ -109,11 +109,14 @@ func CollapseDynamicWithFadeBg[V ui.BoolValue](key string, open V, reducedFn fun
 
 		edgefade.Attach(clip, func() edgefade.Spec {
 			g := grow.Get()
-			h := g * bodySize.Get().Height
-			if g <= 0.02 || g >= 0.995 || h <= 8 {
+			bh := bodySize.Get().Height
+			h := g * bh
+			rem := bh - h
+			if g <= 0.02 || g >= 1 || h <= 8 || rem <= 0.5 {
 				return edgefade.Spec{}
 			}
-			return edgefade.Spec{BottomFade: min(float32(22), h*0.42)}
+			// 因为底缘渐隐只用于柔化裁切边缘，须同时受剩余未展开高度约束，避免动画尾段长时间压暗后单帧硬切。
+			return edgefade.Spec{BottomFade: min(float32(22), h*0.42, rem)}
 		})
 
 		clip.Style(s.Dynamic(func() s.Attr {

@@ -31,6 +31,7 @@ func buildProviderRow(
 	st *WebSearchState,
 	host WebSearchHost,
 	spec providerMeta,
+	topDivider bool,
 	reducedFn func() bool,
 	ic Icons,
 ) {
@@ -56,7 +57,13 @@ func buildProviderRow(
 		}
 	})
 
-	ui.Column().Key("websearch-item-" + spec.ID).Style(s.Width(s.Fill)).Children(func() {
+	itemAttrs := []s.Attr{s.Width(s.Fill)}
+	if topDivider {
+		lineSoft := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineSoft })
+		itemAttrs = append(itemAttrs, s.BorderWidth(1, 0, 0, 0), s.BorderColor(lineSoft))
+	}
+
+	ui.Column().Key("websearch-item-" + spec.ID).Style(itemAttrs...).Children(func() {
 		row := ui.Row().Key("websearch-row-"+spec.ID).Style(
 			s.Width(s.Fill), s.Wrap(true), s.Padding(theme.Space12, theme.Space16),
 			s.GapX(theme.Space12), s.GapY(theme.Space8), s.Align(s.Center),

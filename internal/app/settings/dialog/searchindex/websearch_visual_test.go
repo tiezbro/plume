@@ -4,11 +4,13 @@ package searchindex
 
 import (
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -175,4 +177,117 @@ func saveTestPNG(path string, img image.Image) error {
 		return encErr
 	}
 	return closeErr
+}
+
+func TestWebSearchCardHoverFlushWithTopAndBottomBorders(t *testing.T) {
+	dir := t.TempDir()
+	v := vault.New(dir)
+	store, err := websearch.NewSettingsStore(websearch.DefaultSettingsPath(dir), v)
+	if err != nil {
+		t.Fatalf("创建 store 失败：%v", err)
+	}
+
+	st := NewWebSearchState()
+	host := WebSearchHost{
+		Store:     store,
+		Reduced:   true,
+		OnOpenURL: func(string) {},
+	}
+	p := theme.Compute(true, theme.AccentBlue, 0.5)
+	p.Reduced = true
+
+	tester := ui.NewTester(func() {
+		theme.With(p, func() {
+			c := ui.Current()
+			c.Root().Style(s.Background(p.Shell))
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), s.Padding(20, 16, 24, 16)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(720)).Children(func() {
+					BuildWebSearchPage(st, host)
+				})
+			})
+			BuildWebSearchOverlays(st, host)
+		})
+	}, 780, 960)
+	defer tester.Close()
+	tester.SetDark(true)
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+	tester.Frame()
+
+	tavilyRect, ok := tester.Find("Tavily")
+	if !ok {
+		t.Fatal("未找到首行 Tavily 文本")
+	}
+	exaRect, ok := tester.Find("Exa")
+	if !ok {
+		t.Fatal("未找到末行 Exa 文本")
+	}
+
+	// 取行内右侧留白列（避开左侧文字与最右「配置密钥」按钮）采样卡片边框与行背景色。
+	sampleX := 540
+	idleImg := tester.Image()
+	shellPx := idleImg.RGBAAt(10, 10)
+	pxDist := func(a, b color.RGBA) int {
+		abs := func(v int) int {
+			if v < 0 {
+				return -v
+			}
+			return v
+		}
+		return max(abs(int(a.R)-int(b.R)), abs(int(a.G)-int(b.G)), abs(int(a.B)-int(b.B)))
+	}
+
+	cardTopY := -1
+	for y := int(tavilyRect.Y); y >= 0; y-- {
+		if pxDist(idleImg.RGBAAt(sampleX, y), shellPx) <= 1 {
+			cardTopY = y + 1
+			break
+		}
+	}
+	if cardTopY < 0 {
+		t.Fatalf("未能从 Tavily (y=%.1f) 向上定位卡片顶边", tavilyRect.Y)
+	}
+
+	cardBotY := -1
+	for y := int(exaRect.Y + exaRect.H); y < idleImg.Bounds().Max.Y; y++ {
+		if pxDist(idleImg.RGBAAt(sampleX, y), shellPx) <= 1 {
+			cardBotY = y - 1
+			break
+		}
+	}
+	if cardBotY < 0 {
+		t.Fatalf("未能从 Exa (y=%.1f) 向下定位卡片底边", exaRect.Y+exaRect.H)
+	}
+
+	// 1. 悬停首行 Tavily：紧贴顶边框内侧（cardTopY+2）必须已呈现悬停底色，不可残留 4px 空隙。
+	tester.MoveTo(ui.Point{X: float32(sampleX), Y: tavilyRect.Y + tavilyRect.H/2})
+	tester.Advance(250 * time.Millisecond)
+	tester.Frame()
+	hovTopImg := tester.Image()
+	topInterior := hovTopImg.RGBAAt(sampleX, cardTopY+10)
+	topNearBorder := hovTopImg.RGBAAt(sampleX, cardTopY+2)
+	if pxDist(topInterior, idleImg.RGBAAt(sampleX, cardTopY+10)) < 3 {
+		t.Fatalf("悬停首行后未观察到明显背景变色：idle=%v hover=%v", idleImg.RGBAAt(sampleX, cardTopY+10), topInterior)
+	}
+	if d := pxDist(topNearBorder, topInterior); d > 2 {
+		t.Fatalf("首行悬停顶部存在空隙：cardTopY=%d nearBorder(y=%d)=%v interior(y=%d)=%v dist=%d",
+			cardTopY, cardTopY+2, topNearBorder, cardTopY+10, topInterior, d)
+	}
+
+	// 2. 悬停末行 Exa：紧贴底边框内侧（cardBotY-2）必须已呈现悬停底色，不可残留 4px 空隙。
+	tester.MoveTo(ui.Point{X: float32(sampleX), Y: exaRect.Y + exaRect.H/2})
+	tester.Advance(250 * time.Millisecond)
+	tester.Frame()
+	hovBotImg := tester.Image()
+	botInterior := hovBotImg.RGBAAt(sampleX, cardBotY-10)
+	botNearBorder := hovBotImg.RGBAAt(sampleX, cardBotY-2)
+	if pxDist(botInterior, idleImg.RGBAAt(sampleX, cardBotY-10)) < 3 {
+		t.Fatalf("悬停末行后未观察到明显背景变色：idle=%v hover=%v", idleImg.RGBAAt(sampleX, cardBotY-10), botInterior)
+	}
+	if d := pxDist(botNearBorder, botInterior); d > 2 {
+		t.Fatalf("末行悬停底部存在空隙：cardBotY=%d nearBorder(y=%d)=%v interior(y=%d)=%v dist=%d",
+			cardBotY, cardBotY-2, botNearBorder, cardBotY-10, botInterior, d)
+	}
+
+	assertNoReactiveIssues(t, tester)
 }

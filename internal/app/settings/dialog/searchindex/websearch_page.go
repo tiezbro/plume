@@ -1,5 +1,5 @@
 // websearch_page.go 渲染「设置 › 网页搜索」页面壳层：
-// 简洁页头、当前生效路由状态条（含多 Key 歧义一键选源与缺密钥提醒）、两段式分组区块与底部隐私说明。
+// 简洁页头、当前生效路由状态条（含多 Key 歧义一键选源与缺密钥提醒）与两段式分组区块。
 package searchindex
 
 import (
@@ -33,7 +33,6 @@ func BuildWebSearchPage(st *WebSearchState, host WebSearchHost) {
 	})
 
 	r := theme.Reader()
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	ic := host.Icons.Resolve()
 	reducedFn := func() bool { return host.Reduced || theme.ReducedOf(r)() }
 
@@ -77,20 +76,15 @@ func BuildWebSearchPage(st *WebSearchState, host WebSearchHost) {
 		})
 
 		buildWebSearchSection("websearch-group-keyed", locales.SidxKeyedGroupTitle, func() {
-			for _, spec := range keyedSpecs {
-				buildProviderRow(st, host, spec, reducedFn, ic)
+			for i, spec := range keyedSpecs {
+				buildProviderRow(st, host, spec, i > 0, reducedFn, ic)
 			}
 		})
 
 		buildWebSearchSection("websearch-group-keyless", locales.SidxKeylessGroupTitle, func() {
-			for _, spec := range keylessSpecs {
-				buildProviderRow(st, host, spec, reducedFn, ic)
+			for i, spec := range keylessSpecs {
+				buildProviderRow(st, host, spec, i > 0, reducedFn, ic)
 			}
-		})
-
-		ui.Row().Key("websearch-trust-note").Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(theme.Space6), s.Padding(0, theme.Space2)).Children(func() {
-			ui.Icon(ic.Info).Style(s.Width(13), s.Height(13), s.TextColor(inkFaint), s.Margin(2, 0, 0, 0), s.NoShrink(true))
-			ui.Text(locales.SidxTrustNote).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkFaint), s.Grow(1), s.MinWidth(0))
 		})
 	})
 }
@@ -100,7 +94,7 @@ func buildWebSearchSection(key string, title func() string, rows func()) {
 	ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
 		buildSectionTitle(r, title)
 		ui.Column().Style(
-			s.Width(s.Fill), s.BorderWidth(1), s.Padding(theme.Space4, 0), s.Gap(theme.Space2), s.Overflow(s.Clip),
+			s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(s.Radius(cur.RCard), s.Background(cur.SettingsCard), s.BorderColor(cur.SettingsCardBorder), theme.CardShadowAttr(cur.DarkMix))
 			}),

@@ -51,3 +51,49 @@ func TestCollapseTransitionPreservesTransparentBackground(t *testing.T) {
 		tt.Close()
 	}
 }
+
+func TestCollapseExpandTailBottomFadeTapersWithoutLatePop(t *testing.T) {
+	open := ui.NewSignal(false)
+	var clip ui.Reader[float32]
+	tt := ui.NewTester(func() {
+		theme.With(theme.Palette{Shell: s.RGB(24, 24, 24)}, func() {
+			ui.Current().Root().Style(s.Background(s.RGB(24, 24, 24)))
+			clip = CollapseDynamic("tail-collapse", open, func() bool { return false }, func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(92), s.Background(s.RGB(180, 180, 180)))
+			})
+		})
+	}, 240, 160)
+	defer tt.Close()
+
+	tt.Frame()
+	open.Set(true)
+
+	// 中段（Advance(34ms) 含结尾 Frame 16ms，约 50ms）：内容仍在裁切推进，底边应保留柔化渐隐防硬腰斩。
+	tt.Advance(34 * time.Millisecond)
+	midH := ui.Untrack(clip.Get)
+	if midH <= 30 || midH >= 85 {
+		t.Fatalf("展开中段高度异常：midH=%.1f", midH)
+	}
+	midImg := tt.Image()
+	midTopPx := midImg.RGBAAt(40, 10)
+	midEdgePx := midImg.RGBAAt(40, int(midH)-2)
+	if int(midTopPx.R)-int(midEdgePx.R) < 20 {
+		t.Fatalf("展开中段底边缺少柔化渐隐：top=%v edge(y=%d)=%v", midTopPx, int(midH)-2, midEdgePx)
+	}
+
+	// 尾段（再推 114ms+16ms=130ms，总计约 180ms，剩余未展开不足 2px）：底部正文区（y=80）不应继续被 22px 渐隐压暗。
+	tt.Advance(114 * time.Millisecond)
+	tailH := ui.Untrack(clip.Get)
+	if tailH < 88 || tailH >= 92 {
+		t.Fatalf("展开尾段高度未落在预期减速尾区间：tailH=%.1f", tailH)
+	}
+	tailImg := tt.Image()
+	tailBottomContent := tailImg.RGBAAt(40, 80)
+	if delta := absInt(int(tailBottomContent.R) - 180); delta > 4 {
+		t.Fatalf("展开尾段底部仍被渐隐压暗，存在末帧跳变延迟：tailH=%.1f px(y=80)=%v wantR≈180 delta=%d",
+			tailH, tailBottomContent, delta)
+	}
+
+	tt.Advance(120 * time.Millisecond)
+	assertCleanReactive(t, tt)
+}
