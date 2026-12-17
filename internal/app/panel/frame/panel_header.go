@@ -107,7 +107,12 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 		pal := theme.Reader()
 		topRow := ui.Row().Key("panel-top-row").Style(
 			s.Width(func() s.Length { return s.Px(1 + metricsMemo.Get().innerW) }),
-			s.Padding(func() s.Edges { return s.Pad(0, metricsMemo.Get().rightPad, 0, 0) }),
+			// 因为 MyGo 布局强制容器外宽不小于自身内边距，所以滑行宽小于 rightPad 时须同步钳制右内边距，
+			// 避免 panel-top-row 卡死在 rightPad 宽并与 stage-top-host 补偿右内边距叠加导致顶栏图标反向回弹。
+			s.Padding(func() s.Edges {
+				m := metricsMemo.Get()
+				return s.Pad(0, min(m.rightPad, 1+m.innerW), 0, 0)
+			}),
 			s.NoShrink(true), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
 		)
 		topRow.DrawOver(func(painter *ui.Painter, r ui.Rect) {
