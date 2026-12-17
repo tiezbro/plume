@@ -17,6 +17,25 @@ import (
 )
 
 var aboutEmbeddedNotes = map[string]string{
+	"0.3.8": `<!-- lang:zh-Hans -->
+### 插件安全与扩展能力
+- **插件协议升级至 v2.6**：支持插件仅观察自身归属会话（` + "`owned`" + ` 作用域）并收紧多会话协作权限边界，提升第三方与内置扩展运行隔离性。
+- **插件页面与侧栏完善**：补齐外部声明式侧栏视图自动挂载、页面卸载前状态落盘与更多扩展图标，减少插件页面切换丢状态问题。
+
+### 工作树与交互稳定性
+- **独立工作树安全边界**：要求在独立工作树中运行的会话，若检出失败不再静默回退到主工作目录，避免误改主分支文件。
+- **插件页面逐出防卡顿**：将后台插件页面逐出前的落盘握手移至异步执行，消除关闭或切换页面时对主界面的阻塞。
+- **会话与窗口状态收敛**：统一会话列表并发写入边界与多窗口、面板及资源回收清理链路，减少边界竞态与状态残留。
+
+<!-- lang:en -->
+### Plugin Security & Extensions
+- **Plugin API v2.6**: Added ` + "`owned`" + ` session observation scopes and stricter multi-session permission boundaries to improve isolation across built-in and external plugins.
+- **Plugin views & sidebars**: Added automatic mounting for external declarative page sidebars, pre-unmount state flushing, and additional extension icons to prevent lost view state when switching pages.
+
+### Worktrees & Runtime Stability
+- **Strict worktree isolation**: Sessions that require an isolated Git worktree no longer silently fall back to the main working directory when checkout fails, protecting files on the main workspace.
+- **Non-blocking page eviction**: Moved plugin page pre-unmount flush handshakes off the UI thread so evicting or closing views never stalls the main interface.
+- **Session & window state convergence**: Unified session-list write boundaries and multi-window/panel cleanup paths to eliminate edge-case races and leftover state.`,
 	"0.3.7": `<!-- lang:zh-Hans -->
 ### 文档预览与界面体验
 - **Word / PPT 预览升级**：全面提升 Word 与 PPT 预览排版保真度（主题色、样式、合并表格、图形与分页），长文档支持按视口懒渲染。
@@ -212,7 +231,7 @@ func CurrentVersionAboutNotes(version, locale string) string {
 	clean := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	raw := aboutEmbeddedNotes[clean]
 	if raw == "" {
-		raw = aboutEmbeddedNotes["0.3.7"]
+		raw = aboutEmbeddedNotes["0.3.8"]
 	}
 	return SelectAboutReleaseNotes(raw, locale)
 }
