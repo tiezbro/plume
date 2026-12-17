@@ -14,6 +14,19 @@ const (
 
 // embeddedReleaseNotes 按版本号（不含前导 v）保存应用内置双语更新说明，供关于页与更新弹窗常驻展示。
 var embeddedReleaseNotes = map[string]string{
+	"0.3.9": `<!-- lang:zh-Hans -->
+### 对话界面垂直对齐与视觉细节修复
+- **工具摘要胶囊与工具行光学居中**：修复工具调用胶囊与单条工具行内文字相对图标和容器整体偏下的问题，按当前字体的真实行框度量自动居中，并规整胶囊高度消除亚像素偏移。
+- **增删行统计符号对齐**：调整工具胶囊句尾 ` + "`+N`" + ` / ` + "`−N`" + ` 中加减号的垂直位置，与同行数字保持同一视觉中线，不再下沉。
+- **工具品牌徽章统一圆径与居中**：修复右侧重叠彩色徽章外框内空不足导致的整体下沉，并将全部工具品牌徽章统一为一致的正圆口径与居中重心。
+- **正文行内文件引用图标对齐**：修正对话正文中文件链接左侧文档小图标的基线偏移，与同行中英文视觉中线齐平。
+
+<!-- lang:en -->
+### Chat Vertical Alignment & Visual Polish
+- **Tool summary pill & row optical centering**: Fixed summary pill and tool-row labels sitting lower than adjacent icons by computing optical vertical alignment from active font metrics and snapping pill heights to integer pixels.
+- **Diff sign alignment**: Aligned ` + "`+N`" + ` and ` + "`−N`" + ` signs vertically with their digits in tool call summaries without inflating line height.
+- **Uniform circular tool badges**: Fixed overflow-induced downward shift in overlapping tool brand badge frames and standardized all tool badges to a consistent circular footprint and centered geometry.
+- **Inline file-link icon alignment**: Adjusted inline file reference icon baseline offsets in chat Markdown so icons align cleanly with surrounding Latin and CJK text.`,
 	"0.3.8": `<!-- lang:zh-Hans -->
 ### 插件安全与扩展能力
 - **插件协议升级至 v2.6**：支持插件仅观察自身归属会话（` + "`owned`" + ` 作用域）并收紧多会话协作权限边界，提升第三方与内置扩展运行隔离性。
@@ -199,7 +212,7 @@ var embeddedReleaseNotes = map[string]string{
 - Built-in update checker with live download progress and a standalone update dialog.`,
 }
 
-const defaultEmbeddedVersion = "0.3.8"
+const defaultEmbeddedVersion = "0.3.9"
 
 var (
 	langCommentRe = regexp.MustCompile(`(?i)^\s*<!--\s*(?:lang\s*:\s*)?(zh(?:-hans|-cn|-sg)?|en(?:-[a-z]+)?)\s*-->\s*$`)

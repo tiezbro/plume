@@ -82,6 +82,11 @@ func TestSelectReleaseNotesForLocaleAndCurrentVersion(t *testing.T) {
 	if !strings.Contains(zh038, "v2.6") || !strings.Contains(zh038, "独立工作树") || !strings.Contains(en038, "Plugin API v2.6") || !strings.Contains(en038, "Strict worktree isolation") || zh038 == en038 {
 		t.Fatalf("v0.3.8 中英文更新说明应分别返回对应语言内容：zh=%q en=%q", zh038, en038)
 	}
+	zh039 := CurrentVersionReleaseNotes("0.3.9", "zh-Hans")
+	en039 := CurrentVersionReleaseNotes("0.3.9", "en")
+	if !strings.Contains(zh039, "工具摘要胶囊") || !strings.Contains(zh039, "文件引用图标") || !strings.Contains(en039, "optical centering") || !strings.Contains(en039, "Inline file-link icon") || zh039 == en039 {
+		t.Fatalf("v0.3.9 中英文更新说明应分别返回对应语言内容：zh=%q en=%q", zh039, en039)
+	}
 }
 
 type dialogFakeRelease struct {

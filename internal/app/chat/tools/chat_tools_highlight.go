@@ -175,8 +175,10 @@ func renderBrandBadgeClusterReactive(badges []*icons.BrandBadge, chipBg func() s
 	}
 	ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		for idx, b := range badges {
+			// 外框 18×18 配 1.5px 描边后内部可用区恰好为 15×15，与 15×15 子图标严丝合缝，
+			// 避免旧 17×17 + 1.2px 描边（内空 14.6 < 15）触发垂直主轴溢出导致图标整体下沉，且偶数高度消除 0.5px 取整抖动。
 			attrs := []s.Attr{
-				s.Width(17), s.Height(17), s.Radius(8.5), s.BorderWidth(1.2), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+				s.Width(18), s.Height(18), s.Radius(9), s.BorderWidth(1.5), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
 					bg := chipBg()
 					return s.Of(s.Background(bg), s.BorderColor(bg))
@@ -407,7 +409,16 @@ func (a *view) buildTailLiveThought(cp *state.ChatPane, groupKey string, liveThi
 	ui.Box().Style(s.Width(2), s.Height(2), s.Radius(1), s.Background(func() s.Color { return faintCol().Alpha(0.45) }), s.NoShrink(true))
 	anim.PlumeRollText(paneScopedKey(cp, "grp-think-"+groupKey), wordMemo, wordMemo, 12.5, faintCol, palInk(pal), true, reduced)
 	ui.Show(func() bool { return elapsedSig.Get() >= time.Second }, func() {
-		ui.Text(func() string { return kit.FormatElapsed(elapsedSig.Get()) }).Style(s.FontSize(12), s.TextColor(faintCol), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
+		ui.Text(func() string {
+			return kit.FormatElapsed(elapsedSig.Get())
+		}).Style(
+			s.FontSize(12),
+			s.TextColor(faintCol),
+			s.FontFeatures("tnum"),
+			s.SingleLine(true),
+			s.NoShrink(true),
+			anim.OpticalSingleLineMarginAttr(c, 12),
+		)
 	})
 }
 
