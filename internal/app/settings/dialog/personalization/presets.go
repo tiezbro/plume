@@ -21,10 +21,7 @@ func buildPresetsSection(m locales.Messages, st *State, host Host) {
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
 	ui.Column().Key("pers-presets-sec").Style(s.Width(s.Fill), s.Gap(theme.Space10)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-			ui.Text(m.PromptPresetsTitle()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
-			ui.Text(m.PromptPresetsIntro()).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
-		})
+		ui.Text(m.PromptPresetsTitle()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
 
 		ui.DynamicOn(st.presetsRev.Get, func(uint64) {
 			view := st.PresetsView

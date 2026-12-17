@@ -17593,18 +17593,6 @@ func (msgs Messages) ChatRetryStoppedUnlimited(attempt int, reason string) strin
 	return Catalog.Format(msgs.locale, "chatRetryStoppedUnlimited", map[string]any{"attempt": attempt, "reason": reason})
 }
 
-// SettingsRetryIntro says "断网与上游限流分别采用独立重试规则，改动对正在等待的请求立即生效。"
-// in the language the app shows.
-func SettingsRetryIntro() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsRetryIntro() })
-}
-
-// SettingsRetryIntro says "断网与上游限流分别采用独立重试规则，改动对正在等待的请求立即生效。"
-// in the language of msgs.
-func (msgs Messages) SettingsRetryIntro() string {
-	return Catalog.Format(msgs.locale, "settingsRetryIntro", nil)
-}
-
 // SettingsRetryNetworkTitle says "网络中断"
 // in the language the app shows.
 func SettingsRetryNetworkTitle() string {
@@ -19453,18 +19441,6 @@ func (msgs Messages) PersonalizationInstructionsTitle() string {
 	return Catalog.Format(msgs.locale, "personalizationInstructionsTitle", nil)
 }
 
-// PersonalizationGlobalRules says "跨所有项目与会话生效的个人全局偏好与指令"
-// in the language the app shows.
-func PersonalizationGlobalRules() string {
-	return i18n.Say(func(l string) string { return In(l).PersonalizationGlobalRules() })
-}
-
-// PersonalizationGlobalRules says "跨所有项目与会话生效的个人全局偏好与指令"
-// in the language of msgs.
-func (msgs Messages) PersonalizationGlobalRules() string {
-	return Catalog.Format(msgs.locale, "personalizationGlobalRules", nil)
-}
-
 // PersonalizationSampleRules says "例如：优先使用简洁中文回答；修改代码前先列出受影响文件；不要主动运行 git push。"
 // in the language the app shows.
 func PersonalizationSampleRules() string {
@@ -19499,18 +19475,6 @@ func PersonalizationToneSection() string {
 // in the language of msgs.
 func (msgs Messages) PersonalizationToneSection() string {
 	return Catalog.Format(msgs.locale, "personalizationToneSection", nil)
-}
-
-// PersonalizationToneIntro says "调整助手在回复中采用的交流语气与表达风格"
-// in the language the app shows.
-func PersonalizationToneIntro() string {
-	return i18n.Say(func(l string) string { return In(l).PersonalizationToneIntro() })
-}
-
-// PersonalizationToneIntro says "调整助手在回复中采用的交流语气与表达风格"
-// in the language of msgs.
-func (msgs Messages) PersonalizationToneIntro() string {
-	return Catalog.Format(msgs.locale, "personalizationToneIntro", nil)
 }
 
 // PersonalizationToneTitle says "语气风格"
@@ -19607,18 +19571,6 @@ func PromptPresetsTitle() string {
 // in the language of msgs.
 func (msgs Messages) PromptPresetsTitle() string {
 	return Catalog.Format(msgs.locale, "promptPresetsTitle", nil)
-}
-
-// PromptPresetsIntro says "…"
-// in the language the app shows.
-func PromptPresetsIntro() string {
-	return i18n.Say(func(l string) string { return In(l).PromptPresetsIntro() })
-}
-
-// PromptPresetsIntro says "…"
-// in the language of msgs.
-func (msgs Messages) PromptPresetsIntro() string {
-	return Catalog.Format(msgs.locale, "promptPresetsIntro", nil)
 }
 
 // PromptPresetGeneral says "通用"

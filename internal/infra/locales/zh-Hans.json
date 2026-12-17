@@ -4252,7 +4252,6 @@
       }
     }
   },
-  "settingsRetryIntro": "断网与上游限流分别采用独立重试规则，改动对正在等待的请求立即生效。",
   "settingsRetryNetworkTitle": "网络中断",
   "settingsRetryNetworkDetail": "连接失败、超时、传输中断",
   "settingsRetryUpstreamTitle": "上游故障",
@@ -4622,11 +4621,9 @@
   "commonSaved": "已保存",
   "settingsNavPersonalization": "个性化",
   "personalizationInstructionsTitle": "自定义指令",
-  "personalizationGlobalRules": "跨所有项目与会话生效的个人全局偏好与指令",
   "personalizationSampleRules": "例如：优先使用简洁中文回答；修改代码前先列出受影响文件；不要主动运行 git push。",
   "personalizationCustomDetail": "支持 Markdown 语法；项目根目录的 PLUME.md / AGENTS.md / CLAUDE.md 会按就近原则优先于全局指令生效。",
   "personalizationToneSection": "个性与语气偏好",
-  "personalizationToneIntro": "调整助手在回复中采用的交流语气与表达风格",
   "personalizationToneTitle": "语气风格",
   "personalizationToneDetail": "更改后立即对下一轮生效",
   "toneWarm": "亲和温和（默认）",
@@ -4635,7 +4632,6 @@
   "toneBlunt": "直接坦率（直指缺陷）",
   "tonePlayful": "幽默风趣",
   "promptPresetsTitle": "身份与准则",
-  "promptPresetsIntro": "为新会话选择默认的助手身份与做事准则；每个会话发出首句后锁定所用版本，不再受后续切换影响。",
   "promptPresetGeneral": "通用",
   "promptPresetGeneralDetail": "面向日常文件处理、命令执行与通用任务的默认身份和准则",
   "promptPresetCoding": "编程",

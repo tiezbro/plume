@@ -65,10 +65,7 @@ func buildInstructionsSection(m locales.Messages, st *State, host Host) {
 
 	ui.Column().Key("pers-inst-sec").Style(s.Width(s.Fill), s.Gap(theme.Space10)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(m.PersonalizationInstructionsTitle()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
-				ui.Text(m.PersonalizationGlobalRules()).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted))
-			})
+			ui.Text(m.PersonalizationInstructionsTitle()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink), s.Grow(1), s.MinWidth(0))
 			ui.DynamicOn(headerState.Get, func(hs headerBtnState) {
 				if hs.showSaved {
 					ui.Row().Key("pers-inst-saved").Style(
@@ -166,10 +163,7 @@ func buildToneSection(m locales.Messages, st *State, _ Host) {
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
 	ui.Column().Key("pers-tone-sec").Style(s.Width(s.Fill), s.Gap(theme.Space10)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-			ui.Text(m.PersonalizationToneSection()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
-			ui.Text(m.PersonalizationToneIntro()).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted))
-		})
+		ui.Text(m.PersonalizationToneSection()).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
 
 		ui.Row().Key("pers-tone-card").Style(
 			s.Width(s.Fill), s.Wrap(true), s.Padding(theme.Space12, theme.Space16),

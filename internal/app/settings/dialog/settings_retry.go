@@ -71,7 +71,6 @@ func (a *view) buildRetrySettingsSection(m locales.Messages) {
 	}
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	ss := a.settingsSignals()
 	reducedFn := func() bool {
 		_ = ss.ReduceMotion.Get()
@@ -80,7 +79,6 @@ func (a *view) buildRetrySettingsSection(m locales.Messages) {
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		ui.Text(m.SettingsGeneralRetryGroup()).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(inkMuted), s.Padding(0, 2))
-		ui.Text(m.SettingsRetryIntro()).Style(s.FontSize(11.5), s.TextColor(inkFaint), s.Padding(0, 2))
 		ui.Column().Style(
 			s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip), s.Gap(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
