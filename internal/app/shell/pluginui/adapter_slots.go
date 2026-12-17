@@ -558,19 +558,9 @@ func (a *ExternalUIAdapter) BuildReplyActions(_ string) bool {
 	return a.BuildNativeSlot(uischema.SlotReplyAction)
 }
 
-// BuildWelcomeLine 渲染 welcome_line 原生轻槽位。
-func (a *ExternalUIAdapter) BuildWelcomeLine() bool {
-	return a.BuildNativeSlot(uischema.SlotWelcomeLine)
-}
-
 // BuildComposerHint 渲染 composer_hint 原生轻槽位。
 func (a *ExternalUIAdapter) BuildComposerHint(sessionID string) bool {
 	return a.BuildNativeSlotForSession(uischema.SlotComposerHint, sessionID)
-}
-
-// BuildDeleteNote 渲染 delete_note 原生轻槽位。
-func (a *ExternalUIAdapter) BuildDeleteNote(_ string) bool {
-	return a.BuildNativeSlot(uischema.SlotDeleteNote)
 }
 
 // HasWelcomeLine 基于预编译槽位快照报告当前是否存在已发布或已声明 welcome_line 槽位的插件。

@@ -1,5 +1,5 @@
 // browser_manager_ops.go 实现 BrowserManager 的标签查询、不抢视角切换、关闭、视口更新、
-// 正文稳定等待、面板只读快照、轮次保活查询、登录弹窗回写与风险维度审批回写。
+// 正文稳定等待、面板只读快照、轮次保活标记、登录弹窗回写与风险维度审批回写。
 package web
 
 import (
@@ -109,33 +109,6 @@ func (m *BrowserManager) HandleByID(sessionID, tabID string) BrowserPageHandle {
 	return t.handle
 }
 
-// ReloadTabHandle 关闭旧句柄并按原地址重建 WebView（用于弹出独立窗或收回主面板时重载）。
-func (m *BrowserManager) ReloadTabHandle(ctx context.Context, sessionID, tabID string) (TabInfo, BrowserPageHandle, error) {
-	sid := m.resolvePoolSID(sessionID)
-	var old BrowserPageHandle
-	found := false
-	m.mutate(func(next *browserManagerState) bool {
-		old, found = nil, false
-		t := findTab(next.sessions[sid], tabID)
-		if t == nil {
-			return false
-		}
-		found = true
-		old = t.handle
-		t.gen++
-		t.handle, t.loaded = nil, false
-		t.lastPushedLock = browserdata.LockPushSig{}
-		return true
-	})
-	if !found {
-		return TabInfo{}, nil, ErrTabNotFound
-	}
-	if old != nil {
-		old.Close()
-	}
-	return m.ResolveHandle(ctx, sid, tabID, false)
-}
-
 // SwitchTab 切换目标页；forAgent 为 true 时仅切换 Agent 目标页，绝不抢占用户当前可见标签页。
 func (m *BrowserManager) SwitchTab(sessionID, tabID string, forAgent bool) (TabInfo, error) {
 	return m.SwitchTabForActor(sessionID, AgentActor{}, tabID, forAgent)
@@ -188,13 +161,12 @@ func (m *BrowserManager) CloseTab(sessionID, tabID string) error {
 		m.svc.RevokeLocalHTMLByTab(sid, tabID)
 	}
 	var (
-		found     bool
-		removedID string
-		handle    BrowserPageHandle
-		syncs     []tabLockSyncItem
+		found  bool
+		handle BrowserPageHandle
+		syncs  []tabLockSyncItem
 	)
 	m.mutate(func(next *browserManagerState) bool {
-		found, removedID, handle = false, "", nil
+		found, handle = false, nil
 		syncs = syncs[:0]
 		pool := next.sessions[sid]
 		if pool == nil {
@@ -212,7 +184,6 @@ func (m *BrowserManager) CloseTab(sessionID, tabID string) error {
 		}
 		found = true
 		removed := pool.tabs[idx]
-		removedID = removed.id
 		handle = removed.handle
 		pool.tabs = append(pool.tabs[:idx], pool.tabs[idx+1:]...)
 		fallback := fallbackTabID(pool.tabs, idx)
@@ -250,50 +221,11 @@ func (m *BrowserManager) CloseTab(sessionID, tabID string) error {
 		return ErrTabNotFound
 	}
 	pushTabLockSyncs(syncs)
-	if ptr := m.onTabRevoke.Load(); ptr != nil && *ptr != nil {
-		(*ptr)(sid, removedID)
-	}
 	if handle != nil {
 		handle.Close()
 	}
 	m.notifyChange()
 	return nil
-}
-
-// UpdateViewportNonBlocking 在 UI 主线程安全记录标签页视口与缩放配置（零阻塞）。
-func (m *BrowserManager) UpdateViewportNonBlocking(sessionID, tabID string, vp ViewportSpec) (TabInfo, BrowserPageHandle, bool) {
-	defaultZoom := m.defaultViewport().Zoom
-	sid := m.resolvePoolSID(sessionID)
-	var (
-		info  TabInfo
-		h     BrowserPageHandle
-		found bool
-	)
-	m.mutate(func(next *browserManagerState) bool {
-		info, h, found = TabInfo{}, nil, false
-		pool := next.sessions[sid]
-		if pool == nil {
-			return false
-		}
-		targetID := strings.TrimSpace(tabID)
-		if targetID == "" {
-			targetID = pool.userActiveID
-		}
-		t := findTab(pool, targetID)
-		if t == nil {
-			return false
-		}
-		found = true
-		t.viewport = preserveZoomIfUnset(vp, t.viewport.Zoom, defaultZoom)
-		info, h = tabToInfo(pool, t)
-		return true
-	})
-	if !found {
-		return TabInfo{}, nil, false
-	}
-	hydrateTabInfoFromHandle(&info, h)
-	m.notifyChange()
-	return info, h, true
 }
 
 // UpdateViewport 记录并应用标签页视口与缩放配置。
@@ -540,11 +472,6 @@ func (m *BrowserManager) WarmSessionIDs() []string {
 	return ids
 }
 
-// IsTurnActive 返回指定会话工作区当前是否处于 Agent 轮次保活状态。
-func (m *BrowserManager) IsTurnActive(sessionID string) bool {
-	return m.loadState().turnActive[m.resolvePoolSID(sessionID)]
-}
-
 // MarkTurnUsingBrowser 标记指定会话工作区在当前轮次中正在使用浏览器，确保不被 LRU 卸载。
 func (m *BrowserManager) MarkTurnUsingBrowser(sessionID string) {
 	sid := m.resolvePoolSID(sessionID)
@@ -581,15 +508,6 @@ func (m *BrowserManager) RecordPopupLoginResult(sessionID, tabID string, res Pop
 	if changed {
 		m.notifyChange()
 	}
-}
-
-// LastPopupLoginResult 返回指定标签页最近一次登录弹窗回写结果快照。
-func (m *BrowserManager) LastPopupLoginResult(sessionID, tabID string) (PopupLoginResult, bool) {
-	t := findTab(m.loadState().sessions[m.resolvePoolSID(sessionID)], tabID)
-	if t == nil || t.lastPopupLogin == nil {
-		return PopupLoginResult{}, false
-	}
-	return *t.lastPopupLogin, true
 }
 
 // ClearPopupLoginResult 清除指定标签页已消费或因新导航失效的登录弹窗回写快照。

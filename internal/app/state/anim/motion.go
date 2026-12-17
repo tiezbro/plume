@@ -63,11 +63,6 @@ func FadeRevealOpacity(visible bool) float32 {
 	return 0
 }
 
-// FadeRevealAttr 返回常驻占位元素的悬停显隐透明度样式属性。
-func FadeRevealAttr(visible bool) s.Attr {
-	return s.Opacity(FadeRevealOpacity(visible))
-}
-
 // EaseOutCubic 对齐旧 Plume useFollowBottom.ts 的 1 - (1 - progress)^3。
 func EaseOutCubic(t float32) float32 {
 	u := 1 - t

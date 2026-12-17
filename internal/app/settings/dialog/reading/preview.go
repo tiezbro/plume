@@ -27,7 +27,7 @@ func buildPreviewStage(m locales.Messages, st *State) {
 			ui.Row().Key("reading-preview-scenes").Style(
 				s.Padding(2), s.Gap(2), s.Radius(8),
 				theme.StyleOf(outerR, func(cur theme.Palette) s.Attr {
-					bg := s.RGBA(15, 23, 42, 0.055).Mix(s.RGBA(255, 255, 255, 0.08), cur.DarkMix)
+					bg := cur.Ink.Alpha(theme.Lerp(0.055, 0.08, cur.DarkMix))
 					return s.Background(bg)
 				}),
 			).Children(func() {
@@ -47,7 +47,7 @@ func buildPreviewStage(m locales.Messages, st *State) {
 							s.Dynamic(func() s.Attr {
 								cur := outerR.Get()
 								if isSel() {
-									bg := s.RGB(255, 255, 255).Mix(s.RGBA(255, 255, 255, 0.16), cur.DarkMix)
+									bg := cur.SettingsNavActive.Mix(cur.Elevated, cur.DarkMix)
 									return s.Of(s.Background(bg), theme.PillShadowAttr(cur.DarkMix))
 								}
 								return s.Background(s.RGBA(0, 0, 0, 0))
@@ -109,7 +109,7 @@ func buildPreviewThemeToggle(m locales.Messages, st *State, r ui.Reader[theme.Pa
 	ui.Row().Key("reading-preview-mode").Style(
 		s.Padding(2), s.Gap(2), s.Radius(8),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg := s.RGBA(15, 23, 42, 0.055).Mix(s.RGBA(255, 255, 255, 0.08), cur.DarkMix)
+			bg := cur.Ink.Alpha(theme.Lerp(0.055, 0.08, cur.DarkMix))
 			return s.Background(bg)
 		}),
 	).Children(func() {
@@ -130,7 +130,7 @@ func buildPreviewThemeToggle(m locales.Messages, st *State, r ui.Reader[theme.Pa
 					s.Dynamic(func() s.Attr {
 						cur := r.Get()
 						if isSel() {
-							bg := s.RGB(255, 255, 255).Mix(s.RGBA(255, 255, 255, 0.16), cur.DarkMix)
+							bg := cur.SettingsNavActive.Mix(cur.Elevated, cur.DarkMix)
 							return s.Of(s.Background(bg), theme.PillShadowAttr(cur.DarkMix))
 						}
 						return s.Background(s.RGBA(0, 0, 0, 0))

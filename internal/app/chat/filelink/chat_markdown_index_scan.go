@@ -315,17 +315,6 @@ func (s *WorkspaceIndexStore) RevisionFor(ctx *ui.Context) uint64 {
 	return sig.Get()
 }
 
-// UnregisterContext 显式移除指定窗口上下文对应的修订号信号与全部挂起的文件解析等待者。
-func (s *WorkspaceIndexStore) UnregisterContext(ctx *ui.Context) {
-	if ctx == nil {
-		return
-	}
-	s.Mu.Lock()
-	delete(s.revSigs, ctx)
-	s.removeContextWaitersLocked(ctx)
-	s.Mu.Unlock()
-}
-
 func (s *WorkspaceIndexStore) removeContextWaitersLocked(ctx *ui.Context) {
 	for _, entry := range s.Roots {
 		if entry != nil && entry.Waiters != nil {

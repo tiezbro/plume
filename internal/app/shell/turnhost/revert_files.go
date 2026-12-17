@@ -404,14 +404,6 @@ func ExecuteRevertWithFiles(
 	rt.Spawn(func() { run(true) })
 }
 
-func currentUILocale() (loc string) {
-	defer func() { _ = recover() }()
-	if cur := ui.Current(); cur != nil {
-		return ui.Untrack(cur.Locale)
-	}
-	return ""
-}
-
 func writeCurrentClipboard(text string) (ok bool) {
 	defer func() { _ = recover() }()
 	if cur := ui.Current(); cur != nil {

@@ -186,20 +186,12 @@ func (h *Host) OpenDevicePullRequestSlot(_ string) {
 // OpenHostRailPageIfRegistered 仅在目标归属当前 pluginID 且命中已注册独立页（且非面板标签）时导航。
 // 须在 UI 主线程调用。
 func (h *Host) OpenHostRailPageIfRegistered(pluginID, target string) bool {
-	pid := strings.TrimSpace(pluginID)
-	slot := strings.TrimSpace(target)
 	extUI := h.extUI()
-	if pid == "" || slot == "" || extUI == nil {
+	if extUI == nil {
 		return false
 	}
-	extKey := "ext:" + pid + ":" + slot
-	if strings.HasPrefix(slot, "ext:") {
-		if !strings.HasPrefix(slot, "ext:"+pid+":") {
-			return false
-		}
-		extKey = slot
-	}
-	if extUI.HasPanelKind(extKey) || !extUI.HasRailPage(extKey) {
+	extKey, ok := qualifyOwnedExtTarget(pluginID, target)
+	if !ok || extUI.HasPanelKind(extKey) || !extUI.HasRailPage(extKey) {
 		return false
 	}
 	h.OpenRailPage(extKey)

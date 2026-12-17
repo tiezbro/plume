@@ -206,67 +206,83 @@ func ExpandingSearch(spec ExpandingSearchSpec) ui.Element {
 	)
 	ctx := ui.Current()
 
-	setExpanded := func(want bool, focusInput, returnFocus, clearQuery bool) {
-		if clearQuery && querySig.Peek() != "" {
+	openSearch := func(focusInput bool) {
+		if expandedSig.Peek() {
+			if focusInput && inputEl.Valid() {
+				inputEl.Focus()
+			}
+			return
+		}
+		expandedSig.Set(true)
+		if ui.Untrack(isReducedFn) {
+			widthAnim.Jump(expandedW)
+		} else {
+			widthAnim.Animate(expandedW, expandingSearchMorphAnim)
+		}
+		startTextFade(true)
+		if focusInput {
+			pendingFocus = true
+			focusedSig.Set(true)
+			focusSig.Set(focusTag)
+			if inputEl.Valid() {
+				inputEl.Focus()
+				pendingFocus = false
+			} else if ctx != nil {
+				ctx.Post(func() {
+					if pendingFocus && expandedSig.Peek() && inputEl.Valid() {
+						pendingFocus = false
+						inputEl.Focus()
+					}
+				})
+			}
+		}
+		if spec.OnExpandedChange != nil {
+			spec.OnExpandedChange(true)
+		}
+	}
+
+	closeSearch := func(returnFocus bool) {
+		if !expandedSig.Peek() {
+			return
+		}
+		expandedSig.Set(false)
+		pendingFocus = false
+		focusedSig.Set(false)
+		activeIdxSig.Set(-1)
+		if ui.Untrack(isReducedFn) {
+			widthAnim.Jump(collapsedW)
+		} else {
+			widthAnim.Animate(collapsedW, expandingSearchSmoothAnim)
+		}
+		startTextFade(false)
+		if focusSig.Peek() == focusTag {
+			focusSig.Set("")
+		}
+		if returnFocus && triggerEl.Valid() {
+			triggerEl.Focus()
+		}
+		if spec.OnExpandedChange != nil {
+			spec.OnExpandedChange(false)
+		}
+	}
+
+	expand := func() {
+		openSearch(false)
+	}
+	expandAndFocus := func() {
+		openSearch(true)
+	}
+	collapseKeepQuery := func() {
+		closeSearch(false)
+	}
+	clearAndCollapse := func() {
+		if querySig.Peek() != "" {
 			querySig.Set("")
 			if spec.OnChange != nil {
 				spec.OnChange("")
 			}
 		}
-		was := expandedSig.Peek()
-		if want == was {
-			if want && focusInput && inputEl.Valid() {
-				inputEl.Focus()
-			}
-			return
-		}
-		expandedSig.Set(want)
-		if !want {
-			pendingFocus = false
-			focusedSig.Set(false)
-			activeIdxSig.Set(-1)
-		}
-		reduced := ui.Untrack(isReducedFn)
-		if want {
-			if reduced {
-				widthAnim.Jump(expandedW)
-			} else {
-				widthAnim.Animate(expandedW, expandingSearchMorphAnim)
-			}
-			startTextFade(true)
-			if focusInput {
-				pendingFocus = true
-				focusedSig.Set(true)
-				focusSig.Set(focusTag)
-				if inputEl.Valid() {
-					inputEl.Focus()
-					pendingFocus = false
-				} else if ctx != nil {
-					ctx.Post(func() {
-						if pendingFocus && expandedSig.Peek() && inputEl.Valid() {
-							pendingFocus = false
-							inputEl.Focus()
-						}
-					})
-				}
-			}
-		} else {
-			if reduced {
-				widthAnim.Jump(collapsedW)
-			} else {
-				widthAnim.Animate(collapsedW, expandingSearchSmoothAnim)
-			}
-			startTextFade(false)
-			if focusSig.Peek() == focusTag {
-				focusSig.Set("")
-			}
-			if returnFocus && triggerEl.Valid() {
-				triggerEl.Focus()
-			}
-		}
-		if spec.OnExpandedChange != nil {
-			spec.OnExpandedChange(want)
-		}
+		closeSearch(true)
 	}
 
 	// 响应外部搜索词变更（如切换页签带入已有查询词自动展开，清空失焦后自动收起）。
@@ -277,9 +293,9 @@ func ExpandingSearch(spec ExpandingSearchSpec) ui.Element {
 			return
 		}
 		if strings.TrimSpace(q) != "" && !expandedSig.Peek() {
-			setExpanded(true, false, false, false)
+			expand()
 		} else if strings.TrimSpace(q) == "" && expandedSig.Peek() && !focusedSig.Peek() {
-			setExpanded(false, false, false, false)
+			collapseKeepQuery()
 		}
 	})
 
@@ -290,13 +306,13 @@ func ExpandingSearch(spec ExpandingSearchSpec) ui.Element {
 			if firstFWatch {
 				firstFWatch = false
 				if tag == focusTag && !expandedSig.Peek() {
-					setExpanded(true, true, false, false)
+					expandAndFocus()
 				}
 				return
 			}
 			if tag == focusTag {
 				if !expandedSig.Peek() {
-					setExpanded(true, true, false, false)
+					expandAndFocus()
 				} else if inputEl.Valid() && !inputEl.Focused() {
 					inputEl.Focus()
 				}
@@ -338,7 +354,7 @@ func ExpandingSearch(spec ExpandingSearchSpec) ui.Element {
 	}
 
 	chooseItem := func(item ExpandingSearchItem) {
-		setExpanded(false, false, true, true)
+		clearAndCollapse()
 		if spec.OnSelect != nil {
 			spec.OnSelect(item)
 		}
@@ -404,7 +420,7 @@ func ExpandingSearch(spec ExpandingSearchSpec) ui.Element {
 				Justify:    s.Center,
 				Align:      s.Center,
 				PressScale: 0.97,
-				OnClick:    func() { setExpanded(true, true, false, false) },
+				OnClick:    expandAndFocus,
 				Children:   func(_ primitive.InteractiveState) {},
 			})
 		})
@@ -458,7 +474,7 @@ func ExpandingSearch(spec ExpandingSearchSpec) ui.Element {
 								}
 								return true
 							}
-							setExpanded(false, false, true, true)
+							clearAndCollapse()
 							return true
 						case ui.KeyDown, ui.KeyUp:
 							_, list := readDisplayItems()
@@ -519,9 +535,9 @@ func ExpandingSearch(spec ExpandingSearchSpec) ui.Element {
 					}
 					focusedSig.Set(f)
 					if f && !expandedSig.Peek() {
-						setExpanded(true, false, false, false)
+						expand()
 					} else if !f && expandedSig.Peek() && strings.TrimSpace(querySig.Peek()) == "" {
-						setExpanded(false, false, false, false)
+						collapseKeepQuery()
 					}
 				})
 				ui.Show(func() bool { return expandedSig.Get() && querySig.Get() != "" }, func() {
@@ -568,7 +584,7 @@ func ExpandingSearch(spec ExpandingSearchSpec) ui.Element {
 			panelHovered = false
 			focusedSig.Set(false)
 			if strings.TrimSpace(querySig.Peek()) == "" {
-				setExpanded(false, false, false, false)
+				collapseKeepQuery()
 			}
 		},
 		Body: func(_ ui.Element) {

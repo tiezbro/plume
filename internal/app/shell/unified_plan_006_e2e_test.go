@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/shell/turnhost"
@@ -551,6 +550,3 @@ func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 		t.Fatalf("OnOpenSubagent 应打开并聚焦纯契约 subagents 面板：open=%v active=%+v", h.app.panelCtrl.IsPanelOpen(), act)
 	}
 }
-
-var _ = s.Px
-var _ = strings.Contains

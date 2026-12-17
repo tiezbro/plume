@@ -176,20 +176,6 @@ func ConfigureDocumentMarkdownOptions(a *state.App, h *Host, opts *markdown.Opti
 	newView(a, h).configureDocumentMarkdownOptions(opts, p, docDir, docText)
 }
 
-func ConfigureMarkdownOptions(a *state.App, h *Host, opts *markdown.Options, cwd string, msgID int) {
-	newView(a, h).configureMarkdownOptions(opts, cwd, msgID)
-}
-
-// ConfigureMarkdownOptionsForPane 将指定 ChatPane 的会话与窗格上下文装配到给定 opts。
-func ConfigureMarkdownOptionsForPane(a *state.App, h *Host, target *state.ChatPane, opts *markdown.Options, cwd string, msgID int, kind OptionKind) {
-	newView(a, h).configureMarkdownOptionsForPane(target, opts, cwd, msgID, kind)
-}
-
-// ConfigureMarkdownOptionsForSession 以独立绑定上下文把显式 (cwd, sessionID, msgID, kind) 装配到指定 opts。
-func ConfigureMarkdownOptionsForSession(a *state.App, h *Host, opts *markdown.Options, cwd, sessionID string, msgID int, kind OptionKind) {
-	newView(a, h).configureMarkdownOptionsForSession(opts, cwd, sessionID, msgID, kind)
-}
-
 // OptionsForPane 返回绑定到目标 ChatPane 独占槽位的 *markdown.Options，双分屏同帧互不串位。
 func OptionsForPane(a *state.App, h *Host, target *state.ChatPane, p theme.Palette, cwd string, msgID int, kind OptionKind) *markdown.Options {
 	return newView(a, h).optionsForPane(target, p, cwd, msgID, kind)
@@ -231,8 +217,4 @@ func PreviewMarkdownTheme(a *state.App, p theme.Palette) *markdown.Theme {
 
 func ReplyMarkdownTheme(a *state.App, p theme.Palette) *markdown.Theme {
 	return newView(a, nil).replyMarkdownTheme(p)
-}
-
-func ThinkingMarkdownTheme(a *state.App, p theme.Palette) *markdown.Theme {
-	return newView(a, nil).thinkingMarkdownTheme(p)
 }

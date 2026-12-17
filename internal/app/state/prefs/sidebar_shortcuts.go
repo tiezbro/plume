@@ -465,30 +465,6 @@ func (p *Preferences) PlaceSidebarShortcutAt(visibleListIDs []string, id string,
 	return true
 }
 
-// ResetSidebarTopNav 恢复顶部横向胶囊导航栏默认集合，并与自定义快捷列表保持互斥。
-func (p *Preferences) ResetSidebarTopNav() {
-	if p == nil {
-		return
-	}
-	p.SidebarTopNav = nil
-	if p.SidebarShortcuts != nil {
-		cleaned := filterOutIDs(normalizeShortcutIDs(*p.SidebarShortcuts), DefaultSidebarTopNav())
-		p.SidebarShortcuts = &cleaned
-	}
-}
-
-// ResetSidebarShortcuts 恢复新对话下方快捷列表默认集合，并与自定义顶部导航保持互斥。
-func (p *Preferences) ResetSidebarShortcuts() {
-	if p == nil {
-		return
-	}
-	p.SidebarShortcuts = nil
-	if p.SidebarTopNav != nil {
-		cleaned := normalizeTopNavIDs(filterOutIDs(normalizeTopNavIDs(*p.SidebarTopNav), DefaultSidebarShortcuts()))
-		p.SidebarTopNav = &cleaned
-	}
-}
-
 // ResetAllSidebarNav 同时恢复双自定义导航入口至出厂默认配置。
 func (p *Preferences) ResetAllSidebarNav() {
 	if p == nil {

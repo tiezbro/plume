@@ -52,6 +52,68 @@ func collectQueueTexts(items []session.QueueItem) []string {
 	return out
 }
 
+func TestAsyncComposerSendRechecksOrigin(t *testing.T) {
+	for _, change := range []string{"附件", "引文", "引擎卸载", "切入分屏"} {
+		t.Run(change, func(t *testing.T) {
+			tc, _, a, st, updates, model := newEngineTestHarness(t, newMockEngineRunner())
+			sum, err := st.CreateWithOptions(context.Background(), session.CreateOptions{
+				CWD: t.TempDir(), Model: model.Id, HarnessID: model.EngineMeta().HarnessID(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view := &state.SessionView{Id: sum.ID}
+			a.Sessions = []session.Summary{sum}
+			a.Views[sum.ID] = view
+			a.CurrentID = sum.ID
+			a.ActivePane().SessionID = sum.ID
+			origin := a.ActivePane().EnsureComposer()
+			origin.Input = "/review"
+			origin.Attachments = []state.PendingAttachment{{Id: "att-1", Name: "notes.txt"}}
+			origin.Quotes = []state.DraftQuote{{Id: "q-1", Text: "参考"}}
+			tc.SubmitComposer(origin.Input, false, nil)
+			if !origin.Ac.Expanding {
+				t.Fatal("应先异步展开命令")
+			}
+
+			var secondary *state.ChatPane
+			switch change {
+			case "附件":
+				origin.Attachments[0].Id = "att-2"
+			case "引文":
+				origin.Quotes[0].Id = "q-2"
+			case "引擎卸载":
+				a.Models = []state.ComposerModel{{Id: "native/other"}}
+			case "切入分屏":
+				var ok bool
+				secondary, ok = a.Composer.Panes.OpenSecondary("other")
+				if !ok {
+					t.Fatal("无法创建副屏")
+				}
+				a.CurrentID = secondary.SessionID
+				secondary.EnsureComposer().Ac.Expanding = true
+			}
+			wantAtts := slices.Clone(origin.Attachments)
+			wantQuotes := slices.Clone(origin.Quotes)
+			waitCond(t, updates, "等待原窗格解除展开状态", func() bool { return !origin.Ac.Expanding })
+			if view.Cancel != nil || len(view.Messages) != 0 || len(view.Queue) != 0 || origin.Input != "/review" ||
+				!slices.Equal(origin.Attachments, wantAtts) || !state.DraftQuotesEqual(origin.Quotes, wantQuotes) {
+				t.Fatal("展开期间目标或草稿已变化，必须保留当前草稿且不投递")
+			}
+			if secondary != nil {
+				if !secondary.Composer.Ac.Expanding {
+					t.Fatal("主屏回调误解锁了副屏")
+				}
+				a.Composer.Panes.ClosePane(secondary.ID)
+				a.CurrentID = sum.ID
+				if a.ActivePane().EnsureComposer().Ac.Expanding {
+					t.Fatal("切回单屏后仍然处于展开状态")
+				}
+			}
+		})
+	}
+}
+
 func TestUndoWindowPreservesDraftAndAsyncExpandThenRetriesOnce(t *testing.T) {
 	ctx := context.Background()
 	runner := newMockEngineRunner()

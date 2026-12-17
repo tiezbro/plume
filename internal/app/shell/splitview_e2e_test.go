@@ -25,7 +25,6 @@ import (
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
-	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 )
 
@@ -807,6 +806,3 @@ func TestSmokeSplitSharedRightPanelFollowsFocusedPane(t *testing.T) {
 		t.Fatalf("关闭左屏后左屏终端标签应继续按会话保留: saved=%+v", savedLeft)
 	}
 }
-
-// 防止未使用的 session 包告警（seedTestSession 返回 session.Summary）。
-var _ session.Summary

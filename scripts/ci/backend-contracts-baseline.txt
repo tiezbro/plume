@@ -1,4 +1,0 @@
-# Plume 后端内核、统一数据层与纯血 MyGo 1.0 单轨契约 CI 门禁双向棘轮基线（由 scripts/ci/check-backend-contracts.sh --update-baseline 自动生成）
-# 规则：B1=双轨结构体  B2=裸持久化写盘  B3=直调SQLite/PRAGMA  B4=旧世代兼容符号/文件  B5=越界doc.go/缺包注释  B6=L3大Labels/pickExtText  B7=UI构建函数值传Palette
-# 约束：双向棘轮只降不升——实际 > 基线或新文件违规 FAIL；实际 < 基线（含清零/文件删除）同样 FAIL，须同步下调或移除条目。
-# 格式：<规则> <相对路径> <允许最大次数>（严格按 LC_ALL=C 字典序排列）

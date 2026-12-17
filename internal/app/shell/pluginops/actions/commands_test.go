@@ -466,6 +466,8 @@ func TestCommandsApplyDataOpenPageAndMapEngine(t *testing.T) {
 	})
 
 	var launched []state.PanelTabKind
+	var mutatePanelPayload bool
+	var panelHandlerCalls int
 	h := New(Deps{
 		App:         app,
 		RT:          rt,
@@ -474,38 +476,87 @@ func TestCommandsApplyDataOpenPageAndMapEngine(t *testing.T) {
 		LaunchPanelKind: func(kind state.PanelTabKind) {
 			launched = append(launched, kind)
 		},
+		HandleSubagentPanelToggle: func(_ string, _ string, payload map[string]any) bool {
+			if !mutatePanelPayload {
+				return false
+			}
+			panelHandlerCalls++
+			payload["action"] = "noop"
+			payload["pageId"] = ""
+			return true
+		},
 	})
 	defer h.Close()
 	cmds := h.Commands()
 
 	// 1. ApplyExternalCommandOpenPage 跨插件与缺失 action=open_page 全部拒绝。
-	cmds.ApplyExternalCommandOpenPage("", json.RawMessage(`{"action":"open_page","pageId":"ext:plume.scheduled:scheduled"}`))
-	cmds.ApplyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"action":"noop","pageId":"scheduled"}`))
-	cmds.ApplyExternalCommandOpenPage("ext.demo", json.RawMessage(`{"action":"open_page","pageId":"ext:plume.scheduled:scheduled"}`))
+	cmds.ApplyExternalCommandOpenPage("", "open_page", "ext:plume.scheduled:scheduled")
+	cmds.ApplyExternalCommandOpenPage("plume.scheduled", "noop", "scheduled")
+	cmds.ApplyExternalCommandOpenPage("plume.scheduled", "", "scheduled")
+	cmds.ApplyExternalCommandOpenPage("ext.demo", "open_page", "ext:plume.scheduled:scheduled")
 	if got := app.MainWindow().ActivePluginRailPage; got != "" {
 		t.Fatalf("越权命令不得打开其他插件独立页，实际=%q", got)
 	}
 	app.MainWindow().CmdK.Open = true
 	app.MainWindow().NotifyOpen = true
-	cmds.ApplyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"action":"open_page","pageId":"scheduled"}`))
+	cmds.ApplyExternalCommandOpenPage("plume.scheduled", " OPEN_PAGE ", " scheduled ")
 	if got := app.MainWindow().ActivePluginRailPage; got != "ext:plume.scheduled:scheduled" {
 		t.Fatalf("本插件合法 open_page 应打开自有页，实际=%q", got)
 	}
 	if app.MainWindow().CmdK.Open || app.MainWindow().NotifyOpen {
 		t.Fatal("打开独立页后应关闭 CmdK 与通知浮层")
 	}
+	app.LeavePluginRailPage()
 
-	// 2. ApplyExternalCommandData 仅放行本插件且无非法字符的 panelSlotId。
-	cmds.ApplyExternalCommandData("ext.demo", json.RawMessage(`{"panelSlotId":"bad:slot"}`))
+	// 2. 原始 JSON 载荷经正式入口 applyCommandExecResultOnUI 验证：空载荷/非对象/坏 JSON 安全降级，独立输出仍提示。
+	for _, raw := range []json.RawMessage{nil, json.RawMessage(`null`), json.RawMessage(`[1,2]`), json.RawMessage(`{broken`)} {
+		beforeToasts := len(app.PendingToasts)
+		cmds.applyCommandExecResultOnUI("/probe", app.DraftTarget(""), "ext.demo", pluginapi.CommandExecResponse{
+			Data:   raw,
+			Output: "kept output",
+		}, nil)
+		if len(app.PendingToasts) != beforeToasts+1 {
+			t.Fatalf("异常/空 Data(%s) 不得丢弃独立有效 Output 提示", string(raw))
+		}
+	}
+	if len(launched) != 0 || app.MainWindow().ActivePluginRailPage != "" {
+		t.Fatalf("空载荷或非对象 JSON 不得触发面板/开页: launched=%v page=%q", launched, app.MainWindow().ActivePluginRailPage)
+	}
+
+	// 3. 正式入口仅放行本插件且无非法字符的 panelSlotId，并拒绝跨插件开页。
+	cmds.applyCommandExecResultOnUI("/panel", app.DraftTarget(""), "ext.demo", pluginapi.CommandExecResponse{
+		Data: json.RawMessage(`{"panelSlotId":"bad:slot"}`),
+	}, nil)
 	if len(launched) != 0 {
 		t.Fatalf("含冒号的 panelSlotId 必须拦截: %v", launched)
 	}
-	cmds.ApplyExternalCommandData("ext.demo", json.RawMessage(`{"panelSlotId":"demo-panel"}`))
+	cmds.applyCommandExecResultOnUI("/panel", app.DraftTarget(""), "ext.demo", pluginapi.CommandExecResponse{
+		Data: json.RawMessage(`{"panelSlotId":"demo-panel","action":"open_page","pageId":"ext:plume.scheduled:scheduled"}`),
+	}, nil)
 	if len(launched) != 1 || launched[0] != "ext:ext.demo:demo-panel" {
 		t.Fatalf("本插件 panelSlotId 应打开面板，实际=%v", launched)
 	}
+	if got := app.MainWindow().ActivePluginRailPage; got != "" {
+		t.Fatalf("正式入口中跨插件 open_page 必须被拒绝，实际=%q", got)
+	}
 
-	// 3. MapEngineSlashCommands 与 normalizeCommandToastType。
+	// 4. 面板与页面共用单次解码时，即使面板处理器修改了 payload，仍按修改前保存的 action/pageId 打开自有独立页。
+	mutatePanelPayload = true
+	app.MainWindow().CmdK.Open = true
+	cmds.applyCommandExecResultOnUI("/combo", app.DraftTarget(""), "plume.scheduled", pluginapi.CommandExecResponse{
+		Data: json.RawMessage(`{"panelSlotId":"sub","action":"open_page","pageId":"scheduled"}`),
+	}, nil)
+	if panelHandlerCalls != 1 {
+		t.Fatalf("期望面板处理器执行 1 次，实际=%d", panelHandlerCalls)
+	}
+	if got := app.MainWindow().ActivePluginRailPage; got != "ext:plume.scheduled:scheduled" {
+		t.Fatalf("面板处理器改写 payload 后仍应按原 action/pageId 打开独立页，实际=%q", got)
+	}
+	if app.MainWindow().CmdK.Open {
+		t.Fatal("正式入口成功打开独立页后应关闭 CmdK 浮层")
+	}
+
+	// 5. MapEngineSlashCommands 与 normalizeCommandToastType。
 	mapped := MapEngineSlashCommands([]pluginapi.EngineSlashCommand{
 		{Name: "plan", Description: "Plan mode", ArgumentHint: "<task>"},
 	})

@@ -78,8 +78,7 @@ func StartScheduledSessionOnUI(
 	}
 	// 因为首轮被拒绝启动，所以仅按本次新建视图与本次实际改动的字段精确回滚，不覆盖并发新写入。
 	if createdView {
-		view.Disposed = true
-		a.DetachSessionView(sum.ID, view)
+		a.DiscardNewSessionView(sum.ID, view)
 	}
 	if inserted {
 		a.RemoveSessionSummaries(map[string]bool{sum.ID: true})

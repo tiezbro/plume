@@ -426,18 +426,22 @@ func (c *Commands) applyCommandExecResultOnUI(
 			c.host.deps.ApplyComposerDraft(target, p, true, nil)
 		}
 	}
-	c.ApplyExternalCommandData(execPluginID, resp.Data)
-	c.ApplyExternalCommandOpenPage(execPluginID, resp.Data)
+	var payload map[string]any
+	if len(resp.Data) > 0 && json.Unmarshal(resp.Data, &payload) == nil && payload != nil {
+		// 先保存 action 与 pageId，再调用可能原地修改载荷的面板处理器。
+		action, _ := payload["action"].(string)
+		pageID, _ := payload["pageId"].(string)
+		c.applyExternalCommandPanel(execPluginID, payload)
+		c.ApplyExternalCommandOpenPage(execPluginID, action, pageID)
+	}
 	if out := strings.TrimSpace(resp.Output); out != "" {
 		c.host.pushToastOnUI(ui.Toast{Title: out, Type: normalizeCommandToastType(cmdMeta.ToastType)})
 	}
 }
 
-// ApplyExternalCommandData 在外部纯契约命令返回 panelSlotId 载荷时唤起归属该插件的右侧面板（须在 UI 主线程调用）。
-func (c *Commands) ApplyExternalCommandData(pluginID string, raw json.RawMessage) {
+func (c *Commands) applyExternalCommandPanel(pluginID string, payload map[string]any) {
 	pid := strings.TrimSpace(pluginID)
-	var payload map[string]any
-	if c == nil || c.host == nil || pid == "" || len(raw) == 0 || json.Unmarshal(raw, &payload) != nil {
+	if c == nil || c.host == nil || pid == "" || len(payload) == 0 {
 		return
 	}
 	slotID, _ := payload["panelSlotId"].(string)
@@ -467,25 +471,19 @@ func (c *Commands) ApplyExternalCommandData(pluginID string, raw json.RawMessage
 
 // ApplyExternalCommandOpenPage 处理插件命令响应中显式声明的 pageId（action=open_page），
 // 仅放行命令实际执行插件自身已注册的活动栏独立页，杜绝跨插件跳转越权（须在 UI 主线程调用）。
-func (c *Commands) ApplyExternalCommandOpenPage(pluginID string, raw json.RawMessage) {
+func (c *Commands) ApplyExternalCommandOpenPage(pluginID, action, pageID string) {
 	pid := strings.TrimSpace(pluginID)
-	if c == nil || c.host == nil || pid == "" || len(raw) == 0 {
+	if c == nil || c.host == nil || pid == "" {
 		return
 	}
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return
-	}
-	action, _ := payload["action"].(string)
 	if !strings.EqualFold(strings.TrimSpace(action), "open_page") {
 		return
 	}
-	pageID, _ := payload["pageId"].(string)
-	pageID = strings.TrimSpace(pageID)
-	if pageID == "" {
+	targetPage := strings.TrimSpace(pageID)
+	if targetPage == "" {
 		return
 	}
-	if c.host.OpenHostRailPageIfRegistered(pid, pageID) {
+	if c.host.OpenHostRailPageIfRegistered(pid, targetPage) {
 		c.host.dismissOverlaysAfterRailPageOpen()
 	}
 }

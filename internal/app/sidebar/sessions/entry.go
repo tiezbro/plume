@@ -366,10 +366,6 @@ func ResolveComposerModelPricing(a *state.App, h *Host, model state.ComposerMode
 	return newView(a, h).resolveComposerModelPricing(model)
 }
 
-func SessionIsActivelyRunningOrWaiting(a *state.App, h *Host, id string) bool {
-	return newView(a, h).sessionIsActivelyRunningOrWaiting(id)
-}
-
 // HasRunningSessionOrSubsessions 校验目标会话或其名下全部隐藏子会话（含子 Agent / 侧边聊天）是否有任意活跃轮次。
 func HasRunningSessionOrSubsessions(a *state.App, id string) bool {
 	return newView(a, nil).hasRunningSessionOrSubsessions(id)
@@ -378,10 +374,6 @@ func HasRunningSessionOrSubsessions(a *state.App, id string) bool {
 // SessionStatusRollup 返回指定会话及其隐藏子会话树的聚合状态（waiting > running > failed > done）。
 func SessionStatusRollup(a *state.App, h *Host, id string) SessionRollupStatus {
 	return newView(a, h).sessionStatusRollup(id)
-}
-
-func SessionMenuItem(a *state.App, key string, icon *ui.SVG, label string, danger bool, arg0 float32, onClick func()) {
-	newView(a, nil).sessionMenuItem(key, icon, label, danger, arg0, onClick)
 }
 
 func SetSessionActivity(a *state.App, id string, mark state.SessionActivity) {

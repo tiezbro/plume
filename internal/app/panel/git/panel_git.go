@@ -16,7 +16,6 @@ import (
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
-	uiaction "plume/internal/ui/atoms/action"
 )
 
 // GitChangeDiffKey 构造暂存/未暂存作用域下的唯一 Diff 缓存键。
@@ -260,18 +259,6 @@ func (a *view) reconcileGitOpenDiffs(st *TabState) {
 			delete(st.DiffCache, GitChangeDiffKey(path, false))
 		}
 	}
-}
-
-// gitSmallPillButton 保留给审批条等已有调用方复用的紧凑卡片按钮。
-func (a *view) gitSmallPillButton(key, label string, disabled bool, onClick func()) {
-	uiaction.Button(uiaction.ButtonSpec{
-		Key:      key,
-		Label:    func() string { return label },
-		Tone:     uiaction.ToneCard,
-		Size:     uiaction.SizeXS,
-		Disabled: func() bool { return disabled },
-		OnClick:  onClick,
-	})
 }
 
 func splitGitChanges(changes []gitutil.FileChange) (staged, unstaged []gitutil.FileChange) {

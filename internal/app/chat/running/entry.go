@@ -94,18 +94,9 @@ func newView(a *state.App, h *Host) *view {
 	}
 }
 
-func BuildRunningIndicator(a *state.App, sv *state.SessionView, turnMsgs []*state.ChatMessage, m *state.ChatMessage) {
-	newView(a, nil).buildRunningIndicatorFor(sv, a.ActivePane(), turnMsgs, m)
-}
-
 // BuildRunningIndicatorFor 为指定 ChatPane 与会话视图渲染运行状态指示行。
 func BuildRunningIndicatorFor(a *state.App, sv *state.SessionView, cp *state.ChatPane, turnMsgs []*state.ChatMessage, m *state.ChatMessage) {
 	newView(a, nil).buildRunningIndicatorFor(sv, cp, turnMsgs, m)
-}
-
-// BuildRunningIndicatorLive 为流式追加回合消息挂载 Retained 响应式运行状态指示行，保持思考球、短语保持与读数缓走连续。
-func BuildRunningIndicatorLive(a *state.App, sv *state.SessionView, readTurnMsgs func() []*state.ChatMessage, readMsg func() *state.ChatMessage) {
-	newView(a, nil).buildRunningIndicatorReactive(sv, a.ActivePane(), readTurnMsgs, readMsg, nil)
 }
 
 // BuildRunningIndicatorForLive 为指定 ChatPane 挂载 Retained 响应式运行状态指示行。
@@ -134,10 +125,6 @@ func BuildThinkingMenu(a *state.App, h *Host) {
 // BuildThinkingMenuFor 为指定窗口与持久窗格作用域挂载独立推理强度菜单，确保分屏与副窗互不串扰。
 func BuildThinkingMenuFor(a *state.App, h *Host, win *state.WindowScope, ps *state.PaneScope) {
 	newView(a, h).buildThinkingMenuFor(win, ps)
-}
-
-func BuildThinkingTrigger(a *state.App, h *Host, iconOnly bool) {
-	newView(a, h).buildThinkingTriggerFor(iconOnly, a.ActivePane())
 }
 
 // BuildThinkingTriggerFor 为指定 ChatPane 渲染推理强度触发按钮。

@@ -230,7 +230,7 @@ func (a *app) buildComposerHost(
 		SessionSyncHost: chatcomposer.SessionSyncHost{
 			FocusPane: a.sessions.FocusPane, NotifyPopoutWindows: notifyPopout,
 			ShowSession: a.sessions.ShowSession, OpenSession: a.sessions.OpenSession,
-			DisposeSessionView:       a.sessions.DisposeSessionView,
+			DiscardDraft:             a.sessions.DiscardDraft,
 			SyncSessionWindowDraft:   bind1(s, deskwin.SyncSessionWindowDraftByID),
 			PushDraftToSessionWindow: bind2(s, deskwin.PushDraftToSessionWindow),
 			TogglePlanMode:           func(cp *state.ChatPane) { turnhost.TogglePlanModeFor(s, paneSID(cp)) },

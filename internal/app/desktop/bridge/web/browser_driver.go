@@ -637,11 +637,6 @@ func (m *BrowserManager) SetAgentLock(sessionID, tabID, actionLabel string, step
 	return m.SetTabAgentLock(sessionID, tabID, AgentActor{}, actionLabel, stepIndex, stepTotal)
 }
 
-// SetAgentThinking 兼容单 Agent 签名，将默认调用会话对应的标签锁柔切为思考等待态。
-func (m *BrowserManager) SetAgentThinking(sessionID, tabID string) AgentLockState {
-	return m.SetTabAgentThinking(sessionID, tabID, AgentActor{})
-}
-
 // ReleaseAgentLock 幂等解除指定会话工作区中所有 Agent 的操作锁。
 func (m *BrowserManager) ReleaseAgentLock(sessionID, reason string) bool {
 	return m.ReleaseAgentLockForActor(sessionID, "", reason)

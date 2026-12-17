@@ -26,9 +26,8 @@ func buildPreviewStage(m locales.Messages, st *State, host Host) {
 			s.Width(s.Fill), s.MinHeight(172), s.Padding(12, 16, 12, 16), s.Gap(8),
 			s.Radius(13), s.BorderWidth(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				cardBg := s.RGB(255, 255, 255).Mix(cur.Shell.Mix(cur.Card, 0.5), cur.DarkMix)
-				border := s.RGBA(15, 23, 42, 0.055).Mix(cur.LineSoft, cur.DarkMix)
-				return s.Of(s.Background(cardBg), s.BorderColor(border), theme.CardShadowAttr(cur.DarkMix))
+				cardBg := cur.Shell.Mix(cur.Card, 0.5*cur.DarkMix)
+				return s.Of(s.Background(cardBg), s.BorderColor(cur.SettingsCardBorder), theme.CardShadowAttr(cur.DarkMix))
 			}),
 		).Children(func() {
 			buildPreviewLangBar(c, m, st)
@@ -47,9 +46,8 @@ func buildPreviewLangBar(c *ui.Context, m locales.Messages, st *State) {
 		ui.Row().Key("stream-preview-lang-pill").Role(ui.RoleRadioGroup).Label("Preview language").Style(
 			s.Padding(2), s.Gap(2), s.Radius(999), s.BorderWidth(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg := s.RGB(241, 242, 245).Mix(cur.Shell, cur.DarkMix)
-				bd := s.RGBA(15, 23, 42, 0.08).Mix(cur.LineSoft, cur.DarkMix)
-				return s.Of(s.Background(bg), s.BorderColor(bd))
+				bg := cur.SettingsNav.Mix(cur.Shell, cur.DarkMix)
+				return s.Of(s.Background(bg), s.BorderColor(cur.SettingsBorder))
 			}),
 		).Children(func() {
 			buildLangPillOption(c, m, st, "en", "EN", true)
@@ -77,8 +75,8 @@ func buildLangPillOption(c *ui.Context, m locales.Messages, st *State, key, labe
 			s.Dynamic(func() s.Attr {
 				cur := r.Get()
 				if isSel() {
-					activeBg := s.RGB(255, 255, 255).Mix(cur.Card.Mix(s.RGB(255, 255, 255), 0.10), cur.DarkMix)
-					bd := s.RGBA(15, 23, 42, 0.08).Mix(cur.Line, cur.DarkMix)
+					activeBg := cur.SettingsNavActive.Mix(cur.Card.Mix(cur.Ink, 0.10), cur.DarkMix)
+					bd := cur.SettingsBorder.Mix(cur.Line, cur.DarkMix)
 					return s.Of(s.Background(activeBg), s.BorderWidth(1), s.BorderColor(bd))
 				}
 				return s.Of(
@@ -96,11 +94,9 @@ func buildLangPillOption(c *ui.Context, m locales.Messages, st *State, key, labe
 				s.Dynamic(func() s.Attr {
 					cur := r.Get()
 					if isSel() {
-						fg := s.RGB(24, 24, 27).Mix(cur.Ink, cur.DarkMix)
-						return s.Of(s.FontWeight(600), s.TextColor(fg))
+						return s.Of(s.FontWeight(600), s.TextColor(cur.Ink))
 					}
-					fg := s.RGB(113, 113, 122).Mix(cur.InkMuted, cur.DarkMix)
-					return s.Of(s.FontWeight(500), s.TextColor(fg))
+					return s.Of(s.FontWeight(500), s.TextColor(cur.InkMuted))
 				}),
 			)
 		},
@@ -132,16 +128,14 @@ func buildPreviewTranscript(m locales.Messages, st *State, host Host) {
 		ui.Box().Key("stream-preview-user-bubble").Style(
 			s.MaxWidth(s.Percent(84)), s.Padding(9, 14), s.Radius(14),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				darkBubble := cur.Card.Mix(s.RGB(255, 255, 255), 0.09)
-				bg := s.RGB(242, 243, 245).Mix(darkBubble, cur.DarkMix)
+				darkBubble := cur.Card.Mix(cur.Ink, 0.09)
+				bg := cur.BubbleUserBg.Mix(darkBubble, cur.DarkMix)
 				return s.Background(bg)
 			}),
 		).Children(func() {
 			ui.Text(promptText).Style(
 				s.FontSize(13.5), s.LineHeight(1.45),
-				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-					return s.RGB(32, 33, 36).Mix(cur.Ink, cur.DarkMix)
-				})),
+				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
 			)
 		})
 	})
@@ -165,14 +159,8 @@ func buildPreviewTranscript(m locales.Messages, st *State, host Host) {
 		}
 		ui.DynamicOn(waitKeyFn, func(wk waitViewKey) {
 			if wk.waiting {
-				inkFn := func() s.Color {
-					cur := r.Get()
-					return s.RGB(32, 33, 36).Mix(cur.Ink, cur.DarkMix)
-				}
-				mutedFn := func() s.Color {
-					cur := r.Get()
-					return s.RGBA(32, 33, 36, 0.48).Mix(cur.InkMuted, cur.DarkMix)
-				}
+				inkFn := func() s.Color { return r.Get().Ink }
+				mutedFn := func() s.Color { return r.Get().InkMuted }
 				darkMixFn := func() float32 { return r.Get().DarkMix }
 				reducedFn := func() bool { return host.ReduceMotion != nil && host.ReduceMotion() }
 				if wk.style == markdown.StreamWaitBrand {
@@ -217,8 +205,8 @@ func buildPreviewMarkdownOptions(st *State, r ui.Reader[theme.Palette]) *markdow
 				FontSize:     13.5,
 				LineHeight:   1.62,
 				BlockSpacing: 0.6,
-				Text:         s.RGB(28, 30, 34).Mix(cur.Ink, cur.DarkMix),
-				Muted:        s.RGB(110, 114, 122).Mix(cur.InkMuted, cur.DarkMix),
+				Text:         cur.Ink,
+				Muted:        cur.InkMuted,
 				Link:         cur.Accent,
 			}
 		},
@@ -250,21 +238,17 @@ func buildPreviewInputBar(c *ui.Context, m locales.Messages, st *State) {
 		s.Width(s.Fill), s.Height(38), s.Padding(0, 5, 0, 14), s.Gap(8),
 		s.Align(s.Center), s.Radius(999),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg := s.RGB(245, 246, 249).Mix(cur.Shell, cur.DarkMix)
+			bg := cur.SettingsNav.Mix(cur.Shell, cur.DarkMix)
 			return s.Background(bg)
 		}),
 	).Children(func() {
 		ui.Icon(icons.Plus).Style(
 			s.Width(14), s.Height(14), s.NoShrink(true),
-			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-				return s.RGB(130, 134, 142).Mix(cur.InkFaint, cur.DarkMix)
-			})),
+			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
 		)
 		ui.Text(placeholder).Style(
 			s.FontSize(13), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-				return s.RGB(150, 154, 162).Mix(cur.InkFaint, cur.DarkMix)
-			})),
+			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
 		)
 
 		// 右侧动作圆钮：播放中显示深色实心停止按钮（■），停止/完成后切换为浅灰发送按钮（↑，点击即重播）。
@@ -289,10 +273,10 @@ func buildPreviewInputBar(c *ui.Context, m locales.Messages, st *State) {
 				s.Dynamic(func() s.Attr {
 					cur := r.Get()
 					if isPlaying() {
-						bg := s.RGB(52, 58, 70).Mix(cur.Ink, cur.DarkMix)
+						bg := cur.Ink
 						return s.Of(s.Background(bg), s.Hover(s.Background(bg.Alpha(0.86))))
 					}
-					bg := s.RGB(228, 230, 235).Mix(cur.Card.Mix(cur.Ink, 0.14), cur.DarkMix)
+					bg := cur.Card.Mix(cur.Ink, theme.Lerp(0.08, 0.14, cur.DarkMix))
 					return s.Of(s.Background(bg), s.Hover(s.Background(bg.Mix(cur.Ink, 0.08))))
 				}),
 			},
@@ -308,17 +292,13 @@ func buildPreviewInputBar(c *ui.Context, m locales.Messages, st *State) {
 					if playing {
 						ui.Icon(icons.Stop).Style(
 							s.Width(10), s.Height(10),
-							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-								return s.RGB(255, 255, 255).Mix(cur.Card, cur.DarkMix)
-							})),
+							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })),
 						)
 						return
 					}
 					ui.Icon(icons.Send).Style(
 						s.Width(13), s.Height(13),
-						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-							return s.RGB(82, 86, 94).Mix(cur.InkMuted, cur.DarkMix)
-						})),
+						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
 					)
 				})
 			},

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """独立单责正反例夹具自测矩阵：验证 scripts/ci/check-ui-composition.sh 的 U1–U7 Go AST 规则、
-全部白名单、注释/测试/生成文件豁免、双向棘轮基线、CLI 校验与 0700 安全缓存回退精确生效且零误报。"""
+全部白名单、注释/测试/生成文件豁免、零豁免严格拦截、CLI 校验与 0700 安全缓存回退精确生效且零误报。"""
 
 from __future__ import annotations
 
@@ -310,13 +310,12 @@ def main() -> int:
         nonlocal passed
         passed += 1
 
-    # 1. 洁净正例全通过测试（默认基线、--no-baseline、--report）
+    # 1. 洁净正例全通过测试（默认严格模式 & --report）
     pos_tmp = tempfile.mkdtemp(prefix="plume-uicomp-pos-")
     try:
         make_clean_fixture(pos_tmp)
         for label, args in [
             ("POS-clean-default", []),
-            ("POS-clean-no-baseline", ["--no-baseline"]),
             ("POS-clean-report", ["--report", "--summary-only"]),
         ]:
             rc, out, err = run_gate(repo_root, pos_tmp, args)
@@ -327,12 +326,14 @@ def main() -> int:
     finally:
         shutil.rmtree(pos_tmp, ignore_errors=True)
 
-    # 2. CLI 参数校验测试
+    # 2. CLI 参数校验测试（含已退役基线参数拒绝）
     cli_cases = [
         ("CLI-help", ["--help"], 0, "用法:"),
         ("CLI-short-help", ["-h"], 0, "用法:"),
         ("CLI-unknown-flag", ["--bogus"], 2, "未知参数"),
-        ("CLI-mutual-exclusive", ["--report", "--no-baseline"], 2, "选项互斥"),
+        ("CLI-retired-update-baseline", ["--update-baseline"], 2, "未知参数"),
+        ("CLI-retired-no-baseline", ["--no-baseline"], 2, "未知参数"),
+        ("CLI-mutual-exclusive", ["--report", "--self-test"], 2, "选项互斥"),
         ("CLI-summary-without-report", ["--summary-only"], 2, "--summary-only 仅支持配合 --report"),
     ]
     cli_tmp = tempfile.mkdtemp(prefix="plume-uicomp-cli-")
@@ -683,26 +684,12 @@ func BadDynCore() {
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    # 6. 默认零豁免锁门与显式双向棘轮基线全生命周期自测矩阵
-    base_tmp = tempfile.mkdtemp(prefix="plume-uicomp-base-")
+    # 6. 零豁免严格拦截、历史环境变量无效与语法错误拒绝
+    strict_tmp = tempfile.mkdtemp(prefix="plume-uicomp-strict-")
     try:
-        make_clean_fixture(base_tmp)
-        base_file = os.path.join(base_tmp, "scripts/ci/ui-composition-baseline.txt")
-        ratchet_env = {"PLUME_UI_COMP_BASELINE": base_file}
-
-        # 6a-0. 洁净仓库运行 --update-baseline 生成 0 条目基线，默认零豁免模式 PASS
-        rc, out, err = run_gate(repo_root, base_tmp, ["--update-baseline"])
-        if rc != 0:
-            failures.append(f"[BASE-clean-update] 洁净仓库 --update-baseline 失败 (rc={rc}): {err}")
-        else:
-            rc2, out2, err2 = run_gate(repo_root, base_tmp)
-            if rc2 != 0:
-                failures.append(f"[BASE-clean-zero-default] 0 条目基线默认校验应通过 (rc={rc2}): {err2}")
-            else:
-                record_pass("BASE-clean-zero-default")
-
+        make_clean_fixture(strict_tmp)
         write_file(
-            base_tmp,
+            strict_tmp,
             "internal/app/legacy/legacy_view.go",
             """package legacy
 
@@ -717,156 +704,41 @@ func LegacyButtons() (ui.Element, ui.Element, s.Color) {
 """,
         )
 
-        # 6a. --update-baseline 生成规范字典序基线
-        rc, out, err = run_gate(repo_root, base_tmp, ["--update-baseline"])
-        if rc != 0:
-            failures.append(f"[BASE-update] --update-baseline 失败 (rc={rc}): {err}")
+        # 6a. 原基线额度可匹配的违规样本在默认严格模式下必须拦截（exit 1）
+        rc, out, err = run_gate(repo_root, strict_tmp)
+        if rc != 1 or "internal/app/legacy/legacy_view.go:9 [U1]" not in err or "[U2]" not in err:
+            failures.append(f"[STRICT-reject-legacy] 期望默认严格拒绝 U1/U2，实际 rc={rc} err={err}")
         else:
-            data_lines = [
-                ln.strip()
-                for ln in open(base_file, encoding="utf-8").read().splitlines()
-                if ln.strip() and not ln.strip().startswith("#")
-            ]
-            expected_lines = [
-                "U1 internal/app/legacy/legacy_view.go 2",
-                "U2 internal/app/legacy/legacy_view.go 1",
-            ]
-            if data_lines != expected_lines:
-                failures.append(f"[BASE-format] 期望基线 {expected_lines}，实际 {data_lines}")
-            else:
-                record_pass("BASE-update-and-format")
+            record_pass("STRICT-reject-legacy")
 
-        # 6a-2. 生产默认零豁免锁门：即使默认基线文件含匹配条目，无 PLUME_UI_COMP_BASELINE 仍必须 FAIL
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "已锁死零基线" not in err:
-            failures.append(f"[BASE-default-zero-lock] 默认模式应拒绝非空基线豁免，实际 rc={rc} out={out} err={err}")
+        # 6b. 注入历史环境变量 PLUME_UI_COMP_BASELINE 指向匹配基线仍必须拦截（exit 1）
+        fake_base = os.path.join(strict_tmp, "fake-baseline.txt")
+        with open(fake_base, "w", encoding="utf-8") as bf:
+            bf.write("U1 internal/app/legacy/legacy_view.go 2\nU2 internal/app/legacy/legacy_view.go 1\n")
+        rc, out, err = run_gate(repo_root, strict_tmp, [], {"PLUME_UI_COMP_BASELINE": fake_base})
+        if rc != 1 or "internal/app/legacy/legacy_view.go:9 [U1]" not in err:
+            failures.append(f"[STRICT-env-ignored] 历史环境变量不得放行违规，实际 rc={rc} err={err}")
         else:
-            record_pass("BASE-default-zero-lock")
+            record_pass("STRICT-env-ignored")
+        os.remove(fake_base)
 
-        # 6b. 显式 PLUME_UI_COMP_BASELINE 启用双向棘轮：精确匹配 PASS（含自定义路径）
-        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
-        if rc != 0:
-            failures.append(f"[BASE-exact-pass] 显式基线精确匹配应通过 (rc={rc}): {err}")
-        else:
-            record_pass("BASE-exact-pass")
-
-        alt_base = os.path.join(base_tmp, "custom-baseline.txt")
-        shutil.copyfile(base_file, alt_base)
-        rc, out, err = run_gate(repo_root, base_tmp, [], {"PLUME_UI_COMP_BASELINE": alt_base})
-        if rc != 0:
-            failures.append(f"[BASE-env-override] 自定义基线路径应通过 (rc={rc}): {err}")
-        else:
-            record_pass("BASE-env-override")
-
-        # 6c. --no-baseline 忽略显式基线报红；--report 返回 0 且包含规则统计
-        rc, out, err = run_gate(repo_root, base_tmp, ["--no-baseline"], ratchet_env)
-        if rc == 0 or "internal/app/legacy/legacy_view.go:9 [U1]" not in err:
-            failures.append(f"[BASE-no-baseline] 期望忽略基线报红，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-no-baseline")
-
-        rc, out, err = run_gate(repo_root, base_tmp, ["--report"])
+        # 6c. --report 保持只读诊断退出 0 且包含规则统计
+        rc, out, err = run_gate(repo_root, strict_tmp, ["--report"])
         if rc != 0 or "UI/UX 组合规范全仓扫描汇总" not in out:
-            failures.append(f"[BASE-report] 期望 --report 返回 0 且含汇总，实际 rc={rc} out={out} err={err}")
+            failures.append(f"[STRICT-report] 期望 --report 返回 0 且含汇总，实际 rc={rc} out={out} err={err}")
         else:
-            record_pass("BASE-report")
+            record_pass("STRICT-report")
 
-        # 6d. 基线外新文件新增违规 -> FAIL
-        write_file(
-            base_tmp,
-            "internal/app/legacy/new_bad.go",
-            """package legacy
-
-import "github.com/egoist/mygo/ui"
-
-func NewBad() ui.Element { return ui.ButtonBase() }
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
-        if rc == 0 or "internal/app/legacy/new_bad.go" not in err:
-            failures.append(f"[BASE-new-file-fail] 新增文件违规应被拦截，实际 rc={rc} err={err}")
+        # 6d. 语法错误文件必须报错退出非 0
+        os.remove(os.path.join(strict_tmp, "internal/app/legacy/legacy_view.go"))
+        write_file(strict_tmp, "internal/app/legacy/broken.go", "package legacy\nfunc broken( {\n")
+        rc, out, err = run_gate(repo_root, strict_tmp)
+        if rc == 0:
+            failures.append(f"[GUARD-syntax-error] 语法错误文件应拒绝通过，实际 rc=0 out={out}")
         else:
-            record_pass("BASE-new-file-fail")
-        os.remove(os.path.join(base_tmp, "internal/app/legacy/new_bad.go"))
-
-        # 6e. 基线内文件违规数超过基线（U1: 2 -> 3）-> FAIL
-        write_file(
-            base_tmp,
-            "internal/app/legacy/legacy_view.go",
-            """package legacy
-
-import (
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-)
-
-func LegacyButtons() (ui.Element, ui.Element, ui.Element, s.Color) {
-	return ui.ButtonBase(), ui.ButtonBase(), ui.ButtonBase(), s.Hex("#112233")
-}
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
-        if rc == 0 or "实际 3 > 基线 2" not in err:
-            failures.append(f"[BASE-exceed-fail] 超基线计数应拦截，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-exceed-fail")
-
-        # 6f. 双向棘轮核心断言：实际下降（U1: 2 -> 1）-> FAIL 并提示下调计数！
-        write_file(
-            base_tmp,
-            "internal/app/legacy/legacy_view.go",
-            """package legacy
-
-import (
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-)
-
-func LegacyButtons() (ui.Element, s.Color) {
-	return ui.ButtonBase(), s.Hex("#112233")
-}
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
-        if rc == 0 or "实际 1 < 基线 2" not in err:
-            failures.append(f"[BASE-ratchet-lower-fail] 实际低于基线必须 FAIL 提示下调，实际 rc={rc} out={out} err={err}")
-        else:
-            record_pass("BASE-ratchet-lower-fail")
-
-        # 6g. 双向棘轮核心断言：文件已清零（U1: 2 -> 0, U2: 1 -> 0）但仍留基线 -> FAIL 并提示删除条目！
-        write_file(
-            base_tmp,
-            "internal/app/legacy/legacy_view.go",
-            """package legacy
-
-func LegacyButtons() int { return 0 }
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
-        if rc == 0 or "实际 0 < 基线 2" not in err or "实际 0 < 基线 1" not in err:
-            failures.append(f"[BASE-ratchet-zero-fail] 已清零基线条目必须 FAIL 提示删除，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-ratchet-zero-fail")
-
-        # 6h. 双向棘轮核心断言：基线内文件已被删除 -> FAIL 并提示清理过期项！
-        os.remove(os.path.join(base_tmp, "internal/app/legacy/legacy_view.go"))
-        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
-        if rc == 0 or "已不存在或非手写生产文件" not in err:
-            failures.append(f"[BASE-stale-deleted-fail] 已删除基线文件必须 FAIL 提示清理，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-stale-deleted-fail")
-
-        # 6i. 非法基线文件格式报错
-        bad_base = os.path.join(base_tmp, "bad-baseline.txt")
-        with open(bad_base, "w", encoding="utf-8") as f:
-            f.write("U9 internal/app/legacy/x.go 1\n")
-        rc, out, err = run_gate(repo_root, base_tmp, [], {"PLUME_UI_COMP_BASELINE": bad_base})
-        if rc == 0 or "未知规则" not in err:
-            failures.append(f"[BASE-invalid-rule] 非法基线规则应报错，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-invalid-rule")
+            record_pass("GUARD-syntax-error")
     finally:
-        shutil.rmtree(base_tmp, ignore_errors=True)
+        shutil.rmtree(strict_tmp, ignore_errors=True)
 
     elapsed = time.monotonic() - t0
     if failures:
@@ -875,8 +747,8 @@ func LegacyButtons() int { return 0 }
         return 1
 
     print(
-        f"OK  check-ui-composition --self-test: 3 正例 + {len(cli_cases)} 参数校验 + "
-        f"1 安全缓存回退 + 1 防空扫描守卫 + {len(neg_cases)} 独立单责反例 + 13 零基线锁门与双向棘轮用例"
+        f"OK  check-ui-composition --self-test: 2 正例 + {len(cli_cases)} 参数校验 + "
+        f"1 安全缓存回退 + 1 防空扫描守卫 + {len(neg_cases)} 独立单责反例 + 4 严格模式/语法错误用例"
         f"（共 {passed} 项）全部精确通过（{elapsed:.2f}s）！"
     )
     return 0

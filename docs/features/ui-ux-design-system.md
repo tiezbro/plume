@@ -493,7 +493,7 @@ Plume 将所有脱离常规文档流的弹出界面严格划分为 **5 大类别
 
 ## 十二、CI 机械治理体系建设全方案与存量收口路线
 
-光靠文档约定无法阻止后续高频迭代中的架构腐化与样式回潮。Plume 采用「**文档定义事实源（本文档）→ 协作入口强引用（`AGENTS.md §3.1`）→ 本地/云端四级 CI 机械门禁（`scripts/ci/` + `.github/workflows/ci.yml`）→ 棘轮基线逐批归零（`*-baseline.txt`）**」四步闭环，把 UI/UX 规范直接编码成不可绕过的自动化红线。
+光靠文档约定无法阻止后续高频迭代中的架构腐化与样式回潮。Plume 采用「**文档定义事实源（本文档）→ 协作入口强引用（`AGENTS.md §3.1`）→ 本地/云端四级 CI 机械门禁（`scripts/ci/` + `.github/workflows/ci.yml`）→ 全仓零豁免严格拦截**」四步闭环，把 UI/UX 规范直接编码成不可绕过的自动化红线。
 
 ### 12.1 现役四级 CI 执行流水线全景
 
@@ -516,17 +516,17 @@ flowchart LR
 
 ### 12.2 现役静态门禁矩阵与规则覆盖映射
 
-| 规范红线 | 现役门禁入口与内核实现 | 检查方式 | 基线与当前状态 |
+| 规范红线 | 现役门禁入口与内核实现 | 检查方式 | 当前状态 |
 | :--- | :--- | :--- | :---: |
 | L2 零 `*app`/`core`/`plugin/host` 依赖与四级单向递增 | `scripts/ci/check-imports.sh` → `lib/check_imports.py` | `go list -json` 依赖图白名单矩阵 | 零豁免已强制 |
 | 目录扇出 `≤ 7`、单包手写生产文件 `≤ 12`、薄根入口 | `scripts/ci/check-package-layout.sh` → `lib/check_package_layout.py` | 文件系统拓扑扫描 | 零豁免已强制 |
-| 手写生产文件 `≤ 650` 行（自动豁免 `Code generated`） | `scripts/ci/check-file-size.sh` → `lib/check_file_size.py` | 行数棘轮扫描 | `file-size-baseline.txt` 已清零 |
-| 5 条 AST 反压行与可读性规则（R1–R5） | `scripts/ci/check-code-readability.sh` → `lib/code_readability_ast.go.tmpl` | Go AST 分析 + `test_code_readability.py` 自测 | `code-readability-baseline.txt` 已清零 |
+| 手写生产文件 `≤ 650` 行（自动豁免 `Code generated`） | `scripts/ci/check-file-size.sh` → `lib/check_file_size.py` | 行数严格扫描 | 零豁免强制 |
+| 5 条 AST 反压行与可读性规则（R1–R5） | `scripts/ci/check-code-readability.sh` → `lib/code_readability_ast.go.tmpl` | Go AST 分析 + `test_code_readability.py` 自测 | 零豁免强制 |
 | 禁裸 `Transition` / 裸 `el.Cache()` / `p.Dark` 硬切 / 值传 `Palette` | `scripts/ci/check-theme-transitions.sh` → `lib/check_theme_transitions.py` | 源码词法/正则扫描 | 0 违规已强制 |
 | MyGo 1.0 信号、Draw 禁 `Get`、零重建语言、Toast 禁 Tooltip、三级 Escape | `scripts/ci/check-mygo-pitfalls.sh` → `lib/check_mygo_pitfalls.py` + `go tool mygo vet .` | 源码规则 + 官方 `uivet` 静态分析 | 0 违规已强制 |
 | 主线程 `state.App` 零互斥锁 / 并发态收敛 `state.Runtime` | `scripts/ci/check-app-concurrency.sh` → `lib/app_concurrency_ast.go.tmpl` | Go AST 分析 + `test_app_concurrency.py` 自测 | 已强制 |
 | i18n 词条完整性与占位符一致 | `go tool mygo i18n check` | MyGo 官方 i18n 校验器 | 已强制 |
-| UI 组合铁律（裸 `ButtonBase`/裸 `style.Hex`/裸 `Scroll`/`ClipMask`/Emoji/裸 `Dynamic`） | `scripts/ci/check-ui-composition.sh` → `lib/ui_composition_ast.go.tmpl`（见 §12.3） | Go AST 分析 + 双向棘轮 + `test_ui_composition.py`（39/39 自测） | 已上线强制（基线收紧至 159 条目 / 259 处；L2 U1 及全仓 U2–U7 全零豁免强制） |
+| UI 组合铁律（裸 `ButtonBase`/裸 `style.Hex`/裸 `Scroll`/`ClipMask`/Emoji/裸 `Dynamic`） | `scripts/ci/check-ui-composition.sh` → `lib/ui_composition_ast.go.tmpl`（见 §12.3） | Go AST 分析 + `test_ui_composition.py` 自测 | U1–U7 全仓零豁免 |
 | `ALLOWED_MATRIX` 过期冗余边防回潮 | `scripts/ci/check-imports.sh` → `lib/check_imports.py`（见 §12.4） | 13 路三端并集反向差集校验（默认强制） | 已强制上线（三端并集 0 过期边） |
 
 ---
@@ -538,18 +538,18 @@ flowchart LR
 #### 文件布局（严格对齐 `scripts/ci/` 既有约定）
 ```text
 scripts/ci/
-├── check-ui-composition.sh              # Shell 入口（支持 --self-test / --report / --no-baseline / --update-baseline）
-├── ui-composition-baseline.txt          # 双向棘轮基线（仅允许递减至 0，严禁新增或过期残留）
+├── check-ui-composition.sh              # Shell 入口（支持 --self-test / --report / --report --summary-only）
 └── lib/
-    ├── ui_composition_ast.go.tmpl       # 纯 Go AST 核心扫描内核（0700 私有缓存或 mktemp -d 编译执行）
-    └── test_ui_composition.py           # 39 项独立单责正反例与棘轮自测套件（兼容 Python 3.9+）
+    ├── run_ast_checker.sh               # 共享 AST 构建与缓存入口（0700 私有缓存或 mktemp -d）
+    ├── ui_composition_ast.go.tmpl       # 纯 Go AST 核心扫描内核（全仓零豁免严格检查）
+    └── test_ui_composition.py           # 独立单责正反例自测套件（兼容 Python 3.9+）
 ```
 
 #### 7 条核心检测规则（U1–U7）与精确白名单设计
 
-| 编号 | 检测规则 | 扫描范围 | 精确白名单（唯一合法例外） | 当前基线状态 |
+| 编号 | 检测规则 | 扫描范围 | 精确白名单（唯一合法例外） | 当前状态 |
 | :---: | :--- | :--- | :--- | :--- |
-| **U1** | 严禁新增裸 `ui.ButtonBase(`（必须组合 `primitive.ClickableBox` 或 `action.Button`） | `internal/ui/**`、`internal/app/**` 生产 `.go` | `internal/ui/atoms/primitive/clickable_box.go`、`internal/ui/engines/markdown/image.go`（独立 `markdown.Theme` 零 `tokens/theme` 耦合） | L2 `internal/ui/**` 已 `0` 豁免清零；L3 `internal/app/` `159` 文件/`259` 处入 `ui-composition-baseline.txt` 双向棘轮冻结（只降不升） |
+| **U1** | 严禁新增裸 `ui.ButtonBase(`（必须组合 `primitive.ClickableBox` 或 `action.Button`） | `internal/ui/**`、`internal/app/**` 生产 `.go` | `internal/ui/atoms/primitive/clickable_box.go`、`internal/ui/engines/markdown/image.go`（独立 `markdown.Theme` 零 `tokens/theme` 耦合） | 全仓 `0` 命中，零豁免硬拦截 |
 | **U2** | 严禁裸调 `style.Hex(...)` / `s.Hex(...)`（同时拦截字面量与动态变量；静态色值归 `tokens/theme`，动态解析走 `theme.ParseHex` / `ParseHexOr`） | `internal/ui/**`、`internal/app/**` 生产 `.go` | `internal/ui/tokens/{theme,codetheme,icons}/**`、`internal/ui/atoms/mascot/**`、`internal/ui/engines/markdown/syntax/theme.go`（零本仓依赖离线语法色板） | 存量 `9` 文件已随 `#015 E1` 全量清零，现全仓 `0` 命中零豁免硬拦截 |
 | **U3** | 严禁裸调 `ui.Scroll(`（必须使用 `atoms/layout.NativeScroll`） | `internal/ui/**`、`internal/app/**` 生产 `.go` | `internal/ui/atoms/layout/**` | 全仓 `0` 命中，零豁免硬拦截 |
 | **U4** | 严禁 CPU 蒙版 `.Mask(` / `ClipPath(`（零 `ClipMask` 铁律） | `internal/ui/**`、`internal/app/**` 生产 `.go` | 无（全仓零豁免） | 存量 `ClipPath` 已随 `#015 E2` 改纯矢量半平面裁剪清零，现全仓 `0` 命中零豁免硬拦截 |
@@ -557,12 +557,10 @@ scripts/ci/
 | **U6** | 严禁在 UI 图标/按钮字面量中嵌入 Emoji（Unicode `U+1F300..U+1FAFF` / `U+2600..U+27BF`） | `internal/ui/**` 生产 `.go`（排除注释） | `engines/markdown/syntax/**`、`engines/markdown/diagram/math_symbols.go`（LaTeX 数学花色符号） | 实测白名单外 `0` 命中，直接零豁免硬拦截 |
 | **U7** | 严禁新增裸 `ui.Dynamic(`（必须用 `ui.DynamicOn` / `ui.Show` / `s.Dynamic`） | `internal/**` 生产 `.go` | `internal/app/state/kit/overlay.go`（全仓唯一 `DiffView` 语言隔离屏障） | 实测 `0` 命中，直接零豁免硬拦截 |
 
-#### 棘轮基线（Ratchet Baseline）工作机制
-1. **格式**：`ui-composition-baseline.txt` 每行记录 `<规则编号> <仓库相对路径> <允许最大次数>`（如 `U1 internal/ui/molecules/overlay/menu.go 2`），按字典序排列便于 diff 审查。
-2. **只降不升红线**：
-   - 若某文件实际违规数 **大于** 基线记录，或出现基线外新文件违规 → **立即 FAIL 阻断合并**。
-   - 若某文件重构后实际违规数 **小于** 基线记录（例如已完成迁移降至 0）→ **同样 FAIL 并提示立即从基线删除或下调计数**，防止已修复文件回潮退化。
-3. **自测门禁（`--self-test`）**：`test_ui_composition.py` 构造临时 Go 源码夹具覆盖 U1–U7 的全部正例（应拦截）、反例（白名单与注释/测试文件应放行）以及棘轮收敛断言；修改脚本或基线时由 `check-fast.sh` 自动触发，并在 `check.sh` 阶段 1 每次必跑。
+#### 零豁免严格模式
+
+1. **默认严格零豁免**：移除旧基线更新/绕过选项与环境变量，默认检查即执行全仓零豁免 U1–U7 校验；白名单外任意违规均退出 `1`，非法选项退出 `2`，`--report` 保持只读退出 `0`。
+2. **自测门禁（`--self-test`）**：`test_ui_composition.py` 构造临时 Go 源码夹具覆盖 U1–U7 全部正反例、旧选项/环境变量不可绕过及共享构建器安全缓存回退；修改脚本或 `run_ast_checker.sh` 时由 `check-fast.sh` 自动触发，并在 `check.sh` 阶段 1 每次必跑。
 
 ---
 
@@ -579,7 +577,7 @@ scripts/ci/
 新建或升级任意静态门禁脚本后，按以下 **4 个接点**一次性接入，确保本地、多代理并发、PR 与云端完全同构：
 
 1. **接入 `scripts/ci/check-fast.sh`（L1 开发极速闭环）**：
-   - 在变更文件检测 `case "$f"` 中新增该脚本及其 `lib/` 与基线文件的命中标记 `ui_comp_gate_touched=1`；
+   - 在变更文件检测 `case "$f"` 中新增该脚本、`lib/run_ast_checker.sh` 及其 `lib/` 文件的命中标记 `ui_comp_gate_touched=1`；
    - 在并发启动区追加 `launch_task "check-ui-composition" bash scripts/ci/check-ui-composition.sh`，命中改动时同步并行追加 `launch_task "check-ui-composition-selftest" bash scripts/ci/check-ui-composition.sh --self-test`；
    - 在输出汇总 `case "$name"` 中将 `check-ui-composition|check-ui-composition-selftest` 纳入日志透出。
 2. **接入 `scripts/ci/check.sh`（L3 合并/云端全量门禁）**：

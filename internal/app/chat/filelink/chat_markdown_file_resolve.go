@@ -77,11 +77,7 @@ func (a *view) isMessageQuietForFuzzyFileRefFor(sessionID string, msgID int, now
 	return ok
 }
 
-// fuzzyFileRefWindow 返回是否允许立即模糊匹配，以及若暂缓还需等待的精确剩余时长。
-func (a *view) fuzzyFileRefWindow(msgID int, now time.Time) (allow bool, wait time.Duration) {
-	return a.fuzzyFileRefWindowFor(a.activeSessionID(), msgID, now)
-}
-
+// fuzzyFileRefWindowFor 返回是否允许立即模糊匹配，以及若暂缓还需等待的精确剩余时长。
 func (a *view) fuzzyFileRefWindowFor(sessionID string, msgID int, now time.Time) (allow bool, wait time.Duration) {
 	if msgID <= 0 {
 		return true, 0

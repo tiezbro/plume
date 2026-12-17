@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -550,5 +549,3 @@ func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
 	}
 	assertNoReactiveViolations(t, tester)
 }
-
-var _ = strings.TrimSpace

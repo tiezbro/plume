@@ -185,7 +185,7 @@ func (s *Controller) OpenLooseNewChat() {
 	}
 	a.SelectDraftProject("")
 	a.SavePreferences()
-	a.DiscardDraftView(s.DisposeSessionView)
+	s.DiscardDraft()
 	if a.CurrentID != "" {
 		s.OpenSession("")
 		return

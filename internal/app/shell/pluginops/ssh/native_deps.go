@@ -266,8 +266,7 @@ func (h *Host) ensureAssistantSession() string {
 	if !h.app.InsertSessionSummary(created, len(h.app.Sessions)) {
 		if _, exists := h.app.FindSession(created.ID); !exists {
 			if createdView {
-				view.Disposed = true
-				h.app.DetachSessionView(created.ID, view)
+				h.app.DiscardNewSessionView(created.ID, view)
 			}
 			return ""
 		}

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """独立单责正反例夹具自测矩阵：验证 scripts/ci/check-backend-contracts.sh 的 B1–B7 Go AST 规则、
-全部白名单、注释/测试/生成文件豁免、双向棘轮基线、字典序校验、CLI 校验与 0700 安全缓存回退精确生效且零误报。"""
+全部白名单、注释/测试/生成文件豁免、零豁免严格拦截、CLI 校验与 0700 安全缓存回退精确生效且零误报。"""
 
 from __future__ import annotations
 
@@ -407,13 +407,12 @@ def main() -> int:
         nonlocal passed
         passed += 1
 
-    # 1. 洁净正例全通过测试（默认基线、--no-baseline、--report）
+    # 1. 洁净正例全通过测试（默认严格模式 & --report）
     pos_tmp = tempfile.mkdtemp(prefix="plume-backend-pos-")
     try:
         make_clean_fixture(pos_tmp)
         for label, args in [
             ("POS-clean-default", []),
-            ("POS-clean-no-baseline", ["--no-baseline"]),
             ("POS-clean-report", ["--report", "--summary-only"]),
         ]:
             rc, out, err = run_gate(repo_root, pos_tmp, args)
@@ -424,13 +423,14 @@ def main() -> int:
     finally:
         shutil.rmtree(pos_tmp, ignore_errors=True)
 
-    # 2. CLI 参数校验测试
+    # 2. CLI 参数校验测试（含已退役基线参数拒绝）
     cli_cases = [
         ("CLI-help", ["--help"], 0, "用法:"),
         ("CLI-short-help", ["-h"], 0, "用法:"),
         ("CLI-unknown-flag", ["--bogus"], 2, "未知参数"),
-        ("CLI-mutual-exclusive-1", ["--report", "--no-baseline"], 2, "选项互斥"),
-        ("CLI-mutual-exclusive-2", ["--self-test", "--update-baseline"], 2, "选项互斥"),
+        ("CLI-retired-update-baseline", ["--update-baseline"], 2, "未知参数"),
+        ("CLI-retired-no-baseline", ["--no-baseline"], 2, "未知参数"),
+        ("CLI-mutual-exclusive", ["--report", "--self-test"], 2, "选项互斥"),
         ("CLI-summary-without-report", ["--summary-only"], 2, "--summary-only 仅支持配合 --report"),
     ]
     cli_tmp = tempfile.mkdtemp(prefix="plume-backend-cli-")
@@ -868,7 +868,7 @@ func mountBadge(p theme.Palette) {
         try:
             make_clean_fixture(tmp)
             write_file(tmp, rel, content)
-            rc, out, err = run_gate(repo_root, tmp, ["--no-baseline"])
+            rc, out, err = run_gate(repo_root, tmp)
             if rc == 0:
                 failures.append(f"[NEG {name}] 期望报错却退出 0；stdout={out}")
             elif expect_rule not in err or expect_loc not in err:
@@ -884,14 +884,14 @@ func mountBadge(p theme.Palette) {
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    # 6. 双向棘轮基线全生命周期自测矩阵
-    base_tmp = tempfile.mkdtemp(prefix="plume-backend-base-")
+    # 6. 零豁免严格拦截、历史环境变量无效与语法错误拒绝
+    strict_tmp = tempfile.mkdtemp(prefix="plume-backend-strict-")
     try:
-        make_clean_fixture(base_tmp)
+        make_clean_fixture(strict_tmp)
         write_file(
-            base_tmp,
+            strict_tmp,
             "internal/core/ratchet/store.go",
-            """// Package ratchet 用于双向棘轮基线升降级验证。
+            """// Package ratchet 用于严格模式与环境变量无效性验证。
 package ratchet
 
 import "os"
@@ -909,174 +909,41 @@ func Save(p string, b []byte) error {
 """,
         )
 
-        # 6a. --update-baseline 生成规范 LC_ALL=C 字典序基线，且默认校验精确匹配 PASS
-        rc, out, err = run_gate(repo_root, base_tmp, ["--update-baseline"])
-        if rc != 0:
-            failures.append(f"[BASE-update] --update-baseline 失败 (rc={rc}): {err}")
+        # 6a. 原基线额度可匹配的违规样本在默认严格模式下必须拦截（exit 1）
+        rc, out, err = run_gate(repo_root, strict_tmp)
+        if rc != 1 or "internal/core/ratchet/store.go:8 [B1]" not in err or "[B2]" not in err:
+            failures.append(f"[STRICT-reject-legacy] 期望默认严格拒绝 B1/B2，实际 rc={rc} err={err}")
         else:
-            base_file = os.path.join(base_tmp, "scripts/ci/backend-contracts-baseline.txt")
-            with open(base_file, encoding="utf-8") as bf:
-                data_lines = [
-                    ln.strip()
-                    for ln in bf.read().splitlines()
-                    if ln.strip() and not ln.strip().startswith("#")
-                ]
-            expected_lines = [
-                "B1 internal/core/ratchet/store.go 2",
-                "B2 internal/core/ratchet/store.go 1",
-            ]
-            if data_lines != expected_lines:
-                failures.append(f"[BASE-format] 期望基线 {expected_lines}，实际 {data_lines}")
-            else:
-                record_pass("BASE-update-and-format")
+            record_pass("STRICT-reject-legacy")
 
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc != 0:
-            failures.append(f"[BASE-exact-pass] 生成基线后校验应通过 (rc={rc}): {err}")
+        # 6b. 注入历史环境变量 PLUME_BACKEND_CONTRACTS_BASELINE 指向匹配基线仍必须拦截（exit 1）
+        fake_base = os.path.join(strict_tmp, "fake-baseline.txt")
+        with open(fake_base, "w", encoding="utf-8") as bf:
+            bf.write("B1 internal/core/ratchet/store.go 2\nB2 internal/core/ratchet/store.go 1\n")
+        rc, out, err = run_gate(repo_root, strict_tmp, [], {"PLUME_BACKEND_CONTRACTS_BASELINE": fake_base})
+        if rc != 1 or "internal/core/ratchet/store.go:8 [B1]" not in err:
+            failures.append(f"[STRICT-env-ignored] 历史环境变量不得放行违规，实际 rc={rc} err={err}")
         else:
-            record_pass("BASE-exact-pass")
+            record_pass("STRICT-env-ignored")
+        os.remove(fake_base)
 
-        # 6b. PLUME_BACKEND_CONTRACTS_BASELINE 环境变量覆盖测试
-        alt_base = os.path.join(base_tmp, "custom-baseline.txt")
-        shutil.copyfile(os.path.join(base_tmp, "scripts/ci/backend-contracts-baseline.txt"), alt_base)
-        rc, out, err = run_gate(repo_root, base_tmp, [], {"PLUME_BACKEND_CONTRACTS_BASELINE": alt_base})
-        if rc != 0:
-            failures.append(f"[BASE-env-override] 自定义基线路径应通过 (rc={rc}): {err}")
-        else:
-            record_pass("BASE-env-override")
-
-        # 6c. --no-baseline 忽略基线报红；--report 返回 0 且包含汇总
-        rc, out, err = run_gate(repo_root, base_tmp, ["--no-baseline"])
-        if rc == 0 or "internal/core/ratchet/store.go:8 [B1]" not in err:
-            failures.append(f"[BASE-no-baseline] 期望忽略基线报红，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-no-baseline")
-
-        rc, out, err = run_gate(repo_root, base_tmp, ["--report"])
+        # 6c. --report 保持只读诊断退出 0 且包含汇总
+        rc, out, err = run_gate(repo_root, strict_tmp, ["--report"])
         if rc != 0 or "后端与单轨契约全仓扫描汇总" not in out:
-            failures.append(f"[BASE-report] 期望 --report 返回 0 且含汇总，实际 rc={rc} out={out} err={err}")
+            failures.append(f"[STRICT-report] 期望 --report 返回 0 且含汇总，实际 rc={rc} out={out} err={err}")
         else:
-            record_pass("BASE-report")
+            record_pass("STRICT-report")
 
-        # 6d. 基线外新文件新增违规 -> FAIL
-        write_file(
-            base_tmp,
-            "internal/core/ratchet/new_bad.go",
-            """package ratchet
-
-import "os"
-
-func NewBad(p string) error { return os.WriteFile(p, nil, 0o600) }
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "internal/core/ratchet/new_bad.go" not in err:
-            failures.append(f"[BASE-new-file-fail] 新增文件违规应被拦截，实际 rc={rc} err={err}")
+        # 6d. 语法错误文件必须报错退出非 0
+        os.remove(os.path.join(strict_tmp, "internal/core/ratchet/store.go"))
+        write_file(strict_tmp, "internal/core/ratchet/broken.go", "package ratchet\nfunc broken( {\n")
+        rc, out, err = run_gate(repo_root, strict_tmp)
+        if rc == 0:
+            failures.append(f"[GUARD-syntax-error] 语法错误文件应拒绝通过，实际 rc=0 out={out}")
         else:
-            record_pass("BASE-new-file-fail")
-        os.remove(os.path.join(base_tmp, "internal/core/ratchet/new_bad.go"))
-
-        # 6e. 基线内文件违规数超过基线（B1: 2 -> 3）-> FAIL
-        write_file(
-            base_tmp,
-            "internal/core/ratchet/store.go",
-            """// Package ratchet 超限验证。
-package ratchet
-
-import "os"
-
-type Host struct {
-	A     string
-	AFunc func() string
-	B     string
-	BFunc func() string
-	C     string
-	CFunc func() string
-}
-
-func Save(p string, b []byte) error {
-	return os.WriteFile(p, b, 0o600)
-}
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "实际 3 > 基线 2" not in err:
-            failures.append(f"[BASE-exceed-fail] 超基线计数应拦截，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-exceed-fail")
-
-        # 6f. 双向棘轮核心断言：实际下降（B1: 2 -> 1）-> FAIL 并提示下调计数！
-        write_file(
-            base_tmp,
-            "internal/core/ratchet/store.go",
-            """// Package ratchet 下降未更新验证。
-package ratchet
-
-import "os"
-
-type Host struct {
-	A     string
-	AFunc func() string
-}
-
-func Save(p string, b []byte) error {
-	return os.WriteFile(p, b, 0o600)
-}
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "实际 1 < 基线 2" not in err:
-            failures.append(f"[BASE-ratchet-lower-fail] 实际低于基线必须 FAIL 提示下调，实际 rc={rc} out={out} err={err}")
-        else:
-            record_pass("BASE-ratchet-lower-fail")
-
-        # 6g. 双向棘轮核心断言：文件已清零（B1: 2 -> 0, B2: 1 -> 0）但仍留基线 -> FAIL 并提示删除条目！
-        write_file(
-            base_tmp,
-            "internal/core/ratchet/store.go",
-            """// Package ratchet 清零未更新验证。
-package ratchet
-
-type Host struct {
-	A func() string
-}
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "实际 0 < 基线 2" not in err or "实际 0 < 基线 1" not in err:
-            failures.append(f"[BASE-ratchet-zero-fail] 已清零基线条目必须 FAIL 提示删除，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-ratchet-zero-fail")
-
-        # 6h. 双向棘轮核心断言：基线内文件已被删除 -> FAIL 并提示清理过期项！
-        os.remove(os.path.join(base_tmp, "internal/core/ratchet/store.go"))
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "已不存在或非手写生产文件" not in err:
-            failures.append(f"[BASE-stale-deleted-fail] 已删除基线文件必须 FAIL 提示清理，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-stale-deleted-fail")
-
-        # 6i. 非法基线规则报错
-        bad_base = os.path.join(base_tmp, "bad-baseline.txt")
-        with open(bad_base, "w", encoding="utf-8") as f:
-            f.write("B9 internal/core/ratchet/store.go 1\n")
-        rc, out, err = run_gate(repo_root, base_tmp, [], {"PLUME_BACKEND_CONTRACTS_BASELINE": bad_base})
-        if rc == 0 or "未知规则" not in err:
-            failures.append(f"[BASE-invalid-rule] 非法基线规则应报错，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-invalid-rule")
-
-        # 6j. 乱序基线文件报错（严格 LC_ALL=C 字典序守护）
-        unsorted_base = os.path.join(base_tmp, "unsorted-baseline.txt")
-        with open(unsorted_base, "w", encoding="utf-8") as f:
-            f.write("B2 internal/core/ratchet/store.go 1\nB1 internal/core/ratchet/store.go 2\n")
-        rc, out, err = run_gate(repo_root, base_tmp, [], {"PLUME_BACKEND_CONTRACTS_BASELINE": unsorted_base})
-        if rc == 0 or "未按 LC_ALL=C 字典序排列" not in err:
-            failures.append(f"[BASE-unsorted-fail] 乱序基线应报错，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-unsorted-fail")
+            record_pass("GUARD-syntax-error")
     finally:
-        shutil.rmtree(base_tmp, ignore_errors=True)
+        shutil.rmtree(strict_tmp, ignore_errors=True)
 
     elapsed = time.monotonic() - t0
     if failures:
@@ -1085,8 +952,8 @@ type Host struct {
         return 1
 
     print(
-        f"OK  check-backend-contracts --self-test: 3 正例 + {len(cli_cases)} 参数校验 + "
-        f"1 安全缓存回退 + 2 防空扫描守卫 + {len(neg_cases)} 独立单责反例 + 12 双向棘轮基线用例"
+        f"OK  check-backend-contracts --self-test: 2 正例 + {len(cli_cases)} 参数校验 + "
+        f"1 安全缓存回退 + 2 防空扫描守卫 + {len(neg_cases)} 独立单责反例 + 4 严格模式/语法错误用例"
         f"（共 {passed} 项）全部精确通过（{elapsed:.2f}s）！"
     )
     return 0

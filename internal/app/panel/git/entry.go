@@ -246,11 +246,6 @@ func BuildGitPane(a *state.App, h *Host, ref statewf.PanelTabRef) {
 	newView(a, h).buildGitPane(ref)
 }
 
-// GitSmallPillButton 保留给审批条等已有调用方复用的紧凑卡片按钮。
-func GitSmallPillButton(a *state.App, key, label string, disabled bool, onClick func()) {
-	newView(a, nil).gitSmallPillButton(key, label, disabled, onClick)
-}
-
 // OpenGitPanel 打开当前会话工作区的 Git 面板。
 func OpenGitPanel(a *state.App, h *Host) {
 	newView(a, h).openGitPanel()
@@ -269,26 +264,6 @@ func OpenEnvCommitDialog(a *state.App, h *Host, cwd string) {
 // PopulateEnvironmentGitHost 填充环境卡片 Git 区域的仓库状态、分支与快捷操作宿主回调。
 func PopulateEnvironmentGitHost(a *state.App, h *Host, host *envview.Host, cwd string) {
 	newView(a, h).populateEnvironmentGitHost(host, cwd)
-}
-
-// RunEnvGitQuickAction 执行环境卡片中的单步 Git 快捷动作（提交/拉取/推送等）。
-func RunEnvGitQuickAction(a *state.App, h *Host, cwd string, action envview.GitActionKind) {
-	newView(a, h).runEnvGitQuickAction(cwd, action)
-}
-
-// SyncAfterEnvOrPanelGitMutation 在环境卡片或 Git 面板完成写操作后同步双端仓库状态。
-func SyncAfterEnvOrPanelGitMutation(a *state.App, h *Host, cwd string) {
-	newView(a, h).syncAfterEnvOrPanelGitMutation(cwd)
-}
-
-// RefreshGitPanel 触发 Git 面板状态与子仓/工作树信息的异步刷新。
-func RefreshGitPanel(a *state.App, h *Host, st *TabState) {
-	newView(a, h).refreshGitPanel(st)
-}
-
-// ToggleGitChangeFile 展开或折叠单个改动文件并按需异步加载 Diff。
-func ToggleGitChangeFile(a *state.App, h *Host, st *TabState, ch gitutil.FileChange, staged bool) {
-	newView(a, h).toggleGitChangeFile(st, ch, staged)
 }
 
 // --- 行级 Diff 评论状态桥接 ---

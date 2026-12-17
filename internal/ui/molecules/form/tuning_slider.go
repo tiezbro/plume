@@ -179,10 +179,10 @@ func TuningSliderRow(spec TuningSliderSpec) *SliderInteraction {
 			trackY := rect.Y + (rect.H-tuningTrackH)*0.5
 			trackRect := ui.Rect{X: rect.X, Y: trackY, W: rect.W, H: tuningTrackH}
 
-			// 1. 极简无多余边框的柔雅底槽（浅色云灰，深色微亮玻璃）。
-			trackBg := s.RGBA(15, 23, 42, 0.06).Mix(s.RGBA(255, 255, 255, 0.08), cur.DarkMix)
+			// 1. 极简无多余边框的柔雅底槽（跟随当前色板前景色自动融色）。
+			trackBg := cur.Ink.Alpha(theme.Lerp(0.06, 0.08, cur.DarkMix))
 			if isHover {
-				trackBg = s.RGBA(15, 23, 42, 0.09).Mix(s.RGBA(255, 255, 255, 0.12), cur.DarkMix)
+				trackBg = cur.Ink.Alpha(theme.Lerp(0.09, 0.12, cur.DarkMix))
 			}
 			painter.Fill(trackRect, trackBg, tuningTrackRad)
 
@@ -215,7 +215,7 @@ func TuningSliderRow(spec TuningSliderSpec) *SliderInteraction {
 			defX := rect.X + tuningPadX + drawDefRatio*innerW
 			if math.Abs(float64(defX-thumbCX)) > float64(tuningThumbW+2) {
 				tickRect := ui.Rect{X: defX - 0.75, Y: trackY + (tuningTrackH-8)*0.5, W: 1.5, H: 8}
-				tickCol := s.RGBA(15, 23, 42, 0.20).Mix(s.RGBA(255, 255, 255, 0.30), cur.DarkMix)
+				tickCol := cur.Ink.Alpha(theme.Lerp(0.20, 0.30, cur.DarkMix))
 				painter.Fill(tickRect, tickCol, 1)
 			}
 
@@ -279,7 +279,7 @@ func TuningSegmentRow(spec TuningSegmentSpec) {
 		ui.Row().Key(rowKey+"-seg").Role(ui.RoleRadioGroup).Label(spec.Label).Style(
 			s.Grow(1), s.Height(26), s.Padding(2), s.Gap(2), s.Radius(7),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg := s.RGBA(15, 23, 42, 0.055).Mix(s.RGBA(255, 255, 255, 0.07), cur.DarkMix)
+				bg := cur.Ink.Alpha(theme.Lerp(0.055, 0.07, cur.DarkMix))
 				return s.Background(bg)
 			}),
 		).Children(func() {
@@ -302,10 +302,10 @@ func TuningSegmentRow(spec TuningSegmentSpec) {
 						s.Dynamic(func() s.Attr {
 							cur := r.Get()
 							if isSel() {
-								activeBg := s.RGB(255, 255, 255).Mix(s.RGBA(255, 255, 255, 0.16), cur.DarkMix)
+								activeBg := cur.SettingsNavActive.Mix(cur.Elevated, cur.DarkMix)
 								return s.Of(s.Background(activeBg), theme.PillShadowAttr(cur.DarkMix))
 							}
-							hoverBg := s.RGBA(15, 23, 42, 0.04).Mix(s.RGBA(255, 255, 255, 0.06), cur.DarkMix)
+							hoverBg := cur.Ink.Alpha(theme.Lerp(0.04, 0.06, cur.DarkMix))
 							return s.Of(
 								s.Background(s.RGBA(0, 0, 0, 0)),
 								s.Hover(s.Background(hoverBg)),

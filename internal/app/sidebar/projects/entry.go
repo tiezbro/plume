@@ -12,7 +12,6 @@ import (
 	"plume/internal/core/agent"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
-	"plume/internal/core/workspace/gitutil"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
 	"plume/internal/ui/atoms/display"
@@ -28,7 +27,7 @@ type Host struct {
 	SessionHasWorktree                func(sessionID string) bool
 	WorktreePickForProject            func(projectID string) bool
 	SetWorktreePickForProject         func(projectID string, on bool)
-	DisposeSessionView                func(view *state.SessionView)
+	DiscardDraft                      func() bool
 	InvalidateAutocompleteCaches      func()
 	IsPluginEnabled                   func(pluginID string) bool
 	NotifyPopoutWindows               func()
@@ -68,20 +67,19 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt               *state.Runtime
-	signals          *kit.UISignals
-	prefs            *state.Preferences
-	sessionWindows   func() map[string]*state.SessionPopoutWindow
-	workspace        *state.WorkspaceUIState
-	sessionList      *state.SessionListState
-	composer         *state.ComposerUIState
-	agentRuntime     *state.AgentRuntimeState
-	hostBridge       *state.HostBridgeState
-	mainWin          *state.WindowScope
-	projects         *[]project.Project
-	sessions         func() []session.Summary
-	discardDraftView func(func(*state.SessionView)) bool
-	host             *Host
+	rt             *state.Runtime
+	signals        *kit.UISignals
+	prefs          *state.Preferences
+	sessionWindows func() map[string]*state.SessionPopoutWindow
+	workspace      *state.WorkspaceUIState
+	sessionList    *state.SessionListState
+	composer       *state.ComposerUIState
+	agentRuntime   *state.AgentRuntimeState
+	hostBridge     *state.HostBridgeState
+	mainWin        *state.WindowScope
+	projects       *[]project.Project
+	sessions       func() []session.Summary
+	host           *Host
 
 	currentID                func() string
 	dataDir                  func() string
@@ -107,7 +105,6 @@ type view struct {
 	windowForPane            func(*state.ChatPane) *state.WindowScope
 	workspaceCacheEntryFor   func(string) *state.WorkspaceCacheEntry
 
-	sessionMenuItem                func(string, *ui.SVG, string, bool, float32, func())
 	hasRunningSessionOrSubsessions func(string) bool
 	sidebarGroups                  func() *state.SidebarGroupsCache
 	isSectionCollapsed             func(string) bool
@@ -139,7 +136,6 @@ func newView(a *state.App, h *Host) *view {
 		mainWin:                  a.MainWindow(),
 		projects:                 &a.Projects,
 		sessions:                 func() []session.Summary { return a.Sessions },
-		discardDraftView:         a.DiscardDraftView,
 		host:                     host,
 		currentID:                func() string { return a.CurrentID },
 		dataDir:                  func() string { return a.DataDir },
@@ -164,9 +160,7 @@ func newView(a *state.App, h *Host) *view {
 		visiblePanes:             a.VisiblePanes,
 		windowForPane:            a.WindowForPane,
 		workspaceCacheEntryFor:   a.WorkspaceCacheEntryFor,
-		sessionMenuItem: func(key string, icon *ui.SVG, label string, danger bool, arg0 float32, onClick func()) {
-			sidebarsess.SessionMenuItem(a, key, icon, label, danger, arg0, onClick)
-		},
+
 		hasRunningSessionOrSubsessions: func(id string) bool { return sidebarsess.HasRunningSessionOrSubsessions(a, id) },
 		sidebarGroups:                  func() *state.SidebarGroupsCache { return sidebarsess.SidebarGroups(a, host.Sessions) },
 		isSectionCollapsed:             func(key string) bool { return sidebarsess.IsSectionCollapsed(a, key) },
@@ -228,21 +222,6 @@ func BuildComposerWorkspaceBar(a *state.App, h *Host) {
 // BuildComposerWorkspaceBarFor 为指定 ChatPane 渲染会话隔离的工作区项目与 Git 状态条。
 func BuildComposerWorkspaceBarFor(a *state.App, h *Host, cp *state.ChatPane) {
 	newView(a, h).buildComposerWorkspaceBarFor(cp)
-}
-
-// GitStatusForCWD 按目标工作目录读取 WorkspaceCache 隔离的 Git 状态快照（不覆盖激活窗格状态）。
-func GitStatusForCWD(a *state.App, cwd string) *gitutil.Status {
-	return newView(a, nil).gitStatusForCWD(cwd)
-}
-
-// EnsureWorkspaceGitStatusFor 按目标工作目录懒加载 Git 状态到 WorkspaceCache[cwd]，避免双分屏不同项目互相覆写。
-func EnsureWorkspaceGitStatusFor(a *state.App, cwd string) {
-	newView(a, nil).ensureWorkspaceGitStatusFor(cwd)
-}
-
-// EnsureWorkspaceConfigFor 按目标工作目录懒加载项目配置到 WorkspaceCache[cwd]，避免双分屏不同项目互相覆写。
-func EnsureWorkspaceConfigFor(a *state.App, h *Host, cwd string) {
-	newView(a, h).ensureWorkspaceConfigFor(cwd)
 }
 
 func BuildProjectCreateDialog(a *state.App, h *Host) {

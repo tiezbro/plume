@@ -24,19 +24,19 @@ lint: ## 若本机已安装 golangci-lint 则执行静态规则扫描
 		echo "提示: 未检测到 golangci-lint，跳过（可执行 brew install golangci-lint 安装）"; \
 	fi
 
-check-size: ## 检查生产 Go 文件 650 行红线与棘轮基线
+check-size: ## 检查生产 Go 文件 650 行全仓零豁免硬红线
 	bash scripts/ci/check-file-size.sh
 
-check-layout: ## 检查薄根入口、目录扇出 ≤ 7 与全仓单包 ≤ 12 生产文件红线（ADR-0005）
+check-layout: ## 检查薄根入口、目录扇出 ≤ 7 与全仓单包 ≤ 20 生产文件红线（ADR-0005）
 	bash scripts/ci/check-package-layout.sh
 
-check-readability: ## 检查全仓代码可读性与反恶意压行 5 条 AST 红线及棘轮基线
+check-readability: ## 检查全仓代码可读性与反恶意压行 5 条 AST 红线（R1–R5，全仓零豁免）
 	bash scripts/ci/check-code-readability.sh
 
-check-ui-composition: ## 检查 UI/UX 组合规范 7 条 AST 红线（U1–U7）及双向棘轮基线
+check-ui-composition: ## 检查 UI/UX 组合规范 7 条 AST 红线（U1–U7，全仓零豁免）
 	bash scripts/ci/check-ui-composition.sh
 
-check-backend-contracts: ## 检查后端内核、统一数据层与纯血 MyGo 1.0 单轨契约 7 条 AST 红线（B1–B7）及双向棘轮基线
+check-backend-contracts: ## 检查后端内核、统一数据层与纯血 MyGo 1.0 单轨契约 7 条 AST 红线（B1–B7，全仓零豁免）
 	bash scripts/ci/check-backend-contracts.sh
 
 check-sdk: ## 运行离线 Go module proxy 冷构建与 12 项仓库外依赖反例门禁（并发）

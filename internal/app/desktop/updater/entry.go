@@ -126,11 +126,6 @@ func ConfirmRelaunchForUpdate(a *state.App) {
 	newView(a, nil).confirmRelaunchForUpdate()
 }
 
-// CloseRelaunchConfirm 关闭「重启后更新」二次确认弹窗（保留已就绪更新状态）。
-func CloseRelaunchConfirm(a *state.App) {
-	newView(a, nil).closeRelaunchConfirm()
-}
-
 // IsRelaunchConfirmOpen 报告「重启后更新」二次确认弹窗当前是否处于打开状态。
 func IsRelaunchConfirmOpen(a *state.App) bool {
 	return newView(a, nil).isRelaunchConfirmOpen()

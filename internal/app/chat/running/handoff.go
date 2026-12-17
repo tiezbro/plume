@@ -138,7 +138,7 @@ func computeRunningRowBudget(d runningRowDemand) runningRowBudget {
 		}
 	}
 	if d.hasPhrase {
-		// 扣除实际展示读数后把全部剩余宽度让给短语（同时扣 2px 留给 PlumeSwapContent 尾部裕量）。
+		// 扣除实际展示读数后把全部剩余宽度让给短语（同时扣 2px 留给 PlumeSwapTextContinuousMax 尾部裕量）。
 		b.phraseMaxW = max(float32(24), avail-baseUsed-usedReadouts-2)
 	}
 	return b
@@ -411,7 +411,7 @@ func BuildHandoffOverlay(
 				}
 				if hasPhrase {
 					ui.Box().Style(s.Width(runningBrandPhraseGap), s.NoShrink(true))
-					// 补齐 2pt 右边距对齐 PlumeSwapContent 的 targetW = textW + 2，并在窄宽下应用相同 phraseMaxW 单行截断，确保交接首帧零横跳、零换行重叠。
+					// 补齐 2pt 右边距对齐 PlumeSwapTextContinuousMax 的 targetW = textW + 2，并在窄宽下应用相同 phraseMaxW 单行截断，确保交接首帧零横跳、零换行重叠。
 					ui.Box().Style(
 						s.Padding(0, 2, 0, 0),
 						s.NoShrink(true),

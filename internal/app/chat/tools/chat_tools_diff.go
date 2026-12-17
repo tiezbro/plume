@@ -220,13 +220,6 @@ func SummarizeToolInput(name string, raw json.RawMessage) string {
 	}
 }
 
-func formatDurationMs(ms int64) string {
-	if ms < 1000 {
-		return fmt.Sprintf("%dms", ms)
-	}
-	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
-}
-
 func extractToolJSONBool(raw json.RawMessage, key string) bool {
 	if len(raw) == 0 {
 		return false

@@ -7,12 +7,12 @@
 ### 1. 文件行数硬上限（零豁免）
 
 - 所有手写生产 `.go` 文件不得超过 **650 行**（含注释与空行）；仅按 Go 官方约定自动豁免包声明前带 `// Code generated .* DO NOT EDIT.` 标记的机器生成文件（如 `internal/infra/locales/catalog_gen.go`）。
-- 历史基线 `scripts/ci/file-size-baseline.txt` 已清零，严禁新增超限文件或回添基线。
+- `check-file-size.sh` 必须完整扫描检查目录并找到至少一个手写生产 Go 文件。目录遍历失败、文件读取失败或扫描结果为空时退出 `1`。
 - 测试文件建议控制在 **600 行以内**，按场景拆分独立测试文件。
 
 ### 2. 五条 AST 反压行红线（零豁免）
 
-以下规则豁免注释/URL、`> 32` 字符字符串/SVG/提示词字面量、多返回值 `v, ok, err := fn()` 与自动生成文件；`scripts/ci/code-readability-baseline.txt` 已清零，严禁新增任何违规或回添基线：
+以下规则豁免注释/URL、`> 32` 字符字符串/SVG/提示词字面量、多返回值 `v, ok, err := fn()` 与自动生成文件。
 
 - **R1 严禁超长压缩逻辑行**：剔除注释并将 `> 32` 字符字符串字面量折算为 16 字符后，有效逻辑宽度严禁 `≥ 180` 字符（推荐舒适行宽 `≤ 120–140` 字符）。
 - **R2 严禁无关多变量并排挤单行赋值**：严禁将多个无关变量、信号或初始化挤入单条 `:=` / `=` 语句（`≥ 4` 独立项且有效宽 `≥ 90`，或 `3` 独立项且有效宽 `≥ 120`；成对坐标 `x, y := ...`、短归零与多返回值调用豁免）。
@@ -35,6 +35,6 @@
 
 ## 事实来源
 
-- `scripts/ci/check-file-size.sh`、`scripts/ci/file-size-baseline.txt`
-- `scripts/ci/check-code-readability.sh`、`scripts/ci/code-readability-baseline.txt`
+- `scripts/ci/check-file-size.sh`、`scripts/ci/lib/check_file_size.py`
+- `scripts/ci/check-code-readability.sh`、`scripts/ci/lib/run_ast_checker.sh`
 - 相关 rule：[`architecture-layout.md`](./architecture-layout.md)、[`../comments.md`](../comments.md)

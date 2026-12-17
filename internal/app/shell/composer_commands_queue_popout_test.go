@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	setproviders "plume/internal/app/settings/providers"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -272,6 +273,59 @@ func TestComposerQueueOrderStoppedConsecutiveSteerAndResend(t *testing.T) {
 	h.applyUntil("等待重发及纠偏收敛", func() bool { return view.Cancel == nil && len(view.Queue) == 0 && len(om2.promptsCopy()) == 3 })
 	if got := om2.promptsCopy()[2]; got != "重发期纠偏" {
 		t.Fatalf("重发完成后应接着执行队首 steer：got=%q", got)
+	}
+}
+
+func TestComposerSubmitGuardsAcrossWindows(t *testing.T) {
+	for _, window := range []string{"主窗", "独立窗"} {
+		for _, raw := range []string{"图片说明", "/commands", "/clear"} {
+			t.Run(window+"/"+strings.TrimPrefix(raw, "/"), func(t *testing.T) {
+				h := newHarness(t)
+				seedPopoutParityModels(h.app)
+				s, err := h.store.CreateWithOptions(context.Background(), session.CreateOptions{Model: h.app.Models[0].Id})
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.app.Sessions = []session.Summary{s}
+				h.app.sessions.OpenSession(s.ID)
+				h.applyUntil("加载会话", func() bool { return !h.app.CurrentView().Loading })
+				sw := &state.SessionPopoutWindow{SessionID: s.ID}
+				h.app.SessionWindows = map[string]*state.SessionPopoutWindow{s.ID: sw}
+				submit := h.app.chat.composer.SubmitComposer
+				if window == "独立窗" {
+					submit = func(raw string, later bool, setText func(string)) {
+						h.app.chat.composer.SubmitPopoutComposer(s.ID, raw, later, setText)
+					}
+				}
+				draft := state.SessionDraft{
+					Text:        raw,
+					Attachments: []state.PendingAttachment{{Id: "img", Kind: "image", Label: "图片 1", IsImage: true, Loading: raw == "图片说明"}},
+					Quotes:      []state.DraftQuote{{Id: "quote", Text: "参考"}},
+				}
+				h.app.UpdateSessionDraft(s.ID, draft)
+				submit(raw, false, nil)
+				if raw == "/commands" {
+					draft.Text = ""
+					if !h.app.Settings.SettingsOpen || h.app.Settings.SettingsSection != state.SecCommands {
+						t.Error("应打开命令设置")
+					}
+					h.app.Settings.SettingsOpen = false
+				}
+				if h.app.CurrentID != s.ID || len(h.app.Views[s.ID].Messages) != 0 || sw.Expanding {
+					t.Error("不应切会话、启动投递或遗留展开状态")
+				}
+				popout := sw.EnsurePane().EnsureComposer()
+				for _, got := range []state.SessionDraft{
+					h.app.SavedSessionDraft(s.ID),
+					{Text: h.app.Composer.Input, Attachments: h.app.Composer.Attachments, Quotes: h.app.Composer.Quotes},
+					{Text: popout.Input, Attachments: popout.Attachments, Quotes: popout.Quotes},
+				} {
+					if got.Text != draft.Text || !slices.Equal(got.Attachments, draft.Attachments) || !state.DraftQuotesEqual(got.Quotes, draft.Quotes) {
+						t.Fatalf("两窗与保存的草稿应一致，got=%+v want=%+v", got, draft)
+					}
+				}
+			})
+		}
 	}
 }
 

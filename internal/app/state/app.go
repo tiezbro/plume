@@ -34,8 +34,6 @@ type App struct {
 	AgentRuntime                     AgentRuntimeState
 	NewModel                         ModelFactory
 	PendingToasts                    []ui.Toast
-	ToastCounts                      map[string]int
-	ToastCountGen                    map[string]int
 	Prefs                            Preferences
 	Gateway                          magpie.Gateway
 	MagpieFallback                   providers.MagpieFallbackTracker
@@ -293,20 +291,32 @@ type toastTicket struct {
 }
 
 type toastOwnershipState struct {
-	main    *toastWindowOwner
-	popouts map[any]*toastWindowOwner
-	pending map[*[]ui.Toast][]*toastTicket
+	counts      map[string]int
+	generations map[string]int
+	main        *toastWindowOwner
+	popouts     map[any]*toastWindowOwner
+	pending     map[*[]ui.Toast][]*toastTicket
 }
 
 func (a *App) ensureToastOwnership() *toastOwnershipState {
 	if a.toastOwners == nil {
 		a.toastOwners = &toastOwnershipState{
-			main:    &toastWindowOwner{},
-			popouts: map[any]*toastWindowOwner{},
-			pending: map[*[]ui.Toast][]*toastTicket{},
+			counts:      map[string]int{},
+			generations: map[string]int{},
+			main:        &toastWindowOwner{},
+			popouts:     map[any]*toastWindowOwner{},
+			pending:     map[*[]ui.Toast][]*toastTicket{},
 		}
 	}
 	return a.toastOwners
+}
+
+// ToastCount 返回当前同 ID 提示的累计次数，跨窗口迁移不增加次数。
+func (a *App) ToastCount(id string) int {
+	if a.toastOwners == nil {
+		return 0
+	}
+	return a.toastOwners.counts[id]
 }
 
 func (a *App) toastOwnerFor(ownerKey any) *toastWindowOwner {
@@ -338,8 +348,8 @@ func (a *App) wrapToastOnClose(tk *toastTicket) func() {
 			return
 		}
 		tk.closed = true
-		if tk.id != "" && a.ToastCountGen[tk.id] == tk.gen {
-			delete(a.ToastCounts, tk.id)
+		if tk.id != "" && a.toastOwners.generations[tk.id] == tk.gen {
+			delete(a.toastOwners.counts, tk.id)
 		}
 		// 过期回调到达时检查归属窗口生命周期：已关闭/卸载的窗口不再执行业务清理回调。
 		if !tk.owner.alive() {
@@ -358,28 +368,17 @@ func (a *App) enqueueToastInto(queue *[]ui.Toast, owner *toastWindowOwner, t ui.
 	tickets := a.syncedToastTickets(queue)
 	tk := existing
 	if tk == nil {
-		tk = &toastTicket{id: t.ID, origClose: t.OnClose, owner: owner}
+		tk = &toastTicket{id: t.ID, origClose: t.OnClose}
 		if t.ID != "" {
-			if a.ToastCounts == nil {
-				a.ToastCounts = map[string]int{}
-			}
-			if a.ToastCountGen == nil {
-				a.ToastCountGen = map[string]int{}
-			}
-			a.ToastCounts[t.ID]++
-			a.ToastCountGen[t.ID]++
-			tk.gen = a.ToastCountGen[t.ID]
+			a.toastOwners.counts[t.ID]++
 		}
 		t.OnClose = a.wrapToastOnClose(tk)
-	} else {
-		tk.owner = owner
-		if tk.id != "" {
-			if a.ToastCountGen == nil {
-				a.ToastCountGen = map[string]int{}
-			}
-			a.ToastCountGen[tk.id]++
-			tk.gen = a.ToastCountGen[tk.id]
-		}
+	}
+	// 迁移只改变归属和代次，迟到的旧回调不能清掉当前提示的计数。
+	tk.owner = owner
+	if tk.id != "" {
+		a.toastOwners.generations[tk.id]++
+		tk.gen = a.toastOwners.generations[tk.id]
 	}
 
 	if t.ID != "" {
@@ -423,9 +422,14 @@ func (a *App) EnqueueSessionWindowToast(sw *SessionPopoutWindow, t ui.Toast) {
 		a.EnqueueToast(t)
 		return
 	}
-	a.enqueueToastInto(&sw.PendingToasts, a.toastOwnerFor(sw), t, nil)
-	if sw.Win != nil {
-		sw.Win.Update(func() {})
+	a.EnqueuePopoutToast(sw, &sw.PendingToasts, sw.Win, t)
+}
+
+// EnqueuePopoutToast 将提示绑定到已选定的会话窗或面板窗，入队后唤醒该窗口。
+func (a *App) EnqueuePopoutToast(ownerKey any, pending *[]ui.Toast, win PopoutWindow, t ui.Toast) {
+	a.enqueueToastInto(pending, a.toastOwnerFor(ownerKey), t, nil)
+	if win != nil {
+		win.Update(func() {})
 	}
 }
 

@@ -284,7 +284,7 @@ func TestPlanModeSerialDBWriterAndConcurrentSessionsRaceFree(t *testing.T) {
 	}
 
 	var sentTask string
-	ExecuteSlashPlanFor(a, sA.ID, "重构模块 A", nil, nil, func(text string) { sentTask = text })
+	ExecuteSlashPlanFor(a, sA.ID, "重构模块 A", nil, func(text string) { sentTask = text })
 	if sentTask != "重构模块 A" || !IsSessionPlanMode(a, sA.ID) {
 		t.Fatalf("ExecuteSlashPlanFor 应强开 sA 计划模式并发送任务，got task=%q planA=%v", sentTask, IsSessionPlanMode(a, sA.ID))
 	}

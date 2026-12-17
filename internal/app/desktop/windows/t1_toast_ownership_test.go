@@ -118,8 +118,8 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 	if got := t1CountToastCards(swTT); got != 1 || !swTT.HasText("挂载前提示") {
 		t.Fatalf("副窗挂载后应消费挂载前入队的提示：count=%d texts=%q", got, swTT.Texts())
 	}
-	if got := a.ToastCounts["pre-mount"]; got != 1 {
-		t.Fatalf("副窗带 ID 提示应维护 ToastCounts=1，got=%d", got)
+	if got := a.ToastCount("pre-mount"); got != 1 {
+		t.Fatalf("副窗带 ID 提示应维护 ToastCount=1，got=%d", got)
 	}
 
 	// 场景 3：已挂载投递 + 同 ID 连续更新（同帧更新 + 已展示后更新）。
@@ -129,7 +129,7 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 	if len(sw.PendingToasts) != 1 {
 		t.Fatalf("副窗同 ID 连续入队应原地合并为 1 条，got=%d", len(sw.PendingToasts))
 	}
-	if got := a.ToastCounts["sync-id"]; got != 2 {
+	if got := a.ToastCount("sync-id"); got != 2 {
 		t.Fatalf("副窗同 ID 连续入队计数应为 2，got=%d", got)
 	}
 	swTT.Frame()
@@ -143,15 +143,15 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 	a.PushToast(ui.Toast{ID: "sync-id", Title: "同步 V3", Type: "info", OnClose: func() { closeCalls3++ }})
 	swTT.Frame()
 	swTT.Frame()
-	if !swTT.HasText("同步 V3") || a.ToastCounts["sync-id"] != 3 {
-		t.Fatalf("已展示后同 ID 再次更新应原地刷新文案并累计计数为 3：count=%d texts=%q", a.ToastCounts["sync-id"], swTT.Texts())
+	if !swTT.HasText("同步 V3") || a.ToastCount("sync-id") != 3 {
+		t.Fatalf("已展示后同 ID 再次更新应原地刷新文案并累计计数为 3：count=%d texts=%q", a.ToastCount("sync-id"), swTT.Texts())
 	}
 	// 到期自动关闭后应清理计数并仅触发最新一条 OnClose。
 	swTT.Advance(5 * time.Second)
 	swTT.Frame()
-	if a.ToastCounts["sync-id"] != 0 || closeCalls3 != 1 || closeCalls1 != 0 || closeCalls2 != 0 {
+	if a.ToastCount("sync-id") != 0 || closeCalls3 != 1 || closeCalls1 != 0 || closeCalls2 != 0 {
 		t.Fatalf("同 ID 更新后关闭应清零计数并仅调最新回调：count=%d c1=%d c2=%d c3=%d",
-			a.ToastCounts["sync-id"], closeCalls1, closeCalls2, closeCalls3)
+			a.ToastCount("sync-id"), closeCalls1, closeCalls2, closeCalls3)
 	}
 
 	// 场景 4：投递后下一帧前立即关窗 -> 未消费项完整回投主窗，计数不翻倍，仅在主窗展示 1 次且回调正常执行 1 次。
@@ -166,7 +166,7 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 	}
 	swTT.Close()
 
-	if got := a.ToastCounts["handoff-id"]; got != 2 {
+	if got := a.ToastCount("handoff-id"); got != 2 {
 		t.Fatalf("关窗回投主窗不得重复累加同 ID 计数，want=2 got=%d", got)
 	}
 	mainTT.Frame()
@@ -176,8 +176,8 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 	}
 	mainTT.Advance(5 * time.Second)
 	mainTT.Frame()
-	if handoffClose != 1 || a.ToastCounts["handoff-id"] != 0 {
-		t.Fatalf("回投主窗展示后正常关闭应触发 1 次回调并清零计数：close=%d count=%d", handoffClose, a.ToastCounts["handoff-id"])
+	if handoffClose != 1 || a.ToastCount("handoff-id") != 0 {
+		t.Fatalf("回投主窗展示后正常关闭应触发 1 次回调并清零计数：close=%d count=%d", handoffClose, a.ToastCount("handoff-id"))
 	}
 
 	// 场景 5：独立面板窗挂载后投递 + 投递后下一帧前关窗回投主窗 + 关闭后到达的过期 OnClose 回调被窗口生命周期拦截。
@@ -238,8 +238,8 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 	if staleClose != 0 {
 		t.Fatalf("关闭面板窗后迟到的过期 OnClose 回调应被拦截，got staleClose=%d", staleClose)
 	}
-	if a.ToastCounts["stale-panel-toast"] != 0 {
-		t.Fatalf("过期回调到达后已孤立计数应清理归零，got=%d", a.ToastCounts["stale-panel-toast"])
+	if a.ToastCount("stale-panel-toast") != 0 {
+		t.Fatalf("过期回调到达后已孤立计数应清理归零，got=%d", a.ToastCount("stale-panel-toast"))
 	}
 
 	// 主窗仅展示一次回投项，关闭后触发 1 次回调并清零计数。
@@ -250,9 +250,9 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 	}
 	mainTT.Advance(5 * time.Second)
 	mainTT.Frame()
-	if panelHandoffClose != 1 || a.ToastCounts["panel-handoff"] != 0 {
+	if panelHandoffClose != 1 || a.ToastCount("panel-handoff") != 0 {
 		t.Fatalf("面板窗回投项在主窗关闭后应触发 1 次回调并清零计数：close=%d count=%d",
-			panelHandoffClose, a.ToastCounts["panel-handoff"])
+			panelHandoffClose, a.ToastCount("panel-handoff"))
 	}
 	// 移除无用 kit 引用检查。
 	_ = kit.DomainOverlays

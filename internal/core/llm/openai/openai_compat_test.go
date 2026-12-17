@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"plume/internal/core/llm"
 )
@@ -354,5 +355,54 @@ func TestOpenAIThinkingAutoExpandsMaxTokens(t *testing.T) {
 	}
 	if got := decodeBody(t, largeReq)["max_tokens"]; got != float64(65536) {
 		t.Fatalf("explicit large max_tokens must stay 65536, got %v", got)
+	}
+}
+
+func TestFinalizeOpenAIReplyAndRequestBuildCancelParity(t *testing.T) {
+	// 1. 公共回复收尾：同一时刻 Timestamp==FinishedAt、空内容占位、用量四项合计与仅 StopError 写入 ErrorMessage。
+	base := llm.Message{
+		Role:  llm.RoleAssistant,
+		Usage: &llm.Usage{Input: 10, Output: 20, CacheRead: 3, CacheWrite: 4},
+	}
+	errMsg := finalizeOpenAIReply(base, nil, llm.StopError, fmt.Errorf("boom"))
+	if errMsg.Timestamp <= 0 || errMsg.Timestamp != errMsg.FinishedAt {
+		t.Fatalf("Timestamp 与 FinishedAt 必须相等且大于 0：ts=%d fin=%d", errMsg.Timestamp, errMsg.FinishedAt)
+	}
+	if len(errMsg.Content) != 1 || errMsg.Content[0].Type != "text" || errMsg.Content[0].Text != "" {
+		t.Fatalf("空内容应补单条空文本占位：got=%+v", errMsg.Content)
+	}
+	if errMsg.Usage.Total != 37 {
+		t.Fatalf("Usage.Total 应为四项合计 37，got=%d", errMsg.Usage.Total)
+	}
+	if errMsg.StopReason != llm.StopError || errMsg.ErrorMessage != "boom" {
+		t.Fatalf("StopError 应记录错误消息：stop=%q err=%q", errMsg.StopReason, errMsg.ErrorMessage)
+	}
+	abortBase := llm.Message{Role: llm.RoleAssistant, Usage: &llm.Usage{Input: 1, Output: 2}}
+	abortMsg := finalizeOpenAIReply(abortBase, []llm.Content{{Type: "text", Text: "hi"}}, llm.StopAborted, fmt.Errorf("ignored"))
+	if abortMsg.ErrorMessage != "" || abortMsg.Usage.Total != 3 || len(abortMsg.Content) != 1 || abortMsg.Content[0].Text != "hi" {
+		t.Fatalf("StopAborted 不得写入 ErrorMessage 且须保留既有正文与合计：got=%+v", abortMsg)
+	}
+
+	// 2. 请求构造失败差异：已取消上下文下 Chat 直接报 StopError，Responses 仍先检查取消返回 StopAborted。
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	hist := []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "hi"}}}}
+
+	chat := NewOpenAIChat(OpenAIChatConfig{BaseURL: "://bad-url", Model: "gpt-4o"})
+	chatMsg, _, _, chatErr := chat.streamOnce(canceledCtx, hist, llm.StreamOptions{}, llm.StreamCallbacks{}, time.Now())
+	if chatErr == nil || chatMsg.StopReason != llm.StopError || chatMsg.ErrorMessage == "" {
+		t.Fatalf("Chat 请求构造失败应直接报错 StopError：stop=%q errMsg=%q err=%v", chatMsg.StopReason, chatMsg.ErrorMessage, chatErr)
+	}
+	if chatMsg.Timestamp != chatMsg.FinishedAt || len(chatMsg.Content) != 1 || chatMsg.Content[0].Type != "text" {
+		t.Fatalf("Chat 失败回复应保持统一收尾契约：got=%+v", chatMsg)
+	}
+
+	resp := NewOpenAIResponses(OpenAIResponsesConfig{BaseURL: "://bad-url", Model: "gpt-5"})
+	respMsg, _, _, respErr := resp.streamOnce(canceledCtx, hist, llm.StreamOptions{}, llm.StreamCallbacks{}, time.Now())
+	if respErr != nil || respMsg.StopReason != llm.StopAborted || respMsg.ErrorMessage != "" {
+		t.Fatalf("Responses 请求构造失败在已取消上下文下应返回 StopAborted：stop=%q errMsg=%q err=%v", respMsg.StopReason, respMsg.ErrorMessage, respErr)
+	}
+	if respMsg.Timestamp != respMsg.FinishedAt || len(respMsg.Content) != 1 || respMsg.Content[0].Type != "text" {
+		t.Fatalf("Responses 取消回复应保持统一收尾契约：got=%+v", respMsg)
 	}
 }

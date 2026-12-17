@@ -93,16 +93,8 @@ func FileIconForName(name string) *ui.SVG {
 	return icons.FileText
 }
 
-// BuildFileItem 构造带精准文件图标、文件名主标题与相对目录灰字副标题的统一文件条目。
-func BuildFileItem(
-	keyPrefix, absPath, cwd, statusTag string,
-	tone ItemTone,
-	onOpen func(path string),
-) SectionItem {
-	return BuildFileItemWithScratch(keyPrefix, absPath, cwd, "", statusTag, tone, onOpen)
-}
-
-// BuildFileItemWithScratch 在 BuildFileItem 基础上识别当前会话 scratch 根目录，将副标题简洁展示为 `scratch/...` 且点击直达磁盘路径。
+// BuildFileItemWithScratch 构造带精准文件图标、文件名主标题与相对目录灰字副标题的统一文件条目；
+// 若位于当前会话 scratch 根目录内，则将副标题简洁展示为 `scratch/...` 且点击直达磁盘路径。
 func BuildFileItemWithScratch(
 	keyPrefix, absPath, cwd, scratchRoot, statusTag string,
 	tone ItemTone,

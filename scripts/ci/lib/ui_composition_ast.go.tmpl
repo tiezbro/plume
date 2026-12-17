@@ -1,5 +1,5 @@
 // ui_composition_ast.go.tmpl 是 Plume 全仓基于 Go AST 的 UI/UX 组合规范门禁工具源码。
-// 由 scripts/ci/check-ui-composition.sh 在用户私有 0700 缓存目录或 mktemp -d 进程私有目录编译执行。
+// 由 scripts/ci/check-ui-composition.sh 经 scripts/ci/lib/run_ast_checker.sh 编译执行。
 //
 // 7 条精确规则（仅扫描 internal/** 手写生产 .go 文件，自动跳过 *_test.go、testdata/、vendor/、.git/、build/ 与标准生成文件）：
 //
@@ -13,7 +13,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"flag"
 	"fmt"
@@ -45,16 +44,6 @@ const (
 )
 
 var allRules = []string{ruleU1, ruleU2, ruleU3, ruleU4, ruleU5, ruleU6, ruleU7}
-
-var validRules = map[string]bool{
-	ruleU1: true,
-	ruleU2: true,
-	ruleU3: true,
-	ruleU4: true,
-	ruleU5: true,
-	ruleU6: true,
-	ruleU7: true,
-}
 
 var mygoStyleImportPaths = map[string]bool{
 	"github.com/egoist/mygo/style":    true,
@@ -646,86 +635,6 @@ func scanFile(root, fullPath string) (rel string, skippedGen bool, violations []
 	return rel, false, violations, nil
 }
 
-func loadBaseline(path string) (map[ruleFileKey]int, error) {
-	entries := make(map[ruleFileKey]int)
-	if path == "" {
-		return entries, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return entries, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
-
-	sc := bufio.NewScanner(f)
-	lineNo := 0
-	for sc.Scan() {
-		lineNo++
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 3 {
-			return nil, fmt.Errorf("基线文件格式错误 %s:%d: %q（期望：<规则> <相对路径> <允许最大次数>）", path, lineNo, line)
-		}
-		rule := fields[0]
-		if !validRules[rule] {
-			return nil, fmt.Errorf("基线文件未知规则 %s:%d: %q", path, lineNo, rule)
-		}
-		rel := filepath.ToSlash(fields[1])
-		cnt, err := strconv.Atoi(fields[2])
-		if err != nil || cnt <= 0 {
-			return nil, fmt.Errorf("基线文件计数无效 %s:%d: %q", path, lineNo, line)
-		}
-		key := ruleFileKey{rule: rule, file: rel}
-		if _, dup := entries[key]; dup {
-			return nil, fmt.Errorf("基线文件存在重复条目 %s:%d: %s %s", path, lineNo, rule, rel)
-		}
-		entries[key] = cnt
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return entries, nil
-}
-
-func sortedKeys(m map[ruleFileKey]int) []ruleFileKey {
-	keys := make([]ruleFileKey, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].rule != keys[j].rule {
-			return keys[i].rule < keys[j].rule
-		}
-		return keys[i].file < keys[j].file
-	})
-	return keys
-}
-
-func writeBaseline(path string, counts map[ruleFileKey]int) error {
-	keys := sortedKeys(counts)
-	var buf bytes.Buffer
-	buf.WriteString("# Plume UI/UX 组合规范 CI 门禁双向棘轮基线（由 scripts/ci/check-ui-composition.sh --update-baseline 自动生成）\n")
-	buf.WriteString("# 规则：U1=裸 ui.ButtonBase(  U2=裸调 style.Hex(...)  U3=裸 ui.Scroll(  U4=.Mask(/ClipPath(  U5=元素链 .Selected(  U6=UI字面量Emoji  U7=裸 ui.Dynamic(\n")
-	buf.WriteString("# 约束：双向棘轮只降不升——实际 > 基线或新文件违规 FAIL；实际 < 基线（含清零/文件删除）同样 FAIL，须同步下调或移除条目。\n")
-	buf.WriteString("# 格式：<规则> <相对路径> <允许最大次数>（按字典序排列）\n")
-	for _, k := range keys {
-		if counts[k] <= 0 {
-			continue
-		}
-		fmt.Fprintf(&buf, "%s %s %d\n", k.rule, k.file, counts[k])
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, buf.Bytes(), 0o644)
-}
-
 func domainOf(rel string) string {
 	parts := strings.Split(rel, "/")
 	if len(parts) < 2 || parts[0] != "internal" {
@@ -782,7 +691,7 @@ func printSummaryReport(out *os.File, scanned, genSkipped int, allViolations []v
 	}
 
 	fmt.Fprintf(out, "\n=== UI/UX 组合规范全仓扫描汇总（internal/ 生产文件 %d，跳过生成文件 %d）===\n", scanned, genSkipped)
-	fmt.Fprintf(out, "违规去重文件: %d | 基线条目: %d | 违规总计: %d\n\n", len(uniqueFiles), len(counts), len(allViolations))
+	fmt.Fprintf(out, "违规去重文件: %d | 规则文件项: %d | 违规总计: %d\n\n", len(uniqueFiles), len(counts), len(allViolations))
 
 	fmt.Fprintf(out, "%-6s %8s %8s %14s %14s\n", "规则", "文件数", "命中数", "L2 internal/ui", "L3 internal/app")
 	fmt.Fprintf(out, "%s\n", strings.Repeat("-", 56))
@@ -849,11 +758,8 @@ func printSummaryReport(out *os.File, scanned, genSkipped int, allViolations []v
 
 func main() {
 	rootFlag := flag.String("root", ".", "待检查仓库根目录")
-	baselineFlag := flag.String("baseline", "", "双向棘轮基线文件路径")
-	noBaselineFlag := flag.Bool("no-baseline", false, "忽略基线，全量报红所有违规")
-	reportFlag := flag.Bool("report", false, "忽略基线，输出全仓违规明细与汇总统计（退出码 0）")
+	reportFlag := flag.Bool("report", false, "只读输出全仓违规明细与汇总统计（退出码 0）")
 	summaryOnlyFlag := flag.Bool("summary-only", false, "配合 --report 仅输出汇总统计与 Top 文件")
-	updateBaselineFlag := flag.Bool("update-baseline", false, "按当前扫描结果重写双向棘轮基线文件")
 	flag.Parse()
 
 	root, err := filepath.Abs(*rootFlag)
@@ -933,7 +839,6 @@ func main() {
 	wg.Wait()
 
 	scannedFiles := make(map[string]bool, len(results))
-	keyViolations := make(map[ruleFileKey][]violation)
 	counts := make(map[ruleFileKey]int)
 	var allViolations []violation
 	genSkipped := 0
@@ -951,7 +856,6 @@ func main() {
 		for _, v := range res.violations {
 			key := ruleFileKey{rule: v.rule, file: v.file}
 			counts[key]++
-			keyViolations[key] = append(keyViolations[key], v)
 			allViolations = append(allViolations, v)
 		}
 	}
@@ -960,20 +864,6 @@ func main() {
 	if len(scannedFiles) == 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: 未在 %s/internal 下发现任何手写生产 Go 文件（拒绝空扫描误绿）\n", root)
 		os.Exit(1)
-	}
-
-	if *updateBaselineFlag {
-		if *baselineFlag == "" {
-			fmt.Fprintf(os.Stderr, "FAIL: --update-baseline 需要提供 -baseline 路径\n")
-			os.Exit(2)
-		}
-		if err := writeBaseline(*baselineFlag, counts); err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL: 写入基线失败: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Printf("OK  check-ui-composition: 已更新基线 %s（扫描 %d 个 internal/ 生产文件，跳过 %d 个生成文件；基线收录 %d 条目、共 %d 处违规）。\n",
-			*baselineFlag, len(scannedFiles), genSkipped, len(counts), len(allViolations))
-		return
 	}
 
 	if *reportFlag {
@@ -986,94 +876,15 @@ func main() {
 		return
 	}
 
-	if *noBaselineFlag {
-		for _, v := range allViolations {
-			fmt.Fprintf(os.Stderr, "FAIL: %s:%d [%s] %s\n      %s\n", v.file, v.line, v.rule, v.message, v.snippet)
-		}
-		if len(allViolations) > 0 {
-			printSummaryReport(os.Stderr, len(scannedFiles), genSkipped, allViolations, counts, 20)
-			fmt.Fprintf(os.Stderr, "\ncheck-ui-composition (--no-baseline): 共发现 %d 条目、%d 处 UI/UX 组合规范违规。\n",
-				len(counts), len(allViolations))
-			os.Exit(1)
-		}
-		fmt.Printf("OK  check-ui-composition (--no-baseline): 已检查 %d 个 internal/ 手写生产 Go 文件（跳过 %d 个生成文件），全部 0 违规。\n",
-			len(scannedFiles), genSkipped)
-		return
+	for _, v := range allViolations {
+		fmt.Fprintf(os.Stderr, "FAIL: %s:%d [%s] %s\n      %s\n", v.file, v.line, v.rule, v.message, v.snippet)
 	}
-
-	// 默认模式：严格双向棘轮校验
-	baseline, err := loadBaseline(*baselineFlag)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL: 读取基线失败: %v\n", err)
+	if len(allViolations) > 0 {
+		printSummaryReport(os.Stderr, len(scannedFiles), genSkipped, allViolations, counts, 20)
+		fmt.Fprintf(os.Stderr, "\ncheck-ui-composition: 共发现 %d 条目、%d 处 UI/UX 组合规范违规。\n",
+			len(counts), len(allViolations))
 		os.Exit(1)
 	}
-
-	newOrGrown := 0
-	staleOrLower := 0
-
-	for _, k := range sortedKeys(counts) {
-		actual := counts[k]
-		baseCap, inBase := baseline[k]
-		if !inBase {
-			newOrGrown++
-			fmt.Fprintf(os.Stderr, "FAIL: [%s] %s 新增 %d 处未入基线违规（请改用设计系统原语，严禁新增违规）：\n",
-				k.rule, k.file, actual)
-			for _, v := range keyViolations[k] {
-				fmt.Fprintf(os.Stderr, "  - %s:%d [%s] %s\n    %s\n", v.file, v.line, v.rule, v.message, v.snippet)
-			}
-			continue
-		}
-		if actual > baseCap {
-			newOrGrown++
-			fmt.Fprintf(os.Stderr, "FAIL: [%s] %s 违反 UI 组合棘轮基线（实际 %d > 基线 %d，严禁膨胀）：\n",
-				k.rule, k.file, actual, baseCap)
-			for _, v := range keyViolations[k] {
-				fmt.Fprintf(os.Stderr, "  - %s:%d [%s] %s\n    %s\n", v.file, v.line, v.rule, v.message, v.snippet)
-			}
-		}
-	}
-
-	for _, k := range sortedKeys(baseline) {
-		baseCap := baseline[k]
-		actual := counts[k]
-		if actual == 0 {
-			staleOrLower++
-			if !scannedFiles[k.file] {
-				fmt.Fprintf(os.Stderr, "FAIL: [%s] %s 已不存在或非手写生产文件（原基线 %d），请从基线删除该条目或运行 --update-baseline\n",
-					k.rule, k.file, baseCap)
-			} else {
-				fmt.Fprintf(os.Stderr, "FAIL: [%s] %s 违规已清零（实际 0 < 基线 %d），双向棘轮要求立即从基线删除该条目或运行 --update-baseline\n",
-					k.rule, k.file, baseCap)
-			}
-			continue
-		}
-		if actual < baseCap {
-			staleOrLower++
-			fmt.Fprintf(os.Stderr, "FAIL: [%s] %s 违规已下降（实际 %d < 基线 %d），双向棘轮要求立即下调基线计数或运行 --update-baseline\n",
-				k.rule, k.file, actual, baseCap)
-		}
-	}
-
-	if newOrGrown > 0 || staleOrLower > 0 {
-		fmt.Fprintf(os.Stderr, "check-ui-composition: 未通过（新增/超限条目 %d 条，已下降/已清零/过期基线条目 %d 条；请修复违规或运行 bash scripts/ci/check-ui-composition.sh --update-baseline 收紧棘轮）。\n",
-			newOrGrown, staleOrLower)
-		os.Exit(1)
-	}
-
-	ruleSummary := make([]string, 0, len(allRules))
-	for _, r := range allRules {
-		rCalls := 0
-		for k, n := range counts {
-			if k.rule == r {
-				rCalls += n
-			}
-		}
-		ruleSummary = append(ruleSummary, fmt.Sprintf("%s=%d", r, rCalls))
-	}
-	genNote := ""
-	if genSkipped > 0 {
-		genNote = fmt.Sprintf("，跳过 %d 个标准生成文件", genSkipped)
-	}
-	fmt.Printf("OK  check-ui-composition: 已检查 %d 个 internal/ 手写生产 Go 文件%s（U1–U7 双向棘轮精确匹配：基线 %d 条目 / %d 处，%s）。\n",
-		len(scannedFiles), genNote, len(counts), len(allViolations), strings.Join(ruleSummary, " "))
+	fmt.Printf("OK  check-ui-composition: 已检查 %d 个 internal/ 手写生产 Go 文件（跳过 %d 个生成文件），全部 0 违规。\n",
+		len(scannedFiles), genSkipped)
 }

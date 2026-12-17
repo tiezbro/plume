@@ -369,9 +369,3 @@ func (a *view) mediaThumbBitmapState(relPath string, maxSide int) (bmp *ui.Bitma
 	}
 	return nil, true
 }
-
-// mediaBitmap 读取并缓存 session-media/ 里的位图，未加载完成时返回 nil 并在后台触发解码。
-func (a *view) mediaBitmap(relPath string) *ui.Bitmap {
-	bmp, _ := a.mediaBitmapState(relPath)
-	return bmp
-}

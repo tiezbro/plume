@@ -45,7 +45,7 @@ func buildEffectTabsBar(c *ui.Context, m locales.Messages, st *State) {
 	ui.Row().Key("stream-effect-tabs").Role(ui.RoleRadioGroup).Label(m.SettingsStreamingTitle()).Style(
 		s.Width(s.Fill), s.Height(36), s.Padding(3), s.Gap(3), s.Radius(10),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg := s.RGBA(15, 23, 42, 0.045).Mix(s.RGBA(255, 255, 255, 0.06), cur.DarkMix)
+			bg := cur.Ink.Alpha(theme.Lerp(0.045, 0.06, cur.DarkMix))
 			return s.Background(bg)
 		}),
 	).Children(func() {
@@ -69,10 +69,10 @@ func buildEffectTabsBar(c *ui.Context, m locales.Messages, st *State) {
 					s.Dynamic(func() s.Attr {
 						cur := r.Get()
 						if isSel() {
-							activeBg := s.RGB(255, 255, 255).Mix(s.RGBA(255, 255, 255, 0.14), cur.DarkMix)
+							activeBg := cur.SettingsNavActive.Mix(cur.Elevated, cur.DarkMix)
 							return s.Of(s.Background(activeBg), theme.PillShadowAttr(cur.DarkMix))
 						}
-						hoverBg := s.RGBA(15, 23, 42, 0.04).Mix(s.RGBA(255, 255, 255, 0.06), cur.DarkMix)
+						hoverBg := cur.Ink.Alpha(theme.Lerp(0.04, 0.06, cur.DarkMix))
 						return s.Of(
 							s.Background(s.RGBA(0, 0, 0, 0)),
 							s.Hover(s.Background(hoverBg)),
@@ -178,13 +178,11 @@ func buildTuningActionButton(key, text string, icon *ui.SVG, ariaLabel string, o
 		PressScale:   0.97,
 		ExtraStyle: []s.Attr{
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg := s.RGB(246, 247, 250).Mix(s.RGBA(255, 255, 255, 0.08), cur.DarkMix)
-				hoverBg := s.RGB(238, 240, 245).Mix(s.RGBA(255, 255, 255, 0.14), cur.DarkMix)
-				bd := s.RGBA(15, 23, 42, 0.08).Mix(s.RGBA(255, 255, 255, 0.12), cur.DarkMix)
+				bg := cur.SettingsBg.Mix(cur.CardHover, cur.DarkMix)
 				return s.Of(
 					s.Background(bg),
-					s.BorderWidth(1), s.BorderColor(bd),
-					s.Hover(s.Background(hoverBg)),
+					s.BorderWidth(1), s.BorderColor(cur.SettingsBorder),
+					s.Hover(s.Background(cur.CardHover)),
 				)
 			}),
 		},

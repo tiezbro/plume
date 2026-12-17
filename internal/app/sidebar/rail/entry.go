@@ -376,19 +376,9 @@ func BuildSidebarResizer(a *state.App, winW, sidebarW, maxSidebarW, openProgress
 	return newView(a, nil).buildSidebarResizer(winW, sidebarW, maxSidebarW, openProgress, topInset, widthSig, activeSig)
 }
 
-// BuildTopToolbar 渲染 macOS 红绿灯右侧浮动顶栏导航控制区。
-func BuildTopToolbar(a *state.App, h *Host, left, topBarH float32) {
-	newView(a, h).buildTopToolbar(left, topBarH)
-}
-
 // BuildTopToolbarForPage 渲染支持隐藏侧栏开关与挂接 PageToolbar 扩展槽的 macOS 浮动顶栏导航控制区。
 func BuildTopToolbarForPage(a *state.App, h *Host, left, topBarH float32, showSidebarToggle bool, pageToolbar func()) {
 	newView(a, h).buildTopToolbarForPage(left, topBarH, showSidebarToggle, pageToolbar)
-}
-
-// BuildTopToolbarControls 渲染跨平台顶带左端并排的侧栏/历史/搜索导航控制区。
-func BuildTopToolbarControls(a *state.App, h *Host) {
-	newView(a, h).buildTopToolbarControls()
 }
 
 // BuildTopToolbarControlsForPage 渲染支持隐藏侧栏开关与挂接 PageToolbar 扩展槽的顶栏导航控制区。
@@ -453,18 +443,10 @@ func (a *view) activePageSidebarID() string {
 	return ""
 }
 
-func (a *view) buildTopToolbar(left, topBarH float32) {
-	a.buildTopToolbarForPage(left, topBarH, true, nil)
-}
-
 func (a *view) buildTopToolbarForPage(left, topBarH float32, showSidebarToggle bool, pageToolbar func()) {
 	ui.Row().Key("top-toolbar").Style(
 		s.Position(s.Absolute), s.Left(left), s.Top((topBarH-28)/2), s.Height(28), s.ZIndex(30), s.Align(s.Center), s.Gap(2),
 	).Children(func() { a.buildTopToolbarControlsForPage(showSidebarToggle, pageToolbar) })
-}
-
-func (a *view) buildTopToolbarControls() {
-	a.buildTopToolbarControlsForPage(true, nil)
 }
 
 func (a *view) buildTopToolbarControlsForPage(showSidebarToggle bool, pageToolbar func()) {

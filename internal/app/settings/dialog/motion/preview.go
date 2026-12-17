@@ -98,7 +98,7 @@ func buildPreviewStage(m locales.Messages, st *State) {
 				ui.Row().Key("motion-preview-reduced-note").Style(
 					s.Width(s.Fill), s.Padding(6, 10), s.Radius(8), s.Gap(6), s.Align(s.Center),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						bg := s.RGBA(15, 23, 42, 0.045).Mix(s.RGBA(255, 255, 255, 0.08), cur.DarkMix)
+						bg := cur.Ink.Alpha(theme.Lerp(0.045, 0.08, cur.DarkMix))
 						return s.Background(bg)
 					}),
 				).Children(func() {
@@ -146,9 +146,8 @@ func buildPreviewWorkspaceCard(
 			}
 		}),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			cardBg := s.RGB(255, 255, 255).Mix(cur.Shell.Mix(cur.Card, 0.45), cur.DarkMix)
-			bd := s.RGBA(15, 23, 42, 0.065).Mix(cur.LineSoft, cur.DarkMix)
-			return s.Of(s.Background(cardBg), s.BorderColor(bd), theme.CardShadowAttr(cur.DarkMix))
+			cardBg := cur.Shell.Mix(cur.Card, 0.45*cur.DarkMix)
+			return s.Of(s.Background(cardBg), s.BorderColor(cur.SettingsCardBorder), theme.CardShadowAttr(cur.DarkMix))
 		}),
 	)
 
@@ -182,9 +181,7 @@ func buildPreviewSidebar(m locales.Messages, st *State, r ui.Reader[theme.Palett
 		s.Width(sideW), s.Height(s.Fill), s.NoShrink(true),
 		s.Padding(10, 8), s.Gap(2), s.BorderWidth(0, 1, 0, 0),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg := s.RGB(248, 249, 251).Mix(cur.Sidebar, cur.DarkMix)
-			bd := s.RGBA(15, 23, 42, 0.06).Mix(cur.LineSoft, cur.DarkMix)
-			return s.Of(s.Background(bg), s.BorderColor(bd))
+			return s.Of(s.Background(cur.Sidebar), s.BorderColor(cur.SettingsCardBorder))
 		}),
 	).Children(func() {
 		buildPreviewGroupLabel(r, m.SettingsMotionPreviewSettingsGroup())
@@ -277,9 +274,7 @@ func buildPreviewTopNavCompact(m locales.Messages, st *State, r ui.Reader[theme.
 	ui.Column().Key("motion-preview-top-nav").Style(
 		s.Width(s.Fill), s.Padding(8, 10, 6, 10), s.Gap(4), s.BorderWidth(0, 0, 1, 0),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg := s.RGB(248, 249, 251).Mix(cur.Sidebar, cur.DarkMix)
-			bd := s.RGBA(15, 23, 42, 0.06).Mix(cur.LineSoft, cur.DarkMix)
-			return s.Of(s.Background(bg), s.BorderColor(bd))
+			return s.Of(s.Background(cur.Sidebar), s.BorderColor(cur.SettingsCardBorder))
 		}),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
@@ -405,9 +400,7 @@ func buildPreviewMainPane(m locales.Messages, st *State, r ui.Reader[theme.Palet
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(11, 13), s.Gap(8),
 			s.Radius(10), s.BorderWidth(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg := s.RGB(249, 250, 252).Mix(cur.Card, cur.DarkMix)
-				bd := s.RGBA(15, 23, 42, 0.06).Mix(cur.LineSoft, cur.DarkMix)
-				return s.Of(s.Background(bg), s.BorderColor(bd))
+				return s.Of(s.Background(cur.Card), s.BorderColor(cur.SettingsCardBorder))
 			}),
 			contentReveal.Attr(),
 		)

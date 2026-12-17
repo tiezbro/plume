@@ -21,17 +21,16 @@ import (
 )
 
 type view struct {
-	getRT            func() *state.Runtime
-	signals          *kit.UISignals
-	prefs            *state.Preferences
-	composer         *state.ComposerUIState
-	agentRuntime     *state.AgentRuntimeState
-	hostBridge       *state.HostBridgeState
-	sessionWindows   func() map[string]*state.SessionPopoutWindow
-	chatSplit        *state.ChatSplitState
-	gateway          *magpie.Gateway
-	discardDraftView func(func(*state.SessionView)) bool
-	host             *Host
+	getRT          func() *state.Runtime
+	signals        *kit.UISignals
+	prefs          *state.Preferences
+	composer       *state.ComposerUIState
+	agentRuntime   *state.AgentRuntimeState
+	hostBridge     *state.HostBridgeState
+	sessionWindows func() map[string]*state.SessionPopoutWindow
+	chatSplit      *state.ChatSplitState
+	gateway        *magpie.Gateway
+	host           *Host
 
 	dataDir                  func() string
 	currentID                func() string
@@ -47,7 +46,6 @@ type view struct {
 	visiblePanes             func() []*pane.ChatPane
 	isActivePane             func(*pane.ChatPane) bool
 	viewForPane              func(*pane.ChatPane) *state.SessionView
-	currentView              func() *state.SessionView
 	mainWindow               func() *state.WindowScope
 	currentWindow            func() *state.WindowScope
 	windowForPane            func(*pane.ChatPane) *state.WindowScope
@@ -92,17 +90,16 @@ func newView(a *state.App, h *Host) *view {
 		return &view{host: host}
 	}
 	return &view{
-		getRT:            func() *state.Runtime { return a.RT },
-		signals:          &a.Signals,
-		prefs:            &a.Prefs,
-		composer:         &a.Composer,
-		agentRuntime:     &a.AgentRuntime,
-		hostBridge:       &a.Host,
-		sessionWindows:   func() map[string]*state.SessionPopoutWindow { return a.SessionWindows },
-		chatSplit:        &a.ChatSplit,
-		gateway:          &a.Gateway,
-		discardDraftView: a.DiscardDraftView,
-		host:             host,
+		getRT:          func() *state.Runtime { return a.RT },
+		signals:        &a.Signals,
+		prefs:          &a.Prefs,
+		composer:       &a.Composer,
+		agentRuntime:   &a.AgentRuntime,
+		hostBridge:     &a.Host,
+		sessionWindows: func() map[string]*state.SessionPopoutWindow { return a.SessionWindows },
+		chatSplit:      &a.ChatSplit,
+		gateway:        &a.Gateway,
+		host:           host,
 
 		dataDir:                  func() string { return a.DataDir },
 		currentID:                func() string { return a.CurrentID },
@@ -118,7 +115,6 @@ func newView(a *state.App, h *Host) *view {
 		visiblePanes:             a.VisiblePanes,
 		isActivePane:             a.IsActivePane,
 		viewForPane:              a.ViewForPane,
-		currentView:              a.CurrentView,
 		mainWindow:               a.MainWindow,
 		currentWindow:            a.CurrentWindow,
 		windowForPane:            a.WindowForPane,

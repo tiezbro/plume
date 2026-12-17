@@ -12,45 +12,28 @@ import (
 	"plume/internal/infra/locales"
 )
 
-func (a *view) executeSessionWindowClear(sw *state.SessionPopoutWindow, rest string, setText func(string)) bool {
-	if strings.TrimSpace(rest) != "" {
-		a.pushSessionWindowToast(sw, ui.Toast{Title: locales.CmdNoArgs(), Type: "warning"})
-		return false
+func (a *view) executeSessionWindowCommand(sw *state.SessionPopoutWindow, action commands.BuiltinAction, rest string, setText func(string)) {
+	if problem := sw.EnsurePane().EnsureComposer().LocalCommandError(action, rest); problem != nil {
+		a.enqueueSessionWindowToast(sw, *problem)
+		return
 	}
-	a.clearSessionWindowInput(sw, setText)
-	a.host.ApplySessionProjectForClear(sw.SessionID)
-	a.resetDraftModelSelection()
-	a.discardDraftView(a.host.DisposeSessionView)
-	a.syncKeepAwake()
-	if a.currentID() == "" {
-		a.host.ShowSession("")
-		a.host.OnWorkspaceChanged()
+	if action == commands.ActionManage {
+		a.clearSessionWindowText(sw, setText)
+		a.host.OpenCommandsSettings()
 	} else {
-		a.host.OpenSession("")
+		a.clearSessionWindowInput(sw, setText)
+		a.host.ApplySessionProjectForClear(sw.SessionID)
+		a.resetDraftModelSelection()
+		a.host.DiscardDraft()
+		a.syncKeepAwake()
+		if a.currentID() == "" {
+			a.host.ShowSession("")
+			a.host.OnWorkspaceChanged()
+		} else {
+			a.host.OpenSession("")
+		}
 	}
-	if a.rt.HasDispatch() {
-		a.rt.Dispatch(func() {})
-	}
-	if a.appHost.FocusMainWindow != nil {
-		a.appHost.FocusMainWindow()
-	}
-	return true
-}
-
-func (a *view) executeSessionWindowManage(sw *state.SessionPopoutWindow, rest string, setText func(string)) bool {
-	if strings.TrimSpace(rest) != "" {
-		a.pushSessionWindowToast(sw, ui.Toast{Title: locales.CmdNoArgs(), Type: "error"})
-		return false
-	}
-	a.clearSessionWindowInput(sw, setText)
-	a.host.OpenCommandsSettings()
-	if a.rt.HasDispatch() {
-		a.rt.Dispatch(func() {})
-	}
-	if a.appHost.FocusMainWindow != nil {
-		a.appHost.FocusMainWindow()
-	}
-	return true
+	a.notifyAndFocusMainWindow()
 }
 
 func (a *view) executeSessionWindowCompact(sw *state.SessionPopoutWindow, note string, setText func(string)) {
@@ -60,30 +43,11 @@ func (a *view) executeSessionWindowCompact(sw *state.SessionPopoutWindow, note s
 	a.host.ExecuteCompactForSession(sw.SessionID, note, func() {
 		a.clearSessionWindowInput(sw, setText)
 	}, func(t ui.Toast) {
-		a.pushSessionWindowToast(sw, t)
+		a.enqueueSessionWindowToast(sw, t)
 	})
 	if sw.Win != nil {
 		sw.Win.Update(func() {})
 	}
-}
-
-func (a *view) executeSessionWindowPlan(sw *state.SessionPopoutWindow, rest string, later bool, setText func(string)) {
-	if sw == nil || sw.SessionID == "" {
-		return
-	}
-	task := strings.TrimSpace(rest)
-	if task == "" {
-		if a.host.TogglePlanModeFor != nil {
-			a.host.TogglePlanModeFor(sw.SessionID)
-		}
-		a.clearSessionWindowInput(sw, setText)
-		return
-	}
-	a.agentRuntime.Workflow.EnsureInit()
-	if !a.agentRuntime.Workflow.PlanModeBySess[sw.SessionID] && a.host.TogglePlanModeFor != nil {
-		a.host.TogglePlanModeFor(sw.SessionID)
-	}
-	a.submitSessionWindowComposer(sw, task, later, setText)
 }
 
 func (a *view) submitPopoutComposer(sessionID, raw string, later bool, setText func(string)) {
@@ -98,7 +62,7 @@ func (a *view) submitPopoutComposer(sessionID, raw string, later bool, setText f
 
 // submitSessionWindowComposer 处理独立会话窗发送：内置 /clear、/commands、/compact、/plan 与 @compact 免模型校验，支持附件/引文、自定义命令异步展开与 steer/排队。
 func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw string, later bool, setText func(string)) {
-	if sw == nil || sw.SessionID == "" {
+	if sw == nil || sw.Closing || sw.SessionID == "" {
 		return
 	}
 	cp := sw.EnsurePane()
@@ -110,16 +74,20 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 	if inv, ok := commands.ParseInvocation(trimmed); ok && inv.Trigger == '/' {
 		switch inv.Name {
 		case "clear":
-			a.executeSessionWindowClear(sw, inv.Rest, setText)
+			a.executeSessionWindowCommand(sw, commands.ActionClear, inv.Rest, setText)
 			return
 		case "commands":
-			a.executeSessionWindowManage(sw, inv.Rest, setText)
+			a.executeSessionWindowCommand(sw, commands.ActionManage, inv.Rest, setText)
 			return
 		case "compact":
 			a.executeSessionWindowCompact(sw, inv.Rest, setText)
 			return
 		case "plan":
-			a.executeSessionWindowPlan(sw, inv.Rest, later, setText)
+			a.host.ExecuteSlashPlanFor(sw.SessionID, inv.Rest, func() {
+				a.clearSessionWindowInput(sw, setText)
+			}, func(task string) {
+				a.submitSessionWindowComposer(sw, task, later, setText)
+			})
 			return
 		default:
 			if a.host.ExecutePluginSlashCommand != nil && a.host.ExecutePluginSlashCommand(sw.SessionID, inv.Name, inv.Rest) {
@@ -132,7 +100,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 		a.executeSessionWindowCompact(sw, note, setText)
 		return
 	}
-	if sw.Expanding {
+	if sw.Expanding || draft.HasLoadingAttachments() {
 		return
 	}
 	view := a.viewByID(sw.SessionID)
@@ -140,10 +108,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 		return
 	}
 	if view.Compacting {
-		a.pushSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
-		if sw.Win != nil {
-			sw.Win.Update(func() {})
-		}
+		a.enqueueSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
 		return
 	}
 	if _, ok := a.host.ModelForSession(sw.SessionID); !ok || (a.rt == nil || a.rt.Agent == nil) {
@@ -172,7 +137,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 			return
 		}
 		if errMsg != "" {
-			a.pushSessionWindowToast(sw, ui.Toast{Title: errMsg, Type: "error"})
+			a.enqueueSessionWindowToast(sw, ui.Toast{Title: errMsg, Type: "error"})
 			return
 		}
 		pendingChanged := draft.PendingDraftSet && (!initialPendingSet || draft.PendingDraft != initialPending)
@@ -184,10 +149,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 			return
 		}
 		if v.Compacting {
-			a.pushSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
-			if sw.Win != nil {
-				sw.Win.Update(func() {})
-			}
+			a.enqueueSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
 			return
 		}
 		if _, ok := a.host.ModelForSession(sw.SessionID); !ok {
@@ -205,7 +167,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 	}
 	sw.Expanding = false
 	if syncErr != "" {
-		a.pushSessionWindowToast(sw, ui.Toast{Title: syncErr, Type: "error"})
+		a.enqueueSessionWindowToast(sw, ui.Toast{Title: syncErr, Type: "error"})
 		return
 	}
 	if a.host.SendMessageToViewWithDelivery(view, false, syncText, atts, qs, syncDeliver, later) {

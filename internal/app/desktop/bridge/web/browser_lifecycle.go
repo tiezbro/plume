@@ -176,9 +176,6 @@ func (m *BrowserManager) OnSessionDeleted(sessionID string) {
 	if m.svc != nil {
 		m.svc.RevokeLocalHTMLBySession(sid)
 	}
-	if ptr := m.onSessionRevoke.Load(); ptr != nil && *ptr != nil {
-		(*ptr)(sid)
-	}
 	closeBrowserHandles(toClose)
 	m.notifyChange()
 }
@@ -207,9 +204,6 @@ func (m *BrowserManager) CloseAll() {
 	})
 	if m.svc != nil {
 		m.svc.RevokeAllLocalHTML()
-	}
-	if ptr := m.onAllRevoke.Load(); ptr != nil && *ptr != nil {
-		(*ptr)()
 	}
 	closeBrowserHandles(toClose)
 }

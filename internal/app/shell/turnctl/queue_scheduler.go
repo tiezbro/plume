@@ -135,18 +135,25 @@ func (t *Controller) sendFromComposerCore(text string, later bool, setText func(
 	if inv, ok := commands.ParseInvocation(strings.TrimSpace(text)); ok && inv.Trigger == '/' {
 		switch inv.Name {
 		case "clear":
-			chatcomposer.ExecuteBuiltinClear(a, t.ChatComposer, inv.Rest, setText)
+			if !chatcomposer.ExecuteBuiltinClear(a, t.ChatComposer, inv.Rest, setText) {
+				a.ActivePane().EnsureComposer().ComposerFlightPending = false
+				return composerSubmitRejected
+			}
 			return composerSubmitAccepted
 		case "commands":
-			chatcomposer.ExecuteBuiltinManage(a, t.ChatComposer, inv.Rest, setText)
+			if !chatcomposer.ExecuteBuiltinManage(a, t.ChatComposer, inv.Rest, setText) {
+				a.ActivePane().EnsureComposer().ComposerFlightPending = false
+				return composerSubmitRejected
+			}
 			return composerSubmitAccepted
 		case "compact":
 			t.ExecuteBuiltinCompact(inv.Rest, setText)
 			return composerSubmitAccepted
 		case "plan":
-			outcome := composerSubmitAccepted
-			turnhost.ExecuteSlashPlan(a, inv.Rest, setText, func(fn func(string)) {
-				chatcomposer.ClearComposerDraft(a, t.ChatComposer, fn)
+			outcome := composerSubmitRejected
+			turnhost.ExecuteSlashPlanFor(a, a.CurrentID, inv.Rest, func() {
+				chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
+				outcome = composerSubmitAccepted
 			}, func(task string) {
 				outcome = t.sendFromComposerCore(task, later, setText, onAccepted)
 			})

@@ -29,16 +29,6 @@ func (c ConnectorItem) ToolCount() int {
 	return len(c.Status.Tools)
 }
 
-// ReadOnlyManaged 报告该连接器是否由外部资源库或插件只读托管（禁止直接删除或改写命令行/URL）。
-func (c ConnectorItem) ReadOnlyManaged() bool {
-	return c.Config.ManagedBy == mcp.ManagedByExternal || c.Config.ManagedBy == mcp.ManagedByPlugin
-}
-
-// IsExternalManaged 报告该连接器是否由外部资源库（如 Magpie）完全只读托管。
-func (c ConnectorItem) IsExternalManaged() bool {
-	return c.Config.ManagedBy == mcp.ManagedByExternal
-}
-
 // IsPluginManaged 报告该连接器是否由插件 .mcp.json 声明托管。
 func (c ConnectorItem) IsPluginManaged() bool {
 	return c.Config.ManagedBy == mcp.ManagedByPlugin

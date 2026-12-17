@@ -64,40 +64,6 @@ func (a *view) themeForKind(p theme.Palette, kind OptionKind) *markdown.Theme {
 	}
 }
 
-func (a *view) inferOptsContext(opts *markdown.Options) (OptionKind, string, string, bool) {
-	switch opts {
-	case &a.composer.Md:
-		return KindReply, a.activeSessionID(), "", false
-	case &a.composer.BubbleMD:
-		return KindBubble, a.activeSessionID(), "", false
-	case &a.composer.ThinkingMD:
-		return KindThinking, a.activeSessionID(), "", false
-	}
-	for _, cp := range []*state.ChatPane{a.composer.Panes.Primary, a.composer.Panes.Secondary} {
-		if cp == nil {
-			continue
-		}
-		switch opts {
-		case &cp.Composer.Md:
-			return KindReply, cp.SessionID, cp.ID, cp.IsChild()
-		case &cp.Composer.BubbleMD:
-			return KindBubble, cp.SessionID, cp.ID, cp.IsChild()
-		case &cp.Composer.ThinkingMD:
-			return KindThinking, cp.SessionID, cp.ID, cp.IsChild()
-		}
-	}
-	return KindBubble, a.activeSessionID(), "", false
-}
-
-// configureMarkdownOptions 为单屏/激活窗格调用装配独立不可变回调绑定，杜绝跨消息串号。
-func (a *view) configureMarkdownOptions(opts *markdown.Options, cwd string, msgID int) {
-	if opts == nil {
-		return
-	}
-	kind, sessionID, paneID, childMode := a.inferOptsContext(opts)
-	a.bindMarkdownOptions(opts, cwd, sessionID, paneID, childMode, msgID, kind)
-}
-
 func (a *view) sharedImageCacheFor(target *state.ChatPane, kind OptionKind) *markdown.Options {
 	if target == nil {
 		target = a.primaryPane()
@@ -143,22 +109,6 @@ func (a *view) optionsForPane(target *state.ChatPane, p theme.Palette, cwd strin
 	return opts
 }
 
-// configureMarkdownOptionsForPane 将指定 ChatPane 的会话与窗格上下文按值绑定到给定 opts。
-func (a *view) configureMarkdownOptionsForPane(target *state.ChatPane, opts *markdown.Options, cwd string, msgID int, kind OptionKind) {
-	if target == nil {
-		target = a.activePane()
-	}
-	if opts == nil {
-		a.optionsForPane(target, theme.Peek(), cwd, msgID, kind)
-		return
-	}
-	sessionID, paneID, childMode := a.activeSessionID(), "", false
-	if target != nil {
-		sessionID, paneID, childMode = target.SessionID, target.ID, target.IsChild()
-	}
-	a.bindMarkdownOptions(opts, cwd, sessionID, paneID, childMode, msgID, kind)
-}
-
 // optionsForSession 按显式 (cwd, sessionID, msgID, kind) 分配完全独立的 *markdown.Options 与回调绑定，
 // 保证同帧交替渲染多会话时各回调目标 100% 隔离、永不串位。
 func (a *view) optionsForSession(p theme.Palette, cwd, sessionID string, msgID int, kind OptionKind) *markdown.Options {
@@ -171,14 +121,6 @@ func (a *view) optionsForSession(p theme.Palette, cwd, sessionID string, msgID i
 	opts.ShareImageCache(a.sharedImageCacheFor(nil, kind))
 	a.bindMarkdownOptions(opts, cwd, sessionID, "", false, msgID, kind)
 	return opts
-}
-
-// configureMarkdownOptionsForSession 使用独立绑定上下文把显式 (cwd, sessionID, msgID, kind) 装配到指定 opts。
-func (a *view) configureMarkdownOptionsForSession(opts *markdown.Options, cwd, sessionID string, msgID int, kind OptionKind) {
-	if opts == nil {
-		return
-	}
-	a.bindMarkdownOptions(opts, cwd, sessionID, "", false, msgID, kind)
 }
 
 func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneID string, childMode bool, msgID int, kind OptionKind) {

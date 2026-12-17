@@ -157,10 +157,6 @@ func newView(a *state.App, h *Host) *view {
 	}
 }
 
-func BuildApprovalBanner(a *state.App, h *Host) {
-	newView(a, h).buildApprovalBannerFor(a.ActivePane())
-}
-
 // BuildApprovalBannerFor 为指定 ChatPane 渲染会话隔离的审批/问答横幅与非可见会话提示条。
 func BuildApprovalBannerFor(a *state.App, h *Host, cp *state.ChatPane) {
 	newView(a, h).buildApprovalBannerFor(cp)
@@ -170,9 +166,6 @@ func BuildApprovalBannerFor(a *state.App, h *Host, cp *state.ChatPane) {
 func BuildNonChatApprovalBanner(a *state.App, h *Host) {
 	newView(a, h).buildNonChatApprovalBanner()
 }
-func BuildPlanApprovalCard(a *state.App, h *Host, pa *state.PendingApproval, extraCount int) {
-	BuildPlanApprovalCardFor(a, h, a.ActivePane(), pa, extraCount)
-}
 
 // BuildPlanApprovalCardFor 在指定 ChatPane 的消息流末尾渲染带焦点门控与分屏宽度自适应的计划审批卡。
 func BuildPlanApprovalCardFor(a *state.App, h *Host, cp *state.ChatPane, pa *state.PendingApproval, extraCount int) {
@@ -181,9 +174,6 @@ func BuildPlanApprovalCardFor(a *state.App, h *Host, cp *state.ChatPane, pa *sta
 		return
 	}
 	v.buildPlanApprovalCardFor(cp, pa, readExtra, true)
-}
-func PendingPlanApprovalForSession(a *state.App, sessionID string) (*state.PendingApproval, int) {
-	return newView(a, nil).pendingPlanApprovalForSession(sessionID)
 }
 
 // BuildFullAccessConfirmDialog 在主窗口挂载「开启完全访问」确认弹窗（委托至 BuildFullAccessConfirmDialogFor）。
@@ -204,9 +194,6 @@ func BuildPermissionMenu(a *state.App, h *Host) {
 // BuildPermissionMenuFor 为指定窗口与持久窗格作用域挂载独立权限模式下拉菜单，确保分屏与副窗互不串扰。
 func BuildPermissionMenuFor(a *state.App, h *Host, win *state.WindowScope, ps *state.PaneScope) {
 	newView(a, h).buildPermissionMenuFor(win, ps)
-}
-func BuildPermissionTrigger(a *state.App, h *Host, iconOnly bool) {
-	newView(a, h).buildPermissionTriggerFor(iconOnly, a.ActivePane())
 }
 
 // BuildPermissionTriggerFor 为指定 ChatPane 渲染按会话工作区生效的权限模式切换触发器。
@@ -256,9 +243,6 @@ func EnqueueApproval(a *state.App, req agent.ApprovalRequest, respCh chan agent.
 }
 func HasPendingApprovalForCall(a *state.App, callID string) bool {
 	return newView(a, nil).hasPendingApprovalForCall(callID)
-}
-func HasPendingApprovalForCurrent(a *state.App) bool {
-	return newView(a, nil).hasPendingApprovalForCurrent()
 }
 func HasPendingApprovalForSession(a *state.App, sessionID string) bool {
 	return newView(a, nil).hasPendingApprovalForSession(sessionID)

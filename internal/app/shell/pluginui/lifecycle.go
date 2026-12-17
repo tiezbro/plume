@@ -329,7 +329,7 @@ func (m *Manager) Close() {
 			clear(m.st.nativeClearSeq)
 			clear(m.st.revokedInstanceGens)
 			clear(m.st.lastPanelMounts)
-			m.st.surfaceOverlays, m.st.surfaceOverlayGuards = map[string]surfaceOverlayState{}, map[string][]surfaceOverlayGuard{}
+			m.st.surfaceOverlays = map[string]surfaceOverlayState{}
 			clear(m.st.viewCache)
 		}
 		m.mu.Unlock()

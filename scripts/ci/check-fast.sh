@@ -93,16 +93,22 @@ while IFS= read -r f; do
 		scripts/ci/check-imports.sh|scripts/ci/lib/check_imports.py|scripts/ci/lib/test_imports.py)
 			imports_gate_touched=1
 			;;
+		scripts/ci/lib/run_ast_checker.sh)
+			concurrency_gate_touched=1
+			readability_gate_touched=1
+			ui_comp_gate_touched=1
+			backend_contracts_gate_touched=1
+			;;
 		scripts/ci/check-app-concurrency.sh|scripts/ci/lib/app_concurrency_ast.go.tmpl|scripts/ci/lib/test_app_concurrency.py)
 			concurrency_gate_touched=1
 			;;
-		scripts/ci/check-code-readability.sh|scripts/ci/lib/code_readability_ast.go.tmpl|scripts/ci/lib/test_code_readability.py|scripts/ci/code-readability-baseline.txt)
+		scripts/ci/check-code-readability.sh|scripts/ci/lib/code_readability_ast.go.tmpl|scripts/ci/lib/test_code_readability.py)
 			readability_gate_touched=1
 			;;
-		scripts/ci/check-ui-composition.sh|scripts/ci/lib/ui_composition_ast.go.tmpl|scripts/ci/lib/test_ui_composition.py|scripts/ci/ui-composition-baseline.txt)
+		scripts/ci/check-ui-composition.sh|scripts/ci/lib/ui_composition_ast.go.tmpl|scripts/ci/lib/test_ui_composition.py)
 			ui_comp_gate_touched=1
 			;;
-		scripts/ci/check-backend-contracts.sh|scripts/ci/lib/backend_contracts_ast.go.tmpl|scripts/ci/lib/test_backend_contracts.py|scripts/ci/backend-contracts-baseline.txt)
+		scripts/ci/check-backend-contracts.sh|scripts/ci/lib/backend_contracts_ast.go.tmpl|scripts/ci/lib/test_backend_contracts.py)
 			backend_contracts_gate_touched=1
 			;;
 		scripts/ci/check_builtin_views.py)

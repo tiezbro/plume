@@ -1,4 +1,4 @@
-// motion_scroll.go 提供统一滚动条样式、边缘渐隐遮罩、换句防闪保持与数字递增显示。
+// motion_scroll.go 透传滚动锚点、手势与两级吸顶原语，并提供换句防闪保持与数字递增显示。
 package anim
 
 import (
@@ -12,19 +12,9 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// PlumeScrollbarStyle 透传 layout.ScrollbarStyle。
-func PlumeScrollbarStyle(p theme.Palette) ui.ScrollbarStyle {
-	return layout.ScrollbarStyle(p)
-}
-
 // ApplyPlumeThemeContextWithFont 透传 theme.ApplyContextWithFont 同步窗口主题与字体。
 func ApplyPlumeThemeContextWithFont(p theme.Palette, uiFont string) {
 	theme.ApplyContextWithFont(p, uiFont)
-}
-
-// PlumeSubtleScrollbarStyle 透传 layout.SubtleScrollbarStyle。
-func PlumeSubtleScrollbarStyle(p theme.Palette, trackWidth float32) ui.ScrollbarStyle {
-	return layout.SubtleScrollbarStyle(p, trackWidth)
 }
 
 // ResizeScrollAnchor 透传 L2 原子层虚拟列表宽度拖拽重排阅读锚点锁定器。
@@ -60,11 +50,6 @@ func BindWindowScrollClaim(c *ui.Context) {
 	layout.BindWindowScrollClaim(c)
 }
 
-// PlumeScrollThumb 委托绘制统一竖向 Overlay 滚动滑块。
-func PlumeScrollThumb[V motion.Float32Value, H ui.BoolValue](key string, st *ui.ScrollState, viewH V, hostHovered H) {
-	layout.VerticalScrollThumb(key, st, viewH, hostHovered)
-}
-
 // PlumeEdgeFadeGradient 透传 layout.EdgeFadeGradient。
 func PlumeEdgeFadeGradient(base s.Color, angle float32) ui.LinearGradient {
 	return layout.EdgeFadeGradient(base, angle)
@@ -86,16 +71,6 @@ func NewTwoLevelStickyController(scroll *ui.ScrollState, revFn func() uint64) *T
 // ComputeTwoLevelSticky 透传 layout.ComputeTwoLevelSticky 计算两级透明吸顶布局与裁剪参数。
 func ComputeTwoLevelSticky(topY, scrollY, maxY float32, l1s, l2s []StickyBand) StickyLayout {
 	return layout.ComputeTwoLevelSticky(topY, scrollY, maxY, l1s, l2s)
-}
-
-// PaintVerticalEdgeFade 在可滚动容器上下边界绘制纯 GPU 8 段 ease-out 虚化渐隐条。
-func PaintVerticalEdgeFade[T, B ui.BoolValue](key string, bg s.Color, fadeH float32, showTop T, showBottom B) {
-	layout.VerticalEdgeFade(key, bg, fadeH, showTop, showBottom)
-}
-
-// PaintVerticalEdgeFadeDynamic 在可滚动容器上下边界绘制响应主题色与减弱动效的纯 GPU 渐隐条。
-func PaintVerticalEdgeFadeDynamic[T, B ui.BoolValue](key string, bg func() s.Color, fadeH float32, showTop T, showBottom B) {
-	layout.VerticalEdgeFadeDynamic(key, bg, fadeH, showTop, showBottom)
 }
 
 // PlumeHeldKey 对齐旧 Plume useHeldKey：短语变化后至少保持 hold（650ms）再切，避免连续快工具引起运行行/组标题频闪。

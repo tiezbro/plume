@@ -226,7 +226,7 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 		}
 		firstWinSync = false
 	})
-	a.watchPopoutPendingToasts(c, sw, &sw.PendingToasts, func() bool { return !sw.Closing })
+	a.mountPendingToastConsumer(c, sw, &sw.PendingToasts, func() bool { return !sw.Closing })
 
 	headerH, leftPad, rightPad := float32(32), float32(12), float32(12)
 	barReader := c.TitleBar()

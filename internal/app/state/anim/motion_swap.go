@@ -61,21 +61,8 @@ var (
 	}
 )
 
-// PlumeSwapContent 画一格会换句的内容：swapKey 变了才交叉淡入淡出（借助 MyGo 1.0 DynamicOn + Enter/Exit），
-// 同一 swapKey 里 contentW 变化只通过临界阻尼弹簧平滑过渡宽度，右侧溢出裁切期间自动叠加柔和渐隐条。
-func PlumeSwapContent[K ui.StringValue, W motion.Float32Value](
-	key string,
-	swapKey K,
-	contentW W,
-	boxH float32,
-	st SwapStyle,
-	reduced bool,
-	draw func(moving ui.Reader[bool]),
-) {
-	PlumeSwapContentOnBg(key, swapKey, contentW, boxH, st, reduced, nil, draw)
-}
-
-// PlumeSwapContentOnBg 与 PlumeSwapContent 相同，但允许显式指定所在容器表面色（如胶囊底色），避免增宽右缘渐隐误透出外层 Shell 颜色。
+// PlumeSwapContentOnBg 画一格会换句的内容：swapKey 变了才交叉淡入淡出，同一 swapKey 里 contentW 变化通过弹簧平滑过渡宽度，
+// 并允许显式指定所在容器表面色（如胶囊底色），避免增宽右缘渐隐误透出外层 Shell 颜色。
 func PlumeSwapContentOnBg[K ui.StringValue, W motion.Float32Value](
 	key string,
 	swapKey K,
@@ -315,12 +302,7 @@ func PlumeRollText[K, T ui.StringValue, BC, LC ColorValue](key string, rollKey K
 	plumeAnimatedText(key, rollKey, text, fontSize, baseCol, litCol, glide, SwapStyleRoll, reduced, nil)
 }
 
-// PlumeSwapTextContinuous 与 PlumeSwapText 相同，但采用并行微错位交叉切句（零 0% 空白死区帧），适用于星标后的流式运行状态词。
-func PlumeSwapTextContinuous[K, T ui.StringValue, BC, LC ColorValue](key string, swapKey K, text T, fontSize float32, baseCol BC, litCol LC, glide, reduced bool) {
-	plumeAnimatedText(key, swapKey, text, fontSize, baseCol, litCol, glide, SwapStyleContinuous, reduced, nil)
-}
-
-// PlumeSwapTextContinuousMax 与 PlumeSwapTextContinuous 相同，但受动态 maxW 上限钳制（<=0 表示不限宽），
+// PlumeSwapTextContinuousMax 采用并行微错位交叉切句（零 0% 空白死区帧）渲染流式运行状态词，并受动态 maxW 上限钳制（<=0 表示不限宽），
 // 用于严格单行容器中防止长短语撑爆右侧读数并保持流畅单行截断。
 func PlumeSwapTextContinuousMax[K, T ui.StringValue, BC, LC ColorValue](
 	key string, swapKey K, text T, fontSize float32,

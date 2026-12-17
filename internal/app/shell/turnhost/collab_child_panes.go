@@ -83,7 +83,7 @@ func collabChildOwnerMatches(pluginID, resolvedOwner string, hasTask bool, taskR
 }
 
 // CollabVerifyChildOwnership 在主线程先验证 childID 的真实父会话与来源插件归属，全部通过后才按存储结果补载摘要与视图。
-// 若 OnSessionCreated 尚未把新建子会话写入内存，则同步回查 SQLite Store 并在校验通过后经 InsertSessionSummary 与 EnsureSessionView 补齐，
+// 若 OnSessionCreated 尚未把新建子会话写入内存，则同步回查 SQLite Store 并在校验通过后经 EnsureSessionView 与 InsertSessionSummary 补齐，
 // 绝不在校验失败时写入状态，也绝不仅凭 TaskLedger 伪造数据库摘要。
 func CollabVerifyChildOwnership(a *state.App, v pluginsurface.View, childID string, allowRebind bool) bool {
 	cid := strings.TrimSpace(childID)
@@ -143,10 +143,11 @@ func CollabVerifyChildOwnership(a *state.App, v pluginsurface.View, childID stri
 		return false
 	}
 	if fromStore {
-		a.InsertSessionSummary(sum, 0)
+		// 先确认视图可用（非 PendingDeletes 或已释放）再写入摘要，避免校验失败时向 Sessions 残留孤儿摘要。
 		if view, _ := a.EnsureSessionView(sum.ID); view == nil {
 			return false
 		}
+		a.InsertSessionSummary(sum, 0)
 	}
 	return true
 }

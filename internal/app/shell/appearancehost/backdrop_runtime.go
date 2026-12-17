@@ -190,26 +190,6 @@ func ThumbnailBitmap(a *state.App, h *Host, fileName string) (bmp *ui.Bitmap, lo
 	return readyBmp, readyBmp == nil && rt.loading[entryKey]
 }
 
-// ApplyGlobalBackgroundFile 写入全局背景文件名、刷新缓存、持久化偏好并在后台按联合引用集清理孤儿旧图。
-func ApplyGlobalBackgroundFile(a *state.App, h *Host, fileName string) {
-	if a == nil || !background.IsValidFileName(fileName) {
-		return
-	}
-	if a.Prefs.ChatBackground == nil {
-		a.Prefs.ChatBackground = &state.ChatBackgroundPrefs{
-			Fit:      string(background.FitCover),
-			Strength: background.DefaultStrength,
-			Effect:   string(background.EffectNone),
-		}
-	}
-	a.Prefs.ChatBackground.File = fileName
-	ClearBackdropCache(h)
-	a.SavePreferences()
-	notifyPopout(h)
-	a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays, kit.DomainSettings)
-	PruneOrphanBackdrops(a)
-}
-
 // ClearGlobalBackground 清除全局背景图偏好并按联合引用集清理孤儿文件。
 func ClearGlobalBackground(a *state.App, h *Host) {
 	if a == nil {

@@ -133,14 +133,6 @@ func (t *Controller) applyQueueEdit(view *state.SessionView, next []session.Queu
 	return accepted
 }
 
-// PersistQueueItem 将队列项写入 SQLite 并在回流主线程时仅回填元数据，不整结构体覆盖；写败时按 QueueOpGen 回读权威快照自愈。
-func (t *Controller) PersistQueueItem(view *state.SessionView, item session.QueueItem, prependSteps int) {
-	if view == nil {
-		return
-	}
-	t.persistQueueItemWithGen(view, item, prependSteps, view.QueueOpGen)
-}
-
 func (t *Controller) persistQueueItemWithGen(view *state.SessionView, item session.QueueItem, prependSteps int, opGen uint64) bool {
 	a := t.App
 	if view == nil || a == nil {

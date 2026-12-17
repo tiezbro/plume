@@ -195,9 +195,9 @@ func (h *Host) EnsureServiceWithDriver(driver deskweb.PageDriver) *deskweb.Servi
 			})
 		},
 		OnBrowserChange: func() {
-			h.onBrowserPageMeta("", "")
+			h.NotifyBrowserPageMeta("", "")
 		},
-		OnBrowserPageMeta: h.onBrowserPageMeta,
+		OnBrowserPageMeta: h.NotifyBrowserPageMeta,
 		OnBrowserPopupLogin: func(sessionID, tabID string, res deskweb.PopupLoginResult) {
 			h.DispatchWebHostNativeEvent(webbrowser.PluginID, sessionID, webbrowser.PanelSlotID, "web_surface.popup_closed", map[string]any{
 				"sessionId":   sessionID,

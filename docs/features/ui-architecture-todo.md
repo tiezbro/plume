@@ -118,7 +118,7 @@
 
 | 入口 | 旧实现的实际结果 | 实施与验证 |
 | --- | --- | --- |
-| 直接发送、异步展开、自动出队 | 引擎卸载后仍派发，主窗或独立窗输入、附件或引文会丢失。 | `TestRemovedEngineKeepsComposerAndPendingQueue`、`TestAsyncExpansionKeepsInputWhenBoundEngineDisappears`、`TestSubmitSessionWindowComposerAsyncAbortsOnAttachmentOrQuoteChange` 验证目标、已编辑内容和待发队列。主窗、副窗、会话及轮次控制器四包三轮通过。 |
+| 直接发送、异步展开、自动出队 | 引擎卸载后仍派发，主窗或独立窗输入、附件或引文会丢失。 | `TestRemovedEngineKeepsComposerAndPendingQueue`、`TestAsyncExpansionKeepsInputWhenBoundEngineDisappears`（现由 `turnctl.TestAsyncComposerSendRechecksOrigin/引擎卸载` 覆盖）、`TestSubmitSessionWindowComposerAsyncAbortsOnAttachmentOrQuoteChange` 验证目标、已编辑内容和待发队列。主窗、副窗、会话及轮次控制器四包三轮通过。 |
 | 选择写入、旧轮收尾与重发 | SQLite 触发器仅拒绝新模型写入时，先收失败回包和先结束旧轮均导致历史剩 0 条、引擎重置 1 次并启动新轮。改选后过期请求也会重发。 | `TestModelResendWaitsForCommittedSelection` 验证三种次序。`TestFailedSelectionRestoresLastCommitAndKeepsOtherFields` 在首次成功后关闭存储，失败时恢复最近成功的模型及档位并保留新标题。`TestModelResendPreservesPayloadWhenTargetDisappearsAfterTruncate` 验证已截断后失去引擎时的队列落盘。首次修复误拦未绑定的旧会话，`TestComposerQueueOrderStoppedConsecutiveSteerAndResend` 连续失败三次。按稳定 ID 与绑定分别核对后，五包三轮通过。 |
 | 会话首轮、标题、撤回与列表刷新 | 新建的外部引擎会话只写了模型，`HarnessID` 为空。普通撤回和带文件预演的撤回、两种自动标题回包都覆盖了更新的字段。列表刷新读到旧模型和档位，晚到的刷新还会覆盖新列表。 | `TestNewSessionPersistsEngineWithFirstModel`、`TestRevertPreservesNewerSessionFields`、`TestLateAutoTitlePreservesNewerSessionFields` 验证首次落盘、部分字段合并及手动命名。`TestReloadSessions` 前缀用例覆盖选择未完成、已完成、倒序回包与增删变化。`sessionctl` 与 `sessionops` 三轮 72 项通过。 |
 | 应用关闭与插件停用 | 重复绑定后删除会话触发两次引擎清理，应用关闭后复用同一存储仍触发一次，旧扩展的工作区也被清理。 | `TestBindSessionSyncHasRuntimeLifetime`、`TestExtensionsStoreHookEndsWithRuntime`、`TestStoreLifecycleHooksCancelAndRelease`、`TestRuntimeCloseReleasesSubscriptionsExactlyOnce` 验证单次接线、独立订阅保留、并发关闭与注销释放。生命周期相关六包三轮 39 项通过。 |

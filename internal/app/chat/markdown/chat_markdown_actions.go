@@ -21,10 +21,6 @@ func activeUICtx(captured *ui.Context) *ui.Context {
 	return captured
 }
 
-func (a *view) openMarkdownFile(ref state.WorkspaceFileRef) {
-	a.openMarkdownFileFor(ref, false)
-}
-
 func (a *view) openMarkdownFileFor(ref state.WorkspaceFileRef, fromPopout bool) {
 	canon := workspace.Canonical(ref.AbsPath)
 	if workspace.IsSecretPath(canon) || workspace.IsDataDirPath(a.dataDir, canon) {

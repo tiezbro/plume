@@ -23,13 +23,6 @@ const (
 	previewEvictCaptureTimeout    = 2 * time.Second
 )
 
-type resizeDebounceState struct {
-	committedW float32
-	pendingW   float32
-	changedAt  time.Time
-	debouncing bool
-}
-
 type boundPreviewPage struct {
 	binding PageBinding
 	isCheck bool
@@ -55,8 +48,6 @@ type previewCardRuntime struct {
 	tweakValues       map[string]any
 	tweakDirty        bool
 	lastErr           string
-	chatResize        resizeDebounceState
-	panelResize       resizeDebounceState
 }
 
 func (rt *previewCardRuntime) slot(isPanel bool) *previewSlot {

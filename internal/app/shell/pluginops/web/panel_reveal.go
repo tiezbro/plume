@@ -35,10 +35,6 @@ func (h *Host) CleanupPanelTab(tabID int, kind string) {
 
 // NotifyBrowserPageMeta 刷新浏览器局部视图，并仅在标题真实变化且命中可见主面板/同会话副窗时通知 DomainPanel。
 func (h *Host) NotifyBrowserPageMeta(sessionID, tabID string) {
-	h.onBrowserPageMeta(sessionID, tabID)
-}
-
-func (h *Host) onBrowserPageMeta(sessionID, tabID string) {
 	if h == nil {
 		return
 	}

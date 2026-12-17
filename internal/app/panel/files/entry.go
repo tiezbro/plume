@@ -270,11 +270,6 @@ func OpenFilesPanelFor(a *state.App, h *Host, cwd string, extra []string) {
 	newView(a, h).openFilesPanelFor(cwd, extra)
 }
 
-// RebindFilesPanel 重新绑定指定文件树运行态的根目录集合并刷新目录树与监听。
-func RebindFilesPanel(a *state.App, h *Host, st *TabState, cwd string, extra []string, force bool) {
-	newView(a, h).rebindFilesPanel(st, cwd, extra, force)
-}
-
 // RequestPermanentDeleteFiles 校验白名单后为主窗口弹出永久删除二次确认框。
 func RequestPermanentDeleteFiles(a *state.App, h *Host, st *TabState, paths []string) {
 	newView(a, h).requestPermanentDeleteFiles(st, paths)

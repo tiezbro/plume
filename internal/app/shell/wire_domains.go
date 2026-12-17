@@ -296,7 +296,7 @@ func (a *app) wireSidebarHosts() {
 		WorktreePickForProject:       a.worktreeCoord.PickForProject,
 		SetWorktreePickForProject:    a.worktreeCoord.SetPickForProject,
 		IsPluginEnabled:              a.actions.IsPluginEnabled,
-		DisposeSessionView:           a.sessions.DisposeSessionView,
+		DiscardDraft:                 a.sessions.DiscardDraft,
 		InvalidateAutocompleteCaches: bind0(s, chatcomposer.InvalidateAutocompleteCaches),
 		NotifyPopoutWindows:          func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
 		OpenFilesPanelFor:            func(cwd string, extra []string) { panelfiles.OpenFilesPanelFor(s, &a.panels.files, cwd, extra) },

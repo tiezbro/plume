@@ -111,8 +111,8 @@ func buildWaitIndicatorCard(c *ui.Context, m locales.Messages, st *State, host H
 						s.BorderColor(cur.Accent.Alpha(theme.Lerp(0.45, 0.62, cur.DarkMix))),
 					)
 				}
-				idleBg := s.RGB(247, 248, 250).Mix(cur.Shell.Alpha(0.55), cur.DarkMix)
-				hoverBg := s.RGB(241, 243, 247).Mix(cur.CardHover, cur.DarkMix)
+				idleBg := cur.SettingsBg.Mix(cur.Shell.Alpha(0.55), cur.DarkMix)
+				hoverBg := cur.SettingsNav.Mix(cur.CardHover, cur.DarkMix)
 				return s.Of(
 					s.Background(idleBg),
 					s.BorderColor(s.RGBA(0, 0, 0, 0)),

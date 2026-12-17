@@ -150,19 +150,16 @@ func (s *browserManagerState) clone() *browserManagerState {
 
 // BrowserManager 采用纯 CAS 写时复制管理所有会话的标签页、双视角、20 页去重与 3 会话 LRU 保活。
 type BrowserManager struct {
-	svc             *Service
-	settings        *BrowserSettingsStore
-	driverPtr       atomic.Pointer[PageDriver]
-	st              atomic.Pointer[browserManagerState]
-	touchSeq        atomic.Int64
-	nextTabSeq      atomic.Int64
-	poolResolver    atomic.Pointer[SessionPoolResolver]
-	onChangePtr     atomic.Pointer[func()]
-	onActivityPtr   atomic.Pointer[func()]
-	onTabRevoke     atomic.Pointer[func(sessionID, tabID string)]
-	onSessionRevoke atomic.Pointer[func(sessionID string)]
-	onAllRevoke     atomic.Pointer[func()]
-	stableWait      atomic.Pointer[func(ctx context.Context, h BrowserPageHandle, maxWait time.Duration) (PageSnapshot, error)]
+	svc           *Service
+	settings      *BrowserSettingsStore
+	driverPtr     atomic.Pointer[PageDriver]
+	st            atomic.Pointer[browserManagerState]
+	touchSeq      atomic.Int64
+	nextTabSeq    atomic.Int64
+	poolResolver  atomic.Pointer[SessionPoolResolver]
+	onChangePtr   atomic.Pointer[func()]
+	onActivityPtr atomic.Pointer[func()]
+	stableWait    atomic.Pointer[func(ctx context.Context, h BrowserPageHandle, maxWait time.Duration) (PageSnapshot, error)]
 }
 
 // NewBrowserManager 构造零互斥锁的内置浏览器标签与审批管理器。
@@ -208,16 +205,6 @@ func (m *BrowserManager) mutate(fn func(next *browserManagerState) bool) {
 // PrepareOpenTab 同步预留或更新标签页槽位（不绑定特定插件租约，供常规无头调用）。
 func (m *BrowserManager) PrepareOpenTab(sessionID string, target ResolvedTarget, newTab, fromAgent bool) (PreparedOpenTab, error) {
 	return m.PrepareOpenTabForActor(Lease{}, sessionID, "", AgentActor{}, target, newTab, fromAgent)
-}
-
-// PrepareOpenTabWithLease 按指定 Lease 与 SurfaceID 同步预留或更新标签页槽位。
-func (m *BrowserManager) PrepareOpenTabWithLease(
-	lease Lease,
-	sessionID, surfaceID string,
-	target ResolvedTarget,
-	newTab, fromAgent bool,
-) (PreparedOpenTab, error) {
-	return m.PrepareOpenTabForActor(lease, sessionID, surfaceID, AgentActor{}, target, newTab, fromAgent)
 }
 
 // PrepareOpenTabForActor 按指定 AgentActor 同步预留或复用标签页槽位：

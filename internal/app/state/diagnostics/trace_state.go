@@ -222,14 +222,6 @@ func (s *TracePanelState) ClearSources() {
 	s.SelectedSources = map[corediag.Source]bool{}
 }
 
-// HasActiveFilters 报告当前是否启用了来源多选、状态筛选或时间范围框选。
-func (s *TracePanelState) HasActiveFilters() bool {
-	if s == nil {
-		return false
-	}
-	return len(s.SelectedSources) > 0 || s.SelectedStatus != "" || s.TimeRange != nil
-}
-
 // SetTimeRange 设置规范化后的时间框选范围（保证 From <= To）。
 func (s *TracePanelState) SetTimeRange(from, to int64) {
 	if s == nil {

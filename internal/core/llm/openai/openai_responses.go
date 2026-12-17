@@ -94,9 +94,6 @@ func (o *OpenAIResponses) streamOnce(
 	emitted := false
 
 	finish := func(stopReason string, err error) (llm.Message, bool, llm.SentParams, error) {
-		nowMs := time.Now().UnixMilli()
-		reply.Timestamp = nowMs
-		reply.FinishedAt = nowMs
 		content := reasoning.toContents()
 		if textBuf.Len() > 0 {
 			content = append(content, llm.Content{Type: "text", Text: textBuf.String()})
@@ -108,15 +105,7 @@ func (o *OpenAIResponses) streamOnce(
 			}
 			content = append(content, tc.toContent())
 		}
-		if len(content) == 0 {
-			content = append(content, llm.Content{Type: "text", Text: ""})
-		}
-		reply.Content = content
-		reply.Usage.Total = reply.Usage.Input + reply.Usage.Output + reply.Usage.CacheRead + reply.Usage.CacheWrite
-		reply.StopReason = stopReason
-		if err != nil && stopReason == llm.StopError {
-			reply.ErrorMessage = err.Error()
-		}
+		reply = finalizeOpenAIReply(reply, content, stopReason, err)
 		return reply, emitted, sentParams, err
 	}
 	failed := func(err error) (llm.Message, bool, llm.SentParams, error) {

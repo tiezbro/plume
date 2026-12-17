@@ -196,10 +196,13 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 			cleanups = append(cleanups, fn)
 		}
 	}
-	rollback := func(err error) (func(), error) {
+	runCleanups := func() {
 		for i := len(cleanups) - 1; i >= 0; i-- {
 			cleanups[i]()
 		}
+	}
+	rollback := func(err error) (func(), error) {
+		runCleanups()
 		return func() {}, err
 	}
 
@@ -235,6 +238,13 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		return deskbridge.HasModalBackdropOpen(&a.App, &a.desktop.bridge)
 	})
 	appearancehost.BindPluginSurfaceMedia(&a.App, &a.appearanceHost, extUI.IsNativeSlotSurfaceAlive)
+	if a.PluginSurfaces != nil {
+		// 因为媒体导入回调捕获了本次 extUI 实例，所以登记配对复位，避免失败回滚或解绑后残留悬空闭包。
+		addCleanup(func() {
+			a.PluginSurfaces.SetImageResolver(nil)
+			a.PluginSurfaces.SetFileImportTrigger(nil)
+		})
+	}
 	if a.PluginSurfaces != nil {
 		pluginRT.SetActionResultCallback(func(owner, generation, surfaceID, sessionID, docID string, revision uint64, success bool) {
 			ack := func() {
@@ -315,7 +325,13 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 			return nil
 		},
 		OnExternalEnginesBound: func(bridge capabilities.ExternalEngineBridge) error {
-			a.applyExternalEngineBridge(bridge)
+			src := a.applyExternalEngineBridge(bridge)
+			// 写入当刻即按实例指针登记清理，既保障 Bind 后半段失败回滚清空，也避免旧解绑句柄误清重绑的新实例。
+			addCleanup(func() {
+				if a.settings.providers.ExternalEngines == src {
+					a.settings.providers.ExternalEngines = nil
+				}
+			})
 			return nil
 		},
 		OnExternalEnginesChanged: func() {
@@ -326,7 +342,6 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		return rollback(bindErr)
 	}
 	addCleanup(unregCapabilities)
-	addCleanup(func() { a.settings.providers.ExternalEngines = nil })
 	if rt != nil && rt.Agent != nil {
 		pluginRT.BindAgent(rt.Agent.Registry())
 	}
@@ -441,16 +456,14 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 			return
 		}
 		a.unregPluginV2.CompareAndSwap(&unregFn, nil)
-		for i := len(cleanups) - 1; i >= 0; i-- {
-			cleanups[i]()
-		}
+		runCleanups()
 	}
 	a.unregPluginV2.Store(&unregFn)
 	return unregFn, nil
 }
 
-func (a *app) applyExternalEngineBridge(bridge capabilities.ExternalEngineBridge) {
-	a.settings.providers.ExternalEngines = &setproviders.ExternalEngineSource{
+func (a *app) applyExternalEngineBridge(bridge capabilities.ExternalEngineBridge) *setproviders.ExternalEngineSource {
+	src := &setproviders.ExternalEngineSource{
 		CatalogVersion: bridge.CatalogVersion,
 		RegistryGen:    bridge.RegistryGen,
 		WarmupAll:      bridge.WarmupAll,
@@ -469,6 +482,8 @@ func (a *app) applyExternalEngineBridge(bridge capabilities.ExternalEngineBridge
 			return out, unloaded
 		},
 	}
+	a.settings.providers.ExternalEngines = src
+	return src
 }
 
 func (a *app) wirePluginProviders(pluginRT *pluginruntime.Runtime) {

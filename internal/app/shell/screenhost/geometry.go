@@ -34,12 +34,6 @@ const (
 	HandleW    SelHandle = "w"
 )
 
-// allSelHandles 严格保持四角优先于四边的命中顺序。
-var allSelHandles = []SelHandle{
-	HandleNW, HandleNE, HandleSE, HandleSW,
-	HandleN, HandleE, HandleS, HandleW,
-}
-
 // selHandleCursor 返回对应选区手柄的调整光标。
 func selHandleCursor(h SelHandle) s.CursorShape {
 	switch h {

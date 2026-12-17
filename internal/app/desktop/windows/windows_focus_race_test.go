@@ -1,5 +1,5 @@
 // windows_focus_race_test.go 验证 R2-L2-04：
-// 弹出窗聚焦状态通过原子态同步，跨线程并发调用 HasFocusedPopoutWindow 与主线程增删窗口绝不触发 map/slice 竞态。
+// 弹出窗聚焦状态通过原子态同步，跨线程并发调用 HasFocusedPopoutAtomic 与主线程增删窗口绝不触发 map/slice 竞态。
 package windows
 
 import (
@@ -87,7 +87,7 @@ func (w *racePopoutWin) OnBlur(fn func()) func() {
 	return func() {}
 }
 
-func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
+func TestHasFocusedPopoutAtomic_ConcurrentLifecycleZeroRace(t *testing.T) {
 	var createdMu sync.Mutex
 	var created []*racePopoutWin
 
@@ -136,23 +136,23 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 
 	// 1. 验证精确的状态同步：打开 -> 获焦 -> 失焦 -> 再次获焦 -> 关闭清空。
 	OpenSessionWindow(a, h, "s1")
-	if HasFocusedPopoutWindow(a) {
-		t.Fatal("未获焦的新独立会话窗不应报告 HasFocusedPopoutWindow=true")
+	if a.HasFocusedPopoutAtomic() {
+		t.Fatal("未获焦的新独立会话窗不应报告 HasFocusedPopoutAtomic=true")
 	}
 	sw1 := a.SessionWindows["s1"].Win.(*racePopoutWin)
 	sw1.SetFocused(true)
 	sw1.SetFocused(true) // 重复 OnFocus 必须幂等
-	if !HasFocusedPopoutWindow(a) {
-		t.Fatal("独立会话窗获焦后 HasFocusedPopoutWindow 必须返回 true")
+	if !a.HasFocusedPopoutAtomic() {
+		t.Fatal("独立会话窗获焦后 HasFocusedPopoutAtomic 必须返回 true")
 	}
 	sw1.SetFocused(false)
-	if HasFocusedPopoutWindow(a) {
-		t.Fatal("独立会话窗失焦后 HasFocusedPopoutWindow 必须返回 false")
+	if a.HasFocusedPopoutAtomic() {
+		t.Fatal("独立会话窗失焦后 HasFocusedPopoutAtomic 必须返回 false")
 	}
 	sw1.SetFocused(true)
 	CloseSessionWindow(a, "s1")
-	if HasFocusedPopoutWindow(a) {
-		t.Fatal("关闭聚焦中的独立会话窗后 HasFocusedPopoutWindow 必须归零返回 false")
+	if a.HasFocusedPopoutAtomic() {
+		t.Fatal("关闭聚焦中的独立会话窗后 HasFocusedPopoutAtomic 必须归零返回 false")
 	}
 
 	// 2. 验证面板弹出窗获焦/失焦/关闭同步。
@@ -164,15 +164,15 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 	pw1 := popWins[0]
 	pwWin := pw1.Win.(*racePopoutWin)
 	pwWin.SetFocused(true)
-	if !HasFocusedPopoutWindow(a) {
-		t.Fatal("独立面板窗获焦后 HasFocusedPopoutWindow 必须返回 true")
+	if !a.HasFocusedPopoutAtomic() {
+		t.Fatal("独立面板窗获焦后 HasFocusedPopoutAtomic 必须返回 true")
 	}
 	ClosePanelWindow(a, h, pw1, true)
-	if HasFocusedPopoutWindow(a) {
-		t.Fatal("关闭聚焦中的独立面板窗后 HasFocusedPopoutWindow 必须归零返回 false")
+	if a.HasFocusedPopoutAtomic() {
+		t.Fatal("关闭聚焦中的独立面板窗后 HasFocusedPopoutAtomic 必须归零返回 false")
 	}
 
-	// 3. 跨线程并发压力测试：后台高频轮询 HasFocusedPopoutWindow，主线程持续增删会话窗/面板窗并切焦点。
+	// 3. 跨线程并发压力测试：后台高频轮询 HasFocusedPopoutAtomic，主线程持续增删会话窗/面板窗并切焦点。
 	stop := make(chan struct{})
 	var readers sync.WaitGroup
 	for range 4 {
@@ -184,7 +184,7 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_ = HasFocusedPopoutWindow(a)
+					_ = a.HasFocusedPopoutAtomic()
 				}
 			}
 		}()
@@ -209,7 +209,7 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 
 	close(stop)
 	readers.Wait()
-	if HasFocusedPopoutWindow(a) {
-		t.Fatal("所有弹出窗全部关闭后 HasFocusedPopoutWindow 必须为 false")
+	if a.HasFocusedPopoutAtomic() {
+		t.Fatal("所有弹出窗全部关闭后 HasFocusedPopoutAtomic 必须为 false")
 	}
 }

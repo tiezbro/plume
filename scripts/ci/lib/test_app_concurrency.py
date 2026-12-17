@@ -2922,7 +2922,7 @@ func bad(a *state.App, id string) {
 	delete(a.Views, id)
 }
 """,
-            "state.App.Views 禁止直接 delete，请通过 DetachSessionView 按实例摘除，正式删除由 CleanupDeletedSessions 编排",
+            "state.App.Views 禁止直接 delete，请通过 DetachSessionView / DiscardNewSessionView 按实例摘除，正式删除由 CleanupDeletedSessions 编排",
             "internal/app/shell/bad_views_delete.go:4:",
             False,
         ),

@@ -262,7 +262,7 @@ func newView(a *state.App, h *Host) *view {
 	v.sessions = func() []session.Summary { return a.Sessions }
 	v.projects = func() []project.Project { return a.Projects }
 	v.viewByID = func(id string) *state.SessionView { return a.Views[id] }
-	v.toastCount = func(id string) int { return a.ToastCounts[id] }
+	v.toastCount = a.ToastCount
 	v.mainWindow = a.MainWindow
 	v.currentWindow = a.CurrentWindow
 	v.windowForPane = a.WindowForPane

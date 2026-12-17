@@ -352,13 +352,7 @@ func clearAutocompleteState(ac *state.ComposerAutocompleteState) {
 // clearComposerTextOnly 仅清空当前激活窗格输入文本、历史游标与补全浮层，保留当前已挂接的附件与引文。
 func (a *view) clearComposerTextOnly(setText func(string)) {
 	pc := a.composerBinding(a.activePane())
-	if setText != nil {
-		setText("")
-	} else {
-		pc.draft.PendingDraft, pc.draft.PendingDraftSet = "", true
-	}
-	pc.draft.Input, pc.ac.Open, pc.ac.Items, pc.ac.SlashWasActive = "", false, nil, false
-	*pc.histCursor, pc.draft.InputHistoryBackup = -1, ""
+	pc.cp.EnsureComposer().ClearText(setText)
 	a.savePaneDraft(pc.cp)
 	if curID := a.currentID(); curID != "" && a.host.PushDraftToSessionWindow != nil {
 		a.host.PushDraftToSessionWindow(curID, "")
@@ -368,9 +362,7 @@ func (a *view) clearComposerTextOnly(setText func(string)) {
 
 func (a *view) clearComposerDraft(setText func(string)) {
 	pc := a.composerBinding(a.activePane())
-	pc.draft.Attachments, pc.draft.Quotes, pc.draft.QuotePreviewID = nil, nil, ""
-	pc.draft.AttachmentChips.Reset()
-	pc.draft.QuoteChips.Reset()
+	pc.draft.ClearMedia()
 	a.clearComposerTextOnly(setText)
 }
 

@@ -19,7 +19,6 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/display"
@@ -209,5 +208,3 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 	}
 	assertCleanReactive(t, tt)
 }
-
-var _ = pane.PrimaryID

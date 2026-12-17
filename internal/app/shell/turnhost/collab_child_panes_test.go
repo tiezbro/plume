@@ -143,4 +143,23 @@ func TestCollabVerifyChildOwnershipU09(t *testing.T) {
 	if CollabVerifyChildOwnership(a, pluginsurface.View{PluginID: collabSideChatPluginID, OwnerSessionID: parentA.ID}, sideChildA.ID, false) {
 		t.Fatal("已释放子会话视图必须拒绝挂载")
 	}
+
+	// 6. PendingDeletes 拒绝补载：目标处于待删态时绝不向 Sessions 残留孤儿摘要或递增修订号。
+	pendingChildA, err := store.CreateWithOptions(ctx, session.CreateOptions{
+		ParentID: parentA.ID, Owner: collabSideChatPluginID, Title: "Pending Delete Side A",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.SessionList.PendingDeletes = map[string]bool{pendingChildA.ID: true}
+	revBeforePending := a.SessionListRevision()
+	sessionsBeforePending := len(a.Sessions)
+	if CollabVerifyChildOwnership(a, pluginsurface.View{PluginID: collabSideChatPluginID, OwnerSessionID: parentA.ID}, pendingChildA.ID, false) {
+		t.Fatal("处于 PendingDeletes 的子会话必须拒绝补载")
+	}
+	if _, ok := a.FindSession(pendingChildA.ID); ok || a.Views[pendingChildA.ID] != nil ||
+		len(a.Sessions) != sessionsBeforePending || a.SessionListRevision() != revBeforePending {
+		t.Fatalf("PendingDeletes 拒绝补载不得残留摘要或视图: found=%v view=%v sessions=%d->%d rev=%d->%d",
+			ok, a.Views[pendingChildA.ID], sessionsBeforePending, len(a.Sessions), revBeforePending, a.SessionListRevision())
+	}
 }

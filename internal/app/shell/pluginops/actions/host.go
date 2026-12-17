@@ -26,15 +26,6 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// SSHApprovalNotice 描述待人工确认的 SSH 远端命令审批摘要，供 NotificationItems 聚合渲染。
-type SSHApprovalNotice struct {
-	ApprovalID      string
-	SessionID       string
-	HostID          string
-	HostName        string
-	ProposedCommand string
-}
-
 // VisibleCards 汇总单帧对话流视口内可见的外部插件卡片标识，供主线程驱动离屏 WebView 回收。
 type VisibleCards struct {
 	CallIDs             map[string]struct{}
@@ -97,7 +88,7 @@ type Deps struct {
 
 	// 通知来源与工作树协调器状态查询（由组合根绑定 collab、ssh 与 worktreeCoord）。
 	ScheduledNotifications func(m locales.Messages) []stateplugins.NotificationItem
-	PendingSSHApprovals    func() []SSHApprovalNotice
+	PendingSSHApprovals    func() (pageID string, items []stateplugins.NotificationItem)
 	HasWorktreeCoordinator func() bool
 }
 

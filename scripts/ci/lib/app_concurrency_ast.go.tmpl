@@ -2563,9 +2563,9 @@ func (p *pkgWriteCtx) reportProtectedWrite(pos token.Pos, pf *parsedFile, field 
 		p.c.addErrCol(pos, pf.rel, fmt.Sprintf("state.App.Sessions 禁止直接%s，请改用 InsertSessionSummary / PatchSessionSummary / RemoveSessionSummaries（权威全量发布仅限 shell.Run 或 sessionctl.(*Controller).ReloadSessions 调用 ReplaceSessionList）", opDesc))
 	case protectedViews:
 		if opDesc == "delete" {
-			p.c.addErrCol(pos, pf.rel, "state.App.Views 禁止直接 delete，请通过 DetachSessionView 按实例摘除，正式删除由 CleanupDeletedSessions 编排")
+			p.c.addErrCol(pos, pf.rel, "state.App.Views 禁止直接 delete，请通过 DetachSessionView / DiscardNewSessionView 按实例摘除，正式删除由 CleanupDeletedSessions 编排")
 		} else {
-			p.c.addErrCol(pos, pf.rel, fmt.Sprintf("state.App.Views 禁止直接%s，请通过 EnsureSessionView / AttachSessionView 登记或 DetachSessionView 按实例摘除（仅 shell.newApp 允许空 map 字面量初始化）", opDesc))
+			p.c.addErrCol(pos, pf.rel, fmt.Sprintf("state.App.Views 禁止直接%s，请通过 EnsureSessionView / AttachSessionView 登记或 DetachSessionView / DiscardNewSessionView 按实例摘除（仅 shell.newApp 允许空 map 字面量初始化）", opDesc))
 		}
 	}
 }

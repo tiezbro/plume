@@ -428,3 +428,143 @@ func TestOnPageTitleUpdatedPanelControllerAndCloseIdempotency(t *testing.T) {
 		t.Fatal("closed Host must report IsLeaseRevoked=true without recreating service")
 	}
 }
+
+type mediaAwareBrowserPage struct {
+	*fakeBrowserPage
+	silenceCount atomic.Int32
+	restoreCount atomic.Int32
+	userMuted    atomic.Bool
+}
+
+func (p *mediaAwareBrowserPage) PauseAndMuteMedia()  { p.silenceCount.Add(1) }
+func (p *mediaAwareBrowserPage) RestoreHiddenMute()  { p.restoreCount.Add(1) }
+func (p *mediaAwareBrowserPage) SetUserMuted(m bool) { p.userMuted.Store(m) }
+func (p *mediaAwareBrowserPage) IsAudible() bool     { return !p.userMuted.Load() }
+func (p *mediaAwareBrowserPage) IsAudioMuted() bool  { return p.userMuted.Load() }
+
+type mediaAwareWebDriver struct {
+	*fakeWebDriver
+	lastMedia atomic.Pointer[mediaAwareBrowserPage]
+}
+
+func (d *mediaAwareWebDriver) NewBrowserPage(ctx context.Context, req deskweb.BrowserPageCreateRequest) (deskweb.BrowserPageHandle, error) {
+	raw, err := d.fakeWebDriver.NewBrowserPage(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	mp := &mediaAwareBrowserPage{fakeBrowserPage: raw.(*fakeBrowserPage)}
+	d.lastMedia.Store(mp)
+	return mp, nil
+}
+
+// TestBrowserPanelDepsPoolPriorityDynamicRereadAndMuteGuard 验证 browserPanelDeps 的 4 级会话池解析顺序、
+// ResolveActor 归并、首帧 BindPanelTabSession、草稿过继后动态重读与同池副窗静音守卫。
+func TestBrowserPanelDepsPoolPriorityDynamicRereadAndMuteGuard(t *testing.T) {
+	ctx := context.Background()
+	app, rt, _, dataDir := newTestRuntimeWithStore(t, false)
+	app.CurrentID = "s-active"
+
+	browserKind := "ext:" + webbrowser.PluginID + ":" + webbrowser.PanelSlotID
+	panelCtrl := newFakePanelController()
+	panelCtrl.open = true
+	panelCtrl.addTab(statewf.PanelTabRef{
+		ID:    11,
+		Kind:  browserKind,
+		Owner: statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "child-1"},
+	}, false)
+
+	baseDrv := newFakeWebDriver(t)
+	baseDrv.setPage("https://media.example.com", "Media", "playing")
+	drv := &mediaAwareWebDriver{fakeWebDriver: baseDrv}
+
+	host := New(Deps{
+		App:       app,
+		RT:        rt,
+		PanelCtrl: panelCtrl,
+		DataDir:   dataDir,
+		Driver:    drv,
+	})
+	t.Cleanup(host.Close)
+
+	host.Service().BrowserManager().SetSessionPoolResolver(func(sid string) (string, deskweb.AgentActor) {
+		if sid == "child-1" {
+			return "parent-pool", deskweb.AgentActor{ID: "child-1"}
+		}
+		return sid, deskweb.AgentActor{ID: sid}
+	})
+
+	// 1. 优先级：标签所有者（经 ResolveActor） > View.SessionID > View.OwnerSessionID > ActiveSessionID。
+	depsTabOwner := host.browserPanelDeps(pluginsurface.View{
+		TabID:          11,
+		SessionID:      "s-view",
+		OwnerSessionID: "s-owner",
+	})
+	if got := host.browserCtrl.panelTabSessions[11]; got != "parent-pool" {
+		t.Fatalf("tab owner + ResolveActor should bind parent-pool, got %q", got)
+	}
+	depsViewSID := host.browserPanelDeps(pluginsurface.View{SessionID: "s-view", OwnerSessionID: "s-owner"})
+	depsViewSID.SetUserPinnedTab(true)
+	if !host.browserCtrl.IsUserPinnedTab("s-view") {
+		t.Fatal("View.SessionID should take precedence over OwnerSessionID and ActiveSessionID")
+	}
+	depsOwnerSID := host.browserPanelDeps(pluginsurface.View{OwnerSessionID: "s-owner"})
+	depsOwnerSID.SetUserPinnedTab(true)
+	if !host.browserCtrl.IsUserPinnedTab("s-owner") {
+		t.Fatal("View.OwnerSessionID should take precedence over ActiveSessionID")
+	}
+	depsActiveSID := host.browserPanelDeps(pluginsurface.View{})
+	depsActiveSID.SetUserPinnedTab(true)
+	if !host.browserCtrl.IsUserPinnedTab("s-active") {
+		t.Fatal("ActiveSessionID should be used as fallback pool")
+	}
+
+	// 2. 草稿过继后后续回调按原时机动态重读新归属会话，而非锁死首帧初值。
+	panelCtrl.addTab(statewf.PanelTabRef{
+		ID:    12,
+		Kind:  browserKind,
+		Owner: statewf.PanelOwnerKey{WindowID: state.MainWindowID},
+	}, false)
+	depsDraft := host.browserPanelDeps(pluginsurface.View{TabID: 12})
+	if got := host.browserCtrl.panelTabSessions[12]; got != "s-active" {
+		t.Fatalf("draft tab initial bind want s-active, got %q", got)
+	}
+	panelCtrl.AdoptDraft("adopted-sess")
+	depsDraft.SetUserPinnedTab(true)
+	if !host.browserCtrl.IsUserPinnedTab("adopted-sess") {
+		t.Fatal("SetUserPinnedTab should dynamically re-read adopted tab owner session")
+	}
+
+	// 3. 同池副窗可见时不静音；关闭副窗后隐藏主面板触发硬件静音，重显恢复。
+	lease := deskweb.Lease{PluginID: webbrowser.PluginID, InstanceGen: 1}
+	tgt, err := deskweb.ResolveTarget("https://media.example.com", deskweb.PolicyOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("resolve target: %v", err)
+	}
+	if _, _, err := host.Service().BrowserManager().OpenTabWithLease(ctx, lease, "parent-pool", browserKind, tgt, true, false); err != nil {
+		t.Fatalf("open media tab: %v", err)
+	}
+	mediaPage := drv.lastMedia.Load()
+	if mediaPage == nil {
+		t.Fatal("expected mediaAwareBrowserPage to be created")
+	}
+
+	panelCtrl.addTab(statewf.PanelTabRef{
+		ID:    22,
+		Kind:  browserKind,
+		Owner: statewf.PanelOwnerKey{WindowID: "popout-22", SessionID: "parent-pool"},
+	}, true)
+	depsTabOwner.OnVisibilityChange(false)
+	if mediaPage.silenceCount.Load() != 0 {
+		t.Fatalf("same-pool popout is visible, must not silence media: count=%d", mediaPage.silenceCount.Load())
+	}
+
+	panelCtrl.Close(22, true)
+	depsTabOwner.OnVisibilityChange(false)
+	if mediaPage.silenceCount.Load() != 1 {
+		t.Fatalf("hiding last visible surface in pool must silence media once: count=%d", mediaPage.silenceCount.Load())
+	}
+	depsTabOwner.OnVisibilityChange(true)
+	if mediaPage.restoreCount.Load() != 1 {
+		t.Fatalf("reshowing browser surface must restore hidden mute once: count=%d", mediaPage.restoreCount.Load())
+	}
+}

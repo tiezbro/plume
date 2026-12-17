@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""独立单责正反例夹具自测矩阵：验证 scripts/ci/check-code-readability.sh 的 R1–R5 AST 规则、棘轮基线、CLI 校验与安全缓存回退精确生效且零误报。"""
+"""独立单责正反例夹具自测矩阵：验证 scripts/ci/check-code-readability.sh 的 R1–R5 AST 规则、
+零豁免严格检查、CLI 校验与共享构建器安全缓存/并发冷启动精确生效且零误报。"""
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -202,13 +205,12 @@ def main() -> int:
         nonlocal passed
         passed += 1
 
-    # 1. 洁净正例全通过测试（默认基线模式 & --no-baseline）
+    # 1. 洁净正例全通过测试（默认严格模式 & --report）
     pos_tmp = tempfile.mkdtemp(prefix="plume-readability-pos-")
     try:
         make_clean_fixture(pos_tmp)
         for label, args in [
             ("POS-clean-default", []),
-            ("POS-clean-no-baseline", ["--no-baseline"]),
             ("POS-clean-report", ["--report", "--summary-only"]),
         ]:
             rc, out, err = run_gate(repo_root, pos_tmp, args)
@@ -219,12 +221,14 @@ def main() -> int:
     finally:
         shutil.rmtree(pos_tmp, ignore_errors=True)
 
-    # 2. CLI 参数校验测试
+    # 2. CLI 参数校验测试（含已退役基线参数拒绝）
     cli_cases = [
         ("CLI-help", ["--help"], 0, "用法:"),
         ("CLI-short-help", ["-h"], 0, "用法:"),
         ("CLI-unknown-flag", ["--bogus"], 2, "未知参数"),
-        ("CLI-mutual-exclusive", ["--report", "--no-baseline"], 2, "选项互斥"),
+        ("CLI-retired-update-baseline", ["--update-baseline"], 2, "未知参数"),
+        ("CLI-retired-no-baseline", ["--no-baseline"], 2, "未知参数"),
+        ("CLI-mutual-exclusive", ["--report", "--self-test"], 2, "选项互斥"),
         ("CLI-summary-without-report", ["--summary-only"], 2, "--summary-only 仅支持配合 --report"),
     ]
     cli_tmp = tempfile.mkdtemp(prefix="plume-readability-cli-")
@@ -242,10 +246,12 @@ def main() -> int:
     finally:
         shutil.rmtree(cli_tmp, ignore_errors=True)
 
-    # 3. 安全缓存回退测试（XDG_CACHE_HOME 指向 0777 不可信目录时仍安全回退 mktemp -d 正常执行）
+    # 3. 安全缓存回退、符号链接拦截、并发冷启动与二次缓存命中测试
     fb_tmp = tempfile.mkdtemp(prefix="plume-readability-fb-")
     try:
         make_clean_fixture(fb_tmp)
+
+        # 3a. 0777 不可信缓存目录回退私密临时目录正常执行
         unsafe_cache = os.path.join(fb_tmp, "unsafe_xdg")
         os.makedirs(os.path.join(unsafe_cache, "plume-ci-ast"), exist_ok=True)
         os.chmod(os.path.join(unsafe_cache, "plume-ci-ast"), 0o777)
@@ -254,6 +260,80 @@ def main() -> int:
             failures.append(f"[SAFE-cache-fallback] 安全回退执行失败 (rc={rc}):\n{err}")
         else:
             record_pass("SAFE-cache-fallback")
+
+        # 3b. 符号链接缓存目录不可信回退正常执行
+        sym_xdg = os.path.join(fb_tmp, "sym_xdg")
+        real_target = os.path.join(fb_tmp, "sym_target")
+        os.makedirs(sym_xdg, exist_ok=True)
+        os.makedirs(real_target, mode=0o700, exist_ok=True)
+        os.symlink(real_target, os.path.join(sym_xdg, "plume-ci-ast"))
+        rc, out, err = run_gate(repo_root, fb_tmp, [], {"XDG_CACHE_HOME": sym_xdg})
+        if rc != 0:
+            failures.append(f"[SAFE-cache-symlink] 软链缓存回退执行失败 (rc={rc}):\n{err}")
+        else:
+            record_pass("SAFE-cache-symlink")
+
+        # 3c. 洁净独立 XDG_CACHE_HOME 并发冷启动原子发布与二次缓存命中
+        cold_xdg = os.path.join(fb_tmp, "cold_xdg")
+        os.makedirs(cold_xdg, mode=0o700, exist_ok=True)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            futs = [
+                pool.submit(run_gate, repo_root, fb_tmp, [], {"XDG_CACHE_HOME": cold_xdg})
+                for _ in range(3)
+            ]
+            results = [f.result() for f in futs]
+        if any(r[0] != 0 for r in results):
+            failures.append(f"[CACHE-concurrent-cold] 并发冷启动失败: {results}")
+        else:
+            cache_dir = os.path.join(cold_xdg, "plume-ci-ast")
+            bins = [
+                n for n in os.listdir(cache_dir)
+                if n.startswith("code-readability-ast-") and not n.endswith(".tmp")
+            ] if os.path.isdir(cache_dir) else []
+            if len(bins) != 1:
+                failures.append(f"[CACHE-concurrent-cold] 期望原子产出唯一缓存二进制，实际: {bins}")
+            else:
+                bin_path = os.path.join(cache_dir, bins[0])
+                st_before = os.lstat(bin_path)
+                if stat.S_ISLNK(st_before.st_mode) or (stat.S_IMODE(st_before.st_mode) & 0o077) != 0:
+                    failures.append(
+                        f"[CACHE-concurrent-cold] 缓存二进制权限或类型不安全: mode={oct(st_before.st_mode)}"
+                    )
+                else:
+                    record_pass("CACHE-concurrent-cold")
+                    rc2, out2, err2 = run_gate(repo_root, fb_tmp, [], {"XDG_CACHE_HOME": cold_xdg})
+                    st_after = os.lstat(bin_path)
+                    if rc2 != 0 or st_after.st_ino != st_before.st_ino:
+                        failures.append(
+                            f"[CACHE-hit] 二次缓存命中失败或发生重建: rc={rc2} ino={st_before.st_ino}->{st_after.st_ino} err={err2}"
+                        )
+                    else:
+                        record_pass("CACHE-hit")
+
+        # 3d. 编译失败清理：损坏源码模板触发构建失败时必须返回非 0 且缓存目录无 build.* 或半成品残留
+        fail_xdg = os.path.join(fb_tmp, "fail_xdg")
+        os.makedirs(fail_xdg, mode=0o700, exist_ok=True)
+        bad_tmpl = os.path.join(fb_tmp, "broken_ast.go.tmpl")
+        with open(bad_tmpl, "w", encoding="utf-8") as tf:
+            tf.write("package main\nfunc main( {\n")
+        fail_env = os.environ.copy()
+        fail_env["XDG_CACHE_HOME"] = fail_xdg
+        runner = os.path.join(repo_root, "scripts/ci/lib/run_ast_checker.sh")
+        fail_proc = subprocess.run(
+            ["bash", runner, "broken-ast", bad_tmpl, "-root", fb_tmp],
+            capture_output=True,
+            text=True,
+            env=fail_env,
+            cwd=repo_root,
+        )
+        fail_cache_dir = os.path.join(fail_xdg, "plume-ci-ast")
+        leftovers = os.listdir(fail_cache_dir) if os.path.isdir(fail_cache_dir) else []
+        if fail_proc.returncode == 0 or leftovers:
+            failures.append(
+                f"[CACHE-build-fail-cleanup] 编译失败应退出非 0 且清理缓存目录残留: rc={fail_proc.returncode} leftovers={leftovers}"
+            )
+        else:
+            record_pass("CACHE-build-fail-cleanup")
     finally:
         shutil.rmtree(fb_tmp, ignore_errors=True)
 
@@ -515,12 +595,12 @@ func badR4Case(v int) int {
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    # 6. 棘轮基线全生命周期自测矩阵
-    base_tmp = tempfile.mkdtemp(prefix="plume-readability-base-")
+    # 6. 零豁免严格拦截、历史环境变量无效与语法错误拒绝
+    strict_tmp = tempfile.mkdtemp(prefix="plume-readability-strict-")
     try:
-        make_clean_fixture(base_tmp)
+        make_clean_fixture(strict_tmp)
         write_file(
-            base_tmp,
+            strict_tmp,
             "internal/legacy/crammed.go",
             """package legacy
 
@@ -531,128 +611,42 @@ func twoBad() int {
 }
 """,
         )
-        # 6a. 生成基线后默认校验通过
-        rc, out, err = run_gate(repo_root, base_tmp, ["--update-baseline"])
-        if rc != 0:
-            failures.append(f"[BASE-update] --update-baseline 失败 (rc={rc}): {err}")
-        else:
-            record_pass("BASE-update")
 
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc != 0:
-            failures.append(f"[BASE-exact-pass] 生成基线后校验应通过 (rc={rc}): {err}")
+        # 6a. 原基线额度可匹配的违规样本在默认严格模式下必须拦截（exit 1）
+        rc, out, err = run_gate(repo_root, strict_tmp)
+        if rc != 1 or "internal/legacy/crammed.go:4 [R4]" not in err:
+            failures.append(f"[STRICT-reject-legacy] 期望默认严格拒绝，实际 rc={rc} err={err}")
         else:
-            record_pass("BASE-exact-pass")
+            record_pass("STRICT-reject-legacy")
 
-        # 6b. --no-baseline 忽略基线报红；--report 退出 0 且输出分域汇总
-        rc, out, err = run_gate(repo_root, base_tmp, ["--no-baseline"])
-        if rc == 0 or "internal/legacy/crammed.go:4 [R4]" not in err:
-            failures.append(f"[BASE-no-baseline] 期望忽略基线报红，实际 rc={rc} err={err}")
+        # 6b. 注入历史环境变量 PLUME_READABILITY_BASELINE 指向匹配基线仍必须拦截（exit 1）
+        fake_base = os.path.join(strict_tmp, "fake-baseline.txt")
+        with open(fake_base, "w", encoding="utf-8") as bf:
+            bf.write("internal/legacy/crammed.go 2 R1=0 R2=0 R3=0 R4=2 R5=0\n")
+        rc, out, err = run_gate(repo_root, strict_tmp, [], {"PLUME_READABILITY_BASELINE": fake_base})
+        if rc != 1 or "internal/legacy/crammed.go:4 [R4]" not in err:
+            failures.append(f"[STRICT-env-ignored] 历史环境变量不得放行违规，实际 rc={rc} err={err}")
         else:
-            record_pass("BASE-no-baseline")
+            record_pass("STRICT-env-ignored")
+        os.remove(fake_base)
 
-        rc, out, err = run_gate(repo_root, base_tmp, ["--report"])
+        # 6c. --report 保持只读诊断退出 0 并输出汇总
+        rc, out, err = run_gate(repo_root, strict_tmp, ["--report"])
         if rc != 0 or "全仓可读性与反压行扫描汇总" not in out:
-            failures.append(f"[BASE-report] 期望 --report 返回 0 且含汇总，实际 rc={rc} out={out} err={err}")
+            failures.append(f"[STRICT-report] 期望 --report 返回 0 且含汇总，实际 rc={rc} out={out} err={err}")
         else:
-            record_pass("BASE-report")
+            record_pass("STRICT-report")
 
-        # 6c. 新增未入基线文件的违规 -> FAIL
-        write_file(base_tmp, "internal/legacy/new_bad.go", "package legacy\nfunc g() { x := 1; _ = x }\n")
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "internal/legacy/new_bad.go" not in err:
-            failures.append(f"[BASE-new-file-fail] 新增文件违规应被拦截，实际 rc={rc} err={err}")
+        # 6d. 语法错误文件必须报错退出非 0
+        os.remove(os.path.join(strict_tmp, "internal/legacy/crammed.go"))
+        write_file(strict_tmp, "internal/legacy/broken.go", "package legacy\nfunc broken( {\n")
+        rc, out, err = run_gate(repo_root, strict_tmp)
+        if rc == 0:
+            failures.append(f"[GUARD-syntax-error] 语法错误文件应拒绝通过，实际 rc=0 out={out}")
         else:
-            record_pass("BASE-new-file-fail")
-        os.remove(os.path.join(base_tmp, "internal/legacy/new_bad.go"))
-
-        # 6d. 基线内文件违规数超过基线 -> FAIL
-        write_file(
-            base_tmp,
-            "internal/legacy/crammed.go",
-            """package legacy
-
-func threeBad() int {
-	a := 1; b := 2
-	c := 3; d := 4
-	e := 5; f := 6
-	return a + b + c + d + e + f
-}
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "违反可读性棘轮基线" not in err:
-            failures.append(f"[BASE-exceed-count] 超基线计数应拦截，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-exceed-count")
-
-        # 6e. 分规则棘轮：总违规数仍为 2，但用 1 条 R3 替换 1 条 R4 -> 必须拦截 R3 0 -> 1！
-        write_file(
-            base_tmp,
-            "internal/legacy/crammed.go",
-            """package legacy
-
-func run(fn func()) { fn() }
-
-func swappedRule() int {
-	a := 1; b := 2
-	run(func() { a++; b++ })
-	return a + b
-}
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "R3 1 > 基线 0" not in err:
-            failures.append(f"[BASE-per-rule-ratchet] 分规则棘轮应拦截 R3 膨胀，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-per-rule-ratchet")
-
-        # 6f. 部分下降（2 -> 1）-> PASS 并输出可收紧提示
-        write_file(
-            base_tmp,
-            "internal/legacy/crammed.go",
-            """package legacy
-
-func oneBad() int {
-	a := 1; b := 2
-	return a + b
-}
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc != 0 or "违规已下降" not in out:
-            failures.append(f"[BASE-partial-reduce] 部分下降应通过并提示收紧，实际 rc={rc} out={out} err={err}")
-        else:
-            record_pass("BASE-partial-reduce")
-
-        # 6g. 文件清零（2 -> 0）但未更新基线 -> FAIL（强制移除已清零过时项）
-        write_file(
-            base_tmp,
-            "internal/legacy/crammed.go",
-            """package legacy
-
-func zeroBad() int {
-	a := 1
-	b := 2
-	return a + b
-}
-""",
-        )
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "已清零全部可读性违规" not in err:
-            failures.append(f"[BASE-stale-zeroed] 已清零过时基线应报错提示移除，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-stale-zeroed")
-
-        # 6h. 文件被删除但仍在基线 -> FAIL（强制清理过期冗余项）
-        os.remove(os.path.join(base_tmp, "internal/legacy/crammed.go"))
-        rc, out, err = run_gate(repo_root, base_tmp)
-        if rc == 0 or "已不存在或非手写生产文件" not in err:
-            failures.append(f"[BASE-stale-deleted] 已删除过时基线应报错提示清理，实际 rc={rc} err={err}")
-        else:
-            record_pass("BASE-stale-deleted")
+            record_pass("GUARD-syntax-error")
     finally:
-        shutil.rmtree(base_tmp, ignore_errors=True)
+        shutil.rmtree(strict_tmp, ignore_errors=True)
 
     elapsed = time.monotonic() - t0
     if failures:
@@ -661,8 +655,8 @@ func zeroBad() int {
         return 1
 
     print(
-        f"OK  check-code-readability --self-test: 3 正例 + {len(cli_cases)} 参数校验 + "
-        f"1 安全缓存回退 + 1 防空扫描守卫 + {len(neg_cases)} 独立单责反例 + 9 棘轮基线用例"
+        f"OK  check-code-readability --self-test: 2 正例 + {len(cli_cases)} 参数校验 + "
+        f"5 缓存安全/并发冷启动/失败清理 + 1 防空扫描守卫 + {len(neg_cases)} 独立单责反例 + 4 严格模式/语法错误用例"
         f"（共 {passed} 项）全部精确通过（{elapsed:.2f}s）！"
     )
     return 0

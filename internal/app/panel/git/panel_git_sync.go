@@ -1,9 +1,8 @@
-// panel_git_sync.go 实现 Git 同步计划计算、数字与相对时间格式化以及按语言着色的文件图标映射。
+// panel_git_sync.go 实现 Git 同步计划计算、相对时间格式化以及按语言着色的文件图标映射。
 package git
 
 import (
 	"cmp"
-	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
@@ -155,13 +154,6 @@ func splitGitDisplayPath(p string) (dir, name string) {
 	}
 	d, b := path.Split(p)
 	return strings.TrimSuffix(d, "/"), b
-}
-
-func formatGitStatCount(n int) string {
-	if n >= 10000 {
-		return fmt.Sprintf("%dk", n/1000)
-	}
-	return fmt.Sprintf("%d", n)
 }
 
 func formatGitRelativeTime(t, now time.Time, m locales.Messages) string {

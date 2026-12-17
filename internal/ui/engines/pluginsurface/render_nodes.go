@@ -57,6 +57,7 @@ func (st *State) buildPopoverBodyReactive(ms *mountedSurface) {
 type nodeRenderMode struct {
 	compact bool
 	popover bool
+	inRow   bool
 }
 
 type keyedNode struct {
@@ -183,11 +184,11 @@ func (st *State) renderKeyedNode(nKey string, ms *mountedSurface, initNode uisch
 	case uischema.NodeButton:
 		st.renderButtonNodeReactive(nKey, ms, initNode, nodeFn, mode.compact || mode.popover)
 	case uischema.NodeToggle:
-		st.renderToggleNodeReactive(nKey, ms, initNode, nodeFn, mode.compact)
+		st.renderToggleNodeReactive(nKey, ms, initNode, nodeFn, mode)
 	case uischema.NodeInput:
 		renderInputNodeReactive(nKey, ms, initNode, nodeFn)
 	case uischema.NodeSelect:
-		st.renderSelectNodeReactive(nKey, ms, initNode, nodeFn)
+		st.renderSelectNodeReactive(nKey, ms, initNode, nodeFn, mode)
 	case uischema.NodeShortcut:
 		st.renderShortcutNodeReactive(nKey, ms, initNode, nodeFn)
 	case uischema.NodeRow:
@@ -197,7 +198,7 @@ func (st *State) renderKeyedNode(nKey string, ms *mountedSurface, initNode uisch
 	case uischema.NodeProgress:
 		renderProgressNodeReactive(nKey, nodeFn, mode.popover)
 	case uischema.NodeCallout:
-		st.renderCalloutNodeReactive(nKey, ms, nodeFn, mode.popover)
+		st.renderCalloutNodeReactive(nKey, ms, nodeFn, mode)
 	case uischema.NodeDivider:
 		renderDividerNodeReactive(nKey, nodeFn)
 	case uischema.NodeKV:
@@ -207,7 +208,7 @@ func (st *State) renderKeyedNode(nKey string, ms *mountedSurface, initNode uisch
 	case uischema.NodeImage:
 		st.renderImageNodeReactive(nKey, ms, nodeFn)
 	case uischema.NodeFileDrop:
-		st.renderFileDropNodeReactive(nKey, ms, initNode, nodeFn)
+		st.renderFileDropNodeReactive(nKey, ms, initNode, nodeFn, mode)
 	}
 }
 
@@ -265,15 +266,19 @@ func (st *State) renderRowNodeReactive(key string, ms *mountedSurface, nodeFn fu
 			gap = float32(n.Gap)
 		}
 		attrs := []s.Attr{s.Gap(gap), rowAlignAttr(n.Align)}
-		if !mode.compact {
+		if !mode.compact && !mode.inRow {
 			attrs = append(attrs, s.Width(s.Fill))
+		} else if mode.inRow && !n.Wrap {
+			attrs = append(attrs, s.NoShrink(true))
 		}
 		if n.Wrap {
 			attrs = append(attrs, s.Wrap(true))
 		}
 		return s.Of(attrs...)
 	})).Children(func() {
-		st.buildNodesReactive(key, ms, func() []uischema.Node { return nodeFn().Children }, mode)
+		childMode := mode
+		childMode.inRow = true
+		st.buildNodesReactive(key, ms, func() []uischema.Node { return nodeFn().Children }, childMode)
 	})
 }
 
@@ -286,7 +291,9 @@ func (st *State) renderStackNodeReactive(key string, ms *mountedSurface, nodeFn 
 		}
 		return s.Of(s.Gap(gap), stackAlignAttr(n.Align))
 	})).Children(func() {
-		st.buildNodesReactive(key, ms, func() []uischema.Node { return nodeFn().Children }, mode)
+		childMode := mode
+		childMode.inRow = false
+		st.buildNodesReactive(key, ms, func() []uischema.Node { return nodeFn().Children }, childMode)
 	})
 }
 
@@ -363,8 +370,23 @@ func progressRatioClamped(n uischema.Node) float32 {
 	return float32(rv)
 }
 
-func (st *State) renderCalloutNodeReactive(key string, ms *mountedSurface, nodeFn func() uischema.Node, popover bool) {
+func (st *State) renderCalloutNodeReactive(key string, ms *mountedSurface, nodeFn func() uischema.Node, mode nodeRenderMode) {
+	isCardMemo := ui.NewMemo(func() bool {
+		n := nodeFn()
+		return n.EffectiveTone() == uischema.ToneNeutral && strings.TrimSpace(n.Text) == "" && len(n.Children) > 0
+	})
+	ui.DynamicOn(isCardMemo.Get, func(isCard bool) {
+		if isCard {
+			st.renderNeutralSectionCardReactive(key, ms, nodeFn, mode)
+			return
+		}
+		st.renderAlertCalloutNodeReactive(key, ms, nodeFn, mode)
+	})
+}
+
+func (st *State) renderAlertCalloutNodeReactive(key string, ms *mountedSurface, nodeFn func() uischema.Node, mode nodeRenderMode) {
 	r := theme.Reader()
+	iconMemo := ui.NewMemo(func() string { return strings.TrimSpace(nodeFn().Icon) })
 	ui.Row().Key(key).Style(
 		s.Width(s.Fill), s.Padding(theme.Space8, theme.Space10), s.Gap(theme.Space8),
 		s.Align(s.Start), s.BorderWidth(1),
@@ -373,13 +395,23 @@ func (st *State) renderCalloutNodeReactive(key string, ms *mountedSurface, nodeF
 			return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.BorderColor(border))
 		}),
 	).Children(func() {
-		ui.Box().Style(
-			s.Width(6), s.Height(6), s.Radius(3), s.Margin(5, 0, 0, 0), s.NoShrink(true),
-			s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-				accent, _, _ := calloutColors(cur, nodeFn().EffectiveTone())
-				return accent
-			})),
-		)
+		accentFn := theme.ColorOf(r, func(cur theme.Palette) s.Color {
+			accent, _, _ := calloutColors(cur, nodeFn().EffectiveTone())
+			return accent
+		})
+		ui.DynamicOn(iconMemo.Get, func(iconName string) {
+			if iconName != "" {
+				ui.Icon(resolveSurfaceIcon(iconName)).Style(
+					s.Width(14), s.Height(14), s.Margin(2, 0, 0, 0), s.NoShrink(true),
+					s.TextColor(accentFn),
+				)
+				return
+			}
+			ui.Box().Style(
+				s.Width(6), s.Height(6), s.Radius(3), s.Margin(5, 0, 0, 0), s.NoShrink(true),
+				s.Background(accentFn),
+			)
+		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
 			ui.Show(func() bool { return nodeFn().Title != "" }, func() {
 				ui.Text(func() string { return nodeFn().Title }).Style(
@@ -391,7 +423,9 @@ func (st *State) renderCalloutNodeReactive(key string, ms *mountedSurface, nodeF
 					s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(theme.ColorOf(r, colorInkMuted)),
 				)
 			})
-			st.buildNodesReactive(key, ms, func() []uischema.Node { return nodeFn().Children }, nodeRenderMode{popover: popover})
+			childMode := mode
+			childMode.inRow = false
+			st.buildNodesReactive(key, ms, func() []uischema.Node { return nodeFn().Children }, childMode)
 		})
 	})
 }

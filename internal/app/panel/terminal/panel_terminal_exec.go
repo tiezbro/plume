@@ -134,11 +134,6 @@ func (e *Executor) Run(ctx context.Context, opts bgjobs.TerminalRunOptions) (bgj
 	return e.runInternal(ctx, opts, false, nil)
 }
 
-// RunWithExit 同 Run，额外绑定本次命令/终端退出时的清理回调（onExit 在 UI 安全路径触发）。
-func (e *Executor) RunWithExit(ctx context.Context, opts bgjobs.TerminalRunOptions, onExit func(tabID string, exitCode int)) (bgjobs.TerminalRunResult, error) {
-	return e.runInternal(ctx, opts, false, onExit)
-}
-
 // Reveal 将指定托管终端标签切至前台显示（采用非阻塞投递，即使在 UI 主线程误调也绝不死锁）。
 func (e *Executor) Reveal(sessionID, tabID string) {
 	e.revealInternal(sessionID, tabID, false)

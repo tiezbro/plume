@@ -10,6 +10,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/gitutil"
@@ -155,7 +156,7 @@ func (a *view) buildProjectPickerPopover(win *state.WindowScope) {
 			},
 			Footer: func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(overlay.PopoverMenuInset), s.Gap(2)).Children(func() {
-					a.sessionMenuItem("ppick-add", icons.Plus, locales.SidebarNewProject(), false, 0, func() {
+					sidebarsess.SessionMenuItem("ppick-add", icons.Plus, locales.SidebarNewProject(), false, func() {
 						closePicker()
 						a.addProjectFromDialog()
 					})
@@ -163,7 +164,7 @@ func (a *view) buildProjectPickerPopover(win *state.WindowScope) {
 						_ = a.signals.Watch(kit.DomainSidebar)
 						return a.projectForSession(win.AnchorSessionID()) != nil
 					}, func() {
-						a.sessionMenuItem("ppick-none", icons.Close, locales.WorkspaceNoProject(), false, 0, func() {
+						sidebarsess.SessionMenuItem("ppick-none", icons.Close, locales.WorkspaceNoProject(), false, func() {
 							a.selectWorkspaceProjectFromPickerFor(win, "")
 						})
 					})
@@ -378,35 +379,35 @@ func (a *view) buildProjectMenu() {
 			spec.Anchor = a.workspace.ProjectMenuAnchorHandle
 		}
 		spec.Body = func(_ ui.Element) {
-			a.sessionMenuItem("pmenu-new", icons.SquarePen, locales.ProjectMenuNewSession(), false, 0, func() {
+			sidebarsess.SessionMenuItem("pmenu-new", icons.SquarePen, locales.ProjectMenuNewSession(), false, func() {
 				closeMenu()
 				a.newChatInProject(projCopy.ID)
 			})
-			a.sessionMenuItem("pmenu-files", icons.FileCode, locales.ProjectMenuOpenFiles(), false, 0, func() {
+			sidebarsess.SessionMenuItem("pmenu-files", icons.FileCode, locales.ProjectMenuOpenFiles(), false, func() {
 				closeMenu()
 				a.selectDraftProject(projCopy.ID)
 				if a.host.OpenFilesPanelFor != nil {
 					a.host.OpenFilesPanelFor(projCopy.Path, projCopy.ExtraFolders())
 				}
 			})
-			a.sessionMenuItem("pmenu-git", icons.GitBranch, locales.ProjectMenuOpenGit(), false, 0, func() {
+			sidebarsess.SessionMenuItem("pmenu-git", icons.GitBranch, locales.ProjectMenuOpenGit(), false, func() {
 				closeMenu()
 				if a.host.OpenGitPanel != nil {
 					a.host.OpenGitPanel(projCopy.Path)
 				}
 			})
 			overlay.MenuSeparator()
-			a.sessionMenuItem("pmenu-add-folder", icons.FolderPlus, locales.ProjectMenuAddFolder(), false, 0, func() {
+			sidebarsess.SessionMenuItem("pmenu-add-folder", icons.FolderPlus, locales.ProjectMenuAddFolder(), false, func() {
 				closeMenu()
 				a.addFolderToProjectFromDialog(projCopy.ID)
 			})
-			a.sessionMenuItem("pmenu-folders", icons.Pencil, locales.ProjectMenuEdit(), false, 0, func() {
+			sidebarsess.SessionMenuItem("pmenu-folders", icons.Pencil, locales.ProjectMenuEdit(), false, func() {
 				a.workspace.ProjectMenu = nil
 				a.workspace.ProjectFoldersModal = projCopy.ID
 				a.workspace.ProjectEditName = projCopy.Name
 				a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 			})
-			a.sessionMenuItem("pmenu-reveal", icons.ExternalLink, locales.SettingsRevealInFinder(), false, 0, func() {
+			sidebarsess.SessionMenuItem("pmenu-reveal", icons.ExternalLink, locales.SettingsRevealInFinder(), false, func() {
 				closeMenu()
 				mygo.Shell.ShowItemInFolder(projCopy.Path)
 			})
@@ -424,11 +425,11 @@ func (a *view) buildProjectMenu() {
 			} else {
 				archiveAllLabel = locales.ProjectMenuArchiveAll()
 			}
-			a.sessionMenuItem("pmenu-archive-all", icons.Archive, archiveAllLabel, false, 0, func() {
+			sidebarsess.SessionMenuItem("pmenu-archive-all", icons.Archive, archiveAllLabel, false, func() {
 				closeMenu()
 				a.archiveProjectSessions(projCopy.ID)
 			})
-			a.sessionMenuItem("pmenu-remove", icons.Trash2, locales.ProjectMenuRemove(), true, 0, func() {
+			sidebarsess.SessionMenuItem("pmenu-remove", icons.Trash2, locales.ProjectMenuRemove(), true, func() {
 				a.workspace.ProjectMenu = nil
 				a.workspace.ProjectRemoveConfirm = &state.ProjectRemoveState{ProjectID: projCopy.ID, Name: projCopy.Name, Path: projCopy.Path}
 				a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)

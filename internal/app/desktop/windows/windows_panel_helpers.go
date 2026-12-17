@@ -107,11 +107,6 @@ func (a *view) buildPanelWindowExtras(pw *PanelPopoutWindow, m locales.Messages)
 	a.host.BuildPluginPanelOverlays(m)
 }
 
-// watchPopoutPendingToasts 在独立弹出窗根作用域挂载待展示 Toast 消费者，确认目标窗仍挂载存活后按原路由消费一次。
-func (a *view) watchPopoutPendingToasts(c *ui.Context, ownerKey any, pending *[]ui.Toast, allow func() bool) {
-	a.mountPendingToastConsumer(c, ownerKey, pending, allow)
-}
-
 // attachPopoutFocusRefresh 监听独立会话弹出窗获焦/失焦事件，同步原子聚焦态并清理对应窗口 ShiftHeld。
 func attachPopoutFocusRefresh(a *state.App, sw *state.SessionPopoutWindow, win state.PopoutWindow) {
 	if a == nil || sw == nil || win == nil {

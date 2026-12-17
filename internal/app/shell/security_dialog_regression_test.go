@@ -251,12 +251,12 @@ func TestPhase1ReviewToastGroupingSidebarAnchorsAndStores(t *testing.T) {
 		t.Fatalf("同帧重复同 ID 提示应合并为 1 条，got=%d", len(h.app.PendingToasts))
 	}
 	tok := h.app.PendingToasts[0]
-	if tok.ID != "net-err" || h.app.ToastCounts["net-err"] != 2 {
-		t.Fatalf("Toast 应保留显式 ID 且计数为 2：id=%q count=%d", tok.ID, h.app.ToastCounts["net-err"])
+	if tok.ID != "net-err" || h.app.ToastCount("net-err") != 2 {
+		t.Fatalf("Toast 应保留显式 ID 且计数为 2：id=%q count=%d", tok.ID, h.app.ToastCount("net-err"))
 	}
 	tok.OnClose()
-	if h.app.ToastCounts["net-err"] != 0 {
-		t.Fatalf("关闭 Toast 后分组计数应清零，got=%d", h.app.ToastCounts["net-err"])
+	if h.app.ToastCount("net-err") != 0 {
+		t.Fatalf("关闭 Toast 后分组计数应清零，got=%d", h.app.ToastCount("net-err"))
 	}
 
 	// 2. 侧栏单条归档空项目后自动收起该项目分组 + 菜单 anchorKey 隔离。

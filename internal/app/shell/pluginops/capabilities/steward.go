@@ -274,8 +274,7 @@ func (s *Steward) PostMessage(ctx context.Context, pid, sid, text, notice string
 			FromPlugin: pid,
 		}) {
 			if created {
-				v.Disposed = true
-				s.app.DetachSessionView(sid, v)
+				s.app.DiscardNewSessionView(sid, v)
 			}
 			return errors.New("steward message delivery rejected")
 		}

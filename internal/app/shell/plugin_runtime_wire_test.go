@@ -1342,14 +1342,14 @@ func TestCrossPluginPageAndPanelHijackRejected(t *testing.T) {
 
 	// 1. Commands.ApplyExternalCommandOpenPage：空 pluginID、非 open_page 动作与跨插件 ext:<other>:<slot> 全部拒绝。
 	cmds := h.app.actions.Commands()
-	cmds.ApplyExternalCommandOpenPage("", json.RawMessage(`{"action":"open_page","pageId":"ext:plume.scheduled:scheduled"}`))
-	cmds.ApplyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"action":"noop","pageId":"scheduled"}`))
-	cmds.ApplyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"pageId":"scheduled"}`))
-	cmds.ApplyExternalCommandOpenPage("ext.evil", json.RawMessage(`{"action":"open_page","pageId":"ext:plume.scheduled:scheduled"}`))
+	cmds.ApplyExternalCommandOpenPage("", "open_page", "ext:plume.scheduled:scheduled")
+	cmds.ApplyExternalCommandOpenPage("plume.scheduled", "noop", "scheduled")
+	cmds.ApplyExternalCommandOpenPage("plume.scheduled", "", "scheduled")
+	cmds.ApplyExternalCommandOpenPage("ext.evil", "open_page", "ext:plume.scheduled:scheduled")
 	if got := h.app.MainWindow().ActivePluginRailPage; got != "" {
 		t.Fatalf("越权或缺失 action=open_page 的命令不得打开独立页，实际=%q", got)
 	}
-	cmds.ApplyExternalCommandOpenPage("plume.scheduled", json.RawMessage(`{"action":"open_page","pageId":"scheduled"}`))
+	cmds.ApplyExternalCommandOpenPage("plume.scheduled", "open_page", "scheduled")
 	if got := h.app.MainWindow().ActivePluginRailPage; got != "ext:plume.scheduled:scheduled" {
 		t.Fatalf("本插件合法 action=open_page 应打开自有独立页，实际=%q", got)
 	}

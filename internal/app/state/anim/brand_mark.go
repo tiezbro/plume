@@ -1,4 +1,4 @@
-// brand_mark.go 提供纯净 Plume 品牌羽毛微动效姿态计算与 Arc 弹性按压、交错入场原语（零资产耦合）。
+// brand_mark.go 提供纯净 Plume 品牌羽毛微动效姿态计算与交错入场原语（零资产耦合）。
 package anim
 
 import (
@@ -44,22 +44,6 @@ func PlumeBrandMarkTransform(elapsed time.Duration, active, hovered, reduced boo
 		return -1.0, -6.0, 1.09, 1
 	}
 	return 0, 0, 1, 1
-}
-
-// ArcPressPose 返回对齐 Arc UI 按钮按压微动效的缩放姿态（按下 scale(0.94)，松手回弹 1.0）。
-func ArcPressPose(pressed bool) s.Transform {
-	if pressed {
-		return s.Transform{Scale: 0.94}
-	}
-	return s.Transform{Scale: 1}
-}
-
-// ArcPressAnim 返回按压 100ms 干脆落指、松手 320ms 柔和回弹的动画参数。
-func ArcPressAnim(pressed bool) ui.Animation {
-	if pressed {
-		return ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.CubicBezier(0.22, 1, 0.36, 1)}
-	}
-	return ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0.08}}
 }
 
 // AnimateArcStaggerItem 为展开面板内首屏前 6 项施加轻盈微交错上浮淡入（每项间隔 18ms，最高 90ms），

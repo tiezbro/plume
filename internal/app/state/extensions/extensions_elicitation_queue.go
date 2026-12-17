@@ -126,14 +126,6 @@ func (s *ElicitationState) QueueLen() int {
 	return len(s.queue)
 }
 
-// HasActiveForSession 报告当前活跃 Elicitation 请求是否归属于指定会话。
-func (s *ElicitationState) HasActiveForSession(sessionID string) bool {
-	if s == nil || s.Active == nil {
-		return false
-	}
-	return s.Active.SessionID == sessionID
-}
-
 func cloneElicitContext(req mcp.ElicitContext) mcp.ElicitContext {
 	cp := req
 	cp.Request.Fields = append([]content.FormField(nil), req.Request.Fields...)

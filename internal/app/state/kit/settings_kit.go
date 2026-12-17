@@ -32,11 +32,6 @@ func SettingsSectionBlock(title string, rows func()) {
 	table.SectionBlock(title, rows)
 }
 
-// SettingsReactiveSectionBlock 渲染支持响应式分组标题与右侧头部操作的设置分组容器。
-func SettingsReactiveSectionBlock(titleFn func() string, headerAction func(), rows func()) {
-	table.ReactiveSectionBlock(titleFn, headerAction, rows)
-}
-
 // SettingsRow 渲染设置页标准「标题/说明 + 右侧控件」行。
 func SettingsRow(title, detail string, control func()) {
 	table.SettingRow(title, detail, control)
@@ -45,16 +40,6 @@ func SettingsRow(title, detail string, control func()) {
 // SettingsRowIcon 渲染带行首纯净 Lucide 图标的设置标准行。
 func SettingsRowIcon(icon *ui.SVG, title, detail string, control func()) {
 	table.SettingRowWithIcon(icon, title, detail, control)
-}
-
-// SettingsReactiveRow 渲染支持响应式标题与说明文案的设置标准行。
-func SettingsReactiveRow(titleFn, detailFn func() string, control func()) {
-	table.ReactiveSettingRow(titleFn, detailFn, control)
-}
-
-// SettingsReactiveRowIcon 渲染带行首纯净 Lucide 图标的响应式设置标准行。
-func SettingsReactiveRowIcon(icon *ui.SVG, titleFn, detailFn func() string, control func()) {
-	table.ReactiveSettingRowWithIcon(icon, titleFn, detailFn, control)
 }
 
 // SettingsSwitch 渲染设置页开关控件，label 支持静态字符串与响应式读取器。
@@ -234,11 +219,6 @@ func SessionAgeIfValid(m locales.Messages, unixMs int64, now time.Time) string {
 		return ""
 	}
 	return SessionAgeFor(m, time.UnixMilli(unixMs), now)
-}
-
-// FormatSentAt 格式化消息发送时间戳（使用全局语言）。
-func FormatSentAt(at, now time.Time) string {
-	return FormatSentAtFor(locales.In(i18n.Locale()), at, now)
 }
 
 // FormatSentAtFor 格式化消息发送时间戳：当年省略年份，非当年附年份。

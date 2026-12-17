@@ -98,27 +98,12 @@ func TogglePlanModeFor(a *state.App, sessionID string) {
 	}
 }
 
-// ExecuteSlashPlan 对当前活跃会话执行 `/plan` 或 `/plan <任务>`。
-func ExecuteSlashPlan(
-	a *state.App,
-	rest string,
-	setText func(string),
-	clearDraft func(setText func(string)),
-	sendRest func(text string),
-) {
-	if a == nil {
-		return
-	}
-	ExecuteSlashPlanFor(a, a.CurrentID, rest, setText, clearDraft, sendRest)
-}
-
 // ExecuteSlashPlanFor 对指定会话执行 `/plan` 或 `/plan <任务>`：无参仅切换并清空草稿；带任务时强开计划模式并立即发送任务。
 func ExecuteSlashPlanFor(
 	a *state.App,
 	sessionID string,
 	rest string,
-	setText func(string),
-	clearDraft func(setText func(string)),
+	clearDraft func(),
 	sendRest func(text string),
 ) {
 	if a == nil {
@@ -134,7 +119,7 @@ func ExecuteSlashPlanFor(
 	if task == "" {
 		TogglePlanModeFor(a, sessionID)
 		if clearDraft != nil {
-			clearDraft(setText)
+			clearDraft()
 		}
 		return
 	}
@@ -232,8 +217,7 @@ func startPlanHandoff(a *state.App, h *Host, startTurn sessionops.StartTurnFn, s
 			rt.Collab.SpawnedReports().ForgetSession(created.ID)
 		}
 		if createdView {
-			view.Disposed = true
-			a.DetachSessionView(created.ID, view)
+			a.DiscardNewSessionView(created.ID, view)
 		} else {
 			view.PermOverride = prevPerm
 		}

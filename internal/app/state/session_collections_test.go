@@ -328,6 +328,44 @@ func TestSessionViewOwnershipAndDraftIsolation(t *testing.T) {
 	if a.Views["s1"] != v1Next {
 		t.Fatal("过期摘除失败后新实例应保持完整")
 	}
+
+	// 7. DiscardNewSessionView：空指针安全、nil App 仍置 Disposed、同 ID 替换保护与重复处置幂等。
+	a.DiscardNewSessionView("s1", nil)
+	nilApp.DiscardNewSessionView("s1", nil)
+	if a.Views["s1"] != v1Next || v1Next.Disposed {
+		t.Fatal("nil view 的 DiscardNewSessionView 不得影响现有活视图")
+	}
+	nilAppOrphan := &SessionView{Id: "s-nil-app"}
+	nilApp.DiscardNewSessionView("s-nil-app", nilAppOrphan)
+	if !nilAppOrphan.Disposed {
+		t.Fatal("nil App 的 DiscardNewSessionView 仍须先置位 view.Disposed")
+	}
+
+	vDiscard, createdDiscard := a.EnsureSessionView("s-discard")
+	if !createdDiscard || vDiscard == nil {
+		t.Fatalf("EnsureSessionView(s-discard) 应新建视图：v=%v created=%v", vDiscard, createdDiscard)
+	}
+	a.DiscardNewSessionView("s-discard", vDiscard)
+	if !vDiscard.Disposed || a.Views["s-discard"] != nil {
+		t.Fatalf("DiscardNewSessionView 应置位 Disposed 并摘除登记项：disposed=%v stored=%v", vDiscard.Disposed, a.Views["s-discard"])
+	}
+	// 重复处置幂等，且同 ID 被新实例替换后旧指针处置仅置位旧实例、绝不误摘新实例。
+	a.DiscardNewSessionView("s-discard", vDiscard)
+	vSwapOld, _ := a.EnsureSessionView("s-swap")
+	if !a.DetachSessionView("s-swap", vSwapOld) {
+		t.Fatal("DetachSessionView(s-swap, vSwapOld) 应成功")
+	}
+	vSwapNew, createdSwapNew := a.EnsureSessionView("s-swap")
+	if !createdSwapNew || vSwapNew == nil || vSwapNew == vSwapOld {
+		t.Fatalf("应建立独立的新替换视图：v=%v created=%v", vSwapNew, createdSwapNew)
+	}
+	a.DiscardNewSessionView("s-swap", vSwapOld)
+	if !vSwapOld.Disposed {
+		t.Fatal("已被替换的旧实例经 DiscardNewSessionView 后仍应标记为 Disposed")
+	}
+	if a.Views["s-swap"] != vSwapNew || vSwapNew.Disposed {
+		t.Fatalf("旧指针 DiscardNewSessionView 不得误摘或处置新替换实例：stored=%v newDisposed=%v", a.Views["s-swap"], vSwapNew.Disposed)
+	}
 }
 
 func TestDraftViewOwnership(t *testing.T) {

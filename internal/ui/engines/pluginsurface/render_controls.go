@@ -1,15 +1,12 @@
-// render_controls.go 实现 4 类交互表单控件节点（button/toggle/input/select）的零重建 Retained 原生渲染、IME 预编辑绑定与按压守卫。
+// render_controls.go 实现按钮、开关与文本输入表单控件节点的零重建 Retained 原生渲染、IME 预编辑绑定与按压守卫（选择器见 render_select.go）。
 package pluginsurface
 
 import (
-	"slices"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/wJiaaa/plume/pkg/uischema"
 	"plume/internal/ui/atoms/action"
-	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/motion"
@@ -63,50 +60,62 @@ func (st *State) fieldChangeCommitter(ms *mountedSurface, fieldKey draftFieldKey
 	}
 }
 
-func (st *State) renderToggleNodeReactive(key string, ms *mountedSurface, initNode uischema.Node, nodeFn func() uischema.Node, compact bool) {
+func (st *State) renderToggleNodeReactive(key string, ms *mountedSurface, initNode uischema.Node, nodeFn func() uischema.Node, mode nodeRenderMode) {
 	r := theme.Reader()
 	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeToggle}
 	valSig := ms.draft.boolSignal(initNode)
 	disabledFn := func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled }
-	height := theme.HeightDefault
-	if compact {
-		height = theme.HeightSM
-	}
+	labelFn := func() string { return nodeFn().Label }
+	tooltipFn := func() string { return nodeFn().Tooltip }
 	commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
+	commit := func(on bool) {
+		if ui.Untrack(disabledFn) || ms.draft == nil {
+			return
+		}
+		if valSig.Peek() != on {
+			valSig.Set(on)
+		}
+		commitField()
+	}
 
-	primitive.ClickableBox(primitive.ClickableBoxSpec{
-		Key:       key + "-tgl-" + initNode.ID,
-		Label:     func() string { return nodeFn().Label },
-		Tooltip:   func() string { return nodeFn().Tooltip },
-		Tone:      primitive.ToneGhost,
-		Radius:    primitive.RadiusBtn,
-		Height:    height,
-		FillWidth: !compact,
-		Padding:   s.Padding(0, theme.Space8),
-		Disabled:  disabledFn,
-		ExtraStyle: []s.Attr{
-			s.Dynamic(func() s.Attr {
-				if disabledFn() {
-					return s.Opacity(0.45)
-				}
-				return s.Of()
-			}),
-		},
-		OnClick: func() {
-			if disabledFn() || ms.draft == nil {
-				return
+	inline := mode.compact || mode.inRow
+	rowAttrs := []s.Attr{
+		s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			if disabledFn() {
+				return s.Opacity(0.45)
 			}
-			valSig.Set(!valSig.Peek())
-			commitField()
-		},
-		Children: func(primitive.InteractiveState) {
-			innerAttrs := []s.Attr{s.Align(s.Center), s.Gap(theme.Space8)}
-			if !compact {
-				innerAttrs = append(innerAttrs, s.Width(s.Fill))
-			}
-			ui.Row().Style(innerAttrs...).Children(func() {
+			return s.Of()
+		}),
+	}
+	if inline {
+		rowAttrs = append(rowAttrs, s.Gap(theme.Space6), s.NoShrink(true))
+	} else {
+		rowAttrs = append(rowAttrs, s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Gap(theme.Space8), s.MinHeight(theme.HeightSM))
+	}
+
+	ui.Row().Key(key + "-tgl-" + initNode.ID).Style(rowAttrs...).Children(func() {
+		var boxExtra []s.Attr
+		fontSize := theme.FontControl
+		if inline {
+			fontSize = theme.FontCaption
+		} else {
+			boxExtra = []s.Attr{s.Grow(1), s.MinWidth(0)}
+		}
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        key + "-tgl-lbl-" + initNode.ID,
+			Label:      labelFn,
+			Tooltip:    tooltipFn,
+			Tone:       primitive.ToneBare,
+			Radius:     primitive.RadiusSM,
+			Align:      s.Center,
+			Justify:    s.Start,
+			Disabled:   disabledFn,
+			ExtraStyle: boxExtra,
+			OnClick:    func() { commit(!valSig.Peek()) },
+			Children: func(primitive.InteractiveState) {
 				lblAttrs := []s.Attr{
-					s.FontSize(theme.FontControl),
+					s.FontSize(fontSize),
 					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
 						if disabledFn() {
 							return cur.InkFaint
@@ -114,17 +123,18 @@ func (st *State) renderToggleNodeReactive(key string, ms *mountedSurface, initNo
 						return cur.Ink
 					})),
 				}
-				if !compact {
-					lblAttrs = append(lblAttrs, s.Grow(1), s.MinWidth(0))
+				if inline {
+					lblAttrs = append(lblAttrs, s.SingleLine(true), s.NoShrink(true))
+					ui.Text(labelFn).Style(lblAttrs...)
+					return
 				}
-				ui.Text(func() string { return nodeFn().Label }).Style(lblAttrs...)
-				ui.Show(valSig, func() {
-					display.Badge(display.BadgeSpec{Text: func() string { return "开" }, Tone: display.BadgeInfo})
-				}, func() {
-					display.Badge(display.BadgeSpec{Text: func() string { return "关" }, Tone: display.BadgeNeutral})
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Text(labelFn).Style(lblAttrs...)
 				})
-			})
-		},
+			},
+		})
+		sw := form.Switch(key+"-tgl-sw-"+initNode.ID, labelFn, valSig, commit)
+		sw.Disabled(disabledFn)
 	})
 }
 
@@ -301,179 +311,6 @@ func renderMultilineInput(
 			ContextMenu(func(menu *ui.Menu) { menu.EditItems() })
 		field.bindComposing(func() bool { return ui.Untrack(ta.Composing) })
 		ui.OnCleanup(func() { field.unbindComposing() })
-	})
-}
-
-func (st *State) renderSelectNodeReactive(key string, ms *mountedSurface, initNode uischema.Node, nodeFn func() uischema.Node) {
-	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeSelect}
-	valSig := ms.draft.selectSignal(initNode)
-	errSig := ms.draft.errorSignal(fieldKey)
-	disabledFn := func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled }
-	var errFn func() string
-	if errSig != nil {
-		errFn = errSig.Get
-	}
-
-	commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
-	if initNode.Presentation == "segmented" {
-		st.renderSegmentedSelectNode(key, ms, initNode, nodeFn, valSig, errFn, disabledFn, commitField)
-		return
-	}
-
-	optIDs := ui.NewMemoFunc(func() []string {
-		opts := nodeFn().Options
-		if len(opts) == 0 {
-			return nil
-		}
-		out := make([]string, len(opts))
-		for i, opt := range opts {
-			out[i] = opt.ID
-		}
-		return out
-	}, slices.Equal)
-
-	renderReactiveField(
-		key+"-fld-"+initNode.ID,
-		func() string { return nodeFn().Label },
-		func() bool { return nodeFn().Required },
-		func() string { return nodeFn().Tooltip },
-		errFn,
-		func() {
-			ui.Row().Key(key+"-opts-"+initNode.ID).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
-				ui.For(optIDs, func(id string) string { return id }, func(optID string) {
-					labelFn := func() string { return findOptionLabel(nodeFn().Options, optID) }
-					renderReactiveOptionChip(
-						key+"-opt-"+initNode.ID+"-"+optID,
-						labelFn,
-						func() bool { return valSig.Get() == optID },
-						disabledFn,
-						func() {
-							if disabledFn() || ms.draft == nil {
-								return
-							}
-							valSig.Set(optID)
-							commitField()
-						},
-					)
-				})
-			})
-		},
-	)
-}
-
-func (st *State) renderSegmentedSelectNode(
-	key string,
-	ms *mountedSurface,
-	initNode uischema.Node,
-	nodeFn func() uischema.Node,
-	valSig *ui.Signal[string],
-	errFn func() string,
-	disabledFn func() bool,
-	commitField func(),
-) {
-	initOpts := ui.Untrack(nodeFn).Options
-	findIdx := func(id string) int {
-		opts := ui.Untrack(nodeFn).Options
-		for i, opt := range opts {
-			if opt.ID == id {
-				return i
-			}
-		}
-		return -1
-	}
-	segSig := ui.NewSignal(findIdx(valSig.Peek()))
-	firstWatch := true
-	ui.Watch(valSig.Get, func(next, _ string) {
-		if firstWatch {
-			firstWatch = false
-			return
-		}
-		if want := findIdx(next); segSig.Peek() != want {
-			segSig.Set(want)
-		}
-	})
-	segOpts := make([]form.SegmentedOption, len(initOpts))
-	for i := range initOpts {
-		idx := i
-		segOpts[i] = form.SegmentedOption{
-			Label: func() string {
-				opts := nodeFn().Options
-				if idx < len(opts) {
-					return opts[idx].Label
-				}
-				return ""
-			},
-		}
-	}
-	renderReactiveField(
-		key+"-fld-"+initNode.ID,
-		func() string { return nodeFn().Label },
-		func() bool { return nodeFn().Required },
-		func() string { return nodeFn().Tooltip },
-		errFn,
-		func() {
-			form.SegmentedOptions(key+"-seg-"+initNode.ID, segSig, segOpts, false, func(idx int) {
-				if ui.Untrack(disabledFn) || ms.draft == nil {
-					return
-				}
-				opts := ui.Untrack(nodeFn).Options
-				if idx < 0 || idx >= len(opts) {
-					return
-				}
-				valSig.Set(opts[idx].ID)
-				commitField()
-			})
-		},
-	)
-}
-
-func findOptionLabel(opts []uischema.Option, id string) string {
-	for _, opt := range opts {
-		if opt.ID == id {
-			return opt.Label
-		}
-	}
-	return id
-}
-
-func renderReactiveOptionChip(
-	key string,
-	labelFn func() string,
-	selectedFn func() bool,
-	disabledFn func() bool,
-	onClick func(),
-) {
-	r := theme.Reader()
-	primitive.ClickableBox(primitive.ClickableBoxSpec{
-		Key:      key,
-		Label:    labelFn,
-		Tone:     primitive.ToneActiveAccent,
-		Radius:   primitive.RadiusSM,
-		Height:   theme.HeightCompact,
-		Padding:  s.Padding(0, 9),
-		Justify:  s.Center,
-		Selected: selectedFn,
-		Disabled: disabledFn,
-		ExtraStyle: []s.Attr{
-			s.BorderWidth(1),
-			s.Dynamic(func() s.Attr {
-				cur := r.Get()
-				var attrs []s.Attr
-				if selectedFn() {
-					attrs = []s.Attr{s.BorderColor(cur.Accent), s.FontWeight(theme.WeightMedium)}
-				} else {
-					attrs = []s.Attr{s.Background(cur.Input), s.BorderColor(cur.LineSoft), s.TextColor(cur.InkMuted), s.FontWeight(theme.WeightRegular)}
-				}
-				if disabledFn() {
-					attrs = append(attrs, s.Opacity(0.45))
-				}
-				return s.Of(attrs...)
-			}),
-		},
-		OnClick: onClick,
-		Children: func(_ primitive.InteractiveState) {
-			ui.Text(labelFn).Style(s.FontSize(theme.FontCaption), s.SingleLine(true))
-		},
 	})
 }
 

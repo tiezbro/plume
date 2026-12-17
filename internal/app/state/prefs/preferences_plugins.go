@@ -259,22 +259,3 @@ func (p Preferences) WorktreeEnabledForProject(projectID string) bool {
 	}
 	return p.WorktreeByProject[strings.TrimSpace(projectID)]
 }
-
-// SetWorktreeForProject 记住或清除指定项目的新对话工作树开关偏好。
-func (p *Preferences) SetWorktreeForProject(projectID string, enabled bool) {
-	if p == nil {
-		return
-	}
-	id := strings.TrimSpace(projectID)
-	if id == "" {
-		return
-	}
-	if !enabled {
-		delete(p.WorktreeByProject, id)
-		return
-	}
-	if p.WorktreeByProject == nil {
-		p.WorktreeByProject = map[string]bool{}
-	}
-	p.WorktreeByProject[id] = true
-}

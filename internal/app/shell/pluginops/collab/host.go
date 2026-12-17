@@ -376,8 +376,7 @@ func (h *Host) WakeCollabSessionOnUI(sessionID string) {
 	batch, ok := hub.ConsumeBoundary(sid, true, nil, true)
 	if !ok || batch.Empty() {
 		if created {
-			v.Disposed = true
-			h.app.DetachSessionView(sid, v)
+			h.app.DiscardNewSessionView(sid, v)
 		}
 		return
 	}
@@ -394,8 +393,7 @@ func (h *Host) WakeCollabSessionOnUI(sessionID string) {
 	if !h.turns.DeliverBackgroundBatchToView(v, batch.Text, meta) {
 		hub.RestoreHeld(sid, batch)
 		if created {
-			v.Disposed = true
-			h.app.DetachSessionView(sid, v)
+			h.app.DiscardNewSessionView(sid, v)
 		}
 	}
 }

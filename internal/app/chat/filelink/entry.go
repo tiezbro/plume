@@ -97,19 +97,9 @@ func BuildFileCandidatesPopoverFor(a *state.App, h *Host, win *state.WindowScope
 	newView(a, h).buildFileCandidatesPopoverFor(win)
 }
 
-// BuildFileRefPreviewTooltip 按激活窗格会话构建文件签悬停提示。
-func BuildFileRefPreviewTooltip(a *state.App, dest, cwd string) func(tip ui.Element) {
-	return newView(a, nil).buildFileRefPreviewTooltip(dest, cwd)
-}
-
 // BuildFileRefPreviewTooltipFor 按显式 (cwd, sessionID) 构建文件签悬停提示。
 func BuildFileRefPreviewTooltipFor(a *state.App, dest, cwd, sessionID string) func(tip ui.Element) {
 	return newView(a, nil).buildFileRefPreviewTooltipFor(dest, cwd, sessionID)
-}
-
-// BuildMarkdownLinkContextMenu 按激活窗格会话构建文件签或外链右键菜单。
-func BuildMarkdownLinkContextMenu(a *state.App, h *Host, m *ui.Menu, dest, cwd string) {
-	newView(a, h).buildMarkdownLinkContextMenu(m, dest, cwd)
 }
 
 // BuildMarkdownLinkContextMenuFor 按显式 (cwd, sessionID) 构建文件签或外链右键菜单。
@@ -147,11 +137,6 @@ func IsMessageQuietForFuzzyFileRef(a *state.App, msgID int, now time.Time) bool 
 	return newView(a, nil).isMessageQuietForFuzzyFileRef(msgID, now)
 }
 
-// IsMessageQuietForFuzzyFileRefFor 判断指定 sessionID 的消息是否已超过 300ms 流式停等窗。
-func IsMessageQuietForFuzzyFileRefFor(a *state.App, sessionID string, msgID int, now time.Time) bool {
-	return newView(a, nil).isMessageQuietForFuzzyFileRefFor(sessionID, msgID, now)
-}
-
 // ParseWorkspaceFileRef 按激活窗格会话同步解析可达路径（允许 git ls-files 模糊查找）。
 func ParseWorkspaceFileRef(a *state.App, h *Host, cwd, raw string) state.WorkspaceFileRef {
 	return newView(a, h).parseWorkspaceFileRef(cwd, raw)
@@ -180,11 +165,6 @@ func ResolveWorkspaceFileRef(a *state.App, cwd, raw string, ctx *ui.Context) sta
 // ResolveWorkspaceFileRefFor 按显式 (cwd, sessionID) 走多槽缓存与后台索引解析文件签。
 func ResolveWorkspaceFileRefFor(a *state.App, cwd, sessionID, raw string, ctx *ui.Context) state.WorkspaceFileRef {
 	return newView(a, nil).resolveWorkspaceFileRefFor(cwd, sessionID, raw, ctx)
-}
-
-// WorkspaceResolveRevision 返回激活窗格会话对应的文件解析修订号。
-func WorkspaceResolveRevision(a *state.App) uint64 {
-	return newView(a, nil).workspaceResolveRevision()
 }
 
 // WorkspaceResolveRevisionFor 返回指定 sessionID 对应的文件解析修订号。

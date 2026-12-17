@@ -274,8 +274,7 @@ func (h *Host) StartSubsessionTurn(ctx context.Context, req capext.SubsessionTur
 		isContinue := req.IsContinue && strings.TrimSpace(req.Prompt) == ""
 		if !h.deps.StartTurn(view, req.Prompt, nil, isContinue, mdl) {
 			if created {
-				view.Disposed = true
-				h.app.DetachSessionView(sid, view)
+				h.app.DiscardNewSessionView(sid, view)
 			}
 			runErr = errors.New("collab: failed to start subsession turn")
 			return

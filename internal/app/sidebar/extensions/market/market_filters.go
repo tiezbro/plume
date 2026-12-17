@@ -49,23 +49,6 @@ func computeFilterBarKey(st *stateext.HubState, sig *HubSignals, tab stateext.Hu
 	return filterBarKey{tab: normTab, maxInline: maxInline, shelvesKey: strings.Join(names, "\x00")}
 }
 
-// BuildTabFilterBar 按当前一级分类提取货架名并根据视口宽度自适应计算内联货架数后渲染筛选条。
-func BuildTabFilterBar(st *stateext.HubState, installedLabel, allLabel, moreLabel, otherLabel func() string) {
-	if st == nil {
-		return
-	}
-	sig, _ := AcquireHubSignals(st)
-	ui.DynamicOn(func() filterBarKey {
-		return computeFilterBarKey(st, sig, sig.ActiveTab.Get())
-	}, func(k filterBarKey) {
-		var names []string
-		if k.shelvesKey != "" {
-			names = strings.Split(k.shelvesKey, "\x00")
-		}
-		buildFilterBarWithSignals(st, sig, k.tab, names, installedLabel, allLabel, moreLabel, otherLabel, k.maxInline, true, nil)
-	})
-}
-
 // BuildTabFilterBarFor 为指定一级分类渲染筛选条；interactive 为 false（滑轨退场层）时跳过共享句柄绑定与弹层渲染；
 // 可选 trailing 回调会在筛选条尾部渲染条件性辅助操作（如项目作用域切换与全部更新）。
 func BuildTabFilterBarFor(st *stateext.HubState, tab stateext.HubTab, interactive bool, installedLabel, allLabel, moreLabel, otherLabel func() string, trailing ...func()) {
@@ -336,11 +319,6 @@ func buildOverflowShelvesButton(
 		})
 	})
 	return btnEl
-}
-
-// ShelfIconFor 按货架名返回与 Electron SHELF_ICONS 一致的矢量图标，未匹配时回退 Shapes。
-func ShelfIconFor(name string) *ui.SVG {
-	return shelfIconFor(name)
 }
 
 // shelfIconFor 按货架名返回与 Electron SHELF_ICONS 一致的矢量图标，未匹配时回退 Shapes。

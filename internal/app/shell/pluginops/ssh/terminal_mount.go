@@ -170,31 +170,33 @@ func (h *Host) BuildTerminal(
 		curTerm.SetFont(fontMemo.Peek().TerminalFont())
 	}
 
-	// 因为 MyGo 构建阶段严禁同步写本作用域新建的 Signal（OwnedWrites），所以首帧可立即判定的复用终端或同步错误作为信号初值注入。
-	var (
-		initTerm        *terminal.Terminal
-		initErr         string
-		needAsyncAttach bool
-	)
-	if isShown() && connID != "" {
-		switch {
-		case h.closed.Load():
-			initErr = sshhost.ErrServiceClosed.Error()
-		case mgr == nil:
-			initErr = pluginui.ErrManagerClosed.Error()
-		default:
-			h.mountedPlugins.Store(pid, struct{}{})
-			if existing := mgr.GetHostedTerminal(pid, connID); existing != nil {
-				applyVisualStyle(existing)
-				initTerm = existing
-			} else if svc := h.Service(); svc == nil {
-				initErr = ErrServiceUnavailable.Error()
-			} else if !svc.IsSessionDisconnected(connID) {
-				needAsyncAttach = true
-			}
+	resolveMount := func() (existing *terminal.Terminal, errMsg string, attachSvc *sshhost.Service) {
+		if unmounted.Load() || !isShown() || connID == "" {
+			return nil, "", nil
 		}
+		if h.closed.Load() {
+			return nil, sshhost.ErrServiceClosed.Error(), nil
+		}
+		if mgr == nil {
+			return nil, pluginui.ErrManagerClosed.Error(), nil
+		}
+		h.mountedPlugins.Store(pid, struct{}{})
+		if existing = mgr.GetHostedTerminal(pid, connID); existing != nil {
+			applyVisualStyle(existing)
+			return existing, "", nil
+		}
+		svc := h.Service()
+		if svc == nil {
+			return nil, ErrServiceUnavailable.Error(), nil
+		}
+		if svc.IsSessionDisconnected(connID) {
+			return nil, "", nil
+		}
+		return nil, "", svc
 	}
 
+	// 因为 MyGo 构建阶段严禁同步写本作用域新建的 Signal（OwnedWrites），所以首帧可立即判定的复用终端或同步错误作为信号初值注入。
+	initTerm, initErr, initSvc := resolveMount()
 	termSig := ui.NewSignal[*terminal.Terminal](initTerm)
 	errSig := ui.NewSignal[string](initErr)
 
@@ -298,15 +300,18 @@ func (h *Host) BuildTerminal(
 						}
 					})
 				})
-				if isStale() || !isShown() || mgr.GetHostedTerminal(pid, connID) != nil {
+				abortBind := func() {
 					if unsubDetach != nil {
 						unsubDetach()
 					}
-					// 绑定前复检失败说明已有新连接或已失活，同步关闭新建终端并释放旧附件。
+					// 绑定前复检失败或 Manager 拒绝接管时，先撤订断连回调再关闭新建终端并按需释放本次附件以防泄漏。
 					_ = nextTerm.Close()
 					if !detaching.Load() {
 						nextAtt.safeDetach()
 					}
+				}
+				if isStale() || !isShown() || mgr.GetHostedTerminal(pid, connID) != nil {
+					abortBind()
 					return
 				}
 				if !mgr.BindHostedTerminal(pid, connID, nextTerm, func() {
@@ -317,14 +322,7 @@ func (h *Host) BuildTerminal(
 						nextAtt.safeDetach()
 					}
 				}) {
-					if unsubDetach != nil {
-						unsubDetach()
-					}
-					// Manager 已关闭或读泵已停，关闭新建终端与旧附件以防泄漏。
-					_ = nextTerm.Close()
-					if !detaching.Load() {
-						nextAtt.safeDetach()
-					}
+					abortBind()
 					return
 				}
 				errSig.Set("")
@@ -338,37 +336,20 @@ func (h *Host) BuildTerminal(
 	}
 
 	attach := func() {
-		if unmounted.Load() || !isShown() || connID == "" {
-			return
-		}
-		if h.closed.Load() {
-			errSig.Set(sshhost.ErrServiceClosed.Error())
-			return
-		}
-		if mgr == nil {
-			errSig.Set(pluginui.ErrManagerClosed.Error())
-			return
-		}
-		h.mountedPlugins.Store(pid, struct{}{})
-		if existing := mgr.GetHostedTerminal(pid, connID); existing != nil {
-			applyVisualStyle(existing)
+		existing, errMsg, svc := resolveMount()
+		switch {
+		case errMsg != "":
+			errSig.Set(errMsg)
+		case existing != nil:
 			errSig.Set("")
 			termSig.Set(existing)
-			return
+		case svc != nil:
+			startAsyncAttach(svc)
 		}
-		svc := h.Service()
-		if svc == nil {
-			errSig.Set(ErrServiceUnavailable.Error())
-			return
-		}
-		if svc.IsSessionDisconnected(connID) {
-			return
-		}
-		startAsyncAttach(svc)
 	}
 
-	if needAsyncAttach {
-		startAsyncAttach(h.Service())
+	if initSvc != nil {
+		startAsyncAttach(initSvc)
 	}
 	if v.Shown != nil {
 		firstShown := true

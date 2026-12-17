@@ -307,19 +307,9 @@ func (h *Host) handleCollabOpenPanelOnUI(pluginID, panelTarget string, payload, 
 			return true, nil
 		}
 	}
-	pid := strings.TrimSpace(pluginID)
-	pageID := cmp.Or(strings.TrimSpace(panelTarget), strField("pageId"))
-	if pid == "" || pageID == "" {
+	extKey, ok := qualifyOwnedExtTarget(pluginID, cmp.Or(strings.TrimSpace(panelTarget), strField("pageId")))
+	if !ok {
 		return false, nil
-	}
-	extKey := pageID
-	if strings.HasPrefix(pageID, "ext:") {
-		// 严格校验 ext:<pluginID>: 前缀归属，严禁跨插件劫持其他插件独立页。
-		if !strings.HasPrefix(pageID, "ext:"+pid+":") {
-			return false, nil
-		}
-	} else {
-		extKey = "ext:" + pid + ":" + pageID
 	}
 	extUI := h.extUI()
 	if extUI == nil || !extUI.HasRailPage(extKey) {
@@ -332,27 +322,35 @@ func (h *Host) handleCollabOpenPanelOnUI(pluginID, panelTarget string, payload, 
 	return true, nil
 }
 
+// qualifyOwnedExtTarget 去空白、将裸槽位限定为 ext:<pluginID>:<slot>，并校验带 ext: 前缀的目标归属当前插件。
+func qualifyOwnedExtTarget(pluginID, target string) (string, bool) {
+	pid := strings.TrimSpace(pluginID)
+	tgt := strings.TrimSpace(target)
+	if pid == "" || tgt == "" {
+		return "", false
+	}
+	prefix := "ext:" + pid + ":"
+	if strings.HasPrefix(tgt, "ext:") {
+		if !strings.HasPrefix(tgt, prefix) || len(tgt) == len(prefix) {
+			return "", false
+		}
+		return tgt, true
+	}
+	return prefix + tgt, true
+}
+
 // ResolvePanelKind 仅放行归属当前 pluginID 且已在启用目录注册的面板槽位，杜绝跨插件伪造或越权拉起核心面板。
 // 须在 UI 主线程调用。
 func (h *Host) ResolvePanelKind(pluginID, target string) state.PanelTabKind {
-	pid := strings.TrimSpace(pluginID)
-	tgt := strings.TrimSpace(target)
 	extUI := h.extUI()
-	if extUI == nil || pid == "" || tgt == "" {
+	if extUI == nil {
 		return ""
 	}
-	ext := tgt
-	if strings.HasPrefix(tgt, "ext:") {
-		if !strings.HasPrefix(tgt, "ext:"+pid+":") {
-			return ""
-		}
-	} else {
-		ext = "ext:" + pid + ":" + tgt
+	ext, ok := qualifyOwnedExtTarget(pluginID, target)
+	if !ok || !extUI.HasPanelKind(ext) {
+		return ""
 	}
-	if extUI.HasPanelKind(ext) {
-		return state.PanelTabKind(ext)
-	}
-	return ""
+	return state.PanelTabKind(ext)
 }
 
 // ClosePanel 关闭归属当前 pluginID 的面板标签页；若 payload 指定精确 tabId/surfaceId，

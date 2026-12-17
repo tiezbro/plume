@@ -89,6 +89,11 @@ func (s *Controller) AppendComposerPrompt(prompt string) {
 	s.ApplyComposerDraft(target.SessionID, prompt, false, nil)
 }
 
+// DiscardDraft 摘除未转正的草稿视图并释放其在途任务，返回是否有草稿被丢弃。
+func (s *Controller) DiscardDraft() bool {
+	return s.App.DiscardDraftView(s.DisposeSessionView)
+}
+
 // DisposeSessionView 标记会话视图已废弃，清空待续发/排队队列并取消在途请求与自动标题，防止回调在孤儿视图上重启新轮。
 func (s *Controller) DisposeSessionView(view *state.SessionView) {
 	a := s.App
@@ -120,35 +125,6 @@ func (s *Controller) DisposeSessionView(view *state.SessionView) {
 		s.publishSessionMetaEvent("session.closed", view.Id, "")
 	}
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainOverlays)
-}
-
-// ClearSessionConfirmModals 清理不属于目标会话的撤回/退回确认弹窗。
-func (s *Controller) ClearSessionConfirmModals(targetID string) {
-	a := s.App
-	mainWin := a.MainWindow()
-	if mainWin.Confirms.Revert != nil && mainWin.Confirms.Revert.SessionID != targetID {
-		mainWin.Confirms.Revert = nil
-		mainWin.SyncConfirmDialogSignals()
-	}
-	if rm := a.AgentRuntime.Workflow.RevertModal; rm != nil && rm.SessionID != targetID && mainWin.OwnsSharedConfirm(rm.WindowID) {
-		a.AgentRuntime.Workflow.RevertModal = nil
-	}
-	if uc := a.AgentRuntime.Workflow.UndoConfirm; uc != nil && uc.SessionID != targetID && mainWin.OwnsSharedConfirm(uc.WindowID) {
-		a.AgentRuntime.Workflow.UndoConfirm = nil
-	}
-}
-
-// NotifySessionSwitched 向插件微内核发布会话切换生命周期事件。
-func (s *Controller) NotifySessionSwitched(prevID, nextID string) {
-	if prevID == nextID {
-		return
-	}
-	if prevID != "" {
-		s.publishSessionMetaEvent("session.closed", prevID, "")
-	}
-	if nextID != "" {
-		s.publishSessionMetaEvent("session.opened", nextID, "")
-	}
 }
 
 // AddQuote 追加一条对话引用签（支持多引用，来自划词引用或整条消息引用）。

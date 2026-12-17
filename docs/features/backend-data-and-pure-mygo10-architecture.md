@@ -375,27 +375,27 @@ L2 `internal/ui/*` 组件通过窄 `Labels` 接收文案是为了严守「L2 零
 
 ```text
 scripts/ci/
-├── check-backend-contracts.sh           # Shell 入口（支持 --self-test / --report / --no-baseline / --update-baseline）
-├── backend-contracts-baseline.txt       # 双向棘轮基线（只降不升，Phase H 收官时彻底清零）
+├── check-backend-contracts.sh           # Shell 入口（支持 --self-test / --report / --report --summary-only）
 └── lib/
-    ├── backend_contracts_ast.go.tmpl    # 纯 Go AST 核心扫描内核（0700 私有缓存或 mktemp -d 编译执行）
-    └── test_backend_contracts.py        # 独立单责正反例与双向棘轮自测套件（含 from __future__ import annotations 兼容 Python 3.9+）
+    ├── run_ast_checker.sh               # 共享 AST 构建与缓存入口（0700 私有缓存或 mktemp -d）
+    ├── backend_contracts_ast.go.tmpl    # 纯 Go AST 核心扫描内核（全仓零豁免严格检查）
+    └── test_backend_contracts.py        # 独立单责正反例自测套件（含 from __future__ import annotations 兼容 Python 3.9+）
 ```
 
 ### 10.2 7 条 Go AST 核心检测规则（B1–B7）与精确白名单
 
-| 编号 | Go AST 检测规则 | 扫描范围 | 精确白名单（唯一合法例外） | 棘轮策略 |
+| 编号 | Go AST 检测规则 | 扫描范围 | 精确白名单（唯一合法例外） | 现行强制状态 |
 | :---: | :--- | :--- | :--- | :--- |
-| **B1** | **零双轨结构体**：禁止任何 `struct` 同时含同名字段对 `X` + `XFunc`/`XFn`/`XReader`，或 `X` + `XFor` | `pkg/**`、`internal/**` 生产 `.go` | 无（全仓零豁免） | 存量 `18` 结构体 `52` 对 + `8` `Host` `10` 对入基线，随 Phase E/F 清零后零豁免 |
-| **B2** | **零裸持久化写盘**：禁止直接调用 `os.WriteFile(` 或 `os.Rename(` 绕过 `infra/storage/{atomicfile,jsonstore}` | `internal/{infra,core,plugin,app}/**` 生产 `.go` | `infra/storage/atomicfile/**`、用户工作区文件操作（`core/workspace/fileops.go`、`tool_write_atomic.go`、`lsp/workspace_edit.go`）、显式用户导出与测试沙箱临时拷贝 `documents/sqlite.go` | 存量 `23` 处配置/状态写盘入基线，随 Phase C 全量清零 |
-| **B3** | **SQLite 唯一引擎底座**：禁止业务包直调 `sqlite.Open(` 或散写 `PRAGMA ` 字符串 | `internal/**` 生产 `.go` | `internal/infra/storage/sqlitedb/**`、`plugin/builtin/documents/sqlite.go`（只读外部办公库沙箱预览）、`plugin/builtin/web/browser/chrome_sync_darwin.go`（只读系统浏览器导入） | 存量 `core/session` 与 `diagnostics` 入基线，随 Phase C 迁入 `sqlitedb` 清零 |
-| **B4** | **零旧世代兼容符号**：禁止出现 `IsLegacyPrimaryPane`、`MapLegacy`、`PlanReport`、`SynthesizePlanReport`、`kit.DomainAll` 及 `legacy_import` | `internal/**` 生产 `.go` | 无（清零后永久封禁回潮） | 存量入基线，随 Phase D/E/F 逐项归零 |
-| **B5** | **`doc.go` 纯净度与包注释全覆盖**：每个生产包必须含紧邻 `package` 的中文 GoDoc；任何 `doc.go` 严禁包含 `type`/`func`/`var`/`const` 声明 | `pkg/**`、`internal/**` 生产 `.go` | 自动生成包（`// Code generated`） | 存量 `31` 个越界 `doc.go` 与 `1` 个缺注释包入基线，随 Phase G 清零 |
-| **B6** | **L3 本地化单一事实源**：禁止 `internal/app/**` 定义含 `≥ 15` 个 `string` 字段的静态 `Labels` 结构体或 `pickExtText` 内联双语函数绕过 `infra/locales` | `internal/app/**` 生产 `.go` | 无（L2 `internal/ui/**` 正常允许窄 `Labels`） | 存量 `7` 处入基线，随 Phase G 全量迁入 `infra/locales` 清零 |
-| **B7** | **UI 构建函数零值传 `Palette`**：禁止返回或挂载 `ui.Element` 的 `build*`/`render*`/`View*` 函数签名接收非 `Reader` 静态值参数 `theme.Palette` | `internal/{ui,app}/**` 生产 `.go`（排除 `tokens/theme/**`） | 纯离屏图像/CSS/终端色表计算函数（`RenderMermaid`、`BuildPaletteCSS`、`buildSSHTerminalTheme`、`buildMainBarSegments`、`buildCacheBarSegments`） | 存量 `10` 处入基线，随 Phase E 清零 |
+| **B1** | **零双轨结构体**：禁止任何 `struct` 同时含同名字段对 `X` + `XFunc`/`XFn`/`XReader`，或 `X` + `XFor` | `pkg/**`、`internal/**` 生产 `.go` | 无（全仓零豁免） | 全仓零豁免硬拦截 |
+| **B2** | **零裸持久化写盘**：禁止直接调用 `os.WriteFile(` 或 `os.Rename(` 绕过 `infra/storage/{atomicfile,jsonstore}` | `internal/{infra,core,plugin,app}/**` 生产 `.go` | `infra/storage/atomicfile/**`、用户工作区文件操作（`core/workspace/fileops.go`、`tool_write_atomic.go`、`lsp/workspace_edit.go`）、显式用户导出与测试沙箱临时拷贝 `documents/sqlite.go` | 全仓零豁免硬拦截 |
+| **B3** | **SQLite 唯一引擎底座**：禁止业务包直调 `sqlite.Open(` 或散写 `PRAGMA ` 字符串 | `internal/**` 生产 `.go` | `internal/infra/storage/sqlitedb/**`、`plugin/builtin/documents/sqlite.go`（只读外部办公库沙箱预览）、`plugin/builtin/web/browser/chrome_sync_darwin.go`（只读系统浏览器导入） | 全仓零豁免硬拦截 |
+| **B4** | **零旧世代兼容符号**：禁止出现 `IsLegacyPrimaryPane`、`MapLegacy`、`PlanReport`、`SynthesizePlanReport`、`kit.DomainAll` 及 `legacy_import` | `internal/**` 生产 `.go` | 无（永久封禁回潮） | 全仓零豁免硬拦截 |
+| **B5** | **`doc.go` 纯净度与包注释全覆盖**：每个生产包必须含紧邻 `package` 的中文 GoDoc；任何 `doc.go` 严禁包含 `type`/`func`/`var`/`const` 声明 | `pkg/**`、`internal/**` 生产 `.go` | 自动生成包（`// Code generated`） | 全仓零豁免硬拦截 |
+| **B6** | **L3 本地化单一事实源**：禁止 `internal/app/**` 定义含 `≥ 15` 个 `string` 字段的静态 `Labels` 结构体或 `pickExtText` 内联双语函数绕过 `infra/locales` | `internal/app/**` 生产 `.go` | 无（L2 `internal/ui/**` 正常允许窄 `Labels`） | 全仓零豁免硬拦截 |
+| **B7** | **UI 构建函数零值传 `Palette`**：禁止返回或挂载 `ui.Element` 的 `build*`/`render*`/`View*` 函数签名接收非 `Reader` 静态值参数 `theme.Palette` | `internal/{ui,app}/**` 生产 `.go`（排除 `tokens/theme/**`） | 纯离屏图像/CSS/终端色表计算函数（`RenderMermaid`、`BuildPaletteCSS`、`buildSSHTerminalTheme`、`buildMainBarSegments`、`buildCacheBarSegments`） | 全仓零豁免硬拦截 |
 
 ### 10.3 四级 CI 流水线标准挂接（与既有 8 大门禁并列为第 9 大门禁）
-1. **`scripts/ci/check-fast.sh`**：识别 `check-backend-contracts.sh`、`backend_contracts_ast.go.tmpl`、`test_backend_contracts.py` 与 `backend-contracts-baseline.txt` 变更标记 `backend_gate_touched=1`，并发区常驻执行 `check-backend-contracts`（触及门禁时并发跑 `--self-test`）。
+1. **`scripts/ci/check-fast.sh`**：识别 `check-backend-contracts.sh`、`run_ast_checker.sh`、`backend_contracts_ast.go.tmpl` 与 `test_backend_contracts.py` 变更标记 `backend_gate_touched=1`，并发区常驻执行 `check-backend-contracts`（触及门禁或共享构建器时并发跑 `--self-test`）。
 2. **`scripts/ci/check.sh`**：阶段 1（`launch_p1`）固定并发执行 `check-backend-contracts` 与 `check-backend-contracts-selftest`，任一失败秒级阻断。
 3. **`Makefile`**：新增 `check-backend-contracts` 目标并并入 `check-gates` 第 13 路并发协程。
 4. **`.github/workflows/ci.yml`**：通过 `verify` Job（`PLUME_CHECK_FULL=1`、`PLUME_NO_CACHE=1`）自动生效，零额外 YAML 维护负担。

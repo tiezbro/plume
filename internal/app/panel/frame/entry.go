@@ -107,21 +107,6 @@ func AddTerminalTab(a *state.App, h *Host) {
 	h.Controller(a).addTerminalTab()
 }
 
-// PrepareRestoredTracePanel 为重启恢复的调用轨迹面板绑定会话并触发异步轨迹刷新。
-func PrepareRestoredTracePanel(a *state.App, h *Host, sessionID string) {
-	if a == nil {
-		return
-	}
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" {
-		sid = a.CurrentID
-	}
-	if sid == "" {
-		return
-	}
-	h.Controller(a).prepareRestoredTracePanel(sid)
-}
-
 // PanelLiveLayout 描述右侧并排面板的响应式几何源，拖拽调宽或开合滑行期间仅更新样式而不重建正文子树。
 type PanelLiveLayout struct {
 	InnerPanelW    func() float32
@@ -181,18 +166,6 @@ func BuildPanelToggle(a *state.App, h *Host, top, right float32) {
 	h.Controller(a).buildPanelToggle(top, right)
 }
 
-// BuildPanelTopRow 渲染 macOS 顶行里右侧面板上方的标签条与右端操作区。
-func BuildPanelTopRow(a *state.App, h *Host, panelW, panelProgress, maxProgress, leftPad, rightPad float32, compact bool) {
-	BuildPanelTopRowLive(a, h, PanelTopRowLiveLayout{
-		PanelW:        func() float32 { return panelW },
-		PanelProgress: func() float32 { return panelProgress },
-		MaxProgress:   func() float32 { return maxProgress },
-		LeftPad:       func() float32 { return leftPad },
-		RightPad:      func() float32 { return rightPad },
-		Compact:       func() bool { return compact },
-	})
-}
-
 // BuildPanelTopRowLive 按响应式几何源渲染 macOS 顶行面板标签条与右端操作区，避免拖拽改宽期间重建标签滚动条。
 func BuildPanelTopRowLive(a *state.App, h *Host, live PanelTopRowLiveLayout) {
 	h.Controller(a).buildPanelTopRowLive(live)
@@ -216,11 +189,6 @@ func CloseAddMenu(a *state.App, h *Host) {
 // ClosePanelTab 请求关闭指定标签页（按需弹出终端/插件关闭确认框）。
 func ClosePanelTab(a *state.App, h *Host, id int) {
 	h.Controller(a).Close(id, false)
-}
-
-// FinishPanelDrag 结束右侧面板宽度拖拽并在有改动时由 Controller 单点持久化一次。
-func FinishPanelDrag(a *state.App, h *Host) {
-	h.Controller(a).finishPanelDrag()
 }
 
 // FlushPendingPanelHeaderActions 触发插件目录双向对账并执行延迟挂起的顶栏关闭动作。
@@ -276,11 +244,6 @@ func PanelWidthFor(a *state.App, h *Host, windowWidth, sidebarWidth float32) (wi
 // PreserveSplitOpenState 在双分屏形态下稳定右侧单面板的展开态。
 func PreserveSplitOpenState(a *state.App, h *Host, prevOpen, enteringSplit bool) {
 	h.Controller(a).PreserveSplitOpenState(prevOpen, enteringSplit)
-}
-
-// ResetPanelHeaderTransient 重置顶栏滚轮、中键按压等瞬态交互状态。
-func ResetPanelHeaderTransient(a *state.App, h *Host) {
-	h.Controller(a).ResetHeaderTransient()
 }
 
 // SelectPanelTab 激活指定 ID 的面板标签页并按需聚焦终端。

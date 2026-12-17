@@ -517,3 +517,76 @@ func TestBuildTerminalOnDetachAndErrorRendering(t *testing.T) {
 	}
 	assertNoReactiveIssues(t, ttErr)
 }
+
+func TestBuildTerminalReshowAndBindRejectionCleanup(t *testing.T) {
+	// 1. 首帧隐藏不发起附着；切可见后走共用 resolveMount 发起附着，再隐藏重显直接复用。
+	a, rt, dataDir := newStandaloneAppAndRT(t, nil)
+	mgr := pluginui.NewManager(pluginui.ManagerConfig{})
+	t.Cleanup(mgr.Close)
+
+	h := New(Deps{App: a, RT: rt, DataDir: dataDir, Manager: mgr})
+	t.Cleanup(h.Close)
+	if h.EnsureService(dataDir) == nil {
+		t.Fatal("EnsureService 应返回非 nil")
+	}
+
+	var calls atomic.Int32
+	rec1, att1 := newFakeAttachRecord()
+	t.Cleanup(func() { _ = rec1.pty.Close() })
+	h.attachTerminalFn = func(_ context.Context, _ *sshhost.Service, _ sshhost.Lease, _ string) (*terminalAttach, error) {
+		calls.Add(1)
+		return att1, nil
+	}
+
+	shown := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		h.BuildTerminal(mgr, pluginsurface.View{PluginID: opsssh.PluginID, Shown: shown}, opsssh.PluginID, "conn-reshow", nil)
+	}, 800, 500)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if calls.Load() != 0 {
+		t.Fatalf("首帧隐藏不得触发附着，calls=%d", calls.Load())
+	}
+
+	shown.Set(true)
+	tt.Frame()
+	var term1 *terminal.Terminal
+	waitUntil(t, tt, "重显后终端完成绑定", func() bool {
+		term1 = mgr.GetHostedTerminal(opsssh.PluginID, "conn-reshow")
+		return term1 != nil
+	})
+	shown.Set(false)
+	tt.Frame()
+	shown.Set(true)
+	tt.Frame()
+	if calls.Load() != 1 || mgr.GetHostedTerminal(opsssh.PluginID, "conn-reshow") != term1 {
+		t.Fatalf("再次重显应复用既有终端且不重复附着: calls=%d got=%p want=%p", calls.Load(), mgr.GetHostedTerminal(opsssh.PluginID, "conn-reshow"), term1)
+	}
+	assertNoReactiveIssues(t, tt)
+
+	// 2. 在途期间 Manager 关闭导致 BindHostedTerminal 拒绝：abortBind 必须关闭新建终端并释放附件。
+	mgr2 := pluginui.NewManager(pluginui.ManagerConfig{})
+	h2 := New(Deps{App: a, RT: rt, DataDir: dataDir, Manager: mgr2})
+	t.Cleanup(h2.Close)
+	if h2.EnsureService(dataDir) == nil {
+		t.Fatal("EnsureService 应返回非 nil")
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	rec2, att2 := newFakeAttachRecord()
+	h2.attachTerminalFn = func(_ context.Context, _ *sshhost.Service, _ sshhost.Lease, _ string) (*terminalAttach, error) {
+		close(entered)
+		<-release
+		return att2, nil
+	}
+	ttReject := ui.NewTester(func() {
+		h2.BuildTerminal(mgr2, pluginsurface.View{PluginID: opsssh.PluginID}, opsssh.PluginID, "conn-reject", nil)
+	}, 800, 500)
+	t.Cleanup(ttReject.Close)
+	ttReject.Frame()
+	<-entered
+	mgr2.Close()
+	close(release)
+	waitUntil(t, ttReject, "BindHostedTerminal 拒绝后释放本次附件", func() bool { return rec2.detached.Load() })
+	assertNoReactiveIssues(t, ttReject)
+}

@@ -256,17 +256,6 @@ func (m *UnifiedPlanManager) IsStepExpanded(sid, stepID string) bool {
 	return st.ExpandedSteps[stepID]
 }
 
-// SetReportExpanded 切换完成态卡片原地报告要点的展开/折叠状态。
-func (m *UnifiedPlanManager) SetReportExpanded(sid string, expanded bool) bool {
-	st := m.Get(sid)
-	if st == nil || st.Plan == nil || st.ReportExpanded == expanded {
-		return false
-	}
-	st.ReportExpanded = expanded
-	m.emit(st, PlanChangeExpanded, "")
-	return true
-}
-
 func findStepIndex(steps []corewf.PlanStep, stepID string) int {
 	target := strings.TrimSpace(stepID)
 	if target == "" {

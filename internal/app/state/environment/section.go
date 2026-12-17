@@ -212,11 +212,6 @@ type CardLiveSpec struct {
 	Foot           CardBandSource
 }
 
-// IsSessionScopedSection 报告环境卡片分区是否属于会话专属动态区块（跨会话新现淡入、切走瞬卸）。
-func IsSessionScopedSection(place Place) bool {
-	return place == PlaceBackground || place == PlaceOutput || place == PlaceFoot
-}
-
 // attachSectionReveal 为新出现的会话专属区块附加纯 GPU 140ms 淡入与 4px 轻上浮落位，禁用 Scale 与 Mask。
 func attachSectionReveal(el ui.Element, reduced bool) {
 	if reduced {

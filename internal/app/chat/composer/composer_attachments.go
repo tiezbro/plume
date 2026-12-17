@@ -310,9 +310,6 @@ func (a *view) checkSentPathExists(m locales.Messages, label, name, srcPath stri
 	}
 	return true
 }
-func (a *view) checkAttachmentPathExists(m locales.Messages, att state.PendingAttachment) bool {
-	return a.checkSentPathExists(m, att.Label, att.Name, att.SourcePath)
-}
 
 func (a *view) appendPluginDollarCommandItems(out []state.AcItem, m locales.Messages, q string) []state.AcItem {
 	if a.host.DollarCommands == nil {

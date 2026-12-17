@@ -274,8 +274,7 @@ func (t *Controller) deliverCollabQueueItem(pid, cid string, storeChild session.
 	}
 	if !t.SendMessageToViewWithDelivery(tv, false, text, atts, nil, commands.DeliveryDefault, false) {
 		if createdTargetView {
-			tv.Disposed = true
-			a.DetachSessionView(cid, tv)
+			a.DiscardNewSessionView(cid, tv)
 		}
 		return errors.New("side-chat session rejected forwarded message")
 	}

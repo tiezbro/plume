@@ -134,29 +134,6 @@ func ResolveTarget(raw string, opts PolicyOptions) (ResolvedTarget, error) {
 	}
 }
 
-// ResolveOmniboxInput 把地址栏用户输入解析为可导航目标或默认搜索引擎查询。
-func ResolveOmniboxInput(raw string, st BrowserSettings, opts PolicyOptions) (ResolvedTarget, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ResolvedTarget{}, ErrEmptyTarget
-	}
-	if looksLikeLocalHTMLInput(trimmed) || strings.HasPrefix(strings.ToLower(trimmed), "file://") {
-		return resolveLocalHTML(trimmed, opts)
-	}
-	if strings.Contains(trimmed, "://") || hasExplicitScheme(trimmed) {
-		return ResolveTarget(trimmed, opts)
-	}
-	if !strings.ContainsAny(trimmed, " \t\r\n") && looksLikeHostOrLoopback(trimmed) {
-		scheme := "https://"
-		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "localhost") || strings.HasPrefix(lower, "127.0.0.1") || strings.HasPrefix(lower, "[::1]") {
-			scheme = "http://"
-		}
-		return ResolveTarget(scheme+trimmed, opts)
-	}
-	return ResolveTarget(st.SearchURL(trimmed), opts)
-}
-
 // ValidateLocalHTMLReopen 供 plume-local 协议每次读盘前复核规范路径的扩展名、敏感目录与工作区边界。
 func ValidateLocalHTMLReopen(realPath string, opts PolicyOptions) error {
 	clean := filepath.Clean(strings.TrimSpace(realPath))
@@ -185,11 +162,6 @@ func ValidateLocalHTMLReopen(realPath string, opts PolicyOptions) error {
 		}
 	}
 	return nil
-}
-
-// ValidateLocalHTMLPath 校验交互网页预览引用的本机单 .html/.htm 文件路径。
-func ValidateLocalHTMLPath(rawPath, cwd, dataDir string) (string, error) {
-	return ValidateLocalHTMLPathWithRoots(rawPath, cwd, dataDir, nil)
 }
 
 // ValidateLocalHTMLPathWithRoots 校验预览引用的本机单 .html/.htm 路径并强制限制在 cwd+extraRoots 边界内。
@@ -386,39 +358,6 @@ func isSensitiveLocalPath(realPath, homeDir, dataDir string) bool {
 		}
 	}
 	return strings.TrimSpace(dataDir) != "" && workspace.IsPathWithinAny(canonTarget, []string{dataDir})
-}
-
-func hasExplicitScheme(s string) bool {
-	idx := strings.IndexByte(s, ':')
-	if idx <= 0 {
-		return false
-	}
-	for i := 0; i < idx; i++ {
-		ch := s[i]
-		isLetter := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-		isRest := isLetter || (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' || ch == '.'
-		if (i == 0 && !isLetter) || (i > 0 && !isRest) {
-			return false
-		}
-	}
-	rest := s[idx+1:]
-	return !(len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9')
-}
-
-func looksLikeHostOrLoopback(s string) bool {
-	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "localhost") || strings.HasPrefix(lower, "127.0.0.1") || strings.HasPrefix(lower, "[::1]") {
-		return true
-	}
-	host := s
-	if slash := strings.IndexByte(host, '/'); slash >= 0 {
-		host = host[:slash]
-	}
-	if colon := strings.LastIndexByte(host, ':'); colon >= 0 {
-		host = host[:colon]
-	}
-	dot := strings.LastIndexByte(host, '.')
-	return dot > 0 && dot < len(host)-1 && len(host)-dot-1 >= 2
 }
 
 // NormalizeOrigin 提取并规范化 http/https URL 的 origin（小写并去除默认端口）与纯主机名。

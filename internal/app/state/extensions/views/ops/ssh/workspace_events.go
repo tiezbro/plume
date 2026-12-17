@@ -191,11 +191,6 @@ func (ws *sshWorkspace) ConsumeConnectRequest() (hostID string, forceNew bool, o
 	return req.HostID, req.ForceNew, true
 }
 
-// RequestRefresh 通知同工作区内已挂载视图重新拉取权威 terminal_session.state 快照。
-func (ws *sshWorkspace) RequestRefresh() {
-	bumpRev(ws.refreshReqRev)
-}
-
 // NotifyToast 通过主页面绑定的宿主轻提示回调向用户展示结果或错误反馈。
 func (ws *sshWorkspace) NotifyToast(msg string, isError bool) {
 	if ws == nil || ws.notifyToast == nil {

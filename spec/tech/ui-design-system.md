@@ -1,6 +1,6 @@
 # UI 四级原子设计系统与组合规范
 
-`internal/ui/` 是 Plume 桌面端与插件原生 UI 共享的唯一权威组件体系，采用 Satin 视觉哲学与四级原子设计（ADR-0005），由 `scripts/ci/check-ui-composition.sh`（U1–U7 双向棘轮）与 `scripts/ci/check-imports.sh` 机械守护。
+`internal/ui/` 是 Plume 桌面端与插件原生 UI 共享的唯一权威组件体系，采用 Satin 视觉哲学与四级原子设计（ADR-0005），由 `scripts/ci/check-ui-composition.sh`（U1–U7 零豁免强制检查）与 `scripts/ci/check-imports.sh` 机械守护。
 
 ## 开发准则
 
@@ -26,7 +26,7 @@
 
 ### 4. UI 组合门禁（U1–U7，`check-ui-composition.sh`）
 
-双向棘轮只降不升（实际 > 基线或新文件违规即 FAIL；清零或删文件须同步下调 `scripts/ci/ui-composition-baseline.txt`）：
+全仓零豁免强制检查（任何白名单外违规即 FAIL）：
 
 - **U1 禁止裸 `ui.ButtonBase(`**：范围 `internal/{ui,app}/**`（白名单仅 `atoms/primitive/clickable_box.go`、`engines/markdown/image.go`）。
 - **U2 禁止硬编码 `style.Hex("...")`**：范围 `internal/{ui,app}/**`（白名单仅 `tokens/{theme,codetheme,icons}/**`、`atoms/mascot/**`、`engines/markdown/syntax/theme.go`）。
@@ -40,12 +40,11 @@
 
 - 新增按钮、菜单项、滚动区、浮层、表单均组合既有 L2 原语，未引入裸 `ButtonBase` / `Scroll` / `Mask` / `Dynamic` / `style.Hex`。
 - 对话流卡片未嵌套独立滚动条；表格无竖线装饰；普通卡片无静止阴影或悬停上浮。
-- 如消除了存量基线条目，同步执行 `bash scripts/ci/check-ui-composition.sh --update-baseline`。
 - 校验命令：`make check-ui-composition`；涉及视觉外观/浮层/暗黑渲染的改动补跑真渲染回归测试与按需 `make snapshots`。
 
 ## 事实来源
 
-- `scripts/ci/check-ui-composition.sh`、`scripts/ci/ui-composition-baseline.txt`
+- `scripts/ci/check-ui-composition.sh`、`scripts/ci/lib/run_ast_checker.sh`
 - `internal/ui/README.md`、`internal/ui/tokens/theme/tokens.go`
 - `docs/features/ui-ux-design-system.md`
 - 相关 rule：[`mygo-runtime.md`](./mygo-runtime.md)、[`architecture-layout.md`](./architecture-layout.md)、[`verification-e2e.md`](./verification-e2e.md)

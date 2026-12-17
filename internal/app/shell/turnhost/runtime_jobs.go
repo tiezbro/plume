@@ -474,13 +474,3 @@ func NotifyStoppedWithWakeups(s *state.App, canceled int) {
 	}
 	s.PushToast(ui.Toast{Title: locales.StopCanceledWakeupsToast(canceled), Type: "info"})
 }
-
-// TruncateDiagnosticsAfter 同步截断指定时间点之后的诊断轨迹。
-func TruncateDiagnosticsAfter(s *state.App, sessionID string, cutoff time.Time) {
-	if s == nil || s.RT.Data.Diagnostics == nil || sessionID == "" || cutoff.IsZero() {
-		return
-	}
-	if err := s.RT.Data.Diagnostics.TruncateAfter(sessionID, cutoff.UnixMilli()); err != nil {
-		log.Printf("plume: truncate diagnostics failed: %v", err)
-	}
-}

@@ -266,6 +266,17 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 	return true
 }
 
+func (t *Controller) refreshPopoutAndTray() {
+	if t.NotifyPopoutWindows != nil {
+		t.NotifyPopoutWindows()
+	} else {
+		deskwin.NotifyPopoutWindows(t.App)
+	}
+	if t.App.Host.RefreshTray != nil {
+		t.App.Host.RefreshTray()
+	}
+}
+
 // FinishReply 完成单轮回复主线程收尾，按优先级驱动模型重发、立即插发、顺序出队、空闲压缩与完成通知。
 func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessage, res agent.TurnResult, err error) {
 	a := t.App
@@ -355,14 +366,7 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		view.PendingSendNow = nil
 		view.Queue = nil
 		view.QueueOpGen++
-		if t.NotifyPopoutWindows != nil {
-			t.NotifyPopoutWindows()
-		} else {
-			deskwin.NotifyPopoutWindows(a)
-		}
-		if a.Host.RefreshTray != nil {
-			a.Host.RefreshTray()
-		}
+		t.refreshPopoutAndTray()
 		return
 	}
 
@@ -430,25 +434,22 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		hiddenSub := found && sessionops.IsHiddenSubsession(summary)
 		if !hiddenSub && !deskwin.IsSessionVisible(a, sessionID) {
 			title := t.Sessions.SessionTitleByID(sessionID)
+			activity := state.ActivityDone
+			toastTitle := locales.AppSessionDoneToast(title)
+			toastType := "success"
 			if failed {
-				sidebarsess.SetSessionActivity(a, sessionID, state.ActivityFailed)
-				a.PushToast(ui.Toast{
-					ID:       "session-done-" + sessionID,
-					Title:    locales.AppSessionFailedToast(title),
-					Type:     "error",
-					Action:   locales.AppToastJump(),
-					OnAction: func() { t.Sessions.OpenSession(sessionID) },
-				})
-			} else {
-				sidebarsess.SetSessionActivity(a, sessionID, state.ActivityDone)
-				a.PushToast(ui.Toast{
-					ID:       "session-done-" + sessionID,
-					Title:    locales.AppSessionDoneToast(title),
-					Type:     "success",
-					Action:   locales.AppToastJump(),
-					OnAction: func() { t.Sessions.OpenSession(sessionID) },
-				})
+				activity = state.ActivityFailed
+				toastTitle = locales.AppSessionFailedToast(title)
+				toastType = "error"
 			}
+			sidebarsess.SetSessionActivity(a, sessionID, activity)
+			a.PushToast(ui.Toast{
+				ID:       "session-done-" + sessionID,
+				Title:    toastTitle,
+				Type:     toastType,
+				Action:   locales.AppToastJump(),
+				OnAction: func() { t.Sessions.OpenSession(sessionID) },
+			})
 		} else if !hiddenSub {
 			sidebarsess.SetSessionActivity(a, sessionID, state.ActivityNone)
 		}
@@ -469,14 +470,7 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		}
 	}
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainSidebar)
-	if t.NotifyPopoutWindows != nil {
-		t.NotifyPopoutWindows()
-	} else {
-		deskwin.NotifyPopoutWindows(a)
-	}
-	if a.Host.RefreshTray != nil {
-		a.Host.RefreshTray()
-	}
+	t.refreshPopoutAndTray()
 }
 
 // StopCurrent 停止当前活跃会话的流式生成。

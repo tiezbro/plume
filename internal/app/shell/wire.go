@@ -411,7 +411,7 @@ func (a *app) buildDesktopBridgeHost() deskbridge.Host {
 		},
 		HasDiagnosticsModalOpen: bind0R(s, panelframe.HasDiagnosticsModalOpen),
 		HasExtensionsModalOpen:  bind0R(s, turnhost.HasExtensionsModalOpen),
-		HasFocusedPopoutWindow:  bind0R(s, deskwin.HasFocusedPopoutWindow),
+		HasFocusedPopoutWindow:  s.HasFocusedPopoutAtomic,
 		HasMainGitDialog: func() bool {
 			return panelgit.HasMainGitDialog(&a.panels.git, a.panelCtrl.MainTabIDsByKind(state.PanelGit))
 		},
@@ -547,7 +547,7 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 			OpenSession:                      a.sessions.OpenSession,
 			ShowSession:                      a.sessions.ShowSession,
 			SessionTitleByID:                 a.sessions.SessionTitleByID,
-			DisposeSessionView:               a.sessions.DisposeSessionView,
+			DiscardDraft:                     a.sessions.DiscardDraft,
 		},
 		SessionTurnHost: deskwin.SessionTurnHost{
 			ApplySessionProjectForClear: bind1(s, chatcomposer.ApplySessionProjectForClear),
@@ -557,7 +557,7 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 			},
 			ModelForSession:               s.ModelForSession,
 			SendMessageToViewWithDelivery: a.turns.SendMessageToViewWithDelivery,
-			TogglePlanModeFor:             bind1(s, turnhost.TogglePlanModeFor),
+			ExecuteSlashPlanFor:           bind4(s, turnhost.ExecuteSlashPlanFor),
 		},
 		PanelPopoutMetaHost: deskwin.PanelPopoutMetaHost{
 			DetachPanelTab:      func(id int, winID string) (statewf.PanelTabRef, bool) { return a.panelCtrl.Detach(id, winID) },

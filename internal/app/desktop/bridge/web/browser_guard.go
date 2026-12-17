@@ -525,16 +525,6 @@ func normalizeEvalSiteKey(siteLabel string) string {
 	return workspace.CanonicalizePath(trimmed)
 }
 
-// SetDriver 替换或延迟绑定底层页面驱动。
-func (m *BrowserManager) SetDriver(driver PageDriver) {
-	if driver == nil {
-		m.driverPtr.Store(nil)
-		return
-	}
-	d := driver
-	m.driverPtr.Store(&d)
-}
-
 func (m *BrowserManager) driver() PageDriver {
 	if ptr := m.driverPtr.Load(); ptr != nil {
 		return *ptr
@@ -621,29 +611,4 @@ func (m *BrowserManager) ResolveActor(sessionID, explicitAgentID, explicitLabel 
 func (m *BrowserManager) resolvePoolSID(sessionID string) string {
 	poolSID, _ := m.ResolveActor(sessionID, "", "")
 	return poolSID
-}
-
-// SetRevokeCallbacks 注册在关闭标签、删除会话或全量关闭时的额外吊销回调。
-func (m *BrowserManager) SetRevokeCallbacks(onTab func(sessionID, tabID string), onSession func(sessionID string), onAll func()) {
-	storeOpt := func(dst *atomic.Pointer[func(string, string)], fn func(string, string)) {
-		if fn == nil {
-			dst.Store(nil)
-			return
-		}
-		cp := fn
-		dst.Store(&cp)
-	}
-	storeOpt(&m.onTabRevoke, onTab)
-	if onSession == nil {
-		m.onSessionRevoke.Store(nil)
-	} else {
-		cp := onSession
-		m.onSessionRevoke.Store(&cp)
-	}
-	if onAll == nil {
-		m.onAllRevoke.Store(nil)
-	} else {
-		cp := onAll
-		m.onAllRevoke.Store(&cp)
-	}
 }

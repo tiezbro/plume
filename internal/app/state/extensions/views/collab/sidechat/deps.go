@@ -346,13 +346,6 @@ func readShown(v pluginsurface.View) bool {
 	return v.Shown.Get()
 }
 
-func peekShown(v pluginsurface.View) bool {
-	if v.Shown == nil {
-		return true
-	}
-	return ui.Untrack(v.Shown.Get)
-}
-
 func shortcutHint() string {
 	if runtime.GOOS == "darwin" {
 		return "⌥⌘S"
@@ -448,4 +441,3 @@ func palFaint(cur theme.Palette) s.Color    { return cur.InkFaint }
 func palLineSoft(cur theme.Palette) s.Color { return cur.LineSoft }
 func palShell(cur theme.Palette) s.Color    { return cur.Shell }
 func palDanger(cur theme.Palette) s.Color   { return cur.Danger }
-func palAccent(cur theme.Palette) s.Color   { return cur.Accent }

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -601,5 +600,3 @@ func TestEffectiveFloatingDockHeightSingleSourceNoDoubleCharge(t *testing.T) {
 	}
 	assertCleanReactive(t, tt)
 }
-
-var _ = strings.TrimSpace

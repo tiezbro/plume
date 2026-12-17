@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/i18n"
-	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -44,52 +43,6 @@ type ComposerExpandResult struct {
 	Scanned bool
 	Cmds    []commands.DiskCommand
 	Skills  []state.LocalSkill
-}
-
-func (a *view) finishAsyncComposerSend(
-	originAc *state.ComposerAutocompleteState,
-	extKey, targetID string,
-	targetView *state.SessionView,
-	initialInput string,
-	atts []state.PendingAttachment,
-	qs []state.DraftQuote,
-	later bool,
-	res ComposerExpandResult,
-) {
-	if originAc != nil {
-		originAc.Expanding = false
-	}
-	if res.Scanned {
-		a.applyScannedLocalExtensions(extKey, res.Cmds, res.Skills)
-	}
-	if res.ErrMsg != "" {
-		a.pushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
-		return
-	}
-	pc := a.composerBinding(a.activePane())
-	curID := a.currentID()
-	sameSession := curID == targetID || (targetID == "" && targetView != nil && targetView.Id != "" && curID == targetView.Id && a.sessionView(targetView.Id) == targetView)
-	if !sameSession || a.currentView() != targetView || !composerDraftMatches(pc.draft, initialInput, atts, qs) {
-		return
-	}
-	if targetView != nil && (targetView.Disposed || targetView.Loading || targetView.Truncating) {
-		return
-	}
-	if targetView != nil && targetView.Compacting {
-		// 压缩期间直接拒绝并保留原始未展开草稿、附件与引文，避免先清稿后失败导致丢稿。
-		a.pushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
-		return
-	}
-	if a.host.SendMessageToViewWithDelivery == nil || !a.canSubmitToSession(curID) {
-		return
-	}
-	// 因为目标会话可能在撤销锁定中拒绝启动，所以必须确认受理成功后再清空原草稿，保留未展开原稿且不覆盖新输入。
-	if !a.host.SendMessageToViewWithDelivery(targetView, true, res.Text, atts, qs, res.Deliver, later) {
-		return
-	}
-	if composerDraftMatches(pc.draft, initialInput, atts, qs) {
-		a.clearComposerDraft(nil)
-	}
 }
 
 func (a *view) captureComposerExpandSnapshotForSession(sessionID, raw string) (ComposerExpandSnapshot, bool) {
@@ -327,20 +280,15 @@ func (a *view) applySessionProjectForClear(sessionID string) {
 }
 
 func (a *view) executeBuiltinClear(rest string, setText func(string)) bool {
-	pc := a.composerBinding(a.activePane())
-	if len(pc.draft.Attachments) > 0 || len(pc.draft.Quotes) > 0 {
-		a.pushToast(ui.Toast{Title: locales.CmdNoFiles(), Type: "warning"})
-		return false
-	}
-	if strings.TrimSpace(rest) != "" {
-		a.pushToast(ui.Toast{Title: locales.CmdNoArgs(), Type: "warning"})
+	if problem := a.activePane().EnsureComposer().LocalCommandError(commands.ActionClear, rest); problem != nil {
+		a.pushToast(*problem)
 		return false
 	}
 	curID := a.currentID()
 	a.applySessionProjectForClear(curID)
 	a.resetDraftModelSelection()
 	a.clearComposerDraft(setText)
-	a.discardDraftView(a.host.DisposeSessionView)
+	a.host.DiscardDraft()
 	a.syncKeepAwake()
 	if curID == "" {
 		if a.host.ShowSession != nil {
@@ -353,8 +301,8 @@ func (a *view) executeBuiltinClear(rest string, setText func(string)) bool {
 }
 
 func (a *view) executeBuiltinManage(rest string, setText func(string)) bool {
-	if strings.TrimSpace(rest) != "" {
-		a.pushToast(ui.Toast{Title: locales.CmdNoArgs(), Type: "error"})
+	if problem := a.activePane().EnsureComposer().LocalCommandError(commands.ActionManage, rest); problem != nil {
+		a.pushToast(*problem)
 		return false
 	}
 	a.clearComposerTextOnly(setText)
@@ -362,39 +310,6 @@ func (a *view) executeBuiltinManage(rest string, setText func(string)) bool {
 		a.host.OpenCommandsSettings()
 	}
 	return true
-}
-
-// expandComposerText 在发送前展开自定义 /命令、附加 $技能路径提示与 @session: 会话摘要提示。
-// 若是内建立即动作（如 /clear 或 /commands），返回 handled=true 表示已处理且不发给模型。
-func (a *view) expandComposerText(raw string) (expanded string, handled bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", false
-	}
-	curID := a.currentID()
-	if a.guardUnsupportedCompactFor(curID, trimmed) {
-		return "", true
-	}
-	if inv, ok := commands.ParseInvocation(trimmed); ok && inv.Trigger == '/' {
-		if inv.Name == "clear" {
-			a.executeBuiltinClear(inv.Rest, nil)
-			return "", true
-		}
-		if inv.Name == "commands" {
-			a.executeBuiltinManage(inv.Rest, nil)
-			return "", true
-		}
-	}
-	snap, _ := a.captureComposerExpandSnapshotForSession(curID, raw)
-	res := ExpandComposerTextWithSnapshot(raw, snap)
-	if res.Scanned {
-		a.applyScannedLocalExtensions(snap.ExtKey, res.Cmds, res.Skills)
-	}
-	if res.ErrMsg != "" {
-		a.pushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
-		return "", true
-	}
-	return res.Text, false
 }
 
 func containsWordToken(text, token string) bool {
@@ -440,7 +355,4 @@ func ExpandComposerForSessionAsync(
 	onDone func(text string, deliver commands.Delivery, errMsg string),
 ) (syncText string, syncDeliver commands.Delivery, syncErr string, async bool) {
 	return newView(a, nil).expandComposerForSessionAsync(sessionID, raw, onDone)
-}
-func ExpandComposerText(a *state.App, h *Host, raw string) (expanded string, handled bool) {
-	return newView(a, h).expandComposerText(raw)
 }

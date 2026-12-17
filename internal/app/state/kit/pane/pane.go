@@ -136,11 +136,6 @@ func (p *ChatPane) IsPrimary() bool {
 	return p != nil && p.Kind == PanePrimary && p.Mode == ModeFull
 }
 
-// IsSplitSlot 报告当前窗格是否为主窗口右分屏槽（PaneSplit）。
-func (p *ChatPane) IsSplitSlot() bool {
-	return p != nil && p.Kind == PaneSplit && p.Mode == ModeFull
-}
-
 // IsChild 报告当前窗格是否处于子会话精简模式。
 func (p *ChatPane) IsChild() bool {
 	return p != nil && (p.Mode == ModeChild || p.Kind == PaneChild)
@@ -262,11 +257,6 @@ func (m *Manager) OtherPaneID(id string) string {
 	default:
 		return ""
 	}
-}
-
-// OtherPane 在双分屏状态下返回与 id 相对的另一 ChatPane。
-func (m *Manager) OtherPane(id string) *ChatPane {
-	return m.PaneByID(m.OtherPaneID(id))
 }
 
 // PaneForSession 返回正在展示指定非空会话 ID 的窗格；未打开或 sid 为空时返回 nil。

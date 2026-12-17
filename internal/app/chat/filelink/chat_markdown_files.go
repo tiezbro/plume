@@ -47,10 +47,6 @@ func decodeWorkspaceFileQuery(raw string) (string, bool) {
 	return path, true
 }
 
-func (a *view) touchedWorkspacePaths(cwd, written string) []state.WorkspacePathMatch {
-	return a.touchedWorkspacePathsFor(cwd, a.activeSessionID(), written)
-}
-
 func (a *view) touchedWorkspacePathsFor(cwd, sessionID, written string) []state.WorkspacePathMatch {
 	view := a.sessionViewFor(sessionID)
 	query, ok := workspaceRelativePath(cwd, written)
@@ -248,10 +244,6 @@ func (a *view) parseWorkspaceFileRefForSession(cwd, sessionID, raw string, allow
 		Choices:    choices,
 		Ok:         true,
 	}
-}
-
-func (a *view) resolveWorkspaceFileRefUncached(cwd, raw string, ctx *ui.Context) (state.WorkspaceFileRef, bool) {
-	return a.resolveWorkspaceFileRefUncachedFor(cwd, a.activeSessionID(), raw, ctx)
 }
 
 func (a *view) resolveWorkspaceFileRefUncachedFor(cwd, sessionID, raw string, ctx *ui.Context) (state.WorkspaceFileRef, bool) {

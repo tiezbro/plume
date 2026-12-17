@@ -131,13 +131,6 @@ func StopTab(a *state.App, h *Host, tabID int) {
 	}
 }
 
-// RestartTab 重启指定标签 ID 对应的终端 PTY 并在启动后延迟聚焦终端视图。
-func RestartTab(a *state.App, h *Host, tabID int) {
-	if st := h.tab(tabID); st != nil {
-		newView(a, h).restartTerminalTab(st)
-	}
-}
-
 // TabDisplayLabel 返回指定终端标签的展示标题（自定义标题优先，运行中附加前台进程名）。
 func TabDisplayLabel(h *Host, tabID int, m locales.Messages) string {
 	return tabDisplayLabelForState(h.tab(tabID), m)

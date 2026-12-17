@@ -55,20 +55,6 @@ func PlumeScrollText[T ui.StringValue, C ColorValue, A ui.BoolValue](key string,
 	return plumeScrollTextCore(key, text, fontSize, weight, col, active, active, 0, reduced, false, s.Color{})
 }
 
-// PlumeScrollTextStyled 在 PlumeScrollText 基础上支持可选删除线及独立删除线颜色（供已完成待办条目等复用）。
-func PlumeScrollTextStyled[T ui.StringValue, C ColorValue, A ui.BoolValue, SC ColorValue](
-	key string,
-	text T,
-	fontSize float32,
-	weight s.Weight,
-	col C,
-	active A,
-	reduced, strike bool,
-	strikeCol SC,
-) ui.Element {
-	return plumeScrollTextCore(key, text, fontSize, weight, col, active, active, 0, reduced, strike, strikeCol)
-}
-
 // PlumeScrollTextWithClear 在 PlumeScrollText 基础上支持悬停控件让位：
 // reveal 为真时把右端 hoverClear 像素整段清空再向左 22px 柔化渐隐，使按钮下方不透出残字。
 func PlumeScrollTextWithClear[T ui.StringValue, C ColorValue, A, R ui.BoolValue](
@@ -369,20 +355,4 @@ func (gc *textGlyphRunCache) ensureRuneMids(painter *ui.Painter, text string, fo
 		prevX = w
 		i = next
 	}
-}
-
-func lerpColorSRGB(a, b s.Color, t float32) s.Color {
-	if t <= 0 {
-		return a
-	}
-	if t >= 1 {
-		return b
-	}
-	u := 1 - t
-	return s.RGBA(
-		uint8(float32(a.R)*u+float32(b.R)*t+0.5),
-		uint8(float32(a.G)*u+float32(b.G)*t+0.5),
-		uint8(float32(a.B)*u+float32(b.B)*t+0.5),
-		(float32(a.A)*u+float32(b.A)*t)/255.0,
-	)
 }

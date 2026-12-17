@@ -31,13 +31,6 @@ type surfaceOverlayState struct {
 	open     bool
 }
 
-type surfaceOverlayGuard struct {
-	id       uint64
-	pluginID string
-	slot     pluginapi.UISlotKind
-	fn       func() bool
-}
-
 // CurrentSessionID 返回宿主当前活跃主会话 ID（未注入或为空时返回空串）。
 func (m *Manager) CurrentSessionID() string {
 	if m == nil || m.cfg.SessionIDFn == nil {
@@ -111,89 +104,19 @@ func (m *Manager) setSurfaceOverlayState(pluginID string, slot pluginapi.UISlotK
 	}
 }
 
-// RegisterSurfaceOverlayGuard 为指定表面注册动态子弹层探测回调，返回幂等注销函数；
-// 探测回调始终在锁外执行，避免与 UI 信号或插件状态形成锁顺序环。
-func (m *Manager) RegisterSurfaceOverlayGuard(surfaceID string, guard func() bool) func() {
-	surfaceID = strings.TrimSpace(surfaceID)
-	if m == nil || m.st == nil || surfaceID == "" || guard == nil {
-		return func() {}
-	}
-	m.mu.Lock()
-	if m.st.closed {
-		m.mu.Unlock()
-		return func() {}
-	}
-	if m.st.surfaceOverlayGuards == nil {
-		m.st.surfaceOverlayGuards = map[string][]surfaceOverlayGuard{}
-	}
-	m.st.overlayGuardSeq++
-	id := m.st.overlayGuardSeq
-	pluginID := pluginIDFromExternalSurface(surfaceID)
-	var slot pluginapi.UISlotKind
-	if inst := m.st.nativeInstances[surfaceID]; inst != nil {
-		pluginID = inst.pluginID
-		slot = inst.slot
-	}
-	m.st.surfaceOverlayGuards[surfaceID] = append(m.st.surfaceOverlayGuards[surfaceID], surfaceOverlayGuard{
-		id: id, pluginID: pluginID, slot: slot, fn: guard,
-	})
-	m.mu.Unlock()
-	m.invalidate()
-
-	return func() {
-		if m == nil || m.st == nil {
-			return
-		}
-		removed := false
-		m.mu.Lock()
-		list := m.st.surfaceOverlayGuards[surfaceID]
-		for i, item := range list {
-			if item.id == id {
-				list = append(list[:i], list[i+1:]...)
-				removed = true
-				break
-			}
-		}
-		if removed {
-			if len(list) == 0 {
-				delete(m.st.surfaceOverlayGuards, surfaceID)
-			} else {
-				m.st.surfaceOverlayGuards[surfaceID] = list
-			}
-		}
-		m.mu.Unlock()
-		if removed {
-			m.invalidate()
-		}
-	}
-}
-
-// HasSurfaceOverlay 报告指定表面当前是否存在活跃子弹层（含上报态与动态守卫回调）。
+// HasSurfaceOverlay 报告指定表面当前是否存在活跃子弹层。
 func (m *Manager) HasSurfaceOverlay(surfaceID string) bool {
 	surfaceID = strings.TrimSpace(surfaceID)
 	if m == nil || m.st == nil || surfaceID == "" {
 		return false
 	}
-	var guards []func() bool
 	m.mu.RLock()
-	if !m.st.closed {
-		if st, ok := m.st.surfaceOverlays[surfaceID]; ok && st.open {
-			m.mu.RUnlock()
-			return true
-		}
-		for _, g := range m.st.surfaceOverlayGuards[surfaceID] {
-			if g.fn != nil {
-				guards = append(guards, g.fn)
-			}
-		}
+	defer m.mu.RUnlock()
+	if m.st.closed {
+		return false
 	}
-	m.mu.RUnlock()
-	for _, fn := range guards {
-		if fn() {
-			return true
-		}
-	}
-	return false
+	st, ok := m.st.surfaceOverlays[surfaceID]
+	return ok && st.open
 }
 
 // HasSlotKindOverlay 报告指定槽位类型（及可选 pluginID，空串匹配全部插件）下是否存在任意活跃子弹层。
@@ -202,34 +125,17 @@ func (m *Manager) HasSlotKindOverlay(slot pluginapi.UISlotKind, pluginID string)
 		return false
 	}
 	pid := strings.TrimSpace(pluginID)
-	var guards []func() bool
 	m.mu.RLock()
-	if !m.st.closed {
-		for sid, st := range m.st.surfaceOverlays {
-			if !st.open {
-				continue
-			}
-			effPID, effSlot := m.resolveOverlayOwnerLocked(sid, st.pluginID, st.slot)
-			if matchOverlayFilter(effPID, effSlot, pid, slot) {
-				m.mu.RUnlock()
-				return true
-			}
-		}
-		for sid, list := range m.st.surfaceOverlayGuards {
-			for _, g := range list {
-				if g.fn == nil {
-					continue
-				}
-				effPID, effSlot := m.resolveOverlayOwnerLocked(sid, g.pluginID, g.slot)
-				if matchOverlayFilter(effPID, effSlot, pid, slot) {
-					guards = append(guards, g.fn)
-				}
-			}
-		}
+	defer m.mu.RUnlock()
+	if m.st.closed {
+		return false
 	}
-	m.mu.RUnlock()
-	for _, fn := range guards {
-		if fn() {
+	for sid, st := range m.st.surfaceOverlays {
+		if !st.open {
+			continue
+		}
+		effPID, effSlot := m.resolveOverlayOwnerLocked(sid, st.pluginID, st.slot)
+		if matchOverlayFilter(effPID, effSlot, pid, slot) {
 			return true
 		}
 	}
@@ -273,16 +179,11 @@ func pluginIDFromExternalSurface(surfaceID string) string {
 }
 
 func clearSurfaceOverlaysLocked(st *managerState, surfaceID string) bool {
-	changed := false
 	if _, ok := st.surfaceOverlays[surfaceID]; ok {
 		delete(st.surfaceOverlays, surfaceID)
-		changed = true
+		return true
 	}
-	if _, ok := st.surfaceOverlayGuards[surfaceID]; ok {
-		delete(st.surfaceOverlayGuards, surfaceID)
-		changed = true
-	}
-	return changed
+	return false
 }
 
 func clearPluginOverlaysLocked(st *managerState, pluginID string) bool {
@@ -292,26 +193,6 @@ func clearPluginOverlaysLocked(st *managerState, pluginID string) bool {
 		if ov.pluginID == pluginID || strings.HasPrefix(sid, prefix) {
 			delete(st.surfaceOverlays, sid)
 			changed = true
-		}
-	}
-	for sid, list := range st.surfaceOverlayGuards {
-		if strings.HasPrefix(sid, prefix) {
-			delete(st.surfaceOverlayGuards, sid)
-			changed = true
-			continue
-		}
-		kept := list[:0]
-		for _, g := range list {
-			if g.pluginID == pluginID {
-				changed = true
-			} else {
-				kept = append(kept, g)
-			}
-		}
-		if len(kept) == 0 {
-			delete(st.surfaceOverlayGuards, sid)
-		} else {
-			st.surfaceOverlayGuards[sid] = kept
 		}
 	}
 	return changed

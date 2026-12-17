@@ -375,12 +375,10 @@ func TestManualCompactGuardedWhenEngineDisablesCompact(t *testing.T) {
 		t.Fatalf("拦截 /compact 时应给出清晰守卫提示 Toast，got=%+v", a.PendingToasts)
 	}
 
-	// ExpandComposerText 路径同样应拦截并提示。
 	a.PendingToasts = nil
-	if _, handled := ExpandComposerText(a, host, "/compact"); !handled {
-		t.Fatal("ExpandComposerText 对不支持 Compact 的引擎应返回 handled=true 拦截发送")
-	}
-	if len(a.PendingToasts) == 0 || !strings.Contains(a.PendingToasts[len(a.PendingToasts)-1].Title, "Minimal Engine") {
-		t.Fatalf("ExpandComposerText 守卫 Toast 应指明当前引擎名，got=%+v", a.PendingToasts)
+	pc.draft.Input = "/compact"
+	v.submitComposerForPane(pc, nil, false)
+	if submitted || len(a.PendingToasts) == 0 || !strings.Contains(a.PendingToasts[len(a.PendingToasts)-1].Title, "Minimal Engine") {
+		t.Fatalf("无参 /compact 应拒发并提示当前引擎名，got=%+v", a.PendingToasts)
 	}
 }

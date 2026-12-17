@@ -1,6 +1,6 @@
 # 后端内核、统一存储与单轨契约
 
-本规范覆盖 L0 `internal/infra/**`、L1 `internal/core/**`、内置插件内核与插件宿主的数据持久化、单轨结构与后台可靠性红线，由 `scripts/ci/check-backend-contracts.sh`（B1–B7 零豁免基线）机械强制。
+本规范覆盖 L0 `internal/infra/**`、L1 `internal/core/**`、内置插件内核与插件宿主的数据持久化、单轨结构与后台可靠性红线，由 `scripts/ci/check-backend-contracts.sh`（B1–B7 零豁免严格检查）机械强制。
 
 ## 开发准则
 
@@ -34,7 +34,7 @@
 
 ## 事实来源
 
-- `scripts/ci/check-backend-contracts.sh`、`scripts/ci/backend-contracts-baseline.txt`
+- `scripts/ci/check-backend-contracts.sh`、`scripts/ci/lib/run_ast_checker.sh`
 - `internal/infra/storage/{actor,applog,atomicfile,jsonstore,prefs,sqlitedb,vault}`
 - `internal/core/session/`、`internal/infra/netguard/`
 - `docs/features/backend-data-and-pure-mygo10-architecture.md`

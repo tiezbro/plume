@@ -11,7 +11,6 @@ import (
 
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
-	"plume/internal/core/llm"
 	"plume/internal/core/session"
 )
 
@@ -242,5 +241,3 @@ func TestPluginEngineAutoStepSplitOnPostToolTextAndConcurrentTools(t *testing.T)
 		}
 	})
 }
-
-var _ = llm.Content{}

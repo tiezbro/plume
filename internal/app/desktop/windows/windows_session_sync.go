@@ -2,65 +2,26 @@
 package windows
 
 import (
-	"github.com/egoist/mygo/ui"
-
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/commands"
 )
 
-// sessionWindowsMap 集中封装 SessionWindows 字段读写入口。
-func sessionWindowsMap(a *state.App) *map[string]*state.SessionPopoutWindow {
-	if a == nil {
-		return nil
-	}
-	return &a.SessionWindows
-}
-
-// extraSessionVisibilityCheckSlot 集中封装 ExtraSessionVisible 宿主回调读写入口。
-func extraSessionVisibilityCheckSlot(a *state.App) *func(sessionID string) bool {
-	if a == nil {
-		return nil
-	}
-	return &a.Host.ExtraSessionVisible
-}
-
 func (a *view) sessionWindows() map[string]*state.SessionPopoutWindow {
-	if a == nil || !a.ready || a.sessionWindowsRef == nil {
+	if a == nil || a.sessionWindowsRef == nil {
 		return nil
 	}
-	if m := a.sessionWindowsRef(); m != nil {
-		return *m
-	}
-	return nil
+	return *a.sessionWindowsRef
 }
 
 func (a *view) ensureSessionWindows() map[string]*state.SessionPopoutWindow {
-	if a == nil || !a.ready || a.sessionWindowsRef == nil {
+	if a == nil || a.sessionWindowsRef == nil {
 		return nil
 	}
-	m := a.sessionWindowsRef()
-	if m == nil {
-		return nil
+	if *a.sessionWindowsRef == nil {
+		*a.sessionWindowsRef = map[string]*state.SessionPopoutWindow{}
 	}
-	if *m == nil {
-		*m = map[string]*state.SessionPopoutWindow{}
-	}
-	return *m
-}
-
-func (a *view) extraVisibilityCheck() func(sessionID string) bool {
-	if a == nil || !a.ready || a.extraVisibilitySlot == nil {
-		return nil
-	}
-	if slot := a.extraVisibilitySlot(); slot != nil {
-		return *slot
-	}
-	return nil
-}
-
-func (a *view) drainPopoutToasts(ownerKey any, pending *[]ui.Toast) {
-	a.drainPopoutToastsFn(ownerKey, pending)
+	return *a.sessionWindowsRef
 }
 
 func (a *view) syncSessionWindowDraftByID(sessionID string) {
@@ -202,36 +163,16 @@ func (a *view) sendToSession(sessionID, text string) {
 	a.host.SendMessageToViewWithDelivery(view, false, text, nil, nil, commands.DeliveryDefault, false)
 }
 
-func (a *view) pushSessionWindowToast(sw *state.SessionPopoutWindow, t ui.Toast) {
-	a.enqueueSessionWindowToast(sw, t)
-}
-
 func (a *view) clearSessionWindowInput(sw *state.SessionPopoutWindow, setText func(string)) {
 	if sw == nil {
 		return
 	}
-	cp := sw.EnsurePane()
-	draft := cp.EnsureComposer()
-	draft.Attachments = nil
-	draft.AttachmentChips.Reset()
-	draft.Quotes = nil
-	draft.QuoteChips.Reset()
-	draft.QuotePreviewID = ""
-	draft.Ac.Open = false
-	draft.Ac.Items = nil
-	draft.Ac.SlashWasActive = false
-	draft.InputHistoryCursor = -1
-	draft.InputHistoryBackup = ""
-	draft.PendingDraft = ""
-	draft.PendingDraftFromMain = false
-	draft.PendingDraftFromPopout = false
-	if setText != nil {
-		draft.PendingDraftSet = false
-		setText("")
-	} else {
-		draft.PendingDraftSet = true
-	}
-	draft.Input = ""
+	sw.EnsurePane().EnsureComposer().ClearMedia()
+	a.clearSessionWindowText(sw, setText)
+}
+
+func (a *view) clearSessionWindowText(sw *state.SessionPopoutWindow, setText func(string)) {
+	sw.EnsurePane().EnsureComposer().ClearText(setText)
 	sw.InputDirty = true
 	// 因为独立窗清空输入（尤其 setText==nil 写入 PendingDraftSet=true）在主窗未打开同会话时不会由跨窗同步发出信号，
 	// 所以须在 Batch 内合并通知 DomainComposer/DomainOverlays，确保编辑器当场消费清空指令而不残留冲掉后续新输入。
@@ -245,8 +186,8 @@ func (a *view) clearSessionWindowInput(sw *state.SessionPopoutWindow, setText fu
 
 // SetExtraSessionVisibilityCheck 为指定应用实例注册附加会话可见性判定钩子（如双会话分屏插件），传入 nil 解除注册。
 func SetExtraSessionVisibilityCheck(a *state.App, check func(sessionID string) bool) {
-	if slot := extraSessionVisibilityCheckSlot(a); slot != nil {
-		*slot = check
+	if a != nil {
+		a.Host.ExtraSessionVisible = check
 	}
 }
 
@@ -279,7 +220,7 @@ func (a *view) isSessionVisibleWith(sessionID string, extraVisible ...string) bo
 			return true
 		}
 	}
-	if check := a.extraVisibilityCheck(); check != nil && check(sessionID) {
+	if check := a.appHost.ExtraSessionVisible; check != nil && check(sessionID) {
 		return true
 	}
 	return false

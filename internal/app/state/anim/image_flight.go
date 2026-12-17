@@ -1,5 +1,4 @@
-// image_flight.go 提供画廊详情与全屏灯箱共用的图片 FLIP 飞行状态机、几何插值、
-// 纯 GPU 解析圆角裁切绘制（零 CPU ClipMask）及跨层隐藏源图协调原语。
+// image_flight.go 提供画廊详情与全屏灯箱共用的图片 FLIP 飞行状态机、几何插值及跨层隐藏源图协调原语。
 package anim
 
 import (
@@ -25,7 +24,6 @@ const (
 	ImageFlightFallbackExitDuration  = 160 * time.Millisecond
 	ImageFlightFallbackEnterScale    = float32(0.92)
 	ImageFlightFallbackExitScale     = float32(0.96)
-	imageFlightEpsilon               = float32(0.001)
 )
 
 // ImageFlightPhase 描述图片 FLIP 飞行动画的生命周期阶段。
@@ -231,34 +229,6 @@ func (t *ImageFlightTrack) BackdropAlpha(now time.Time, fadeDur time.Duration) (
 	return 1 - k, true
 }
 
-// GalleryChromeState 按旧版 Electron GalleryDetail.tsx 的节奏计算详情控件的透明度与纵向微浮偏移。
-func (t *ImageFlightTrack) GalleryChromeState(now time.Time) (alpha, offsetY float32, moving bool) {
-	if t == nil || t.Phase == ImageFlightIdle {
-		return 0, 0, false
-	}
-	if t.Phase == ImageFlightSettled {
-		return 1, 0, false
-	}
-	elapsed := t.Elapsed(now)
-	if t.Phase == ImageFlightOpening {
-		if elapsed <= GalleryChromeDelay {
-			return 0, 6, true
-		}
-		if rel := elapsed - GalleryChromeDelay; rel < GalleryChromeEnterDuration {
-			k := clamp01(theme.EasePlumeOut(float32(rel.Seconds() / GalleryChromeEnterDuration.Seconds())))
-			return k, 6 * (1 - k), true
-		}
-		return 1, 0, false
-	}
-	if elapsed <= 0 {
-		return 1, 0, true
-	}
-	if elapsed >= GalleryChromeExitDuration {
-		return 0, 0, false
-	}
-	return 1 - clamp01(theme.EasePlumeOut(float32(elapsed.Seconds()/GalleryChromeExitDuration.Seconds()))), 0, true
-}
-
 // LerpFlightRect 线性插值两个带圆角的矩形。
 func LerpFlightRect(a, b ImageFlightRect, k float32) ImageFlightRect {
 	k = clamp01(k)
@@ -277,15 +247,6 @@ func LerpFlightRect(a, b ImageFlightRect, k float32) ImageFlightRect {
 func ScaleFlightRect(r ImageFlightRect, scale float32) ImageFlightRect {
 	w, h := r.Rect.W*scale, r.Rect.H*scale
 	return ImageFlightRect{Rect: ui.Rect{X: r.Rect.X + (r.Rect.W-w)/2, Y: r.Rect.Y + (r.Rect.H-h)/2, W: w, H: h}, Radius: r.Radius * scale}
-}
-
-// TransformedImageRect 计算灯箱在给定缩放与偏移下图片当前在屏幕上的可视外接矩形。
-func TransformedImageRect(rest ui.Rect, radius, scale, offX, offY float32) ImageFlightRect {
-	if scale <= 0 {
-		scale = 1
-	}
-	cx, cy, w, h := rest.X+rest.W/2+offX, rest.Y+rest.H/2+offY, rest.W*scale, rest.H*scale
-	return ImageFlightRect{Rect: ui.Rect{X: cx - w/2, Y: cy - h/2, W: w, H: h}, Radius: radius * scale}
 }
 
 // ContainImageBox 按等比不放大原则计算图片在 maxW×maxH 空间内 Contain 布局的精确尺寸。
@@ -314,30 +275,6 @@ func CoverCropRect(bmpW, bmpH int, dstW, dstH float32) ui.Rect {
 	}
 	cropH := fw / (dstW / dstH)
 	return ui.Rect{X: 0, Y: (fh - cropH) / 2, W: fw, H: cropH}
-}
-
-// PaintFlightImage 以零 Transform 的纯 GPU 解析圆角裁切绘制飞行中的图片，
-// 自动按 Cover 裁切保持原图比例不拉伸，并避免大坐标变换裁切触发 CPU ClipMask。
-func PaintFlightImage(p *ui.Painter, src ui.ImageSource, dst ImageFlightRect, alpha float32) {
-	if p == nil || src == nil || !dst.Valid() || alpha <= imageFlightEpsilon {
-		return
-	}
-	alpha = clamp01(alpha)
-	p.Clip(dst.Rect, dst.Radius, func() {
-		if bmp, ok := src.(*ui.Bitmap); ok && bmp != nil {
-			bw, bh := bmp.Size()
-			if bw <= 0 || bh <= 0 {
-				return
-			}
-			var opts ui.ImageOptions
-			if alpha < 1-imageFlightEpsilon {
-				opts.Tint = s.RGBA(255, 255, 255, alpha)
-			}
-			p.ImageRegion(bmp, CoverCropRect(bw, bh, dst.Rect.W, dst.Rect.H), dst.Rect, opts)
-			return
-		}
-		p.Image(src, dst.Rect, ui.Cover)
-	})
 }
 
 // LightboxChromeTransition 返回全屏灯箱顶栏、缩放条与翻页控件的 260ms 纯淡入淡出过渡（遵循三态 ReduceMotion）。

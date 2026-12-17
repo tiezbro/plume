@@ -101,31 +101,6 @@ func (a *view) hasPendingApprovalForSession(sessionID string) bool {
 func (a *view) hasPendingApprovalForCall(callID string) bool {
 	return callID != "" && slices.ContainsFunc(a.agentRuntime.Approvals, func(pa *state.PendingApproval) bool { return pa.Req.CallID == callID })
 }
-func (a *view) hasPendingApprovalForCurrent() bool {
-	curID := a.currentID()
-	return slices.ContainsFunc(a.agentRuntime.Approvals, func(pa *state.PendingApproval) bool {
-		return pa.Req.SessionID == "" || pa.Req.SessionID == curID
-	})
-}
-func (a *view) pendingPlanApprovalForSession(sessionID string) (*state.PendingApproval, int) {
-	if a == nil || a.agentRuntime == nil || len(a.agentRuntime.Approvals) == 0 {
-		return nil, 0
-	}
-	var head *state.PendingApproval
-	count := 0
-	for _, pa := range a.agentRuntime.Approvals {
-		if pa.Req.SessionID == "" || pa.Req.SessionID == sessionID {
-			if head == nil {
-				head = pa
-			}
-			count++
-		}
-	}
-	if head == nil || head.Kind != statewf.RequestKindPlan || head.PlanPayload == nil {
-		return nil, 0
-	}
-	return head, max(0, count-1)
-}
 
 func approvalKindLabelFn(toolName string) func() string {
 	switch toolName {

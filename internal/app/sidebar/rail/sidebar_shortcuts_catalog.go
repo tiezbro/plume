@@ -221,11 +221,6 @@ func (a *view) resolveDualNavPinned(catalog []sidebarShortcutItem) (topNav, shor
 	return topNav, shortcuts
 }
 
-func (a *view) resolvedPinnedShortcuts(catalog []sidebarShortcutItem) []sidebarShortcutItem {
-	_, shortcuts := a.resolveDualNavPinned(catalog)
-	return shortcuts
-}
-
 func (a *view) isHomeActive() bool {
 	return a.mainWin.ActivePluginRailPage == "" && !a.agentRuntime.SidebarNav.IsExtensions()
 }

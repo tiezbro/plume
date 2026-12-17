@@ -10,6 +10,7 @@ import (
 
 	"plume/internal/app/state/kit"
 	"plume/internal/core/commands"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/engines/richinput"
 	"plume/internal/ui/tokens/theme"
@@ -66,6 +67,39 @@ func (s *ComposerUIState) InitDefaults() {
 	}
 	s.InputHistoryCursor = -1
 	s.Ac.PendingCursor = -1
+}
+
+// LocalCommandError 校验 /clear 与 /commands，拒绝时由发起窗口提示并保留原稿。
+func (d *ComposerDraftState) LocalCommandError(action commands.BuiltinAction, rest string) *ui.Toast {
+	if action == commands.ActionClear && (len(d.Attachments) > 0 || len(d.Quotes) > 0) {
+		return &ui.Toast{Title: locales.CmdNoFiles(), Type: "warning"}
+	}
+	if strings.TrimSpace(rest) == "" {
+		return nil
+	}
+	if action == commands.ActionClear {
+		return &ui.Toast{Title: locales.CmdNoArgs(), Type: "warning"}
+	}
+	return &ui.Toast{Title: locales.CmdNoArgs(), Type: "error"}
+}
+
+// ClearText 清空文本、补全和历史游标，保留附件和引文。未挂载编辑器时由下一帧消费清空指令。
+func (s *ComposerUIState) ClearText(setText func(string)) {
+	s.PendingDraft, s.PendingDraftSet = "", setText == nil
+	s.PendingDraftFromMain, s.PendingDraftFromPopout = false, false
+	if setText != nil {
+		setText("")
+	}
+	s.Input = ""
+	s.Ac.Open, s.Ac.Items, s.Ac.SlashWasActive = false, nil, false
+	s.InputHistoryCursor, s.InputHistoryBackup = -1, ""
+}
+
+// ClearMedia 同时移除附件、引文及其编辑器芯片。
+func (d *ComposerDraftState) ClearMedia() {
+	d.Attachments, d.Quotes, d.QuotePreviewID = nil, nil, ""
+	d.AttachmentChips.Reset()
+	d.QuoteChips.Reset()
 }
 
 // NewComposerUIState 返回带有默认游标初值的窗格级输入框状态指针。

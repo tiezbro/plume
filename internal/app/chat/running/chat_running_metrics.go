@@ -9,8 +9,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/i18n"
-
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/infra/locales"
@@ -292,10 +290,6 @@ func runningPhraseForMood(mood string, elapsed time.Duration) string {
 		pool = MoodPhrases["breathing"]
 	}
 	return pool[tick%len(pool)] + "…"
-}
-
-func runningStageStatus(awaiting bool, quiet time.Duration) (text string, warn bool) {
-	return runningStageStatusFor(locales.In(i18n.Locale()), awaiting, quiet)
 }
 
 func runningStageStatusFor(m locales.Messages, awaiting bool, quiet time.Duration) (text string, warn bool) {

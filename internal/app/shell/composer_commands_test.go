@@ -337,6 +337,19 @@ func TestComposerBuiltinClearAndCommandsValidation(t *testing.T) {
 	}
 }
 
+func expandCommandText(t *testing.T, a *state.App, raw string) string {
+	t.Helper()
+	snap, needsIO := chatcomposer.CaptureComposerExpandSnapshot(a, raw)
+	if !needsIO {
+		t.Fatalf("%q 应触发命令文件现读", raw)
+	}
+	res := chatcomposer.ExpandComposerTextWithSnapshot(raw, snap)
+	if res.ErrMsg != "" {
+		t.Fatalf("展开 %q 失败：%s", raw, res.ErrMsg)
+	}
+	return res.Text
+}
+
 func TestComposerFreshExpandPlaceholdersConflictAndUnreadable(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 
@@ -355,28 +368,28 @@ func TestComposerFreshExpandPlaceholdersConflictAndUnreadable(t *testing.T) {
 	writeTestCommandFile(t, cmdDir, "git/commit.md", "git 提交模板：$ARGUMENTS")
 
 	// 单遍防重替换：$1 包含 "$2" 字面量不被二次替换。
-	gotTpl, handled := chatcomposer.ExpandComposerText(&h.app.App, &h.app.chat.composer, `/tpl "$2" second`)
-	if handled || gotTpl != "A=$2 B=second ALL=\"$2\" second AT=\"$2\" second" {
-		t.Fatalf("单遍占位符替换结果不符：handled=%v got=%q", handled, gotTpl)
+	gotTpl := expandCommandText(t, &h.app.App, `/tpl "$2" second`)
+	if gotTpl != "A=$2 B=second ALL=\"$2\" second AT=\"$2\" second" {
+		t.Fatalf("单遍占位符替换结果不符：got=%q", gotTpl)
 	}
 
 	// 无占位符模板末尾追加参数。
-	gotAppend, handled := chatcomposer.ExpandComposerText(&h.app.App, &h.app.chat.composer, "/append 这段改动")
-	if handled || gotAppend != "请分析下面的内容\n\n这段改动" {
-		t.Fatalf("无占位符模板应末尾追加参数：handled=%v got=%q", handled, gotAppend)
+	gotAppend := expandCommandText(t, &h.app.App, "/append 这段改动")
+	if gotAppend != "请分析下面的内容\n\n这段改动" {
+		t.Fatalf("无占位符模板应末尾追加参数：got=%q", gotAppend)
 	}
 
 	// 唯一末段 /commit 命中 git:commit。
-	gotUnique, handled := chatcomposer.ExpandComposerText(&h.app.App, &h.app.chat.composer, "/commit 修复竞态")
-	if handled || gotUnique != "git 提交模板：修复竞态" {
-		t.Fatalf("唯一末段 /commit 应展开 git:commit：handled=%v got=%q", handled, gotUnique)
+	gotUnique := expandCommandText(t, &h.app.App, "/commit 修复竞态")
+	if gotUnique != "git 提交模板：修复竞态" {
+		t.Fatalf("唯一末段 /commit 应展开 git:commit：got=%q", gotUnique)
 	}
 
 	// 双末段冲突（新增 svn/commit.md）原文照发。
 	writeTestCommandFile(t, cmdDir, "svn/commit.md", "svn 提交模板：$ARGUMENTS")
-	gotConflict, handled := chatcomposer.ExpandComposerText(&h.app.App, &h.app.chat.composer, "/commit 修复竞态")
-	if handled || gotConflict != "/commit 修复竞态" {
-		t.Fatalf("双末段冲突应原文照发：handled=%v got=%q", handled, gotConflict)
+	gotConflict := expandCommandText(t, &h.app.App, "/commit 修复竞态")
+	if gotConflict != "/commit 修复竞态" {
+		t.Fatalf("双末段冲突应原文照发：got=%q", gotConflict)
 	}
 
 	// 2. 不可读命令文件：通过 sendFromComposer 异步现读报错并恢复保留用户输入、附件与引文。

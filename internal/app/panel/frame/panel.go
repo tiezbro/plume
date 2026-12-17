@@ -248,12 +248,6 @@ func (c *Controller) panelWidthFor(windowWidth, sidebarWidth float32) (width, mi
 	return min(preferred, maxWidth), minWidth, maxWidth
 }
 
-func (c *Controller) finishPanelDrag() {
-	c.resizer.Finish(func() {
-		c.PersistScope(c.activeScope.SessionID)
-	})
-}
-
 // buildPanelResizer 在对话区与右侧面板交界处放一条无可见外观的拖拽热区：
 // 拖拽过程仅更新内存宽度（零磁盘 I/O 与零 Snapshot），松手或双击重置才由 Controller 单点 PersistScope 落盘一次。
 func (c *Controller) buildPanelResizer(

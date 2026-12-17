@@ -140,14 +140,6 @@ func (p *ChatPane) SetApprovalExiting(exiting bool) {
 	}
 }
 
-// IsApprovalExiting 以响应式方式报告当前窗格审批卡是否正处于受控退场窗口。
-func (p *ChatPane) IsApprovalExiting() bool {
-	if p == nil {
-		return false
-	}
-	return p.EnsureApprovalExiting().Get()
-}
-
 // EnsureStageW 返回窗格实时总宽度（未扣除右侧停靠栏）的响应式信号，供首帧同步对齐舞台宽度。
 func (p *ChatPane) EnsureStageW() *ui.Signal[float32] {
 	if p == nil {

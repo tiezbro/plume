@@ -18,7 +18,6 @@ import (
 
 	chatmodelmenu "plume/internal/app/chat/modelmenu"
 	deskwin "plume/internal/app/desktop/windows"
-	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
@@ -210,7 +209,7 @@ func TestPopoutComposerPopoversIsolatedFromMainWindow(t *testing.T) {
 	h.app.MainWindow().CloseTransientPopovers()
 
 	// 3. 独立窗通过命令切换 Plan 模式仅作用于 sB，不开启 sA。
-	turnhost.TogglePlanModeFor(&h.app.App, sB.ID)
+	h.app.chat.composer.SubmitPopoutComposer(sB.ID, "/plan", false, nil)
 	h.app.AgentRuntime.Workflow.EnsureInit()
 	if !h.app.AgentRuntime.Workflow.PlanModeBySess[sB.ID] || h.app.AgentRuntime.Workflow.PlanModeBySess[sA.ID] {
 		t.Fatalf("独立窗 Plan 模式应按会话隔离：sB=%v sA=%v",
@@ -271,6 +270,25 @@ func TestPopoutComposerAttachmentsPasteApprovalAndCloseCleanup(t *testing.T) {
 	if len(sw.Pane.Composer.Attachments) != 2 || len(h.app.Composer.Attachments) != 0 {
 		t.Fatalf("附件应仅挂到独立窗：popout=%d main=%d", len(sw.Pane.Composer.Attachments), len(h.app.Composer.Attachments))
 	}
+	// 固定图片加载态，避免后台落盘速度影响回车和排队快捷键的验证。
+	composer := sw.Pane.EnsureComposer()
+	composer.Attachments[1].Loading = true
+	if err := swTester.Focus(locales.ChatComposerLabel()); err != nil {
+		t.Fatal(err)
+	}
+	swTester.Frame()
+	typeComposerRunes(swTester, "图片说明")
+	swTester.Frame()
+	before := composer.Input
+	for _, mods := range []ui.Modifiers{0, ui.Cmd} {
+		swTester.Key(mods, ui.KeyEnter)
+		swTester.Frame()
+		view := h.app.Views[sB.ID]
+		if len(view.Messages) != 0 || len(view.Queue) != 0 || composer.Input != before || len(composer.Attachments) != 2 {
+			t.Fatalf("图片加载时按回车不得发出残缺消息或清稿，mods=%v input=%q", mods, composer.Input)
+		}
+	}
+	composer.Attachments[1].Loading = false
 
 	// 2. 审批横幅：独立窗展示本会话待审批卡，不展示无关会话审批。
 	h.app.AgentRuntime.Approvals = []*state.PendingApproval{

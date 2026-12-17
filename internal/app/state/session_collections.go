@@ -1,6 +1,6 @@
 // session_collections.go 集中管理主线程会话摘要、正式与草稿视图、导航历史的写入。
 // 核心入口为 ReplaceSessionList、InsertSessionSummary、PatchSessionSummary、RemoveSessionSummaries、
-// SessionListRevision、AttachSessionView、EnsureSessionView 与 DetachSessionView。
+// SessionListRevision、AttachSessionView、EnsureSessionView、DetachSessionView 与 DiscardNewSessionView。
 package state
 
 import (
@@ -174,6 +174,16 @@ func (a *App) DetachSessionView(id string, expected *SessionView) bool {
 	}
 	delete(a.Views, id)
 	return true
+}
+
+// DiscardNewSessionView 在主线程处置本次新建但未被业务受理的会话视图，并按实例摘除登记项。
+// view 为 nil 时直接返回；a 为 nil 时仍先置位 Disposed 再由 DetachSessionView 安全短路，不删库也不发布关闭事件。
+func (a *App) DiscardNewSessionView(id string, view *SessionView) {
+	if view == nil {
+		return
+	}
+	view.Disposed = true
+	a.DetachSessionView(id, view)
 }
 
 func newSessionView() *SessionView {

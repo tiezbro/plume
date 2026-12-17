@@ -19,10 +19,6 @@ func (a *view) sessionViewFor(sessionID string) *state.SessionView {
 	return a.sessionView(sessionID)
 }
 
-func (a *view) workspaceResolveRevision() uint64 {
-	return a.workspaceResolveRevisionFor(a.activeSessionID())
-}
-
 func (a *view) workspaceResolveRevisionFor(sessionID string) uint64 {
 	return a.combineResolveRevision(MarkdownWorkspaceIndexes.Revision.Load(), sessionID)
 }

@@ -17,15 +17,6 @@ func DefaultPopoutWindowFactory(opts mygo.WindowOptions) state.PopoutWindow {
 	return mygo.NewWindow(opts)
 }
 
-// hasFocusedPopoutWindow 通过原子态判定当前是否有任一独立会话窗或独立面板窗正处于前台焦点，
-// 跨线程安全，严禁无锁迭代会话窗 map 或面板窗 slice。
-func (a *view) hasFocusedPopoutWindow() bool {
-	if a == nil || !a.ready {
-		return false
-	}
-	return a.hasFocusedPopoutAtomic()
-}
-
 func (a *view) closeAllSessionTerminals() {
 	if a == nil || !a.ready {
 		return

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/egoist/mygo/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -314,11 +313,6 @@ func collectTurnChangeRefs(turnMsgs []*state.ChatMessage, rev int) ([]*llm.FileC
 	return refs, fmt.Sprintf("r%d:%s", rev, strings.Join(parts, "|"))
 }
 
-// FormatTurnStatsBadge 按当前默认语言格式化轮次耗时与吞吐角标。
-func FormatTurnStatsBadge(stats *state.TurnFooterStats) (badge, tip string) {
-	return FormatTurnStatsBadgeFor(locales.In(i18n.Locale()), stats)
-}
-
 // FormatTurnStatsBadgeFor 按指定语言格式化轮次耗时、吞吐与悬停明细。
 func FormatTurnStatsBadgeFor(m locales.Messages, stats *state.TurnFooterStats) (badge, tip string) {
 	if stats == nil || stats.TotalDuration <= 0 {
@@ -343,16 +337,6 @@ func FormatTurnStatsBadgeFor(m locales.Messages, stats *state.TurnFooterStats) (
 	return badge, strings.Join(lines, "\n")
 }
 
-// HoverColor 返回随悬停信号动态切换的响应式颜色函数。
-func HoverColor(hovered *ui.Signal[bool], idle, hover s.Color) func() s.Color {
-	return func() s.Color {
-		if hovered.Get() {
-			return hover
-		}
-		return idle
-	}
-}
-
 func palInk(r ui.Reader[theme.Palette]) func() s.Color {
 	return theme.ColorOf(r, func(p theme.Palette) s.Color { return p.Ink })
 }
@@ -361,12 +345,6 @@ func palMuted(r ui.Reader[theme.Palette]) func() s.Color {
 }
 func palFaint(r ui.Reader[theme.Palette]) func() s.Color {
 	return theme.ColorOf(r, func(p theme.Palette) s.Color { return p.InkFaint })
-}
-func palIcon(r ui.Reader[theme.Palette]) func() s.Color {
-	return theme.ColorOf(r, func(p theme.Palette) s.Color { return p.Icon })
-}
-func palIconMuted(r ui.Reader[theme.Palette]) func() s.Color {
-	return theme.ColorOf(r, func(p theme.Palette) s.Color { return p.IconMuted })
 }
 func palAccent(r ui.Reader[theme.Palette]) func() s.Color {
 	return theme.ColorOf(r, func(p theme.Palette) s.Color { return p.Accent })

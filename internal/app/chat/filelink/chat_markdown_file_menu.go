@@ -68,11 +68,7 @@ func (a *view) openFilePreviewFromContext(target string, line int, fromPopout bo
 	}
 }
 
-// buildFileRefPreviewTooltip 渲染文件签悬停出口条：展示完整相对路径（含行号）与直达操作提示。
-func (a *view) buildFileRefPreviewTooltip(dest, cwd string) func(tip ui.Element) {
-	return a.buildFileRefPreviewTooltipFor(dest, cwd, a.activeSessionID())
-}
-
+// buildFileRefPreviewTooltipFor 渲染文件签悬停出口条：展示完整相对路径（含行号）与直达操作提示。
 func (a *view) buildFileRefPreviewTooltipFor(dest, cwd, sessionID string) func(tip ui.Element) {
 	c := ui.Current()
 	r := theme.Reader()
@@ -194,11 +190,7 @@ func BuildEditorMenu(
 	return true
 }
 
-// buildMarkdownLinkContextMenu 渲染文件签右键菜单（含「所选编辑器打开」「打开方式▸」与复制路径 Toast）及外链动态浏览器名菜单。
-func (a *view) buildMarkdownLinkContextMenu(m *ui.Menu, dest, cwd string) {
-	a.buildMarkdownLinkContextMenuFor(m, dest, cwd, a.activeSessionID())
-}
-
+// buildMarkdownLinkContextMenuFor 渲染文件签右键菜单（含「所选编辑器打开」「打开方式▸」与复制路径 Toast）及外链动态浏览器名菜单。
 func (a *view) buildMarkdownLinkContextMenuFor(m *ui.Menu, dest, cwd, sessionID string) {
 	c := ui.Current()
 	if raw, line, cands, ok := DecodeCandidatesLinkDest(dest); ok {

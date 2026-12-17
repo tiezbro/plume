@@ -103,16 +103,22 @@ else
 			scripts/ci/check-imports.sh|scripts/ci/lib/check_imports.py|scripts/ci/lib/test_imports.py)
 				run_imports_selftest=1
 				;;
+			scripts/ci/lib/run_ast_checker.sh)
+				run_concurrency_selftest=1
+				run_readability_selftest=1
+				run_ui_comp_selftest=1
+				run_backend_selftest=1
+				;;
 			scripts/ci/check-app-concurrency.sh|scripts/ci/lib/app_concurrency_ast.go.tmpl|scripts/ci/lib/test_app_concurrency.py)
 				run_concurrency_selftest=1
 				;;
-			scripts/ci/check-code-readability.sh|scripts/ci/lib/code_readability_ast.go.tmpl|scripts/ci/lib/test_code_readability.py|scripts/ci/code-readability-baseline.txt)
+			scripts/ci/check-code-readability.sh|scripts/ci/lib/code_readability_ast.go.tmpl|scripts/ci/lib/test_code_readability.py)
 				run_readability_selftest=1
 				;;
-			scripts/ci/check-ui-composition.sh|scripts/ci/lib/ui_composition_ast.go.tmpl|scripts/ci/lib/test_ui_composition.py|scripts/ci/ui-composition-baseline.txt)
+			scripts/ci/check-ui-composition.sh|scripts/ci/lib/ui_composition_ast.go.tmpl|scripts/ci/lib/test_ui_composition.py)
 				run_ui_comp_selftest=1
 				;;
-			scripts/ci/check-backend-contracts.sh|scripts/ci/lib/backend_contracts_ast.go.tmpl|scripts/ci/lib/test_backend_contracts.py|scripts/ci/backend-contracts-baseline.txt)
+			scripts/ci/check-backend-contracts.sh|scripts/ci/lib/backend_contracts_ast.go.tmpl|scripts/ci/lib/test_backend_contracts.py)
 				run_backend_selftest=1
 				;;
 			scripts/ci/check_builtin_views.py)
@@ -216,8 +222,7 @@ launch_p1 "check-size" bash scripts/ci/check-file-size.sh
 launch_p1 "check-layout" bash scripts/ci/check-package-layout.sh
 launch_p1 "check-concurrency" bash scripts/ci/check-app-concurrency.sh
 launch_p1 "check-readability" bash scripts/ci/check-code-readability.sh
-# U1–U7 历史基线已彻底清零，生产门禁强制剥离 PLUME_UI_COMP_BASELINE 并以零豁免模式执行（同时阻断回添基线条目）。
-launch_p1 "check-ui-composition" env -u PLUME_UI_COMP_BASELINE bash scripts/ci/check-ui-composition.sh
+launch_p1 "check-ui-composition" bash scripts/ci/check-ui-composition.sh
 launch_p1 "check-backend-contracts" bash scripts/ci/check-backend-contracts.sh
 launch_p1 "check-builtin-views" python3 scripts/ci/check_builtin_views.py
 flush_p1

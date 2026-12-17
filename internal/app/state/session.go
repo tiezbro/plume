@@ -160,10 +160,6 @@ type ChatMessage struct {
 	Peer       *session.RecordPeerMeta
 }
 
-func (m *ChatMessage) ReplyPrefix(now time.Time, reduced bool) (int, time.Time) {
-	return anim.AdvanceReplyPrefix(&m.Pace, m.Text, m.Done, now, reduced)
-}
-
 // retryEntry 记录一次请求波动的完整生命周期（对齐旧 Plume HiccupRow）。
 type RetryEntry struct {
 	Outcome  string // "waiting" | "recovered" | "stopped" | "gave_up"

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -183,18 +182,6 @@ func FilterTasksByIDs(
 			out = append(out, t)
 		}
 	}
-	return out
-}
-
-// OrderRosterTasks 返回活跃任务置前、同组按创建时间升序排列的稳定副本。
-func OrderRosterTasks(tasks []pluginapi.CollabTaskSnapshot) []pluginapi.CollabTaskSnapshot {
-	out := append([]pluginapi.CollabTaskSnapshot(nil), tasks...)
-	sort.SliceStable(out, func(i, j int) bool {
-		if ai, aj := out[i].State.IsActive(), out[j].State.IsActive(); ai != aj {
-			return ai
-		}
-		return out[i].CreatedAt < out[j].CreatedAt
-	})
 	return out
 }
 
@@ -450,15 +437,6 @@ func humanizeProviderSlug(raw string) string {
 		}
 	}
 	return strings.Join(out, " ")
-}
-
-// AssignRoleAvatars 为一组角色分配确定性形象映射表。
-func AssignRoleAvatars(roles []RoleAvatarSpec) map[string]display.Avatar {
-	seeds := make([]display.AvatarSeed, 0, len(roles))
-	for _, r := range roles {
-		seeds = append(seeds, display.AvatarSeed{Name: r.Name, Avatar: r.Avatar})
-	}
-	return display.AssignAvatars(seeds, nil)
 }
 
 // TaskAvatarFor 计算单条任务的子智能体形象：多路同角色任务保留家族形状并按出现次序错开配色，首任务不跳变。

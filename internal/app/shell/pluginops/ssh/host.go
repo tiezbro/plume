@@ -58,14 +58,9 @@ type AssistantPane struct {
 
 // PendingApprovalItem 描述可供通知中心渲染的单条 SSH 待人工确认命令摘要（零明文凭据、零 sshhost 类型泄漏）。
 type PendingApprovalItem struct {
-	ID              string
-	ApprovalID      string
-	SessionID       string
-	HostID          string
-	HostName        string
-	ProposedCommand string
-	Title           string
-	PageID          string
+	ID        string
+	SessionID string
+	Title     string
 }
 
 // Deps 汇集构造 SSH 宿主所需的最小运行时、管理器与跨业务域回调依赖。
@@ -270,14 +265,9 @@ func (h *Host) PendingApprovals() []PendingApprovalItem {
 		}
 		hostLabel := cmp.Or(strings.TrimSpace(req.HostName), strings.TrimSpace(req.HostID))
 		items = append(items, PendingApprovalItem{
-			ID:              "ssh-apr-" + req.ApprovalID,
-			ApprovalID:      req.ApprovalID,
-			SessionID:       req.SessionID,
-			HostID:          req.HostID,
-			HostName:        req.HostName,
-			ProposedCommand: req.ProposedCommand,
-			Title:           hostLabel + ": " + cmd,
-			PageID:          RailBadgeTarget,
+			ID:        "ssh-apr-" + req.ApprovalID,
+			SessionID: req.SessionID,
+			Title:     hostLabel + ": " + cmd,
 		})
 	}
 	return items

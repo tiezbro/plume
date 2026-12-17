@@ -1,13 +1,9 @@
 // Package plugins 定义供 L3 垂直业务域与主壳层共享的插件目录、槽位请求/响应纯值 DTO、枚举与纯辅助函数。
-// 本文件承载插件来源/分类/状态枚举、保留命名空间校验、统一只读目录概览以及会话打开目标选项。
+// 本文件承载插件来源/分类/状态枚举、统一只读目录概览以及会话打开目标选项。
 // 本包严禁反向导入 plume/internal/app/state，以防止与 state 形成循环依赖。
 package plugins
 
-import (
-	"strings"
-
-	"github.com/egoist/mygo/ui"
-)
+import "github.com/egoist/mygo/ui"
 
 // PluginSource 标识插件来源：内置契约插件或外部子进程插件。
 type PluginSource string
@@ -36,32 +32,6 @@ const (
 	StatusDisabled    PluginStatus = "disabled"
 	StatusUnavailable PluginStatus = "unavailable"
 )
-
-// IsValidBuiltinID 报告 id 是否满足内置插件保留命名空间 plume.<suffix> 与字符集约束。
-func IsValidBuiltinID(id string) bool {
-	if !strings.HasPrefix(id, "plume.") || len(id) <= len("plume.") || len(id) > 64 {
-		return false
-	}
-	suffix := id[len("plume."):]
-	if suffix[0] == '.' || suffix[len(suffix)-1] == '.' {
-		return false
-	}
-	prevDot := false
-	for i := 0; i < len(suffix); i++ {
-		ch := suffix[i]
-		isLower := ch >= 'a' && ch <= 'z'
-		isDigit := ch >= '0' && ch <= '9'
-		isSep := ch == '-' || ch == '_' || ch == '.'
-		if !isLower && !isDigit && !isSep {
-			return false
-		}
-		if ch == '.' && prevDot {
-			return false
-		}
-		prevDot = ch == '.'
-	}
-	return true
-}
 
 // PluginEngineOverview 描述外部智能体引擎插件在设置页展示的探测摘要与强制重探回调。
 type PluginEngineOverview struct {

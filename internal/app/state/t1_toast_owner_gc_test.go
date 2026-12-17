@@ -23,16 +23,7 @@ func pendingTicketEntryCount(a *App) int {
 
 type testPanelToastOwner struct {
 	id            int
-	closing       bool
 	pendingToasts []ui.Toast
-}
-
-func enqueueTestPanelOwnerToast(a *App, pw *testPanelToastOwner, t ui.Toast) {
-	if pw == nil || pw.closing {
-		a.EnqueueToast(t)
-		return
-	}
-	a.enqueueToastInto(&pw.pendingToasts, a.toastOwnerFor(pw), t, nil)
 }
 
 func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
@@ -62,7 +53,7 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 			Title:   "会话已投递",
 			OnClose: func() { swClosedFired++ },
 		})
-		enqueueTestPanelOwnerToast(a, pw, ui.Toast{
+		a.EnqueuePopoutToast(pw, &pw.pendingToasts, nil, ui.Toast{
 			ID:      "pw-delivered",
 			Title:   "面板已投递",
 			OnClose: func() { pwClosedFired++ },
@@ -80,9 +71,8 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 
 		// 再各入队一条尚未被副窗消费的 Toast，然后先关闭再卸载 UI。
 		a.EnqueueSessionWindowToast(sw, ui.Toast{ID: "sw-handoff", Title: "会话待迁移"})
-		enqueueTestPanelOwnerToast(a, pw, ui.Toast{ID: "pw-handoff", Title: "面板待迁移"})
+		a.EnqueuePopoutToast(pw, &pw.pendingToasts, nil, ui.Toast{ID: "pw-handoff", Title: "面板待迁移"})
 		sw.Closing = true
-		pw.closing = true
 		a.DrainPopoutToasts(sw, &sw.PendingToasts)
 		a.DrainPopoutToasts(pw, &pw.pendingToasts)
 
@@ -93,22 +83,22 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 			t.Fatalf("先关后卸后 toastOwners.popouts 必须清空防止泄漏，got=%d", got)
 		}
 
-		// 已关闭副窗的过期 OnClose 到达时，仍应被拦截且清除对应 ToastCounts。
+		// 已关闭副窗的过期 OnClose 到达时，仍应被拦截且清除对应 ToastCount。
 		swCloseFn()
 		pwCloseFn()
 		if swClosedFired != 0 || pwClosedFired != 0 {
 			t.Fatalf("已关闭副窗的过期 OnClose 不得触发业务回调，got sw=%d pw=%d", swClosedFired, pwClosedFired)
 		}
-		if a.ToastCounts["sw-delivered"] != 0 || a.ToastCounts["pw-delivered"] != 0 {
-			t.Fatalf("过期 OnClose 后对应计数应清理，got=%+v", a.ToastCounts)
+		if a.ToastCount("sw-delivered") != 0 || a.ToastCount("pw-delivered") != 0 {
+			t.Fatalf("过期 OnClose 后对应计数应清理，got=%+v", a.toastOwners.counts)
 		}
 
 		// 待迁移的 2 条 Toast 应完整回投到主窗且不重复累加计数。
 		if len(a.PendingToasts) != 2 {
 			t.Fatalf("两副窗未消费 Toast 应回投主窗，got=%d", len(a.PendingToasts))
 		}
-		if a.ToastCounts["sw-handoff"] != 1 || a.ToastCounts["pw-handoff"] != 1 {
-			t.Fatalf("回投主窗不得重复累加计数，got=%+v", a.ToastCounts)
+		if a.ToastCount("sw-handoff") != 1 || a.ToastCount("pw-handoff") != 1 {
+			t.Fatalf("回投主窗不得重复累加计数，got=%+v", a.toastOwners.counts)
 		}
 	})
 
@@ -134,7 +124,7 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 			Title:   "先卸会话提示",
 			OnClose: func() { swClosedFired++ },
 		})
-		enqueueTestPanelOwnerToast(a, pw, ui.Toast{
+		a.EnqueuePopoutToast(pw, &pw.pendingToasts, nil, ui.Toast{
 			ID:      "pw-uf",
 			Title:   "先卸面板提示",
 			OnClose: func() { pwClosedFired++ },
@@ -150,7 +140,6 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 		swTester.Close()
 		pwTester.Close()
 		sw.Closing = true
-		pw.closing = true
 		a.DrainPopoutToasts(sw, &sw.PendingToasts)
 		a.DrainPopoutToasts(pw, &pw.pendingToasts)
 
@@ -183,18 +172,16 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 			Title:   "未挂载会话提示",
 			OnClose: func() { handoffFired++ },
 		})
-		enqueueTestPanelOwnerToast(a, pwQueued, ui.Toast{
+		a.EnqueuePopoutToast(pwQueued, &pwQueued.pendingToasts, nil, ui.Toast{
 			ID:    "uq-p",
 			Title: "未挂载面板提示",
 		})
 		swQueued.Closing = true
-		pwQueued.closing = true
 		a.DrainPopoutToasts(swQueued, &swQueued.PendingToasts)
 		a.DrainPopoutToasts(pwQueued, &pwQueued.pendingToasts)
 
 		// 从未挂载且从未入队 Toast 直接关闭：不得向 popouts 写入死条目。
 		swEmpty.Closing = true
-		pwEmpty.closing = true
 		a.DrainPopoutToasts(swEmpty, &swEmpty.PendingToasts)
 		a.DrainPopoutToasts(pwEmpty, &pwEmpty.pendingToasts)
 

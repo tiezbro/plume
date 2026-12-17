@@ -172,7 +172,21 @@ func (a *app) wirePluginOpsHosts() {
 		ScheduledNotifications: func(m locales.Messages) []stateplugins.NotificationItem {
 			return a.collab.Scheduled().NotificationItems(m)
 		},
-		PendingSSHApprovals:    a.pendingSSHApprovalNotices,
+		PendingSSHApprovals: func() (pageID string, items []stateplugins.NotificationItem) {
+			raw := a.ssh.PendingApprovals()
+			if len(raw) == 0 {
+				return sshops.RailBadgeTarget, nil
+			}
+			items = make([]stateplugins.NotificationItem, len(raw))
+			for i, item := range raw {
+				items[i] = stateplugins.NotificationItem{
+					ID:        item.ID,
+					SessionID: item.SessionID,
+					Title:     item.Title,
+				}
+			}
+			return sshops.RailBadgeTarget, items
+		},
 		HasWorktreeCoordinator: func() bool { return a.worktreeCoord != nil },
 	})
 }
@@ -219,21 +233,6 @@ func (a *app) openCollabPanelTab(req collab.PanelOpenRequest) (statewf.PanelTabR
 	return a.panelCtrl.Open(panelframe.OpenRequest{
 		Kind: req.Kind, Scope: req.Scope, Key: req.Key, Multiple: req.Multiple, OpenPanel: req.OpenPanel,
 	})
-}
-
-func (a *app) pendingSSHApprovalNotices() []actions.SSHApprovalNotice {
-	raw := a.ssh.PendingApprovals()
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]actions.SSHApprovalNotice, len(raw))
-	for i, item := range raw {
-		out[i] = actions.SSHApprovalNotice{
-			ApprovalID: item.ApprovalID, SessionID: item.SessionID,
-			HostID: item.HostID, HostName: item.HostName, ProposedCommand: item.ProposedCommand,
-		}
-	}
-	return out
 }
 
 func (a *app) handlePluginStateChanged(pluginID string, enabled bool) {

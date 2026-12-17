@@ -225,62 +225,92 @@ func TestHostPendingApprovalsFormattingAndTruncation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	longCmd := strings.Repeat("重", 60)
-	req1Done := make(chan struct{})
-	go func() {
-		defer close(req1Done)
-		_, _, _ = svc.Gate().Request(ctx, sshhost.ApprovalRequest{
-			ApprovalID:      "a1",
-			SessionID:       "sess-1",
+	cmd47 := strings.Repeat("甲", maxApprovalCommandPreviewRunes-1)
+	cmd48 := strings.Repeat("乙", maxApprovalCommandPreviewRunes)
+	cmd49 := strings.Repeat("重", maxApprovalCommandPreviewRunes+1)
+	reqs := []sshhost.ApprovalRequest{
+		{
+			ApprovalID:      "a47",
+			SessionID:       "sess-47",
 			Lease:           sshhost.Lease{PluginID: opsssh.PluginID, InstanceGen: 1},
-			ConnectionID:    "conn-1",
-			HostID:          "host-1",
-			HostName:        "Prod-Web",
-			ProposedCommand: "  " + longCmd + "  ",
-		})
-	}()
-	req2Done := make(chan struct{})
-	go func() {
-		defer close(req2Done)
-		_, _, _ = svc.Gate().Request(ctx, sshhost.ApprovalRequest{
-			ApprovalID:      "a2",
-			SessionID:       "sess-2",
+			ConnectionID:    "conn-47",
+			HostID:          "host-47",
+			HostName:        "  Prod-47  ",
+			ProposedCommand: "  " + cmd47 + "  ",
+		},
+		{
+			ApprovalID:      "a48",
+			SessionID:       "sess-48",
 			Lease:           sshhost.Lease{PluginID: opsssh.PluginID, InstanceGen: 1},
-			ConnectionID:    "conn-2",
-			HostID:          "host-fallback",
-			ProposedCommand: "systemctl status nginx",
-		})
-	}()
+			ConnectionID:    "conn-48",
+			HostID:          "host-48",
+			HostName:        "Prod-48",
+			ProposedCommand: "  " + cmd48 + "  ",
+		},
+		{
+			ApprovalID:      "a49",
+			SessionID:       "sess-49",
+			Lease:           sshhost.Lease{PluginID: opsssh.PluginID, InstanceGen: 1},
+			ConnectionID:    "conn-49",
+			HostID:          "host-49",
+			HostName:        "Prod-49",
+			ProposedCommand: "  " + cmd49 + "  ",
+		},
+		{
+			ApprovalID:      "a-fallback",
+			SessionID:       "sess-fb",
+			Lease:           sshhost.Lease{PluginID: opsssh.PluginID, InstanceGen: 1},
+			ConnectionID:    "conn-fb",
+			HostID:          "  host-fallback  ",
+			HostName:        "   ",
+			ProposedCommand: "  systemctl status nginx  ",
+		},
+	}
+	doneChs := make([]chan struct{}, len(reqs))
+	for i, req := range reqs {
+		ch := make(chan struct{})
+		doneChs[i] = ch
+		r := req
+		go func() {
+			defer close(ch)
+			_, _, _ = svc.Gate().Request(ctx, r)
+		}()
+	}
 
 	deadline := time.Now().Add(2 * time.Second)
-	for svc.Gate().PendingCount() < 2 {
+	for svc.Gate().PendingCount() < len(reqs) {
 		if time.Now().After(deadline) {
-			t.Fatalf("等待两条待审批单入队超时，当前 count=%d", svc.Gate().PendingCount())
+			t.Fatalf("等待 %d 条待审批单入队超时，当前 count=%d", len(reqs), svc.Gate().PendingCount())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 
 	items := h.PendingApprovals()
-	if len(items) != 2 {
-		t.Fatalf("PendingApprovals 应返回 2 条摘要，got=%d", len(items))
+	if len(items) != len(reqs) {
+		t.Fatalf("PendingApprovals 应返回 %d 条摘要，got=%d", len(reqs), len(items))
 	}
 	byID := map[string]PendingApprovalItem{}
 	for _, it := range items {
-		byID[it.ApprovalID] = it
+		byID[it.ID] = it
 	}
-	it1 := byID["a1"]
-	wantPrefix := "Prod-Web: " + strings.Repeat("重", maxApprovalCommandPreviewRunes-1) + "…"
-	if it1.ID != "ssh-apr-a1" || it1.SessionID != "sess-1" || it1.PageID != RailBadgeTarget || it1.Title != wantPrefix {
-		t.Fatalf("截断摘要不符合预期: got=%+v wantTitle=%q", it1, wantPrefix)
+	if it47 := byID["ssh-apr-a47"]; it47.ID != "ssh-apr-a47" || it47.SessionID != "sess-47" || it47.Title != "Prod-47: "+cmd47 {
+		t.Fatalf("47 码点命令不应截断且应裁剪空白: got=%+v", it47)
 	}
-	it2 := byID["a2"]
-	if it2.ID != "ssh-apr-a2" || it2.Title != "host-fallback: systemctl status nginx" {
-		t.Fatalf("回退 HostID 摘要不符合预期: got=%+v", it2)
+	if it48 := byID["ssh-apr-a48"]; it48.ID != "ssh-apr-a48" || it48.SessionID != "sess-48" || it48.Title != "Prod-48: "+cmd48 {
+		t.Fatalf("48 码点临界命令不应截断: got=%+v", it48)
+	}
+	want49 := "Prod-49: " + strings.Repeat("重", maxApprovalCommandPreviewRunes-1) + "…"
+	if it49 := byID["ssh-apr-a49"]; it49.ID != "ssh-apr-a49" || it49.SessionID != "sess-49" || it49.Title != want49 {
+		t.Fatalf("49 码点命令应截断为前 47 码点加省略号: got=%+v wantTitle=%q", it49, want49)
+	}
+	if itFB := byID["ssh-apr-a-fallback"]; itFB.ID != "ssh-apr-a-fallback" || itFB.SessionID != "sess-fb" || itFB.Title != "host-fallback: systemctl status nginx" {
+		t.Fatalf("缺失或空白 HostName 应回退去空白 HostID: got=%+v", itFB)
 	}
 
 	cancel()
-	<-req1Done
-	<-req2Done
+	for _, ch := range doneChs {
+		<-ch
+	}
 	if got := h.PendingApprovals(); len(got) != 0 {
 		t.Fatalf("取消后 PendingApprovals 应清空，got=%+v", got)
 	}

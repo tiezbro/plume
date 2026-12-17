@@ -99,28 +99,6 @@ func (s *HubState) HubScrollState() *ui.ScrollState {
 	return ensureScroll(&s.HubScroll)
 }
 
-// IsCollectionExpanded 报告指定技能合集在总览页是否展开；默认未设置时展开展示。
-func (s *HubState) IsCollectionExpanded(collectionID string) bool {
-	if s == nil {
-		return true
-	}
-	s.EnsureInit()
-	expanded, exists := s.ExpandedCollections[collectionID]
-	if !exists {
-		return true
-	}
-	return expanded
-}
-
-// ToggleCollectionExpanded 切换指定技能合集卡片的展开/收起状态。
-func (s *HubState) ToggleCollectionExpanded(collectionID string) {
-	if s == nil || strings.TrimSpace(collectionID) == "" {
-		return
-	}
-	s.EnsureInit()
-	s.ExpandedCollections[collectionID] = !s.IsCollectionExpanded(collectionID)
-}
-
 // ToggleServerToolsExpanded 切换指定 MCP 服务器卡片下方的单工具审批列表展开状态。
 func (s *HubState) ToggleServerToolsExpanded(serverID string) {
 	if s == nil || strings.TrimSpace(serverID) == "" {
@@ -180,19 +158,6 @@ func (s *HubState) FinishOAuth(serverID string, gen uint64) bool {
 	delete(s.OAuthCancels, serverID)
 	s.SetOAuthInFlight(serverID, false)
 	return true
-}
-
-// SetOAuthCancel 在主线程登记或移除指定服务器的 OAuth 取消句柄（零锁）。
-func (s *HubState) SetOAuthCancel(serverID string, cancel context.CancelFunc) {
-	if s == nil || strings.TrimSpace(serverID) == "" {
-		return
-	}
-	s.EnsureInit()
-	if cancel == nil {
-		delete(s.OAuthCancels, serverID)
-		return
-	}
-	s.OAuthCancels[serverID] = cancel
 }
 
 // CancelOAuth 取消并清理指定服务器的在途 OAuth 授权流程（主线程调用）。
@@ -274,14 +239,6 @@ func (s *HubState) OpenSkillEditor(skill skills.Skill, rawContent string) {
 		Original:   rawContent,
 		FocusField: "content",
 	}
-}
-
-// CloseSkillEditor 关闭技能编辑弹窗。
-func (s *HubState) CloseSkillEditor() {
-	if s == nil {
-		return
-	}
-	s.SkillEditor.Close()
 }
 
 // OpenDeleteServerConfirm 打开删除 MCP 服务器的二次确认弹窗。

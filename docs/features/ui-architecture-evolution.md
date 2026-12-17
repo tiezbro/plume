@@ -27,7 +27,7 @@ Plume 已经把包之间的依赖方向管得很严。下一步最有价值的�
 | 直接依赖 `state`、`state/kit`、`state/anim` 的包 | 58、57、28 | 三组有交集。调整这里的通用能力影响面大。 |
 | `state`、`shell` 直接导入的项目包 | 40、72 | 装配层天然需要知道很多实现。状态层同时被大量包依赖、又依赖大量包，更值得优先审查。 |
 | 独占一行的匿名 `*state.App` 字段 | 30 处 | `rg -n '^\s*\*state\.App$' internal/app -g '!*_test.go'`。仅用来定位跨域读写入口。 |
-| 组合门禁 U1 | 169 个文件、276 处 | [基线](../../scripts/ci/ui-composition-baseline.txt) 中 `shell` 66、`panel` 55、`chat` 46、`sidebar` 46、`settings` 32、`state` 21。U2 至 U7 为零。每处要结合行为判断。 |
+| 组合门禁 U1 | 169 个文件、276 处 | 评审基线时期 `ui-composition-baseline.txt`（现已清零并物理删除）中 `shell` 66、`panel` 55、`chat` 46、`sidebar` 46、`settings` 32、`state` 21。U2 至 U7 为零。每处要结合行为判断。 |
 
 **值得保留的设计**。`tokens → atoms → molecules → engines` 让控件和渲染引擎可以脱离应用初始化。`primitive.ClickableBox` 集中处理禁用、焦点、读屏、提示和悬停，`viewport` 提供纯几何计算。`state.App` 主线程独占、`Runtime` 处理后台任务、`shell` 显式接线这三条约束能限制并发风险。`internal/app/shell/regression_p8_zero_rebuild_test.go:47` 在长会话、非零滚动、输入框聚焦和菜单打开时逐帧检查主题切换，切语言也检查关键节点身份、焦点和滚动位置。未来拆包应保留这些可观察的保证。
 

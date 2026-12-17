@@ -20,13 +20,6 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-type panelToastTicket struct {
-	id        string
-	gen       int
-	origClose func()
-	closed    bool
-}
-
 // PanelPopoutWindow 表示从主窗口面板区弹出的独立面板窗口，仅持有窗口标识、纯身份标签引用与原生 OS 窗口句柄。
 type PanelPopoutWindow struct {
 	ID            int
@@ -38,9 +31,6 @@ type PanelPopoutWindow struct {
 	Docking       bool
 	Closing       bool
 	PendingToasts []ui.Toast
-
-	pendingToastTickets []*panelToastTicket
-	toastUnmounted      bool
 }
 
 func (pw *PanelPopoutWindow) windowID() string {
@@ -215,7 +205,7 @@ func (a *view) popoutPanelTab(tabID int) {
 			alreadyClosing := pw.Closing
 			pw.Closing = true
 			a.cleanupPanelWindowOverlays(pw)
-			a.drainPanelPopoutToasts(pw)
+			a.drainPopoutToasts(pw, &pw.PendingToasts)
 			a.removePanelWindow(pw)
 			a.disposePanelScope(pw)
 			// 因为 closePanelWindow(pw, true) 会先置 Closing=true 并完成解绑与释放，所以仅在原生关窗路径补调一次。
@@ -252,7 +242,7 @@ func (a *view) closePanelWindow(pw *PanelPopoutWindow, disposeTab bool) {
 	pw.Closing = true
 	a.setPopoutWindowFocused(pw, false)
 	a.cleanupPanelWindowOverlays(pw)
-	a.drainPanelPopoutToasts(pw)
+	a.drainPopoutToasts(pw, &pw.PendingToasts)
 	if !disposeTab {
 		pw.Docking = true
 	}
@@ -325,105 +315,11 @@ func (a *view) pushToastToFocusedPanelWindow(t ui.Toast) bool {
 	}
 	for _, pw := range a.host.panelWindows {
 		if pw != nil && !pw.Closing && pw.Win != nil && pw.Win.IsFocused() {
-			a.enqueuePanelWindowToast(pw, t)
+			a.enqueuePopoutToast(pw, &pw.PendingToasts, pw.Win, t)
 			return true
 		}
 	}
 	return false
-}
-
-func (a *view) enqueuePanelWindowToast(pw *PanelPopoutWindow, t ui.Toast) {
-	if a == nil || !a.ready {
-		return
-	}
-	if pw == nil || pw.Closing {
-		a.enqueueToast(t)
-		return
-	}
-	if len(pw.PendingToasts) == 0 {
-		pw.pendingToastTickets = nil
-	} else if len(pw.pendingToastTickets) != len(pw.PendingToasts) {
-		pw.pendingToastTickets = make([]*panelToastTicket, len(pw.PendingToasts))
-	}
-
-	countsRef := a.toastCountsRef()
-	genRef := a.toastCountGenRef()
-	tk := &panelToastTicket{id: t.ID, origClose: t.OnClose}
-	if t.ID != "" {
-		if *countsRef == nil {
-			*countsRef = map[string]int{}
-		}
-		if *genRef == nil {
-			*genRef = map[string]int{}
-		}
-		(*countsRef)[t.ID]++
-		(*genRef)[t.ID]++
-		tk.gen = (*genRef)[t.ID]
-	}
-	t.OnClose = func() {
-		if tk.closed {
-			return
-		}
-		tk.closed = true
-		if tk.id != "" && (*genRef)[tk.id] == tk.gen {
-			delete(*countsRef, tk.id)
-		}
-		// 窗口已关闭或卸载后到达的过期 OnClose 不再触发旧窗口业务清理回调。
-		if pw.Closing || pw.toastUnmounted {
-			return
-		}
-		if tk.origClose != nil {
-			tk.origClose()
-		}
-	}
-
-	replaced := false
-	if t.ID != "" {
-		for i := range pw.PendingToasts {
-			if pw.PendingToasts[i].ID == t.ID {
-				pw.PendingToasts[i] = t
-				pw.pendingToastTickets[i] = tk
-				replaced = true
-				break
-			}
-		}
-	}
-	if !replaced {
-		pw.PendingToasts = append(pw.PendingToasts, t)
-		pw.pendingToastTickets = append(pw.pendingToastTickets, tk)
-	}
-	a.signals.Notify(kit.DomainOverlays)
-	if pw.Win != nil {
-		pw.Win.Update(func() {})
-	}
-}
-
-func (a *view) drainPanelPopoutToasts(pw *PanelPopoutWindow) {
-	if a == nil || !a.ready || pw == nil {
-		return
-	}
-	// 先通过 state.App 标记该面板窗 Toast 所有者已进入关闭态，阻断残余帧消费并允许卸载后 GC。
-	a.drainPopoutToasts(pw, nil)
-	if len(pw.PendingToasts) == 0 {
-		pw.pendingToastTickets = nil
-		return
-	}
-	items := append([]ui.Toast(nil), pw.PendingToasts...)
-	tickets := pw.pendingToastTickets
-	pw.PendingToasts = pw.PendingToasts[:0]
-	pw.pendingToastTickets = nil
-
-	countsRef := a.toastCountsRef()
-	for i, item := range items {
-		if i < len(tickets) && tickets[i] != nil {
-			item.OnClose = tickets[i].origClose
-			// 因为 EnqueueToast 会对同 ID 计数 +1，所以迁回主窗前先抵消一次以保持累计次数不变。
-			if item.ID != "" && *countsRef != nil && (*countsRef)[item.ID] > 0 {
-				(*countsRef)[item.ID]--
-			}
-		}
-		a.enqueueToast(item)
-	}
 }
 
 func (a *view) buildPanelWindowView(pw *PanelPopoutWindow) {
@@ -454,9 +350,7 @@ func (a *view) buildPanelWindowView(pw *PanelPopoutWindow) {
 		}
 	})
 	a.dispatchPanelWindowShortcuts(pw)
-	pw.toastUnmounted = false
-	ui.OnCleanup(func() { pw.toastUnmounted = true })
-	a.watchPopoutPendingToasts(c, pw, &pw.PendingToasts, func() bool { return !pw.Closing })
+	a.mountPendingToastConsumer(c, pw, &pw.PendingToasts, func() bool { return !pw.Closing })
 
 	headerH, leftPad, rightPad := float32(32), float32(12), float32(10)
 	barReader := c.TitleBar()

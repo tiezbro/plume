@@ -333,7 +333,135 @@ func (st *State) renderImageNodeReactive(nKey string, ms *mountedSurface, nodeFn
 	})
 }
 
-func (st *State) renderFileDropNodeReactive(nKey string, ms *mountedSurface, initNode uischema.Node, nodeFn func() uischema.Node) {
+func findDescendantFileDrop(nodes []uischema.Node) (*uischema.FileDropSpec, bool) {
+	for i := range nodes {
+		if nodes[i].Kind == uischema.NodeFileDrop && nodes[i].FileDrop != nil && !nodes[i].Disabled {
+			return nodes[i].FileDrop, true
+		}
+		if len(nodes[i].Children) > 0 {
+			if fd, ok := findDescendantFileDrop(nodes[i].Children); ok {
+				return fd, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (st *State) renderNeutralSectionCardReactive(key string, ms *mountedSurface, nodeFn func() uischema.Node, mode nodeRenderMode) {
+	pal := theme.Reader()
+	dragOverSig := ui.NewSignal(false)
+	disabledFn := func() bool { return ms.surf().Document.Disabled }
+	iconMemo := ui.NewMemo(func() string { return strings.TrimSpace(nodeFn().Icon) })
+	titleFn := func() string { return strings.TrimSpace(nodeFn().Title) }
+	hasTrailingHeaderRow := ui.NewMemo(func() bool {
+		n := nodeFn()
+		return strings.TrimSpace(n.Title) != "" &&
+			len(n.Children) > 0 &&
+			n.Children[0].Kind == uischema.NodeRow &&
+			n.Children[0].Align == "end"
+	})
+
+	card := ui.Column().Key(key).Style(
+		s.Width(s.Fill),
+		s.Padding(theme.Space8, theme.Space12),
+		s.Gap(theme.Space8),
+		s.BorderWidth(1),
+		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+			if dragOverSig.Get() {
+				return s.Of(s.Radius(cur.RCard), s.Background(cur.AccentDim), s.BorderColor(cur.Accent))
+			}
+			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.Line))
+		}),
+	).OnFileDragOver(func(over bool) {
+		if ui.Untrack(disabledFn) {
+			dragOverSig.Set(false)
+			return
+		}
+		if _, ok := findDescendantFileDrop(ui.Untrack(nodeFn).Children); !ok {
+			dragOverSig.Set(false)
+			return
+		}
+		dragOverSig.Set(over)
+	}).OnFileDrop(func(files []string) {
+		dragOverSig.Set(false)
+		if len(files) == 0 || st == nil || st.fileImportTrigger == nil || ui.Untrack(disabledFn) {
+			return
+		}
+		fd, ok := findDescendantFileDrop(ui.Untrack(nodeFn).Children)
+		if !ok {
+			return
+		}
+		st.fileImportTrigger(ms.displayed, ms.mountID, fd.ID, fd.ActionID, files)
+	})
+
+	card.Children(func() {
+		ui.Show(func() bool { return titleFn() != "" }, func() {
+			ui.Row().Key(key+"-card-hd").Style(
+				s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space8),
+			).Children(func() {
+				ui.DynamicOn(iconMemo.Get, func(iconName string) {
+					if iconName == "" {
+						return
+					}
+					ui.Icon(resolveSurfaceIcon(iconName)).Style(
+						s.Width(14), s.Height(14),
+						s.TextColor(theme.ColorOf(pal, colorInkMuted)),
+						s.NoShrink(true),
+					)
+				})
+				ui.Text(titleFn).Style(
+					s.FontSize(theme.FontControl),
+					s.FontWeight(theme.WeightSemibold),
+					s.TextColor(theme.ColorOf(pal, colorInk)),
+					s.NoShrink(true),
+				)
+				ui.Spacer()
+				ui.Show(hasTrailingHeaderRow.Get, func() {
+					hdrMode := mode
+					hdrMode.inRow = true
+					st.buildNodesReactive(key+"-hdr", ms, func() []uischema.Node {
+						n := nodeFn()
+						if len(n.Children) > 0 && n.Children[0].Kind == uischema.NodeRow && n.Children[0].Align == "end" {
+							return n.Children[0].Children
+						}
+						return nil
+					}, hdrMode)
+				})
+			})
+		})
+
+		ui.Show(dragOverSig.Get, func() {
+			ui.Row().Key(key+"-drop-hint").Style(
+				s.Width(s.Fill), s.Padding(theme.Space6, theme.Space10), s.Gap(theme.Space6),
+				s.Align(s.Center), s.Justify(s.Center),
+				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+					return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card.Alpha(0.75)))
+				}),
+			).Children(func() {
+				accentFn := theme.ColorOf(pal, colorAccent)
+				ui.Icon(icons.FileImage).Style(s.Width(13), s.Height(13), s.TextColor(accentFn), s.NoShrink(true))
+				ui.Text(func() string {
+					if fd, ok := findDescendantFileDrop(nodeFn().Children); ok && fd.DropHint != "" {
+						return fd.DropHint
+					}
+					return ""
+				}).Style(s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(accentFn))
+			})
+		})
+
+		bodyMode := mode
+		bodyMode.inRow = false
+		st.buildNodesReactive(key+"-body", ms, func() []uischema.Node {
+			n := nodeFn()
+			if hasTrailingHeaderRow.Get() && len(n.Children) > 0 {
+				return n.Children[1:]
+			}
+			return n.Children
+		}, bodyMode)
+	})
+}
+
+func (st *State) renderFileDropNodeReactive(nKey string, ms *mountedSurface, initNode uischema.Node, nodeFn func() uischema.Node, mode nodeRenderMode) {
 	pal := theme.Reader()
 	dragOverSig := ui.NewSignal(false)
 	disabledFn := func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled }
@@ -354,14 +482,50 @@ func (st *State) renderFileDropNodeReactive(nKey string, ms *mountedSurface, ini
 		dropKey = nKey + "-drop-" + initNode.FileDrop.ID
 	}
 
+	if mode.inRow {
+		size := action.SizeMD
+		if mode.compact {
+			size = action.SizeSM
+		}
+		btn := action.Button(action.ButtonSpec{
+			Key: dropKey + "-upload",
+			Label: func() string {
+				if fd := nodeFn().FileDrop; fd != nil {
+					return fd.UploadLabel
+				}
+				return ""
+			},
+			Tooltip: func() string {
+				n := nodeFn()
+				if n.Tooltip != "" {
+					return n.Tooltip
+				}
+				if n.FileDrop != nil {
+					return n.FileDrop.DropHint
+				}
+				return ""
+			},
+			Tone:     action.ToneCard,
+			Size:     size,
+			Disabled: disabledFn,
+			OnClick:  func() { trigger(nil) },
+		})
+		btn.OnFileDrop(func(files []string) {
+			if len(files) > 0 {
+				trigger(files)
+			}
+		})
+		return
+	}
+
 	zone := ui.Column().Key(dropKey).Style(
 		s.Width(s.Fill), s.Padding(theme.Space8, theme.Space10), s.Gap(theme.Space6),
-		s.BorderWidth(1), s.BorderStyle(s.Dashed),
+		s.BorderWidth(1),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			if dragOverSig.Get() {
-				return s.Of(s.Radius(cur.RBtn), s.Background(cur.AccentDim), s.BorderColor(cur.Accent))
+				return s.Of(s.Radius(cur.RCard), s.BorderStyle(s.Dashed), s.Background(cur.AccentDim), s.BorderColor(cur.Accent))
 			}
-			attrs := []s.Attr{s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.Line)}
+			attrs := []s.Attr{s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.Line)}
 			if disabledFn() {
 				attrs = append(attrs, s.Opacity(0.50))
 			}
@@ -417,7 +581,7 @@ func (st *State) renderFileDropNodeReactive(nKey string, ms *mountedSurface, ini
 					}
 					return ""
 				},
-				Tone:     action.ToneSecondary,
+				Tone:     action.ToneCard,
 				Size:     action.SizeSM,
 				Disabled: disabledFn,
 				OnClick:  func() { trigger(nil) },

@@ -1,5 +1,5 @@
 // preview_validate.go 实现交互网页预览的安全/配额校验、bridge.js 注入、32767px 整页 PNG 拼接引擎，
-// 以及 PreviewHost 的静帧缓存、旋钮参数与 0.14s 拖宽防抖辅助方法。
+// 以及 PreviewHost 的静帧缓存与旋钮参数辅助方法。
 package web
 
 import (
@@ -13,9 +13,7 @@ import (
 	"image/draw"
 	"image/png"
 	"maps"
-	"math"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -200,35 +198,6 @@ func sanitizeCSPOrigin(origin string) string {
 	return orig
 }
 
-var (
-	reScriptBlock    = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
-	reStyleBlock     = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
-	reScriptUnclosed = regexp.MustCompile(`(?is)<script\b[\s\S]*$`)
-	reStyleUnclosed  = regexp.MustCompile(`(?is)<style\b[\s\S]*$`)
-	reHTMLTags       = regexp.MustCompile(`(?s)<[^>]+>`)
-	reTagUnclosed    = regexp.MustCompile(`(?s)<[^>]*$`)
-	reMultiSpace     = regexp.MustCompile(`\s+`)
-)
-
-// StripScriptsForDraft 移除已闭合与未闭合脚本/样式块，生成安全的流式草稿无脚本纯文本摘要。
-func StripScriptsForDraft(raw string, maxRunes int) string {
-	if maxRunes <= 0 {
-		maxRunes = 400
-	}
-	s := reScriptBlock.ReplaceAllString(raw, " ")
-	s = reStyleBlock.ReplaceAllString(s, " ")
-	s = reScriptUnclosed.ReplaceAllString(s, " ")
-	s = reStyleUnclosed.ReplaceAllString(s, " ")
-	s = reHTMLTags.ReplaceAllString(s, " ")
-	s = reTagUnclosed.ReplaceAllString(s, " ")
-	s = strings.TrimSpace(reMultiSpace.ReplaceAllString(s, " "))
-	runes := []rune(s)
-	if len(runes) > maxRunes {
-		return string(runes[:maxRunes]) + "…"
-	}
-	return s
-}
-
 // InjectBridgeScript 将初始 plume.state 与 window.plume 沙箱垫片安全注入 HTML 头部。
 func InjectBridgeScript(rawHTML string, initialState json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(initialState))
@@ -244,11 +213,6 @@ func InjectBridgeScript(rawHTML string, initialState json.RawMessage) string {
 		return rawHTML[:pos] + "<head>" + inject + "</head>" + rawHTML[pos:]
 	}
 	return "<!doctype html><html><head>" + inject + "</head><body>" + rawHTML + "</body></html>"
-}
-
-// ExtractPartialStringField 从未闭合 JSON 流式片段中提取指定字符串字段值。
-func ExtractPartialStringField(raw, field string) string {
-	return kit.ExtractPartialJSONString(raw, field)
 }
 
 // ComputeFullPageScrollOffsets 计算安全的分段滚屏纵向偏移列表，强校验宽/高/面积/步长/切片数上限。
@@ -541,54 +505,4 @@ func (h *PreviewHost) SetLastError(snapID, msg string) {
 // LastError 返回指定预览页最近一条运行期异常文本。
 func (h *PreviewHost) LastError(snapID string) string {
 	return h.loadState().cards[snapID].lastErr
-}
-
-// ResolveDebouncedWidth 实现 0.14s（ResizeDebounce）拖宽防抖重排状态机。
-func (h *PreviewHost) ResolveDebouncedWidth(snapID string, inPanel bool, width float32, now time.Time) (float32, bool) {
-	var (
-		effective float32
-		waiting   bool
-	)
-	h.mutate(func(next *previewHostState) bool {
-		rt := next.ensureCard(snapID)
-		st := &rt.chatResize
-		if inPanel {
-			st = &rt.panelResize
-		}
-		if width <= 0 {
-			effective = st.committedW
-			waiting = false
-			return false
-		}
-		switch {
-		case st.committedW <= 0:
-			st.committedW = width
-			st.pendingW = width
-			st.debouncing = false
-			effective = width
-			waiting = false
-		case math.Abs(float64(width-st.committedW)) < 1.0:
-			st.pendingW = width
-			st.debouncing = false
-			effective = st.committedW
-			waiting = false
-		case !st.debouncing || math.Abs(float64(width-st.pendingW)) >= 1.0:
-			st.pendingW = width
-			st.changedAt = now
-			st.debouncing = true
-			effective = st.committedW
-			waiting = true
-		case now.Sub(st.changedAt) >= ResizeDebounce:
-			st.committedW = st.pendingW
-			st.debouncing = false
-			effective = st.committedW
-			waiting = false
-		default:
-			effective = st.committedW
-			waiting = true
-		}
-		next.cards[snapID] = rt
-		return true
-	})
-	return effective, waiting
 }

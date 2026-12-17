@@ -98,19 +98,6 @@ func BuildIDGrid(key string, colsFn func() int, idsFn func() []string, render fu
 	})
 }
 
-// TintForName 按名称 Unicode 码点哈希稳定分配 6 种语义色相之一（对齐 Electron skills.css TINTS=6）。
-func TintForName(p theme.Palette, name string) s.Color {
-	sum := 0
-	for _, r := range name {
-		sum += int(r)
-	}
-	if sum < 0 {
-		sum = -sum
-	}
-	palette := [6]s.Color{p.Accent, p.Chart2, p.Chart3, p.Violet, p.Chart5, p.Ok}
-	return palette[sum%len(palette)]
-}
-
 // FirstMarkLetter 提取名称首个字母或数字并转为大写，无匹配时返回 "?"。
 func FirstMarkLetter(name string) string {
 	for _, r := range strings.TrimSpace(name) {

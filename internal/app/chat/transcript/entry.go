@@ -108,11 +108,6 @@ func BuildThinkingBlock(a *state.App, h *Host, sv *state.SessionView, m *state.C
 	newView(a, h).buildThinkingBlockFor(sv, cp, m, live)
 }
 
-// BuildThinkingBlockFor 为指定 ChatPane 绘制可折叠思考过程块。
-func BuildThinkingBlockFor(a *state.App, h *Host, sv *state.SessionView, cp *pane.ChatPane, m *state.ChatMessage, live bool) {
-	newView(a, h).buildThinkingBlockFor(sv, cp, m, live)
-}
-
 // BuildTranscript 为当前激活窗格渲染消息流列表。
 func BuildTranscript(a *state.App, h *Host, sv *state.SessionView) {
 	newView(a, h).buildTranscriptForWithDock(sv, a.ActivePane(), nil, false)

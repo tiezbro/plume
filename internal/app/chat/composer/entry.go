@@ -3,7 +3,6 @@ package composer
 
 import (
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -57,7 +56,7 @@ type SessionSyncHost struct {
 	ShowSession              func(id string)
 	OpenSession              func(id string)
 	FocusPane                func(target *state.ChatPane)
-	DisposeSessionView       func(v *state.SessionView)
+	DiscardDraft             func() bool
 	SyncSessionWindowDraft   func(sessionID string)
 	PushDraftToSessionWindow func(sessionID, text string)
 	TogglePlanMode           func(cp *pane.ChatPane)
@@ -185,12 +184,8 @@ func (a *view) submitComposerForPane(pc paneComposer, targetView *state.SessionV
 		return
 	}
 	clearDraft := func() {
-		pc.draft.ComposerField.SetMarkdown("", &pc.draft.Input)
-		pc.draft.Attachments, pc.draft.Quotes, pc.draft.QuotePreviewID = nil, nil, ""
-		pc.draft.AttachmentChips.Reset()
-		pc.draft.QuoteChips.Reset()
-		pc.ac.Open, pc.ac.Items, pc.ac.SlashWasActive = false, nil, false
-		*pc.histCursor, pc.draft.InputHistoryBackup = -1, ""
+		pc.draft.ClearMedia()
+		pc.cp.EnsureComposer().ClearText(func(s string) { pc.draft.ComposerField.SetMarkdown(s, &pc.draft.Input) })
 		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 	}
 	if inv, ok := commands.ParseInvocation(strings.TrimSpace(raw)); ok {
@@ -264,10 +259,6 @@ func ClearComposerDraft(a *state.App, h *Host, setText func(string)) {
 	newView(a, h).clearComposerDraft(setText)
 }
 
-// ClearComposerTextOnly 仅清空输入框文本与自动补全态，保留附件与引用。
-func ClearComposerTextOnly(a *state.App, h *Host, setText func(string)) {
-	newView(a, h).clearComposerTextOnly(setText)
-}
 func CurrentContextUsage(a *state.App, h *Host) (state.ContextUsageInfo, bool) {
 	return newView(a, h).currentContextUsage()
 }
@@ -279,25 +270,10 @@ func ContextUsageForSession(a *state.App, h *Host, sessionID string) (state.Cont
 func EnsureLocalExtensionsLoaded(a *state.App, h *Host) { newView(a, h).ensureLocalExtensionsLoaded() }
 func EnsureWorkspaceFilesLoaded(a *state.App, h *Host)  { newView(a, h).ensureWorkspaceFilesLoaded() }
 
-// FinishAsyncComposerSend 在主窗口异步命令展开完成后精准解除发起端 Expanding 并校验完整草稿后发送。
-func FinishAsyncComposerSend(
-	a *state.App,
-	h *Host,
-	originAc *state.ComposerAutocompleteState,
-	extKey, targetID string,
-	targetView *state.SessionView,
-	initialInput string,
-	atts []state.PendingAttachment,
-	qs []state.DraftQuote,
-	later bool,
-	res ComposerExpandResult,
-) {
-	newView(a, h).finishAsyncComposerSend(originAc, extKey, targetID, targetView, initialInput, atts, qs, later, res)
-}
-
 // HandleAutocompleteKey 处理主输入框激活时的自动补全键盘导航与确认事件。
 func HandleAutocompleteKey(a *state.App, h *Host, key ui.Key, mods ui.Modifiers) bool {
-	return newView(a, h).handleAutocompleteKeyFor(newView(a, h).composerBinding(a.ActivePane()), key, mods)
+	v := newView(a, h)
+	return v.handleAutocompleteKeyFor(v.composerBinding(a.ActivePane()), key, mods)
 }
 
 // ApplyAutocompleteFromClick 将点击选中的自动补全项应用到输入框或直接执行内置命令。
@@ -315,29 +291,14 @@ func InvalidateAutocompleteCaches(a *state.App) {
 	newView(a, nil).invalidateAutocompleteCaches()
 }
 
-// RefreshLocalExtensions 刷新当前工作区与全局目录的自定义命令与技能缓存。
-func RefreshLocalExtensions(a *state.App, h *Host, force bool) {
-	newView(a, h).refreshLocalExtensions(force)
-}
-
 // ApplyCompletionInsert 替换输入框中的补全区间并返回新文本与光标位置。
 func ApplyCompletionInsert(text string, startRune, endRune int, baseInsert string) (next string, cursorRunes int) {
 	return applyCompletionInsert(text, startRune, endRune, baseInsert)
 }
 
-// AttachPendingAttachments 为新追加的一批附件编号并在主输入框光标处落下内联芯片。
-func AttachPendingAttachments(a *state.App, h *Host, added []state.PendingAttachment, locale string) {
-	newView(a, h).attachPendingAttachmentsFor(a.ActivePane(), added, locale)
-}
-
 // AttachPendingAttachmentsFor 为指定 ChatPane 追加附件编号并在光标处落下内联芯片。
 func AttachPendingAttachmentsFor(a *state.App, h *Host, cp *pane.ChatPane, added []state.PendingAttachment, locale string) {
 	newView(a, h).attachPendingAttachmentsFor(cp, added, locale)
-}
-
-// OpenSentAttachmentTarget 执行已发消息内联附件芯片的左键打开或预览动作（默认当前会话工作区）。
-func OpenSentAttachmentTarget(a *state.App, h *Host, target kit.SentAttachment, onPreviewImage func()) {
-	newView(a, h).openSentAttachmentTargetFor(a.CurrentID, target, onPreviewImage)
 }
 
 // OpenSentAttachmentTargetFor 执行指定会话已发消息内联附件芯片的左键打开或预览动作。
@@ -377,14 +338,6 @@ func (a *view) composerSessionRole(pc paneComposer) (isSubsession, isSidechat bo
 		return true, strings.HasPrefix(strings.ToLower(pc.cp.ID), "sidechat")
 	}
 	return false, false
-}
-
-func composerDraftMatches(d *pane.ComposerDraftState, wantText string, wantAtts []state.PendingAttachment, wantQuotes []state.DraftQuote) bool {
-	curText := d.Input
-	if d.PendingDraftSet {
-		curText = d.PendingDraft
-	}
-	return curText == wantText && slices.Equal(d.Attachments, wantAtts) && state.DraftQuotesEqual(d.Quotes, wantQuotes)
 }
 
 const (

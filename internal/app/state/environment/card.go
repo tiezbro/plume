@@ -466,10 +466,6 @@ func buildCardBodyBottomFade(r ui.Reader[theme.Palette], bodyScroll *ui.ScrollSt
 	})
 }
 
-func buildGroup(r ui.Reader[theme.Palette], host Host, sec SectionSnapshot, withTopBorder bool, readReduced func() bool) {
-	buildGroupWithReveal(r, host, sec, withTopBorder, readReduced, false)
-}
-
 func buildGroupWithReveal(r ui.Reader[theme.Palette], host Host, sec SectionSnapshot, withTopBorder bool, readReduced func() bool, reveal bool) {
 	secID := sec.ID
 	isCollapsed := ui.NewMemo(func() bool {

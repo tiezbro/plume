@@ -1,5 +1,5 @@
 // code_readability_ast.go.tmpl 是 Plume 全仓基于 Go AST 的代码可读性与反恶意压行门禁工具源码。
-// 由 scripts/ci/check-code-readability.sh 在用户私有 0700 缓存目录或 mktemp -d 进程私有目录编译执行。
+// 由 scripts/ci/check-code-readability.sh 经 scripts/ci/lib/run_ast_checker.sh 编译执行。
 //
 // 5 条零误报精确规则（仅扫描手写生产 .go 文件，自动跳过 *_test.go、testdata/、vendor/、.git/、build/ 与标准生成文件）：
 //
@@ -11,7 +11,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"flag"
 	"fmt"
@@ -25,7 +24,6 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -95,12 +93,6 @@ func (c *ruleCounts) add(rule string) {
 	case ruleR5:
 		c.r5++
 	}
-}
-
-type baselineEntry struct {
-	total       int
-	hasPerRule  bool
-	perRuleCaps ruleCounts
 }
 
 type lineSpan struct {
@@ -498,104 +490,6 @@ func scanFile(root, fullPath string) (rel string, skippedGen bool, violations []
 	return rel, false, violations, nil
 }
 
-func loadBaseline(path string) (map[string]baselineEntry, error) {
-	entries := make(map[string]baselineEntry)
-	if path == "" {
-		return entries, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return entries, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
-
-	sc := bufio.NewScanner(f)
-	lineNo := 0
-	for sc.Scan() {
-		lineNo++
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) != 2 && len(fields) != 7 {
-			return nil, fmt.Errorf("基线文件格式错误 %s:%d: %q", path, lineNo, line)
-		}
-		rel := filepath.ToSlash(fields[0])
-		tot, err := strconv.Atoi(fields[1])
-		if err != nil || tot <= 0 {
-			return nil, fmt.Errorf("基线文件计数无效 %s:%d: %q", path, lineNo, line)
-		}
-		be := baselineEntry{total: tot}
-		if len(fields) == 7 {
-			be.hasPerRule = true
-			for _, tok := range fields[2:] {
-				k, vStr, ok := strings.Cut(tok, "=")
-				if !ok {
-					return nil, fmt.Errorf("基线分规则格式错误 %s:%d: %q", path, lineNo, tok)
-				}
-				v, err := strconv.Atoi(vStr)
-				if err != nil || v < 0 {
-					return nil, fmt.Errorf("基线分规则计数无效 %s:%d: %q", path, lineNo, tok)
-				}
-				switch k {
-				case ruleR1:
-					be.perRuleCaps.r1 = v
-				case ruleR2:
-					be.perRuleCaps.r2 = v
-				case ruleR3:
-					be.perRuleCaps.r3 = v
-				case ruleR4:
-					be.perRuleCaps.r4 = v
-				case ruleR5:
-					be.perRuleCaps.r5 = v
-				default:
-					return nil, fmt.Errorf("基线未知规则 %s:%d: %q", path, lineNo, k)
-				}
-			}
-			if be.perRuleCaps.total() != tot {
-				return nil, fmt.Errorf("基线总数与分规则之和不一致 %s:%d: total=%d sum=%d", path, lineNo, tot, be.perRuleCaps.total())
-			}
-		}
-		if _, dup := entries[rel]; dup {
-			return nil, fmt.Errorf("基线文件存在重复路径 %s:%d: %s", path, lineNo, rel)
-		}
-		entries[rel] = be
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return entries, nil
-}
-
-func writeBaseline(path string, fileCounts map[string]ruleCounts) error {
-	keys := make([]string, 0, len(fileCounts))
-	for rel, rc := range fileCounts {
-		if rc.total() > 0 {
-			keys = append(keys, rel)
-		}
-	}
-	sort.Strings(keys)
-
-	var buf bytes.Buffer
-	buf.WriteString("# Plume 代码可读性与反恶意压行门禁棘轮基线（由 scripts/ci/check-code-readability.sh --update-baseline 自动生成）\n")
-	buf.WriteString("# 规则：R1=超长逻辑行(eff>=180) R2=多变量挤单行赋值 R3=单行复杂/超长闭包 R4=同行分号拼语句 R5=无语义机械碎拆名\n")
-	buf.WriteString("# 约束：严禁新增违规文件或超过基线计数（含分规则计数）；文件清零/删除后须同步移除基线，阶段 2 目标全仓归零。\n")
-	buf.WriteString("# 格式：<relpath> <total> R1=<n> R2=<n> R3=<n> R4=<n> R5=<n>\n")
-	for _, rel := range keys {
-		rc := fileCounts[rel]
-		fmt.Fprintf(&buf, "%s %d R1=%d R2=%d R3=%d R4=%d R5=%d\n",
-			rel, rc.total(), rc.r1, rc.r2, rc.r3, rc.r4, rc.r5)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, buf.Bytes(), 0o644)
-}
-
 func domainOf(rel string) string {
 	parts := strings.Split(rel, "/")
 	if len(parts) == 1 {
@@ -714,11 +608,8 @@ func printDomainReport(out *os.File, scanned int, genSkipped int, allViolations 
 
 func main() {
 	rootFlag := flag.String("root", ".", "待检查仓库根目录")
-	baselineFlag := flag.String("baseline", "", "棘轮基线文件路径")
-	noBaselineFlag := flag.Bool("no-baseline", false, "忽略基线，全量报红所有违规")
-	reportFlag := flag.Bool("report", false, "忽略基线，输出全仓违规明细与分域统计（退出码 0）")
+	reportFlag := flag.Bool("report", false, "只读输出全仓违规明细与分域统计（退出码 0）")
 	summaryOnlyFlag := flag.Bool("summary-only", false, "配合 --report 仅输出分域汇总与 Top 重灾文件")
-	updateBaselineFlag := flag.Bool("update-baseline", false, "按当前扫描结果重写棘轮基线文件")
 	flag.Parse()
 
 	root, err := filepath.Abs(*rootFlag)
@@ -795,7 +686,6 @@ func main() {
 	wg.Wait()
 
 	scannedFiles := make(map[string]bool, len(results))
-	fileViolations := make(map[string][]violation)
 	fileCounts := make(map[string]ruleCounts)
 	var allViolations []violation
 	genSkipped := 0
@@ -811,7 +701,6 @@ func main() {
 		}
 		scannedFiles[res.rel] = true
 		if len(res.violations) > 0 {
-			fileViolations[res.rel] = res.violations
 			var rc ruleCounts
 			for _, v := range res.violations {
 				rc.add(v.rule)
@@ -827,24 +716,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	if *updateBaselineFlag {
-		if *baselineFlag == "" {
-			fmt.Fprintf(os.Stderr, "FAIL: --update-baseline 需要提供 -baseline 路径\n")
-			os.Exit(2)
-		}
-		if err := writeBaseline(*baselineFlag, fileCounts); err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL: 写入基线失败: %v\n", err)
-			os.Exit(1)
-		}
-		totalV := 0
-		for _, rc := range fileCounts {
-			totalV += rc.total()
-		}
-		fmt.Printf("OK  check-code-readability: 已更新基线 %s（扫描 %d 个生产文件，跳过 %d 个生成文件；基线收录 %d 个文件、共 %d 处违规）。\n",
-			*baselineFlag, len(scannedFiles), genSkipped, len(fileCounts), totalV)
-		return
-	}
-
 	if *reportFlag {
 		if !*summaryOnlyFlag {
 			for _, v := range allViolations {
@@ -855,120 +726,15 @@ func main() {
 		return
 	}
 
-	if *noBaselineFlag {
-		for _, v := range allViolations {
-			fmt.Fprintf(os.Stderr, "FAIL: %s:%d [%s] %s\n      %s\n", v.file, v.line, v.rule, v.message, v.snippet)
-		}
-		if len(allViolations) > 0 {
-			printDomainReport(os.Stderr, len(scannedFiles), genSkipped, allViolations, fileCounts, 20)
-			fmt.Fprintf(os.Stderr, "\ncheck-code-readability (--no-baseline): 共发现 %d 个文件、%d 处代码可读性/压行违规。\n",
-				len(fileCounts), len(allViolations))
-			os.Exit(1)
-		}
-		fmt.Printf("OK  check-code-readability (--no-baseline): 已检查 %d 个手写生产 Go 文件（跳过 %d 个生成文件），全部 0 违规。\n",
-			len(scannedFiles), genSkipped)
-		return
+	for _, v := range allViolations {
+		fmt.Fprintf(os.Stderr, "FAIL: %s:%d [%s] %s\n      %s\n", v.file, v.line, v.rule, v.message, v.snippet)
 	}
-
-	// 默认模式：按棘轮基线校验
-	baseline, err := loadBaseline(*baselineFlag)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL: 读取基线失败: %v\n", err)
+	if len(allViolations) > 0 {
+		printDomainReport(os.Stderr, len(scannedFiles), genSkipped, allViolations, fileCounts, 20)
+		fmt.Fprintf(os.Stderr, "\ncheck-code-readability: 共发现 %d 个文件、%d 处代码可读性/压行违规。\n",
+			len(fileCounts), len(allViolations))
 		os.Exit(1)
 	}
-
-	var newOrGrownFiles []string
-	var staleErrors []string
-	tightenHints := 0
-	remViolations := 0
-
-	allRels := make([]string, 0, len(scannedFiles))
-	for rel := range scannedFiles {
-		allRels = append(allRels, rel)
-	}
-	sort.Strings(allRels)
-
-	for _, rel := range allRels {
-		rc, hasV := fileCounts[rel]
-		be, inBase := baseline[rel]
-		if !hasV {
-			if inBase {
-				staleErrors = append(staleErrors,
-					fmt.Sprintf("%s 已清零全部可读性违规（原基线 %d 处），请从基线移除或运行 --update-baseline", rel, be.total))
-			}
-			continue
-		}
-		remViolations += rc.total()
-		if !inBase {
-			newOrGrownFiles = append(newOrGrownFiles, rel)
-			fmt.Fprintf(os.Stderr, "FAIL: %s 新增 %d 处可读性/压行违规（禁止任何文件新增压行违规，请按 AGENTS.md 第 2 节统一封装或正常拆行）：\n",
-				rel, rc.total())
-			for _, v := range fileViolations[rel] {
-				fmt.Fprintf(os.Stderr, "  - %s:%d [%s] %s\n    %s\n", v.file, v.line, v.rule, v.message, v.snippet)
-			}
-			continue
-		}
-		exceeded := false
-		var exceedReasons []string
-		if rc.total() > be.total {
-			exceeded = true
-			exceedReasons = append(exceedReasons, fmt.Sprintf("总计 %d > 基线 %d", rc.total(), be.total))
-		}
-		if be.hasPerRule {
-			checkRule := func(name string, cur, capVal int) {
-				if cur > capVal {
-					exceeded = true
-					exceedReasons = append(exceedReasons, fmt.Sprintf("%s %d > 基线 %d", name, cur, capVal))
-				}
-			}
-			checkRule(ruleR1, rc.r1, be.perRuleCaps.r1)
-			checkRule(ruleR2, rc.r2, be.perRuleCaps.r2)
-			checkRule(ruleR3, rc.r3, be.perRuleCaps.r3)
-			checkRule(ruleR4, rc.r4, be.perRuleCaps.r4)
-			checkRule(ruleR5, rc.r5, be.perRuleCaps.r5)
-		}
-		if exceeded {
-			newOrGrownFiles = append(newOrGrownFiles, rel)
-			fmt.Fprintf(os.Stderr, "FAIL: %s 违反可读性棘轮基线（%s，存量文件只允许缩减、禁止膨胀或切换为新规则压行）：\n",
-				rel, strings.Join(exceedReasons, "；"))
-			for _, v := range fileViolations[rel] {
-				fmt.Fprintf(os.Stderr, "  - %s:%d [%s] %s\n    %s\n", v.file, v.line, v.rule, v.message, v.snippet)
-			}
-		} else if rc.total() < be.total {
-			tightenHints++
-		}
-	}
-
-	baseKeys := make([]string, 0, len(baseline))
-	for rel := range baseline {
-		baseKeys = append(baseKeys, rel)
-	}
-	sort.Strings(baseKeys)
-	for _, rel := range baseKeys {
-		if !scannedFiles[rel] {
-			staleErrors = append(staleErrors,
-				fmt.Sprintf("%s 已不存在或非手写生产文件，请从基线清理（运行 --update-baseline）", rel))
-		}
-	}
-
-	for _, s := range staleErrors {
-		fmt.Fprintf(os.Stderr, "FAIL: %s\n", s)
-	}
-
-	if len(newOrGrownFiles) > 0 || len(staleErrors) > 0 {
-		fmt.Fprintf(os.Stderr, "check-code-readability: 未通过（新增/超限文件 %d 个，过期/已清零基线项 %d 条；请修复违规或运行 bash scripts/ci/check-code-readability.sh --update-baseline 同步清零项）。\n",
-			len(newOrGrownFiles), len(staleErrors))
-		os.Exit(1)
-	}
-
-	genNote := ""
-	if genSkipped > 0 {
-		genNote = fmt.Sprintf("，跳过 %d 个标准生成文件", genSkipped)
-	}
-	tightenNote := ""
-	if tightenHints > 0 {
-		tightenNote = fmt.Sprintf("；另有 %d 个文件违规已下降，可运行 --update-baseline 收紧棘轮", tightenHints)
-	}
-	fmt.Printf("OK  check-code-readability: 已检查 %d 个手写生产 Go 文件%s（5 条 AST 可读性规则，基线剩余 %d 文件 / %d 处，零新增/零膨胀%s）。\n",
-		len(scannedFiles), genNote, len(fileCounts), remViolations, tightenNote)
+	fmt.Printf("OK  check-code-readability: 已检查 %d 个手写生产 Go 文件（跳过 %d 个生成文件），全部 0 违规。\n",
+		len(scannedFiles), genSkipped)
 }

@@ -247,11 +247,6 @@ func hasActiveRetryEntries(entries []*state.RetryEntry) bool {
 	return false
 }
 
-// BuildRetryRowFor 渲染助手消息下方的自动重试状态行与可展开错误详情面板（保持无 *state.App 兼容签名）。
-func BuildRetryRowFor(scopeKey func(string) string, reduced bool, m *state.ChatMessage, onHold func(time.Time, float32)) {
-	BuildRetryRowForLive(nil, scopeKey, reduced, m, onHold)
-}
-
 // BuildRetryRowForLive 订阅 DomainChat 实时刷新自动重试状态行，并在所有重试完成后立即停掉 500ms 倒计时定时器。
 func BuildRetryRowForLive(a *state.App, scopeKey func(string) string, reduced bool, m *state.ChatMessage, onHold func(time.Time, float32)) {
 	if m == nil {

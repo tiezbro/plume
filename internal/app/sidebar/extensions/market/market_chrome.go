@@ -64,15 +64,6 @@ type KindHeaderSpec struct {
 	OnUpdateAll             func()
 }
 
-// BuildBreadcrumbs 绘制窗口顶行（或无顶栏兜底）面包屑：「插件市场 › 分类 [› 名称]」。
-func BuildBreadcrumbs(st *stateext.HubState, rootLabel, tabLabel, leafLabel string) {
-	BuildBreadcrumbsDynamic(st,
-		func() string { return rootLabel },
-		func() string { return tabLabel },
-		func() string { return leafLabel },
-	)
-}
-
 // BuildBreadcrumbsDynamic 绘制响应式面包屑，在语言、页签、详情或合集状态变更时原地更新。
 func BuildBreadcrumbsDynamic(
 	st *stateext.HubState,

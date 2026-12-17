@@ -130,7 +130,7 @@ func (a *view) newChatInProject(projectID string) {
 		a.resetDraftModelSelection()
 	}
 	if changed && a.currentID() == "" {
-		a.discardDraftView(a.host.DisposeSessionView)
+		a.host.DiscardDraft()
 	}
 	if a.host.OpenSession != nil {
 		a.host.OpenSession("")
@@ -148,14 +148,14 @@ func (a *view) selectWorkspaceProject(projectID string) {
 		a.resetDraftModelSelection()
 	}
 	if a.currentID() != "" {
-		a.discardDraftView(a.host.DisposeSessionView)
+		a.host.DiscardDraft()
 		if a.host.OpenSession != nil {
 			a.host.OpenSession("")
 		}
 		a.signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays)
 		return
 	}
-	if a.discardDraftView(a.host.DisposeSessionView) && a.host.ShowSession != nil {
+	if a.host.DiscardDraft() && a.host.ShowSession != nil {
 		a.host.ShowSession("")
 	}
 	a.onWorkspaceChanged()

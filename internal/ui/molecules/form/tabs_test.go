@@ -202,8 +202,12 @@ func TestTabStripEmptyStringActiveIDDrawsPillOnFirstFrame(t *testing.T) {
 
 func TestExpandingSearchMorphKeyboardPanelAndZeroFPS(t *testing.T) {
 	querySig := ui.NewSignal("")
+	focusSig := ui.NewSignal("")
 	reducedSig := ui.NewSignal(false)
-	var selectedID string
+	var (
+		selectedID  string
+		expandedNow bool
+	)
 	items := []ExpandingSearchItem{
 		{ID: "arxiv", Title: "arXiv", Meta: "Joe Blazick · 科研", Icon: icons.BookOpen},
 		{ID: "brave", Title: "Brave Search", Meta: "Brave · 搜索", Icon: icons.Search},
@@ -222,6 +226,8 @@ func TestExpandingSearchMorphKeyboardPanelAndZeroFPS(t *testing.T) {
 			ExpandingSearch(ExpandingSearchSpec{
 				Key:              "test-es",
 				Query:            querySig,
+				FocusSignal:      focusSig,
+				FocusTag:         "es-search",
 				Label:            func() string { return "搜索连接器…" },
 				Placeholder:      func() string { return "搜索连接器…" },
 				SuggestionsTitle: func() string { return "推荐" },
@@ -229,6 +235,7 @@ func TestExpandingSearchMorphKeyboardPanelAndZeroFPS(t *testing.T) {
 				Items:            func() []ExpandingSearchItem { return items },
 				Suggestions:      func() []ExpandingSearchItem { return items[:2] },
 				OnSelect:         func(it ExpandingSearchItem) { selectedID = it.ID },
+				OnExpandedChange: func(exp bool) { expandedNow = exp },
 			})
 		})
 	}, 520, 380)
@@ -243,12 +250,15 @@ func TestExpandingSearchMorphKeyboardPanelAndZeroFPS(t *testing.T) {
 		t.Fatalf("折叠态应为 34×34 圆形按钮，got=%+v", btnRect)
 	}
 
-	// 1. 点击展开：宽应经 300ms 弹簧平滑伸展至 ~240px，且下方出现推荐建议面板并收敛停钟。
+	// 1. 点击展开并聚焦：宽应经 300ms 弹簧平滑伸展至 ~240px，下方出现推荐建议面板并收敛停钟。
 	if err := tester.Click("搜索连接器…"); err != nil {
 		t.Fatalf("点击展开搜索失败: %v", err)
 	}
 	for range 30 {
 		tester.Advance(16 * time.Millisecond)
+	}
+	if !expandedNow || focusSig.Peek() != "es-search" {
+		t.Fatalf("点击触发后应处于展开并聚焦态：expanded=%v focus=%q", expandedNow, focusSig.Peek())
 	}
 	if !tester.HasText("arXiv") || !tester.HasText("Brave Search") {
 		t.Fatalf("展开聚焦后应在下方浮层渲染建议项，texts=%v", tester.Texts())
@@ -257,7 +267,7 @@ func TestExpandingSearchMorphKeyboardPanelAndZeroFPS(t *testing.T) {
 		t.Fatal("展开动画收敛后应严格 0fps 停钟")
 	}
 
-	// 2. 输入过滤词并回车选中第一条，验证回调命中并折叠回正圆停钟。
+	// 2. 输入过滤词并回车选中（清空并归焦）：验证回调命中并折叠回正圆停钟。
 	querySig.Set("context")
 	tester.Frame()
 	if !tester.HasText("Context7") {
@@ -272,11 +282,54 @@ func TestExpandingSearchMorphKeyboardPanelAndZeroFPS(t *testing.T) {
 	if selectedID != "context7" {
 		t.Fatalf("回车应选中 context7，got=%q", selectedID)
 	}
-	if querySig.Peek() != "" {
-		t.Fatalf("选中结果后应清空查询词并折回正圆，got=%q", querySig.Peek())
+	if querySig.Peek() != "" || expandedNow || focusSig.Peek() != "" {
+		t.Fatalf("选中结果后应清空查询词并折回正圆：query=%q expanded=%v focus=%q", querySig.Peek(), expandedNow, focusSig.Peek())
 	}
 	if tester.Animating() {
 		t.Fatal("折叠收敛后应严格 0fps 停钟")
+	}
+
+	// 3. 外部写入查询词触发仅展开（不抢焦点），外部清空失焦后收起保词并停钟。
+	querySig.Set("brave")
+	for range 30 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if !expandedNow || focusSig.Peek() != "" {
+		t.Fatalf("外部写入查询词应仅展开不抢焦：expanded=%v focus=%q", expandedNow, focusSig.Peek())
+	}
+	if tester.Animating() {
+		t.Fatal("仅展开收敛后应严格 0fps 停钟")
+	}
+	querySig.Set("")
+	for range 28 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if expandedNow {
+		t.Fatal("未聚焦且外部清空查询词后应收起")
+	}
+	if tester.Animating() {
+		t.Fatal("收起保词收敛后应严格 0fps 停钟")
+	}
+
+	// 4. 外部 FocusSignal 获焦触发「展开并聚焦」，默认 Esc 触发「清空并归焦」。
+	focusSig.Set("es-search")
+	for range 30 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if !expandedNow || !tester.HasText("arXiv") {
+		t.Fatalf("外部 FocusSignal 获焦应展开并显示建议浮层：expanded=%v texts=%v", expandedNow, tester.Texts())
+	}
+	querySig.Set("brave")
+	tester.Frame()
+	tester.Key(0, ui.KeyEscape)
+	for range 28 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if expandedNow || querySig.Peek() != "" || focusSig.Peek() != "" {
+		t.Fatalf("默认 Esc 应清空查询并收起：expanded=%v query=%q focus=%q", expandedNow, querySig.Peek(), focusSig.Peek())
+	}
+	if tester.Animating() {
+		t.Fatal("Esc 折叠收敛后应严格 0fps 停钟")
 	}
 	if u := tester.Untracked(); len(u) > 0 {
 		t.Fatalf("存在 Untracked=%v", u)
@@ -287,4 +340,82 @@ func TestExpandingSearchMorphKeyboardPanelAndZeroFPS(t *testing.T) {
 	if se := tester.StaticEffects(); len(se) > 0 {
 		t.Fatalf("存在 StaticEffects=%v", se)
 	}
+
+	// 5. 保词 Esc（PreserveQueryOnEscape）与减动效瞬切：有词按 Esc 仅退出焦点与浮层，空词按 Esc 才收起。
+	t.Run("preserve_query_on_escape_and_reduced_motion", func(t *testing.T) {
+		pQuery := ui.NewSignal("")
+		pFocus := ui.NewSignal("")
+		pReduced := ui.NewSignal(true)
+		pExpanded := false
+		pt := ui.NewTester(func() {
+			res := theme.NewResolver(func() theme.Target {
+				return theme.Target{Dark: false, Accent: theme.AccentBlue, Contrast: 0.5, Reduced: pReduced.Get()}
+			})
+			theme.Bind(res)
+			ui.Row().Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Align(s.Start), s.Justify(s.End),
+				s.Background(theme.ColorOf(theme.Reader(), func(cur theme.Palette) s.Color { return cur.Shell })),
+			).Children(func() {
+				ExpandingSearch(ExpandingSearchSpec{
+					Key:                   "test-es-preserve",
+					Query:                 pQuery,
+					FocusSignal:           pFocus,
+					FocusTag:              "es-preserve",
+					PreserveQueryOnEscape: true,
+					Label:                 func() string { return "筛选扩展…" },
+					Placeholder:           func() string { return "筛选扩展…" },
+					SuggestionsTitle:      func() string { return "推荐" },
+					ExpandedWidth:         240,
+					Items:                 func() []ExpandingSearchItem { return items },
+					Suggestions:           func() []ExpandingSearchItem { return items[:2] },
+					OnExpandedChange:      func(exp bool) { pExpanded = exp },
+				})
+			})
+		}, 520, 380)
+		defer pt.Close()
+
+		pt.Frame()
+		pFocus.Set("es-preserve")
+		pt.Frame()
+		pt.Frame()
+		if !pExpanded || pt.Animating() {
+			t.Fatalf("减动效外部获焦应瞬切展开且 0fps：expanded=%v animating=%v", pExpanded, pt.Animating())
+		}
+		pQuery.Set("brave")
+		pt.Frame()
+		if !pt.HasText("Brave · 搜索") {
+			t.Fatalf("聚焦有词时应展示结果浮层，texts=%v", pt.Texts())
+		}
+		// 有查询词按 Esc：仅退出焦点与浮层，保留查询词与展开态。
+		pt.Key(0, ui.KeyEscape)
+		pt.Frame()
+		if pQuery.Peek() != "brave" || !pExpanded || pFocus.Peek() != "" {
+			t.Fatalf("保词 Esc 应保留查询词与展开态并退出焦点：query=%q expanded=%v focus=%q", pQuery.Peek(), pExpanded, pFocus.Peek())
+		}
+		if pt.HasText("Brave · 搜索") {
+			t.Fatalf("保词 Esc 后应关闭结果浮层，texts=%v", pt.Texts())
+		}
+		if pt.Animating() {
+			t.Fatal("减动效保词 Esc 后应保持 0fps 停钟")
+		}
+		// 重新聚焦并清空查询后按 Esc：立即收起并保持 0fps。
+		pFocus.Set("es-preserve")
+		pt.Frame()
+		pQuery.Set("")
+		pt.Frame()
+		pt.Key(0, ui.KeyEscape)
+		pt.Frame()
+		if pExpanded || pFocus.Peek() != "" || pt.Animating() {
+			t.Fatalf("空词 Esc 应瞬切收起并停钟：expanded=%v focus=%q animating=%v", pExpanded, pFocus.Peek(), pt.Animating())
+		}
+		if u := pt.Untracked(); len(u) > 0 {
+			t.Fatalf("存在 Untracked=%v", u)
+		}
+		if w := pt.OwnedWrites(); len(w) > 0 {
+			t.Fatalf("存在 OwnedWrites=%v", w)
+		}
+		if se := pt.StaticEffects(); len(se) > 0 {
+			t.Fatalf("存在 StaticEffects=%v", se)
+		}
+	})
 }

@@ -60,17 +60,6 @@ func (c *MediaBitmapCache) EnsureVersion() *ui.Signal[uint64] {
 	return c.Version
 }
 
-// EnsureKeyVersion 返回单张图片专属的细粒度就绪版本号信号，消除多图场景的全局广播重建风暴。
-func (c *MediaBitmapCache) EnsureKeyVersion(key string) *ui.Signal[uint64] {
-	c.Init()
-	sig := c.KeyVersions[key]
-	if sig == nil {
-		sig = ui.NewSignal[uint64](0)
-		c.KeyVersions[key] = sig
-	}
-	return sig
-}
-
 // BumpKey 仅唤醒订阅指定单图键的槽位，不触发同屏其他已就绪图片的重算或重建。
 func (c *MediaBitmapCache) BumpKey(key string) {
 	if c.KeyVersions == nil || key == "" {

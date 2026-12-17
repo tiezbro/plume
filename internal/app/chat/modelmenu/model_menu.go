@@ -156,11 +156,6 @@ func (a *view) closeModelMenuFor(ps *state.PaneScope) {
 	ps.SyncModelMenuSignals()
 }
 
-// composerModelTriggerLabel 返回当前激活窗格生效模型及其展示名称（重名时带供应商前缀）。
-func (a *view) composerModelTriggerLabel() (state.ComposerModel, string) {
-	return a.composerModelTriggerLabelFor(a.activePane())
-}
-
 // composerModelTriggerLabelFor 返回目标 ChatPane 生效模型及其展示名称（重名时带供应商前缀）。
 func (a *view) composerModelTriggerLabelFor(cp *state.ChatPane) (state.ComposerModel, string) {
 	cache := a.ensureModelMenuCache()

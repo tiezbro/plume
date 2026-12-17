@@ -98,11 +98,6 @@ func (s *Controller) SessionTitleOrFallback(sessionID string, m locales.Messages
 	return m.TrayNewSessionFallback()
 }
 
-// CurrentTitle 返回当前主会话的标题。
-func (s *Controller) CurrentTitle(m locales.Messages) string {
-	return s.SessionTitleOrFallback(s.App.CurrentID, m)
-}
-
 // HasActiveChatTitle 说明顶行是否应显示对话标题或项目面包屑：无项目空白欢迎页不显示。
 func (s *Controller) HasActiveChatTitle() bool {
 	return s.App.CurrentID != "" ||

@@ -66,8 +66,7 @@ func (t *Controller) SendToSession(sessionID, text string, deliver commands.Deli
 
 	if !t.SendMessageToViewWithDelivery(v, allowCreate, text, nil, nil, deliver, deliver == commands.DeliveryFollowUp) {
 		if createdView {
-			v.Disposed = true
-			a.DetachSessionView(sid, v)
+			a.DiscardNewSessionView(sid, v)
 		}
 		return "", errors.New("target session rejected message delivery")
 	}

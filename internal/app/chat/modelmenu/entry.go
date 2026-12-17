@@ -128,10 +128,6 @@ func BuildModelSwitchConfirmDialogFor(a *state.App, h *Host, win *state.WindowSc
 	newView(a, h).buildModelSwitchConfirmDialogFor(win)
 }
 
-func BuildModelTrigger(a *state.App, h *Host, compact bool) {
-	newView(a, h).buildModelTriggerFor(compact, a.ActivePane())
-}
-
 // BuildModelTriggerFor 为指定 ChatPane 渲染模型切换触发按钮并绑定对应窗格锚点句柄。
 func BuildModelTriggerFor(a *state.App, h *Host, compact bool, cp *state.ChatPane) {
 	newView(a, h).buildModelTriggerFor(compact, cp)
@@ -158,10 +154,6 @@ func ChooseThinkingEffortForCurrent(a *state.App, h *Host, nextEffort llm.Thinki
 // ChooseThinkingEffortForPane 为指定 ChatPane 绑定的会话切换思考档位。
 func ChooseThinkingEffortForPane(a *state.App, h *Host, cp *state.ChatPane, nextEffort llm.ThinkingEffort) {
 	newView(a, h).chooseThinkingEffortForPane(cp, nextEffort)
-}
-
-func ComposerModelTriggerLabel(a *state.App, h *Host) (state.ComposerModel, string) {
-	return newView(a, h).composerModelTriggerLabel()
 }
 
 // ComposerModelTriggerLabelFor 返回指定 ChatPane 生效模型及其展示名称。

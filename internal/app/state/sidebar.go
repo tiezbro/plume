@@ -328,7 +328,6 @@ func (a *App) CloseSessionMenu() {
 func (a *App) HasSessionDialog() bool {
 	return a.SessionList.Rename != nil || a.SessionList.ConfirmDelete != nil
 }
-func (a *App) HasSessionOverlay() bool { return a.SessionList.Menu != nil || a.HasSessionDialog() }
 func (a *App) HasProjectDialog() bool {
 	return a.Workspace.ProjectFoldersModal != "" || a.Workspace.ProjectRemoveConfirm != nil || a.Workspace.ProjectCreate != nil
 }

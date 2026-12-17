@@ -388,15 +388,6 @@ func FocusPreviewPanel(a *state.App, h *Host) {
 	newView(a, h).focusPreviewPanel()
 }
 
-// LoadFilePreview 触发指定 tabID 对应预览标签页的异步文件加载。
-func LoadFilePreview(a *state.App, h *Host, tabID int) {
-	st := h.tabState(tabID)
-	if st == nil {
-		return
-	}
-	newView(a, h).loadFilePreviewForTab(tabID, st, previewLoadOpts{})
-}
-
 // OpenFilePreview 打开或复用指定路径的文件预览标签页。
 func OpenFilePreview(a *state.App, h *Host, filePath string) {
 	newView(a, h).openFilePreview(filePath)

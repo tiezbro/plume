@@ -128,11 +128,6 @@ func (m *HubMarketState) ToggleFilter(tab HubTab, value string) {
 	m.SetFilter(tab, value)
 }
 
-// IsInstalledView 报告指定一级分类当前是否处于「已安装」本机管理视角。
-func (m *HubMarketState) IsInstalledView(tab HubTab) bool {
-	return m.FilterFor(tab) == FilterInstalled
-}
-
 // OpenDetail 进入指定市场条目的详情页视图。
 func (m *HubMarketState) OpenDetail(entryID string) {
 	if m == nil {
@@ -186,14 +181,6 @@ func (m *HubMarketState) ResolveProject(options []ProjectOption) *ProjectOption 
 	}
 	m.SelectedProjectPath = ""
 	return nil
-}
-
-// IconFor 按缓存键（URL 或 "file:<dir>"）查找已解码的位图图标。
-func (m *HubMarketState) IconFor(key string) *ui.Bitmap {
-	if m == nil || len(m.Icons) == 0 || strings.TrimSpace(key) == "" {
-		return nil
-	}
-	return m.Icons[key]
 }
 
 // IconForEntryOrID 优先按本地目录或图标 URL 查找已解码位图，未命中时再按市场目录中同名条目的图标 URL 兜底。

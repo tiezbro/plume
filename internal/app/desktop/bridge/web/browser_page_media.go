@@ -338,11 +338,6 @@ func (p *browserPage) SetViewport(_ context.Context, vp ViewportSpec) error {
 	return nil
 }
 
-// SyncViewportLayout 在非主线程或测试上下文中按 Fit-to-Panel 等比规则更新 WebKit 缩放（带 0.005 防抖）。
-func (p *browserPage) SyncViewportLayout(vp ViewportSpec, availW float32) {
-	p.syncViewportLayout(vp, availW, true)
-}
-
 // SyncViewportLayoutOnUI 须在 UI 主线程调用：直接同步更新 WebKit 视图缩放（零 Dispatch 延迟），消除切页与首帧闪跳。
 func (p *browserPage) SyncViewportLayoutOnUI(vp ViewportSpec, availW float32) {
 	p.syncViewportLayout(vp, availW, false)

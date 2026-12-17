@@ -1,4 +1,0 @@
-# Plume UI/UX 组合规范 CI 门禁双向棘轮基线（由 scripts/ci/check-ui-composition.sh --update-baseline 自动生成）
-# 规则：U1=裸 ui.ButtonBase(  U2=裸调 style.Hex(...)  U3=裸 ui.Scroll(  U4=.Mask(/ClipPath(  U5=元素链 .Selected(  U6=UI字面量Emoji  U7=裸 ui.Dynamic(
-# 约束：双向棘轮只降不升——实际 > 基线或新文件违规 FAIL；实际 < 基线（含清零/文件删除）同样 FAIL，须同步下调或移除条目。
-# 格式：<规则> <相对路径> <允许最大次数>（按字典序排列）

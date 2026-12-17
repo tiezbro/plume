@@ -3,13 +3,11 @@
 package pluginsurface
 
 import (
-	"encoding/json"
 	"errors"
 	"go/parser"
 	"go/token"
 	"strings"
 	"testing"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -18,36 +16,6 @@ import (
 )
 
 func TestViewContractFieldsAndZeroPluginAPIImport(t *testing.T) {
-	wSig := ui.NewSignal(float32(640))
-	hSig := ui.NewSignal(float32(480))
-	shownSig := ui.NewSignal(true)
-	v := View{
-		PluginID:           "com.plume.demo",
-		SlotID:             "main-panel",
-		SurfaceID:          "surf-1",
-		InstanceGeneration: "gen-1",
-		SessionID:          "sess-1",
-		OwnerSessionID:     "sess-owner",
-		PaneID:             "pane-1",
-		WindowID:           "win-main",
-		MountSeq:           7,
-		TabID:              2,
-		Width:              wSig,
-		Height:             hSig,
-		Shown:              shownSig,
-		Popout:             true,
-		InitialContext:     json.RawMessage(`{"ok":true}`),
-		ExtraCount:         func() int { return 3 },
-		ExpiresAt:          time.Unix(1700000000, 0),
-		HostManagedMotion:  true,
-		Call:               func(string, json.RawMessage, func(json.RawMessage, error)) {},
-		Subscribe:          func(func(string, json.RawMessage)) func() { return func() {} },
-		Gesture:            func(string, string) (string, error) { return "tok", nil },
-	}
-	if v.PluginID != "com.plume.demo" || v.MountSeq != 7 || v.TabID != 2 || !v.Popout || !v.HostManagedMotion || v.ExtraCount() != 3 {
-		t.Fatalf("unexpected View fields: %+v", v)
-	}
-
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "view.go", nil, parser.ImportsOnly)
 	if err != nil {

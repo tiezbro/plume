@@ -342,9 +342,9 @@ func TestPanelPopoutOnClosedAndClosePanelWindowSingleDispose(t *testing.T) {
 		t.Fatal("获焦面板窗应合并入队同 ID Toast V2")
 	}
 	wins[0].Close()
-	if len(a.PendingToasts) != 1 || a.PendingToasts[0].Title != "回主窗提示 V2" || a.ToastCounts["native-close-toast"] != 2 {
+	if len(a.PendingToasts) != 1 || a.PendingToasts[0].Title != "回主窗提示 V2" || a.ToastCount("native-close-toast") != 2 {
 		t.Fatalf("原生关窗 OnClosed 应将合并后的未消费 Toast 排空回主窗且计数维持为 2：toasts=%+v count=%d",
-			a.PendingToasts, a.ToastCounts["native-close-toast"])
+			a.PendingToasts, a.ToastCount("native-close-toast"))
 	}
 	if a.Window(pw1.WindowID) != nil || FindPanelWindowByTabID(h, 31) != nil {
 		t.Fatal("原生关窗 OnClosed 应销毁 WindowScope 并移出 panelWindows")

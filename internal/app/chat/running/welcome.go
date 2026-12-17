@@ -134,11 +134,6 @@ func GreetingFor(m locales.Messages, name string, now time.Time) string {
 	return m.WelcomeHeroPrompt(g, name)
 }
 
-// GreetingForName 按指定语言与称呼结合当前本机时间生成欢迎引导文案。
-func GreetingForName(m locales.Messages, name string) string {
-	return GreetingFor(m, name, time.Now())
-}
-
 func greetingFor(m locales.Messages, now time.Time) string {
 	return GreetingFor(m, resolveWelcomeUserName(), now)
 }

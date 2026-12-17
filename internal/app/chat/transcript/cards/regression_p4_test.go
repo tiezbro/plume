@@ -1,4 +1,4 @@
-// regression_p4_test.go 验证 P4 核心修复：todo_card 同步捕获 RenderPane、BuildRetryRowFor 订阅刷新与停表，以及零响应式告警。
+// regression_p4_test.go 验证 P4 核心修复：todo_card 同步捕获 RenderPane、BuildRetryRowForLive 订阅刷新与停表，以及零响应式告警。
 package cards
 
 import (

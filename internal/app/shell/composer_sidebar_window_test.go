@@ -142,10 +142,7 @@ func TestComposerAutocompleteSlashAtDollarAndExpand(t *testing.T) {
 		t.Fatalf("输入 $code 应列出 $code-audit，画面上是 %q", h.tester.Texts())
 	}
 
-	expanded, handled := chatcomposer.ExpandComposerText(&h.app.App, &h.app.chat.composer, "/summarize 这次改了什么 $code-audit @session:"+s1.ID)
-	if handled {
-		t.Fatal("自定义命令不应被当作 /clear 吞掉")
-	}
+	expanded := expandCommandText(t, &h.app.App, "/summarize 这次改了什么 $code-audit @session:"+s1.ID)
 	if !strings.Contains(expanded, "请用三条要点总结：这次改了什么") {
 		t.Fatalf("自定义命令应展开 $ARGUMENTS，实际=%q", expanded)
 	}

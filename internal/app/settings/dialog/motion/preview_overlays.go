@@ -33,9 +33,7 @@ func buildPreviewLocalMenuLayer(m locales.Messages, st *State, r ui.Reader[theme
 			s.Position(s.Absolute), s.Top(38), s.Right(12), s.Width(156),
 			s.Padding(4), s.Gap(2), s.Radius(9), s.BorderWidth(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg := s.RGB(255, 255, 255).Mix(cur.Float, cur.DarkMix)
-				bd := s.RGBA(15, 23, 42, 0.10).Mix(cur.LineFloat, cur.DarkMix)
-				return s.Of(s.Background(bg), s.BorderColor(bd), theme.PopoverShadowAttr(cur.DarkMix))
+				return s.Of(s.Background(cur.Float), s.BorderColor(cur.LineFloat), theme.PopoverShadowAttr(cur.DarkMix))
 			}),
 		)
 		ui.Effect(func() {
@@ -110,9 +108,7 @@ func buildPreviewLocalConfirmLayer(m locales.Messages, st *State, r ui.Reader[th
 				s.Width(282), s.MaxWidth(s.Fill), s.Padding(14, 16), s.Gap(8),
 				s.Radius(11), s.BorderWidth(1),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					bg := s.RGB(255, 255, 255).Mix(cur.Float, cur.DarkMix)
-					bd := s.RGBA(15, 23, 42, 0.10).Mix(cur.LineFloat, cur.DarkMix)
-					return s.Of(s.Background(bg), s.BorderColor(bd), theme.DialogShadowAttr(cur.DarkMix))
+					return s.Of(s.Background(cur.Float), s.BorderColor(cur.LineFloat), theme.DialogShadowAttr(cur.DarkMix))
 				}),
 			)
 			card.OnPress(func(bool) {})

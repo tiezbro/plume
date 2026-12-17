@@ -1,4 +1,4 @@
-// trigger.go 渲染共享模型选择器的触发按钮与独立厂商矢量图标。
+// trigger.go 渲染共享模型选择器的触发按钮。
 package modelpicker
 
 import (
@@ -9,11 +9,6 @@ import (
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
-
-// BuildBrandIcon 按模型 ID 与展示名渲染对应的厂商矢量图标（彩色或单色），供外部紧凑触发器复用。
-func BuildBrandIcon(modelID, name string, size float32) ui.Element {
-	return kit.BuildModelBrandIcon(kit.BrandOfModel(modelID, name), size)
-}
 
 // BuildTrigger 渲染标准设置行模型选择触发按钮：选中具体模型时附带对应品牌图标，跟随默认时简洁展示文案。
 func BuildTrigger(st *State, spec TriggerSpec) ui.Element {
@@ -86,12 +81,10 @@ func BuildTrigger(st *State, spec TriggerSpec) ui.Element {
 		Ref:      &st.Anchor,
 		ExtraStyle: []s.Attr{
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				lightBg := s.RGB(247, 248, 250)
 				darkBg := cur.Card.Mix(cur.Ink, 0.055)
-				bg := lightBg.Mix(darkBg, cur.DarkMix)
-				lightBd := s.RGBA(15, 23, 42, 0.085)
+				bg := cur.SettingsBg.Mix(darkBg, cur.DarkMix)
 				darkBd := cur.Line.Mix(cur.Ink, 0.08)
-				bd := lightBd.Mix(darkBd, cur.DarkMix)
+				bd := cur.SettingsBorder.Mix(darkBd, cur.DarkMix)
 				return s.Of(
 					s.BorderWidth(1), s.Radius(cur.RBtn), s.BorderColor(bd), s.Background(bg),
 					s.Hover(s.Background(cur.CardHover)),

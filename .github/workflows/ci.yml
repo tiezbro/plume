@@ -30,7 +30,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Format, vet, dual-module gates, file-size ratchet, headless tests, and Windows test compile
+      - name: Format, vet, dual-module gates, headless tests, and Windows test compile
         run: bash scripts/ci/check.sh
 
   macos-race:

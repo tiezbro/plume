@@ -341,37 +341,33 @@ func (h *Host) NotificationItems(m locales.Messages) []stateplugins.Notification
 	if !h.IsPluginEnabled("plume.ssh") || h.deps.PendingSSHApprovals == nil {
 		return items
 	}
-	pending := h.deps.PendingSSHApprovals()
+	rawPageID, pending := h.deps.PendingSSHApprovals()
 	if len(pending) == 0 {
 		return items
 	}
-	const sshPageID = "ext:plume.ssh:ssh"
-	onSSHPage := false
-	if h.deps.App != nil {
-		onSSHPage = h.deps.App.MainWindow().ActivePluginRailPage == sshPageID
-	}
+	pageID := strings.TrimSpace(rawPageID)
+	// 仅在 pageID 非空且与当前独立页一致时判为已读，避免主窗位于普通对话视图（ActivePluginRailPage==""）且 pageID 为空时误判为已读。
+	onSSHPage := pageID != "" && h.deps.App != nil && h.deps.App.MainWindow().ActivePluginRailPage == pageID
+	status := m.SshNotifyPendingStatus()
+	col := theme.Peek().Danger
 	for _, req := range pending {
-		r := req
-		cmd := strings.TrimSpace(r.ProposedCommand)
-		if runes := []rune(cmd); len(runes) > 48 {
-			cmd = string(runes[:47]) + "…"
+		item := req
+		item.Status = status
+		item.Color = col
+		item.Unread = !onSSHPage
+		item.Priority = 1
+		item.OnClick = func() {
+			// 因为 overlays_popovers 在 OnClick==nil 时会回退打开原始 SessionID，所以保留非空闭包并在空 pageID 时安全短路。
+			if pageID == "" {
+				return
+			}
+			if h.deps.App != nil {
+				h.deps.App.MainWindow().NotifyOpen = false
+			}
+			h.OpenRailPage(pageID)
+			h.notifySignalsOnUI(kit.DomainOverlays, kit.DomainPlugins, kit.DomainSidebar)
 		}
-		items = append(items, stateplugins.NotificationItem{
-			ID:        "ssh-apr-" + r.ApprovalID,
-			SessionID: r.SessionID,
-			Title:     cmp.Or(strings.TrimSpace(r.HostName), r.HostID) + ": " + cmd,
-			Status:    m.SshNotifyPendingStatus(),
-			Color:     theme.Peek().Danger,
-			Unread:    !onSSHPage,
-			Priority:  1,
-			OnClick: func() {
-				if h.deps.App != nil {
-					h.deps.App.MainWindow().NotifyOpen = false
-				}
-				h.OpenRailPage(sshPageID)
-				h.notifySignalsOnUI(kit.DomainOverlays, kit.DomainPlugins, kit.DomainSidebar)
-			},
-		})
+		items = append(items, item)
 	}
 	return items
 }

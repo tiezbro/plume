@@ -1,5 +1,5 @@
 // openai_compat.go 实现 OpenAI Chat/Responses 协议的运行期 400 参数降级重试、
-// reasoning_content/<think> 跨轮回放与 Responses encrypted_content 往返编解码。
+// 回复终态收束、reasoning_content/<think> 跨轮回放与 Responses encrypted_content 往返编解码。
 package openai
 
 import (
@@ -12,6 +12,25 @@ import (
 )
 
 const compatRetryBudget = 12
+
+// finalizeOpenAIReply 统一收束已组装好的 OpenAI 回复：写入同一时刻的时间戳、空内容占位、用量四项合计、停止原因与错误消息。
+func finalizeOpenAIReply(reply llm.Message, content []llm.Content, stopReason string, err error) llm.Message {
+	nowMs := time.Now().UnixMilli()
+	reply.Timestamp = nowMs
+	reply.FinishedAt = nowMs
+	if len(content) == 0 {
+		content = []llm.Content{{Type: "text", Text: ""}}
+	}
+	reply.Content = content
+	if reply.Usage != nil {
+		reply.Usage.Total = reply.Usage.Input + reply.Usage.Output + reply.Usage.CacheRead + reply.Usage.CacheWrite
+	}
+	reply.StopReason = stopReason
+	if err != nil && stopReason == llm.StopError {
+		reply.ErrorMessage = err.Error()
+	}
+	return reply
+}
 
 // runWithCompatRetry 在常规瞬时流式重试外层包装 400 请求形状自愈循环：
 // 仅在尚未吐出任何有效输出且学到新的参数/推理降级规则时重置并重发，最多尝试 compatRetryBudget 次。

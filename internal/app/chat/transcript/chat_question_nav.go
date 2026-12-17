@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -32,10 +31,6 @@ func (a *view) buildConversationTime(at, now time.Time) {
 	})
 }
 
-func formatConversationTime(at, now time.Time) string {
-	return FormatConversationTimeFor(locales.In(i18n.Locale()), at, now)
-}
-
 func FormatConversationTimeFor(m locales.Messages, at, now time.Time) string {
 	if at.IsZero() {
 		return ""
@@ -56,10 +51,6 @@ func FormatConversationTimeFor(m locales.Messages, at, now time.Time) string {
 type navQuestion struct {
 	itemIdx, msgID, roundIdx int
 	text, answer             string
-}
-
-func collectNavQuestions(items []state.TranscriptItem, messages []*state.ChatMessage) []navQuestion {
-	return collectNavQuestionsFor(locales.In(i18n.Locale()), items, messages)
 }
 
 func truncateUTF8Runes(str string, maxRunes int) string {

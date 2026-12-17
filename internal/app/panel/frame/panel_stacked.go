@@ -54,11 +54,6 @@ func ShouldStackSinglePanel(a *state.App, availableW, stageH float32, maximized 
 	return stageH <= 0 || stageH >= paneStackedChatMin+paneStackedPanelMin+paneStackedGap
 }
 
-// SingleStackedPanelHeight 按当前会话 VerticalShare 计算单屏上下排时的面板高度并夹紧到安全上下界。
-func SingleStackedPanelHeight(a *state.App, h *Host, stageH float32) float32 {
-	return h.Controller(a).singleStackedPanelHeight(stageH)
-}
-
 func (c *Controller) singleStackedPanelHeight(stageH float32) float32 {
 	if stageH <= 0 {
 		return paneStackedPanelMin

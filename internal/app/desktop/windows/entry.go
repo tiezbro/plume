@@ -42,7 +42,7 @@ type SessionPopoutHost struct {
 	OpenSession                      func(sessionID string)
 	ShowSession                      func(sessionID string)
 	SessionTitleByID                 func(id string) string
-	DisposeSessionView               func(view *state.SessionView)
+	DiscardDraft                     func() bool
 }
 
 // SessionTurnHost 封装独立会话弹出窗的项目选择、命令展开、压缩、模型解析与提交发送回调（6 字段）。
@@ -63,7 +63,7 @@ type SessionTurnHost struct {
 		deliver commands.Delivery,
 		later bool,
 	) bool
-	TogglePlanModeFor func(sessionID string)
+	ExecuteSlashPlanFor func(sessionID, rest string, clearDraft func(), sendRest func(string))
 }
 
 // PanelPopoutMetaHost 封装独立面板弹出窗与面板控制器协同所需的纯身份窄回调契约（13 字段）。
@@ -115,18 +115,16 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	ready            bool
-	rt               *state.Runtime
-	signals          *kit.UISignals
-	prefs            *state.Preferences
-	appHost          *state.HostBridgeState
-	agentRuntime     *state.AgentRuntimeState
-	sessionList      *state.SessionListState
-	discardDraftView func(func(*state.SessionView)) bool
+	ready        bool
+	rt           *state.Runtime
+	signals      *kit.UISignals
+	prefs        *state.Preferences
+	appHost      *state.HostBridgeState
+	agentRuntime *state.AgentRuntimeState
+	sessionList  *state.SessionListState
 
 	currentID                  func() string
 	viewByID                   func(string) *state.SessionView
-	hasFocusedPopoutAtomic     func() bool
 	mainWindow                 func() *state.WindowScope
 	windowByID                 func(string) *state.WindowScope
 	disposeWindow              func(string)
@@ -146,15 +144,12 @@ type view struct {
 	viewForPane                func(*state.ChatPane) *state.SessionView
 	resetDraftModelSelection   func()
 	syncKeepAwake              func()
-	enqueueToast               func(ui.Toast)
-	drainPopoutToastsFn        func(any, *[]ui.Toast)
-	toastCountsRef             func() *map[string]int
-	toastCountGenRef           func() *map[string]int
+	enqueuePopoutToast         func(any, *[]ui.Toast, state.PopoutWindow, ui.Toast)
+	drainPopoutToasts          func(any, *[]ui.Toast)
 	savedSessionDraft          func(string) state.SessionDraft
 	saveSessionDraft           func(string, state.SessionDraft)
 	enqueueSessionWindowToast  func(*state.SessionPopoutWindow, ui.Toast)
-	sessionWindowsRef          func() *map[string]*state.SessionPopoutWindow
-	extraVisibilitySlot        func() *func(sessionID string) bool
+	sessionWindowsRef          *map[string]*state.SessionPopoutWindow
 
 	ensurePanelScope              func(*PanelPopoutWindow) *state.WindowScope
 	ensureSessionScope            func(*state.SessionPopoutWindow) *state.WindowScope
@@ -183,10 +178,8 @@ func newView(a *state.App, h *Host) *view {
 	v.appHost = &a.Host
 	v.agentRuntime = &a.AgentRuntime
 	v.sessionList = &a.SessionList
-	v.discardDraftView = a.DiscardDraftView
 	v.currentID = func() string { return a.CurrentID }
 	v.viewByID = func(id string) *state.SessionView { return a.Views[id] }
-	v.hasFocusedPopoutAtomic = a.HasFocusedPopoutAtomic
 	v.mainWindow = a.MainWindow
 	v.windowByID = a.Window
 	v.disposeWindow = a.DisposeWindow
@@ -206,15 +199,12 @@ func newView(a *state.App, h *Host) *view {
 	v.viewForPane = a.ViewForPane
 	v.resetDraftModelSelection = a.ResetDraftModelSelection
 	v.syncKeepAwake = a.SyncKeepAwake
-	v.enqueueToast = a.EnqueueToast
-	v.drainPopoutToastsFn = a.DrainPopoutToasts
-	v.toastCountsRef = func() *map[string]int { return &a.ToastCounts }
-	v.toastCountGenRef = func() *map[string]int { return &a.ToastCountGen }
+	v.enqueuePopoutToast = a.EnqueuePopoutToast
+	v.drainPopoutToasts = a.DrainPopoutToasts
 	v.savedSessionDraft = a.SavedSessionDraft
 	v.saveSessionDraft = a.SaveSessionDraft
 	v.enqueueSessionWindowToast = a.EnqueueSessionWindowToast
-	v.sessionWindowsRef = func() *map[string]*state.SessionPopoutWindow { return sessionWindowsMap(a) }
-	v.extraVisibilitySlot = func() *func(sessionID string) bool { return extraSessionVisibilityCheckSlot(a) }
+	v.sessionWindowsRef = &a.SessionWindows
 	v.ensurePanelScope = func(pw *PanelPopoutWindow) *state.WindowScope { return pw.EnsureScope(a) }
 	v.ensureSessionScope = func(sw *state.SessionPopoutWindow) *state.WindowScope { return sw.EnsureScope(a) }
 	v.attachSessionPopoutFocus = func(sw *state.SessionPopoutWindow, win state.PopoutWindow) {
@@ -302,11 +292,6 @@ func FocusPanelWindowByTabID(h *Host, tabID int) bool {
 	}
 	pw.Win.Focus()
 	return true
-}
-
-// HasFocusedPopoutWindow 通过原子态跨线程安全判定当前是否存在获焦的独立会话窗或独立面板窗。
-func HasFocusedPopoutWindow(a *state.App) bool {
-	return newView(a, nil).hasFocusedPopoutWindow()
 }
 
 // IsSessionHighlightedInSidebar 判断指定会话在侧栏中是否应保持高亮状态。
