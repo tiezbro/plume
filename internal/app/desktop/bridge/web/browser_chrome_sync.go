@@ -252,14 +252,18 @@ func (s *ChromeSyncer) IsPolling() bool {
 	}
 }
 
+func notifySyncStatus(st *chromeSyncState) {
+	if st != nil && st.onStatus != nil {
+		st.onStatus(st.status)
+	}
+}
+
 func (s *ChromeSyncer) markCleanupIndexError(err error) {
 	after := s.mutate(func(next *chromeSyncState) {
 		next.status.Paused = true
 		next.status.LastErrMessage = redactSyncError(err)
 	})
-	if after.onStatus != nil {
-		after.onStatus(after.status)
-	}
+	notifySyncStatus(after)
 }
 
 // RetryOrSync 在已启用 Chrome 同步且处于暂停态或轮询已停止时重建 15s 周期轮询，否则仅执行单次同步。
@@ -363,9 +367,7 @@ func (s *ChromeSyncer) configure(parent context.Context, enabled bool, profile s
 			}
 		})
 		<-s.opSem
-		if after.onStatus != nil {
-			after.onStatus(after.status)
-		}
+		notifySyncStatus(after)
 		return clearErr
 	}
 
@@ -527,8 +529,7 @@ func (s *ChromeSyncer) syncOnce(ctx context.Context, manual bool) error {
 	updated := maps.Clone(prev)
 	for key, c := range nextCookies {
 		if err := ctx.Err(); err != nil {
-			s.persistCanceledProgress(updated)
-			return err
+			return s.persistCanceledProgress(err, updated)
 		}
 		if old, existed := prev[key]; existed && sameCookiePayload(old, c) {
 			continue
@@ -547,8 +548,7 @@ func (s *ChromeSyncer) syncOnce(ctx context.Context, manual bool) error {
 	}
 	for key, old := range prev {
 		if err := ctx.Err(); err != nil {
-			s.persistCanceledProgress(updated)
-			return err
+			return s.persistCanceledProgress(err, updated)
 		}
 		if _, stillPresent := nextCookies[key]; stillPresent {
 			continue
@@ -589,9 +589,7 @@ func (s *ChromeSyncer) syncOnce(ctx context.Context, manual bool) error {
 			next.status.LastErrMessage = ""
 		}
 	})
-	if after.onStatus != nil {
-		after.onStatus(after.status)
-	}
+	notifySyncStatus(after)
 	return firstErr
 }
 
@@ -627,12 +625,16 @@ func (s *ChromeSyncer) ClearSynced() error {
 	return firstErr
 }
 
-func (s *ChromeSyncer) persistCanceledProgress(updated map[string]SyncCookie) {
+func (s *ChromeSyncer) persistCanceledProgress(ctxErr error, updated map[string]SyncCookie) error {
 	after := s.mutate(func(next *chromeSyncState) {
 		next.synced = maps.Clone(updated)
 		next.status.SyncedCount = len(updated)
 	})
-	_ = s.saveIndex(updated, after.status.Paused)
+	if err := s.saveIndex(updated, after.status.Paused); err != nil {
+		s.markCleanupIndexError(err)
+		return errors.Join(ctxErr, err)
+	}
+	return ctxErr
 }
 
 func (s *ChromeSyncer) recordSyncError(err error) error {
@@ -643,8 +645,6 @@ func (s *ChromeSyncer) recordSyncError(err error) error {
 		next.status.NeedsFDA = errors.Is(err, ErrFDARequired)
 		next.status.LastErrMessage = redactSyncError(err)
 	})
-	if after.onStatus != nil {
-		after.onStatus(after.status)
-	}
+	notifySyncStatus(after)
 	return errors.Join(err, indexErr)
 }

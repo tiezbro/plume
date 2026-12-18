@@ -2167,6 +2167,7 @@
   "browserSettingsChromePaused": "Sync paused. Check access permissions and retry manually.",
   "browserSettingsChromeCount": "Items synced: {count}",
   "browserSettingsChromeCleanupFailed": "Cleanup is incomplete. Retry to finish.",
+  "browserSettingsLoadFailed": "Browser settings could not be loaded. The original file was backed up and automatic cleanup was paused.",
   "browserSettingsChromeSyncNow": "Sync now",
   "browserSettingsClearDataBtn": "Clear built-in browser site data",
   "browserSettingsClearDataConfirmTitle": "Clear built-in browser data?",

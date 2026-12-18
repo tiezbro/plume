@@ -26361,6 +26361,18 @@ func (msgs Messages) BrowserSettingsChromeCleanupFailed() string {
 	return Catalog.Format(msgs.locale, "browserSettingsChromeCleanupFailed", nil)
 }
 
+// BrowserSettingsLoadFailed says "浏览器设置文件已损坏，原文件已备份，已暂停自动清理。"
+// in the language the app shows.
+func BrowserSettingsLoadFailed() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsLoadFailed() })
+}
+
+// BrowserSettingsLoadFailed says "浏览器设置文件已损坏，原文件已备份，已暂停自动清理。"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsLoadFailed() string {
+	return Catalog.Format(msgs.locale, "browserSettingsLoadFailed", nil)
+}
+
 // BrowserSettingsChromeSyncNow says "立即同步"
 // in the language the app shows.
 func BrowserSettingsChromeSyncNow() string {

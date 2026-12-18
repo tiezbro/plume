@@ -603,14 +603,20 @@ func (m *BrowserManager) ensureTabHandle(
 			return nil, false, ErrTabNotFound
 		}
 		closeBrowserHandles(postEvict)
+		var compLoadErr error
 		if latestTarget.URL != "" && latestTarget.URL != curTarget.URL {
-			_ = h.Load(ctx, latestTarget)
+			compLoadErr = h.Load(ctx, latestTarget)
 		}
 		if vp.Preset != ViewportResponsive || vp.Zoom != 1.0 || vp.Width > 0 {
 			_ = h.SetViewport(ctx, vp)
 		}
 		if curLock := m.TabLockState(sid, tabID); curLock.Locked {
 			syncLockToHandles([]BrowserPageHandle{h}, curLock)
+		}
+		if compLoadErr != nil {
+			m.syncTabMeta(sid, tabID, h)
+			m.notifyChange()
+			return nil, false, compLoadErr
 		}
 		m.notifyChange()
 		return h, true, nil

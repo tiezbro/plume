@@ -585,6 +585,9 @@ func (s *Service) ReconcileChromeSyncOnStartup() func(context.Context) error {
 	if s == nil || s.closed.Load() || s.browserSettings == nil || s.browserSyncer == nil {
 		return nil
 	}
+	if s.browserSettings.LoadErr() != nil {
+		return nil
+	}
 	cur := s.browserSettings.Get()
 	st := s.browserSyncer.Status()
 	switch {

@@ -183,6 +183,14 @@ func (h *Host) SyncBrowserSearchRunner() {
 				h.pushToast(ui.Toast{Title: locales.BrowserSettingsChromeCleanupFailed(), Type: "warning"})
 			})
 		}
+		if settings := svc.BrowserSettings(); settings != nil && settings.LoadErr() != nil {
+			if settings.ConsumeLoadErrNotice() != nil {
+				h.deps.RT.Dispatch(func() {
+					h.pushToast(ui.Toast{Title: locales.BrowserSettingsLoadFailed(), Type: "warning"})
+				})
+			}
+			return
+		}
 		if apply := svc.ReconcileChromeSyncOnStartup(); apply != nil {
 			life := svc.LifeCtx()
 			// Chrome 同步后台应用结果由 OnChromeSyncStatus 回调通知设置页。

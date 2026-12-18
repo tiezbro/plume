@@ -133,10 +133,13 @@ func (s BrowserSettings) PluginSearchEngine() (id, template string) {
 
 // BrowserSettingsStore 提供无互斥锁、线程安全的 browser.json 读写与变更通知。
 type BrowserSettingsStore struct {
-	path     string
-	cur      atomic.Pointer[BrowserSettings]
-	ioSem    chan struct{}
-	onChange atomic.Pointer[func(BrowserSettings)]
+	path            string
+	store           *jsonstore.Store[BrowserSettings]
+	cur             atomic.Pointer[BrowserSettings]
+	loadErr         atomic.Pointer[error]
+	loadErrNotified atomic.Bool
+	ioSem           chan struct{}
+	onChange        atomic.Pointer[func(BrowserSettings)]
 }
 
 // BrowserSettingsFilePath 返回指定 dataDir 下的 browser.json 完整路径。
@@ -151,15 +154,50 @@ func BrowserSettingsFilePath(dataDir string) string {
 // NewBrowserSettingsStore 创建配置存储并尝试从磁盘加载既有配置。
 func NewBrowserSettingsStore(dataDir string) *BrowserSettingsStore {
 	def := DefaultBrowserSettings()
+	path := BrowserSettingsFilePath(dataDir)
+	var store *jsonstore.Store[BrowserSettings]
+	if path != "" {
+		store = jsonstore.New(jsonstore.Options[BrowserSettings]{
+			Path:          path,
+			Default:       DefaultBrowserSettings,
+			Normalize:     func(cfg *BrowserSettings) { *cfg = cfg.Normalize() },
+			BackupCorrupt: true,
+			Indent:        true,
+		})
+	}
 	s := &BrowserSettingsStore{
-		path:  BrowserSettingsFilePath(dataDir),
+		path:  path,
+		store: store,
 		ioSem: make(chan struct{}, 1),
 	}
 	s.cur.Store(&def)
-	if s.path != "" {
+	if s.store != nil {
 		_ = s.Reload()
 	}
 	return s
+}
+
+// LoadErr 返回最近一次磁盘加载 browser.json 遇到的错误；加载正常或后续保存成功后返回 nil。
+func (s *BrowserSettingsStore) LoadErr() error {
+	if s == nil {
+		return nil
+	}
+	if ptr := s.loadErr.Load(); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// ConsumeLoadErrNotice 仅在首次上报当前加载错误时返回非 nil，供宿主弹出单次提示而保留 LoadErr 保护态。
+func (s *BrowserSettingsStore) ConsumeLoadErrNotice() error {
+	err := s.LoadErr()
+	if err == nil {
+		return nil
+	}
+	if !s.loadErrNotified.CompareAndSwap(false, true) {
+		return nil
+	}
+	return err
 }
 
 // SetOnChange 注册配置变更回调。
@@ -195,28 +233,26 @@ func (s *BrowserSettingsStore) Get() BrowserSettings {
 	return cloneBrowserSettings(*ptr)
 }
 
-// Reload 从磁盘重新读取配置。
+// Reload 经统一 jsonstore 从磁盘加载配置；遇到损坏文件自动隔离为 .corrupt-*.bak 并保留 LoadErr。
 func (s *BrowserSettingsStore) Reload() error {
-	if s == nil || s.path == "" {
+	if s == nil || s.store == nil {
 		return nil
 	}
-	raw, err := os.ReadFile(s.path)
+	loaded, err := s.store.Load()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
+		loadErr := err
+		s.loadErr.Store(&loadErr)
+		s.loadErrNotified.Store(false)
 		return err
 	}
-	var loaded BrowserSettings
-	if err := json.Unmarshal(raw, &loaded); err != nil {
-		return err
-	}
+	s.loadErr.Store(nil)
+	s.loadErrNotified.Store(false)
 	norm := loaded.Normalize()
 	s.cur.Store(&norm)
 	return nil
 }
 
-// Update 串行化修改配置并经 jsonstore 原子落盘，成功后更新内存并触发变更回调。
+// Update 串行化修改配置并经同一 jsonstore 原子落盘，成功后更新内存并清除历史加载错误。
 func (s *BrowserSettingsStore) Update(fn func(*BrowserSettings)) (BrowserSettings, error) {
 	if s == nil {
 		st := DefaultBrowserSettings()
@@ -231,11 +267,13 @@ func (s *BrowserSettingsStore) Update(fn func(*BrowserSettings)) (BrowserSetting
 		fn(&next)
 	}
 	next = next.Normalize()
-	if s.path != "" {
-		if err := jsonstore.New(jsonstore.Options[BrowserSettings]{Path: s.path, Indent: true}).Save(next); err != nil {
+	if s.store != nil {
+		if err := s.store.Save(next); err != nil {
 			<-s.ioSem
 			return s.Get(), err
 		}
+		s.loadErr.Store(nil)
+		s.loadErrNotified.Store(false)
 	}
 	stored := cloneBrowserSettings(next)
 	s.cur.Store(&stored)

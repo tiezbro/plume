@@ -5745,6 +5745,7 @@
     }
   },
   "browserSettingsChromeCleanupFailed": "清理未完成，请重试。",
+  "browserSettingsLoadFailed": "浏览器设置文件已损坏，原文件已备份，已暂停自动清理。",
   "browserSettingsChromeSyncNow": "立即同步",
   "browserSettingsClearDataBtn": "清除内置浏览器站点数据",
   "browserSettingsClearDataConfirmTitle": "清除内置浏览器数据？",

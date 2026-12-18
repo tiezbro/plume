@@ -4,6 +4,8 @@ package web
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
+	toolsext "plume/internal/core/agent/tools/ext"
 	"plume/internal/infra/locales"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
 	pluginruntime "plume/internal/plugin/runtime"
@@ -566,5 +569,52 @@ func TestBrowserPanelDepsPoolPriorityDynamicRereadAndMuteGuard(t *testing.T) {
 	depsTabOwner.OnVisibilityChange(true)
 	if mediaPage.restoreCount.Load() != 1 {
 		t.Fatalf("reshowing browser surface must restore hidden mute once: count=%d", mediaPage.restoreCount.Load())
+	}
+}
+
+func TestSyncBrowserSearchRunnerSkipsCleanupAndToastsOnCorruptSettings(t *testing.T) {
+	app, rt, _, dataDir := newTestRuntimeWithStore(t, true)
+	if rt.Ext == nil {
+		rt.Ext = &state.ExtensionHub{}
+	}
+	rt.Ext.ExtBundle = &toolsext.Bundle{}
+
+	settingsPath := deskweb.BrowserSettingsFilePath(dataDir)
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath, []byte(`{"chromeCookieSync": true, broken`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := filepath.Join(dataDir, "plugins-data", deskweb.BrowserPluginID, "chrome-cleanup.json")
+	if err := os.WriteFile(indexPath, []byte(`{"keys":[".example.com\u0000/\u0000sid"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	drv := newFakeWebDriver(t)
+	host := New(Deps{
+		App:     app,
+		RT:      rt,
+		DataDir: dataDir,
+		Driver:  drv,
+	})
+	t.Cleanup(host.Close)
+
+	host.SyncBrowserSearchRunner()
+	host.SyncBrowserSearchRunner()
+
+	wantTitle := locales.BrowserSettingsLoadFailed()
+	warnCount := 0
+	for _, toast := range app.PendingToasts {
+		if toast.Type == "warning" && toast.Title == wantTitle {
+			warnCount++
+		}
+	}
+	if warnCount != 1 {
+		t.Fatalf("损坏 browser.json 应仅弹出 1 次告警 Toast (%q)，got=%d all=%+v", wantTitle, warnCount, app.PendingToasts)
+	}
+	// 已同步的清理索引计数必须保留未被误清。
+	if got := host.Service().ChromeSyncer().Status().SyncedCount; got != 1 {
+		t.Fatalf("损坏 browser.json 启动对账不得误清已同步 Chrome Cookie：SyncedCount=%d want=1", got)
 	}
 }
