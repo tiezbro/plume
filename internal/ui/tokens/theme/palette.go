@@ -512,3 +512,85 @@ func DrawFrostedSurfaceOpacity(painter *ui.Painter, r ui.Rect, blur float32, tin
 	}
 	painter.Fill(r, fallback, radius)
 }
+
+var glassBackdropShader = shader.MustCompile(`package main
+
+var Tint vec4
+var Opacity float
+var Saturation float
+var Brightness float
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	b := backdropSample(pos)
+	srcRGB := b.rgb / max(b.a, 0.001)
+	luma := srcRGB.r*0.2126 + srcRGB.g*0.7152 + srcRGB.b*0.0722
+	satRGB := mix(vec3(luma, luma, luma), srcRGB, Saturation) * Brightness
+	satRGB = clamp(satRGB, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0))
+	blurLayer := vec4(mix(satRGB, Tint.rgb, Tint.a), 1.0)
+	holeLayer := vec4(Tint.rgb*Tint.a, Tint.a)
+	return mix(holeLayer, blurLayer, b.a) * Opacity
+}
+`)
+
+var (
+	glassTintVar       = glassBackdropShader.Uniform("Tint")
+	glassOpacityVar    = glassBackdropShader.Uniform("Opacity")
+	glassSaturationVar = glassBackdropShader.Uniform("Saturation")
+	glassBrightnessVar = glassBackdropShader.Uniform("Brightness")
+	glassValuesBuf     = glassBackdropShader.NewValues()
+)
+
+// GlassSurfaceSpec 描述带饱和度与亮度调制的 Satin 实时毛玻璃表面参数。
+type GlassSurfaceSpec struct {
+	Blur       float32
+	Saturation float32
+	Brightness float32
+	Tint       s.Color
+	Fallback   s.Color
+	Radius     float32
+	Opacity    float32
+}
+
+// DrawGlassSurface 在 GPU 加速下绘制带饱和度、亮度调制及内外微描边的毛玻璃表面，软件渲染时平滑回退纯色。
+func DrawGlassSurface(painter *ui.Painter, r ui.Rect, spec GlassSurfaceSpec) {
+	opacity := min(float32(1), max(float32(0), spec.Opacity))
+	if opacity <= dialogEffectEpsilon {
+		return
+	}
+	sat := spec.Saturation
+	if sat <= 0 {
+		sat = 1
+	}
+	bright := spec.Brightness
+	if bright <= 0 {
+		bright = 1
+	}
+	if painter.Accelerated() {
+		frostedValuesMu.Lock()
+		glassValuesBuf.Color(glassTintVar, spec.Tint)
+		glassValuesBuf.Float(glassOpacityVar, opacity)
+		glassValuesBuf.Float(glassSaturationVar, sat)
+		glassValuesBuf.Float(glassBrightnessVar, bright)
+		glassBackdropShader.Draw(painter, r, shader.Options{
+			Radius:       spec.Radius,
+			BackdropBlur: spec.Blur,
+			Values:       glassValuesBuf,
+		})
+		frostedValuesMu.Unlock()
+	} else {
+		fallback := spec.Fallback
+		if fallback.A == 0 {
+			fallback = spec.Tint
+		}
+		if opacity < 1-dialogEffectEpsilon {
+			fallback.A = uint8(math.Round(float64(fallback.A) * float64(opacity)))
+		}
+		painter.Fill(r, fallback, spec.Radius)
+	}
+	// 叠加外暗细边与内亮细边，还原 Satin .sn-glass 在明暗视频画面上的清晰边界。
+	painter.Border(r, s.RGBA(0, 0, 0, 0.30*opacity), 0.75, spec.Radius)
+	if r.W > 2 && r.H > 2 {
+		inner := ui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: r.W - 1, H: r.H - 1}
+		painter.Border(inner, s.RGBA(255, 255, 255, 0.14*opacity), 0.5, max(float32(0), spec.Radius-0.5))
+	}
+}

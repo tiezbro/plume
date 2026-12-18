@@ -3,6 +3,8 @@ package transcript
 import (
 	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
@@ -576,4 +579,91 @@ func TestMidTurnDeliveryDoesNotSplitTranscriptRound(t *testing.T) {
 		}
 	}
 	t.Fatalf("expected Delivery item in transcript items, got %+v", items)
+}
+
+func TestDeliveryItemHiddenUntilLastReplyRevealedAndSettleHelpers(t *testing.T) {
+	items := []state.TranscriptItem{
+		{Kind: state.ItemReply, Key: "reply-1"},
+		{Kind: state.ItemDelivery, Key: "delivery-t1-1"},
+	}
+	if hidden := visibleTranscriptListItems(items, false); len(hidden) != 1 || hidden[0].Kind != state.ItemReply {
+		t.Fatalf("lastReplyRevealed=false 时应过滤 ItemDelivery，got=%+v", hidden)
+	}
+	if shown := visibleTranscriptListItems(items, true); len(shown) != 2 || shown[1].Kind != state.ItemDelivery {
+		t.Fatalf("lastReplyRevealed=true 时应保留 ItemDelivery，got=%+v", shown)
+	}
+
+	dataDir, ws := t.TempDir(), t.TempDir()
+	mgr := filechanges.NewManager(dataDir)
+	abs := filepath.Join(ws, "demo.txt")
+	if err := os.WriteFile(abs, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, bPtr, bStat, warn, err := mgr.CaptureBeforeToolWrite(abs, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(abs, []byte("new\n"), 0o644); err != nil {
+		rel()
+		t.Fatal(err)
+	}
+	ref := mgr.RecordAfterToolWrite("sess-delivery-gate", ws, abs, bPtr, bStat, "new\n", warn)
+	rel()
+
+	app := newWiringTestApp()
+	app.DataDir = dataDir
+	if app.RT == nil {
+		app.RT = &state.Runtime{}
+	}
+	app.AgentRuntime.Workflow.FileChanges = mgr
+	app.AgentRuntime.Workflow.EnsureInit()
+	app.Sessions = []session.Summary{{ID: "sess-delivery-gate", CWD: ws}}
+	cp := app.Composer.Panes.Primary
+	cp.SessionID = "sess-delivery-gate"
+	sv := &state.SessionView{
+		Id: cp.SessionID,
+		Messages: []*state.ChatMessage{
+			{Id: 1, Seq: 0, Mine: true, Done: true, Text: "改文件"},
+			{Id: 2, Seq: 1, Done: true, ToolCalls: []*state.ToolCallEntry{{Id: "e1", Name: "write", Done: true, Changes: ref}}},
+		},
+	}
+	v := newView(app, &Host{})
+	revealed := ui.NewSignal(false)
+	rc := &transcriptRowCtx{
+		view: sv, cp: cp, readSnap: func() transcriptSnap { return transcriptSnap{} },
+		readCols:          func() transcriptColMetrics { return transcriptColMetrics{bubbleMaxW: 520} },
+		lastReplyRevealed: revealed,
+	}
+	it := state.TranscriptItem{Kind: state.ItemDelivery, Key: "delivery-t1-2", TurnMessages: sv.Messages[1:]}
+	wantTitle := locales.In("").DeliveryCardTitle(1)
+	tt := ui.NewTester(func() {
+		theme.Bind(ui.NewSignal(kit.PlumePalette(false, s.Hex("#3b82f6"), 0)))
+		v.renderTranscriptRow(rc, it, 8, false)
+	}, 640, 200)
+	defer tt.Close()
+	tt.Frame()
+	if tt.HasText(wantTitle) {
+		t.Fatalf("lastReplyRevealed=false 时不应渲染交付卡：texts=%q", tt.Texts())
+	}
+	revealed.Set(true)
+	tt.Frame()
+	if !tt.HasText(wantTitle) {
+		t.Fatalf("lastReplyRevealed 变为 true 后应渲染交付卡 %q：texts=%q", wantTitle, tt.Texts())
+	}
+	assertCleanReactive(t, tt)
+
+	// 等效刚度未显著提档（>1.8x）时，从 Duration 切入 Stiffness 不得放行以免重置滑行触发跳追。
+	prev := ui.Animation{Spring: ui.SpringOptions{Duration: 180 * time.Millisecond}}
+	if shouldEscalateFollowAnim(&prev, ui.Animation{Spring: ui.SpringOptions{Stiffness: 1111, Damping: 66}}) {
+		t.Fatal("较低等效刚度不得触发 FollowAnimation 升级重置")
+	}
+	if !shouldEscalateFollowAnim(&prev, ui.Animation{Spring: ui.SpringOptions{Stiffness: 4000, Damping: 126}}) {
+		t.Fatal("显著高于 1.8x 等效刚度应放行 FollowAnimation 升级")
+	}
+	// 回合刚结算且 SlackHoldUntil 已过期时应回收残留 Slack。
+	now := time.Now()
+	vp := &state.TranscriptViewport{Slack: 200, SlackHoldUntil: now.Add(-time.Second)}
+	if !shouldTrimSlackOnSettle(vp, now, transcriptSnap{tail: liveTailState{running: true}}, transcriptSnap{}) {
+		t.Fatal("回合结算且 Slack 已过期时应触发回收")
+	}
 }

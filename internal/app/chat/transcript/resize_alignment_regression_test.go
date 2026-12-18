@@ -104,7 +104,7 @@ func TestComposerMatchesTranscriptWithRightDockAndStaleStageW(t *testing.T) {
 	a.Views[sv.Id] = sv
 
 	// 分屏激活窗格（cp.StageW=1120 为整窗格宽）在右侧环境停靠栏（292px）展开后，主列实际宽度为 828px：
-	// ChatColumnInsets(828, 760) = (48, 24) -> 内宽 756px；
+	// ChatColumnInsets(828, 760) = (34, 34) -> 内宽 760px；
 	// 若输入框误用未扣除停靠栏的 cp.StageW=1120，则会算出 (48, 48) -> 内宽仅 732px，少 24px。
 	const stageW float32 = 1120
 	a.EnsurePanes()

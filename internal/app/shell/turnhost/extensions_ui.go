@@ -92,7 +92,7 @@ func buildHubMarketOps(
 	ops := sidebarext.MarketOpsHost{
 		PluginSources:          func() []coremarket.ResolvedPluginSource { return loadSnap().pluginSources },
 		PluginMeta:             func() map[string]stateext.InstalledPluginMeta { return loadSnap().pluginMeta },
-		OnEnsureMarketCatalog:  func(force bool) { marketops.EnsureCatalogAsync(s, force) },
+		OnEnsureMarketCatalog:  func(force bool) { marketops.EnsureCatalogAsync(s, force, notify) },
 		OnInstallMarketEntry:   func(entry coremarket.Entry) { marketops.InstallEntryAsync(s, mktDeps, entry) },
 		OnUninstallMarketEntry: func(entry coremarket.Entry) { marketops.UninstallEntry(s, mktDeps, entry) },
 		OnLoadMarketReadme: func(entry coremarket.Entry) {

@@ -13,6 +13,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	corewf "plume/internal/core/agent/workflow"
@@ -94,6 +95,44 @@ func mergeUniquePlanFiles(groups ...[]string) []string {
 	return out
 }
 
+func computeSessionStepDurations(sv *state.SessionView) map[string]int {
+	if sv == nil || len(sv.Messages) == 0 {
+		return nil
+	}
+	var events []statewf.TodoDurationEvent
+	sawNewUserTurn, hasTodos := false, false
+	for _, m := range sv.Messages {
+		if m == nil {
+			continue
+		}
+		if m.Mine {
+			if !m.Steered && m.Delivery == nil && m.Peer == nil && hasTodos {
+				sawNewUserTurn = true
+			}
+			continue
+		}
+		for _, tc := range m.ToolCalls {
+			if tc == nil || tc.IsError || !tc.Done {
+				continue
+			}
+			ts := statewf.FirstNonZeroTime(tc.FinishedAt, tc.StartedAt, m.FinishedAt, m.StartedAt, m.CreatedAt)
+			if tc.Name == "submit_plan" {
+				events = append(events, statewf.TodoDurationEvent{IsSubmitPlan: true, Timestamp: ts, NewUserTurn: sawNewUserTurn})
+				hasTodos, sawNewUserTurn = false, false
+				continue
+			}
+			if tc.Name != "todo_write" {
+				continue
+			}
+			if det, ok := statewf.DecodeTodoDetails(tc.Details, tc.Input); ok && det.Todos != nil {
+				events = append(events, statewf.TodoDurationEvent{Timestamp: ts, Goal: det.Goal, Items: det.Todos, NewUserTurn: sawNewUserTurn})
+				hasTodos, sawNewUserTurn = len(det.Todos) > 0, false
+			}
+		}
+	}
+	return statewf.ComputeTodoStepDurations(events)
+}
+
 func (a *view) readExecStepSnap(sid, stepID string, planRev func() uint64) execStepSnap {
 	_ = planRev()
 	_ = a.app.Signals.Watch(kit.DomainChat)
@@ -110,9 +149,25 @@ func (a *view) readExecStepSnap(sid, stepID string, planRev func() uint64) execS
 		docDir = filepath.Dir(up.PlanFile)
 	}
 	tl := a.lookupTodoTimeline(sid)
-	fullGoal := strings.TrimSpace(tl.FullGoal)
+	// 若 TodoCache 尚未刷新或缺失最后一步耗时，直接从会话消息流复用共享纯函数回填（不覆盖已有正值）。
+	var fallbackDurs map[string]int
+	if sv := a.app.Views[sid]; sv != nil {
+		needDurs := len(tl.StepMeta) == 0
+		if !needDurs {
+			for _, step := range up.Steps {
+				if step.State == corewf.TodoCompleted && step.DurationSec <= 0 && tl.StepMeta[step.ID].DurationSec <= 0 {
+					needDurs = true
+					break
+				}
+			}
+		}
+		if needDurs {
+			fallbackDurs = computeSessionStepDurations(sv)
+		}
+	}
+	fullGoal := strings.TrimSpace(up.DisplayGoal())
 	if fullGoal == "" {
-		fullGoal = strings.TrimSpace(up.DisplayGoal())
+		fullGoal = strings.TrimSpace(tl.FullGoal)
 	}
 	var (
 		doneCnt, failCnt, skipCnt, totalSec int
@@ -125,6 +180,9 @@ func (a *view) readExecStepSnap(sid, stepID string, planRev func() uint64) execS
 		dur := step.DurationSec
 		if dur <= 0 {
 			dur = meta.DurationSec
+		}
+		if dur <= 0 && len(fallbackDurs) > 0 {
+			dur = fallbackDurs[step.ID]
 		}
 		switch step.State {
 		case corewf.TodoCompleted:
@@ -143,8 +201,8 @@ func (a *view) readExecStepSnap(sid, stepID string, planRev func() uint64) execS
 		if step.ID == stepID {
 			selIdx = i
 			selStep = corewf.ClonePlanStep(step)
-			if selStep.DurationSec <= 0 && meta.DurationSec > 0 {
-				selStep.DurationSec = meta.DurationSec
+			if selStep.DurationSec <= 0 && dur > 0 {
+				selStep.DurationSec = dur
 			}
 			if selStep.Error == "" && meta.Error != "" {
 				selStep.Error = meta.Error
@@ -291,7 +349,7 @@ func (a *view) buildExecStepDesignCard(
 			if strings.TrimSpace(sn.step.Note) != "" {
 				ui.Text(sn.step.Note).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.5), s.TextColor(rc.inkMuted), s.Width(s.Fill))
 			}
-			if sn.summary != "" && sn.summary != strings.TrimSpace(sn.step.Note) {
+			if strings.TrimSpace(sn.step.DetailMarkdown) == "" && sn.summary != "" && sn.summary != strings.TrimSpace(sn.step.Note) {
 				ui.Text(sn.summary).Style(s.FontSize(theme.FontBody), s.LineHeight(1.55), s.TextColor(rc.ink), s.Width(s.Fill))
 			}
 			for idx, cm := range sn.step.Comments {
@@ -349,15 +407,6 @@ func (a *view) buildExecNodeDetail(tabID int, sid, stepID string, planRev func()
 		fmt.Fprintf(&b, "%t|%d", showAllSubs.Get(), len(sn.substeps))
 		for _, sub := range sn.substeps {
 			fmt.Fprintf(&b, "|%s:%s:%d:%d:%s:%s", sub.ID, sub.Kind, sub.State, sub.DurationSec, sub.Target, sub.Literal)
-		}
-		return b.String()
-	})
-	outlineKey := ui.NewMemo(func() string {
-		sn := snapMemo.Get()
-		var b strings.Builder
-		fmt.Fprintf(&b, "%s|%d", sn.step.ID, len(sn.outline))
-		for _, it := range sn.outline {
-			fmt.Fprintf(&b, "|%s:%s:%d:%s", it.id, it.state, it.durationSec, it.title)
 		}
 		return b.String()
 	})
@@ -434,13 +483,10 @@ func (a *view) buildExecNodeDetail(tabID int, sid, stepID string, planRev func()
 		ui.Show(func() bool { return len(snapMemo.Get().outline) > 1 }, func() {
 			planLineDivider()
 			planSectionCard(keyPrefix+"-outline-card", func() {
-				ui.DynamicOn(outlineKey.Get, func(_ string) {
-					sn := ui.Untrack(snapMemo.Get)
-					buildPlanAllStepsOutline(keyPrefix+"-outline", rc, sn.outline, sn.step.ID, zhFn, a.app.ReduceMotion, func(targetID string) {
-						if plans != nil && targetID != "" && targetID != sn.step.ID {
-							plans.SelectStep(sid, targetID)
-						}
-					})
+				buildPlanAllStepsOutline(keyPrefix+"-outline", rc, snapMemo, zhFn, a.app.ReduceMotion, func(targetID string) {
+					if plans != nil && targetID != "" && targetID != snapMemo.Peek().step.ID {
+						plans.SelectStep(sid, targetID)
+					}
 				})
 			})
 		})

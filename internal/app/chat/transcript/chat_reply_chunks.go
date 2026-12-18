@@ -488,7 +488,9 @@ func (a *view) computeTranscriptSnapWithCache(
 			taskGroups = mapTaskGroupsByRowKey(sessionKey, roundGrps, statusGroups)
 		}
 	}
-	if !hasLater && !isChild && cards.ShouldEmbedPlanInTranscript(a.app, view, sid) {
+	keepTodo := !hasLater && !isChild && (cards.ShouldEmbedPlanInTranscript(a.app, view, sid) ||
+		a.app.AgentRuntime.Workflow.IsTranscriptPlanAlive(sessionKey))
+	if keepTodo {
 		items = cards.SpliceUnifiedPlanInContext(items, state.TranscriptItem{Kind: state.ItemTodoCard, Key: "unified-plan-" + sessionKey, RoundIdx: -1})
 	}
 	holding := now.Before(vp.HoldUntil)

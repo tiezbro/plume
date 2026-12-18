@@ -72,6 +72,10 @@ func mapPluginOverview(
 			cat = meta.category
 			icon = meta.icon
 		}
+	} else if icon == nil {
+		if spec, ok := kit.BrandMarks[kit.BrandOfModel(e.ID, name)]; ok {
+			icon = spec.SVG
+		}
 	}
 	return stateplugins.PluginOverview{
 		ID:             e.ID,

@@ -198,6 +198,7 @@ func BuildPluginSourceCard(
 	}
 
 	r := theme.Reader()
+	sig, _ := AcquireHubSignals(st)
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	id := src.ID
@@ -212,9 +213,9 @@ func BuildPluginSourceCard(
 		ArcGalleryCardStyle(nil),
 	)
 	card.Children(func() {
-		// Band 1：左上 22×22 精致小图标，右上无框来源微标与覆盖提示。
+		// Band 1：左上 24×24 精致小图标，右上无框来源微标与覆盖提示。
 		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
-			BuildGalleryIcon(id, st.Market.IconForEntryOrID(id, src.Dir, ""), nil)
+			BuildLiveGalleryIcon(st, sig, id, id, src.Dir, "", nil)
 			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
 				if shadowsMarket {
 					BuildGalleryMetaTag(r, icons.Layers, locales.ExtMarketOverridesMarket, func(cur theme.Palette) s.Color { return cur.Warning }, false)
@@ -235,7 +236,7 @@ func BuildPluginSourceCard(
 				Children: func(_ primitive.InteractiveState) {
 					ui.Text(id).Style(
 						s.Font("monospace"), s.FontSize(arcGalleryTitle), s.FontWeight(theme.WeightSemibold),
-						s.TextColor(ink), s.SingleLine(true), s.Width(s.Fill),
+						s.TextColor(ink), s.SingleLine(true), s.Ellipsis("…"), s.Width(s.Fill),
 					)
 				},
 			}

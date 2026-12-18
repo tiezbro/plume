@@ -172,8 +172,10 @@ func BuildTabSlideLayout(
 	}
 
 	r := theme.Reader()
+	themeReduced := theme.ReducedOf(r)
 	isReduced := func() bool {
-		return reduced || r.Peek().Reduced
+		// 因为 isReduced 在 ui.OnFrame 与 ui.Watch 回调（非追踪上下文）中调用，所以用 ui.Untrack 读取避免 Untracked 告警。
+		return reduced || ui.Untrack(themeReduced)
 	}
 
 	stepFrame := func(now time.Time) bool {

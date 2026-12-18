@@ -36,9 +36,9 @@ func (c *Controller) buildPanelToggle(top, right float32) {
 }
 
 type panelTopRowMetrics struct {
-	panelW, panelProgress, maxProgress, leftPad, rightPad float32
-	fullInnerW, innerW, fullClipW, clipW, dividerAlpha    float32
-	fullyMaximized, collapsed, compact, animating         bool
+	panelW, panelProgress, maxProgress, leftPad, rightPad    float32
+	fullInnerW, innerW, fullClipW, clipW, dividerAlpha       float32
+	panelOpen, fullyMaximized, collapsed, compact, animating bool
 }
 
 // buildPanelTopRowLive 响应式渲染 macOS 顶行里右侧面板上方的标签条与右端操作区：
@@ -86,6 +86,7 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 			fullClipW:      max(float32(0), 1+fullInnerW-rp),
 			clipW:          max(float32(0), 1+innerW-rp),
 			dividerAlpha:   divA,
+			panelOpen:      panelOpen,
 			fullyMaximized: fullyMax,
 			collapsed:      collapsed,
 			compact:        readB(live.Compact),
@@ -107,8 +108,8 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 		pal := theme.Reader()
 		topRow := ui.Row().Key("panel-top-row").Style(
 			s.Width(func() s.Length { return s.Px(1 + metricsMemo.Get().innerW) }),
-			// 因为 MyGo 布局强制容器外宽不小于自身内边距，所以滑行宽小于 rightPad 时须同步钳制右内边距，
-			// 避免 panel-top-row 卡死在 rightPad 宽并与 stage-top-host 补偿右内边距叠加导致顶栏图标反向回弹。
+			// 因为 MyGo 布局强制容器外宽不小于自身内边距，所以滑行宽小于 rightPad（如 panelTogglePad）时须同步钳制右内边距，
+			// 避免 panel-top-row 卡死在 rightPad 宽并与 stage-top-host 补偿右内边距叠加导致顶栏图标反向回弹或尾帧瞬移。
 			s.Padding(func() s.Edges {
 				m := metricsMemo.Get()
 				return s.Pad(0, min(m.rightPad, 1+m.innerW), 0, 0)
@@ -134,27 +135,14 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
 				ui.LiveOpacity(func() float32 {
 					m := metricsMemo.Get()
-					if m.panelProgress >= 0.999 {
-						return 1
-					}
-					fadeSpan := min(m.fullClipW, float32(72))
-					availAlpha := float32(0)
-					if fadeSpan > 0 && m.clipW > 0 {
-						availAlpha = min(float32(1), m.clipW/fadeSpan)
-					}
-					return min(m.panelProgress, availAlpha)
+					return panelTopClipAlpha(m.clipW, m.panelProgress, m.panelOpen)
 				}),
 			)
 			clip.Children(func() {
+				// 始终自适应 panel-top-clip 实宽（Grow(1)+MinWidth(0)），使右端 [↗□]/[⤢] 完整贴靠永不被右缘硬竖切，
+				// 左侧标签条由自身真 Alpha EdgeFade 顺滑羽化露出。
 				ui.Row().Key("panel-top-inner").Style(
-					s.Height(s.Fill), s.Align(s.Center),
-					s.Dynamic(func() s.Attr {
-						m := metricsMemo.Get()
-						if live.Trailing != nil && m.panelProgress >= 0.999 {
-							return s.Of(s.Grow(1), s.MinWidth(0))
-						}
-						return s.Of(s.Width(m.fullClipW), s.NoShrink(true))
-					}),
+					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center),
 					s.Padding(func() s.Edges { return s.Pad(0, 0, 0, metricsMemo.Get().leftPad) }),
 				).IgnoreInput(func() bool {
 					_ = c.app.Signals.Watch(kit.DomainPanel)
@@ -164,7 +152,9 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 				})
 			})
 			if live.Trailing != nil {
-				ui.Row().Key("panel-top-trailing").Style(s.NoShrink(true), s.Height(s.Fill), s.Align(s.Center)).Children(live.Trailing)
+				ui.Show(func() bool { return metricsMemo.Get().clipW > 0 }, func() {
+					ui.Row().Key("panel-top-trailing").Style(s.NoShrink(true), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center)).Children(live.Trailing)
+				})
 			}
 		})
 	})
@@ -244,38 +234,21 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 	}
 	slotsMemo := ui.NewMemoFunc(func() []panelHeaderSlot {
 		_, _, _ = c.app.Signals.Watch(kit.DomainPanel), c.app.Signals.Watch(kit.DomainPlugins), inlineVer.Get()
-		layout := c.layouts[c.activeScope.SessionID]
-		if layout == nil || len(layout.Tabs) == 0 {
-			return nil
+		if out := c.buildHeaderSlotsSnapshot(locales.In(locales.ActiveLocale())); len(out) > 0 {
+			return out
 		}
-		m := locales.In(locales.ActiveLocale())
-		out := make([]panelHeaderSlot, 0, len(layout.Tabs))
-		for _, ref := range layout.Tabs {
-			if !ref.Valid() {
-				continue
-			}
-			if !isBuiltinPanelKind(state.PanelTabKind(ref.Kind)) {
-				if meta, ok := c.panelTabMeta(ref, m); ok && len(meta.InlineTabs) > 0 {
-					for _, inline := range meta.InlineTabs {
-						out = append(out, panelHeaderSlot{
-							key: panelHeaderSlotKey{id: ref.ID, kind: ref.Kind, inlineID: inline.ID},
-							ref: ref,
-						})
-					}
-					continue
-				}
-			}
-			out = append(out, panelHeaderSlot{
-				key: panelHeaderSlotKey{id: ref.ID, kind: ref.Kind},
-				ref: ref,
-			})
+		if g := c.activeClosingGhost(); g != nil {
+			return g.slots
 		}
-		return out
+		return nil
 	}, func(x, y []panelHeaderSlot) bool { return slices.Equal(x, y) })
 	activeKeyMemo := ui.NewMemo(func() panelHeaderSlotKey {
 		_, _, _ = c.app.Signals.Watch(kit.DomainPanel), c.app.Signals.Watch(kit.DomainPlugins), inlineVer.Get()
 		act, ok := c.ActiveTab()
 		if !ok {
+			if g := c.activeClosingGhost(); g != nil {
+				return g.activeKey
+			}
 			return panelHeaderSlotKey{}
 		}
 		if !isBuiltinPanelKind(state.PanelTabKind(act.Kind)) {
@@ -380,7 +353,13 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 	showPopout := ui.NewMemo(func() bool {
 		_ = c.app.Signals.Watch(kit.DomainPanel)
 		active, ok := c.ActiveTab()
-		return ok && active.Kind != string(state.PanelStart)
+		if !ok {
+			if g := c.activeClosingGhost(); g != nil {
+				return g.showPopout
+			}
+			return false
+		}
+		return active.Kind != string(state.PanelStart)
 	})
 	showFullScreen := ui.NewMemo(func() bool {
 		_ = c.app.Signals.Watch(kit.DomainPanel)
@@ -445,6 +424,35 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 			})
 		})
 	})
+}
+
+func (c *Controller) buildHeaderSlotsSnapshot(m locales.Messages) []panelHeaderSlot {
+	layout := c.layouts[c.activeScope.SessionID]
+	if layout == nil || len(layout.Tabs) == 0 {
+		return nil
+	}
+	out := make([]panelHeaderSlot, 0, len(layout.Tabs))
+	for _, ref := range layout.Tabs {
+		if !ref.Valid() {
+			continue
+		}
+		if !isBuiltinPanelKind(state.PanelTabKind(ref.Kind)) {
+			if meta, ok := c.panelTabMeta(ref, m); ok && len(meta.InlineTabs) > 0 {
+				for _, inline := range meta.InlineTabs {
+					out = append(out, panelHeaderSlot{
+						key: panelHeaderSlotKey{id: ref.ID, kind: ref.Kind, inlineID: inline.ID},
+						ref: ref,
+					})
+				}
+				continue
+			}
+		}
+		out = append(out, panelHeaderSlot{
+			key: panelHeaderSlotKey{id: ref.ID, kind: ref.Kind},
+			ref: ref,
+		})
+	}
+	return out
 }
 
 func (c *Controller) syncPanelHeaderRevealState(m locales.Messages, animating bool) (activeID int, needReveal bool) {

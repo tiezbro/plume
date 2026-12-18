@@ -24,9 +24,6 @@ const (
 	TodoFloatMinColumnWidth float32 = 772
 	todoCardTranscriptMaxH  float32 = 420
 	todoEnterOffsetY        float32 = 8
-	rightPlanEnterDur               = 160 * time.Millisecond
-	rightPlanEnterOffsetY   float32 = 6
-	rightPlanFadeOutDur             = 90 * time.Millisecond
 )
 
 // attachTodoEnterEffect 仅在同一会话从无待办变为有待办时播放纯 GPU Y(+8→0) + Opacity(0→1) 入场，零 Scale、零离屏 clipMasker。
@@ -96,7 +93,7 @@ func BuildFloatingTodoCardLive(a *state.App, h *Host, view *state.SessionView, c
 				s.Right(func() s.Length { return s.Px(curRight.Get()) }),
 				s.Width(func() s.Length { return s.Px(curW.Get()) }),
 			).Children(func() {
-				buildTodoCardShell(a, h.orEmpty(), view, mst, nil, true, true, func() float32 { return snapMemo.Get().ListMaxH })
+				buildTodoCardShell(a, h.orEmpty(), view, mst, nil, nil, true, true, func() float32 { return snapMemo.Get().ListMaxH })
 			})
 		})
 	})
@@ -104,223 +101,6 @@ func BuildFloatingTodoCardLive(a *state.App, h *Host, view *state.SessionView, c
 
 func BuildDockedTodoCard(a *state.App, h *Host, view *state.SessionView, stageHeight float32) {
 	BuildDockedTodoCardLive(a, h, view, func() float32 { return stageHeight }, func() bool { return true })
-}
-
-// BuildDockedTodoCardForPane 在宽屏右侧独立栏（概览卡正下方）常驻挂载跨会话复用的计划卡片槽：
-// - 随上方概览卡 180ms 弹簧高度自然协同上下移位；
-// - 同有计划会话间切换外框稳定不卸载，仅内部 agentplan.Card 响应式刷新快照；
-// - 跨会话无→有新现播放 160ms 轻浮显影（Opacity 0→1 + Y:+6px→0，零 Scale）；
-// - 跨会话有→无切无立即 IgnoreInput(true) 并播放 90ms 原地净淡出（Opacity 1→0）后卸载不占位。
-func BuildDockedTodoCardForPane(
-	a *state.App,
-	h *Host,
-	cp *state.ChatPane,
-	readView func() *state.SessionView,
-	stageHeightFn func() float32,
-	envOpenFn func() bool,
-) {
-	if a == nil || readView == nil {
-		return
-	}
-	c := ui.Current()
-	pal := theme.Reader()
-	readRed := reducedReader(a, pal, false)
-	readMsgs := localeMsgsReader(c, locales.Messages{})
-	a.AgentRuntime.Workflow.EnsureInit()
-	plans := a.AgentRuntime.Workflow.Plans
-	envState := a.EnvCardStateFor(cp)
-
-	type rightPlanState struct {
-		sv      *state.SessionView
-		sid     string
-		planKey string
-		visible bool
-	}
-	stateMemo := ui.NewMemo(func() rightPlanState {
-		watchAppDomains(a, kit.DomainSettings, kit.DomainChat, kit.DomainOverlays, kit.DomainLayout)
-		sv := readView()
-		if sv == nil {
-			return rightPlanState{}
-		}
-		sid := sv.UiKey()
-		pk := planSessionKey(sv, "")
-		_ = plans.SessionSignal(pk).Get()
-		return rightPlanState{
-			sv:      sv,
-			sid:     sid,
-			planKey: pk,
-			visible: (envState == nil || !envState.IsComposerPlanAlive()) && HasRightDockedPlan(a, sv, ""),
-		}
-	})
-
-	enterSpec := ui.Animation{Duration: rightPlanEnterDur, Ease: anim.EasePlumeOut, NonMotion: true}
-	fadeOutEase := ui.Easing(func(t float32) float32 { return t * t })
-	exitSpec := ui.Animation{Duration: rightPlanFadeOutDur, Ease: fadeOutEase, NonMotion: true}
-
-	initSt := ui.Untrack(stateMemo.Get)
-	initAlpha := float32(0)
-	if initSt.visible {
-		initAlpha = 1
-	}
-	alphaAnim := ui.NewAnimated(initAlpha, enterSpec)
-	offsetYAnim := ui.NewAnimated(float32(0), enterSpec)
-
-	firstVisWatch := true
-	ui.Watch(func() bool { return stateMemo.Get().visible }, func(nowVis, wasVis bool) {
-		if firstVisWatch {
-			firstVisWatch = false
-			return
-		}
-		if nowVis {
-			if !wasVis {
-				if ui.Untrack(readRed) {
-					alphaAnim.Jump(1)
-					offsetYAnim.Jump(0)
-				} else {
-					alphaAnim.Jump(0)
-					offsetYAnim.Jump(rightPlanEnterOffsetY)
-					alphaAnim.Animate(1, enterSpec)
-					offsetYAnim.Animate(0, enterSpec)
-				}
-			}
-			return
-		}
-		if ui.Untrack(readRed) {
-			alphaAnim.Jump(0)
-			offsetYAnim.Jump(0)
-			return
-		}
-		offsetYAnim.Jump(0)
-		alphaAnim.Animate(0, exitSpec)
-	})
-
-	mountedMemo := ui.NewMemo(func() bool {
-		return stateMemo.Get().visible || alphaAnim.Get() > 0.005
-	})
-
-	var lastActiveSnap agentplan.Snapshot
-	hasLastActiveSnap := false
-	if envState != nil {
-		firstRightMount := true
-		ui.Watch(mountedMemo.Get, func(on, _ bool) {
-			if firstRightMount {
-				firstRightMount = false
-				if on {
-					c.Post(func() { envState.SetRightPlanAlive(ui.Untrack(mountedMemo.Get)) })
-				}
-				return
-			}
-			envState.SetRightPlanAlive(on)
-			if !on {
-				envState.RightPlanHeight = 0
-			}
-		})
-		ui.OnCleanup(func() {
-			envState.SetRightPlanAlive(false)
-			envState.RightPlanHeight = 0
-		})
-	}
-
-	listMaxH := func() float32 {
-		sh := float32(0)
-		if stageHeightFn != nil {
-			sh = stageHeightFn()
-		}
-		frac := statewf.TodoCardListVHFraction
-		if envOpenFn != nil && !envOpenFn() {
-			frac = 0.56
-		}
-		return statewf.ClampTodoListMaxH(sh, sh*frac-statewf.TodoCardChromeHeight)
-	}
-
-	ui.Show(mountedMemo, func() {
-		slot := ui.Box().Key("todo-dock-slot").Style(
-			s.Width(s.Fill), s.Shrink(0),
-			ui.LiveOpacity(alphaAnim),
-			ui.LivePose(func() s.Transform {
-				if y := offsetYAnim.Get(); y > 0.05 || y < -0.05 {
-					return s.Transform{Y: y}
-				}
-				return s.Transform{}
-			}),
-		).IgnoreInput(func() bool { return !stateMemo.Get().visible })
-		if cp != nil {
-			slot.Ref(&cp.RightPlanHandle)
-		}
-		slotSize := slot.Size()
-		ui.Watch(slotSize.Get, func(sz, _ ui.Size) {
-			if envState != nil {
-				envState.RightPlanHeight = sz.Height
-			}
-		})
-		ui.OnCleanup(func() {
-			if envState != nil {
-				envState.RightPlanHeight = 0
-			}
-		})
-
-		slot.Children(func() {
-			curInit := ui.Untrack(stateMemo.Get)
-			initialOpen, exists := a.AgentRuntime.Workflow.TodoOpen[curInit.sid]
-			if !exists {
-				initialOpen = true
-			}
-			openSig := ui.NewSignal(initialOpen)
-			scrollSt := ui.NewScrollState()
-			firstSIDWatch := true
-			ui.Watch(func() string { return stateMemo.Get().sid }, func(nextSID, _ string) {
-				if firstSIDWatch {
-					firstSIDWatch = false
-					return
-				}
-				if nextSID == "" {
-					return
-				}
-				nextOpen, ok := a.AgentRuntime.Workflow.TodoOpen[nextSID]
-				if !ok {
-					nextOpen = true
-				}
-				openSig.Set(nextOpen)
-				scrollSt.ScrollTo(0, 0)
-			})
-			readCur := func() (*state.SessionView, string, string) {
-				st := ui.Untrack(stateMemo.Get)
-				return st.sv, st.sid, st.planKey
-			}
-			readModel := func() (string, string) {
-				sv, _, pk := readCur()
-				if st := plans.Get(pk); st != nil && st.Plan != nil && strings.TrimSpace(st.Plan.ModelName) != "" {
-					return st.Plan.ProviderID, st.Plan.ModelName
-				}
-				tl := ExtractSessionTodoTimelineCached(a, sv)
-				return tl.ModelID, tl.ModelName
-			}
-			agentplan.Card(agentplan.Options{
-				Key:         "todo-dock-card",
-				Floating:    true,
-				Open:        openSig,
-				ScrollState: scrollSt,
-				Labels:      func() agentplan.Labels { return buildAgentPlanLabels(readMsgs()) },
-				Hooks:       buildAgentPlanHooks("dock", readModel, readRed),
-				Snapshot: func() agentplan.Snapshot {
-					st := stateMemo.Get()
-					if !st.visible && hasLastActiveSnap {
-						return lastActiveSnap
-					}
-					if st.sv == nil {
-						return lastActiveSnap
-					}
-					sn := buildAgentPlanSnapshot(a, st.sv, ExtractSessionTodoTimelineCached(a, st.sv), resolveTodoStepState(st.sv), listMaxH(), true, readMsgs())
-					if sn.Status != agentplan.StatusCompleted {
-						lastActiveSnap = sn
-						hasLastActiveSnap = true
-					}
-					return sn
-				},
-				Callbacks: buildDynamicUnifiedPlanCallbacks(a, h.orEmpty(), readCur),
-			})
-		})
-	})
 }
 
 // BuildDockedTodoCardLive 在宽屏右侧独立栏（环境卡片正下方）渲染执行/暂停态统一计划或旧待办清单，
@@ -410,8 +190,8 @@ func buildTodoSlot(
 	a *state.App, h *Host, view *state.SessionView, mst *todoCardMotionState,
 	slotKey string, floating, compactHint, unified bool, allowed func() bool, listMaxH func() float32,
 ) {
-	pal, renderPane := theme.Reader(), a.CurrentWindow().RenderPane
-	readRed := reducedReader(a, pal, false)
+	c, pal, renderPane := ui.Current(), theme.Reader(), a.CurrentWindow().RenderPane
+	readRed, readMsgs := reducedReader(a, pal, false), localeMsgsReader(c, locales.Messages{})
 	readPaneSID := func() string {
 		if renderPane != nil {
 			if renderPane.SessionID != "" {
@@ -438,10 +218,10 @@ func buildTodoSlot(
 		return readPaneSID() != initPaneSID
 	}
 	a.AgentRuntime.Workflow.EnsureInit()
-	planSig := a.AgentRuntime.Workflow.Plans.SessionSignal(planSessionKey(view, ""))
+	plans := a.AgentRuntime.Workflow.Plans
 	visibleMemo := ui.NewMemo(func() bool {
 		watchAppDomains(a, kit.DomainSettings, kit.DomainChat)
-		_ = planSig.Get()
+		_ = plans.SessionSignal(planSessionKey(view, "")).Get()
 		if unified {
 			_ = a.Signals.Watch(kit.DomainOverlays)
 		}
@@ -460,13 +240,16 @@ func buildTodoSlot(
 		return true
 	})
 
-	exitSpec := ui.Animation{Duration: theme.CardEnterDuration, Ease: anim.EasePlumeOut, NonMotion: true}
+	exitSpec := todoSlotExitAnimation()
+	hold := newTodoDoneHold()
+	ui.OnCleanup(hold.stop)
 	initVis := float32(0)
 	if ui.Untrack(visibleMemo.Get) {
 		initVis = 1
 	}
 	exitProg := ui.NewAnimated(initVis, exitSpec)
-	isComposerSlot, envState := slotKey == "todo-composer-dock-slot", a.EnvCardStateFor(renderPane)
+	isComposerSlot, isTranscriptSlot := slotKey == "todo-composer-dock-slot", slotKey == "todo-transcript-slot"
+	envState := a.EnvCardStateFor(renderPane)
 	firstVis := true
 	ui.Watch(visibleMemo.Get, func(nowVis, _ bool) {
 		if firstVis {
@@ -474,6 +257,8 @@ func buildTodoSlot(
 			return
 		}
 		if nowVis {
+			hold.stop()
+			hold.clearSnap()
 			if isComposerSlot && !sessionSwitched() && !ui.Untrack(readRed) && renderPane != nil {
 				if ho := renderPane.EnsurePanelHandover().Peek(); ho.Active && ho.PanelOpen {
 					exitProg.Animate(1, ui.Animation{Duration: 160 * time.Millisecond, Ease: anim.EasePlumeOut, NonMotion: true})
@@ -483,62 +268,103 @@ func buildTodoSlot(
 			exitProg.Jump(1)
 			return
 		}
-		if isComposerSlot && !sessionSwitched() && !ui.Untrack(readRed) && envState != nil && envState.RightPlanDocked && renderPane != nil {
+		// 同会话离开活跃态时先刷新时间线缓存，确保最后一步 doneAt 与 DurationSec 落入 TodoCache。
+		var tl statewf.TodoTimelineSnap
+		switched := sessionSwitched()
+		if !switched && view != nil {
+			tl = ExtractSessionTodoTimelineCached(a, view)
+		}
+		if isComposerSlot && !switched && !ui.Untrack(readRed) && envState != nil && envState.RightPlanDocked && renderPane != nil {
 			if ho := renderPane.EnsurePanelHandover().Peek(); ho.Active && ho.CurPanelW > 0.5 {
+				hold.stop()
+				hold.clearSnap()
 				exitProg.Animate(0, ui.Animation{Duration: 120 * time.Millisecond, Ease: anim.EasePlumeOut, NonMotion: true})
 				return
 			}
 		}
-		if sessionSwitched() || readRed() || ui.Untrack(func() bool { return HasVisiblePlanCard(a, view, "") || HasOpenSessionTodos(a, view) }) {
+		if switched || ui.Untrack(readRed) || ui.Untrack(func() bool { return HasVisiblePlanCard(a, view, "") || HasOpenSessionTodos(a, view) }) {
+			hold.stop()
+			hold.clearSnap()
 			exitProg.Jump(0)
 			return
 		}
-		exitProg.Animate(0, exitSpec)
+		doneSnap := ui.Untrack(func() agentplan.Snapshot {
+			maxH := float32(0)
+			if listMaxH != nil {
+				maxH = listMaxH()
+			}
+			return buildAgentPlanSnapshot(a, view, tl, resolveTodoStepState(view), maxH, compactHint, readMsgs())
+		})
+		exitProg.Jump(1)
+		hold.start(c, doneSnap, func() {
+			if sessionSwitched() || ui.Untrack(readRed) {
+				exitProg.Jump(0)
+				return
+			}
+			exitProg.Animate(0, exitSpec)
+		})
 	})
 	mountedMemo := ui.NewMemo(func() bool {
 		watchAppDomains(a, kit.DomainChat)
-		return !sessionSwitched() && (visibleMemo.Get() || exitProg.Get() > 0.005)
+		return !sessionSwitched() && (visibleMemo.Get() || hold.holding.Get() || exitProg.Get() > 0.005)
 	})
-	if isComposerSlot && envState != nil {
-		firstCompMount := true
+	watchMount := func(set func(bool)) {
+		first := true
 		ui.Watch(mountedMemo.Get, func(on, _ bool) {
-			if firstCompMount {
-				firstCompMount = false
-				if on {
-					if c := ui.Current(); c != nil {
-						c.Post(func() { envState.SetComposerPlanAlive(ui.Untrack(mountedMemo.Get)) })
-					}
+			if !on {
+				hold.stop()
+			}
+			if first {
+				first = false
+				if on && c != nil {
+					c.Post(func() { set(ui.Untrack(mountedMemo.Get)) })
 				}
 				return
 			}
-			envState.SetComposerPlanAlive(on)
+			set(on)
 		})
-		ui.OnCleanup(func() { envState.SetComposerPlanAlive(false) })
+		ui.OnCleanup(func() { set(false) })
+	}
+	if isComposerSlot && envState != nil {
+		watchMount(envState.SetComposerPlanAlive)
+	} else if isTranscriptSlot && view != nil {
+		uk := view.UiKey()
+		watchMount(func(on bool) { a.AgentRuntime.Workflow.SetTranscriptPlanAlive(uk, on) })
+	} else {
+		watchMount(func(bool) {})
 	}
 	ui.Show(mountedMemo, func() {
-		clip := ui.Box().Key(slotKey).Style(s.Width(s.Fill), s.Shrink(0))
+		clip := ui.Box().Key(slotKey).Style(
+			s.Width(s.Fill), s.Shrink(0),
+			ui.LiveOpacity(func() float32 { return todoExitOpacity(exitProg.Get()) }),
+			ui.LivePose(func() s.Transform { return s.Transform{Y: todoExitOffsetY(exitProg.Get())} }),
+		)
 		var innerSize ui.Reader[ui.Size]
+		var lastInnerH float32
 		clip.Children(func() {
 			inner := ui.Box().Key(slotKey+"-inner").Style(
 				s.Width(s.Fill), s.Shrink(0),
-				s.When(func() bool { return exitProg.Get() < 0.998 },
+				s.When(func() bool { return exitProg.Get() < todoExitFadeFloor },
 					s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
 				),
 			).IgnoreInput(func() bool { return !visibleMemo.Get() })
 			innerSize = inner.Size()
 			inner.Children(func() {
-				buildTodoCardShell(a, h.orEmpty(), view, mst, visibleMemo, floating, compactHint, listMaxH)
+				buildTodoCardShell(a, h.orEmpty(), view, mst, visibleMemo, hold, floating, compactHint, listMaxH)
 			})
 		})
 		clip.Style(s.Dynamic(func() s.Attr {
 			g := exitProg.Get()
-			if g >= 0.998 {
+			if g >= todoExitFadeFloor {
+				if h := innerSize.Peek().Height; h > 0 {
+					lastInnerH = h
+				}
 				return s.Attr{}
 			}
+			baseH := max(innerSize.Get().Height, lastInnerH)
 			return s.Of(
 				s.Overflow(s.ClipY),
-				s.Height(max(float32(0), g*innerSize.Get().Height)),
-				s.Opacity(min(float32(1), g*1.25)),
+				s.Height(max(float32(0), todoExitHeightFrac(g)*baseH)),
 			)
 		}))
 	})
@@ -552,26 +378,20 @@ func shouldDefaultOpenPlan(a *state.App, view *state.SessionView, planKey string
 // buildTodoCardShell 挂载常驻 agentplan.Card，内部响应 Runtime.Plans 与会话信号局部增量更新，彻底消除整卡销毁重建。
 func buildTodoCardShell(
 	a *state.App, h *Host, view *state.SessionView, mst *todoCardMotionState,
-	visibleMemo *ui.Memo[bool], floating, compactHint bool, listMaxHFn func() float32,
+	visibleMemo *ui.Memo[bool], hold *todoDoneHold, floating, compactHint bool, listMaxHFn func() float32,
 ) {
 	if view == nil {
 		return
 	}
-	c := ui.Current()
-	pal := theme.Reader()
-	sid := view.UiKey()
-	planKey := planSessionKey(view, "")
-	readRed := reducedReader(a, pal, false)
-	readMsgs := localeMsgsReader(c, locales.Messages{})
+	c, pal, sid := ui.Current(), theme.Reader(), view.UiKey()
+	readRed, readMsgs := reducedReader(a, pal, false), localeMsgsReader(c, locales.Messages{})
 	a.AgentRuntime.Workflow.EnsureInit()
 	plans := a.AgentRuntime.Workflow.Plans
-	planSig := plans.SessionSignal(planKey)
 	initialOpen, exists := a.AgentRuntime.Workflow.TodoOpen[sid]
 	if !exists {
 		initialOpen = true
 	}
-	openSig := ui.NewSignal(initialOpen)
-	scrollSt := ui.NewScrollState()
+	openSig, scrollSt := ui.NewSignal(initialOpen), ui.NewScrollState()
 	firstOpenWatch := true
 	ui.Watch(openSig.Get, func(nowOpen, wasOpen bool) {
 		if firstOpenWatch {
@@ -584,8 +404,9 @@ func buildTodoCardShell(
 	})
 	firstDraftWatch := true
 	ui.Watch(func() bool {
-		_, _ = a.Signals.Watch(kit.DomainOverlays), planSig.Get()
-		return shouldDefaultOpenPlan(a, view, planKey)
+		pk := planSessionKey(view, "")
+		_, _ = a.Signals.Watch(kit.DomainOverlays), plans.SessionSignal(pk).Get()
+		return shouldDefaultOpenPlan(a, view, pk)
 	}, func(nowOpen, wasOpen bool) {
 		if firstDraftWatch {
 			firstDraftWatch = false
@@ -598,7 +419,7 @@ func buildTodoCardShell(
 		}
 	})
 	readModel := func() (string, string) {
-		if st := plans.Get(planKey); st != nil && st.Plan != nil && strings.TrimSpace(st.Plan.ModelName) != "" {
+		if st := plans.Get(planSessionKey(view, "")); st != nil && st.Plan != nil && strings.TrimSpace(st.Plan.ModelName) != "" {
 			return st.Plan.ProviderID, st.Plan.ModelName
 		}
 		tl := ExtractSessionTodoTimelineCached(a, view)
@@ -607,30 +428,42 @@ func buildTodoCardShell(
 	var lastActiveSnap agentplan.Snapshot
 	hasLastActiveSnap := false
 	card := agentplan.Card(agentplan.Options{
-		Key:         "todo-card-" + sid,
-		Floating:    floating,
-		Open:        openSig,
-		ScrollState: scrollSt,
-		Labels:      func() agentplan.Labels { return buildAgentPlanLabels(readMsgs()) },
-		Hooks:       buildAgentPlanHooks(sid, readModel, readRed),
+		Key:           "todo-card-" + sid,
+		Floating:      floating,
+		HoldCompleted: hold != nil,
+		Open:          openSig,
+		ScrollState:   scrollSt,
+		Labels:        func() agentplan.Labels { return buildAgentPlanLabels(readMsgs()) },
+		Hooks:         buildAgentPlanHooks(sid, readModel, readRed),
+		HideFooterActions: func() bool {
+			return a.AgentRuntime.Workflow.IsPlanPanelDraftOpen(planSessionKey(view, ""))
+		},
 		Snapshot: func() agentplan.Snapshot {
 			watchAppDomains(a, kit.DomainChat, kit.DomainOverlays)
-			_ = planSig.Get()
-			if visibleMemo != nil && !visibleMemo.Get() && hasLastActiveSnap {
-				return lastActiveSnap
+			_ = plans.SessionSignal(planSessionKey(view, "")).Get()
+			if hold != nil {
+				_ = hold.rev.Get()
+			}
+			if visibleMemo != nil && !visibleMemo.Get() {
+				if hold != nil && hold.hasSnap {
+					return hold.snap
+				}
+				if hasLastActiveSnap {
+					return lastActiveSnap
+				}
 			}
 			maxH := float32(0)
 			if listMaxHFn != nil {
 				maxH = listMaxHFn()
 			}
 			sn := buildAgentPlanSnapshot(a, view, ExtractSessionTodoTimelineCached(a, view), resolveTodoStepState(view), maxH, compactHint, readMsgs())
-			if sn.Status != agentplan.StatusCompleted {
-				lastActiveSnap = sn
-				hasLastActiveSnap = true
-			}
+			lastActiveSnap = sn
+			hasLastActiveSnap = true
 			return sn
 		},
-		Callbacks: buildUnifiedPlanCallbacks(a, h, view, sid, planKey),
+		Callbacks: buildDynamicUnifiedPlanCallbacks(a, h, func() (*state.SessionView, string, string) {
+			return view, sid, planSessionKey(view, "")
+		}),
 	})
 	attachTodoEnterEffect(card, mst, ui.Untrack(readRed))
 }

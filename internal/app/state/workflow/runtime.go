@@ -4,6 +4,8 @@ package workflow
 import (
 	"strings"
 
+	"github.com/egoist/mygo/ui"
+
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/filechanges"
@@ -92,6 +94,10 @@ type Runtime struct {
 	ChoicePicking      map[string]ChoicePickState         // cardKey -> 点击后的即时已选过渡态与 1000ms 结算计时
 	ChoiceError        map[string]string                  // cardKey -> 发送失败恢复提示
 	WorkspaceDirty     *workspace.WorkspaceDirtyTracker   // 规范化 CWD 维度的撤回/切分支脏路径追踪器（主线程无锁）
+
+	transcriptPlanAlive map[string]*ui.Signal[bool] // view.UiKey() -> 对话流嵌入计划卡是否处于挂载/完成停留/退场中
+	planPanelDraftCount map[string]int              // sessionID -> 右侧计划面板当前可见 Draft 操作栏引用计数
+	planPanelDraftSig   map[string]*ui.Signal[bool] // sessionID -> 右侧计划面板是否正在展示同会话 Draft 操作栏
 }
 
 // EnsureInit 幂等初始化内部全部 map 与缓存。
@@ -132,6 +138,106 @@ func (r *Runtime) EnsureInit() {
 	if r.WorkspaceDirty == nil {
 		r.WorkspaceDirty = workspace.NewWorkspaceDirtyTracker()
 	}
+	if r.transcriptPlanAlive == nil {
+		r.transcriptPlanAlive = map[string]*ui.Signal[bool]{}
+	}
+	if r.planPanelDraftCount == nil {
+		r.planPanelDraftCount = map[string]int{}
+	}
+	if r.planPanelDraftSig == nil {
+		r.planPanelDraftSig = map[string]*ui.Signal[bool]{}
+	}
+}
+
+// IsTranscriptPlanAlive 响应式报告指定会话嵌入对话流的计划卡是否仍处于挂载、完成停留或退场动画中。
+func (r *Runtime) IsTranscriptPlanAlive(key string) bool {
+	key = strings.TrimSpace(key)
+	if r == nil || key == "" {
+		return false
+	}
+	if r.transcriptPlanAlive == nil {
+		r.transcriptPlanAlive = map[string]*ui.Signal[bool]{}
+	}
+	sig, ok := r.transcriptPlanAlive[key]
+	if !ok {
+		sig = ui.NewSignal(false)
+		r.transcriptPlanAlive[key] = sig
+	}
+	return sig.Get()
+}
+
+// SetTranscriptPlanAlive 更新指定会话嵌入对话流计划卡的存活态，供对话流列表延迟卸载直至完成退场结束。
+func (r *Runtime) SetTranscriptPlanAlive(key string, alive bool) {
+	key = strings.TrimSpace(key)
+	if r == nil || key == "" {
+		return
+	}
+	if r.transcriptPlanAlive == nil {
+		r.transcriptPlanAlive = map[string]*ui.Signal[bool]{}
+	}
+	sig, ok := r.transcriptPlanAlive[key]
+	if !ok {
+		if !alive {
+			return
+		}
+		r.transcriptPlanAlive[key] = ui.NewSignal(true)
+		return
+	}
+	if sig.Peek() != alive {
+		sig.Set(alive)
+	}
+}
+
+// IsPlanPanelDraftOpen 响应式报告右侧计划面板是否正在展示指定会话的 Draft 操作栏（用于收起左侧重复按钮）。
+func (r *Runtime) IsPlanPanelDraftOpen(sid string) bool {
+	sid = strings.TrimSpace(sid)
+	if r == nil || sid == "" {
+		return false
+	}
+	if r.planPanelDraftSig == nil {
+		r.planPanelDraftSig = map[string]*ui.Signal[bool]{}
+	}
+	sig, ok := r.planPanelDraftSig[sid]
+	if !ok {
+		sig = ui.NewSignal(r.planPanelDraftCount[sid] > 0)
+		r.planPanelDraftSig[sid] = sig
+	}
+	return sig.Get()
+}
+
+// AddPlanPanelDraftOpen 增减指定会话右侧计划面板 Draft 操作栏的挂载引用计数，防止步骤切换或并发卸载误清状态。
+func (r *Runtime) AddPlanPanelDraftOpen(sid string, delta int) {
+	sid = strings.TrimSpace(sid)
+	if r == nil || sid == "" || delta == 0 {
+		return
+	}
+	if r.planPanelDraftCount == nil {
+		r.planPanelDraftCount = map[string]int{}
+	}
+	next := max(0, r.planPanelDraftCount[sid]+delta)
+	if next == 0 {
+		delete(r.planPanelDraftCount, sid)
+	} else {
+		r.planPanelDraftCount[sid] = next
+	}
+	open := next > 0
+	if r.planPanelDraftSig == nil {
+		if !open {
+			return
+		}
+		r.planPanelDraftSig = map[string]*ui.Signal[bool]{}
+	}
+	sig, ok := r.planPanelDraftSig[sid]
+	if !ok {
+		if !open {
+			return
+		}
+		r.planPanelDraftSig[sid] = ui.NewSignal(true)
+		return
+	}
+	if sig.Peek() != open {
+		sig.Set(open)
+	}
 }
 
 // PrimeChoicePickLabel 在 UI 点击选项前预填展示标签（StartedAt 保持 0），待发送校验通过后由 turnhost 激活瞬时已选态。
@@ -160,11 +266,15 @@ func (r *Runtime) CleanupSession(sessionID, uiKey string) {
 		delete(r.TodoOpen, uiKey)
 		delete(r.TodoCache, uiKey)
 		delete(r.ApprovedPlansCache, uiKey)
+		delete(r.transcriptPlanAlive, uiKey)
 	}
 	if sessionID != "" {
 		delete(r.TodoOpen, sessionID)
 		delete(r.TodoCache, sessionID)
 		delete(r.ApprovedPlansCache, sessionID)
+		delete(r.transcriptPlanAlive, sessionID)
+		delete(r.planPanelDraftCount, sessionID)
+		delete(r.planPanelDraftSig, sessionID)
 		delete(r.PlanModeBySess, sessionID)
 		delete(r.PlanModeRev, sessionID)
 		delete(r.ChoiceDismissed, sessionID)

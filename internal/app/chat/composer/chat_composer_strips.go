@@ -2,6 +2,8 @@
 package composer
 
 import (
+	"cmp"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -14,7 +16,6 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
-	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/primitive"
@@ -280,7 +281,7 @@ func (a *view) openSentAttachmentTargetFor(sid string, target kit.SentAttachment
 	if target.Path == "" || !a.checkSentPathExists(m, target.Label, target.Name, target.Path) {
 		return
 	}
-	if c.Modifiers()&(ui.Cmd|ui.Ctrl) == 0 && a.isPathInWorkspaceFor(sid, target.Path) && a.host.OpenFilePreview != nil {
+	if c.Modifiers()&(ui.Cmd|ui.Ctrl) == 0 && (a.isPathInWorkspaceFor(sid, target.Path) || kit.IsPreviewVideoExt(filepath.Ext(target.Path))) && a.host.OpenFilePreview != nil {
 		a.host.OpenFilePreview(target.Path)
 		return
 	}
@@ -299,7 +300,8 @@ func (a *view) buildSentAttachmentContextMenu(target kit.SentAttachment, onPrevi
 	c := ui.Current()
 	m := locales.In(ui.Untrack(c.Locale))
 	onDisk, canCopyImg := strings.TrimSpace(target.Path) != "", target.IsImage && strings.TrimSpace(target.MediaPath) != ""
-	canPreview, canCopy := target.IsImage && onPreviewImage != nil, canCopyImg || onDisk
+	canPreviewVideo := !target.IsImage && !target.IsFolder && onDisk && kit.IsPreviewVideoExt(filepath.Ext(target.Path)) && a.host.OpenFilePreview != nil
+	canPreview, canCopy := (target.IsImage && onPreviewImage != nil) || canPreviewVideo, canCopyImg || onDisk
 	copyPath := func() {
 		c.WriteClipboard(target.Path)
 		a.app.PushToast(ui.Toast{Title: ui.Untrack(locales.MdContextCopiedPathToast), Type: "success"})
@@ -322,7 +324,11 @@ func (a *view) buildSentAttachmentContextMenu(target kit.SentAttachment, onPrevi
 	hasTop := false
 	if canPreview {
 		hasTop = true
-		menu.Item(ui.Untrack(locales.ChatAttachmentMenuPreview)).OnClick(onPreviewImage)
+		onPreview := onPreviewImage
+		if canPreviewVideo {
+			onPreview = func() { a.openVideoPreview(m, target) }
+		}
+		menu.Item(ui.Untrack(locales.ChatAttachmentMenuPreview)).OnClick(onPreview)
 	}
 	if onDisk {
 		hasTop = true
@@ -431,6 +437,11 @@ func (a *view) applyPendingDraftAndQuotes(loc string, pc paneComposer, cardW flo
 		pc.draft.PendingFocusEnd = false
 	}
 }
+func (a *view) openVideoPreview(m locales.Messages, target kit.SentAttachment) {
+	if a.checkSentPathExists(m, target.Label, target.Name, target.Path) {
+		a.host.OpenFilePreview(target.Path)
+	}
+}
 func (a *view) openSentAttachmentExternal(m locales.Messages, target kit.SentAttachment) {
 	if !a.checkSentPathExists(m, target.Label, target.Name, target.Path) {
 		return
@@ -444,83 +455,6 @@ func (a *view) openSentAttachmentExternal(m locales.Messages, target kit.SentAtt
 		}
 	}
 	a.app.OpenLocalPath(target.Path)
-}
-
-const bgQueueDeliveredHeader = "[Background delivery — automated notification from a finished background task or subagent, not a direct user message.]"
-
-// IsHumanQueueItem 判断排队项是否为面向用户展示与操作的人类手动排队消息：
-// 严格排除后台任务、子会话、插件代管、结构化回报与原始内部协议 XML，杜绝其进入人类「排队消息」卡片。
-func IsHumanQueueItem(it session.QueueItem) bool {
-	orig := strings.ToLower(strings.TrimSpace(it.Origin))
-	if orig != "" && orig != "user" {
-		return false
-	}
-	if it.Delivery != nil || strings.TrimSpace(it.ChildID) != "" || strings.TrimSpace(it.FromPlugin) != "" {
-		return false
-	}
-	trimmed := strings.TrimSpace(it.Text)
-	if strings.HasPrefix(trimmed, "<background_job ") ||
-		strings.HasPrefix(trimmed, "<background_monitor ") ||
-		strings.HasPrefix(trimmed, "<scheduled_wakeup ") ||
-		strings.HasPrefix(trimmed, bgQueueDeliveredHeader) {
-		return false
-	}
-	return true
-}
-
-func hasHumanQueueItems(items []session.QueueItem) bool {
-	return slices.ContainsFunc(items, IsHumanQueueItem)
-}
-
-func humanQueueItems(items []session.QueueItem) []session.QueueItem {
-	var out []session.QueueItem
-	for _, it := range items {
-		if IsHumanQueueItem(it) {
-			out = append(out, it)
-		}
-	}
-	return out
-}
-
-func humanQueueIDs(items []session.QueueItem) []string {
-	var ids []string
-	for _, it := range items {
-		if IsHumanQueueItem(it) {
-			ids = append(ids, it.ID)
-		}
-	}
-	return ids
-}
-
-func countSteeredQueueItems(items []session.QueueItem) (n int) {
-	for _, it := range items {
-		if it.Steered {
-			n++
-		}
-	}
-	return n
-}
-
-func queueHasDragTarget(view *state.SessionView) bool {
-	return slices.ContainsFunc(view.Queue, func(it session.QueueItem) bool {
-		return IsHumanQueueItem(it) && it.ID == view.QueueDragID && !it.Steered
-	})
-}
-
-func resolveHumanMoveDelta(items []session.QueueItem, fromHumanIdx, toHumanIdx int) int {
-	if fromHumanIdx == toHumanIdx || fromHumanIdx < 0 || toHumanIdx < 0 {
-		return 0
-	}
-	rawIndices := make([]int, 0, len(items))
-	for i, it := range items {
-		if IsHumanQueueItem(it) {
-			rawIndices = append(rawIndices, i)
-		}
-	}
-	if fromHumanIdx >= len(rawIndices) || toHumanIdx >= len(rawIndices) {
-		return toHumanIdx - fromHumanIdx
-	}
-	return rawIndices[toHumanIdx] - rawIndices[fromHumanIdx]
 }
 
 // buildSessionQueueSlotFor 为单一会话提供受控排队条入退场宿主：
@@ -593,7 +527,8 @@ func (a *view) hasDockedPlanForPane(cp *pane.ChatPane, sv *state.SessionView) bo
 	win := a.app.CurrentWindow()
 	prev := win.RenderPane
 	win.RenderPane = cp
-	ok := cards.HasDockedComposerPlan(a.app, sv, sv.UiKey())
+	// 新建草稿落盘后 sv.UiKey() 仍保留 draft-0x...，优先按 sv.Id 对齐 UnifiedPlanManager。
+	ok := cards.HasDockedComposerPlan(a.app, sv, cmp.Or(strings.TrimSpace(sv.Id), sv.UiKey()))
 	win.RenderPane = prev
 	return ok
 }
@@ -613,25 +548,20 @@ func (a *view) composerAuxFlags(
 	if centered {
 		return false, false, queue
 	}
+	rightBusy, planKey := false, cmp.Or(strings.TrimSpace(sv.Id), sv.UiKey())
 	if !isChild {
 		handedOff = cards.HasHandedOffStripForSession(a.app, pc.sid())
-		envSt := a.app.EnvCardStateFor(pc.cp)
-		rightDocked := false
-		if envSt != nil {
+		if envSt := a.app.EnvCardStateFor(pc.cp); envSt != nil {
 			_ = envSt.Version()
-			rightDocked = envSt.IsRightPlanDocked()
+			rightBusy = envSt.IsRightPlanDocked() || envSt.IsRightPlanAlive()
 		}
 		a.app.AgentRuntime.Workflow.EnsureInit()
-		_ = a.app.AgentRuntime.Workflow.Plans.SessionSignal(sv.UiKey()).Get()
-		if !rightDocked && (suppressTodo == nil || !suppressTodo()) {
-			win := a.app.CurrentWindow()
-			prev := win.RenderPane
-			win.RenderPane = pc.cp
-			planOrTodo = cards.HasDockedComposerPlan(a.app, sv, sv.UiKey())
-			win.RenderPane = prev
+		_ = a.app.AgentRuntime.Workflow.Plans.SessionSignal(planKey).Get()
+		if !rightBusy && (suppressTodo == nil || !suppressTodo()) {
+			planOrTodo = a.hasDockedPlanForPane(pc.cp, sv)
 		}
 	}
-	if !planOrTodo && (suppressTodo == nil || !suppressTodo()) {
+	if !planOrTodo && !rightBusy && !a.app.Prefs.TodoInTranscript() && (suppressTodo == nil || !suppressTodo()) {
 		planOrTodo = cards.HasOpenSessionTodos(a.app, sv)
 	}
 	return handedOff, planOrTodo, queue

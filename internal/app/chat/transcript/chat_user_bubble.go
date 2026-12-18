@@ -101,8 +101,6 @@ func (a *view) buildUserBubbleFor(
 	cwd, reduced := a.paneCWD(cp, view), ui.Untrack(readRed)
 
 	row := ui.Column().Key(paneScopedKey(cp, fmt.Sprintf("msg-%d", m.Id))).Style(s.Width(s.Fill), s.Align(s.End))
-	rowHovered := ui.NewSignal(false)
-	row.OnHover(rowHovered.Set)
 
 	if !m.InlineEditing {
 		vp := a.app.TranscriptViewportFor(cp, view)
@@ -131,11 +129,6 @@ func (a *view) buildUserBubbleFor(
 				return
 			}
 			messages := ui.Untrack(readMsgs)
-			if m.FromPlugin == "plume.side-chat" {
-				ui.Text(func() string { return readMsgs().ChatFromSideChat() }).Style(s.FontSize(11), s.TextColor(palFaint(pal)))
-			} else if m.FromPlugin != "" {
-				ui.Text(func() string { return readMsgs().StewardRelaySource(m.FromPlugin) }).Style(s.FontSize(11), s.TextColor(palFaint(pal)))
-			}
 			bubble := kit.ResolveSentBubble(m.Text, m.DisplayText, m.Images, m.FileRefs, messages)
 			lbImages := make([]state.LightboxImage, 0, len(m.Images))
 			for _, image := range m.Images {
@@ -145,18 +138,30 @@ func (a *view) buildUserBubbleFor(
 				}
 				lbImages = append(lbImages, state.LightboxImage{Title: name, Path: image.Path, FromBubble: true})
 			}
-			a.buildUserBubbleImagesFor(cp, m, bubble.Files, lbImages, readMsgs, pal)
-			a.buildUserBubbleBodyFor(view, cp, m, bubble, lbImages, cwd, readColW, readMsgs, readRed, pal, chipCopyMap, chipMediaMap)
-			if key.persistErr {
-				ui.Row().Style(s.Padding(4, 4, 0, 0), s.Align(s.Center), s.Gap(4)).Children(func() {
-					ui.Text(func() string { return readMsgs().ChatSteerPersistPendingNote() }).Style(
-						s.FontSize(theme.FontCaption),
-						s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger })),
-					)
+			// 将悬停命中收敛在紧贴气泡与操作条的内层列上，避免左侧空白区触发时间戳闪现，同时保持气泡移向操作条不断开。
+			contentHovered := ui.NewSignal(false)
+			content := ui.Column().Key(paneScopedKey(cp, fmt.Sprintf("msg-hit-%d", m.Id))).Style(
+				s.Align(s.End), s.MaxWidth(s.Percent(100)),
+			).OnHover(contentHovered.Set)
+			content.Children(func() {
+				if m.FromPlugin == "plume.side-chat" {
+					ui.Text(func() string { return readMsgs().ChatFromSideChat() }).Style(s.FontSize(11), s.TextColor(palFaint(pal)))
+				} else if m.FromPlugin != "" {
+					ui.Text(func() string { return readMsgs().StewardRelaySource(m.FromPlugin) }).Style(s.FontSize(11), s.TextColor(palFaint(pal)))
+				}
+				a.buildUserBubbleImagesFor(cp, m, bubble.Files, lbImages, readMsgs, pal)
+				a.buildUserBubbleBodyFor(view, cp, m, bubble, lbImages, cwd, readColW, readMsgs, readRed, pal, chipCopyMap, chipMediaMap)
+				if key.persistErr {
+					ui.Row().Style(s.Padding(4, 4, 0, 0), s.Align(s.Center), s.Gap(4)).Children(func() {
+						ui.Text(func() string { return readMsgs().ChatSteerPersistPendingNote() }).Style(
+							s.FontSize(theme.FontCaption),
+							s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger })),
+						)
+					})
+				}
+				ui.Box().Style(s.Padding(4, 4, 0, 0)).Children(func() {
+					a.buildUserMessageActionsFor(view, cp, m, content, contentHovered.Get, readLastUser, readRunning)
 				})
-			}
-			ui.Box().Style(s.Padding(4, 4, 0, 0)).Children(func() {
-				a.buildUserMessageActionsFor(view, cp, m, row, rowHovered.Get, readLastUser, readRunning)
 			})
 		})
 	})

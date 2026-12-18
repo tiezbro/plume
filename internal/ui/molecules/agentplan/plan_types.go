@@ -133,6 +133,8 @@ type Labels struct {
 	InspectStep        string
 	OpenDetail         string
 	DraftFooterHint    string
+	CollapsePlan       string
+	ExpandPlan         string
 }
 
 // Hooks 提供可插拔微动效与品牌标识插槽，便于上层无缝接入模型彩标与统一 DropdownChevron。
@@ -165,16 +167,18 @@ type Callbacks struct {
 
 // Options 配置 Agent Plan 卡片实例。
 type Options struct {
-	Key          string
-	Floating     bool             // true: p.LineFloat + 浮层投影；false: p.LineSoft 零浮影
-	Open         *ui.Signal[bool] // 外部受控折叠态；nil 时默认展开
-	ScrollState  *ui.ScrollState  // 外部受控滚动态；nil 时内部新建
-	Snapshot     func() Snapshot  // 响应式快照读取器
-	Labels       func() Labels    // 可选本地化文案源（nil 时回退英文默认；语言切换原地刷新零重建）
-	Hooks        Hooks
-	Callbacks    Callbacks
-	DraftMode    bool // 兼容标记：StatusIdle 且 DraftMode=true 时按草案态处理
-	CompactWidth float32
+	Key               string
+	Floating          bool             // true: p.LineFloat + 浮层投影；false: p.LineSoft 零浮影
+	Open              *ui.Signal[bool] // 外部受控折叠态；nil 时默认展开
+	ScrollState       *ui.ScrollState  // 外部受控滚动态；nil 时内部新建
+	Snapshot          func() Snapshot  // 响应式快照读取器
+	Labels            func() Labels    // 可选本地化文案源（nil 时回退英文默认；语言切换原地刷新零重建）
+	Hooks             Hooks
+	Callbacks         Callbacks
+	DraftMode         bool        // 兼容标记：StatusIdle 且 DraftMode=true 时按草案态处理
+	HoldCompleted     bool        // true 时由外层槽位托管 StatusCompleted 停留与退场，避免与内层 springCollapse 双重折叠打架
+	HideFooterActions func() bool // 可选响应式开关：右侧详情面板已展示同会话 Draft 操作栏时收起重复底栏
+	CompactWidth      float32
 }
 
 // labelSource 统一本地化文案读取路径（nil 回退默认英文，非空支持静态闭包与响应式语言绑定）。

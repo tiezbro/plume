@@ -56,6 +56,11 @@ func (a *view) openPlanPanel(sessionID, reqID, title, filePath, md string) {
 		prev.LoadGen++
 		nextGen = prev.LoadGen
 	}
+	if strings.TrimSpace(title) == "" && sid != "" && a.app.AgentRuntime.Workflow.Plans != nil {
+		if pst := a.app.AgentRuntime.Workflow.Plans.Get(sid); pst != nil && pst.Plan != nil {
+			title = strings.TrimSpace(pst.Plan.DisplayGoal())
+		}
+	}
 	st := &TabState{
 		Owner:     owner,
 		Visible:   true,
@@ -201,6 +206,38 @@ func (a *view) buildPlanPane(ref statewf.PanelTabRef) {
 		if markdownDocMode.Peek() && (next.sid != prev.sid || next.stepID != prev.stepID) {
 			markdownDocMode.Set(false)
 		}
+	})
+
+	c := ui.Current()
+	firstTitleSync := true
+	syncTabTitle := func(goal string) {
+		if goal == "" {
+			return
+		}
+		if st := a.host.tabState(tabID); st != nil && strings.TrimSpace(st.Title) != goal {
+			st.Title = goal
+			a.app.Signals.Notify(kit.DomainPanel)
+		}
+	}
+	ui.Watch(func() string {
+		sid := sidMemo.Get()
+		_ = planRev()
+		if plans == nil || sid == "" {
+			return ""
+		}
+		if pst := plans.Get(sid); pst != nil && pst.Plan != nil {
+			return strings.TrimSpace(pst.Plan.DisplayGoal())
+		}
+		return ""
+	}, func(goal, _ string) {
+		if firstTitleSync {
+			firstTitleSync = false
+			if goal != "" && c != nil {
+				c.Post(func() { syncTabTitle(goal) })
+			}
+			return
+		}
+		syncTabTitle(goal)
 	})
 
 	initMD := ""

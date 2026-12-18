@@ -45,7 +45,7 @@ func Card(opts Options) ui.Element {
 	snapMemo := ui.NewMemoFunc(snapFn, snapshotEqual)
 	metricsMemo := ui.NewMemo(func() planMetrics { return computeMetrics(snapMemo.Get()) })
 	isDraftMemo := ui.NewMemo(func() bool { return isDraftSnapshot(snapMemo.Get(), opts.DraftMode) })
-	visibleMemo := ui.NewMemo(func() bool { return snapMemo.Get().Status != StatusCompleted })
+	visibleMemo := ui.NewMemo(func() bool { return opts.HoldCompleted || snapMemo.Get().Status != StatusCompleted })
 	selectedIDFn := func() string { return snapMemo.Get().SelectedStepID }
 
 	// 整卡共享的 Draft(0) ↔ Exec(1) 原地变形动画（220ms EasePlumeOut，驱动顶栏右侧交叉与步骤行 180ms 错峰交叉淡变）。
@@ -243,7 +243,7 @@ func Card(opts Options) ui.Element {
 					})
 					wrap.Style(s.Dynamic(maxHAttr))
 
-					buildPlanFooter(key, pal, snapMemo, metricsMemo, isDraftMemo, compactMemo, ctrl, readReduced, labels, opts.Callbacks)
+					buildPlanFooter(key, pal, snapMemo, metricsMemo, isDraftMemo, compactMemo, ctrl, readReduced, labels, opts.HideFooterActions, opts.Callbacks)
 				})
 			})
 		})
@@ -341,18 +341,18 @@ func buildPlanHeader(
 		})
 
 		// 右侧：Draft 模型名 ↔ Exec 等宽滚数 X/N + 可选「详情 >」+ 折叠旋转箭头按钮。
-		buildPlanHeaderTrailing(key, pal, snapMemo, metricsMemo, isDraftMemo, morphAnim, openSig, readReduced, labels, hooks, cb, onToggle)
+		buildPlanHeaderTrailing(key, pal, snapMemo, metricsMemo, isDraftMemo, compactMemo, morphAnim, openSig, readReduced, labels, hooks, cb, onToggle)
 	})
 }
 
 func buildPlanHeaderTrailing(
 	key string, pal ui.Reader[theme.Palette], snapMemo *ui.Memo[Snapshot],
-	metricsMemo *ui.Memo[planMetrics], isDraftMemo *ui.Memo[bool], morphAnim *ui.Animated,
+	metricsMemo *ui.Memo[planMetrics], isDraftMemo, compactMemo *ui.Memo[bool], morphAnim *ui.Animated,
 	openSig *ui.Signal[bool], readReduced func() bool, labels labelSource, hooks Hooks, cb Callbacks, onToggle func(),
 ) {
 	mutedCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	showModel := ui.NewMemo(func() bool {
-		return snapMemo.Get().ModelName != "" && (isDraftMemo.Get() || morphAnim.Get() < 0.98)
+		return !compactMemo.Get() && snapMemo.Get().ModelName != "" && (isDraftMemo.Get() || morphAnim.Get() < 0.98)
 	})
 	showCount := ui.NewMemo(func() bool {
 		return !isDraftMemo.Get() || morphAnim.Get() > 0.02
@@ -360,39 +360,41 @@ func buildPlanHeaderTrailing(
 	bothVisible := ui.NewMemo(func() bool { return showModel.Get() && showCount.Get() })
 
 	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Shrink(0)).Children(func() {
-		ui.Row().Style(s.MinWidth(28), s.MinHeight(16), s.Align(s.Center), s.Justify(s.End), s.Shrink(0), s.Y(-0.25)).Children(func() {
-			ui.Show(showModel, func() {
-				ui.Text(func() string { return snapMemo.Get().ModelName }).Key(key+"-hd-model").Style(
-					s.FontSize(theme.FontLabel), s.TextColor(mutedCol),
-					s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(150), s.Shrink(0),
-					s.When(bothVisible.Get, s.Position(s.Absolute), s.Right(0)),
-					s.Opacity(func() float32 { return max(float32(0), 1-morphAnim.Get()) }),
-					ui.LivePose(func() s.Transform {
-						k := morphAnim.Get()
-						if k <= 0.001 || k >= 0.999 {
-							return s.Transform{}
-						}
-						return s.Transform{Y: -3 * k}
-					}),
-				)
-			})
+		ui.Show(func() bool { return showModel.Get() || showCount.Get() }, func() {
+			ui.Row().Style(s.MinWidth(28), s.MinHeight(16), s.Align(s.Center), s.Justify(s.End), s.Shrink(0), s.Y(-0.25)).Children(func() {
+				ui.Show(showModel, func() {
+					ui.Text(func() string { return snapMemo.Get().ModelName }).Key(key+"-hd-model").Style(
+						s.FontSize(theme.FontLabel), s.TextColor(mutedCol),
+						s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(180), s.Shrink(0),
+						s.When(bothVisible.Get, s.Position(s.Absolute), s.Right(0)),
+						s.Opacity(func() float32 { return max(float32(0), 1-morphAnim.Get()) }),
+						ui.LivePose(func() s.Transform {
+							k := morphAnim.Get()
+							if k <= 0.001 || k >= 0.999 {
+								return s.Transform{}
+							}
+							return s.Transform{Y: -3 * k}
+						}),
+					)
+				})
 
-			ui.Show(showCount, func() {
-				ui.Text(func() string {
-					m := metricsMemo.Get()
-					return labels.read().ProgressCount(m.done, m.total)
-				}).Key(key+"-hd-count").Style(
-					s.FontSize(theme.FontLabel), s.FontFeatures("tnum"),
-					s.TextColor(mutedCol), s.SingleLine(true), s.Shrink(0),
-					s.Opacity(morphAnim.Get),
-					ui.LivePose(func() s.Transform {
-						k := morphAnim.Get()
-						if k <= 0.001 || k >= 0.999 {
-							return s.Transform{}
-						}
-						return s.Transform{Y: 3 * (1 - k)}
-					}),
-				)
+				ui.Show(showCount, func() {
+					ui.Text(func() string {
+						m := metricsMemo.Get()
+						return labels.read().ProgressCount(m.done, m.total)
+					}).Key(key+"-hd-count").Style(
+						s.FontSize(theme.FontLabel), s.FontFeatures("tnum"),
+						s.TextColor(mutedCol), s.SingleLine(true), s.Shrink(0),
+						s.Opacity(morphAnim.Get),
+						ui.LivePose(func() s.Transform {
+							k := morphAnim.Get()
+							if k <= 0.001 || k >= 0.999 {
+								return s.Transform{}
+							}
+							return s.Transform{Y: 3 * (1 - k)}
+						}),
+					)
+				})
 			})
 		})
 
@@ -443,16 +445,11 @@ func buildPlanHeaderTrailing(
 			Justify:    s.Center,
 			ShrinkZero: true,
 			Label: func() string {
+				l := labels.read()
 				if openSig.Get() {
-					if labels.read().PlanTitle == "计划" {
-						return "收起计划"
-					}
-					return "Collapse plan"
+					return l.CollapsePlan
 				}
-				if labels.read().PlanTitle == "计划" {
-					return "展开计划"
-				}
-				return "Expand plan"
+				return l.ExpandPlan
 			},
 			Expanded: openSig.Get,
 			OnClick:  onToggle,

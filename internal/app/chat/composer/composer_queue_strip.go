@@ -556,3 +556,80 @@ func (a *view) queueIconButton(key string, icon *ui.SVG, label, tip func() strin
 		OnClick:  onClick,
 	})
 }
+
+const bgQueueDeliveredHeader = "[Background delivery — automated notification from a finished background task or subagent, not a direct user message.]"
+
+// IsHumanQueueItem 判断排队项是否为面向用户展示与操作的人类手动排队消息：
+// 严格排除后台任务、子会话、插件代管、结构化回报与原始内部协议 XML，杜绝其进入人类「排队消息」卡片。
+func IsHumanQueueItem(it session.QueueItem) bool {
+	orig := strings.ToLower(strings.TrimSpace(it.Origin))
+	if orig != "" && orig != "user" {
+		return false
+	}
+	if it.Delivery != nil || strings.TrimSpace(it.ChildID) != "" || strings.TrimSpace(it.FromPlugin) != "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(it.Text)
+	if strings.HasPrefix(trimmed, "<background_job ") ||
+		strings.HasPrefix(trimmed, "<background_monitor ") ||
+		strings.HasPrefix(trimmed, "<scheduled_wakeup ") ||
+		strings.HasPrefix(trimmed, bgQueueDeliveredHeader) {
+		return false
+	}
+	return true
+}
+
+func hasHumanQueueItems(items []session.QueueItem) bool {
+	return slices.ContainsFunc(items, IsHumanQueueItem)
+}
+
+func humanQueueItems(items []session.QueueItem) []session.QueueItem {
+	var out []session.QueueItem
+	for _, it := range items {
+		if IsHumanQueueItem(it) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func humanQueueIDs(items []session.QueueItem) []string {
+	var ids []string
+	for _, it := range items {
+		if IsHumanQueueItem(it) {
+			ids = append(ids, it.ID)
+		}
+	}
+	return ids
+}
+
+func countSteeredQueueItems(items []session.QueueItem) (n int) {
+	for _, it := range items {
+		if it.Steered {
+			n++
+		}
+	}
+	return n
+}
+
+func queueHasDragTarget(view *state.SessionView) bool {
+	return slices.ContainsFunc(view.Queue, func(it session.QueueItem) bool {
+		return IsHumanQueueItem(it) && it.ID == view.QueueDragID && !it.Steered
+	})
+}
+
+func resolveHumanMoveDelta(items []session.QueueItem, fromHumanIdx, toHumanIdx int) int {
+	if fromHumanIdx == toHumanIdx || fromHumanIdx < 0 || toHumanIdx < 0 {
+		return 0
+	}
+	rawIndices := make([]int, 0, len(items))
+	for i, it := range items {
+		if IsHumanQueueItem(it) {
+			rawIndices = append(rawIndices, i)
+		}
+	}
+	if fromHumanIdx >= len(rawIndices) || toHumanIdx >= len(rawIndices) {
+		return toHumanIdx - fromHumanIdx
+	}
+	return rawIndices[toHumanIdx] - rawIndices[fromHumanIdx]
+}

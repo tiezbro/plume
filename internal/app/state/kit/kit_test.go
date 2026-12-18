@@ -34,6 +34,18 @@ func TestBrandRecognitionAndThinkingOptions(t *testing.T) {
 	if spec, ok := BrandMarks[BrandKiro]; !ok || spec.SVG == nil {
 		t.Fatalf("BrandMarks 缺少有效 Kiro SVG：%+v", spec)
 	}
+	if got := BrandOfModel("plume.antigravity-acp", "Antigravity (ACP)"); got != BrandAntigravity {
+		t.Fatalf("BrandOfModel(antigravity) = %q, want %q", got, BrandAntigravity)
+	}
+	if got := BrandOfModel("plume.pi-coding-agent", "Pi Coding Agent"); got != BrandPi {
+		t.Fatalf("BrandOfModel(pi) = %q, want %q", got, BrandPi)
+	}
+	if got := BrandOfModel("chatgpt-subscription", "ChatGPT 订阅"); got != BrandOpenAI {
+		t.Fatalf("BrandOfModel(chatgpt) = %q, want %q", got, BrandOpenAI)
+	}
+	if got := BrandOfModel("copilot-api", "Copilot API"); got == BrandPi {
+		t.Fatalf("BrandOfModel 不应将 copilot/api 误识别为 BrandPi")
+	}
 	opts := ThinkingOptionsForModel(false, nil)
 	if len(opts) != 1 || opts[0].Value != llm.ThinkingOff {
 		t.Fatalf("不支持思考的模型应仅返回 Off 档：%+v", opts)

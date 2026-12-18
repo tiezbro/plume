@@ -47,6 +47,7 @@ type HubMarketState struct {
 	BusyEntryID        string
 	Readmes            map[string]string
 	Icons              map[string]*ui.Bitmap
+	IconSVGs           map[string]*ui.SVG
 	IconsLoading       map[string]bool
 	IconsFailed        map[string]bool
 	ReadmeLoading      string
@@ -73,6 +74,9 @@ func (m *HubMarketState) EnsureInit() {
 	}
 	if m.Icons == nil {
 		m.Icons = map[string]*ui.Bitmap{}
+	}
+	if m.IconSVGs == nil {
+		m.IconSVGs = map[string]*ui.SVG{}
 	}
 	if m.IconsLoading == nil {
 		m.IconsLoading = map[string]bool{}
@@ -203,6 +207,32 @@ func (m *HubMarketState) IconForEntryOrID(id, root, iconURL string) *ui.Bitmap {
 		if e, ok := m.Catalog.FindEntry(cleanID); ok && e.IconURL != "" {
 			if bmp := m.Icons[e.IconURL]; bmp != nil {
 				return bmp
+			}
+		}
+	}
+	return nil
+}
+
+// IconSVGForEntryOrID 按本地目录、图标 URL 与市场目录同名条目的顺序查找已解析 SVG 图标。
+func (m *HubMarketState) IconSVGForEntryOrID(id, root, iconURL string) *ui.SVG {
+	if m == nil || len(m.IconSVGs) == 0 {
+		return nil
+	}
+	if r := strings.TrimSpace(root); r != "" {
+		if svg := m.IconSVGs["file:"+r]; svg != nil {
+			return svg
+		}
+	}
+	if u := strings.TrimSpace(iconURL); u != "" {
+		if svg := m.IconSVGs[u]; svg != nil {
+			return svg
+		}
+	}
+	cleanID := strings.TrimPrefix(strings.TrimSpace(id), "market:")
+	if cleanID != "" {
+		if e, ok := m.Catalog.FindEntry(cleanID); ok && e.IconURL != "" {
+			if svg := m.IconSVGs[e.IconURL]; svg != nil {
+				return svg
 			}
 		}
 	}

@@ -14,9 +14,11 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
+	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/richinput"
@@ -469,11 +471,45 @@ func (a *view) appendPluginDollarCommandItems(out []state.AcItem, m locales.Mess
 	return out
 }
 
+func composerLivePlaceholderFor(m locales.Messages, running bool, cp *pane.ChatPane, cardW float32) string {
+	return composerPlaceholderWithApprovalFor(m, running, false, cp, cardW)
+}
+
+func (a *view) waitingApprovalForPane(pc paneComposer) bool {
+	if a == nil || a.app == nil {
+		return false
+	}
+	a.watchDomains(kit.DomainOverlays, kit.DomainChat)
+	if chattools.ApprovalBannerSuppressesInlineCard(a.app, pc.cp) {
+		return true
+	}
+	if len(a.app.AgentRuntime.Approvals) == 0 {
+		return false
+	}
+	sid := pc.sid()
+	for _, pa := range a.app.AgentRuntime.Approvals {
+		if pa != nil && pa.Kind == statewf.RequestKindPlan && (pa.Req.SessionID == "" || (sid != "" && pa.Req.SessionID == sid)) {
+			return true
+		}
+	}
+	return false
+}
+
 func composerPlaceholderFor(m locales.Messages, running bool, cp *pane.ChatPane) string {
+	return composerPlaceholderWithApprovalFor(m, running, false, cp, 0)
+}
+
+func composerPlaceholderWithApprovalFor(m locales.Messages, running, waitingApproval bool, cp *pane.ChatPane, cardW float32) string {
 	if cp != nil && cp.Child.SteerMode && cp.Composer.PlaceholderOverride != "" {
 		return cp.Composer.PlaceholderOverride
 	}
+	if waitingApproval {
+		return m.ChatComposerPlaceholderApproval()
+	}
 	if running {
+		if (cp == nil || !cp.Child.SteerMode) && cardW > 0 && cardW < 460 {
+			return m.ChatComposerPlaceholderSteerCompact()
+		}
 		return m.ChatComposerPlaceholderSteerFull()
 	}
 	if cp != nil && cp.Composer.PlaceholderOverride != "" {

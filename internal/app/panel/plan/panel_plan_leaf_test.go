@@ -379,6 +379,34 @@ func TestPlanOwnerMetadataResolveAndOpenPlanPanel(t *testing.T) {
 	}
 }
 
+func TestPlanTabLabelAndTooltipFollowLivePlan(t *testing.T) {
+	a := &state.App{CurrentID: "sess-live"}
+	a.AgentRuntime.Workflow.EnsureInit()
+	h := &Host{}
+	leaf := NewLeaf(a, h)
+	ref := statewf.PanelTabRef{ID: 42, Kind: "plan", Owner: statewf.PanelOwnerKey{SessionID: "sess-live"}}
+	if err := leaf.Restore(ref, statewf.PanelRestoreVersionV1, json.RawMessage(`{"title":"旧计划标题"}`)); err != nil {
+		t.Fatalf("Restore 失败: %v", err)
+	}
+	m := locales.In("zh-Hans")
+	if got := TabLabel(h, ref.ID, m); got != "旧计划标题" {
+		t.Fatalf("无活跃计划时应回落 TabState.Title，got=%q", got)
+	}
+	a.AgentRuntime.Workflow.Plans.SyncTodos("sess-live", "新计划目标 A", []corewf.TodoItem{
+		{ID: "s1", Content: "步骤一", Status: corewf.TodoInProgress},
+	})
+	if got := TabLabel(h, ref.ID, m); got != "新计划目标 A" {
+		t.Fatalf("TabLabel 应实时返回活跃计划 DisplayGoal，got=%q", got)
+	}
+	if got := TabTooltip(h, ref.ID, m); got != "新计划目标 A" {
+		t.Fatalf("TabTooltip 应实时返回活跃计划 DisplayGoal，got=%q", got)
+	}
+	a.AgentRuntime.Workflow.Plans.UpdateGoal("sess-live", "新计划目标 B")
+	if got := TabLabel(h, ref.ID, m); got != "新计划目标 B" {
+		t.Fatalf("目标更新后 TabLabel 应同步变为新标题，got=%q", got)
+	}
+}
+
 func mustJSONQuote(t *testing.T, s string) string {
 	t.Helper()
 	b, err := json.Marshal(s)

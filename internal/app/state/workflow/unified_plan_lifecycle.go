@@ -170,6 +170,7 @@ func (m *UnifiedPlanManager) ApprovePlan(sid string) (ApprovePlanResult, bool) {
 	// 原地切换至 Running 态，严禁替换 PlanID 或重建 SessionPlanState 实例。
 	st.Plan.Phase = corewf.PhaseRunning
 	st.RequestID = ""
+	st.UserPinnedStep = false
 	ensureValidSelection(st)
 
 	diff := corewf.BuildPlanRevisionDiff(st.Baseline, st.Plan)
@@ -177,6 +178,17 @@ func (m *UnifiedPlanManager) ApprovePlan(sid string) (ApprovePlanResult, bool) {
 		st.Plan.MarkdownFallback = st.Plan.RenderMarkdown()
 	}
 	prompt := corewf.BuildUserRevisionPrompt(st.Baseline, st.Plan, corewf.PlanDecisionApprove, "")
+
+	// 因为批准执行后首条 todo_write 往往需要数秒才返回，所以若尚无进行中步骤，提前将首个待执行步骤置为 TodoInProgress，避免整卡全空心圆待机。
+	if firstInProgressStepID(st.Plan.Steps) == "" {
+		for i := range st.Plan.Steps {
+			if st.Plan.Steps[i].State == corewf.TodoPending {
+				st.Plan.Steps[i].State = corewf.TodoInProgress
+				st.SelectedStepID = st.Plan.Steps[i].ID
+				break
+			}
+		}
+	}
 	m.emit(st, PlanChangeApproved, st.SelectedStepID)
 	return ApprovePlanResult{
 		Plan:         st.Plan.Clone(),
@@ -223,6 +235,9 @@ func (m *UnifiedPlanManager) UpdateStepState(sid, stepID string, state corewf.To
 	} else if state == corewf.TodoInProgress || state == corewf.TodoPending {
 		if st.Plan.Phase == corewf.PhasePaused || st.Plan.Phase == corewf.PhaseDone {
 			st.Plan.Phase = corewf.PhaseRunning
+		}
+		if state == corewf.TodoInProgress && !st.UserPinnedStep {
+			st.SelectedStepID = cur.ID
 		}
 	}
 	m.emit(st, PlanChangeStepState, cur.ID)

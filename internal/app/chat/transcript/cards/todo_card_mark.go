@@ -5,6 +5,7 @@ package cards
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -102,6 +103,8 @@ func buildAgentPlanLabels(m locales.Messages) agentplan.Labels {
 		StepTitleLabel:     m.PlanDraftStepTitleLabel(),
 		InspectStep:        m.PlanDraftInspectStep(),
 		OpenDetail:         m.TodoPlanDetailButton(),
+		CollapsePlan:       m.PlanCollapseLabel(),
+		ExpandPlan:         m.PlanExpandLabel(),
 	}
 }
 
@@ -189,14 +192,31 @@ func buildAgentPlanSnapshot(
 
 func mapSubstepsForStep(traceSubs []statewf.TodoSubstepMeta, rawSubs []string, stepID string, m locales.Messages) []agentplan.Substep {
 	if len(traceSubs) > 0 {
+		texts := make([]string, len(traceSubs))
+		counts := make(map[string]int, len(traceSubs))
+		for i, sub := range traceSubs {
+			texts[i] = localizeSubstepText(sub, m)
+			counts[texts[i]]++
+		}
+		seen := make(map[string]int, len(counts))
 		subs := make([]agentplan.Substep, 0, len(traceSubs))
-		for _, sub := range traceSubs {
-			subMeta := ""
+		for i, sub := range traceSubs {
+			txt := texts[i]
+			seen[txt]++
+			dur := ""
 			if sub.State != statewf.TodoSubstepRunning && sub.DurationSec > 0 {
-				subMeta = agentplan.FormatDuration(sub.DurationSec)
+				dur = agentplan.FormatDuration(sub.DurationSec)
+			}
+			subMeta := dur
+			if counts[txt] > 1 {
+				if dur != "" {
+					subMeta = fmt.Sprintf("#%d · %s", seen[txt], dur)
+				} else {
+					subMeta = fmt.Sprintf("#%d", seen[txt])
+				}
 			}
 			subs = append(subs, agentplan.Substep{
-				ID: sub.ID, Kind: mapSubstepKind(sub.Kind), Text: localizeSubstepText(sub, m),
+				ID: sub.ID, Kind: mapSubstepKind(sub.Kind), Text: txt,
 				State: mapSubstepState(sub.State), Meta: subMeta,
 			})
 		}
@@ -233,10 +253,11 @@ func reconcileCrossTurnPlanProjection(a *state.App, view *state.SessionView, tl 
 			break
 		}
 	}
-	if _, reset := buildTodoTimelineSnapEx(a, view, tl.Signature); !allAdded && !(reset && len(proj.Steps) == len(tl.Items)) {
+	_, reset := buildTodoTimelineSnapEx(a, view, tl.Signature)
+	if !allAdded && !(reset && len(proj.Steps) == len(tl.Items)) {
 		return
 	}
-	if strings.TrimSpace(tl.PlanTitle) != "" {
+	if (strings.TrimSpace(proj.Goal) == "" || reset) && strings.TrimSpace(tl.PlanTitle) != "" {
 		proj.Goal = tl.PlanTitle
 	}
 	for i := range proj.Steps {
@@ -287,10 +308,10 @@ func buildSubstepFromToolCall(tc *state.ToolCallEntry, fallbackID string) (state
 	if id == "" {
 		id = fallbackID
 	}
-	if tc.DurationMs >= 1000 {
-		durSec = int(tc.DurationMs / 1000)
+	if tc.DurationMs > 0 {
+		durSec = statewf.RoundTodoDurationSec(time.Duration(tc.DurationMs) * time.Millisecond)
 	} else if !tc.StartedAt.IsZero() && !tc.FinishedAt.IsZero() && tc.FinishedAt.After(tc.StartedAt) {
-		durSec = int(tc.FinishedAt.Sub(tc.StartedAt).Seconds())
+		durSec = statewf.RoundTodoDurationSec(tc.FinishedAt.Sub(tc.StartedAt))
 	}
 	return statewf.BuildSubstepFromToolInput(statewf.TodoToolInputSnapshot{
 		ID: id, Name: tc.Name, Summary: tc.Summary, Description: pa.Description, Path: pa.Path, StreamedPath: tc.StreamedPath,
@@ -381,12 +402,6 @@ func ResolveTodoPlacement(a *state.App, envDocked bool, colWidth float32) TodoPl
 	return TodoPlacementNone
 }
 
-func buildUnifiedPlanCallbacks(a *state.App, h *Host, view *state.SessionView, sid, planKey string) agentplan.Callbacks {
-	return buildDynamicUnifiedPlanCallbacks(a, h, func() (*state.SessionView, string, string) {
-		return view, sid, planKey
-	})
-}
-
 func buildDynamicUnifiedPlanCallbacks(
 	a *state.App,
 	h *Host,
@@ -434,7 +449,8 @@ func buildDynamicUnifiedPlanCallbacks(
 		}
 		tl := ExtractSessionTodoTimelineCached(a, view)
 		ensurePlanLoaded(view, planKey)
-		if stepID == "" {
+		explicitStep := stepID != ""
+		if !explicitStep {
 			if st := plans.Get(planKey); st != nil && st.Plan != nil {
 				stepID = pickDefaultDetailStepID(st.Plan.Steps)
 			} else if len(tl.Items) > 0 {
@@ -442,7 +458,11 @@ func buildDynamicUnifiedPlanCallbacks(
 			}
 		}
 		if stepID != "" {
-			plans.SelectStep(planKey, stepID)
+			if explicitStep {
+				plans.SelectStep(planKey, stepID)
+			} else {
+				plans.SelectStepAuto(planKey, stepID)
+			}
 		}
 		if h.OpenPlanPanel == nil {
 			return
@@ -450,7 +470,7 @@ func buildDynamicUnifiedPlanCallbacks(
 		reqID := resolvePendingReqID(planKey)
 		title, md := "", ""
 		if st := plans.Get(planKey); st != nil && st.Plan != nil {
-			title = strings.TrimSpace(st.Plan.Title)
+			title = strings.TrimSpace(st.Plan.DisplayGoal())
 			md = st.Plan.RenderMarkdown()
 		}
 		h.OpenPlanPanel(planKey, reqID, title, "", md)

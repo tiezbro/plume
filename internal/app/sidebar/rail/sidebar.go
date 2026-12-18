@@ -49,11 +49,13 @@ func (a *view) newChatRow() {
 		Padding:          s.Padding(0, 10),
 		ExtraStyle: []s.Attr{
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				baseBg := cur.Ink.Alpha(theme.Lerp(0.045, 0.06, cur.DarkMix))
-				hoverBg := cur.Ink.Alpha(theme.Lerp(0.08, 0.11, cur.DarkMix))
+				baseBg := cur.Float.Alpha(theme.Lerp(0.55, 0.12, cur.DarkMix))
+				hoverBg := cur.Ink.Alpha(theme.Lerp(0.06, 0.08, cur.DarkMix))
+				border := cur.LineSoft.MixOklab(cur.LineFloat, cur.DarkMix)
+				hoverBorder := cur.Line.MixOklab(cur.Ink.Alpha(0.16), cur.DarkMix)
 				return s.Of(
-					s.Background(baseBg), s.TextColor(cur.Ink),
-					s.Hover(s.Background(hoverBg)), s.Pressed(s.Background(cur.Elevated)),
+					s.Background(baseBg), s.BorderWidth(1), s.BorderColor(border), s.TextColor(cur.Ink),
+					s.Hover(s.Background(hoverBg), s.BorderColor(hoverBorder)), s.Pressed(s.Background(cur.Elevated)),
 					theme.HoverAttr(cur.Animating),
 				)
 			}),

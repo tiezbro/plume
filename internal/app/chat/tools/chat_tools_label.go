@@ -284,6 +284,8 @@ func ToolGroupHeadlineWithThoughtsFor(m locales.Messages, calls []*state.ToolCal
 			}
 		case "mcp_search", "mcp_call":
 			add("mcp", "", failed)
+		case "todo_write":
+			add("todo_write", "", failed)
 		default:
 			if isSubagentDispatchTool(canon) {
 				add("subagent", "", failed)
@@ -301,6 +303,14 @@ func ToolGroupHeadlineWithThoughtsFor(m locales.Messages, calls []*state.ToolCal
 		}
 	}
 	zh := strings.HasPrefix(toolLangFromMessages(m), "zh")
+	hasOtherPeers := thoughts > 0
+	for _, kind := range order {
+		if kind == "other" || (kind == "todo_write" && len(order) > 1 && buckets[kind].failed == 0) {
+			continue
+		}
+		hasOtherPeers = true
+		break
+	}
 	var parts []string
 	for _, kind := range order {
 		b := buckets[kind]
@@ -336,8 +346,17 @@ func ToolGroupHeadlineWithThoughtsFor(m locales.Messages, calls []*state.ToolCal
 			phrase = fmt.Sprintf("调用 MCP 工具 %d 次", b.count)
 		case "bg_delivery":
 			phrase = fmt.Sprintf("%d 个后台命令结束", b.count)
+		case "todo_write":
+			if len(order) > 1 && b.failed == 0 {
+				continue
+			}
+			phrase = m.ToolVerbTodoWrite()
 		default:
-			phrase = m.ToolGroupOtherCalls(b.count)
+			if hasOtherPeers {
+				phrase = m.ToolGroupOtherCalls(b.count)
+			} else {
+				phrase = m.ToolGroupCallsOnly(b.count)
+			}
 		}
 		if b.failed > 0 {
 			phrase += m.ToolGroupFailedSuffix(b.failed)
@@ -377,6 +396,8 @@ func DescribeRunningCallsFor(m locales.Messages, active []*state.ToolCallEntry, 
 			counts[canon]++
 		case "mcp_search", "mcp_call":
 			counts["mcp"]++
+		case "todo_write":
+			counts["todo_write"]++
 		case "browser_open", "browser_read", "browser_act", "browser_tabs", "browser_viewport", "browser_screenshot":
 			counts["browser"]++
 		default:
@@ -402,10 +423,23 @@ func DescribeRunningCallsFor(m locales.Messages, active []*state.ToolCallEntry, 
 		{"bash", m.ToolGroupRunCommands}, {"bash_output", m.ToolGroupBashOutput}, {"recall", m.ToolGroupRecall},
 		{"symbol", func(n int) string { return fmt.Sprintf("查看符号 %d 次", n) }},
 		{"mcp", func(n int) string { return fmt.Sprintf("调用 MCP 工具 %d 次", n) }},
-		{"other", m.ToolGroupOtherCalls},
+		{"todo_write", func(int) string {
+			if len(counts) > 1 {
+				return ""
+			}
+			return m.ToolVerbTodoWrite()
+		}},
+		{"other", func(n int) string {
+			if len(parts) == 0 {
+				return m.ToolGroupCallsOnly(n)
+			}
+			return m.ToolGroupOtherCalls(n)
+		}},
 	} {
 		if n := counts[item.kind]; n > 0 {
-			parts = append(parts, item.label(n))
+			if phrase := item.label(n); phrase != "" {
+				parts = append(parts, phrase)
+			}
 		}
 	}
 	return m.ToolGroupActivePrefix(strings.Join(parts, m.ToolGroupListSep()))

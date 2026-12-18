@@ -352,6 +352,7 @@ const (
 	composerAuxSpringDur   = 150 * time.Millisecond
 	composerAuxFadeInDur   = 130 * time.Millisecond
 	composerAuxFadeInStart = float32(0.20)
+	composerAuxGap         = float32(theme.Space8)
 )
 
 // buildComposerAuxSlot 收拢底部常驻输入框上方的跨会话辅助条（HandedOffStrip、底部停靠计划卡、内联待办与排队消息条）：
@@ -526,7 +527,7 @@ func (a *view) buildComposerAuxSlot(
 					if !isChild {
 						ui.Box().Key(pc.scoped("handed-off-wrap")).Style(s.Width(s.Fill), s.Shrink(0), s.Dynamic(func() s.Attr {
 							if f := auxFlagsMemo.Get(); f.handedOff && f.planOrTodo {
-								return s.Margin(0, 0, 8, 0)
+								return s.Margin(0, 0, composerAuxGap, 0)
 							}
 							return s.Attr{}
 						})).Children(func() {
@@ -553,7 +554,7 @@ func (a *view) buildComposerAuxSlot(
 			}
 			ui.Box().Key(pc.scoped("queue-slot-wrap")).Style(s.Width(s.Fill), s.Shrink(0), s.Dynamic(func() s.Attr {
 				if f := auxFlagsMemo.Get(); f.queue && (f.handedOff || f.planOrTodo) {
-					return s.Margin(8, 0, 0, 0)
+					return s.Margin(composerAuxGap, 0, 0, 0)
 				}
 				return s.Attr{}
 			})).Children(func() {
@@ -571,11 +572,18 @@ func (a *view) buildComposerAuxSlot(
 		s.Dynamic(func() s.Attr {
 			if auxSpringActive.Get() && !readRed() {
 				h := max(float32(0), auxHeightAnim.Get())
-				mb := min(float32(8), h)
+				mb := min(composerAuxGap, h)
 				return s.Of(s.Overflow(s.Clip), s.Height(s.Px(h)), s.Margin(0, 0, mb, 0))
 			}
 			if hasAuxMemo.Get() {
-				return s.Margin(0, 0, 8, 0)
+				return s.Margin(0, 0, composerAuxGap, 0)
+			}
+			// 因为待办/计划卡或排队条在 auxFlagsMemo 归假后仍可能处于完成停留或退场动画中，
+			// 所以按内部实时高度平滑收敛底距，避免退场首帧 8px 瞬跳 0px；无内容或 ReduceMotion 时严格 0px。
+			if !readRed() && innerSize != nil {
+				if innerH := max(float32(0), innerSize.Get().Height); innerH > 0.5 {
+					return s.Margin(0, 0, min(composerAuxGap, innerH), 0)
+				}
 			}
 			return s.Attr{}
 		}),

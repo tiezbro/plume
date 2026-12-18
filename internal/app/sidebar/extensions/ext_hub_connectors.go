@@ -248,7 +248,7 @@ func buildConnectorCardHeader(lc extmarket.LiveColors, st *stateext.HubState, si
 	extmarket.SyncSignalOnRev(sig.Rev, swSig, func() bool { return readItem().Config.Enabled })
 	ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
-			extmarket.BuildGalleryIcon(initItem.Config.Name, st.Market.IconForEntryOrID(initItem.Config.Plugin, "", ""), func() bool { return !swSig.Get() })
+			extmarket.BuildLiveGalleryIcon(st, sig, initItem.Config.Plugin, initItem.Config.Name, "", "", func() bool { return !swSig.Get() })
 			ui.Box().Style(
 				s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true),
 				theme.StyleOf(lc.R, func(cur theme.Palette) s.Attr {

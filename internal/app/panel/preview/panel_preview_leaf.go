@@ -269,6 +269,9 @@ func ResetPopoutState(h *Host, tabID int, newWebView func(mygo.WebViewOptions) (
 	st.ImgView.Gliding = false
 	st.ImgView.LastViewW = 0
 	st.ImgView.LastViewH = 0
+	if st.VideoPlayer != nil {
+		st.VideoPlayer.Pause()
+	}
 	if st.PdfWebView != nil && !st.PdfWebView.IsDestroyed() {
 		st.PdfWebView.Destroy()
 	}

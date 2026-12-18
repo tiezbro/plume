@@ -12,7 +12,7 @@ func TestEmbeddedBrandAssets(t *testing.T) {
 	keys := []string{
 		"openai", "claude", "deepseek", "gemini", "qwen",
 		"grok", "mistral", "hunyuan", "minimax", "stepfun", "glm",
-		"opencode", "kiro",
+		"opencode", "kiro", "antigravity", "pi",
 	}
 	for _, key := range keys {
 		raw, ok := BrandSVG(key)
