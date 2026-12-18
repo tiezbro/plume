@@ -38,14 +38,14 @@ func (a *view) openDirInTerminalTab(dir string) {
 
 func (a *view) buildFilesConfirmDialogs(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
-	if win == nil || a.signals == nil {
+	if win == nil {
 		return
 	}
 	winID := windowScopeID(win)
 	c := ui.Current()
-	overlayRev := a.signals.Signal(kit.DomainOverlays)
+	overlayRev := a.app.Signals.Signal(kit.DomainOverlays)
 
 	ui.Show(func() bool {
 		_ = overlayRev.Get()
@@ -74,7 +74,7 @@ func (a *view) buildFilesConfirmDialogs(win *state.WindowScope) {
 					a.host.clearConfirmDeleteTab(winID)
 					win.Confirms.FileDelete = nil
 					win.SyncConfirmDialogSignals()
-					a.signals.Notify(kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainOverlays)
 				},
 				OnConfirm: func() { a.confirmPermanentDeleteFilesFor(win) },
 			})
@@ -106,14 +106,14 @@ func (a *view) buildFilesConfirmDialogs(win *state.WindowScope) {
 					a.host.clearConfirmConflictTab(winID)
 					win.Confirms.FileConflict = nil
 					win.SyncConfirmDialogSignals()
-					a.signals.Notify(kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainOverlays)
 				},
 				OnConfirm: func() {
 					cur := win.Confirms.FileConflict
 					st := a.host.takeConfirmConflictTab(winID)
 					win.Confirms.FileConflict = nil
 					win.SyncConfirmDialogSignals()
-					a.signals.Notify(kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainOverlays)
 					if cur != nil {
 						a.moveOrCopyFilePaths(st, cur.Srcs, cur.DstDir, cur.Cut, true)
 					}

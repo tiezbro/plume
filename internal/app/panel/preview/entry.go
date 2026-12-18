@@ -17,10 +17,8 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
-	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/filechanges"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/engines/markdown"
@@ -190,71 +188,12 @@ func (h *Host) tabIDForState(target *TabState) int {
 }
 
 type view struct {
-	rt                          *state.Runtime
-	signals                     *kit.UISignals
-	prefs                       *state.Preferences
-	agentRuntime                *state.AgentRuntimeState
-	hostBridge                  *state.HostBridgeState
-	sidebarResizer              *kit.EdgeResizerState
-	host                        *Host
-	currentID                   func() string
-	currentWindow               func() *state.WindowScope
-	windowByID                  func(string) *state.WindowScope
-	findSession                 func(string) (session.Summary, bool)
-	openLocalPath               func(string)
-	projectForSession           func(string) *project.Project
-	pushToast                   func(ui.Toast)
-	reduceMotion                func() bool
-	resolvedCodeFont            func() string
-	savePreferences             func()
-	sessionCWD                  func(string) string
-	captureRestoredReviewInputs func(sessionID, cwd, turnKey string) state.RestoredReviewInputs
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	if a == nil {
-		return &view{
-			signals:                     &kit.UISignals{},
-			prefs:                       &state.Preferences{},
-			agentRuntime:                &state.AgentRuntimeState{},
-			hostBridge:                  &state.HostBridgeState{},
-			sidebarResizer:              &kit.EdgeResizerState{},
-			host:                        h.orEmpty(),
-			currentID:                   func() string { return "" },
-			currentWindow:               func() *state.WindowScope { return nil },
-			windowByID:                  func(string) *state.WindowScope { return nil },
-			findSession:                 func(string) (session.Summary, bool) { return session.Summary{}, false },
-			openLocalPath:               func(string) {},
-			projectForSession:           func(string) *project.Project { return nil },
-			pushToast:                   func(ui.Toast) {},
-			reduceMotion:                func() bool { return false },
-			resolvedCodeFont:            func() string { return "" },
-			savePreferences:             func() {},
-			sessionCWD:                  func(string) string { return "" },
-			captureRestoredReviewInputs: func(string, string, string) state.RestoredReviewInputs { return state.RestoredReviewInputs{} },
-		}
-	}
-	return &view{
-		rt:                          a.RT,
-		signals:                     &a.Signals,
-		prefs:                       &a.Prefs,
-		agentRuntime:                &a.AgentRuntime,
-		hostBridge:                  &a.Host,
-		sidebarResizer:              &a.SidebarResizer,
-		host:                        h.orEmpty(),
-		currentID:                   func() string { return a.CurrentID },
-		currentWindow:               a.CurrentWindow,
-		windowByID:                  a.Window,
-		findSession:                 a.FindSession,
-		openLocalPath:               a.OpenLocalPath,
-		projectForSession:           a.ProjectForSession,
-		pushToast:                   a.PushToast,
-		reduceMotion:                a.ReduceMotion,
-		resolvedCodeFont:            a.ResolvedCodeFont,
-		savePreferences:             a.SavePreferences,
-		sessionCWD:                  a.SessionCWD,
-		captureRestoredReviewInputs: a.CaptureRestoredReviewInputs,
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 func (a *view) closePanelAddMenu() {
@@ -297,8 +236,8 @@ func (a *view) resolveWebViewTarget(
 	}
 	sessionID = a.ownerSessionForPreviewState(st)
 	rawFactory := fallback
-	if rawFactory == nil && a != nil && a.hostBridge != nil {
-		rawFactory = a.hostBridge.NewWebView
+	if rawFactory == nil && a != nil {
+		rawFactory = a.app.Host.NewWebView
 	}
 	return popout, windowID, sessionID, state.WrapWebViewFactory(rawFactory)
 }
@@ -330,7 +269,7 @@ func (a *view) prepareRestoredReview(sessionID string, st *ReviewTabState) {
 	if a == nil || st == nil || st.disposed {
 		return
 	}
-	a.agentRuntime.Workflow.EnsureInit()
+	a.app.AgentRuntime.Workflow.EnsureInit()
 	if st.OpenFiles == nil {
 		st.OpenFiles = map[string]bool{}
 	}
@@ -349,8 +288,8 @@ func (a *view) prepareRestoredReview(sessionID string, st *ReviewTabState) {
 			}
 		}
 	}
-	if st.TurnKey != "" && a.agentRuntime.Workflow.Delivery != nil {
-		if de, ok := a.agentRuntime.Workflow.Delivery.Entries[st.TurnKey]; ok && de != nil && len(de.Summary.Files) > 0 {
+	if st.TurnKey != "" && a.app.AgentRuntime.Workflow.Delivery != nil {
+		if de, ok := a.app.AgentRuntime.Workflow.Delivery.Entries[st.TurnKey]; ok && de != nil && len(de.Summary.Files) > 0 {
 			applySummary(de.Summary, de.Undoing)
 			return
 		}
@@ -359,16 +298,16 @@ func (a *view) prepareRestoredReview(sessionID string, st *ReviewTabState) {
 	if sid == "" {
 		sid = strings.TrimSpace(st.SessionID)
 	}
-	if sid == "" || a.agentRuntime.Workflow.FileChanges == nil {
+	if sid == "" || a.app.AgentRuntime.Workflow.FileChanges == nil {
 		return
 	}
-	inputs := a.captureRestoredReviewInputs(sid, st.CWD, st.TurnKey)
-	dispatch := a.rt.DispatchFn()
+	inputs := a.app.CaptureRestoredReviewInputs(sid, st.CWD, st.TurnKey)
+	dispatch := a.app.RT.DispatchFn()
 	if dispatch == nil {
 		applySummary(state.BuildRestoredReviewSummary(inputs), false)
 		return
 	}
-	a.rt.Spawn(func() {
+	a.app.RT.Spawn(func() {
 		collected := state.BuildRestoredReviewSummary(inputs)
 		if len(collected.Files) == 0 {
 			return
@@ -378,7 +317,7 @@ func (a *view) prepareRestoredReview(sessionID string, st *ReviewTabState) {
 				return
 			}
 			applySummary(collected, false)
-			a.signals.Notify(kit.DomainPanel)
+			a.app.Signals.Notify(kit.DomainPanel)
 		})
 	})
 }
@@ -485,10 +424,10 @@ func previewRelToRoot(root, cleanPath, canonPath string) (string, bool) {
 func (a *view) workspaceForSession(sid string) (cwd string, extra []string, roots []string) {
 	sid = strings.TrimSpace(sid)
 	if sid == "" {
-		sid = a.currentID()
+		sid = a.app.CurrentID
 	}
-	cwd = a.sessionCWD(sid)
-	if proj := a.projectForSession(sid); proj != nil {
+	cwd = a.app.SessionCWD(sid)
+	if proj := a.app.ProjectForSession(sid); proj != nil {
 		extra = proj.ExtraFolders()
 	}
 	if cwd != "" {
@@ -514,7 +453,7 @@ func (a *view) previewRelPathForOwner(clean string, owner statewf.PanelOwnerKey)
 
 func (a *view) previewExternalOpenTooltip(m locales.Messages, mode Mode) string {
 	if previewShouldUseCodeEditor(mode) {
-		if ed, ok := kit.PreferredEditorCachedFor(a.prefs.PreferredEditor); ok {
+		if ed, ok := kit.PreferredEditorCachedFor(a.app.Prefs.PreferredEditor); ok {
 			return m.MdContextOpenInEditor(ed.Name)
 		}
 	}
@@ -526,14 +465,14 @@ func (a *view) openPreviewExternally(st *TabState) {
 		return
 	}
 	if previewShouldUseCodeEditor(st.Mode) {
-		if ed, ok := kit.PreferredEditorFor(a.prefs.PreferredEditor); ok {
+		if ed, ok := kit.PreferredEditorFor(a.app.Prefs.PreferredEditor); ok {
 			if err := kit.OpenPathInEditor(ed, st.Path, 0); err != nil {
-				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
 			return
 		}
 	}
-	a.openLocalPath(st.Path)
+	a.app.OpenLocalPath(st.Path)
 }
 
 func (a *view) buildPreviewOpenRevealActions(keyPrefix string, filePath string, useExternalHelper bool, st *TabState) {
@@ -548,7 +487,7 @@ func (a *view) buildPreviewOpenRevealActions(keyPrefix string, filePath string, 
 					a.openPreviewExternally(st)
 					return
 				}
-				a.openLocalPath(filePath)
+				a.app.OpenLocalPath(filePath)
 			},
 		})
 		action.Button(action.ButtonSpec{

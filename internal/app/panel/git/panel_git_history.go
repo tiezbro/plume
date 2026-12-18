@@ -39,7 +39,7 @@ func (a *view) loadGitHistory(st *TabState, force bool) {
 	}
 	st.HistoryGen++
 	gen, root := st.HistoryGen, st.Status.Root
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		st.HistoryLoading = false
 		return
@@ -58,7 +58,7 @@ func (a *view) loadGitHistory(st *TabState, force bool) {
 				st.Commits = commits
 			}
 			st.CommitsRev++
-			a.signals.Notify(kit.DomainPanel)
+			a.app.Signals.Notify(kit.DomainPanel)
 			if err == nil {
 				a.notifyPopoutWindows()
 			}
@@ -73,19 +73,19 @@ func (a *view) toggleGitHistoryCommit(st *TabState, sha string) {
 	st.EnsureMaps()
 	if st.ExpandedCommit == sha {
 		st.ExpandedCommit, st.CommitFiles, st.CommitFilesLoading = "", nil, false
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 		return
 	}
 	st.ExpandedCommit, st.CommitFiles = sha, nil
 	st.CommitOpenFiles, st.CommitFilesGen = map[string]bool{}, st.CommitFilesGen+1
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		st.CommitFilesLoading = false
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 		return
 	}
 	st.CommitFilesLoading = true
-	a.signals.Notify(kit.DomainPanel)
+	a.app.Signals.Notify(kit.DomainPanel)
 	gen, root := st.CommitFilesGen, st.Status.Root
 	go func() {
 		files, err := gitutil.CommitFiles(context.Background(), root, sha)
@@ -99,7 +99,7 @@ func (a *view) toggleGitHistoryCommit(st *TabState, sha string) {
 			} else {
 				st.CommitFiles = files
 			}
-			a.signals.Notify(kit.DomainPanel)
+			a.app.Signals.Notify(kit.DomainPanel)
 			if err == nil {
 				a.notifyPopoutWindows()
 			}
@@ -112,7 +112,7 @@ func (a *view) toggleGitCommitFile(st *TabState, sha string, ch gitutil.RefFileC
 	key := "c:" + sha + ":" + ch.Path
 	if st.CommitOpenFiles[ch.Path] {
 		delete(st.CommitOpenFiles, ch.Path)
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 		return
 	}
 	st.CommitOpenFiles[ch.Path] = true
@@ -120,7 +120,7 @@ func (a *view) toggleGitCommitFile(st *TabState, sha string, ch gitutil.RefFileC
 	a.loadGitDiffCacheEntry(st, key, ch.Path, func(ctx context.Context, root string) (gitutil.FileDiffDetail, error) {
 		return gitutil.CommitFileDiffDetail(ctx, root, sha, fileCopy)
 	})
-	a.signals.Notify(kit.DomainPanel)
+	a.app.Signals.Notify(kit.DomainPanel)
 }
 
 type gitCommitFilesKey struct {
@@ -153,7 +153,7 @@ func (a *view) ensureGitGraphCache(st *TabState) ([]gitutil.GraphRow, []float32)
 }
 
 func (a *view) buildGitHistoryView(tabID int, st *TabState) {
-	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
+	c, pal, panelRev := ui.Current(), theme.Reader(), a.app.Signals.Signal(kit.DomainPanel)
 	if !st.HistoryLoaded && !st.HistoryLoading {
 		c.Post(func() { a.loadGitHistory(st, false) })
 	}
@@ -209,7 +209,7 @@ func (a *view) buildGitHistoryView(tabID int, st *TabState) {
 }
 
 func (a *view) buildGitCommitRow(tabID int, st *TabState, row gitutil.GraphRow, graphW float32, canSplitFn func() bool, now time.Time, m locales.Messages) {
-	pal, panelRev := theme.Reader(), a.signals.Signal(kit.DomainPanel)
+	pal, panelRev := theme.Reader(), a.app.Signals.Signal(kit.DomainPanel)
 	commit := row.Commit
 	expandedMemo := ui.NewMemo(watchRev(panelRev, func() bool { return st.ExpandedCommit == commit.SHA }))
 	ui.Column().Key(fmt.Sprintf("git-cm-wrap-%d-%s", tabID, commit.SHA)).Style(s.Width(s.Fill)).Children(func() {

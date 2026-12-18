@@ -56,7 +56,7 @@ func (a *view) startFilesRename(st *TabState, target string) {
 		return
 	}
 	if workspace.IsProtectedRoot(a.allowedFilesRoots(st), target) {
-		a.pushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
 		return
 	}
 	st.RenamingPath = target
@@ -79,12 +79,12 @@ func (a *view) commitFilesRename(st *TabState) {
 	}
 	roots := a.allowedFilesRoots(st)
 	if workspace.IsProtectedRoot(roots, oldPath) {
-		a.pushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
 		return
 	}
 	newPath := filepath.Join(filepath.Dir(oldPath), newName)
 	if !workspace.IsWithinRoots(roots, newPath) {
-		a.pushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
 		return
 	}
 	// 仅当目标名称与原名仅大小写不同且底层 inode 相同（不区分大小写卷的纯大小写改名）时放行，
@@ -93,12 +93,12 @@ func (a *view) commitFilesRename(st *TabState) {
 	if newInfo, errNew := os.Lstat(newPath); errNew == nil {
 		isCaseOnlySame := strings.EqualFold(filepath.Base(oldPath), newName) && errOld == nil && os.SameFile(oldInfo, newInfo)
 		if !isCaseOnlySame {
-			a.pushToast(ui.Toast{Title: locales.FilesAlreadyExistsToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesAlreadyExistsToast(), Type: "error"})
 			return
 		}
 	}
 	if err := os.Rename(oldPath, newPath); err != nil {
-		a.pushToast(ui.Toast{Title: locales.FilesRenameFailedToast(err.Error()), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesRenameFailedToast(err.Error()), Type: "error"})
 		return
 	}
 	if st.SelectedPath == oldPath {
@@ -120,16 +120,16 @@ func (a *view) copyFilesToClipboard(st *TabState, paths []string, cut bool) {
 	filtered := make([]string, 0, len(paths))
 	for _, p := range paths {
 		if cut && workspace.IsProtectedRoot(roots, p) {
-			a.pushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
 			return
 		}
 		filtered = append(filtered, filepath.Clean(p))
 	}
 	st.Clipboard = FileClipboard{Paths: filtered, Cut: cut}
 	if cut {
-		a.pushToast(ui.Toast{Title: locales.FilesCutCountToast(len(filtered))})
+		a.app.PushToast(ui.Toast{Title: locales.FilesCutCountToast(len(filtered))})
 	} else {
-		a.pushToast(ui.Toast{Title: locales.FilesCopyCountToast(len(filtered))})
+		a.app.PushToast(ui.Toast{Title: locales.FilesCopyCountToast(len(filtered))})
 	}
 	a.notifyPanel()
 }
@@ -141,16 +141,16 @@ func (a *view) duplicateFilePaths(st *TabState, paths []string) {
 	roots := a.allowedFilesRoots(st)
 	for _, src := range paths {
 		if workspace.IsProtectedRoot(roots, src) {
-			a.pushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
 			continue
 		}
 		dst := workspace.UniqueSiblingPath(filepath.Dir(src), filepath.Base(src))
 		if !workspace.IsWithinRoots(roots, dst) {
-			a.pushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
 			continue
 		}
 		if err := workspace.CopyPathRecursive(src, dst); err != nil {
-			a.pushToast(ui.Toast{Title: locales.FilesOpFailedToast(err.Error()), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesOpFailedToast(err.Error()), Type: "error"})
 			continue
 		}
 		st.SelectedPath = dst
@@ -164,20 +164,20 @@ func (a *view) moveOrCopyFilePaths(st *TabState, srcs []string, dstDir string, c
 	}
 	roots := a.allowedFilesRoots(st)
 	if !workspace.IsWithinRoots(roots, dstDir) {
-		a.pushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
 		return false
 	}
 	for _, src := range srcs {
 		if cut && !workspace.IsWithinRoots(roots, src) {
-			a.pushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
 			return false
 		}
 		if cut && workspace.IsProtectedRoot(roots, src) {
-			a.pushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
 			return false
 		}
 		if workspace.IsSelfOrDescendant(src, dstDir) {
-			a.pushToast(ui.Toast{Title: locales.FilesSelfOrChildMoveToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesSelfOrChildMoveToast(), Type: "error"})
 			return false
 		}
 		dst := filepath.Join(dstDir, filepath.Base(src))
@@ -186,9 +186,9 @@ func (a *view) moveOrCopyFilePaths(st *TabState, srcs []string, dstDir string, c
 		}
 		if !overwrite {
 			if _, err := os.Lstat(dst); err == nil {
-				win := a.currentWindow()
+				win := a.app.CurrentWindow()
 				if win == nil {
-					win = a.mainWin
+					win = a.app.MainWindow()
 				}
 				if win == nil {
 					return false
@@ -201,14 +201,12 @@ func (a *view) moveOrCopyFilePaths(st *TabState, srcs []string, dstDir string, c
 					Name:   filepath.Base(dst),
 				}
 				win.SyncConfirmDialogSignals()
-				if a.signals != nil {
-					a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
+				if a.app.RT != nil && a.app.RT.HasDispatch() {
+					a.app.RT.Dispatch(func() {})
 				}
-				if a.rt != nil && a.rt.HasDispatch() {
-					a.rt.Dispatch(func() {})
-				}
-				if a.hostBridge != nil && a.hostBridge.FocusMainWindow != nil {
-					a.hostBridge.FocusMainWindow()
+				if a.app.Host.FocusMainWindow != nil {
+					a.app.Host.FocusMainWindow()
 				}
 				return true
 			}
@@ -225,7 +223,7 @@ func (a *view) moveOrCopyFilePaths(st *TabState, srcs []string, dstDir string, c
 			}
 		}
 		if err := workspace.TransferWithAtomicBackup(src, dst, cut, overwrite); err != nil {
-			a.pushToast(ui.Toast{Title: locales.FilesOpFailedToast(err.Error()), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesOpFailedToast(err.Error()), Type: "error"})
 			continue
 		}
 		if cut {
@@ -235,9 +233,9 @@ func (a *view) moveOrCopyFilePaths(st *TabState, srcs []string, dstDir string, c
 	}
 	if cut && done > 0 {
 		st.Clipboard = FileClipboard{}
-		a.pushToast(ui.Toast{Title: locales.FilesMovedCountToast(done), Type: "success"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesMovedCountToast(done), Type: "success"})
 	} else if done > 0 {
-		a.pushToast(ui.Toast{Title: locales.FilesCopyCountToast(done), Type: "success"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesCopyCountToast(done), Type: "success"})
 	}
 	a.refreshFilesPanel(st)
 	return done > 0
@@ -268,11 +266,11 @@ func (a *view) trashFilePaths(st *TabState, paths []string) {
 	valid := make([]string, 0, len(paths))
 	for _, p := range paths {
 		if workspace.IsProtectedRoot(roots, p) {
-			a.pushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
 			continue
 		}
 		if !workspace.IsWithinRoots(roots, p) {
-			a.pushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
 			continue
 		}
 		valid = append(valid, p)
@@ -285,13 +283,13 @@ func (a *view) trashFilePaths(st *TabState, paths []string) {
 	removed := make([]string, 0, len(valid))
 	for _, p := range valid {
 		if err := mygo.Shell.TrashItem(p); err != nil {
-			a.pushToast(ui.Toast{Title: locales.FilesOpFailedToast(err.Error()), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesOpFailedToast(err.Error()), Type: "error"})
 			continue
 		}
 		removed = append(removed, p)
 	}
 	if len(removed) > 0 {
-		a.pushToast(ui.Toast{Title: locales.FilesTrashedCountToast(len(removed)), Type: "success"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesTrashedCountToast(len(removed)), Type: "success"})
 		a.refreshFilesPanel(st)
 	}
 }
@@ -304,7 +302,7 @@ func (a *view) requestPermanentDeleteFiles(st *TabState, paths []string) {
 	valid := make([]string, 0, len(paths))
 	for _, p := range paths {
 		if workspace.IsProtectedRoot(roots, p) {
-			a.pushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesRootProtectedToast(), Type: "error"})
 			continue
 		}
 		if workspace.IsWithinRoots(roots, p) {
@@ -314,9 +312,9 @@ func (a *view) requestPermanentDeleteFiles(st *TabState, paths []string) {
 	if len(valid) == 0 {
 		return
 	}
-	win := a.currentWindow()
+	win := a.app.CurrentWindow()
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	if win == nil {
 		return
@@ -324,24 +322,22 @@ func (a *view) requestPermanentDeleteFiles(st *TabState, paths []string) {
 	a.host.setConfirmDeleteTab(windowScopeID(win), st)
 	win.Confirms.FileDelete = &state.FileDeleteConfirmState{Paths: valid}
 	win.SyncConfirmDialogSignals()
-	if a.signals != nil {
-		a.signals.Notify(kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainOverlays)
+	if a.app.RT != nil && a.app.RT.HasDispatch() {
+		a.app.RT.Dispatch(func() {})
 	}
-	if a.rt != nil && a.rt.HasDispatch() {
-		a.rt.Dispatch(func() {})
-	}
-	if a.hostBridge != nil && a.hostBridge.FocusMainWindow != nil {
-		a.hostBridge.FocusMainWindow()
+	if a.app.Host.FocusMainWindow != nil {
+		a.app.Host.FocusMainWindow()
 	}
 }
 
 func (a *view) confirmPermanentDeleteFiles() {
-	a.confirmPermanentDeleteFilesFor(a.mainWin)
+	a.confirmPermanentDeleteFilesFor(a.app.MainWindow())
 }
 
 func (a *view) confirmPermanentDeleteFilesFor(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	if win == nil {
 		return
@@ -353,9 +349,7 @@ func (a *view) confirmPermanentDeleteFilesFor(win *state.WindowScope) {
 	}
 	win.Confirms.FileDelete = nil
 	win.SyncConfirmDialogSignals()
-	if a.signals != nil {
-		a.signals.Notify(kit.DomainOverlays)
-	}
+	a.app.Signals.Notify(kit.DomainOverlays)
 	roots := a.allowedFilesRoots(st)
 	valid := make([]string, 0, len(dc.Paths))
 	for _, p := range dc.Paths {
@@ -372,13 +366,13 @@ func (a *view) confirmPermanentDeleteFilesFor(win *state.WindowScope) {
 	removed := make([]string, 0, len(valid))
 	for _, p := range valid {
 		if err := os.RemoveAll(p); err != nil {
-			a.pushToast(ui.Toast{Title: locales.FilesOpFailedToast(err.Error()), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesOpFailedToast(err.Error()), Type: "error"})
 			continue
 		}
 		removed = append(removed, p)
 	}
 	if len(removed) > 0 {
-		a.pushToast(ui.Toast{Title: locales.FilesDeletedCountToast(len(removed)), Type: "success"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesDeletedCountToast(len(removed)), Type: "success"})
 		a.refreshFilesPanel(st)
 	}
 }

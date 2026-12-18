@@ -39,8 +39,8 @@ func (a *view) focusElementDeferred(ref *ui.Element) {
 		c.Post(focus)
 		return
 	}
-	if a.rt != nil && a.rt.HasDispatch() {
-		a.rt.Dispatch(focus)
+	if a.app.RT != nil && a.app.RT.HasDispatch() {
+		a.app.RT.Dispatch(focus)
 		return
 	}
 	focus()
@@ -84,8 +84,8 @@ func (a *view) runCommandInTerminal(raw string) {
 		return
 	}
 	a.closePanelAddMenu()
-	sid := a.currentID()
-	cwd := a.currentSessionCWD()
+	sid := a.app.CurrentID
+	cwd := a.app.CurrentSessionCWD()
 	if a.host.RunInTerminal != nil {
 		handled, err := a.host.RunInTerminal(stateplugins.TerminalRunReq{
 			SessionID: sid,
@@ -94,7 +94,7 @@ func (a *view) runCommandInTerminal(raw string) {
 		})
 		if handled {
 			if err != nil {
-				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
 			a.notifyPanel()
 			return
@@ -117,7 +117,7 @@ func (a *view) runCommandInTerminal(raw string) {
 	}
 
 	if st == nil || st.Term == nil {
-		a.pushToast(ui.Toast{Title: locales.PanelTerminalNotReadyToast(), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.PanelTerminalNotReadyToast(), Type: "error"})
 		a.notifyPanel()
 		return
 	}
@@ -148,8 +148,8 @@ func (a *view) startTerminalWithEnvAndExit(st *TabState, extraEnv map[string]str
 	st.TermDarkMixSet = false
 
 	var update func(func())
-	if a.rt != nil {
-		update = a.rt.DispatchFn()
+	if a.app.RT != nil {
+		update = a.app.RT.DispatchFn()
 	}
 	factory := a.host.NewTerminal
 	if factory == nil {
@@ -161,9 +161,9 @@ func (a *view) startTerminalWithEnvAndExit(st *TabState, extraEnv map[string]str
 	homeDir, _ := os.UserHomeDir()
 	if dir == "" {
 		if ownerSID != "" {
-			dir = a.sessionCWD(ownerSID)
+			dir = a.app.SessionCWD(ownerSID)
 		} else {
-			dir = a.currentSessionCWD()
+			dir = a.app.CurrentSessionCWD()
 		}
 		if dir == "" && homeDir != "" {
 			dir = homeDir
@@ -175,14 +175,11 @@ func (a *view) startTerminalWithEnvAndExit(st *TabState, extraEnv map[string]str
 	}
 
 	initTheme := plumeTerminalLightTheme
-	initFontSize := float32(13)
-	if a.prefs != nil {
-		if a.prefs.Theme == string(mygo.ThemeDark) {
-			initTheme = plumeTerminalDarkTheme
-		}
-		initFontSize = a.prefs.CodeFontSizeValue()
+	if a.app.Prefs.Theme == string(mygo.ThemeDark) {
+		initTheme = plumeTerminalDarkTheme
 	}
-	initFontFamily := a.resolvedCodeFont()
+	initFontSize := a.app.Prefs.CodeFontSizeValue()
+	initFontFamily := a.app.ResolvedCodeFont()
 	env := mergeTerminalEnv(platform.FreshTerminalEnv(), extraEnv)
 
 	// 无活动会话且仅回退到用户默认家目录时，不注册 OpenLink，避免终端把默认家目录路径画成可点击链接；
@@ -297,14 +294,14 @@ type termAppearKey struct {
 
 func (a *view) buildTerminalPane(ref statewf.PanelTabRef, frozenW func() float32) {
 	st := a.host.tab(ref.ID)
-	if st == nil || a.signals == nil {
+	if st == nil {
 		return
 	}
 	pal := theme.Reader()
-	panelRev := a.signals.Signal(kit.DomainPanel)
-	layoutRev := a.signals.Signal(kit.DomainLayout)
-	settingsRev := a.signals.Signal(kit.DomainSettings)
-	themeRev := a.signals.Signal(kit.DomainTheme)
+	panelRev := a.app.Signals.Signal(kit.DomainPanel)
+	layoutRev := a.app.Signals.Signal(kit.DomainLayout)
+	settingsRev := a.app.Signals.Signal(kit.DomainSettings)
+	themeRev := a.app.Signals.Signal(kit.DomainTheme)
 	a.syncTerminalAppearance(st, pal)
 
 	appearFirst := true
@@ -385,7 +382,7 @@ func (a *view) buildTerminalPane(ref statewf.PanelTabRef, frozenW func() float32
 							_ = layoutRev.Get()
 							_ = panelRev.Get()
 							dragging := (a.host.IsDraggingResizer != nil && a.host.IsDraggingResizer()) ||
-								(a.sidebarResizer != nil && a.sidebarResizer.IsDragging())
+								a.app.SidebarResizer.IsDragging()
 							w := frozenW()
 							if w <= 0 && dragging && a.host.LastPanelBodyWidth != nil {
 								w = a.host.LastPanelBodyWidth()

@@ -11,9 +11,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
-	"plume/internal/core/session"
 	"plume/internal/core/workspace"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 )
 
@@ -49,58 +47,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                  *state.Runtime
-	signals             *kit.UISignals
-	hostBridge          *state.HostBridgeState
-	workspace           *state.WorkspaceUIState
-	mainWin             *state.WindowScope
-	host                *Host
-	currentID           func() string
-	currentWindow       func() *state.WindowScope
-	sessions            func() []session.Summary
-	currentProject      func() *project.Project
-	projectForSession   func(string) *project.Project
-	currentSessionCWD   func() string
-	sessionCWD          func(string) string
-	isChatWorkspacePath func(string) bool
-	openLocalPath       func(string)
-	pushToast           func(ui.Toast)
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	if a == nil {
-		return &view{
-			host:                h.orEmpty(),
-			currentID:           func() string { return "" },
-			currentWindow:       func() *state.WindowScope { return nil },
-			sessions:            func() []session.Summary { return nil },
-			currentProject:      func() *project.Project { return nil },
-			projectForSession:   func(string) *project.Project { return nil },
-			currentSessionCWD:   func() string { return "" },
-			sessionCWD:          func(string) string { return "" },
-			isChatWorkspacePath: func(string) bool { return false },
-			openLocalPath:       func(string) {},
-			pushToast:           func(ui.Toast) {},
-		}
-	}
-	return &view{
-		rt:                  a.RT,
-		signals:             &a.Signals,
-		hostBridge:          &a.Host,
-		workspace:           &a.Workspace,
-		mainWin:             a.MainWindow(),
-		host:                h.orEmpty(),
-		currentID:           func() string { return a.CurrentID },
-		currentWindow:       a.CurrentWindow,
-		sessions:            func() []session.Summary { return a.Sessions },
-		currentProject:      a.CurrentProject,
-		projectForSession:   a.ProjectForSession,
-		currentSessionCWD:   a.CurrentSessionCWD,
-		sessionCWD:          a.SessionCWD,
-		isChatWorkspacePath: a.IsChatWorkspacePath,
-		openLocalPath:       a.OpenLocalPath,
-		pushToast:           a.PushToast,
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // BuildFilesConfirmDialogs 在主窗口挂载文件永久删除与覆盖冲突二次确认弹窗。

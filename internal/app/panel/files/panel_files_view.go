@@ -76,12 +76,12 @@ func collectFlatTreeRows(st *TabState, m locales.Messages, flattenSingleRoot boo
 // buildFilesPane 渲染右侧「项目文件」树面板。
 func (a *view) buildFilesPane(ref statewf.PanelTabRef) {
 	st := a.host.tab(ref.ID)
-	if st == nil || a.signals == nil {
+	if st == nil {
 		return
 	}
 	tabID := ref.ID
 	c := ui.Current()
-	panelRev := a.signals.Signal(kit.DomainPanel)
+	panelRev := a.app.Signals.Signal(kit.DomainPanel)
 	querySig := ui.NewSignal(st.Query)
 
 	if st.Query != st.PrevQuery {
@@ -189,7 +189,7 @@ func (a *view) buildFilesSubBars(tabID int, st *TabState, panelRev *ui.Signal[ui
 	ui.Show(func() bool {
 		_ = panelRev.Get()
 		sid := a.ownerSessionID(st)
-		return a.projectForSession(sid) == nil && a.isChatWorkspacePath(st.RootPath)
+		return a.app.ProjectForSession(sid) == nil && a.app.IsChatWorkspacePath(st.RootPath)
 	}, func() {
 		rootDir := st.RootPath
 		sid := a.ownerSessionID(st)

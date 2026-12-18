@@ -65,7 +65,7 @@ func (a *view) ownerSessionForPreviewState(st *TabState) string {
 	if sid := st.ownerSession(); sid != "" {
 		return sid
 	}
-	return a.currentID()
+	return a.app.CurrentID
 }
 
 func (a *view) ensurePDFWebView(st *TabState) {
@@ -73,8 +73,8 @@ func (a *view) ensurePDFWebView(st *TabState) {
 		return
 	}
 	factory := st.NewWebView
-	if factory == nil && a.hostBridge != nil {
-		factory = a.hostBridge.NewWebView
+	if factory == nil {
+		factory = a.app.Host.NewWebView
 	}
 	if factory == nil {
 		st.PdfWebViewFailed = true
@@ -104,7 +104,7 @@ func (a *view) ensurePDFWebView(st *TabState) {
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		handlePDFWebViewNavigate(e, pdfPath, func(rawURL string) error {
 			if a.host != nil && a.host.OpenURL != nil {
-				win := a.currentWindow()
+				win := a.app.CurrentWindow()
 				return a.host.OpenURL(rawURL, sid, win != nil && win.ShiftHeld)
 			}
 			return mygo.Shell.OpenExternal(rawURL)
@@ -184,8 +184,8 @@ func (a *view) ensureDocWebView(st *TabState, rt *docPreviewRuntimeState) {
 		return
 	}
 	factory := st.NewWebView
-	if factory == nil && a.hostBridge != nil {
-		factory = a.hostBridge.NewWebView
+	if factory == nil {
+		factory = a.app.Host.NewWebView
 	}
 	if factory == nil {
 		st.DocWebViewFailed = true
@@ -211,7 +211,7 @@ func (a *view) ensureDocWebView(st *TabState, rt *docPreviewRuntimeState) {
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		handleDocWebViewNavigate(e, func(rawURL string) error {
 			if a.host != nil && a.host.OpenURL != nil {
-				win := a.currentWindow()
+				win := a.app.CurrentWindow()
 				return a.host.OpenURL(rawURL, sid, win != nil && win.ShiftHeld)
 			}
 			return mygo.Shell.OpenExternal(rawURL)
@@ -251,7 +251,7 @@ func (a *view) maybeStartPDFFallbackBitmap(st *TabState) {
 		return
 	}
 	st.PdfFallbackTried = true
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
@@ -271,7 +271,7 @@ func (a *view) maybeStartPDFFallbackBitmap(st *TabState) {
 			}
 			st.Bitmap = bmp
 			st.ImgW, st.ImgH = bmp.Size()
-			a.signals.Notify(kit.DomainPanel)
+			a.app.Signals.Notify(kit.DomainPanel)
 			a.notifyPopoutWindows()
 		})
 	}()

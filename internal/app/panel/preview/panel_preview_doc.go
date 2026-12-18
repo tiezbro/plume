@@ -80,13 +80,13 @@ func docMemorySessionID(st *TabState) string {
 }
 
 func (a *view) isBackgroundMemoryDocSession(targetSID string) bool {
-	if targetSID == "" || targetSID == a.currentID() {
+	if targetSID == "" || targetSID == a.app.CurrentID {
 		return false
 	}
-	if a.currentID() != "" {
+	if a.app.CurrentID != "" {
 		return true
 	}
-	_, exists := a.findSession(targetSID)
+	_, exists := a.app.FindSession(targetSID)
 	return exists
 }
 
@@ -106,7 +106,7 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 	targetSID := strings.TrimSpace(sessionID)
 	effectiveSID := targetSID
 	if effectiveSID == "" {
-		effectiveSID = a.currentID()
+		effectiveSID = a.app.CurrentID
 	}
 	cloned := bytes.Clone(data)
 
@@ -171,7 +171,7 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 
 	a.loadMemoryDocumentPreview(ref.ID, st, effectiveSID)
 	if active {
-		a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
+		a.app.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	}
 	return nil
 }
@@ -220,7 +220,7 @@ func (a *view) loadMemoryDocumentPreview(tabID int, st *TabState, sessionID stri
 		sid = docMemorySessionID(st)
 	}
 	if sid == "" {
-		sid = a.currentID()
+		sid = a.app.CurrentID
 	}
 
 	st.StopLoad()
@@ -252,12 +252,12 @@ func (a *view) loadMemoryDocumentPreview(tabID int, st *TabState, sessionID stri
 			st.Mode = ModeDocument
 		}
 		st.ContentGen++
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 		a.notifyPopoutWindows()
 	}
 
 	// 无头测试未注入 Dispatch 队列时同步解析，避免异步回调落空。
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		prev, err := documents.ParseBytes(ctx, name, raw)
 		applyResult(prev, err)
@@ -303,7 +303,7 @@ func (a *view) buildDocumentPreviewPane(tabID int, st *TabState) {
 				Tables:          rt.GridData,
 				TotalTables:     rt.Preview.TotalTables,
 				TruncatedTables: rt.Preview.TruncatedTables,
-				Reduced:         a.reduceMotion(),
+				Reduced:         a.app.ReduceMotion(),
 				Labels: docgrid.Labels{
 					EmptyNoTables:  m.DocPrevNoTables(),
 					EmptyTable:     m.DocPrevEmptyTable(),

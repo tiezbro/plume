@@ -32,12 +32,12 @@ func (a *view) toggleGitChangeFile(st *TabState, ch gitutil.FileChange, staged b
 	}
 	if target[ch.Path] {
 		delete(target, ch.Path)
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 		return
 	}
 	target[ch.Path] = true
 	a.loadGitChangeDiff(st, ch, staged)
-	a.signals.Notify(kit.DomainPanel)
+	a.app.Signals.Notify(kit.DomainPanel)
 }
 
 func (a *view) toggleAllGitChanges(st *TabState, staged, unstaged []gitutil.FileChange) {
@@ -60,7 +60,7 @@ func (a *view) toggleAllGitChanges(st *TabState, staged, unstaged []gitutil.File
 	if anyOpen {
 		st.OpenStaged = map[string]bool{}
 		st.OpenUnstaged = map[string]bool{}
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 		return
 	}
 	for _, ch := range staged {
@@ -71,7 +71,7 @@ func (a *view) toggleAllGitChanges(st *TabState, staged, unstaged []gitutil.File
 		st.OpenUnstaged[ch.Path] = true
 		a.loadGitChangeDiff(st, ch, false)
 	}
-	a.signals.Notify(kit.DomainPanel)
+	a.app.Signals.Notify(kit.DomainPanel)
 }
 
 const gitDiffImageMaxSide = 1024
@@ -147,7 +147,7 @@ func (a *view) loadGitDiffCacheEntry(st *TabState, key, displayPath string, load
 	entry.ErrText = ""
 	entry.Gen++
 	gen := entry.Gen
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		entry.Loading = false
 		return
@@ -175,7 +175,7 @@ func (a *view) loadGitDiffCacheEntry(st *TabState, key, displayPath string, load
 			if err != nil {
 				entry.ErrText = err.Error()
 				entry.DiffState = nil
-				a.signals.Notify(kit.DomainPanel)
+				a.app.Signals.Notify(kit.DomainPanel)
 				return
 			}
 			var ds *editor.DiffState
@@ -204,7 +204,7 @@ func (a *view) loadGitDiffCacheEntry(st *TabState, key, displayPath string, load
 					gitDiffComments.ReconcileFile(root, displayPath, oldLines, newLines)
 				}
 			}
-			a.signals.Notify(kit.DomainPanel)
+			a.app.Signals.Notify(kit.DomainPanel)
 			a.notifyPopoutWindows()
 		})
 	}()
@@ -214,12 +214,12 @@ func (a *view) runGitMutation(st *TabState, opName string, fn func(ctx context.C
 	if st == nil || st.disposed || st.Busy || !st.Status.IsRepo || st.Status.Root == "" {
 		return
 	}
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
 	st.Busy = true
-	a.signals.Notify(kit.DomainPanel)
+	a.app.Signals.Notify(kit.DomainPanel)
 	root := st.Status.Root
 	go func() {
 		err := fn(context.Background(), root)
@@ -229,8 +229,8 @@ func (a *view) runGitMutation(st *TabState, opName string, fn func(ctx context.C
 			}
 			st.Busy = false
 			if err != nil {
-				a.pushToast(ui.Toast{Title: locales.GitMutationFailedToast(opName, err.Error()), Type: "error"})
-				a.signals.Notify(kit.DomainPanel)
+				a.app.PushToast(ui.Toast{Title: locales.GitMutationFailedToast(opName, err.Error()), Type: "error"})
+				a.app.Signals.Notify(kit.DomainPanel)
 				return
 			}
 			if afterOK != nil {
@@ -251,14 +251,14 @@ func (a *view) runGitRemoteSync(st *TabState, kind, opName string, fn func(ctx c
 		}
 		return
 	}
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	st.SyncKind = kind
 	st.SyncCancel = cancel
-	a.signals.Notify(kit.DomainPanel)
+	a.app.Signals.Notify(kit.DomainPanel)
 	root := st.Status.Root
 	go func() {
 		err := fn(ctx, root)
@@ -269,7 +269,7 @@ func (a *view) runGitRemoteSync(st *TabState, kind, opName string, fn func(ctx c
 			st.SyncKind = ""
 			st.SyncCancel = nil
 			if err != nil && !errors.Is(err, context.Canceled) {
-				a.pushToast(ui.Toast{Title: locales.GitMutationFailedToast(opName, err.Error()), Type: "error"})
+				a.app.PushToast(ui.Toast{Title: locales.GitMutationFailedToast(opName, err.Error()), Type: "error"})
 			}
 			a.syncGitPanelAndWorkspace(st)
 		})
@@ -280,7 +280,7 @@ func (a *view) cancelGitRemoteSync(st *TabState) {
 	if st != nil && st.SyncCancel != nil {
 		st.SyncCancel()
 		st.SyncCancel = nil
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 	}
 }
 
@@ -288,12 +288,12 @@ func (a *view) initGitRepoInPanel(st *TabState) {
 	if st == nil || st.disposed || st.Busy || strings.TrimSpace(st.Cwd) == "" {
 		return
 	}
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
 	st.Busy = true
-	a.signals.Notify(kit.DomainPanel)
+	a.app.Signals.Notify(kit.DomainPanel)
 	dir := st.Cwd
 	go func() {
 		err := gitutil.InitRepo(context.Background(), dir)
@@ -303,8 +303,8 @@ func (a *view) initGitRepoInPanel(st *TabState) {
 			}
 			st.Busy = false
 			if err != nil {
-				a.pushToast(ui.Toast{Title: locales.GitMutationFailedToast(locales.GitInitRepo(), err.Error()), Type: "error"})
-				a.signals.Notify(kit.DomainPanel)
+				a.app.PushToast(ui.Toast{Title: locales.GitMutationFailedToast(locales.GitInitRepo(), err.Error()), Type: "error"})
+				a.app.Signals.Notify(kit.DomainPanel)
 				return
 			}
 			a.refreshGitPanel(st)
@@ -324,20 +324,20 @@ func (a *view) draftGitPrompt(prompt string) {
 
 func (a *view) runEnvGitCommitFlow(win *state.WindowScope, cwd string, pushAfter bool) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	genPlan := a.resolveCommitGenPlan(true)
 	runOneshot := a.host.RunOneshotText
-	sessionID := a.currentID()
+	sessionID := a.app.CurrentID
 	locale := i18n.Locale()
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
-	ag := a.rt.Agent
+	ag := a.app.RT.Agent
 	win.EnvCard.GitWork.ProgressLabel = locales.EnvGitCommitting()
 	win.NotifyEnvCardChanged()
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainOverlays)
 
 	go func() {
 		ctx := context.Background()
@@ -346,28 +346,28 @@ func (a *view) runEnvGitCommitFlow(win *state.WindowScope, cwd string, pushAfter
 			update(func() {
 				win.EnvCard.GitWork.ProgressLabel = ""
 				if freshErr == nil && fresh.IsRepo {
-					if a.workspace.GitStatusCache == nil {
-						a.workspace.GitStatusCache = map[string]gitutil.Status{}
+					if a.app.Workspace.GitStatusCache == nil {
+						a.app.Workspace.GitStatusCache = map[string]gitutil.Status{}
 					}
-					a.workspace.GitStatusCache[cwd] = fresh
-					if a.workspace.GitStatusPath == cwd {
+					a.app.Workspace.GitStatusCache[cwd] = fresh
+					if a.app.Workspace.GitStatusPath == cwd {
 						cp := fresh
-						a.workspace.GitStatus = &cp
+						a.app.Workspace.GitStatus = &cp
 					}
 				}
 				a.syncAfterEnvOrPanelGitMutation(cwd)
 				win.NotifyEnvCardChanged()
-				a.pushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: reason, Type: "error"})
+				a.app.PushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: reason, Type: "error"})
 				a.openEnvCommitDialog(cwd)
 			})
 		}
 		failToast := func(opLabel string, err error) {
 			update(func() {
 				win.EnvCard.GitWork.ProgressLabel = ""
-				a.pushToast(ui.Toast{Title: locales.GitMutationFailedToast(opLabel, err.Error()), Type: "error"})
+				a.app.PushToast(ui.Toast{Title: locales.GitMutationFailedToast(opLabel, err.Error()), Type: "error"})
 				a.syncAfterEnvOrPanelGitMutation(cwd)
 				win.NotifyEnvCardChanged()
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 			})
 		}
 
@@ -404,7 +404,7 @@ func (a *view) runEnvGitCommitFlow(win *state.WindowScope, cwd string, pushAfter
 			update(func() {
 				win.EnvCard.GitWork.ProgressLabel = label
 				win.NotifyEnvCardChanged()
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 			})
 		}
 		setProgress(locales.EnvGitGeneratingMsg())

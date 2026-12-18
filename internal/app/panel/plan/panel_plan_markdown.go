@@ -31,25 +31,21 @@ func (a *view) syncPlanMetadata(st *TabState) (*state.PendingApproval, *statewf.
 	if st == nil {
 		return nil, nil, 0
 	}
-	if a.viewFor != nil {
-		if v := a.viewFor(st.SessionID); v != nil {
-			st.Plans = collectApprovedPlansCached(a.agentRuntime, v)
-		}
+	if v := a.app.Views[st.SessionID]; v != nil {
+		st.Plans = collectApprovedPlansCached(&a.app.AgentRuntime, v)
 	}
-	pending := pendingPlanForSession(a.agentRuntime, st.SessionID)
+	pending := pendingPlanForSession(&a.app.AgentRuntime, st.SessionID)
 	totalChoices := len(st.Plans)
 	if pending != nil {
 		totalChoices++
 	}
 	var rev *statewf.PlanReviewState
-	if a.agentRuntime != nil {
-		a.agentRuntime.Workflow.EnsureInit()
-		if st.RequestID != "" {
-			rev = a.agentRuntime.Workflow.PlanReviews[st.RequestID]
-			// 审批已结束或取消时清零陈旧 RequestID，让多计划下拉准确高亮当前已批计划。
-			if rev == nil && (pending == nil || pending.Req.ID != st.RequestID) {
-				st.RequestID = ""
-			}
+	a.app.AgentRuntime.Workflow.EnsureInit()
+	if st.RequestID != "" {
+		rev = a.app.AgentRuntime.Workflow.PlanReviews[st.RequestID]
+		// 审批已结束或取消时清零陈旧 RequestID，让多计划下拉准确高亮当前已批计划。
+		if rev == nil && (pending == nil || pending.Req.ID != st.RequestID) {
+			st.RequestID = ""
 		}
 	}
 	return pending, rev, totalChoices
@@ -113,8 +109,8 @@ func (a *view) buildMarkdownPlanPane(
 					ReadOnly:        true,
 					SoftWrap:        true,
 					NoScrollPastEnd: true,
-					Font:            editor.Font{Family: a.resolvedCodeFont(), Size: a.prefs.CodeFontSizeValue()},
-					LineHeight:      a.prefs.CodeLineHeightValue(),
+					Font:            editor.Font{Family: a.app.ResolvedCodeFont(), Size: a.app.Prefs.CodeFontSizeValue()},
+					LineHeight:      a.app.Prefs.CodeLineHeightValue(),
 				}
 				if a.host.PlumeEditorTheme != nil {
 					ed.Theme = a.host.PlumeEditorTheme(curP, curP.Shell)
@@ -125,14 +121,14 @@ func (a *view) buildMarkdownPlanPane(
 					settings uint64
 				}
 				ui.Watch(func() srcStyleKey {
-					return srcStyleKey{p: pal.Get(), settings: a.signals.Watch(kit.DomainSettings)}
+					return srcStyleKey{p: pal.Get(), settings: a.app.Signals.Watch(kit.DomainSettings)}
 				}, func(cur, _ srcStyleKey) {
 					if firstSrcSync {
 						firstSrcSync = false
 						return
 					}
-					ed.Font = editor.Font{Family: a.resolvedCodeFont(), Size: a.prefs.CodeFontSizeValue()}
-					ed.LineHeight = a.prefs.CodeLineHeightValue()
+					ed.Font = editor.Font{Family: a.app.ResolvedCodeFont(), Size: a.app.Prefs.CodeFontSizeValue()}
+					ed.LineHeight = a.app.Prefs.CodeLineHeightValue()
 					if a.host.PlumeEditorTheme != nil {
 						ed.Theme = a.host.PlumeEditorTheme(cur.p, cur.p.Shell)
 					}

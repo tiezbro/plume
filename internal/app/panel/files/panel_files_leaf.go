@@ -153,13 +153,13 @@ type filesRestoreBlobV1 struct {
 
 var _ statewf.LeafPanel = (*Leaf)(nil)
 
-// Leaf 实现文件树面板的 statewf.LeafPanel 四方法生命周期契约（主线程独占，不持有 *state.App）。
+// Leaf 实现文件树面板的 statewf.LeafPanel 四方法生命周期契约（主线程独占）。
 type Leaf struct {
 	v *view
 	h *Host
 }
 
-// NewLeaf 创建文件树叶子面板生命周期控制器；所有运行态由 h 私有表托管，结构体本身不持有 *state.App。
+// NewLeaf 创建文件树叶子面板生命周期控制器；所有运行态由 h 私有表托管。
 func NewLeaf(a *state.App, h *Host) *Leaf {
 	host := h.orEmpty()
 	return &Leaf{
@@ -184,18 +184,18 @@ func (l *Leaf) Restore(ref statewf.PanelTabRef, version int, blob json.RawMessag
 	owner := ref.Owner.Normalized()
 	sid := owner.SessionID
 	if sid == "" {
-		sid = l.v.currentID()
+		sid = l.v.app.CurrentID
 	}
 	dir := strings.TrimSpace(payload.Dir)
 	if dir == "" {
 		if sid != "" {
-			dir = l.v.sessionCWD(sid)
+			dir = l.v.app.SessionCWD(sid)
 		} else {
-			dir = l.v.currentSessionCWD()
+			dir = l.v.app.CurrentSessionCWD()
 		}
 	}
 	var extra []string
-	if proj := l.v.projectForSession(sid); proj != nil {
+	if proj := l.v.app.ProjectForSession(sid); proj != nil {
 		extra = proj.ExtraFolders()
 	}
 
@@ -526,7 +526,7 @@ func (a *view) ownerSessionID(st *TabState) string {
 			return sid
 		}
 	}
-	return a.currentID()
+	return a.app.CurrentID
 }
 
 func (a *view) closePanelAddMenu() {
@@ -548,7 +548,5 @@ func (a *view) notifyPersist(tabID int) {
 }
 
 func (a *view) notifyPanel() {
-	if a.signals != nil {
-		a.signals.Notify(kit.DomainPanel)
-	}
+	a.app.Signals.Notify(kit.DomainPanel)
 }

@@ -20,9 +20,7 @@ import (
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
-	"plume/internal/core/session"
 	"plume/internal/core/workspace/gitutil"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/diffstream"
 	"plume/internal/ui/tokens/theme"
@@ -127,67 +125,12 @@ func (h *Host) sortedTabIDs() []int {
 }
 
 type view struct {
-	rt                *state.Runtime
-	signals           *kit.UISignals
-	prefs             *state.Preferences
-	workspace         *state.WorkspaceUIState
-	mainWin           *state.WindowScope
-	host              *Host
-	currentID         func() string
-	currentWindow     func() *state.WindowScope
-	currentProject    func() *project.Project
-	currentSessionCWD func() string
-	sessionCWD        func(string) string
-	activeModel       func() (state.ComposerModel, bool)
-	models            func() []state.ComposerModel
-	findSession       func(string) (session.Summary, bool)
-	pushToast         func(ui.Toast)
-	reduceMotion      func() bool
-	resolvedCodeFont  func() string
-	savePreferences   func()
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	if a == nil {
-		return &view{
-			signals:           &kit.UISignals{},
-			prefs:             &state.Preferences{},
-			workspace:         &state.WorkspaceUIState{},
-			host:              h.orEmpty(),
-			currentID:         func() string { return "" },
-			currentWindow:     func() *state.WindowScope { return nil },
-			currentProject:    func() *project.Project { return nil },
-			currentSessionCWD: func() string { return "" },
-			sessionCWD:        func(string) string { return "" },
-			activeModel:       func() (state.ComposerModel, bool) { return state.ComposerModel{}, false },
-			models:            func() []state.ComposerModel { return nil },
-			findSession:       func(string) (session.Summary, bool) { return session.Summary{}, false },
-			pushToast:         func(ui.Toast) {},
-			reduceMotion:      func() bool { return false },
-			resolvedCodeFont:  func() string { return "" },
-			savePreferences:   func() {},
-		}
-	}
-	return &view{
-		rt:                a.RT,
-		signals:           &a.Signals,
-		prefs:             &a.Prefs,
-		workspace:         &a.Workspace,
-		mainWin:           a.MainWindow(),
-		host:              h.orEmpty(),
-		currentID:         func() string { return a.CurrentID },
-		currentWindow:     a.CurrentWindow,
-		currentProject:    a.CurrentProject,
-		currentSessionCWD: a.CurrentSessionCWD,
-		sessionCWD:        a.SessionCWD,
-		activeModel:       a.ActiveModel,
-		models:            func() []state.ComposerModel { return a.Models },
-		findSession:       a.FindSession,
-		pushToast:         a.PushToast,
-		reduceMotion:      a.ReduceMotion,
-		resolvedCodeFont:  a.ResolvedCodeFont,
-		savePreferences:   a.SavePreferences,
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 func (a *view) closePanelAddMenu() {
@@ -217,14 +160,14 @@ func watchRev[T any](sig ui.Reader[uint64], read func() T) func() T {
 }
 
 func (a *view) gitBusyReader(st *TabState) func() bool {
-	return watchRev(a.signals.Signal(kit.DomainPanel), func() bool {
+	return watchRev(a.app.Signals.Signal(kit.DomainPanel), func() bool {
 		return st.Busy
 	})
 }
 
 func (a *view) watchOverlayBool(read func() bool) func() bool {
 	return func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		return read()
 	}
 }
@@ -232,7 +175,7 @@ func (a *view) watchOverlayBool(read func() bool) func() bool {
 func (a *view) onOverlayAction(mutate func()) func() {
 	return func() {
 		mutate()
-		a.signals.Notify(kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainOverlays)
 	}
 }
 
@@ -506,7 +449,7 @@ func (a *view) wireGitDiffComments(tabID int, st *TabState, item gitutil.DiffIte
 			side: toCommentSide(r.Side), startLine: lo + 1, endLine: hi + 1,
 			textSig: ui.NewSignal(""), needsFocus: true,
 		})
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 	}
 	ds.LineSelection, ds.OnLineSelection = true, openDraft
 	ds.OnGutterButton = func(r editor.DiffLineRange) {
@@ -555,7 +498,7 @@ func (a *view) wireGitDiffComments(tabID int, st *TabState, item gitutil.DiffIte
 				OnCancel: func() {
 					a.setDiffDraftFor(root, nil)
 					clearSel()
-					a.signals.Notify(kit.DomainPanel)
+					a.app.Signals.Notify(kit.DomainPanel)
 				},
 				OnSave: func() {
 					body := strings.TrimSpace(sig.Peek())
@@ -575,7 +518,7 @@ func (a *view) wireGitDiffComments(tabID int, st *TabState, item gitutil.DiffIte
 					}
 					a.setDiffDraftFor(root, nil)
 					clearSel()
-					a.signals.Notify(kit.DomainPanel)
+					a.app.Signals.Notify(kit.DomainPanel)
 				},
 			})
 			if draft.needsFocus {
@@ -603,11 +546,11 @@ func (a *view) wireGitDiffComments(tabID int, st *TabState, item gitutil.DiffIte
 						side: cm.Side, startLine: cm.StartLine, endLine: cm.EndLine,
 						editingID: cm.ID, textSig: ui.NewSignal(cm.Body), needsFocus: true,
 					})
-					a.signals.Notify(kit.DomainPanel)
+					a.app.Signals.Notify(kit.DomainPanel)
 				},
 				OnDelete: func() {
 					gitDiffComments.Delete(root, cm.ID)
-					a.signals.Notify(kit.DomainPanel)
+					a.app.Signals.Notify(kit.DomainPanel)
 				},
 			})
 		}

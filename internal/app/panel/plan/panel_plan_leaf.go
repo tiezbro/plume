@@ -162,7 +162,7 @@ func isElementFocused(el ui.Element) bool {
 	return ui.Untrack(el.Focused)
 }
 
-// Leaf 实现计划面板的 statewf.LeafPanel 四方法生命周期契约，仅在主线程调用且不持有 *state.App。
+// Leaf 实现计划面板的 statewf.LeafPanel 四方法生命周期契约（主线程独占）。
 type Leaf struct {
 	v *view
 }
@@ -210,9 +210,7 @@ func (l *Leaf) Restore(ref statewf.PanelTabRef, version int, blob json.RawMessag
 		FilePath:   strings.TrimSpace(payload.FilePath),
 		ShowSource: payload.ShowSource,
 	}
-	if l.v.viewFor != nil {
-		st.Plans = collectApprovedPlansCached(l.v.agentRuntime, l.v.viewFor(sid))
-	}
+	st.Plans = collectApprovedPlansCached(&l.v.app.AgentRuntime, l.v.app.Views[sid])
 	l.v.host.setTabState(ref.ID, st)
 
 	if path := st.FilePath; path != "" {

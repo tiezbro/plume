@@ -41,7 +41,7 @@ func (a *view) buildUnifiedPlanPane(
 ) {
 	pal := theme.Reader()
 	palReduced := theme.ReducedOf(pal)
-	plans := a.agentRuntime.Workflow.Plans
+	plans := a.app.AgentRuntime.Workflow.Plans
 	detailScroll := ui.NewScrollState()
 
 	headerSnapMemo := ui.NewMemo(func() planHeaderSnap {
@@ -147,7 +147,7 @@ func (a *view) buildUnifiedPlanPane(
 		}
 		lastIdx = curIdx
 		detailScroll.ScrollTo(0, 0)
-		if a.reduceMotion() || ui.Untrack(palReduced) {
+		if a.app.ReduceMotion() || ui.Untrack(palReduced) {
 			enterProg.Jump(1)
 			return
 		}
@@ -188,7 +188,7 @@ func (a *view) buildUnifiedPlanHeader(
 	c := ui.Current()
 	pal := theme.Reader()
 	msgsFn := func() locales.Messages { return locales.In(c.Locale()) }
-	plans := a.agentRuntime.Workflow.Plans
+	plans := a.app.AgentRuntime.Workflow.Plans
 	btnRadius := theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) })
 	ink := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })

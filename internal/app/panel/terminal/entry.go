@@ -11,9 +11,7 @@ import (
 
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
-	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 )
 
@@ -53,57 +51,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                *state.Runtime
-	signals           *kit.UISignals
-	prefs             *state.Preferences
-	hostBridge        *state.HostBridgeState
-	sidebarResizer    *kit.EdgeResizerState
-	mainWin           *state.WindowScope
-	host              *Host
-	currentID         func() string
-	currentWindow     func() *state.WindowScope
-	currentSessionCWD func() string
-	sessionCWD        func(string) string
-	projectForSession func(string) *project.Project
-	openLocalPath     func(string)
-	openSettings      func(state.SettingsSectionID)
-	pushToast         func(ui.Toast)
-	resolvedCodeFont  func() string
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	if a == nil {
-		return &view{
-			host:              h.orEmpty(),
-			currentID:         func() string { return "" },
-			currentWindow:     func() *state.WindowScope { return nil },
-			currentSessionCWD: func() string { return "" },
-			sessionCWD:        func(string) string { return "" },
-			projectForSession: func(string) *project.Project { return nil },
-			openLocalPath:     func(string) {},
-			openSettings:      func(state.SettingsSectionID) {},
-			pushToast:         func(ui.Toast) {},
-			resolvedCodeFont:  func() string { return "" },
-		}
-	}
-	return &view{
-		rt:                a.RT,
-		signals:           &a.Signals,
-		prefs:             &a.Prefs,
-		hostBridge:        &a.Host,
-		sidebarResizer:    &a.SidebarResizer,
-		mainWin:           a.MainWindow(),
-		host:              h.orEmpty(),
-		currentID:         func() string { return a.CurrentID },
-		currentWindow:     a.CurrentWindow,
-		currentSessionCWD: a.CurrentSessionCWD,
-		sessionCWD:        a.SessionCWD,
-		projectForSession: a.ProjectForSession,
-		openLocalPath:     a.OpenLocalPath,
-		openSettings:      a.OpenSettings,
-		pushToast:         a.PushToast,
-		resolvedCodeFont:  a.ResolvedCodeFont,
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // BuildTerminalPane 渲染指定身份引用的终端窗格，frozenW 用于分屏拖拽期间冻结终端视口宽度。

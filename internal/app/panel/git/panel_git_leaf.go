@@ -21,7 +21,6 @@ type gitRestoreBlobV1 struct {
 }
 
 // Leaf 承载 Git 叶子面板的 Restore/Snapshot/SetVisible/Dispose 四方法生命周期，仅在主线程调用。
-// 结构体不持有 *state.App，仅持有窄化视图壳与 Host 私有运行态表。
 type Leaf struct {
 	v *view
 }
@@ -49,9 +48,9 @@ func (l *Leaf) Restore(ref statewf.PanelTabRef, version int, blob json.RawMessag
 	owner := ref.Owner.Normalized()
 	dir := strings.TrimSpace(payload.Dir)
 	if dir == "" {
-		dir = strings.TrimSpace(l.v.sessionCWD(owner.SessionID))
+		dir = strings.TrimSpace(l.v.app.SessionCWD(owner.SessionID))
 		if dir == "" && owner.SessionID == "" {
-			dir = strings.TrimSpace(l.v.currentSessionCWD())
+			dir = strings.TrimSpace(l.v.app.CurrentSessionCWD())
 		}
 	}
 	if existing := l.v.host.tabState(ref.ID); existing != nil {

@@ -48,8 +48,8 @@ func (a *view) focusElementDeferred(ref *ui.Element) {
 		c.Post(focus)
 		return
 	}
-	if a.rt != nil && a.rt.HasDispatch() {
-		a.rt.Dispatch(focus)
+	if a.app.RT != nil && a.app.RT.HasDispatch() {
+		a.app.RT.Dispatch(focus)
 		return
 	}
 	focus()
@@ -216,13 +216,13 @@ func (a *view) attachFileTreeContextMenu(st *TabState, nodePath string, nodeIsDi
 			menu.Separator()
 		}
 		menu.Item(locales.PreviewOpenDefault()).OnClick(func() {
-			a.openLocalPath(nodePath)
+			a.app.OpenLocalPath(nodePath)
 		})
 		menu.Item(locales.SettingsRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(nodePath) })
 		menu.Item(locales.FilesOpenInTerminal()).OnClick(func() { a.openDirInTerminalTab(targetDir) })
 		menu.Item(locales.SettingsModelsCopyPath()).OnClick(func() {
 			c.WriteClipboard(nodePath)
-			a.pushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
+			a.app.PushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
 		})
 	})
 }

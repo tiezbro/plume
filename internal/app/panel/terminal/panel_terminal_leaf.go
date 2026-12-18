@@ -58,13 +58,13 @@ type terminalRestoreBlobV1 struct {
 
 var _ statewf.LeafPanel = (*Leaf)(nil)
 
-// Leaf 实现终端面板的 statewf.LeafPanel 四方法生命周期契约（主线程独占，不持有 *state.App）。
+// Leaf 实现终端面板的 statewf.LeafPanel 四方法生命周期契约（主线程独占）。
 type Leaf struct {
 	v *view
 	h *Host
 }
 
-// NewLeaf 创建终端叶子面板生命周期控制器；所有运行态由 h 私有表托管，结构体本身不持有 *state.App。
+// NewLeaf 创建终端叶子面板生命周期控制器；所有运行态由 h 私有表托管。
 func NewLeaf(a *state.App, h *Host) *Leaf {
 	host := h.orEmpty()
 	return &Leaf{
@@ -302,7 +302,7 @@ func (a *view) findReusableLiveTab(sessionID string) *TabState {
 			return active
 		}
 	}
-	for _, id := range a.host.sessionTabIDs(sessionID, a.currentID()) {
+	for _, id := range a.host.sessionTabIDs(sessionID, a.app.CurrentID) {
 		if st := a.host.tab(id); isLiveTab(st) {
 			return st
 		}
@@ -316,7 +316,7 @@ func (a *view) openInDir(dir string) {
 	}
 	cleanDir := filepath.Clean(dir)
 	a.closePanelAddMenu()
-	sid := a.currentID()
+	sid := a.app.CurrentID
 	if existing := a.findReusableLiveTab(sid); existing != nil {
 		if a.host.RevealTab != nil {
 			a.host.RevealTab(sid, existing.ID)
@@ -415,7 +415,5 @@ func (a *view) notifyPersist(tabID int) {
 }
 
 func (a *view) notifyPanel() {
-	if a.signals != nil {
-		a.signals.Notify(kit.DomainPanel)
-	}
+	a.app.Signals.Notify(kit.DomainPanel)
 }

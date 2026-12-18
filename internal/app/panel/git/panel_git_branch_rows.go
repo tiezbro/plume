@@ -177,7 +177,7 @@ func (a *view) buildGitCommitTargetBranchRow(tabID int, st *TabState, newBrSig *
 			s.FontSize(12.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })), s.SingleLine(true), s.NoShrink(true),
 		)
 		ui.DynamicOn(func() bool {
-			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
 			return st.CommitTargetNew
 		}, func(targetNew bool) {
 			if targetNew {
@@ -192,7 +192,7 @@ func (a *view) buildGitCommitTargetBranchRow(tabID int, st *TabState, newBrSig *
 						OnTextKey(func(k ui.TextKey) bool {
 							if k.Mods == 0 && k.Key == ui.KeyEscape {
 								st.CommitTargetNew, st.CommitNewBranch = false, ""
-								a.signals.Notify(kit.DomainOverlays)
+								a.app.Signals.Notify(kit.DomainOverlays)
 								return true
 							}
 							return false
@@ -254,7 +254,7 @@ func (a *view) buildGitCommitTargetBranchRow(tabID int, st *TabState, newBrSig *
 func (a *view) buildGitCommitDialogPopovers(tabID int, st *TabState, branchReader func() string) {
 	c := ui.Current()
 	overlay.PopoverHost(func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		return st.CommitBranchMenuOpen
 	}, overlay.PopoverHostOptions{}, func() {
 		branch := ui.Untrack(branchReader)
@@ -285,7 +285,7 @@ func (a *view) buildGitCommitDialogPopovers(tabID int, st *TabState, branchReade
 							Selected: func() bool { return bName == branch },
 							OnClick: func() {
 								st.CommitBranchMenuOpen, st.CommitTargetNew = false, false
-								a.signals.Notify(kit.DomainOverlays)
+								a.app.Signals.Notify(kit.DomainOverlays)
 								if bName == branch {
 									return
 								}
@@ -300,7 +300,7 @@ func (a *view) buildGitCommitDialogPopovers(tabID int, st *TabState, branchReade
 						Key: fmt.Sprintf("git-cm-br-new-%d", tabID), Title: locales.In(loc).GitCommitNewBranch(), Icon: icons.Plus, IconSize: 12,
 						OnClick: func() {
 							st.CommitBranchMenuOpen, st.CommitTargetNew, st.CommitNewBranch = false, true, ""
-							a.signals.Notify(kit.DomainOverlays)
+							a.app.Signals.Notify(kit.DomainOverlays)
 						},
 					})
 				})
@@ -309,7 +309,7 @@ func (a *view) buildGitCommitDialogPopovers(tabID int, st *TabState, branchReade
 	})
 
 	overlay.PopoverHost(func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		return st.CommitLangMenuOpen
 	}, overlay.PopoverHostOptions{}, func() {
 		overlay.Popover(overlay.PopoverSpec{
@@ -331,7 +331,7 @@ func (a *view) buildGitCommitDialogPopovers(tabID int, st *TabState, branchReade
 							Selected: func() bool { return commitLangChoice(st.CommitLang) == ch },
 							OnClick: func() {
 								st.CommitLang, st.CommitLangMenuOpen = string(ch), false
-								a.signals.Notify(kit.DomainOverlays)
+								a.app.Signals.Notify(kit.DomainOverlays)
 							},
 						})
 					}
@@ -351,7 +351,7 @@ func (a *view) cancelSilentGitFetch(st *TabState) {
 	}
 	if st.SilentFetching {
 		st.SilentFetching = false
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 	}
 }
 
@@ -360,7 +360,7 @@ func (a *view) triggerSilentGitFetch(st *TabState, root string) {
 	if st == nil || st.disposed || strings.TrimSpace(root) == "" {
 		return
 	}
-	rt := a.rt
+	rt := a.app.RT
 	dispatch := rt.DispatchFn()
 	if dispatch == nil {
 		return
@@ -390,7 +390,7 @@ func (a *view) triggerSilentGitFetch(st *TabState, root string) {
 				st.SilentFetching = false
 			}
 			if !ok || fetchCtx.Err() != nil || !st.Status.IsRepo || filepath.Clean(st.Status.Root) != cleanRoot {
-				a.signals.Notify(kit.DomainPanel)
+				a.app.Signals.Notify(kit.DomainPanel)
 				return
 			}
 			if dist.Upstream != "" {
@@ -400,13 +400,13 @@ func (a *view) triggerSilentGitFetch(st *TabState, root string) {
 					st.Status.Unpushed = &v
 				}
 				st.StatusRev++
-				if a.workspace.GitStatus != nil && filepath.Clean(a.workspace.GitStatus.Root) == cleanRoot {
+				if a.app.Workspace.GitStatus != nil && filepath.Clean(a.app.Workspace.GitStatus.Root) == cleanRoot {
 					cp := st.Status
-					a.workspace.GitStatus = &cp
+					a.app.Workspace.GitStatus = &cp
 				}
 				a.notifyPopoutWindows()
 			}
-			a.signals.Notify(kit.DomainPanel)
+			a.app.Signals.Notify(kit.DomainPanel)
 		})
 	})
 }

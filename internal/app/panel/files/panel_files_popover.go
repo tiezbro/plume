@@ -133,12 +133,12 @@ func relInsideRoot(root, cleanPath, canonPath string) (string, bool) {
 
 // buildPreviewFileTree 渲染预览顶栏下拉 Popover 内的紧凑文件树（顶部搜索已由 PopoverSpec.Header 承载，此处独占唯一滚动区）。
 func (a *view) buildPreviewFileTree(keyPrefix string, st *TabState, openPath string, onPick func(path string)) {
-	if st == nil || a.signals == nil {
+	if st == nil {
 		return
 	}
 	c := ui.Current()
 	pal := theme.Reader()
-	panelRev := a.signals.Signal(kit.DomainPanel)
+	panelRev := a.app.Signals.Signal(kit.DomainPanel)
 
 	syncSearchQuery := func() {
 		if st.Query != st.PrevQuery {

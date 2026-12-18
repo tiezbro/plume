@@ -54,7 +54,7 @@ func (a *view) applyPreviewRevealHighlight(st *TabState, pal ui.Reader[theme.Pal
 		st.RevealAt = now
 	}
 	computeAlpha := func(t time.Time) (alpha float32, wait time.Duration, done bool) {
-		reduced := a.reduceMotion() || pal.Peek().Reduced
+		reduced := a.app.ReduceMotion() || pal.Peek().Reduced
 		elapsed := max(time.Duration(0), t.Sub(st.RevealAt))
 		if (reduced && elapsed >= previewRevealHold) || (!reduced && elapsed >= previewRevealHold+previewRevealFade) {
 			return 0, 0, true
@@ -113,7 +113,7 @@ func (a *view) refreshPreviewIfChangedAt(tabID int, st *TabState, targetLine int
 	if st == nil || st.Path == "" || st.Loading {
 		return
 	}
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
@@ -204,8 +204,8 @@ func (a *view) buildPreviewPane(ref statewf.PanelTabRef) {
 	).Children(func() {
 		a.buildPreviewHeader(tabID, st)
 		ui.DynamicOn(func() previewBodyKey {
-			_ = a.signals.Watch(kit.DomainPanel)
-			_ = a.signals.Watch(kit.DomainPlugins)
+			_ = a.app.Signals.Watch(kit.DomainPanel)
+			_ = a.app.Signals.Watch(kit.DomainPlugins)
 			return previewBodyKey{
 				mode: st.Mode, contentGen: st.ContentGen, showSource: st.ShowSource, wrap: st.Wrap,
 				textTruncated: st.TextTruncated, textSlice: st.TextSlice, hasEd: st.Ed != nil, hasBitmap: st.Bitmap != nil,
@@ -281,7 +281,7 @@ func (a *view) buildPreviewPane(ref statewf.PanelTabRef) {
 		})
 	})
 	overlay.PopoverHost(func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		return st.TreePopoverOpen && st.TreeKey != "" && a.host.BuildPreviewFileTree != nil && a.host.PreparePreviewFileTree != nil
 	}, overlay.PopoverHostOptions{}, func() {
 		a.buildPreviewFileTreePopover(tabID, st)
@@ -294,8 +294,8 @@ func (a *view) renderPreviewEditor(tabID int, st *TabState, key string) {
 		if a.host.PlumeEditorTheme != nil {
 			srcEd.Theme = a.host.PlumeEditorTheme(cur, cur.Shell)
 		}
-		srcEd.Font = editor.Font{Family: a.resolvedCodeFont(), Size: a.prefs.CodeFontSizeValue()}
-		srcEd.LineHeight, srcEd.SoftWrap = a.prefs.CodeLineHeightValue(), st.Wrap
+		srcEd.Font = editor.Font{Family: a.app.ResolvedCodeFont(), Size: a.app.Prefs.CodeFontSizeValue()}
+		srcEd.LineHeight, srcEd.SoftWrap = a.app.Prefs.CodeLineHeightValue(), st.Wrap
 	}
 	applyEdProps(pal.Peek())
 	a.applyPreviewRevealHighlight(st, pal)
@@ -308,7 +308,7 @@ func (a *view) renderPreviewEditor(tabID int, st *TabState, key string) {
 			}
 		})
 	}
-	settingsRev := a.signals.Signal(kit.DomainSettings)
+	settingsRev := a.app.Signals.Signal(kit.DomainSettings)
 	type edStyleKey struct {
 		pal         theme.Palette
 		settingsRev uint64
@@ -336,13 +336,13 @@ func (a *view) renderPreviewEditor(tabID int, st *TabState, key string) {
 	clipSize := clip.Size()
 	var lastStableW float32
 	ui.Effect(func() {
-		if w := clipSize.Get().Width; w > 0 && !a.isPanelResizing() && !a.sidebarResizer.IsDragging() {
+		if w := clipSize.Get().Width; w > 0 && !a.isPanelResizing() && !a.app.SidebarResizer.IsDragging() {
 			lastStableW = w
 		}
 	})
 	clip.Children(func() {
 		kit.EditorViewWithRef(mountedEd, &st.EditorHandle).Key(key).Style(s.Height(s.Fill), s.Dynamic(func() s.Attr {
-			if a.isPanelResizing() || a.sidebarResizer.IsDragging() {
+			if a.isPanelResizing() || a.app.SidebarResizer.IsDragging() {
 				w := lastStableW
 				if w <= 0 && a.host.PanelBoundsWidth != nil {
 					w = a.host.PanelBoundsWidth()

@@ -57,7 +57,7 @@ type draftDetailCtx struct {
 
 func (a *view) readDraftStepSnap(sid, stepID string, planRev func() uint64) draftStepSnap {
 	_ = planRev()
-	plans := a.agentRuntime.Workflow.Plans
+	plans := a.app.AgentRuntime.Workflow.Plans
 	if plans == nil {
 		return draftStepSnap{}
 	}
@@ -82,13 +82,13 @@ func (a *view) readDraftStepSnap(sid, stepID string, planRev func() uint64) draf
 
 func (dc *draftDetailCtx) canMutate() (corewf.PlanStep, bool) {
 	sn := dc.snapMemo.Peek()
-	return sn.step, !sn.reviewing && dc.a.agentRuntime.Workflow.Plans != nil
+	return sn.step, !sn.reviewing && dc.a.app.AgentRuntime.Workflow.Plans != nil
 }
 
 func (dc *draftDetailCtx) addTargetFile() {
 	if cur, ok := dc.canMutate(); ok {
 		if path := strings.TrimSpace(dc.fileInputSig.Peek()); path != "" {
-			dc.a.agentRuntime.Workflow.Plans.UpdateStepDetail(dc.sid, dc.stepID, cur.DetailMarkdown, append(slices.Clone(cur.Files), path), "")
+			dc.a.app.AgentRuntime.Workflow.Plans.UpdateStepDetail(dc.sid, dc.stepID, cur.DetailMarkdown, append(slices.Clone(cur.Files), path), "")
 			dc.fileInputSig.Set("")
 		}
 	}
@@ -102,14 +102,14 @@ func (dc *draftDetailCtx) removeTargetFile(target string) {
 				next = append(next, f)
 			}
 		}
-		dc.a.agentRuntime.Workflow.Plans.UpdateStepDetail(dc.sid, dc.stepID, cur.DetailMarkdown, next, "")
+		dc.a.app.AgentRuntime.Workflow.Plans.UpdateStepDetail(dc.sid, dc.stepID, cur.DetailMarkdown, next, "")
 	}
 }
 
 func (dc *draftDetailCtx) addStepComment() {
 	if cur, ok := dc.canMutate(); ok {
 		if note := strings.TrimSpace(dc.commentInputSig.Peek()); note != "" {
-			dc.a.agentRuntime.Workflow.Plans.UpdateStepComments(dc.sid, dc.stepID, append(slices.Clone(cur.Comments), note))
+			dc.a.app.AgentRuntime.Workflow.Plans.UpdateStepComments(dc.sid, dc.stepID, append(slices.Clone(cur.Comments), note))
 			dc.commentInputSig.Set("")
 		}
 	}
@@ -117,7 +117,7 @@ func (dc *draftDetailCtx) addStepComment() {
 
 func (dc *draftDetailCtx) removeStepComment(idx int) {
 	if cur, ok := dc.canMutate(); ok && idx >= 0 && idx < len(cur.Comments) {
-		dc.a.agentRuntime.Workflow.Plans.UpdateStepComments(dc.sid, dc.stepID, append(slices.Clone(cur.Comments[:idx]), cur.Comments[idx+1:]...))
+		dc.a.app.AgentRuntime.Workflow.Plans.UpdateStepComments(dc.sid, dc.stepID, append(slices.Clone(cur.Comments[:idx]), cur.Comments[idx+1:]...))
 	}
 }
 
@@ -157,7 +157,7 @@ func (dc *draftDetailCtx) buildTitleCard() {
 			titlePH := func() string { return dc.msgsFn().PlanNodeTitlePlaceholder() }
 			ti := ui.TextInputBase(dc.titleSig).Placeholder(titlePH).
 				OnChange(func() {
-					if plans := dc.a.agentRuntime.Workflow.Plans; plans != nil && !dc.snapMemo.Peek().reviewing {
+					if plans := dc.a.app.AgentRuntime.Workflow.Plans; plans != nil && !dc.snapMemo.Peek().reviewing {
 						dc.lastSelfTitle = strings.TrimSpace(dc.titleSig.Peek())
 						plans.RenameStep(dc.sid, dc.stepID, dc.titleSig.Peek())
 					}
@@ -167,7 +167,7 @@ func (dc *draftDetailCtx) buildTitleCard() {
 						if !dc.snapMemo.Peek().reviewing {
 							dc.titleSig.Set(dc.undoTitle)
 							dc.lastSelfTitle = dc.undoTitle
-							if plans := dc.a.agentRuntime.Workflow.Plans; plans != nil {
+							if plans := dc.a.app.AgentRuntime.Workflow.Plans; plans != nil {
 								plans.RenameStep(dc.sid, dc.stepID, dc.undoTitle)
 							}
 						}
@@ -235,7 +235,7 @@ func (a *view) buildDraftDesignCard(dc *draftDetailCtx) {
 				ta := ui.TextAreaBase(dc.detailSig).Lines(5, 14).Placeholder(designPH).
 					OnChange(func() {
 						if cur, ok := dc.canMutate(); ok {
-							dc.a.agentRuntime.Workflow.Plans.UpdateStepDetail(dc.sid, dc.stepID, dc.detailSig.Peek(), cur.Files, "")
+							dc.a.app.AgentRuntime.Workflow.Plans.UpdateStepDetail(dc.sid, dc.stepID, dc.detailSig.Peek(), cur.Files, "")
 						}
 					})
 				ta.Key(dc.keyPrefix+"-detail-ta").Label(designPH).Disabled(dc.isReviewing).

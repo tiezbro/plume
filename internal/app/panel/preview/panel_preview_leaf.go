@@ -40,7 +40,6 @@ type reviewRestoreBlobV1 struct {
 }
 
 // Leaf 同时承载 "preview" 与 "review" 两种叶子面板的四方法生命周期，仅在主线程调用。
-// 结构体不持有 *state.App，仅持有窄化视图壳与 Host 私有运行态表。
 type Leaf struct {
 	v *view
 }
@@ -79,10 +78,10 @@ func (l *Leaf) restoreReview(ref statewf.PanelTabRef, blob json.RawMessage) erro
 	dir := strings.TrimSpace(payload.Dir)
 	if dir == "" {
 		if sid != "" {
-			dir = strings.TrimSpace(l.v.sessionCWD(sid))
+			dir = strings.TrimSpace(l.v.app.SessionCWD(sid))
 		}
 		if dir == "" {
-			dir = strings.TrimSpace(l.v.sessionCWD(l.v.currentID()))
+			dir = strings.TrimSpace(l.v.app.SessionCWD(l.v.app.CurrentID))
 		}
 	}
 	if l.v.host.reviewState(ref.ID) != nil {

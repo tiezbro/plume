@@ -33,10 +33,7 @@ func (a *view) openPlanPanel(sessionID, reqID, title, filePath, md string) {
 		a.host.ClosePanelAddMenu()
 	}
 	sid := strings.TrimSpace(sessionID)
-	var plans []statewf.ApprovedPlanEntry
-	if a.viewFor != nil {
-		plans = collectApprovedPlansCached(a.agentRuntime, a.viewFor(sid))
-	}
+	plans := collectApprovedPlansCached(&a.app.AgentRuntime, a.app.Views[sid])
 
 	var (
 		ref       statewf.PanelTabRef
@@ -81,9 +78,7 @@ func (a *view) openPlanPanel(sessionID, reqID, title, filePath, md string) {
 	} else {
 		a.notifyPersistNeeded(ref.ID)
 	}
-	if a.signals != nil {
-		a.signals.Notify(kit.DomainPanel)
-	}
+	a.app.Signals.Notify(kit.DomainPanel)
 }
 
 func (a *view) loadPlanContentIfNeeded(tabID int, st *TabState) {
@@ -92,8 +87,8 @@ func (a *view) loadPlanContentIfNeeded(tabID int, st *TabState) {
 	}
 	path := st.FilePath
 	var dispatch func(func())
-	if a.rt != nil {
-		dispatch = a.rt.DispatchFn()
+	if a.app.RT != nil {
+		dispatch = a.app.RT.DispatchFn()
 	}
 	if dispatch == nil {
 		if raw, err := os.ReadFile(path); err == nil {
@@ -107,7 +102,7 @@ func (a *view) loadPlanContentIfNeeded(tabID int, st *TabState) {
 	st.LoadGen++
 	gen := st.LoadGen
 	st.Loading = true
-	rt := a.rt
+	rt := a.app.RT
 	rt.Spawn(func() {
 		raw, err := os.ReadFile(path)
 		dispatch(func() {
@@ -121,19 +116,13 @@ func (a *view) loadPlanContentIfNeeded(tabID int, st *TabState) {
 			st.Loading = false
 			if err != nil {
 				log.Printf("plume: async read plan file %q failed: %v", path, err)
-				if a.pushToast != nil {
-					a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
-				}
-				if a.signals != nil {
-					a.signals.Notify(kit.DomainPanel)
-				}
+				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.app.Signals.Notify(kit.DomainPanel)
 				a.notifyPopoutWindows()
 				return
 			}
 			st.Markdown = string(raw)
-			if a.signals != nil {
-				a.signals.Notify(kit.DomainPanel)
-			}
+			a.app.Signals.Notify(kit.DomainPanel)
 			a.notifyPopoutWindows()
 		})
 	})
@@ -146,19 +135,14 @@ func (a *view) buildPlanPane(ref statewf.PanelTabRef) {
 	tabID := ref.ID
 	a.host.ensureTabState(ref)
 	pal := theme.Reader()
-	if a.agentRuntime != nil {
-		a.agentRuntime.Workflow.EnsureInit()
-	}
-	var plans *statewf.UnifiedPlanManager
-	if a.agentRuntime != nil {
-		plans = a.agentRuntime.Workflow.Plans
-	}
-	panelRev := a.signals.Signal(kit.DomainPanel)
-	chatRev := a.signals.Signal(kit.DomainChat)
+	a.app.AgentRuntime.Workflow.EnsureInit()
+	plans := a.app.AgentRuntime.Workflow.Plans
+	panelRev := a.app.Signals.Signal(kit.DomainPanel)
+	chatRev := a.app.Signals.Signal(kit.DomainChat)
 	localRev := ui.NewSignal[uint64](0)
 	bump := func() {
 		localRev.Set(localRev.Peek() + 1)
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 	}
 	resolveTabSessionID := func() string {
 		if sid := tabSessionID(a.host.tabState(tabID)); sid != "" {
@@ -167,18 +151,13 @@ func (a *view) buildPlanPane(ref statewf.PanelTabRef) {
 		if sid := strings.TrimSpace(ref.Owner.SessionID); sid != "" {
 			return sid
 		}
-		if a.activeSessionID != nil {
-			return strings.TrimSpace(a.activeSessionID())
-		}
-		return ""
+		return strings.TrimSpace(a.app.ActiveSessionID())
 	}
 	msgCountMemo := ui.NewMemo(func() int {
 		_ = chatRev.Get()
 		sid := resolveTabSessionID()
-		if a.viewFor != nil {
-			if v := a.viewFor(sid); v != nil {
-				return len(v.Messages)
-			}
+		if v := a.app.Views[sid]; v != nil {
+			return len(v.Messages)
 		}
 		return 0
 	})

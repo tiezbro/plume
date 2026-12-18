@@ -16,9 +16,9 @@ import (
 )
 
 func (a *view) openFilesPanel() {
-	cwd := a.currentSessionCWD()
+	cwd := a.app.CurrentSessionCWD()
 	var extra []string
-	if proj := a.currentProject(); proj != nil {
+	if proj := a.app.CurrentProject(); proj != nil {
 		extra = proj.ExtraFolders()
 	}
 	a.openFilesPanelFor(cwd, extra)
@@ -38,7 +38,7 @@ func (a *view) openFilesPanelFor(cwd string, extra []string) {
 			return
 		}
 	} else {
-		sid := a.currentID()
+		sid := a.app.CurrentID
 		if existing := a.host.findLocalTabForSession(sid); existing != nil {
 			ref = statewf.PanelTabRef{
 				ID:    existing.ID,
@@ -126,10 +126,10 @@ func (a *view) rebindFilesPanel(st *TabState, cwd string, extra []string, force 
 func (a *view) startFilesWatchers(st *TabState) {
 	st.StopWatchers()
 	roots := st.AllRoots()
-	if len(roots) == 0 || a.rt == nil {
+	if len(roots) == 0 || a.app.RT == nil {
 		return
 	}
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
@@ -158,8 +158,8 @@ func (a *view) startFilesWatchers(st *TabState) {
 							return
 						}
 						a.refreshFilesPanel(st)
-						if a.workspace != nil && a.workspace.GitStatusPath != "" && a.host.RefreshGitStatusFor != nil {
-							a.host.RefreshGitStatusFor(a.workspace.GitStatusPath, true)
+						if a.app.Workspace.GitStatusPath != "" && a.host.RefreshGitStatusFor != nil {
+							a.host.RefreshGitStatusFor(a.app.Workspace.GitStatusPath, true)
 						}
 					})
 				})
@@ -229,10 +229,10 @@ func (a *view) refreshFilesPanel(st *TabState) {
 }
 
 func (a *view) loadFileTreeDir(st *TabState, node *FileTreeNode, openPaths map[string]bool) {
-	if st == nil || node == nil || !node.IsDir || a.rt == nil {
+	if st == nil || node == nil || !node.IsDir || a.app.RT == nil {
 		return
 	}
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
@@ -344,17 +344,17 @@ func (a *view) allowedFilesRoots(st *TabState) []string {
 
 // lineageScratchDirs 计算目标会话及其同脉会话（父子/分叉/派生连通分量）对应的 scratch 目录列表。
 func (a *view) lineageScratchDirs(st *TabState) []string {
-	if a.rt == nil || a.rt.Data == nil || a.rt.Data.ScratchMgr == nil {
+	if a.app.RT == nil || a.app.RT.Data == nil || a.app.RT.Data.ScratchMgr == nil {
 		return nil
 	}
-	mgr := a.rt.Data.ScratchMgr
+	mgr := a.app.RT.Data.ScratchMgr
 	sid := strings.TrimSpace(a.ownerSessionID(st))
 	if sid == "" {
 		return nil
 	}
-	live := a.sessions()
-	if a.rt.Data.Store != nil {
-		if listed, err := a.rt.Data.Store.List(context.Background()); err == nil && len(listed) > 0 {
+	live := a.app.Sessions
+	if a.app.RT.Data.Store != nil {
+		if listed, err := a.app.RT.Data.Store.List(context.Background()); err == nil && len(listed) > 0 {
 			live = listed
 		}
 	}

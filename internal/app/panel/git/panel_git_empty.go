@@ -27,7 +27,7 @@ import (
 
 func (a *view) buildGitBrokenRepoEmpty(tabID int, st *TabState) {
 	c, pal := ui.Current(), theme.Reader()
-	panelRev := a.signals.Signal(kit.DomainPanel)
+	panelRev := a.app.Signals.Signal(kit.DomainPanel)
 	ui.DynamicOn(c.Locale, func(loc string) {
 		kit.PanelPlaceholder(kit.PlaceholderSpec{
 			Key:       fmt.Sprintf("git-broken-%d", tabID),
@@ -209,11 +209,11 @@ func gitRepoPickerEntries(st *TabState, baseCWD string) []gitRepoPickerEntry {
 func (a *view) buildGitRepoPickerPopover(tabID int, st *TabState) {
 	c := ui.Current()
 	overlay.PopoverHost(func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainPanel)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainPanel)
 		return st.RepoMenuOpen && (len(st.Worktrees) > 1 || len(st.SubRepos) > 1)
 	}, overlay.PopoverHostOptions{}, func() {
-		entries := gitRepoPickerEntries(st, a.currentSessionCWD())
+		entries := gitRepoPickerEntries(st, a.app.CurrentSessionCWD())
 		if len(entries) <= 1 {
 			return
 		}
@@ -249,7 +249,7 @@ func (a *view) buildGitRepoPickerPopover(tabID int, st *TabState) {
 							Selected: func() bool { return selected },
 							OnClick: func() {
 								st.RepoMenuOpen = false
-								a.signals.Notify(kit.DomainOverlays)
+								a.app.Signals.Notify(kit.DomainOverlays)
 								if !selected {
 									a.switchGitPanelCWD(st, entry.Path)
 									a.notifyPersistNeeded(tabID)
@@ -286,7 +286,7 @@ func (a *view) buildGitDiscardConfirmDialog(tabID int, st *TabState) {
 				OnCancel:     a.onOverlayAction(func() { st.DiscardConfirm = nil }),
 				OnConfirm: func() {
 					st.DiscardConfirm = nil
-					a.signals.Notify(kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainOverlays)
 					a.runGitMutation(st, m.GitDiscardChange(), func(ctx context.Context, root string) error {
 						return gitutil.Discard(ctx, root, dc)
 					}, nil)
@@ -319,7 +319,7 @@ func (a *view) buildGitDeleteBranchConfirmDialog(tabID int, st *TabState) {
 				OnCancel:     a.onOverlayAction(func() { st.DeleteBranchConfirm = "" }),
 				OnConfirm: func() {
 					st.DeleteBranchConfirm = ""
-					a.signals.Notify(kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainOverlays)
 					a.runGitMutation(st, m.GitBranchesDelete(), func(ctx context.Context, root string) error {
 						return gitutil.DeleteBranch(ctx, root, branch)
 					}, func() { a.loadGitBranches(st, true) })
@@ -333,15 +333,15 @@ func (a *view) cachedGitStatusFor(cwd string) (*gitutil.Status, bool) {
 	if cwd == "" {
 		return nil, false
 	}
-	if a.workspace.GitStatusPath == cwd && a.workspace.GitStatus != nil {
-		cp := *a.workspace.GitStatus
+	if a.app.Workspace.GitStatusPath == cwd && a.app.Workspace.GitStatus != nil {
+		cp := *a.app.Workspace.GitStatus
 		return &cp, true
 	}
-	if e := a.workspace.WorkspaceCache[cwd]; e != nil && e.HasGit {
+	if e := a.app.Workspace.WorkspaceCache[cwd]; e != nil && e.HasGit {
 		cp := e.GitStatus
 		return &cp, true
 	}
-	if st, ok := a.workspace.GitStatusCache[cwd]; ok {
+	if st, ok := a.app.Workspace.GitStatusCache[cwd]; ok {
 		cp := st
 		return &cp, true
 	}
@@ -375,19 +375,19 @@ func (a *view) findVisibleGitPanelForCWD(cwd string) *TabState {
 // populateEnvironmentGitHost 向环境卡片视图填充当前会话的共享 Git 快照、分支缓存与单飞安全回调。
 func (a *view) populateEnvironmentGitHost(host *envview.Host, cwd string) {
 	cwd = strings.TrimSpace(cwd)
-	hasProject := a.currentProject() != nil
+	hasProject := a.app.CurrentProject() != nil
 	if !hasProject && host.SessionID != "" {
-		if ses, ok := a.findSession(host.SessionID); ok && strings.TrimSpace(ses.ProjectID) != "" {
+		if ses, ok := a.app.FindSession(host.SessionID); ok && strings.TrimSpace(ses.ProjectID) != "" {
 			hasProject = true
 		}
 	}
 	host.HasProject = hasProject
-	host.GitSwitching = a.workspace.BranchSwitching
+	host.GitSwitching = a.app.Workspace.BranchSwitching
 	if cwd == "" {
 		return
 	}
 	st, checked := a.cachedGitStatusFor(cwd)
-	if !checked && !a.workspace.GitStatusBusy && a.host.RefreshGitStatusFor != nil {
+	if !checked && !a.app.Workspace.GitStatusBusy && a.host.RefreshGitStatusFor != nil {
 		a.host.RefreshGitStatusFor(cwd, false)
 	}
 	if checked && st != nil {
@@ -398,23 +398,23 @@ func (a *view) populateEnvironmentGitHost(host *envview.Host, cwd string) {
 		}
 	}
 	readBranches := func() *gitutil.BranchList {
-		if list, ok := a.workspace.BranchCache[cwd]; ok {
+		if list, ok := a.app.Workspace.BranchCache[cwd]; ok {
 			cp := list
 			return &cp
 		}
-		if e := a.workspace.WorkspaceCache[cwd]; e != nil && e.HasBranch {
+		if e := a.app.Workspace.WorkspaceCache[cwd]; e != nil && e.HasBranch {
 			cp := e.Branches
 			return &cp
 		}
 		return nil
 	}
 	host.GitBranches = func() *gitutil.BranchList {
-		_ = a.signals.Watch(kit.DomainComposer)
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainComposer)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		return readBranches()
 	}
 	host.OnRefreshGit = func(dir string) {
-		if a.workspace.GitStatusBusy && a.workspace.GitStatusPath == dir {
+		if a.app.Workspace.GitStatusBusy && a.app.Workspace.GitStatusPath == dir {
 			return
 		}
 		if a.host.RefreshGitStatusFor != nil {
@@ -422,7 +422,7 @@ func (a *view) populateEnvironmentGitHost(host *envview.Host, cwd string) {
 		}
 	}
 	host.OnLoadBranches = func(dir string) {
-		if a.workspace.BranchLoadingCWD != dir && a.host.LoadBranchesFor != nil {
+		if a.app.Workspace.BranchLoadingCWD != dir && a.host.LoadBranchesFor != nil {
 			a.host.LoadBranchesFor(dir)
 		}
 	}
@@ -437,25 +437,25 @@ func (a *view) populateEnvironmentGitHost(host *envview.Host, cwd string) {
 
 func (a *view) initEnvGitRepo(cwd string) {
 	cwd = strings.TrimSpace(cwd)
-	win := a.currentWindow()
+	win := a.app.CurrentWindow()
 	if cwd == "" || win.EnvCard.GitWork.Initializing {
 		return
 	}
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
 	win.EnvCard.GitWork.Initializing = true
 	win.NotifyEnvCardChanged()
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainOverlays)
 	go func() {
 		err := gitutil.InitRepo(context.Background(), cwd)
 		update(func() {
 			win.EnvCard.GitWork.Initializing = false
 			if err != nil {
-				a.pushToast(ui.Toast{Title: locales.GitMutationFailedToast(locales.GitInitRepo(), err.Error()), Type: "error"})
+				a.app.PushToast(ui.Toast{Title: locales.GitMutationFailedToast(locales.GitInitRepo(), err.Error()), Type: "error"})
 				win.NotifyEnvCardChanged()
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 				return
 			}
 			win.NotifyEnvCardChanged()

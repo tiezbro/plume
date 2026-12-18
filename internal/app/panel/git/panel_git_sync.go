@@ -288,7 +288,7 @@ func (a *view) syncAfterEnvOrPanelGitMutation(cwd string) {
 		sameGitScope(a.host.envCommit.Cwd, a.host.envCommit.Status.Root, cwd, root) {
 		a.refreshGitPanel(a.host.envCommit)
 	}
-	a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 	a.notifyPopoutWindows()
 }
 
@@ -320,7 +320,7 @@ func (a *view) resolveGitTabOwnerSessionID(st *TabState) (sessionID string, popo
 			return sid, popout
 		}
 	}
-	return a.currentID(), popout
+	return a.app.CurrentID, popout
 }
 
 func (a *view) resolveCommitGenPlan(instantiate bool) commitGenPlan {
@@ -343,7 +343,7 @@ func (a *view) resolveCommitGenPlan(instantiate bool) commitGenPlan {
 			}
 		}
 	}
-	if active, ok := a.activeModel(); ok && active.EngineMeta().IsExternalEngine() {
+	if active, ok := a.app.ActiveModel(); ok && active.EngineMeta().IsExternalEngine() {
 		if active.EngineMeta().SupportsOneshotText() && a.host.RunOneshotText != nil {
 			return commitGenPlan{tier: commitGenTierOneshot, modelCfg: active, pricing: pricingOf(active)}
 		}

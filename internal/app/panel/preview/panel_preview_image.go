@@ -276,7 +276,7 @@ func (a *view) maybeStartPixelatedDecode(st *TabState) {
 	if int64(st.ImgW)*int64(st.ImgH) > imagePixelatedMaxPix {
 		return
 	}
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		return
 	}
@@ -318,7 +318,7 @@ func (a *view) maybeStartPixelatedDecode(st *TabState) {
 				return
 			}
 			st.ImgView.PixelatedBmp = bmp
-			a.signals.Notify(kit.DomainPanel)
+			a.app.Signals.Notify(kit.DomainPanel)
 			a.notifyPopoutWindows()
 		})
 	}()

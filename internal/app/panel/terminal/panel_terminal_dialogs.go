@@ -71,7 +71,7 @@ func (a *view) buildTerminalSearchBar(st *TabState, panelRev *ui.Signal[uint64])
 			OnTextKey: func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEnter {
 					if st.Term != nil {
-						win := a.currentWindow()
+						win := a.app.CurrentWindow()
 						if k.Mods == ui.Shift || (win != nil && win.ShiftHeld) {
 							st.Term.SearchPrevious()
 						} else if k.Mods == 0 {
@@ -140,13 +140,13 @@ func (a *view) buildTerminalSearchBar(st *TabState, panelRev *ui.Signal[uint64])
 
 func (a *view) buildTerminalCloseConfirmDialog(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
-	if win == nil || a.signals == nil {
+	if win == nil {
 		return
 	}
 	c := ui.Current()
-	overlayRev := a.signals.Signal(kit.DomainOverlays)
+	overlayRev := a.app.Signals.Signal(kit.DomainOverlays)
 
 	ui.Show(func() bool {
 		_ = overlayRev.Get()
@@ -173,13 +173,13 @@ func (a *view) buildTerminalCloseConfirmDialog(win *state.WindowScope) {
 				OnCancel: func() {
 					win.Confirms.TerminalClose = nil
 					win.SyncConfirmDialogSignals()
-					a.signals.Notify(kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainOverlays)
 				},
 				OnConfirm: func() {
 					target := win.Confirms.TerminalClose
 					win.Confirms.TerminalClose = nil
 					win.SyncConfirmDialogSignals()
-					a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+					a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 					if target == nil || target.TabID == 0 {
 						return
 					}
@@ -196,9 +196,9 @@ func (a *view) openTerminalRenameDialog(st *TabState) {
 	if st == nil {
 		return
 	}
-	win := a.currentWindow()
+	win := a.app.CurrentWindow()
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	if win == nil {
 		return
@@ -209,18 +209,16 @@ func (a *view) openTerminalRenameDialog(st *TabState) {
 		FocusPending: true,
 	}
 	win.SyncConfirmDialogSignals()
-	if a.signals != nil {
-		a.signals.Notify(kit.DomainOverlays)
-	}
+	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) commitTerminalRename() {
-	a.commitTerminalRenameFor(a.mainWin)
+	a.commitTerminalRenameFor(a.app.MainWindow())
 }
 
 func (a *view) commitTerminalRenameFor(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	if win == nil {
 		return
@@ -236,20 +234,18 @@ func (a *view) commitTerminalRenameFor(win *state.WindowScope) {
 		a.notifyPersist(tab.ID)
 		a.notifyPopoutWindows()
 	}
-	if a.signals != nil {
-		a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-	}
+	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 }
 
 func (a *view) buildTerminalRenameDialog(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
-	if win == nil || a.signals == nil {
+	if win == nil {
 		return
 	}
 	pal := theme.Reader()
-	overlayRev := a.signals.Signal(kit.DomainOverlays)
+	overlayRev := a.app.Signals.Signal(kit.DomainOverlays)
 
 	ui.Show(func() bool {
 		_ = overlayRev.Get()
@@ -265,7 +261,7 @@ func (a *view) buildTerminalRenameDialog(win *state.WindowScope) {
 		closeDialog := func() {
 			win.Confirms.TerminalRename = nil
 			win.SyncConfirmDialogSignals()
-			a.signals.Notify(kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainOverlays)
 		}
 
 		kit.ModalDialog(kit.ModalDialogSpec{

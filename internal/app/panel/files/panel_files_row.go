@@ -553,7 +553,7 @@ func (a *view) buildFileTreeNodeRow(
 				ui.Show(hoveredSig, func() {
 					kit.MiniActionButton("ft-cp-"+nodePath, icons.Copy, locales.SettingsModelsCopyPath, func() {
 						c.WriteClipboard(nodePath)
-						a.pushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
+						a.app.PushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
 					})
 					kit.MiniActionButton("ft-rev-"+nodePath, icons.ExternalLink, locales.SettingsRevealInFinder, func() {
 						mygo.Shell.ShowItemInFolder(nodePath)

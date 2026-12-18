@@ -48,12 +48,12 @@ func (a *view) runFilesSearch(st *TabState) {
 		a.notifyPanel()
 		return
 	}
-	if a.rt == nil {
+	if a.app.RT == nil {
 		st.Searching = false
 		a.notifyPanel()
 		return
 	}
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 	if update == nil {
 		st.Searching = false
 		a.notifyPanel()
@@ -153,12 +153,12 @@ func (a *view) createNewFileInFilesPanel(st *TabState) {
 	roots := a.allowedFilesRoots(st)
 	cleanTarget := workspace.Canonical(target)
 	if !workspace.IsWithinRoots(roots, cleanTarget) || workspace.IsProtectedRoot(roots, cleanTarget) {
-		a.pushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
 		return
 	}
 	if st.CreatingDir {
 		if err := os.MkdirAll(cleanTarget, 0o755); err != nil {
-			a.pushToast(ui.Toast{Title: locales.FilesCreateDirFailedToast(err.Error()), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesCreateDirFailedToast(err.Error()), Type: "error"})
 			return
 		}
 		st.CreatingFile = false
@@ -170,15 +170,15 @@ func (a *view) createNewFileInFilesPanel(st *TabState) {
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
-		a.pushToast(ui.Toast{Title: locales.FilesCreateDirFailedToast(err.Error()), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesCreateDirFailedToast(err.Error()), Type: "error"})
 		return
 	}
 	if info, err := os.Stat(cleanTarget); err == nil {
 		if info.IsDir() {
-			a.pushToast(ui.Toast{Title: locales.FilesIsDirectoryError(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.FilesIsDirectoryError(), Type: "error"})
 			return
 		}
-		a.pushToast(ui.Toast{Title: locales.FilesAlreadyExistsToast()})
+		a.app.PushToast(ui.Toast{Title: locales.FilesAlreadyExistsToast()})
 		st.CreatingFile = false
 		st.CreatingDir = false
 		st.CreateBaseDir = ""
@@ -190,7 +190,7 @@ func (a *view) createNewFileInFilesPanel(st *TabState) {
 		return
 	}
 	if err := os.WriteFile(cleanTarget, nil, 0o644); err != nil {
-		a.pushToast(ui.Toast{Title: locales.FilesCreateFailedToast(err.Error()), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.FilesCreateFailedToast(err.Error()), Type: "error"})
 		return
 	}
 	st.CreatingFile = false

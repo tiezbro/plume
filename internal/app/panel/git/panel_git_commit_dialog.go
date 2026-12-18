@@ -33,7 +33,7 @@ func (a *view) openGitCommitDialog(st *TabState, stagedCount, unstagedCount int)
 	if !st.BranchesLoaded {
 		a.loadGitBranches(st, false)
 	}
-	a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 }
 
 func (a *view) submitGitCommitDialog(st *TabState, pushAfter bool) {
@@ -43,7 +43,7 @@ func (a *view) submitGitCommitDialog(st *TabState, pushAfter bool) {
 	createNew := st.CommitTargetNew
 	newBranch := strings.TrimSpace(st.CommitNewBranch)
 	if createNew && newBranch == "" {
-		a.pushToast(ui.Toast{Title: locales.GitErrEmptyBranch(), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.GitErrEmptyBranch(), Type: "error"})
 		return
 	}
 	msg := strings.TrimSpace(st.CommitMsg)
@@ -52,7 +52,7 @@ func (a *view) submitGitCommitDialog(st *TabState, pushAfter bool) {
 	if needGen {
 		genPlan = a.resolveCommitGenPlan(true)
 		if !genPlan.canGenerate() {
-			a.pushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: genPlan.reason, Type: "error"})
+			a.app.PushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: genPlan.reason, Type: "error"})
 			return
 		}
 	}
@@ -66,31 +66,18 @@ func (a *view) submitGitCommitDialog(st *TabState, pushAfter bool) {
 		st.CommitAction = "generating"
 	}
 	st.Busy = true
-	a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-	root, sessionID, runOneshot := st.Status.Root, a.currentID(), a.host.RunOneshotText
+	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+	root, sessionID, runOneshot := st.Status.Root, a.app.CurrentID, a.host.RunOneshotText
 	targetLocale := st.CommitLang
 	if targetLocale == "" {
 		targetLocale = i18n.Locale()
 	}
-	rt := a.rt
+	rt := a.app.RT
 	var ag *agent.Kernel
 	if rt != nil {
 		ag = rt.Agent
 	}
-	run := func(dispatch func(func())) {
-		runUI := func(fn func()) {
-			guarded := func() {
-				if st.disposed {
-					return
-				}
-				fn()
-			}
-			if dispatch != nil {
-				dispatch(guarded)
-				return
-			}
-			guarded()
-		}
+	run := func(runUI func(func())) {
 		ctx := context.Background()
 		var err error
 		if createNew {
@@ -114,9 +101,9 @@ func (a *view) submitGitCommitDialog(st *TabState, pushAfter bool) {
 					}
 					runUI(func() {
 						st.Busy, st.CommitAction = false, ""
-						a.pushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: desc, Type: "error"})
+						a.app.PushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: desc, Type: "error"})
 						a.refreshGitPanel(st)
-						a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+						a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 						a.notifyPopoutWindows()
 					})
 					return
@@ -124,7 +111,7 @@ func (a *view) submitGitCommitDialog(st *TabState, pushAfter bool) {
 				msg = strings.TrimSpace(generated)
 				runUI(func() {
 					st.CommitMsg, st.CommitAction = msg, actionKind
-					a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+					a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 				})
 			}
 		}
@@ -134,9 +121,9 @@ func (a *view) submitGitCommitDialog(st *TabState, pushAfter bool) {
 		runUI(func() {
 			st.Busy, st.CommitAction = false, ""
 			if err != nil {
-				a.pushToast(ui.Toast{Title: locales.GitMutationFailedToast(opLabel, err.Error()), Type: "error"})
+				a.app.PushToast(ui.Toast{Title: locales.GitMutationFailedToast(opLabel, err.Error()), Type: "error"})
 				a.refreshGitPanel(st)
-				a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+				a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 				a.notifyPopoutWindows()
 				return
 			}
@@ -144,21 +131,34 @@ func (a *view) submitGitCommitDialog(st *TabState, pushAfter bool) {
 			st.CommitTargetNew = false
 			st.CommitNewBranch = ""
 			st.CommitDialogOpen = false
-			a.pushToast(ui.Toast{Title: locales.GitCommitSuccessToast(), Type: "success"})
+			a.app.PushToast(ui.Toast{Title: locales.GitCommitSuccessToast(), Type: "success"})
 			a.syncAfterEnvOrPanelGitMutation(st.Cwd)
 			if pushAfter {
 				a.runGitRemoteSync(st, "push", locales.GitPush(), gitutil.Push)
 			}
-			a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 			a.notifyPopoutWindows()
 		})
 	}
 	dispatch := rt.DispatchFn()
 	if dispatch == nil {
-		run(nil)
+		run(func(fn func()) {
+			if !st.disposed {
+				fn()
+			}
+		})
 		return
 	}
-	rt.Spawn(func() { run(dispatch) })
+	rt.Spawn(func() {
+		run(func(fn func()) {
+			dispatch(func() {
+				if st.disposed {
+					return
+				}
+				fn()
+			})
+		})
+	})
 }
 
 type commitDialogSnap struct {
@@ -171,7 +171,7 @@ type commitDialogSnap struct {
 func (a *view) buildGitCommitDialog(tabID int, st *TabState) {
 	c, pal := ui.Current(), theme.Reader()
 	msgSig, newBrSig := ui.NewSignal(st.CommitMsg), ui.NewSignal(st.CommitNewBranch)
-	overlayRev, panelRev := a.signals.Signal(kit.DomainOverlays), a.signals.Signal(kit.DomainPanel)
+	overlayRev, panelRev := a.app.Signals.Signal(kit.DomainOverlays), a.app.Signals.Signal(kit.DomainPanel)
 	firstSync := true
 	ui.Watch(func() uint64 { return overlayRev.Get() + panelRev.Get() }, func(_, _ uint64) {
 		if firstSync {
@@ -236,7 +236,7 @@ func (a *view) buildGitCommitDialog(tabID int, st *TabState) {
 	}
 	closeDialog := func() {
 		st.CommitBranchMenuOpen, st.CommitLangMenuOpen, st.CommitDialogOpen = false, false, false
-		a.signals.Notify(kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainOverlays)
 	}
 
 	overlay.ModalDialog(overlay.ModalDialogSpec{
@@ -454,7 +454,7 @@ func (a *view) buildGitCommitDialog(tabID int, st *TabState) {
 						Disabled: pushOnlyDisabledMemo.Get,
 						OnClick: func() {
 							st.CommitDialogOpen = false
-							a.signals.Notify(kit.DomainOverlays)
+							a.app.Signals.Notify(kit.DomainOverlays)
 							a.runGitRemoteSync(st, "push", locales.GitPush(), gitutil.Push)
 						},
 					})

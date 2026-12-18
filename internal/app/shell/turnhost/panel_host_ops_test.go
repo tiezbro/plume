@@ -118,7 +118,4 @@ func TestSyncDeliveryReviewSummaryUpdatesReviewAndNotifiesPanel(t *testing.T) {
 	if decoded.TurnKey != "s-rev:delivery-t1-12" {
 		t.Fatalf("SyncDeliveryReviewSummary 未将 TurnKey 更新为真实轮次键：got=%q", decoded.TurnKey)
 	}
-
-	// nil App 时不应 panic，且仍可安全更新 previewHost。
-	SyncDeliveryReviewSummary(nil, previewHost, "s-rev", "s-rev:delivery-t1-12", sum, true)
 }

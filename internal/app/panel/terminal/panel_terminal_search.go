@@ -128,8 +128,8 @@ func (a *view) handleTerminalOnKey(st *TabState, mods ui.Modifiers, key ui.Key) 
 		return false
 	}
 	runUI := func(fn func()) {
-		if a.rt != nil && a.rt.HasDispatch() {
-			a.rt.Dispatch(fn)
+		if a.app.RT != nil && a.app.RT.HasDispatch() {
+			a.app.RT.Dispatch(fn)
 			return
 		}
 		fn()
@@ -137,7 +137,7 @@ func (a *view) handleTerminalOnKey(st *TabState, mods ui.Modifiers, key ui.Key) 
 	// ⌃` 在主面板停靠终端聚焦时直接切回面板收起：MyGo 1.0 terminal.View 仅放行 ui.Super，
 	// 若不在此拦截会被编码送入 PTY 并消费按键，导致窗口级 ⌃` 快捷键永远收不到。
 	if mods == ui.Ctrl && key == ui.KeyBackquote && a.host.ToggleTerminalPanel != nil && !isPopoutOwner(st.Owner) {
-		win := a.mainWin
+		win := a.app.MainWindow()
 		if (win != nil && win.CmdK.Open) || (a.host.HasBlockingNavModal != nil && a.host.HasBlockingNavModal(false, false)) {
 			return false
 		}
@@ -176,9 +176,7 @@ func (a *view) handleTerminalOnKey(st *TabState, mods ui.Modifiers, key ui.Key) 
 				if a.host.HasBlockingNavModal != nil && a.host.HasBlockingNavModal(false, false) {
 					return
 				}
-				if a.mainWin != nil {
-					a.mainWin.CloseTransientPopovers()
-				}
+				a.app.MainWindow().CloseTransientPopovers()
 				if a.host.FocusPreviewPanel != nil {
 					a.host.FocusPreviewPanel()
 				}
@@ -188,7 +186,7 @@ func (a *view) handleTerminalOnKey(st *TabState, mods ui.Modifiers, key ui.Key) 
 				if a.host.HasBlockingNavModal != nil && a.host.HasBlockingNavModal(true, true) {
 					return
 				}
-				a.openSettings("")
+				a.app.OpenSettings("")
 			})
 		}
 		return true
@@ -202,7 +200,7 @@ func (a *view) ownerSessionForTab(st *TabState) string {
 			return sid
 		}
 	}
-	return a.currentID()
+	return a.app.CurrentID
 }
 
 // handleTerminalOpenLinkState 响应终端内 ⌘+点击（Win/Linux Ctrl+点击）URL 或文件路径：
@@ -214,7 +212,7 @@ func (a *view) handleTerminalOpenLinkState(st *TabState, raw string) bool {
 	}
 	ownerSID := a.ownerSessionForTab(st)
 	lower := strings.ToLower(link)
-	win := a.currentWindow()
+	win := a.app.CurrentWindow()
 	shiftHeld := win != nil && win.ShiftHeld
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		var err error
@@ -224,12 +222,12 @@ func (a *view) handleTerminalOpenLinkState(st *TabState, raw string) bool {
 			err = mygo.Shell.OpenExternal(link)
 		}
 		if err != nil {
-			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 		}
 		return true
 	}
 	// 无会话且无有效工作目录（含仅回退默认家目录）时不解析裸路径链，避免误打开无关本机路径。
-	cwd := a.sessionCWD(ownerSID)
+	cwd := a.app.SessionCWD(ownerSID)
 	if cwd == "" && st != nil && !st.DirIsFallbackHome {
 		cwd = st.Dir
 	}
@@ -241,19 +239,19 @@ func (a *view) handleTerminalOpenLinkState(st *TabState, raw string) bool {
 		return false
 	}
 	if shiftHeld {
-		a.openLocalPath(resolved)
+		a.app.OpenLocalPath(resolved)
 		return true
 	}
 	openPreview := func() {
 		if a.host.OpenFilePreviewAtLine != nil {
 			a.host.OpenFilePreviewAtLine(resolved, line)
 		}
-		if a.hostBridge != nil && a.hostBridge.FocusMainWindow != nil {
-			a.hostBridge.FocusMainWindow()
+		if a.app.Host.FocusMainWindow != nil {
+			a.app.Host.FocusMainWindow()
 		}
 	}
-	if a.rt != nil && a.rt.HasDispatch() {
-		a.rt.Dispatch(openPreview)
+	if a.app.RT != nil && a.app.RT.HasDispatch() {
+		a.app.RT.Dispatch(openPreview)
 	} else {
 		openPreview()
 	}
@@ -285,13 +283,13 @@ func (a *view) resolveTerminalFileLinkState(st *TabState, raw string) (string, i
 		}
 	}
 	var roots []string
-	if st != nil && st.Dir != "" && (!st.DirIsFallbackHome || a.sessionCWD(ownerSID) != "") {
+	if st != nil && st.Dir != "" && (!st.DirIsFallbackHome || a.app.SessionCWD(ownerSID) != "") {
 		roots = append(roots, st.Dir)
 	}
-	if cwd := a.sessionCWD(ownerSID); cwd != "" {
+	if cwd := a.app.SessionCWD(ownerSID); cwd != "" {
 		roots = append(roots, cwd)
 	}
-	if proj := a.projectForSession(ownerSID); proj != nil {
+	if proj := a.app.ProjectForSession(ownerSID); proj != nil {
 		roots = append(roots, proj.ExtraFolders()...)
 	}
 	if filepath.IsAbs(pathPart) {

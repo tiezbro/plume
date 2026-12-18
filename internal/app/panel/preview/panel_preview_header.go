@@ -94,8 +94,8 @@ func (a *view) buildPreviewHeader(tabID int, st *TabState) {
 	c := ui.Current()
 	pal := theme.Reader()
 	hdrMemo := ui.NewMemo(func() previewHeaderSnap {
-		_ = a.signals.Watch(kit.DomainPanel)
-		_ = a.signals.Watch(kit.DomainPlugins)
+		_ = a.app.Signals.Watch(kit.DomainPanel)
+		_ = a.app.Signals.Watch(kit.DomainPlugins)
 		_, _, roots := a.workspaceForState(st)
 		parentCrumb, baseName := previewHeaderCrumb(st.Path, roots)
 		if baseName == "" {
@@ -144,7 +144,7 @@ func (a *view) buildPreviewHeader(tabID int, st *TabState) {
 
 			ui.Show(func() bool { return hdrMemo.Get().canPickTree }, func() {
 				treeOpenReader := func() bool {
-					_ = a.signals.Watch(kit.DomainOverlays)
+					_ = a.app.Signals.Watch(kit.DomainOverlays)
 					return st.TreePopoverOpen
 				}
 				primitive.ClickableBox(primitive.ClickableBoxSpec{
@@ -222,7 +222,7 @@ func (a *view) buildPreviewHeader(tabID int, st *TabState) {
 						a.cleanupPluginDocumentViewer(tabID, st)
 					}
 					a.notifyPersistNeeded(tabID)
-					a.signals.Notify(kit.DomainPanel)
+					a.app.Signals.Notify(kit.DomainPanel)
 				},
 				Children: func(ist primitive.InteractiveState) {
 					ui.Icon(func() *ui.SVG {
@@ -257,15 +257,15 @@ func (a *view) buildPreviewHeader(tabID int, st *TabState) {
 						kit.SyncEditorClones(st.Ed)
 					}
 					a.notifyPersistNeeded(tabID)
-					a.signals.Notify(kit.DomainPanel)
+					a.app.Signals.Notify(kit.DomainPanel)
 				},
 			})
 		})
 
 		ui.Show(func() bool { return hdrMemo.Get().path != "" }, func() {
 			openTipFn := func() string {
-				_ = a.signals.Watch(kit.DomainSettings)
-				_ = a.signals.Watch(kit.DomainEditors)
+				_ = a.app.Signals.Watch(kit.DomainSettings)
+				_ = a.app.Signals.Watch(kit.DomainEditors)
 				return a.previewExternalOpenTooltip(locales.In(c.Locale()), hdrMemo.Get().mode)
 			}
 			action.IconButton(action.IconSpec{
@@ -325,10 +325,10 @@ func (a *view) togglePreviewFileTree(tabID int, st *TabState) {
 		if st.TreeKey != "" && a.host.ResetPreviewFileTree != nil {
 			a.host.ResetPreviewFileTree(st.TreeKey)
 		}
-		a.signals.Notify(kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainOverlays)
 		return
 	}
-	if win := a.currentWindow(); win != nil {
+	if win := a.app.CurrentWindow(); win != nil {
 		win.CloseTransientPopovers()
 	}
 	cwd, extra, roots := a.workspaceForState(st)
@@ -339,7 +339,7 @@ func (a *view) togglePreviewFileTree(tabID int, st *TabState) {
 		a.host.PreparePreviewFileTree(st.TreeKey, cwd, extra, st.Path)
 	}
 	st.TreePopoverOpen = true
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) buildPreviewFileTreePopover(tabID int, st *TabState) {
@@ -357,7 +357,7 @@ func (a *view) buildPreviewFileTreePopover(tabID int, st *TabState) {
 			a.host.SetPreviewFileTreeQuery(st.TreeKey, q)
 			return
 		}
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 	}
 	querySig := ui.NewSignal(getQuery())
 	closeTree := func() {
@@ -365,7 +365,7 @@ func (a *view) buildPreviewFileTreePopover(tabID int, st *TabState) {
 		if st.TreeKey != "" && a.host.ResetPreviewFileTree != nil {
 			a.host.ResetPreviewFileTree(st.TreeKey)
 		}
-		a.signals.Notify(kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainOverlays)
 	}
 	overlay.Popover(overlay.PopoverSpec{
 		Key:          fmt.Sprintf("prev-tree-pop-%d", tabID),
@@ -432,7 +432,7 @@ func (a *view) pickPreviewFileFromTree(tabID int, st *TabState, filePath string)
 			} else if st.Mode != ModeLoading {
 				a.refreshPreviewIfChangedAt(tabID, st, 0)
 			}
-			a.signals.Notify(kit.DomainPanel)
+			a.app.Signals.Notify(kit.DomainPanel)
 			return
 		}
 		_, _, roots := a.workspaceForState(st)
@@ -440,13 +440,13 @@ func (a *view) pickPreviewFileFromTree(tabID int, st *TabState, filePath string)
 		st.TargetLine, st.RevealLine, st.PendingScrollY, st.ShowSource = 0, 0, 0, false
 		st.RevealAt, st.ModTime, st.ScrollState = time.Time{}, time.Time{}, ui.NewScrollState()
 		a.loadFilePreviewForTab(tabID, st, previewLoadOpts{})
-		if ws := a.windowByID(st.Owner.WindowID); ws != nil && ws.Win != nil {
+		if ws := a.app.Window(st.Owner.WindowID); ws != nil && ws.Win != nil {
 			if setter, ok := ws.Win.(interface{ SetTitle(string) }); ok {
 				setter.SetTitle(filepath.Base(clean) + " — Plume")
 			}
 		}
 		a.notifyPopoutWindows()
-		a.signals.Notify(kit.DomainPanel)
+		a.app.Signals.Notify(kit.DomainPanel)
 		return
 	}
 	a.openFilePreview(clean)
