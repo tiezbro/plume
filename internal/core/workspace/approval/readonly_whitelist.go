@@ -310,6 +310,44 @@ func isReadOnlyGitRemoteArgs(args []string) bool {
 	}
 }
 
+// isReadOnlyUniqArgs 拒绝向第二个位置参数（输出文件）覆写的 uniq 调用。
+func isReadOnlyUniqArgs(args []string) bool {
+	endOpts := false
+	posCount := 0
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !endOpts && a == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && len(a) > 1 && strings.HasPrefix(a, "-") {
+			if a == "-f" || a == "-s" || a == "-w" ||
+				a == "--skip-fields" || a == "--skip-chars" || a == "--check-chars" {
+				i++
+			}
+			continue
+		}
+		posCount++
+		if posCount >= 2 {
+			return false
+		}
+	}
+	return true
+}
+
+// isReadOnlyTreeArgs 拒绝携带 -o / --output 写文件的 tree 调用。
+func isReadOnlyTreeArgs(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-o" || a == "--output" || strings.HasPrefix(a, "--output=") || shortFlagContains(a, 'o') {
+			return false
+		}
+	}
+	return true
+}
+
 // isReadOnlyGitConfigArgs 仅放行带显式只读标志（--get/--list/-l 等）或 get/list 子命令的 git config 查询，
 // 严格拒绝写选项以及 -f/--file/--blob（防止经 git config 绕过读边界读取任意文件）。
 func isReadOnlyGitConfigArgs(args []string) bool {

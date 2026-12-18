@@ -240,6 +240,14 @@ func TestAgentCLICredentialRedlinePaths(t *testing.T) {
 	}
 
 	// 同目录普通非凭据配置文件不得误杀。
+	xdgGitCfg := filepath.Join(home, ".config", "git", "config")
+	if !IsPersistenceOrCredWritePath(xdgGitCfg) {
+		t.Errorf("IsPersistenceOrCredWritePath(%q) = false, want true", xdgGitCfg)
+	}
+	if wDec := CheckWrite(scope, xdgGitCfg); wDec.Verdict != VerdictAsk || !wDec.MustAskHuman || wDec.AllowAlways {
+		t.Errorf("CheckWrite(%q) = %+v, want VerdictAsk+MustAskHuman+!AllowAlways", xdgGitCfg, wDec)
+	}
+
 	safeSiblings := []string{
 		filepath.Join(home, ".codex", "config.toml"),
 		filepath.Join(home, ".pi", "agent", "settings.json"),

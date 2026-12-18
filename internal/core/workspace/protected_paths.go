@@ -26,15 +26,14 @@ var hostProtectedPaths = HostProtectedPathSet{
 		filepath.Join(".config", "gh"),
 		filepath.Join(".config", "gcloud"),
 		filepath.Join(".config", "fish"),
+		filepath.Join(".config", "git"),
 		".azure",
 		filepath.Join(".config", "autostart"),
 		filepath.Join(".config", "systemd", "user"),
 		filepath.Join("Library", "LaunchAgents"),
 		filepath.Join(".gemini", "antigravity-cli"),
 	},
-	SandboxExtraHomeDirs: []string{
-		filepath.Join(".config", "git"),
-	},
+	SandboxExtraHomeDirs: nil,
 	HomeStartupFiles: []string{
 		".zshrc",
 		".zprofile",

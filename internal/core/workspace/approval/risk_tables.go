@@ -425,8 +425,64 @@ func assessGit(args []string) CommandRisk {
 		if subAct == "remove" && hasForce {
 			return CommandRisk{Risky: true, Reason: locales.RiskGitHardReset(), AllowAlways: true}
 		}
+	case "config":
+		if isGitConfigWriteArgs(rest) {
+			// 写入 .git/config 或全局 Git 配置可注入 hooksPath/fsmonitor/sshCommand，须与文件写边界一致强制人工确认。
+			return CommandRisk{
+				Risky:        true,
+				Reason:       locales.RiskShellStartup(),
+				MustAskHuman: true,
+				AllowAlways:  false,
+			}
+		}
 	}
 	return CommandRisk{}
+}
+
+func isGitConfigWriteArgs(rest []string) bool {
+	cleaned := make([]string, 0, len(rest))
+	for _, r := range rest {
+		cleaned = append(cleaned, cleanWord(r))
+	}
+	if isReadOnlyGitConfigArgs(cleaned) {
+		return false
+	}
+	endOpts := false
+	posCount := 0
+	for i := 0; i < len(cleaned); i++ {
+		a := cleaned[i]
+		if !endOpts && a == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && strings.HasPrefix(a, "-") {
+			low := strings.ToLower(a)
+			switch {
+			case low == "-e" || low == "--edit" ||
+				low == "--add" || low == "--replace-all" ||
+				low == "--unset" || low == "--unset-all" ||
+				low == "--rename-section" || low == "--remove-section" ||
+				low == "--comment" || strings.HasPrefix(low, "--comment=") ||
+				low == "-f" || low == "--file" || strings.HasPrefix(low, "--file=") ||
+				shortFlagContains(a, 'e') || shortFlagContains(a, 'f'):
+				return true
+			case low == "--default" || low == "--type" || low == "--value" || low == "--blob":
+				i++
+			}
+			continue
+		}
+		if posCount == 0 {
+			switch strings.ToLower(a) {
+			case "set", "unset", "edit", "rename-section", "remove-section":
+				return true
+			}
+		}
+		posCount++
+		if posCount >= 2 {
+			return true
+		}
+	}
+	return false
 }
 
 func wrapperTakesValue(prog, opt string) bool {

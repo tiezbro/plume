@@ -211,6 +211,10 @@ func isReadOnlyProgramArgsSafe(prog string, args []string) bool {
 		return isReadOnlyRgArgs(args)
 	case "yq":
 		return isReadOnlyYqArgs(args)
+	case "uniq":
+		return isReadOnlyUniqArgs(args)
+	case "tree":
+		return isReadOnlyTreeArgs(args)
 	default:
 		return true
 	}

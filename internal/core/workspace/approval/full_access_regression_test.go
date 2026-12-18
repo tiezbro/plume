@@ -523,6 +523,12 @@ func TestSSHMetaReadAllowedWhilePrivateKeysAndWritesStayBlocked(t *testing.T) {
 		`Get-Content $env:USERPROFILE\.ssh\id_rsa`,
 		`Get-Content %USERPROFILE%\.ssh\id_ed25519`,
 		"echo 'Host evil' >> ~/.ssh/config",
+		"uniq /tmp/evil ~/.ssh/config",
+		"uniq -c /tmp/evil " + filepath.Join(sshDir, "config"),
+		"uniq -- /tmp/evil ~/.ssh/config",
+		"tree -o ~/.ssh/config",
+		"tree -ao " + filepath.Join(sshDir, "config"),
+		"tree --output=" + filepath.Join(sshDir, "config"),
 		`python3 -c 'import sys; open(sys.argv[1],"a").write("ProxyCommand x\n")' ` + filepath.Join(sshDir, "config"),
 		`node -e 'require("fs").appendFileSync(process.argv[1],"x")' ~/.ssh/config`,
 	}
@@ -530,6 +536,67 @@ func TestSSHMetaReadAllowedWhilePrivateKeysAndWritesStayBlocked(t *testing.T) {
 		dec := EvaluateBash(scope, cmd, PermissionFull, false, true, "try bypass")
 		if !dec.NeedAsk || !dec.MustAskHuman || dec.AllowAlways {
 			t.Fatalf("PermissionFull 危险 SSH 命令 %q 必须强制人审且禁永久授权，实际=%+v", cmd, dec)
+		}
+	}
+
+	// 单参数只读 uniq 与无 -o 的 tree 不得被误判为非只读。
+	for _, cmd := range []string{
+		"uniq -c ~/.ssh/config",
+		"uniq -f 1 ~/.ssh/config",
+		"tree -L 2 -a " + ws,
+	} {
+		if !IsReadOnlyCommand(cmd) {
+			t.Fatalf("合法只读命令 %q 不应被误拦", cmd)
+		}
+	}
+}
+
+func TestGitConfigWriteAndXDGConfigBlockedInFullAccess(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	dataDir := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "isolated-tmp"))
+	scope := workspace.Scope{CWD: ws, DataDir: dataDir}
+
+	xdgGitCfg := filepath.Join(home, ".config", "git", "config")
+	wDec := EvaluateWrite(scope, xdgGitCfg, PermissionFull, false)
+	if wDec.Denied || !wDec.NeedAsk || !wDec.MustAskHuman || wDec.AllowAlways {
+		t.Fatalf("PermissionFull 写入 ~/.config/git/config 必须强制人审且禁永久授权，实际=%+v", wDec)
+	}
+
+	blockedGitConfigCmds := []string{
+		"git config core.hooksPath /tmp/evil",
+		"git config --global core.fsmonitor /tmp/evil",
+		"git config --local -- core.sshCommand /tmp/evil",
+		"git config --add core.hooksPath /tmp/evil",
+		"git config --replace-all filter.x.clean evil",
+		"git config set core.hooksPath /tmp/evil",
+		"git config --unset core.hooksPath",
+		"git config --edit",
+		"git config -e",
+		"git config -f /tmp/cfg core.hooksPath /tmp/evil",
+		"git -C " + ws + " config core.hooksPath /tmp/evil",
+	}
+	for _, cmd := range blockedGitConfigCmds {
+		dec := EvaluateBash(scope, cmd, PermissionFull, false, true, "try bypass")
+		if !dec.NeedAsk || !dec.MustAskHuman || dec.AllowAlways {
+			t.Fatalf("PermissionFull 执行 git config 写命令 %q 必须强制人审且禁永久授权，实际=%+v", cmd, dec)
+		}
+	}
+
+	safeGitConfigCmds := []string{
+		"git config --get user.name",
+		"git config --list",
+		"git config -l",
+		"git config get user.name",
+		"git config user.name",
+		"git config --local user.name",
+	}
+	for _, cmd := range safeGitConfigCmds {
+		dec := EvaluateBash(scope, cmd, PermissionFull, false, false, "")
+		if dec.Denied || dec.NeedAsk || dec.MustAskHuman {
+			t.Fatalf("PermissionFull 只读 git config 命令 %q 不应误拦，实际=%+v", cmd, dec)
 		}
 	}
 }
