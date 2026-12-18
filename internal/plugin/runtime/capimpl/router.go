@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"strings"
 	"sync"
@@ -63,12 +64,12 @@ type Router struct {
 	extraMu sync.RWMutex
 	extras  map[pluginapi.Capability]capgate.Handler
 
-	storeLocksMu sync.Mutex
-	storeLocks   map[string]*sync.Mutex
-
-	fileLocksMu sync.Mutex
-	fileLocks   map[string]*sync.Mutex
+	// 使用固定桶分片锁替代按 key 动态增生的 map，防止长跑下不同文件路径/会话 ID 导致锁表无界增长。
+	storeLocks [keyLockShards]sync.Mutex
+	fileLocks  [keyLockShards]sync.Mutex
 }
+
+const keyLockShards = 64
 
 var _ capgate.Router = (*Router)(nil)
 
@@ -87,8 +88,6 @@ func New(cfg Config) *Router {
 		hasActiveMCPRoute: cfg.HasActiveMCPTurnRoute,
 		calls:             make(map[string]*CallBinding),
 		extras:            make(map[pluginapi.Capability]capgate.Handler),
-		storeLocks:        make(map[string]*sync.Mutex),
-		fileLocks:         make(map[string]*sync.Mutex),
 	}
 }
 
@@ -287,23 +286,20 @@ func (r *Router) Invoke(ctx context.Context, req capgate.Request) (json.RawMessa
 }
 
 func (r *Router) lockStore(key string) func() {
-	return lockByKey(&r.storeLocksMu, r.storeLocks, key)
+	return lockByKey(&r.storeLocks, key)
 }
 
 func (r *Router) lockFile(key string) func() {
-	return lockByKey(&r.fileLocksMu, r.fileLocks, key)
+	return lockByKey(&r.fileLocks, key)
 }
 
-func lockByKey(mu *sync.Mutex, table map[string]*sync.Mutex, key string) func() {
+func lockByKey(shards *[keyLockShards]sync.Mutex, key string) func() {
+	h := fnv.New32a()
+	// fnv.Hash32.Write 永不返回错误。
+	_, _ = h.Write([]byte(key))
+	mu := &shards[h.Sum32()%keyLockShards]
 	mu.Lock()
-	entry, ok := table[key]
-	if !ok {
-		entry = &sync.Mutex{}
-		table[key] = entry
-	}
-	mu.Unlock()
-	entry.Lock()
-	return entry.Unlock
+	return mu.Unlock
 }
 
 func marshalJSON(v any) (json.RawMessage, error) {

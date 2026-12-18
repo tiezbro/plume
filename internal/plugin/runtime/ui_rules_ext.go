@@ -17,7 +17,12 @@ type manifestRuleSyncer[T any] struct {
 	owners map[string]struct{}
 }
 
-func attachManifestRules[T any](rt *Runtime, s *manifestRuleSyncer[T], fn func(string, []T), extract func([]pluginapi.UISlotDecl) []T) {
+func attachManifestRules[T any](
+	rt *Runtime,
+	s *manifestRuleSyncer[T],
+	fn func(string, []T),
+	extract func([]pluginapi.UISlotDecl) ([]T, []syncDeferredError),
+) {
 	if rt == nil {
 		return
 	}
@@ -29,34 +34,69 @@ func attachManifestRules[T any](rt *Runtime, s *manifestRuleSyncer[T], fn func(s
 	}
 	cat := rt.host.List()
 	seenIDs := make(map[string]struct{}, len(cat.Plugins))
+	var callbacks []func()
+	var errs []syncDeferredError
 	for _, p := range cat.Plugins {
 		if isUntrustedBuiltinNamespaceSpoof(p) {
 			continue
 		}
 		seenIDs[p.ID] = struct{}{}
 		active := p.Status == pluginhost.StatusEnabled && !p.UserDisabled
-		syncManifestRules(rt, s, p.ID, active, p.UISlots, extract)
+		cb, itemErrs := collectManifestRuleSync(rt, s, p.ID, active, p.UISlots, extract)
+		if cb != nil {
+			callbacks = append(callbacks, cb)
+		}
+		errs = append(errs, itemErrs...)
 	}
-	pruneManifestRuleOwners(rt, s, seenIDs)
+	if cb := collectManifestRulePrune(rt, s, seenIDs); cb != nil {
+		callbacks = append(callbacks, cb)
+	}
+	for _, item := range errs {
+		rt.reportError(item.op, item.err)
+	}
+	for _, cb := range callbacks {
+		cb()
+	}
 }
 
-func syncManifestRules[T any](rt *Runtime, s *manifestRuleSyncer[T], pluginID string, active bool, slots []pluginapi.UISlotDecl, extract func([]pluginapi.UISlotDecl) []T) {
-	if rt == nil {
+func appendManifestRuleSync(deferred *syncDeferredWork, cb func(), errs []syncDeferredError) {
+	if deferred == nil {
 		return
+	}
+	if len(errs) > 0 {
+		deferred.errors = append(deferred.errors, errs...)
+	}
+	if cb != nil {
+		deferred.ruleCallbacks = append(deferred.ruleCallbacks, cb)
+	}
+}
+
+// collectManifestRuleSync 仅更新规则归属表并返回延迟外部回调与解码错误，避免在持有 syncMu 时同步回调上层。
+func collectManifestRuleSync[T any](
+	rt *Runtime,
+	s *manifestRuleSyncer[T],
+	pluginID string,
+	active bool,
+	slots []pluginapi.UISlotDecl,
+	extract func([]pluginapi.UISlotDecl) ([]T, []syncDeferredError),
+) (func(), []syncDeferredError) {
+	if rt == nil {
+		return nil, nil
 	}
 	pid := strings.TrimSpace(pluginID)
 	if pid == "" {
-		return
+		return nil, nil
 	}
 	rt.mu.RLock()
 	setter := s.setter
 	rt.mu.RUnlock()
 	if setter == nil {
-		return
+		return nil, nil
 	}
 	var items []T
+	var errs []syncDeferredError
 	if active {
-		items = extract(slots)
+		items, errs = extract(slots)
 	}
 	rt.mu.Lock()
 	_, hadOwner := s.owners[pid]
@@ -71,14 +111,16 @@ func syncManifestRules[T any](rt *Runtime, s *manifestRuleSyncer[T], pluginID st
 	rt.mu.Unlock()
 	// 因为先前未持有规则且本次仍为空，所以跳过空派发，避免热启停时为全部无规则插件刷出冗余 UI 通知。
 	if !hadOwner && len(items) == 0 {
-		return
+		return nil, errs
 	}
-	setter(pid, items)
+	return func() {
+		setter(pid, items)
+	}, errs
 }
 
-func pruneManifestRuleOwners[T any](rt *Runtime, s *manifestRuleSyncer[T], seenIDs map[string]struct{}) {
+func collectManifestRulePrune[T any](rt *Runtime, s *manifestRuleSyncer[T], seenIDs map[string]struct{}) func() {
 	if rt == nil {
-		return
+		return nil
 	}
 	rt.mu.Lock()
 	setter := s.setter
@@ -90,11 +132,13 @@ func pruneManifestRuleOwners[T any](rt *Runtime, s *manifestRuleSyncer[T], seenI
 		}
 	}
 	rt.mu.Unlock()
-	if setter == nil {
-		return
+	if setter == nil || len(stale) == 0 {
+		return nil
 	}
-	for _, id := range stale {
-		setter(id, nil)
+	return func() {
+		for _, id := range stale {
+			setter(id, nil)
+		}
 	}
 }
 
@@ -110,24 +154,27 @@ func (rt *Runtime) AttachReplyTransformRules(fn func(owner string, rules []uisch
 	attachManifestRules(rt, &rt.uiBridge.replyTransforms, fn, rt.extractReplyTransformRules)
 }
 
-func (rt *Runtime) syncSkinManifests(pluginID string, active bool, slots []pluginapi.UISlotDecl) {
-	syncManifestRules(rt, &rt.uiBridge.skins, pluginID, active, slots, rt.extractSkinManifests)
+func (rt *Runtime) syncSkinManifests(pluginID string, active bool, slots []pluginapi.UISlotDecl, deferred *syncDeferredWork) {
+	cb, errs := collectManifestRuleSync(rt, &rt.uiBridge.skins, pluginID, active, slots, rt.extractSkinManifests)
+	appendManifestRuleSync(deferred, cb, errs)
 }
 
-func (rt *Runtime) pruneRemovedSkinOwners(seenIDs map[string]struct{}) {
-	pruneManifestRuleOwners(rt, &rt.uiBridge.skins, seenIDs)
+func (rt *Runtime) pruneRemovedSkinOwners(seenIDs map[string]struct{}, deferred *syncDeferredWork) {
+	appendManifestRuleSync(deferred, collectManifestRulePrune(rt, &rt.uiBridge.skins, seenIDs), nil)
 }
 
-func (rt *Runtime) syncReplyTransformRules(pluginID string, active bool, slots []pluginapi.UISlotDecl) {
-	syncManifestRules(rt, &rt.uiBridge.replyTransforms, pluginID, active, slots, rt.extractReplyTransformRules)
+func (rt *Runtime) syncReplyTransformRules(pluginID string, active bool, slots []pluginapi.UISlotDecl, deferred *syncDeferredWork) {
+	cb, errs := collectManifestRuleSync(rt, &rt.uiBridge.replyTransforms, pluginID, active, slots, rt.extractReplyTransformRules)
+	appendManifestRuleSync(deferred, cb, errs)
 }
 
-func (rt *Runtime) pruneRemovedReplyTransformOwners(seenIDs map[string]struct{}) {
-	pruneManifestRuleOwners(rt, &rt.uiBridge.replyTransforms, seenIDs)
+func (rt *Runtime) pruneRemovedReplyTransformOwners(seenIDs map[string]struct{}, deferred *syncDeferredWork) {
+	appendManifestRuleSync(deferred, collectManifestRulePrune(rt, &rt.uiBridge.replyTransforms, seenIDs), nil)
 }
 
-func (rt *Runtime) extractSkinManifests(slots []pluginapi.UISlotDecl) []uischema.SkinManifest {
+func (rt *Runtime) extractSkinManifests(slots []pluginapi.UISlotDecl) ([]uischema.SkinManifest, []syncDeferredError) {
 	var skins []uischema.SkinManifest
+	var errs []syncDeferredError
 	for _, slot := range slots {
 		if slot.Kind != pluginapi.UISlotSkin {
 			continue
@@ -138,16 +185,17 @@ func (rt *Runtime) extractSkinManifests(slots []pluginapi.UISlotDecl) []uischema
 		}
 		sm, err := uischema.DecodeSkinManifest(raw)
 		if err != nil {
-			rt.reportError("skin decode/validate", err)
+			errs = append(errs, syncDeferredError{op: "skin decode/validate", err: err})
 			continue
 		}
 		skins = append(skins, sm)
 	}
-	return skins
+	return skins, errs
 }
 
-func (rt *Runtime) extractReplyTransformRules(slots []pluginapi.UISlotDecl) []uischema.ReplyTransformRule {
+func (rt *Runtime) extractReplyTransformRules(slots []pluginapi.UISlotDecl) ([]uischema.ReplyTransformRule, []syncDeferredError) {
 	var rules []uischema.ReplyTransformRule
+	var errs []syncDeferredError
 	for _, slot := range slots {
 		if slot.Kind != pluginapi.UISlotReplyTransform {
 			continue
@@ -158,14 +206,14 @@ func (rt *Runtime) extractReplyTransformRules(slots []pluginapi.UISlotDecl) []ui
 		}
 		var rule uischema.ReplyTransformRule
 		if err := json.Unmarshal(raw, &rule); err != nil {
-			rt.reportError("reply_transform decode", err)
+			errs = append(errs, syncDeferredError{op: "reply_transform decode", err: err})
 			continue
 		}
 		if err := rule.Validate(); err != nil {
-			rt.reportError("reply_transform validate", err)
+			errs = append(errs, syncDeferredError{op: "reply_transform validate", err: err})
 			continue
 		}
 		rules = append(rules, rule)
 	}
-	return rules
+	return rules, errs
 }

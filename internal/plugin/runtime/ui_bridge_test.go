@@ -570,3 +570,91 @@ func TestHostActionSendAllowedSlotRestrictionAndInstanceGeneration(t *testing.T)
 		t.Fatalf("expected %d allowed bridge calls, got %d", len(allowedSurfaces), bridgeCalls.Load())
 	}
 }
+
+func TestSyncSubsystemsDispatchesManifestRulesOutsideSyncMu(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	pluginsDir := filepath.Join(dataDir, "plugins")
+	writeSignedPluginWithSlots(t, filepath.Join(pluginsDir, "vendor.rules"), "vendor.rules", []pluginapi.UISlotDecl{
+		{
+			Kind:     pluginapi.UISlotToolLine,
+			ID:       "ok-line",
+			ToolLine: json.RawMessage(`{"tool":"demo_tool","verb":"Run demo"}`),
+		},
+		{
+			Kind:     pluginapi.UISlotToolLine,
+			ID:       "bad-line",
+			ToolLine: json.RawMessage(`{"tool":""}`),
+		},
+		{
+			Kind: pluginapi.UISlotSkin,
+			ID:   "ok-skin",
+			Skin: json.RawMessage(`{"id":"demo-skin","name":"Demo","light":{"bg":"#FFFFFF","fg":"#111111"}}`),
+		},
+		{
+			Kind: pluginapi.UISlotSkin,
+			ID:   "bad-skin",
+			Skin: json.RawMessage(`{"id":""}`),
+		},
+		{
+			Kind:           pluginapi.UISlotReplyTransform,
+			ID:             "ok-rt",
+			ReplyTransform: json.RawMessage(`{"id":"ok_rt","match":"foo","replace":"bar"}`),
+		},
+		{
+			Kind:           pluginapi.UISlotReplyTransform,
+			ID:             "bad-rt",
+			ReplyTransform: json.RawMessage(`{"id":"bad_rt","match":"["}`),
+		},
+	}, priv)
+
+	rt := NewWithConfig(pluginhost.Config{
+		DataDir:  dataDir,
+		Launcher: noopAvailableLauncher{},
+		TrustPolicy: pluginhost.TrustPolicy{
+			Keys: []pluginhost.TrustedKey{{KeyID: "k1", PublicKey: pub, AllowedPrefixes: []string{"vendor."}}},
+		},
+	}, nil)
+	defer rt.Close(context.Background())
+
+	var toolCalls, skinCalls, replyCalls, errCalls atomic.Int32
+	assertSyncMuUnlocked := func(stage string) {
+		if !rt.syncMu.TryLock() {
+			t.Fatalf("%s must be invoked after releasing syncMu", stage)
+		}
+		rt.syncMu.Unlock()
+	}
+
+	rt.SetErrorCallback(func(err error) {
+		assertSyncMuUnlocked("onError:" + err.Error())
+		errCalls.Add(1)
+	})
+	rt.AttachToolLineRules(func(_ string, _ []uischema.ToolLineRule) {
+		assertSyncMuUnlocked("toolLineSetter")
+		toolCalls.Add(1)
+	})
+	rt.AttachSkinManifests(func(_ string, _ []uischema.SkinManifest) {
+		assertSyncMuUnlocked("skinSetter")
+		skinCalls.Add(1)
+	})
+	rt.AttachReplyTransformRules(func(_ string, _ []uischema.ReplyTransformRule) {
+		assertSyncMuUnlocked("replyTransformSetter")
+		replyCalls.Add(1)
+	})
+
+	if _, err := rt.Host().Refresh(context.Background()); err != nil {
+		t.Fatalf("refresh failed: %v", err)
+	}
+	if toolCalls.Load() == 0 || skinCalls.Load() == 0 || replyCalls.Load() == 0 || errCalls.Load() < 3 {
+		t.Fatalf("expected callbacks and decode errors during refresh, got tool=%d skin=%d reply=%d err=%d",
+			toolCalls.Load(), skinCalls.Load(), replyCalls.Load(), errCalls.Load())
+	}
+
+	// 停用插件时清空规则归属的回调同样不得在 syncMu 内执行。
+	if err := rt.SetPluginEnabled(context.Background(), "vendor.rules", false); err != nil {
+		t.Fatalf("disable failed: %v", err)
+	}
+}

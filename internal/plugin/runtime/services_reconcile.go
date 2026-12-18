@@ -80,6 +80,7 @@ type syncProviderOp struct {
 type syncDeferredWork struct {
 	stops          []func()
 	errors         []syncDeferredError
+	ruleCallbacks  []func()
 	engineChanged  []string
 	providerOps    []syncProviderOp
 	providerHubRef *extproviders.ProviderHub
@@ -135,10 +136,10 @@ func (rt *Runtime) commitSubsystemsState(explicitDisabledID, togglePID string) (
 		rt.syncPluginSubsystems(p, active, br, ha, ph, &deferred)
 	}
 	rt.pruneRemovedSubsystems(seenIDs, br, ha, ph, &deferred)
-	rt.pruneRemovedToolLineOwners(seenIDs)
-	rt.pruneRemovedSkinOwners(seenIDs)
-	rt.pruneRemovedReplyTransformOwners(seenIDs)
-	rt.syncManifestResources(cat)
+	rt.pruneRemovedToolLineOwners(seenIDs, &deferred)
+	rt.pruneRemovedSkinOwners(seenIDs, &deferred)
+	rt.pruneRemovedReplyTransformOwners(seenIDs, &deferred)
+	deferred.errors = append(deferred.errors, rt.syncManifestResources(cat)...)
 
 	newlyDisabled, onDisabled, onChanged, toggleSeq, onStateChanged := rt.finishCatalogSyncState(seenIDs, nextActive, explicitDisabledID, togglePID)
 	// 先发布启用归属再启动 onStartup 处理器，防止其登记资源时看到旧的停用快照。
@@ -180,6 +181,11 @@ func (rt *Runtime) flushSyncDeferredWork(deferred syncDeferredWork) {
 	}
 	for _, item := range deferred.errors {
 		rt.reportError(item.op, item.err)
+	}
+	for _, cb := range deferred.ruleCallbacks {
+		if cb != nil {
+			cb()
+		}
 	}
 	for _, pid := range deferred.engineChanged {
 		rt.notifyProvidersChanged(pid)
@@ -288,9 +294,9 @@ func (rt *Runtime) syncPluginSubsystems(
 	} else if changed {
 		deferred.engineChanged = append(deferred.engineChanged, p.ID)
 	}
-	rt.syncToolLineRules(p.ID, active, p.UISlots)
-	rt.syncSkinManifests(p.ID, active, p.UISlots)
-	rt.syncReplyTransformRules(p.ID, active, p.UISlots)
+	rt.syncToolLineRules(p.ID, active, p.UISlots, deferred)
+	rt.syncSkinManifests(p.ID, active, p.UISlots, deferred)
+	rt.syncReplyTransformRules(p.ID, active, p.UISlots, deferred)
 }
 
 func (rt *Runtime) pruneRemovedSubsystems(

@@ -207,7 +207,9 @@ func (rt *Runtime) BindExtendedCapabilities(deps capext.Deps) {
 	rt.mu.Unlock()
 	rt.manifestResMu.Unlock()
 	if deps.Resources != nil && rt.host != nil {
-		rt.syncManifestResources(rt.host.List())
+		for _, item := range rt.syncManifestResources(rt.host.List()) {
+			rt.reportError(item.op, item.err)
+		}
 	}
 }
 

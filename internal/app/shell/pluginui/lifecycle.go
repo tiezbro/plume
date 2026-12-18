@@ -120,7 +120,9 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	}
 	var delayedEvict []*surfaceInstance
 	for _, cand := range collectLRUEvictions(m.st, norm.SurfaceID, norm.Slot, win, norm.WindowID) {
-		if cand != nil && cand.ready && !isCardSlot(cand.desc.Slot) && cand.handle != nil && cand.page != nil && !cand.handle.IsDestroyed() {
+		// 因为严禁持 m.mu 调用 WebView 方法（如 IsDestroyed），所以仅凭实例元数据分流，
+		// 已销毁句柄由锁外 evictAfterFlushAsync/flushBeforeEvict 跳过握手并安全回收。
+		if cand != nil && cand.ready && !isCardSlot(cand.desc.Slot) && cand.handle != nil && cand.page != nil {
 			// 仅对已首帧就绪的非卡片页面执行异步落盘握手，并将其隔离在 flushingPages 中，
 			// 既保障页面可合法调用 view.save 与 surface.flush_ack，又不占用活跃配额或阻塞主线程渲染帧。
 			if m.st.flushingPages == nil {

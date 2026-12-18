@@ -462,17 +462,19 @@ func (rt *Runtime) notifyEngineCommandsChanged(pluginID string) {
 	}
 }
 
-func (rt *Runtime) syncToolLineRules(pluginID string, active bool, slots []pluginapi.UISlotDecl) {
+func (rt *Runtime) syncToolLineRules(pluginID string, active bool, slots []pluginapi.UISlotDecl, deferred *syncDeferredWork) {
 	if !active {
 		if pid := strings.TrimSpace(pluginID); pid != "" {
 			rt.deleteMountedSurfaceSlots(func(k surfaceSlotKey) bool { return k.pluginID == pid })
 		}
 	}
-	syncManifestRules(rt, &rt.uiBridge.toolLines, pluginID, active, slots, rt.extractToolLineRules)
+	cb, errs := collectManifestRuleSync(rt, &rt.uiBridge.toolLines, pluginID, active, slots, rt.extractToolLineRules)
+	appendManifestRuleSync(deferred, cb, errs)
 }
 
-func (rt *Runtime) extractToolLineRules(slots []pluginapi.UISlotDecl) []uischema.ToolLineRule {
+func (rt *Runtime) extractToolLineRules(slots []pluginapi.UISlotDecl) ([]uischema.ToolLineRule, []syncDeferredError) {
 	var rules []uischema.ToolLineRule
+	var errs []syncDeferredError
 	for _, slot := range slots {
 		if slot.Kind != pluginapi.UISlotToolLine {
 			continue
@@ -480,11 +482,11 @@ func (rt *Runtime) extractToolLineRules(slots []pluginapi.UISlotDecl) []uischema
 		if raw := bytes.TrimSpace(slot.ToolLine); len(raw) > 0 && string(raw) != "null" {
 			var rule uischema.ToolLineRule
 			if err := json.Unmarshal(raw, &rule); err != nil {
-				rt.reportError("tool_line decode", err)
+				errs = append(errs, syncDeferredError{op: "tool_line decode", err: err})
 				continue
 			}
 			if err := rule.Validate(); err != nil {
-				rt.reportError("tool_line validate", err)
+				errs = append(errs, syncDeferredError{op: "tool_line validate", err: err})
 				continue
 			}
 			rules = append(rules, rule)
@@ -500,21 +502,21 @@ func (rt *Runtime) extractToolLineRules(slots []pluginapi.UISlotDecl) []uischema
 				Verb: title,
 			}
 			if err := rule.Validate(); err != nil {
-				rt.reportError("tool_line validate", err)
+				errs = append(errs, syncDeferredError{op: "tool_line validate", err: err})
 				continue
 			}
 			rules = append(rules, rule)
 		}
 	}
-	return rules
+	return rules, errs
 }
 
-func (rt *Runtime) pruneRemovedToolLineOwners(seenIDs map[string]struct{}) {
+func (rt *Runtime) pruneRemovedToolLineOwners(seenIDs map[string]struct{}, deferred *syncDeferredWork) {
 	rt.deleteMountedSurfaceSlots(func(k surfaceSlotKey) bool {
 		_, ok := seenIDs[k.pluginID]
 		return !ok
 	})
-	pruneManifestRuleOwners(rt, &rt.uiBridge.toolLines, seenIDs)
+	appendManifestRuleSync(deferred, collectManifestRulePrune(rt, &rt.uiBridge.toolLines, seenIDs), nil)
 }
 
 func (rt *Runtime) deleteMountedSurfaceSlots(match func(surfaceSlotKey) bool) {

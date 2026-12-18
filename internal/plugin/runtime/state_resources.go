@@ -66,9 +66,9 @@ func (b hostResourceBridge) ReadResource(ctx context.Context, pluginID, uri stri
 	return strings.TrimSpace(resp.MimeType), content, nil
 }
 
-func (rt *Runtime) syncManifestResources(cat pluginhost.Catalog) {
+func (rt *Runtime) syncManifestResources(cat pluginhost.Catalog) []syncDeferredError {
 	if rt == nil || rt.capRouter == nil {
-		return
+		return nil
 	}
 	rt.manifestResMu.Lock()
 	defer rt.manifestResMu.Unlock()
@@ -76,7 +76,7 @@ func (rt *Runtime) syncManifestResources(cat pluginhost.Catalog) {
 	rt.mu.Lock()
 	if !rt.resourceRouterBound {
 		rt.mu.Unlock()
-		return
+		return nil
 	}
 	prev := make(map[string]map[string]string, len(rt.manifestResources))
 	for pid, schemes := range rt.manifestResources {
@@ -101,6 +101,7 @@ func (rt *Runtime) syncManifestResources(cat pluginhost.Catalog) {
 		}
 	}
 
+	var deferredErrs []syncDeferredError
 	// 先注销已停用、已移除或从清单删除的 scheme，确保接管方随后注册不会触发归属冲突。
 	for _, pid := range slices.Sorted(maps.Keys(prev)) {
 		for _, scheme := range slices.Sorted(maps.Keys(prev[pid])) {
@@ -111,7 +112,8 @@ func (rt *Runtime) syncManifestResources(cat pluginhost.Catalog) {
 			if err != nil {
 				var perr *pluginapi.Error
 				if !errors.As(err, &perr) || perr.Code != pluginapi.CodeNotFound {
-					rt.reportError("resource unregister:"+pid, err)
+					// 因为持有 manifestResMu（以及调用方可能持有 syncMu），错误推迟至锁外统一上报。
+					deferredErrs = append(deferredErrs, syncDeferredError{op: "resource unregister:" + pid, err: err})
 				}
 			}
 			delete(prev[pid], scheme)
@@ -128,7 +130,7 @@ func (rt *Runtime) syncManifestResources(cat pluginhost.Catalog) {
 				continue
 			}
 			if err := rt.invokeResourceRegister(pid, "register", scheme, desc); err != nil {
-				rt.reportError("resource register:"+pid, err)
+				deferredErrs = append(deferredErrs, syncDeferredError{op: "resource register:" + pid, err: err})
 				continue
 			}
 			if prev[pid] == nil {
@@ -143,6 +145,7 @@ func (rt *Runtime) syncManifestResources(cat pluginhost.Catalog) {
 		rt.manifestResources = prev
 	}
 	rt.mu.Unlock()
+	return deferredErrs
 }
 
 func (rt *Runtime) invokeResourceRegister(pluginID, action, scheme, desc string) error {
