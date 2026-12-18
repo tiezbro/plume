@@ -287,15 +287,15 @@ func (d *pickerDragController) commitDrop(sn pickerDragSnap) {
 	case navZoneTop:
 		// 因为跨区迁出若直接触发 prefs 从 nil 固化，可能丢失经 DefaultNavSlot 自动落位的插件，
 		// 所以先用当前完整可见列表固化源分区，再执行目标分区按位插入与全局互斥。
-		if sn.FromZone == navZoneList && a.prefs.SidebarShortcuts == nil {
-			a.prefs.SetSidebarShortcuts(d.listIDs)
+		if sn.FromZone == navZoneList && a.app.Prefs.SidebarShortcuts == nil {
+			a.app.Prefs.SetSidebarShortcuts(d.listIDs)
 		}
-		changed = a.prefs.PlaceSidebarTopNavAt(d.topIDs, sn.ItemID, sn.InsertIdx)
+		changed = a.app.Prefs.PlaceSidebarTopNavAt(d.topIDs, sn.ItemID, sn.InsertIdx)
 	case navZoneList:
-		if sn.FromZone == navZoneTop && a.prefs.SidebarTopNav == nil {
-			a.prefs.SetSidebarTopNav(d.topIDs)
+		if sn.FromZone == navZoneTop && a.app.Prefs.SidebarTopNav == nil {
+			a.app.Prefs.SetSidebarTopNav(d.topIDs)
 		}
-		changed = a.prefs.PlaceSidebarShortcutAt(d.listIDs, sn.ItemID, sn.InsertIdx)
+		changed = a.app.Prefs.PlaceSidebarShortcutAt(d.listIDs, sn.ItemID, sn.InsertIdx)
 	case navZoneAvail:
 		if sn.FromZone == navZoneTop || sn.FromZone == navZoneList {
 			a.removeNavItemFromSlot(sn.ItemID, sn.FromZone == navZoneTop)
@@ -303,8 +303,8 @@ func (d *pickerDragController) commitDrop(sn pickerDragSnap) {
 		}
 	}
 	if changed {
-		a.savePreferences()
-		a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+		a.app.SavePreferences()
+		a.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 	}
 }
 

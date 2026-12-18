@@ -25,19 +25,19 @@ func (a *view) toggleDebouncedOverlay(open *bool, closedAt *time.Time, onOpen fu
 	now := ui.Current().Now()
 	if *open {
 		*open, *closedAt = false, now
-		a.signals.Notify(kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainOverlays)
 		return
 	}
 	if !closedAt.IsZero() && now.Sub(*closedAt) < shortcutToggleDebounce {
 		*closedAt = time.Time{}
 		return
 	}
-	a.mainWin.CloseTransientPopovers()
+	a.app.MainWindow().CloseTransientPopovers()
 	if onOpen != nil {
 		onOpen()
 	}
 	*open = true
-	a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 }
 
 func resetShortcutDrag(sd *state.SidebarShortcutDragState) {
@@ -47,26 +47,26 @@ func resetShortcutDrag(sd *state.SidebarShortcutDragState) {
 
 // openUnifiedNavCustomizer 打开统一「自定义侧栏导航」管理浮层，关闭浮层即自动保存，绝不进入挤走图标或闪现 × 的残余编辑态。
 func (a *view) openUnifiedNavCustomizer(anchorTop bool) {
-	a.dismissSidebarHoverCard()
-	a.mainWin.CloseTransientPopovers()
-	st := &a.sessionList.Shortcuts
+	a.app.DismissSidebarHoverCard()
+	a.app.MainWindow().CloseTransientPopovers()
+	st := &a.app.SessionList.Shortcuts
 	st.EditMode, st.TopNavEditMode = false, false
 	resetShortcutDrag(&st.Drag)
 	resetShortcutDrag(&st.TopNavDrag)
 	st.TopNavPickerOpen = anchorTop
 	st.PickerOpen = !anchorTop
 	st.TopNavPickerClosedAt, st.PickerClosedAt = time.Time{}, time.Time{}
-	a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 }
 
 func (a *view) closeUnifiedNavCustomizer() {
-	st := &a.sessionList.Shortcuts
+	st := &a.app.SessionList.Shortcuts
 	now := ui.Current().Now()
 	st.TopNavEditMode, st.EditMode = false, false
 	st.TopNavPickerOpen, st.PickerOpen = false, false
 	st.TopNavPickerClosedAt, st.PickerClosedAt = now, now
 	st.ContextMenu = nil
-	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 }
 
 func (a *view) removeNavItemFromSlot(id string, fromTop bool) {
@@ -82,12 +82,12 @@ func (a *view) removeNavItemFromSlot(id string, fromTop bool) {
 		return out
 	}
 	if fromTop {
-		a.prefs.SetSidebarTopNav(filterOut(topPinned))
+		a.app.Prefs.SetSidebarTopNav(filterOut(topPinned))
 	} else {
-		a.prefs.SetSidebarShortcuts(filterOut(listPinned))
+		a.app.Prefs.SetSidebarShortcuts(filterOut(listPinned))
 	}
-	a.savePreferences()
-	a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+	a.app.SavePreferences()
+	a.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 }
 
 func (a *view) moveNavItemToOtherSlot(id string, fromTop bool) {
@@ -103,21 +103,21 @@ func (a *view) moveNavItemToOtherSlot(id string, fromTop bool) {
 		return out
 	}
 	if fromTop {
-		a.prefs.SetSidebarTopNav(toIDs(topPinned, id))
-		a.prefs.SetSidebarShortcuts(append(toIDs(listPinned, id), id))
+		a.app.Prefs.SetSidebarTopNav(toIDs(topPinned, id))
+		a.app.Prefs.SetSidebarShortcuts(append(toIDs(listPinned, id), id))
 	} else {
-		a.prefs.SetSidebarShortcuts(toIDs(listPinned, id))
-		a.prefs.SetSidebarTopNav(append(toIDs(topPinned, id), id))
+		a.app.Prefs.SetSidebarShortcuts(toIDs(listPinned, id))
+		a.app.Prefs.SetSidebarTopNav(append(toIDs(topPinned, id), id))
 	}
-	a.savePreferences()
-	a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+	a.app.SavePreferences()
+	a.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 }
 
 func (a *view) toggleTopNavMore() {
-	a.toggleDebouncedOverlay(&a.sessionList.Shortcuts.TopMoreOpen, &a.sessionList.Shortcuts.TopMoreClosedAt, nil)
+	a.toggleDebouncedOverlay(&a.app.SessionList.Shortcuts.TopMoreOpen, &a.app.SessionList.Shortcuts.TopMoreClosedAt, nil)
 }
 func (a *view) toggleListMore() {
-	a.toggleDebouncedOverlay(&a.sessionList.Shortcuts.ListMoreOpen, &a.sessionList.Shortcuts.ListMoreClosedAt, nil)
+	a.toggleDebouncedOverlay(&a.app.SessionList.Shortcuts.ListMoreOpen, &a.app.SessionList.Shortcuts.ListMoreClosedAt, nil)
 }
 
 func (a *view) openTopNavContextMenu(slotEl ui.Element, itemID, itemTitle string) {
@@ -130,10 +130,10 @@ func (a *view) openShortcutContextMenuAt(pt ui.Point, itemID, itemTitle string) 
 }
 
 func (a *view) openNavContextMenuAt(slot string, pt ui.Point, itemID, itemTitle string) {
-	a.dismissSidebarHoverCard()
-	a.mainWin.CloseTransientPopovers()
-	a.sessionList.Shortcuts.ContextMenu = &state.SidebarShortcutMenuState{ItemID: itemID, ItemTitle: itemTitle, Slot: slot, Point: pt}
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.DismissSidebarHoverCard()
+	a.app.MainWindow().CloseTransientPopovers()
+	a.app.SessionList.Shortcuts.ContextMenu = &state.SidebarShortcutMenuState{ItemID: itemID, ItemTitle: itemTitle, Slot: slot, Point: pt}
+	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func computeHorizontalDropFromEls(ids []string, els map[string]ui.Element, fallback map[string]ui.Rect, from int, pointerX float32) int {
@@ -174,7 +174,7 @@ type navGestureSpec struct {
 // 依托 TopNavEls / ItemEls 活体元素 Bounds 计算排序落点并经 DragY 信号跟踪，零 Draw 缓存写入。
 func (a *view) bindNavItemGesture(btn ui.Element, spec navGestureSpec) (consumeSuppressed func() bool) {
 	c := ui.Current()
-	st := &a.sessionList.Shortcuts
+	st := &a.app.SessionList.Shortcuts
 	dragPtr := func() *state.SidebarShortcutDragState {
 		if spec.Horizontal {
 			return &st.TopNavDrag
@@ -227,7 +227,7 @@ func (a *view) bindNavItemGesture(btn ui.Element, spec navGestureSpec) (consumeS
 			wasStarted := sd.Started
 			resetShortcutDrag(sd)
 			if notify && wasStarted {
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 			}
 		}
 	}
@@ -340,7 +340,7 @@ func (a *view) bindNavItemGesture(btn ui.Element, spec navGestureSpec) (consumeS
 					sd.Started = true
 					dragY.Set(ev.Window.Y)
 					clearLongPressState()
-					a.signals.Notify(kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainOverlays)
 				}
 				if sd.Started {
 					dragY.Set(ev.Window.Y)
@@ -355,7 +355,7 @@ func (a *view) bindNavItemGesture(btn ui.Element, spec navGestureSpec) (consumeS
 					}
 					if to != sd.To {
 						sd.To = to
-						a.signals.Notify(kit.DomainOverlays)
+						a.app.Signals.Notify(kit.DomainOverlays)
 					}
 				}
 				return
@@ -382,7 +382,7 @@ func (a *view) bindNavItemGesture(btn ui.Element, spec navGestureSpec) (consumeS
 					if snap.From != snap.To && spec.OnReorder != nil {
 						spec.OnReorder(snap.IDs, snap.From, snap.To)
 					}
-					a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 				}
 			}
 

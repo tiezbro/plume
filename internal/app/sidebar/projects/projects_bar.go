@@ -48,35 +48,33 @@ func (a *view) buildComposerWorkspaceBarFor(cp *state.ChatPane) {
 	c := ui.Current()
 	r := theme.Reader()
 	snapMemo := ui.NewMemo(func() workspaceBarSnap {
-		_ = a.signals.Watch(kit.DomainSidebar)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainComposer)
-		_ = a.signals.Watch(kit.DomainSettings)
-		_ = a.signals.Watch(kit.DomainPlugins)
+		_ = a.app.Signals.Watch(kit.DomainSidebar)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainComposer)
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainPlugins)
 		pane := cp
 		if pane == nil {
-			pane = a.activePane()
+			pane = a.app.ActivePane()
 		}
-		sid, paneID, winID := a.currentID(), "", ""
+		sid, paneID, winID := a.app.CurrentID, "", ""
 		if pane != nil {
 			sid, paneID = pane.SessionID, pane.ID
 		}
-		if a.windowForPane != nil {
-			if win := a.windowForPane(pane); win != nil {
-				winID = win.WindowID
-			}
+		if win := a.app.WindowForPane(pane); win != nil {
+			winID = win.WindowID
 		}
-		curProj := a.projectForSession(sid)
-		cwd := a.sessionCWD(sid)
+		curProj := a.app.ProjectForSession(sid)
+		cwd := a.app.SessionCWD(sid)
 		gitSt := a.gitStatusForCWD(cwd)
 		snap := workspaceBarSnap{
 			paneID:          paneID,
 			windowID:        winID,
 			sid:             sid,
 			cwd:             cwd,
-			branchSwitching: a.workspace.BranchSwitching,
+			branchSwitching: a.app.Workspace.BranchSwitching,
 			wtPluginOn:      a.isWorktreePluginEnabled(),
-			fontSize:        a.prefs.FontSizeValue(),
+			fontSize:        a.app.Prefs.FontSizeValue(),
 			locale:          c.Locale(),
 		}
 		if curProj != nil {
@@ -98,23 +96,23 @@ func (a *view) buildComposerWorkspaceBarFor(cp *state.ChatPane) {
 	ui.DynamicOn(snapMemo.Get, func(snap workspaceBarSnap) {
 		pane := cp
 		if pane == nil {
-			pane = a.activePane()
+			pane = a.app.ActivePane()
 		}
 		m := locales.In(snap.locale)
-		curProj := a.projectForSession(snap.sid)
+		curProj := a.app.ProjectForSession(snap.sid)
 		a.ensureWorkspaceGitStatusFor(snap.cwd)
 		a.ensureWorkspaceConfigFor(snap.cwd)
 		gitSt := a.gitStatusForCWD(snap.cwd)
 		uiSize := max(float32(12), snap.fontSize-1)
-		win := a.windowForPane(pane)
+		win := a.app.WindowForPane(pane)
 		pickerOpenHere := func() bool {
-			_ = a.signals.Watch(kit.DomainOverlays)
-			return a.workspace.ProjectPickerOpen && win != nil &&
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
+			return a.app.Workspace.ProjectPickerOpen && win != nil &&
 				((win.AnchorPaneID == "" && !win.Popout) || pane == nil || win.AnchorPaneID == pane.ID)
 		}
 		branchOpenHere := func() bool {
-			_ = a.signals.Watch(kit.DomainOverlays)
-			return a.workspace.BranchMenuOpen && win != nil &&
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
+			return a.app.Workspace.BranchMenuOpen && win != nil &&
 				((win.AnchorPaneID == "" && !win.Popout) || pane == nil || win.AnchorPaneID == pane.ID)
 		}
 
@@ -165,7 +163,7 @@ func (a *view) buildWorkspaceProjectChip(
 			},
 			OnClick: func() {
 				if pickerOpenHere() {
-					a.closeProjectPickerFor(a.windowForPane(cp))
+					a.closeProjectPickerFor(a.app.WindowForPane(cp))
 				} else {
 					a.openProjectPickerFor(cp)
 				}
@@ -196,8 +194,8 @@ func (a *view) buildWorkspaceProjectChip(
 		if cp != nil {
 			cp.ProjectPickerHandle = pBtn
 		}
-		if cp == nil || (cp.IsPrimary() && !a.composer.Panes.IsSplit()) {
-			a.workspace.ProjectPickerHandle = pBtn
+		if cp == nil || (cp.IsPrimary() && !a.app.Composer.Panes.IsSplit()) {
+			a.app.Workspace.ProjectPickerHandle = pBtn
 		}
 
 		ui.Show(showClear, func() {
@@ -209,14 +207,14 @@ func (a *view) buildWorkspaceProjectChip(
 				IconSize: 12,
 				Radius:   r.Peek().RBtn,
 				OnClick: func() {
-					a.closeProjectPickerFor(a.windowForPane(cp))
+					a.closeProjectPickerFor(a.app.WindowForPane(cp))
 					a.selectWorkspaceProject("")
 					if cp != nil && cp.IsPopout() {
-						if a.rt != nil && a.rt.HasDispatch() {
-							a.rt.Dispatch(func() {})
+						if a.app.RT != nil && a.app.RT.HasDispatch() {
+							a.app.RT.Dispatch(func() {})
 						}
-						if a.hostBridge.FocusMainWindow != nil {
-							a.hostBridge.FocusMainWindow()
+						if a.app.Host.FocusMainWindow != nil {
+							a.app.Host.FocusMainWindow()
 						}
 					}
 				},
@@ -238,7 +236,7 @@ func (a *view) buildWorkspaceGitChip(
 			branch = "HEAD"
 		}
 		gitTip := branch
-		if a.workspace.BranchSwitching {
+		if a.app.Workspace.BranchSwitching {
 			gitTip = m.WorkspaceSwitchingBranch()
 		} else if gitSt.Upstream != "" {
 			if gitSt.Ahead > 0 || gitSt.Behind > 0 {
@@ -259,7 +257,7 @@ func (a *view) buildWorkspaceGitChip(
 				return s.Of(s.Background(bg), s.TextColor(fg), theme.HoverAttr(cur.Animating))
 			}),
 		}
-		if a.workspace.BranchSwitching {
+		if a.app.Workspace.BranchSwitching {
 			extraStyle = append(extraStyle, s.Opacity(0.6))
 		}
 		targetCWD := cwd
@@ -276,7 +274,7 @@ func (a *view) buildWorkspaceGitChip(
 			OnHover:    func(in bool) { gHovered.Set(in) },
 			OnClick: func() {
 				if branchOpenHere() {
-					a.closeBranchMenuFor(a.windowForPane(cp))
+					a.closeBranchMenuFor(a.app.WindowForPane(cp))
 				} else {
 					a.openBranchMenuFor(cp, targetCWD)
 				}
@@ -314,8 +312,8 @@ func (a *view) buildWorkspaceGitChip(
 		if cp != nil {
 			cp.BranchChipHandle = gBtn
 		}
-		if cp == nil || (cp.IsPrimary() && !a.composer.Panes.IsSplit()) {
-			a.workspace.BranchChipHandle = gBtn
+		if cp == nil || (cp.IsPrimary() && !a.app.Composer.Panes.IsSplit()) {
+			a.app.Workspace.BranchChipHandle = gBtn
 		}
 		return
 	}
@@ -345,11 +343,11 @@ func (a *view) buildWorkspaceChangesControls(cp *state.ChatPane, cwd string, git
 			a.host.OpenGitPanel(targetCWD)
 		}
 		if cp != nil && cp.IsPopout() {
-			if a.rt != nil && a.rt.HasDispatch() {
-				a.rt.Dispatch(func() {})
+			if a.app.RT != nil && a.app.RT.HasDispatch() {
+				a.app.RT.Dispatch(func() {})
 			}
-			if a.hostBridge.FocusMainWindow != nil {
-				a.hostBridge.FocusMainWindow()
+			if a.app.Host.FocusMainWindow != nil {
+				a.app.Host.FocusMainWindow()
 			}
 		}
 	}

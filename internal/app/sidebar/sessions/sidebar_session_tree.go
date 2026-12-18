@@ -51,28 +51,28 @@ func sessionTreeRootIDs(nodes []state.SessionTreeNode) []string {
 
 // sidebarGroups 返回带签名缓存的侧栏分组与父子会话树；会话/项目/排序方式未变化时直接复用。
 func (a *view) sidebarGroups() *state.SidebarGroupsCache {
-	sessions := a.sessions()
-	projs := *a.projects
-	globalSort := a.prefs.ResolvedProjectSortMode()
+	sessions := a.app.Sessions
+	projs := a.app.Projects
+	globalSort := a.app.Prefs.ResolvedProjectSortMode()
 	sig := sidebarGroupsSignature(sessions, projs, globalSort)
-	sig = kit.FnvMixString(sig, a.currentID())
-	paneVis := a.composer.Panes.VisibleSessionIDs()
+	sig = kit.FnvMixString(sig, a.app.CurrentID)
+	paneVis := a.app.Composer.Panes.VisibleSessionIDs()
 	sig = kit.FnvMixUint64(sig, uint64(len(paneVis)))
 	for _, id := range paneVis {
 		sig = kit.FnvMixString(sig, "pane:"+id)
 	}
-	stageVis := a.visibleStageSessionIDs()
+	stageVis := a.app.VisibleStageSessionIDs()
 	sig = kit.FnvMixUint64(sig, uint64(len(stageVis)))
 	for _, id := range stageVis {
 		sig = kit.FnvMixString(sig, "stage:"+id)
 	}
-	sig = kit.FnvMixUint64(sig, uint64(a.savedDraftCount()))
+	sig = kit.FnvMixUint64(sig, uint64(a.app.SavedDraftCount()))
 	for _, item := range sessions {
 		if a.sessionIsActivelyRunningOrWaiting(item.ID) {
 			sig = kit.FnvMixString(sig, "run:"+item.ID)
 		}
 	}
-	c := &a.sessionList.GroupsCache
+	c := &a.app.SessionList.GroupsCache
 	if c.Valid && c.Sig == sig && c.SessionCount == len(sessions) && c.ProjectCount == len(projs) {
 		return c
 	}

@@ -24,36 +24,36 @@ import (
 // buildSessionRenameDialog 画对齐旧 Plume SessionMenu.tsx + Dialog.tsx 的 420px 重命名弹窗。
 func (a *view) buildSessionRenameDialog(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
 	ui.DynamicOn(func() *state.SessionRenameState {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainSidebar)
-		return a.sessionList.Rename
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainSidebar)
+		return a.app.SessionList.Rename
 	}, func(st *state.SessionRenameState) {
 		if st == nil {
 			return
 		}
 		draftSig := ui.NewSignal(st.Draft)
 		savingFn := func() bool {
-			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
 			return st.Saving
 		}
 		errFn := func() string {
-			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
 			return st.ErrText
 		}
 		closeDialog := func() {
 			if st.Saving {
 				return
 			}
-			a.sessionList.Rename = nil
+			a.app.SessionList.Rename = nil
 			a.clearSessionConfirmTarget(win)
-			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		}
 
 		kit.ModalDialog(kit.ModalDialogSpec{
@@ -106,7 +106,7 @@ func (a *view) buildSessionRenameDialog(win *state.WindowScope) {
 									st.Draft = draftSig.Peek()
 									if st.ErrText != "" {
 										st.ErrText = ""
-										a.signals.Notify(kit.DomainOverlays)
+										a.app.Signals.Notify(kit.DomainOverlays)
 									}
 								}).
 								OnSubmit(func() { a.submitSessionRenameFor(win) }).
@@ -159,7 +159,7 @@ func (a *view) buildSessionRenameDialog(win *state.WindowScope) {
 // 全量文案采用响应式读取器原位订阅语言切换，避免重建 ModalDialog 破坏开关状态与 Escape 监听。
 func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	c := ui.Current()
 	r := theme.Reader()
@@ -168,9 +168,9 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
 
 	ui.DynamicOn(func() *state.SessionDeleteState {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainSidebar)
-		return a.sessionList.ConfirmDelete
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainSidebar)
+		return a.app.SessionList.ConfirmDelete
 	}, func(st *state.SessionDeleteState) {
 		if st == nil {
 			return
@@ -178,9 +178,9 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 		sessionID := st.SessionID
 		descendants := append([]string(nil), st.Descendants...)
 		closeDialog := func() {
-			a.sessionList.ConfirmDelete = nil
+			a.app.SessionList.ConfirmDelete = nil
 			a.clearSessionConfirmTarget(win)
-			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		}
 		confirm := func(includeDescendants bool) {
 			approvedDir := ""
@@ -189,7 +189,7 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 			}
 			paneID := win.Confirms.TargetPaneID
 			closeDialog()
-			if sum, ok := a.findSession(sessionID); ok && approvedDir != "" && (sum.ProjectID != "" || sum.CWD != approvedDir) {
+			if sum, ok := a.app.FindSession(sessionID); ok && approvedDir != "" && (sum.ProjectID != "" || sum.CWD != approvedDir) {
 				a.openSessionDeleteConfirmFor(sum, paneID)
 				return
 			}
@@ -202,10 +202,8 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 		}
 		hasActiveWT := a.host.Worktree != nil && a.host.Worktree.HasActiveWorktree(sessionID)
 		hasChatWSPath := false
-		if a.isChatWorkspacePath != nil {
-			if sum, ok := a.findSession(sessionID); ok && sum.ProjectID == "" && a.isChatWorkspacePath(sum.CWD) {
-				hasChatWSPath = true
-			}
+		if sum, ok := a.app.FindSession(sessionID); ok && sum.ProjectID == "" && a.app.IsChatWorkspacePath(sum.CWD) {
+			hasChatWSPath = true
 		}
 		width := SessionDeleteDialogW
 		estH := float32(168)
@@ -239,7 +237,7 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 					}
 					// 仅订阅 RiskRev 原位刷新风险区，避免后台回填或语言切换重建外层 ModalDialog 导致焦点与开关态丢失。
 					ui.DynamicOn(func() uint64 {
-						_ = a.signals.Watch(kit.DomainOverlays)
+						_ = a.app.Signals.Watch(kit.DomainOverlays)
 						return st.RiskRev
 					}, func(_ uint64) {
 						if st.HasWorktree {

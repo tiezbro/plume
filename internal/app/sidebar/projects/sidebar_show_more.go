@@ -19,29 +19,29 @@ import (
 const sidebarSessionPage = 5
 
 func (a *view) projectShownCount(projectID string) int {
-	if a.sessionList.ShownByProject == nil {
+	if a.app.SessionList.ShownByProject == nil {
 		return sidebarSessionPage
 	}
-	if n := a.sessionList.ShownByProject[projectID]; n > sidebarSessionPage {
+	if n := a.app.SessionList.ShownByProject[projectID]; n > sidebarSessionPage {
 		return n
 	}
 	return sidebarSessionPage
 }
 
 func (a *view) expandProjectSessions(projectID string) {
-	if a.sessionList.ShownByProject == nil {
-		a.sessionList.ShownByProject = map[string]int{}
+	if a.app.SessionList.ShownByProject == nil {
+		a.app.SessionList.ShownByProject = map[string]int{}
 	}
-	a.sessionList.ShownByProject[projectID] = a.projectShownCount(projectID) + sidebarSessionPage
-	a.signals.Notify(kit.DomainSidebar)
+	a.app.SessionList.ShownByProject[projectID] = a.projectShownCount(projectID) + sidebarSessionPage
+	a.app.Signals.Notify(kit.DomainSidebar)
 }
 
 func (a *view) collapseProjectSessions(projectID string) {
-	if a.sessionList.ShownByProject == nil {
+	if a.app.SessionList.ShownByProject == nil {
 		return
 	}
-	a.sessionList.ShownByProject[projectID] = sidebarSessionPage
-	a.signals.Notify(kit.DomainSidebar)
+	a.app.SessionList.ShownByProject[projectID] = sidebarSessionPage
+	a.app.Signals.Notify(kit.DomainSidebar)
 }
 
 // buildProjectShowMore 对齐旧版 ProjectList.tsx 的 ShowMore：
@@ -163,17 +163,17 @@ func (a *view) buildSidebarCarriedPill() {
 	winSize := ui.Current().Size()
 	accent := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	projDragY := sidebarsess.EnsureDragY(&a.sessionList.ProjDrag.DragY, 0)
-	sessDragY := sidebarsess.EnsureDragY(&a.sessionList.SessDrag.DragY, 0)
+	projDragY := sidebarsess.EnsureDragY(&a.app.SessionList.ProjDrag.DragY, 0)
+	sessDragY := sidebarsess.EnsureDragY(&a.app.SessionList.SessDrag.DragY, 0)
 
 	ui.DynamicOn(func() carriedPillKey {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainSidebar)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainSidebar)
 		switch {
-		case a.sessionList.ProjDrag.Started && a.sessionList.ProjDrag.Title != "":
-			return carriedPillKey{active: true, isProject: true, title: a.sessionList.ProjDrag.Title}
-		case a.sessionList.SessDrag.Started && a.sessionList.SessDrag.Title != "":
-			return carriedPillKey{active: true, isProject: false, title: a.sessionList.SessDrag.Title}
+		case a.app.SessionList.ProjDrag.Started && a.app.SessionList.ProjDrag.Title != "":
+			return carriedPillKey{active: true, isProject: true, title: a.app.SessionList.ProjDrag.Title}
+		case a.app.SessionList.SessDrag.Started && a.app.SessionList.SessDrag.Title != "":
+			return carriedPillKey{active: true, isProject: false, title: a.app.SessionList.SessDrag.Title}
 		default:
 			return carriedPillKey{}
 		}
@@ -189,9 +189,9 @@ func (a *view) buildSidebarCarriedPill() {
 		}
 		readPos := func() (float32, float32) {
 			py := dragY.Get()
-			px := a.sessionList.SessDrag.PointerX
+			px := a.app.SessionList.SessDrag.PointerX
 			if k.isProject {
-				px = a.sessionList.ProjDrag.PointerX
+				px = a.app.SessionList.ProjDrag.PointerX
 			}
 			ws := winSize.Get()
 			x, y := px+12, py+12

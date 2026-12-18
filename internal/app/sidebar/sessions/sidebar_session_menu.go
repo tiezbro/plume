@@ -24,13 +24,13 @@ import (
 // 保证开合零位移原位缩放、关闭完整内容淡出，以及主菜单与「移动到项目」原地无缝切页。
 func (a *view) buildSessionMenu(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	c := ui.Current()
 	overlay.PopoverHostKeyed(func() string {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainSidebar)
-		menu := a.sessionList.Menu
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainSidebar)
+		menu := a.app.SessionList.Menu
 		if menu == nil {
 			return ""
 		}
@@ -40,7 +40,7 @@ func (a *view) buildSessionMenu(win *state.WindowScope) {
 		}
 		return fmt.Sprintf("ready:%p:%s:%t:%s", menu, menu.SessionID, menu.BelowAnchor, c.Locale())
 	}, overlay.PopoverHostOptions{}, func(activeKey string) {
-		menu := a.sessionList.Menu
+		menu := a.app.SessionList.Menu
 		if menu == nil {
 			return
 		}
@@ -48,12 +48,12 @@ func (a *view) buildSessionMenu(win *state.WindowScope) {
 			// 允许同帧侧栏行 revealMemo 挂载 moreBtn 并回填锚点，次帧若仍无锚点则自动收起。
 			pendingMenu := menu
 			ui.Current().Post(func() {
-				if a.sessionList.Menu != pendingMenu {
+				if a.app.SessionList.Menu != pendingMenu {
 					return
 				}
 				if anc, _ := a.resolveSessionMenuAnchor(pendingMenu, win); !anc.Valid() {
-					a.closeSessionMenu()
-					a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+					a.app.CloseSessionMenu()
+					a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 				}
 			})
 			return
@@ -64,9 +64,9 @@ func (a *view) buildSessionMenu(win *state.WindowScope) {
 }
 
 func (a *view) renderActiveSessionMenu(menu *state.SessionMenuState, anchor ui.Element, locale string, win *state.WindowScope) {
-	summary, ok := a.findSession(menu.SessionID)
+	summary, ok := a.app.FindSession(menu.SessionID)
 	if !ok {
-		a.closeSessionMenu()
+		a.app.CloseSessionMenu()
 		return
 	}
 	c := ui.Current()
@@ -79,11 +79,11 @@ func (a *view) renderActiveSessionMenu(menu *state.SessionMenuState, anchor ui.E
 			popoutPaneID = win.WindowID
 		}
 	} else {
-		popoutPaneID = a.windowPopoutPaneID()
+		popoutPaneID = a.app.WindowPopoutPaneID()
 	}
 	closeMenu := func() {
-		a.closeSessionMenu()
-		a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+		a.app.CloseSessionMenu()
+		a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 	}
 
 	var (
@@ -112,18 +112,18 @@ func (a *view) renderActiveSessionMenu(menu *state.SessionMenuState, anchor ui.E
 		menu.OpenInLeaveAt = expectedLeave
 		cancelLeave = c.After(sessionSubmenuLeaveDelay, func() {
 			cancelLeave = nil
-			if disposed || a.sessionList.Menu != menu || openInRowHovered || submenuHovered || !menu.OpenInLeaveAt.Equal(expectedLeave) {
+			if disposed || a.app.SessionList.Menu != menu || openInRowHovered || submenuHovered || !menu.OpenInLeaveAt.Equal(expectedLeave) {
 				return
 			}
 			menu.OpenInSubmenu = false
 			menu.OpenInLeaveAt = time.Time{}
 			menu.OpenInPointerInside = false
-			a.signals.Notify(kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainOverlays)
 		})
 	}
 
 	menuLabelFn := func() string {
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		if menu.Mode == "projects" {
 			return m.SessionMoveTargetLabel()
 		}
@@ -192,7 +192,7 @@ func (a *view) renderActiveSessionMenu(menu *state.SessionMenuState, anchor ui.E
 	spec.Body = func(_ ui.Element) {
 		// 模式切换在卡片内部原地更新（退场期间维持最后一次 menu.Mode 不清空子节点，保证零空壳淡出）。
 		ui.DynamicOn(func() string {
-			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
 			return menu.Mode
 		}, func(curMode string) {
 			if curMode == "projects" {
@@ -205,8 +205,8 @@ func (a *view) renderActiveSessionMenu(menu *state.SessionMenuState, anchor ui.E
 	overlay.Popover(spec)
 
 	overlay.PopoverHost(func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		return a.sessionList.Menu == menu && menu.Mode == "" && menu.OpenInSubmenu
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		return a.app.SessionList.Menu == menu && menu.Mode == "" && menu.OpenInSubmenu
 	}, overlay.PopoverHostOptions{}, func() {
 		a.buildSessionOpenInSubmenu(menu, summary, openInPluginItems, func(in bool) {
 			if disposed {
@@ -294,7 +294,7 @@ func (a *view) renderSessionMenuMainItems(ctx sessionMenuMainCtx) {
 			stopLeaveTimer()
 			menu.Mode = "projects"
 			menu.OpenInSubmenu = false
-			a.signals.Notify(kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainOverlays)
 		},
 	})
 	openInBtn := overlay.MenuItem(overlay.MenuItemSpec{
@@ -310,13 +310,13 @@ func (a *view) renderSessionMenuMainItems(ctx sessionMenuMainCtx) {
 			menu.OpenInSubmenu = true
 			menu.OpenInLeaveAt = time.Time{}
 			menu.OpenInPointerInside = *openInRowHovered
-			a.signals.Notify(kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainOverlays)
 		},
 	})
 	openInBtn.Style(theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		bg := s.Transparent
-		if a.sessionList.Menu == menu && menu.OpenInSubmenu {
+		if a.app.SessionList.Menu == menu && menu.OpenInSubmenu {
 			bg = cur.CardHover
 		}
 		return s.Of(
@@ -338,7 +338,7 @@ func (a *view) renderSessionMenuMainItems(ctx sessionMenuMainCtx) {
 			menu.OpenInLeaveAt = time.Time{}
 			if !menu.OpenInSubmenu {
 				menu.OpenInSubmenu = true
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 			}
 			return
 		}
@@ -350,7 +350,7 @@ func (a *view) renderSessionMenuMainItems(ctx sessionMenuMainCtx) {
 	}
 
 	overlay.MenuSeparator()
-	if cwd := a.sessionCWD(summary.ID); cwd != "" {
+	if cwd := a.app.SessionCWD(summary.ID); cwd != "" {
 		dir := cwd
 		SessionMenuItem("smenu-reveal-cwd", icons.CornerUpRight, m.SettingsRevealInFinder(), false, func() {
 			closeMenu()
@@ -359,7 +359,7 @@ func (a *view) renderSessionMenuMainItems(ctx sessionMenuMainCtx) {
 		SessionMenuItem("smenu-copy-cwd", icons.Copy, m.SessionMenuCopyCWD(), false, func() {
 			c.WriteClipboard(dir)
 			closeMenu()
-			a.pushToast(ui.Toast{Title: locales.SessionMenuCopiedCWDToast(), Type: "success"})
+			a.app.PushToast(ui.Toast{Title: locales.SessionMenuCopiedCWDToast(), Type: "success"})
 		})
 	}
 	SessionMenuItem("smenu-export-db", icons.FileDown, m.SessionMenuExportSQLite(), false, func() {
@@ -379,11 +379,11 @@ func (a *view) renderSessionMenuMainItems(ctx sessionMenuMainCtx) {
 		if a.host.OpenTracePanel != nil {
 			a.host.OpenTracePanel(summary.ID)
 			if popoutPaneID != "" {
-				if a.rt != nil && a.rt.HasDispatch() {
-					a.rt.Dispatch(func() {})
+				if a.app.RT != nil && a.app.RT.HasDispatch() {
+					a.app.RT.Dispatch(func() {})
 				}
-				if a.hostBridge.FocusMainWindow != nil {
-					a.hostBridge.FocusMainWindow()
+				if a.app.Host.FocusMainWindow != nil {
+					a.app.Host.FocusMainWindow()
 				}
 			}
 		}
@@ -391,7 +391,7 @@ func (a *view) renderSessionMenuMainItems(ctx sessionMenuMainCtx) {
 	SessionMenuItem("smenu-copy-id", icons.Copy, m.SessionMenuCopyID(), false, func() {
 		c.WriteClipboard(summary.ID)
 		closeMenu()
-		a.pushToast(ui.Toast{Title: locales.SessionMenuCopiedIDToast(), Type: "success"})
+		a.app.PushToast(ui.Toast{Title: locales.SessionMenuCopiedIDToast(), Type: "success"})
 	})
 
 	overlay.MenuSeparator()

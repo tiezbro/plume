@@ -47,11 +47,11 @@ func (a *view) sessionWorktreeMark(sessionID string) (branch string, detached, c
 }
 
 func (a *view) computeStatusMarkKey(summary session.Summary, locale string) statusMarkKey {
-	rollup := a.sessionStatusRollup(summary.ID)
+	rollup := sidebarsess.SessionStatusRollup(a.app, a.host.Sessions, summary.ID)
 	k := statusMarkKey{
 		mark: rollup.Mark, activeRun: rollup.ActiveRunCount, bgCount: rollup.BackgroundCount,
 		visible: a.isSessionHighlighted(summary.ID), unread: summary.Unread,
-		runStyle: a.prefs.RunningIndicatorStyle(), locale: locale,
+		runStyle: a.app.Prefs.RunningIndicatorStyle(), locale: locale,
 	}
 	k.wtBranch, k.wtDet, k.wtConf, k.wtOK = a.sessionWorktreeMark(summary.ID)
 	return k
@@ -196,7 +196,7 @@ func (a *view) computeSidebarTrailKey(
 	k := sidebarTrailKey{
 		sel:        selected,
 		col:        collapsed,
-		showDraft:  !selected && a.hasSessionDraft(summary.ID),
+		showDraft:  !selected && a.app.HasSessionDraft(summary.ID),
 		reduced:    reduced,
 		widgetTick: widgetTick,
 		locale:     locale,
@@ -205,7 +205,7 @@ func (a *view) computeSidebarTrailKey(
 		h := uint64(14695981039346656037)
 		h = kit.FnvMixUint64(h, uint64(len(opts.children)))
 		for _, ch := range opts.children {
-			r := a.sessionStatusRollup(ch.ID)
+			r := sidebarsess.SessionStatusRollup(a.app, a.host.Sessions, ch.ID)
 			h = kit.FnvMixString(h, string(r.Mark))
 			h = kit.FnvMixUint64(h, uint64(r.WaitingCount))
 			h = kit.FnvMixUint64(h, uint64(r.RunningCount))
@@ -227,7 +227,7 @@ func (a *view) computeSidebarTrailKey(
 		k.pillSig = h
 	}
 	if (!dec.Active || !dec.HideDefaultBadges) && a.host.SidebarBadges != nil {
-		if badges := a.host.SidebarBadges(a.sidebarSessionReq(summary, false), m); len(badges) > 0 {
+		if badges := a.host.SidebarBadges(sidebarsess.SidebarSessionReq(a.app, summary, false), m); len(badges) > 0 {
 			h := uint64(14695981039346656037)
 			h = kit.FnvMixUint64(h, uint64(len(badges)))
 			for _, b := range badges {
@@ -254,20 +254,20 @@ func (a *view) buildSidebarRowTrailing(
 ) {
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	if len(opts.children) > 0 && collapsed {
-		a.buildThreadFoldedBadge(opts.children, reduced)
+		sidebarsess.BuildThreadFoldedBadge(a.app, a.host.Sessions, opts.children, reduced)
 	}
 	if dec.Active && dec.HasPill {
 		buildSidebarRowPill(rowKey, dec, r)
 	}
 	if (!dec.Active || !dec.HideDefaultBadges) && a.host.SidebarBadges != nil {
-		if badges := a.host.SidebarBadges(a.sidebarSessionReq(summary, false), m); len(badges) > 0 {
+		if badges := a.host.SidebarBadges(sidebarsess.SidebarSessionReq(a.app, summary, false), m); len(badges) > 0 {
 			sidebarsess.BuildSidebarBadges(rowKey, badges)
 		}
 	}
 	if dec.Active && dec.TrailingIcon != "" {
 		buildSidebarRowTrailingIcon(rowKey, dec, r)
 	}
-	showDraft := !selected && a.hasSessionDraft(summary.ID)
+	showDraft := !selected && a.app.HasSessionDraft(summary.ID)
 	if showDraft {
 		tip := m.SidebarStatusDraft()
 		ui.Box().Key(rowKey+"-draft").Style(
@@ -385,7 +385,7 @@ func reactiveStatusDot(size float32, col func() s.Color, hollow bool) ui.Element
 // sessionStatusMark 画对齐旧 Plume SessionStatus 的 14×14 状态槽，并聚合隐藏子会话树冒泡状态。
 func (a *view) sessionStatusMark(summary session.Summary, r ui.Reader[theme.Palette]) {
 	m := locales.In(ui.Untrack(ui.Current().Locale))
-	rollup := a.sessionStatusRollup(summary.ID)
+	rollup := sidebarsess.SessionStatusRollup(a.app, a.host.Sessions, summary.ID)
 	visible := a.isSessionHighlighted(summary.ID)
 	slot := ui.Box().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center))
 	switch {
@@ -394,11 +394,11 @@ func (a *view) sessionStatusMark(summary session.Summary, r ui.Reader[theme.Pale
 			reactiveStatusDot(7, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning }), false)
 		})
 	case rollup.ActiveRunCount > 0:
-		reduced, tip := a.reduceMotion() || r.Peek().Reduced, m.SidebarStatusRunning()
+		reduced, tip := a.app.ReduceMotion() || r.Peek().Reduced, m.SidebarStatusRunning()
 		accent := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })
 		violet := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Violet })
 		slot.Label(tip).Tooltip(tip).Children(func() {
-			if a.prefs.RunningIndicatorStyle() == "spinner" {
+			if a.app.Prefs.RunningIndicatorStyle() == "spinner" {
 				anim.DrawActionSpinner(12, accent, reduced)
 				return
 			}
@@ -456,14 +456,14 @@ func (a *view) isSessionHighlighted(sid string) bool {
 		if a.host.IsSessionHighlightedInSidebar(sid) {
 			return true
 		}
-	} else if a.currentID() == sid {
+	} else if a.app.CurrentID == sid {
 		return true
 	}
-	return slices.Contains(a.visibleStageSessionIDs(), sid)
+	return slices.Contains(a.app.VisibleStageSessionIDs(), sid)
 }
 
 func (a *view) buildProjectSortAction(keyPrefix string) {
-	sortOpen := func() bool { return a.sessionList.ProjectSortMenuOpen }
+	sortOpen := func() bool { return a.app.SessionList.ProjectSortMenuOpen }
 	sortBtn := action.IconButton(action.IconSpec{
 		Key:         keyPrefix + "sec-projects-sort",
 		Icon:        icons.ListFilter,
@@ -476,16 +476,16 @@ func (a *view) buildProjectSortAction(keyPrefix string) {
 		Expanded:    sortOpen,
 		HasExpanded: true,
 		OnClick: func() {
-			next := !a.sessionList.ProjectSortMenuOpen
-			a.mainWin.CloseTransientPopovers()
-			a.sessionList.ProjectSortMenuOpen = next
-			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+			next := !a.app.SessionList.ProjectSortMenuOpen
+			a.app.MainWindow().CloseTransientPopovers()
+			a.app.SessionList.ProjectSortMenuOpen = next
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		},
 	})
-	if prev := a.sessionList.ProjectSortBtnHandle; prev != sortBtn {
-		a.sessionList.ProjectSortBtnHandle = sortBtn
-		if a.sessionList.ProjectSortMenuOpen {
-			ui.Current().Post(func() { a.signals.Notify(kit.DomainOverlays) })
+	if prev := a.app.SessionList.ProjectSortBtnHandle; prev != sortBtn {
+		a.app.SessionList.ProjectSortBtnHandle = sortBtn
+		if a.app.SessionList.ProjectSortMenuOpen {
+			ui.Current().Post(func() { a.app.Signals.Notify(kit.DomainOverlays) })
 		}
 	}
 }

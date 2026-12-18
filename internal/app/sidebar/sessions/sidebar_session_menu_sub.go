@@ -21,20 +21,20 @@ func (a *view) resolveSessionMenuAnchor(menu *state.SessionMenuState, win *state
 		return ui.Element{}, ui.Element{}
 	}
 	if menu.BelowAnchor {
-		anchor, col = a.chatTitleMenuHandle(), a.chatPaneHandle()
+		anchor, col = a.app.ChatTitleMenuHandle, a.app.ChatPaneHandle
 		if win == nil {
-			win = a.currentWindow()
+			win = a.app.CurrentWindow()
 		}
 		if cp := win.AnchorPane(); cp != nil && cp.IsPopout() {
 			anchor, col = cp.TitleMenuHandle, cp.PaneHandle
-		} else if a.composer.Panes.IsSplit() {
-			if cp := a.composer.Panes.PaneForSession(menu.SessionID); cp != nil {
+		} else if a.app.Composer.Panes.IsSplit() {
+			if cp := a.app.Composer.Panes.PaneForSession(menu.SessionID); cp != nil {
 				anchor, col = cp.TitleMenuHandle, cp.PaneHandle
 			}
 		}
 		return anchor, col
 	}
-	if h := a.sessionMenuAnchorHandle(); h.Valid() {
+	if h := a.app.SessionMenuAnchorHandle; h.Valid() {
 		return h, ui.Element{}
 	}
 	return ui.Element{}, ui.Element{}
@@ -43,17 +43,17 @@ func (a *view) resolveSessionMenuAnchor(menu *state.SessionMenuState, win *state
 // buildProjectSortMenu 通过统一 PopoverHost 托管「项目」标题右侧的列表排序与展开/收起菜单。
 func (a *view) buildProjectSortMenu() {
 	overlay.PopoverHost(func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainSidebar)
-		return a.sessionList.ProjectSortMenuOpen && a.sessionList.ProjectSortBtnHandle.Valid()
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainSidebar)
+		return a.app.SessionList.ProjectSortMenuOpen && a.app.SessionList.ProjectSortBtnHandle.Valid()
 	}, overlay.PopoverHostOptions{}, func() {
-		anchor := a.sessionList.ProjectSortBtnHandle
+		anchor := a.app.SessionList.ProjectSortBtnHandle
 		if !anchor.Valid() {
 			return
 		}
 		closeMenu := func() {
-			a.sessionList.ProjectSortMenuOpen = false
-			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+			a.app.SessionList.ProjectSortMenuOpen = false
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		}
 		overlay.Popover(overlay.PopoverSpec{
 			Key:       "project-sort-menu",
@@ -73,19 +73,19 @@ func (a *view) buildProjectSortMenu() {
 					locale       string
 				}
 				ui.DynamicOn(func() sortBodyKey {
-					_ = a.signals.Watch(kit.DomainSidebar)
-					_ = a.signals.Watch(kit.DomainSettings)
-					allCollapsed := len(*a.projects) > 0
-					for _, proj := range *a.projects {
+					_ = a.app.Signals.Watch(kit.DomainSidebar)
+					_ = a.app.Signals.Watch(kit.DomainSettings)
+					allCollapsed := len(a.app.Projects) > 0
+					for _, proj := range a.app.Projects {
 						if !a.isSectionCollapsed(state.ProjectKeyPrefix + proj.ID) {
 							allCollapsed = false
 							break
 						}
 					}
 					return sortBodyKey{
-						mode:         a.prefs.ResolvedProjectSortMode(),
+						mode:         a.app.Prefs.ResolvedProjectSortMode(),
 						allCollapsed: allCollapsed,
-						projCount:    len(*a.projects),
+						projCount:    len(a.app.Projects),
 						locale:       c.Locale(),
 					}
 				}, func(sk sortBodyKey) {
@@ -146,10 +146,10 @@ func (a *view) buildProjectSortMenu() {
 // buildSessionMenuProjectsPage 在同一菜单卡片内渲染「返回 / 项目列表 / 从 X 中移除」页面（对齐旧版 SessionMenu mode="projects"）。
 func (a *view) buildSessionMenuProjectsPage(menu *state.SessionMenuState, summary session.Summary, m locales.Messages) {
 	isRunning := a.hasRunningSessionOrSubsessions(summary.ID)
-	curProj, _ := a.findProject(summary.ProjectID)
+	curProj, _ := a.app.FindProject(summary.ProjectID)
 	closeMenu := func() {
-		a.closeSessionMenu()
-		a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+		a.app.CloseSessionMenu()
+		a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 	}
 
 	overlay.MenuItem(overlay.MenuItemSpec{
@@ -159,12 +159,12 @@ func (a *view) buildSessionMenuProjectsPage(menu *state.SessionMenuState, summar
 		Title:    locales.CommonBack(),
 		OnClick: func() {
 			menu.Mode = ""
-			a.signals.Notify(kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainOverlays)
 		},
 	})
 	overlay.MenuSeparator()
 
-	for _, proj := range *a.projects {
+	for _, proj := range a.app.Projects {
 		prj := proj
 		isCurrent := summary.ProjectID == prj.ID
 		trailing := ""
@@ -229,8 +229,8 @@ func (a *view) renderSidebarPluginMenuItems(keyPrefix string, items []stateplugi
 			Disabled:     item.Disabled,
 			Danger:       item.Danger,
 			OnClick: func() {
-				a.closeSessionMenu()
-				a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+				a.app.CloseSessionMenu()
+				a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 				if onClick != nil {
 					onClick()
 				}
@@ -246,7 +246,7 @@ func (a *view) buildSessionOpenInSubmenu(
 	openInItems []stateplugins.SidebarMenuItem,
 	onHover func(bool),
 ) {
-	if a.sessionList.Menu != menu || menu.Mode != "" || !menu.OpenInSubmenu {
+	if a.app.SessionList.Menu != menu || menu.Mode != "" || !menu.OpenInSubmenu {
 		return
 	}
 	overlay.Popover(overlay.PopoverSpec{
@@ -262,7 +262,7 @@ func (a *view) buildSessionOpenInSubmenu(
 			menu.OpenInSubmenu = false
 			menu.OpenInLeaveAt = time.Time{}
 			menu.OpenInPointerInside = false
-			a.signals.Notify(kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainOverlays)
 		},
 		OnCard: func(card ui.Element) {
 			if onHover != nil {
@@ -276,22 +276,22 @@ func (a *view) buildSessionOpenInSubmenu(
 				IconSize: 13,
 				Title:    locales.SessionMenuNewWindow(),
 				OnClick: func() {
-					a.closeSessionMenu()
-					a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+					a.app.CloseSessionMenu()
+					a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 					if a.host.OpenSessionWindow != nil {
 						a.host.OpenSessionWindow(summary.ID)
 					}
 				},
 			})
-			if !menu.BelowAnchor && summary.ID != "" && a.prefs.IsSplitViewEnabled() && a.host.OpenSplitSession != nil {
+			if !menu.BelowAnchor && summary.ID != "" && a.app.Prefs.IsSplitViewEnabled() && a.host.OpenSplitSession != nil {
 				overlay.MenuItem(overlay.MenuItemSpec{
 					Key:      "smenu-open-split",
 					Icon:     icons.Columns,
 					IconSize: 13,
 					Title:    locales.SplitMenuOpenIn(),
 					OnClick: func() {
-						a.closeSessionMenu()
-						a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+						a.app.CloseSessionMenu()
+						a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 						a.host.OpenSplitSession(summary.ID)
 					},
 				})

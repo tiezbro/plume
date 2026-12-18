@@ -88,7 +88,7 @@ func (a *view) isTempChatWorkspacePath(dir string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if a != nil && a.isChatWorkspacePath != nil && a.isChatWorkspacePath(trimmed) {
+	if a != nil && a.app.IsChatWorkspacePath(trimmed) {
 		return true
 	}
 	return isTempChatWorkspaceDirName(cardFolderName(trimmed))
@@ -98,7 +98,7 @@ func (a *view) isTempChatWorkspacePath(dir string) bool {
 // 散聊或 chat-* 临时工作区目录一律返回空字符串，整行隐藏且绝不泄露临时目录 UUID。
 func (a *view) resolveSessionCardProjectName(summary session.Summary) string {
 	if summary.ProjectID != "" {
-		if proj, _ := a.findProject(summary.ProjectID); proj != nil {
+		if proj, _ := a.app.FindProject(summary.ProjectID); proj != nil {
 			name := strings.TrimSpace(proj.Name)
 			if name != "" && !a.isTempChatWorkspacePath(proj.Path) && !isTempChatWorkspaceDirName(name) {
 				return name
@@ -106,7 +106,7 @@ func (a *view) resolveSessionCardProjectName(summary session.Summary) string {
 		}
 	}
 	if summary.CWD != "" && !a.isTempChatWorkspacePath(summary.CWD) {
-		if proj, _ := a.findProjectByPath(summary.CWD); proj != nil {
+		if proj, _ := a.app.FindProjectByPath(summary.CWD); proj != nil {
 			name := strings.TrimSpace(proj.Name)
 			if name != "" && !a.isTempChatWorkspacePath(proj.Path) && !isTempChatWorkspaceDirName(name) {
 				return name
@@ -170,22 +170,22 @@ func (a *view) buildProjectHoverCard(
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	reducedFn := func() bool { return a.reduceMotion() || theme.ReducedOf(r)() }
+	reducedFn := func() bool { return a.app.ReduceMotion() || theme.ReducedOf(r)() }
 
 	localMeasuredH := ui.NewSignal[float32](0)
 	measuredForID := ""
 	effectiveHeight := func() float32 {
-		curID := a.sessionList.HoverCard.ShownID
+		curID := a.app.SessionList.HoverCard.ShownID
 		if h := localMeasuredH.Get(); h > 0 && measuredForID == curID {
 			return h
 		}
-		if proj, _ := a.findProject(curID); proj != nil {
+		if proj, _ := a.app.FindProject(curID); proj != nil {
 			return float32(72 + len(uniqueProjectFolders(*proj))*20)
 		}
 		return 92
 	}
 
-	ovSig := a.mainWin.OverlaySignals()
+	ovSig := a.app.MainWindow().OverlaySignals()
 	ui.Overlay(func() {
 		card := ui.Column().Key("sidebar-project-card").Style(
 			s.Position(s.Absolute),
@@ -242,7 +242,7 @@ func (a *view) buildProjectHoverCard(
 			if sz.Height <= 0 {
 				return
 			}
-			hc := &a.sessionList.HoverCard
+			hc := &a.app.SessionList.HoverCard
 			measuredForID = hc.ShownID
 			hc.MeasuredH = sz.Height
 			if localMeasuredH.Peek() != sz.Height {
@@ -263,8 +263,8 @@ func (a *view) buildProjectHoverCard(
 			}
 			ui.DynamicOn(func() projectCardKey {
 				pid := ovSig.HoverCardID.Get()
-				_ = a.signals.Watch(kit.DomainSidebar)
-				pr, _ := a.findProject(pid)
+				_ = a.app.Signals.Watch(kit.DomainSidebar)
+				pr, _ := a.app.FindProject(pid)
 				if pr == nil {
 					return projectCardKey{}
 				}
@@ -280,7 +280,7 @@ func (a *view) buildProjectHoverCard(
 				if k.projectID == "" {
 					return
 				}
-				pr, _ := a.findProject(k.projectID)
+				pr, _ := a.app.FindProject(k.projectID)
 				if pr == nil {
 					return
 				}
@@ -396,7 +396,7 @@ func (a *view) buildGroupActivityMark(
 func (a *view) buildGroupActivity(sessions []session.Summary, count int, countColor s.Color) {
 	r := theme.Reader()
 	mark, activeCount := a.groupActivityOf(sessions)
-	if a.buildGroupActivityMark(r, mark, activeCount, 14, false, a.reduceMotion()) {
+	if a.buildGroupActivityMark(r, mark, activeCount, 14, false, a.app.ReduceMotion()) {
 		return
 	}
 	if count > 0 {

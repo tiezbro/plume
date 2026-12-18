@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/project"
@@ -18,15 +19,15 @@ import (
 
 // promoteChatWorkspaceDialog 打开原生目录选择框，将散聊临时工作区原地或迁移至所选目录升级为正式项目。
 func (a *view) promoteChatWorkspaceDialog(sessionID, chatDir string) {
-	if a.hasRunningSessionOrSubsessions(sessionID) {
-		a.pushToast(ui.Toast{Title: locales.SessionMoveRunningDeniedToast(), Type: "error"})
+	if sidebarsess.HasRunningSessionOrSubsessions(a.app, sessionID) {
+		a.app.PushToast(ui.Toast{Title: locales.SessionMoveRunningDeniedToast(), Type: "error"})
 		return
 	}
-	dlg := a.hostBridge.OpenDirDialog
-	if dlg == nil || a.rt == nil || !a.rt.HasDispatch() {
+	dlg := a.app.Host.OpenDirDialog
+	if dlg == nil || a.app.RT == nil || !a.app.RT.HasDispatch() {
 		return
 	}
-	update := a.rt.Dispatch
+	update := a.app.RT.Dispatch
 	sid, srcDir := sessionID, filepath.Clean(strings.TrimSpace(chatDir))
 	go func() {
 		paths, err := dlg(mygo.OpenDialogOptions{
@@ -45,7 +46,7 @@ func (a *view) promoteChatWorkspaceDialog(sessionID, chatDir string) {
 			n, copyErr := workspace.MigrateChatWorkspaceFiles(srcDir, targetDir)
 			if copyErr != nil {
 				update(func() {
-					a.pushToast(ui.Toast{Title: fmt.Sprintf("迁移临时工作区文件失败：%v", copyErr), Type: "error"})
+					a.app.PushToast(ui.Toast{Title: fmt.Sprintf("迁移临时工作区文件失败：%v", copyErr), Type: "error"})
 				})
 				return
 			}
@@ -54,21 +55,21 @@ func (a *view) promoteChatWorkspaceDialog(sessionID, chatDir string) {
 		update(func() {
 			proj, err := a.bindPromotedChatProject(sid, targetDir)
 			if err != nil {
-				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				return
 			}
 			msg := fmt.Sprintf("已转为项目「%s」", proj.Name)
 			if copied > 0 {
 				msg = fmt.Sprintf("已迁移 %d 个文件并转为项目「%s」", copied, proj.Name)
 			}
-			a.pushToast(ui.Toast{Title: msg, Type: "success"})
+			a.app.PushToast(ui.Toast{Title: msg, Type: "success"})
 		})
 	}()
 }
 
 // promoteChatWorkspaceToDir 同步将散聊临时工作区迁移（若目标不同）并绑定为正式项目，返回归属项目与迁移文件数。
 func (a *view) promoteChatWorkspaceToDir(sessionID, chatDir, targetDir string) (*project.Project, int, error) {
-	if a.hasRunningSessionOrSubsessions(sessionID) {
+	if sidebarsess.HasRunningSessionOrSubsessions(a.app, sessionID) {
 		return nil, 0, errors.New(locales.SessionMoveRunningDeniedToast())
 	}
 	dst := filepath.Clean(strings.TrimSpace(targetDir))
@@ -89,7 +90,7 @@ func (a *view) promoteChatWorkspaceToDir(sessionID, chatDir, targetDir string) (
 }
 
 func (a *view) bindPromotedChatProject(sessionID, targetDir string) (*project.Project, error) {
-	proj, _ := a.findProjectByPath(targetDir)
+	proj, _ := a.app.FindProjectByPath(targetDir)
 	if proj == nil {
 		proj = a.createProject("", []string{targetDir})
 		if proj == nil {
@@ -100,6 +101,6 @@ func (a *view) bindPromotedChatProject(sessionID, targetDir string) (*project.Pr
 	if a.host.SyncOpenPanelsWorkspace != nil {
 		a.host.SyncOpenPanelsWorkspace(true)
 	}
-	a.signals.Notify(kit.DomainSidebar, kit.DomainComposer)
+	a.app.Signals.Notify(kit.DomainSidebar, kit.DomainComposer)
 	return proj, nil
 }

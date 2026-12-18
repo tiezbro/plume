@@ -25,9 +25,9 @@ func (a *view) buildSidebarShortcutsPicker() {
 	a.buildShortcutListMorePopover()
 	a.buildSidebarShortcutContextMenu()
 
-	st := &a.sessionList.Shortcuts
+	st := &a.app.SessionList.Shortcuts
 	overlay.PopoverHost(func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		return st.TopNavPickerOpen || st.PickerOpen
 	}, overlay.PopoverHostOptions{}, func() {
 		anchor := st.TopAnchorHandle
@@ -72,12 +72,12 @@ func (a *view) buildUnifiedNavCustomizerPopover(anchor ui.Element, fallback ui.P
 
 	spec.Body = func(_ ui.Element) {
 		ui.DynamicOn(func() string {
-			_ = a.signals.Watch(kit.DomainSidebar)
-			_ = a.signals.Watch(kit.DomainPlugins)
+			_ = a.app.Signals.Watch(kit.DomainSidebar)
+			_ = a.app.Signals.Watch(kit.DomainPlugins)
 			catalog := a.buildShortcutCatalog(locales.In(c.Locale()))
 			topNavPinned, listPinned := a.resolveDualNavPinned(catalog)
 			var b strings.Builder
-			fmt.Fprintf(&b, "%s:%v:%v|", c.Locale(), a.prefs.HasCustomSidebarTopNav(), a.prefs.HasCustomSidebarShortcuts())
+			fmt.Fprintf(&b, "%s:%v:%v|", c.Locale(), a.app.Prefs.HasCustomSidebarTopNav(), a.app.Prefs.HasCustomSidebarShortcuts())
 			for _, it := range topNavPinned {
 				b.WriteString(it.ID + ",")
 			}
@@ -121,12 +121,12 @@ func (a *view) buildUnifiedNavCustomizerPopover(anchor ui.Element, fallback ui.P
 				).Children(func() {
 					ui.Text(m.SidebarNavCustomize()).Style(s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted), s.SingleLine(true))
 					ui.Spacer()
-					if a.prefs.HasCustomSidebarTopNav() || a.prefs.HasCustomSidebarShortcuts() {
+					if a.app.Prefs.HasCustomSidebarTopNav() || a.app.Prefs.HasCustomSidebarShortcuts() {
 						a.buildNavPillAction(r, "nav-cust-reset", m.SidebarNavReset(), m.SidebarNavReset(), false, func() {
 							drag.reset()
-							a.prefs.ResetAllSidebarNav()
-							a.savePreferences()
-							a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+							a.app.Prefs.ResetAllSidebarNav()
+							a.app.SavePreferences()
+							a.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 						})
 					}
 				})
@@ -223,7 +223,7 @@ func (a *view) buildNavPinnedRow(
 
 	hoveredSig := ui.NewSignal(false)
 	var rowEl ui.Element
-	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced || drag.active.Get().Started }
+	reducedFn := func() bool { return a.app.ReduceMotion() || r.Get().Reduced || drag.active.Get().Started }
 	hotFn := func() bool {
 		if drag.active.Get().Started {
 			return false
@@ -281,24 +281,24 @@ func (a *view) buildNavPinnedRow(
 					return false
 				}
 				if isTop {
-					a.prefs.MoveSidebarTopNav(ids, idx, idx-1)
+					a.app.Prefs.MoveSidebarTopNav(ids, idx, idx-1)
 				} else {
-					a.prefs.MoveSidebarShortcut(ids, idx, idx-1)
+					a.app.Prefs.MoveSidebarShortcut(ids, idx, idx-1)
 				}
-				a.savePreferences()
-				a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+				a.app.SavePreferences()
+				a.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 				return true
 			case ui.KeyDown:
 				if idx >= total-1 {
 					return false
 				}
 				if isTop {
-					a.prefs.MoveSidebarTopNav(ids, idx, idx+1)
+					a.app.Prefs.MoveSidebarTopNav(ids, idx, idx+1)
 				} else {
-					a.prefs.MoveSidebarShortcut(ids, idx, idx+1)
+					a.app.Prefs.MoveSidebarShortcut(ids, idx, idx+1)
 				}
-				a.savePreferences()
-				a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+				a.app.SavePreferences()
+				a.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 				return true
 			case ui.KeyDelete, ui.KeyBackspace:
 				a.removeNavItemFromSlot(it.ID, isTop)
@@ -399,7 +399,7 @@ func (a *view) buildNavAvailableRow(r ui.Reader[theme.Palette], drag *pickerDrag
 
 	hoveredSig := ui.NewSignal(false)
 	var rowEl ui.Element
-	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced || drag.active.Get().Started }
+	reducedFn := func() bool { return a.app.ReduceMotion() || r.Get().Reduced || drag.active.Get().Started }
 	revealAnim := theme.AnimateToOrJump(func() float32 {
 		if drag.active.Get().Started {
 			return 0
@@ -516,8 +516,8 @@ func (a *view) buildSidebarShortcutContextMenu() {
 	c := ui.Current()
 	var lastMenu *state.SidebarShortcutMenuState
 	overlay.PopoverHostKeyed(func() string {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		menu := a.sessionList.Shortcuts.ContextMenu
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		menu := a.app.SessionList.Shortcuts.ContextMenu
 		if menu == nil {
 			return ""
 		}
@@ -529,8 +529,8 @@ func (a *view) buildSidebarShortcutContextMenu() {
 			return
 		}
 		closeMenu := func() {
-			a.sessionList.Shortcuts.ContextMenu = nil
-			a.signals.Notify(kit.DomainOverlays)
+			a.app.SessionList.Shortcuts.ContextMenu = nil
+			a.app.Signals.Notify(kit.DomainOverlays)
 		}
 		isTopSlot := menu.Slot == state.SidebarNavSlotTopBar
 		m := locales.In(activeKey[strings.LastIndex(activeKey, "@")+1:])

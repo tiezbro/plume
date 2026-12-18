@@ -24,30 +24,30 @@ import (
 )
 
 func (a *view) isParentSessionCollapsed(parentID string) bool {
-	return slices.Contains(a.prefs.CollapsedThreads, parentID)
+	return slices.Contains(a.app.Prefs.CollapsedThreads, parentID)
 }
 
 func (a *view) toggleParentSessionCollapsed(parentID string) {
 	if parentID == "" {
 		return
 	}
-	idx := slices.Index(a.prefs.CollapsedThreads, parentID)
+	idx := slices.Index(a.app.Prefs.CollapsedThreads, parentID)
 	if idx >= 0 {
-		a.prefs.CollapsedThreads = append(a.prefs.CollapsedThreads[:idx], a.prefs.CollapsedThreads[idx+1:]...)
+		a.app.Prefs.CollapsedThreads = append(a.app.Prefs.CollapsedThreads[:idx], a.app.Prefs.CollapsedThreads[idx+1:]...)
 	} else {
-		a.prefs.CollapsedThreads = append(a.prefs.CollapsedThreads, parentID)
+		a.app.Prefs.CollapsedThreads = append(a.app.Prefs.CollapsedThreads, parentID)
 	}
-	a.savePreferences()
-	a.signals.Notify(kit.DomainSidebar)
+	a.app.SavePreferences()
+	a.app.Signals.Notify(kit.DomainSidebar)
 }
 
 func (a *view) removeCollapsedThread(ids ...string) {
-	if len(ids) == 0 || len(a.prefs.CollapsedThreads) == 0 {
+	if len(ids) == 0 || len(a.app.Prefs.CollapsedThreads) == 0 {
 		return
 	}
 	changed := false
-	kept := a.prefs.CollapsedThreads[:0]
-	for _, existing := range a.prefs.CollapsedThreads {
+	kept := a.app.Prefs.CollapsedThreads[:0]
+	for _, existing := range a.app.Prefs.CollapsedThreads {
 		if slices.Contains(ids, existing) {
 			changed = true
 			continue
@@ -57,20 +57,20 @@ func (a *view) removeCollapsedThread(ids ...string) {
 	if !changed {
 		return
 	}
-	a.prefs.CollapsedThreads = kept
-	a.savePreferences()
-	a.signals.Notify(kit.DomainSidebar)
+	a.app.Prefs.CollapsedThreads = kept
+	a.app.SavePreferences()
+	a.app.Signals.Notify(kit.DomainSidebar)
 }
 
 func (a *view) expandParentForSession(sessionID string) {
-	if sessionID == "" || len(a.prefs.CollapsedThreads) == 0 {
+	if sessionID == "" || len(a.app.Prefs.CollapsedThreads) == 0 {
 		return
 	}
 	cur := sessionID
 	visited := map[string]bool{cur: true}
 	var toExpand []string
 	for {
-		sum, ok := a.findSession(cur)
+		sum, ok := a.app.FindSession(cur)
 		if !ok {
 			break
 		}
@@ -78,7 +78,7 @@ func (a *view) expandParentForSession(sessionID string) {
 		if pid == "" || visited[pid] {
 			break
 		}
-		if slices.Contains(a.prefs.CollapsedThreads, pid) {
+		if slices.Contains(a.app.Prefs.CollapsedThreads, pid) {
 			toExpand = append(toExpand, pid)
 		}
 		visited[pid] = true
@@ -201,7 +201,7 @@ func (a *view) collectDirectTreeIDs(rootID string) []string {
 	}
 	ids := []string{rootID}
 	seen := map[string]bool{rootID: true}
-	for _, sum := range a.sessions() {
+	for _, sum := range a.app.Sessions {
 		if sum.ID == "" || seen[sum.ID] {
 			continue
 		}
@@ -222,17 +222,17 @@ func (a *view) cleanupDeletedSessions(ids []string, settled map[string]bool) {
 	for _, id := range ids {
 		removed[id] = true
 		a.notifySessionArchivedOrDeleted(id, true, false)
-		a.saveSessionDraft(id, state.SessionDraft{})
+		a.app.SaveSessionDraft(id, state.SessionDraft{})
 	}
 	a.removeDeletedSessions(ids, removed)
 }
 
 func (a *view) removeDeletedSessions(ids []string, removed map[string]bool) {
 	a.host.clearMutationGens(ids)
-	a.dismissSidebarHoverCard()
+	a.app.DismissSidebarHoverCard()
 	a.removeCollapsedThread(ids...)
-	a.removeHistorySessions(removed)
-	a.removeSummaries(removed)
+	a.app.RemoveHistorySessions(removed)
+	a.app.RemoveSessionSummaries(removed)
 }
 
 // applyArchivedLocalForIDs 对归档树中的每个会话结清协作投递/未读来信并广播归档事件，绝不取消活跃轮次。
@@ -243,8 +243,8 @@ func (a *view) applyArchivedLocalForIDs(ids []string, wasArchived bool) {
 			continue
 		}
 		notified[cid] = true
-		if !wasArchived && a.rt != nil {
-			a.rt.OnSessionArchived(cid)
+		if !wasArchived && a.app.RT != nil {
+			a.app.RT.OnSessionArchived(cid)
 		}
 		a.notifySessionArchivedOrDeleted(cid, false, wasArchived)
 	}
@@ -253,29 +253,29 @@ func (a *view) applyArchivedLocalForIDs(ids []string, wasArchived bool) {
 // deleteSession 只接收本次明确勾选的目录。子项、默认删除或执行期间出现的新目录均无递归删除授权。
 func (a *view) deleteSession(id, approvedDir string) {
 	ids := a.collectDirectTreeIDs(id)
-	if len(ids) == 0 || a.sessionList.PendingDeletes[id] {
+	if len(ids) == 0 || a.app.SessionList.PendingDeletes[id] {
 		return
 	}
 	dirs := make(map[string]string)
 	for _, sid := range ids {
-		if sum, ok := a.findSession(sid); ok && sum.ProjectID == "" && a.isChatWorkspacePath(sum.CWD) {
+		if sum, ok := a.app.FindSession(sid); ok && sum.ProjectID == "" && a.app.IsChatWorkspacePath(sum.CWD) {
 			dirs[sid] = sum.CWD
 		}
 	}
 	if approvedDir != "" && dirs[id] != approvedDir {
-		if sum, ok := a.findSession(id); ok {
+		if sum, ok := a.app.FindSession(id); ok {
 			a.openSessionDeleteConfirm(sum)
 		}
 		return
 	}
-	spec := deleteWorkspaceSpec{dirs: dirs, approvedDir: approvedDir, root: a.prefs.ChatWorkspaceRoot, dataDir: a.dataDir()}
-	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
+	spec := deleteWorkspaceSpec{dirs: dirs, approvedDir: approvedDir, root: a.app.Prefs.ChatWorkspaceRoot, dataDir: a.app.DataDir}
+	if a.app.RT == nil || a.app.RT.Data == nil || a.app.RT.Data.Store == nil {
 		a.cleanupDeletedSessions(ids, nil)
 		if a.host.ForgetSessionScratchAsync != nil {
 			a.host.ForgetSessionScratchAsync(ids...)
 		}
 		var kept []string
-		for _, row := range a.sessions() {
+		for _, row := range a.app.Sessions {
 			kept = append(kept, row.CWD)
 		}
 		if err := spec.cleanup(ids, kept); err != nil {
@@ -308,19 +308,19 @@ func (spec deleteWorkspaceSpec) cleanup(deleted, kept []string) error {
 
 // deleteSessionTreeAsync 受理后仅隐藏行、停轮并阻止新投递。删库提交后才释放视图、草稿、工作树及协作资源。
 func (a *view) deleteSessionTreeAsync(id string, ids []string, spec deleteWorkspaceSpec) {
-	rt, store := a.rt, a.rt.Data.Store
+	rt, store := a.app.RT, a.app.RT.Data.Store
 	var cleanupErr error
-	if a.sessionList.PendingDeletes == nil {
-		a.sessionList.PendingDeletes = make(map[string]bool)
+	if a.app.SessionList.PendingDeletes == nil {
+		a.app.SessionList.PendingDeletes = make(map[string]bool)
 	}
 	for _, sid := range ids {
-		a.sessionList.PendingDeletes[sid] = true
+		a.app.SessionList.PendingDeletes[sid] = true
 	}
 	clearPending := func() {
 		for _, sid := range ids {
-			delete(a.sessionList.PendingDeletes, sid)
+			delete(a.app.SessionList.PendingDeletes, sid)
 		}
-		a.sessionList.GroupsCache.Valid = false
+		a.app.SessionList.GroupsCache.Valid = false
 	}
 	finish := func(deleted []string, deleteErr error) {
 		clearPending()
@@ -346,16 +346,16 @@ func (a *view) deleteSessionTreeAsync(id string, ids []string, spec deleteWorksp
 		a.reportSessionWriteErr(context.Canceled.Error(), false, kit.DomainOverlays)
 		return
 	}
-	if !a.sessionList.PendingDeletes[id] {
+	if !a.app.SessionList.PendingDeletes[id] {
 		return
 	}
 	for _, sid := range ids {
-		if v := a.views()[sid]; v != nil && v.Cancel != nil {
+		if v := a.app.Views[sid]; v != nil && v.Cancel != nil {
 			v.Cancel()
 		}
 	}
-	a.sessionList.GroupsCache.Valid = false
-	a.signals.Notify(kit.DomainSidebar, kit.DomainComposer)
+	a.app.SessionList.GroupsCache.Valid = false
+	a.app.Signals.Notify(kit.DomainSidebar, kit.DomainComposer)
 }
 
 func (a *view) finishDeletedTree(ids, deleted []string) {
@@ -366,7 +366,7 @@ func (a *view) finishDeletedTree(ids, deleted []string) {
 			known = append(known, sid)
 			continue
 		}
-		a.rt.OnSessionDeleted(sid)
+		a.app.RT.OnSessionDeleted(sid)
 		settled[sid] = true
 		extra = append(extra, sid)
 	}
@@ -387,5 +387,5 @@ func (a *view) finishDeletedTree(ids, deleted []string) {
 	if a.host.ReloadSessions != nil {
 		a.host.ReloadSessions()
 	}
-	a.signals.Notify(kit.DomainSidebar, kit.DomainComposer)
+	a.app.Signals.Notify(kit.DomainSidebar, kit.DomainComposer)
 }

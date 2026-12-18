@@ -4,7 +4,6 @@ package projects
 import (
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
@@ -67,122 +66,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt             *state.Runtime
-	signals        *kit.UISignals
-	prefs          *state.Preferences
-	sessionWindows func() map[string]*state.SessionPopoutWindow
-	workspace      *state.WorkspaceUIState
-	sessionList    *state.SessionListState
-	composer       *state.ComposerUIState
-	agentRuntime   *state.AgentRuntimeState
-	hostBridge     *state.HostBridgeState
-	mainWin        *state.WindowScope
-	projects       *[]project.Project
-	sessions       func() []session.Summary
-	host           *Host
-
-	currentID                func() string
-	dataDir                  func() string
-	activePane               func() *state.ChatPane
-	chatWorkspaceRoot        func() string
-	currentSessionCWD        func() string
-	currentWindow            func() *state.WindowScope
-	dismissSidebarHoverCard  func()
-	findProject              func(string) (*project.Project, int)
-	findProjectByPath        func(string) (*project.Project, int)
-	findSession              func(string) (session.Summary, bool)
-	globalProjectSnapshot    func() project.GlobalSnapshot
-	isChatWorkspacePath      func(string) bool
-	patchSummary             func(string, func(*session.Summary)) bool
-	projectForSession        func(string) *project.Project
-	pushToast                func(ui.Toast)
-	reduceMotion             func() bool
-	resetDraftModelSelection func()
-	savePreferences          func()
-	selectDraftProject       func(string)
-	sessionCWD               func(string) string
-	visiblePanes             func() []*state.ChatPane
-	windowForPane            func(*state.ChatPane) *state.WindowScope
-	workspaceCacheEntryFor   func(string) *state.WorkspaceCacheEntry
-
-	hasRunningSessionOrSubsessions func(string) bool
-	sidebarGroups                  func() *state.SidebarGroupsCache
-	isSectionCollapsed             func(string) bool
-	toggleSectionCollapsed         func(string)
-	setSessionArchived             func(string, bool)
-	pressSidebarHoverCard          func(state.SidebarHoverCardKind, string, bool, ui.Point)
-	isSidebarDragging              func() bool
-	trackSidebarHoverCard          func(state.SidebarHoverCardKind, string, ui.Rect)
-	leaveSidebarHoverCard          func(state.SidebarHoverCardKind, string)
-	moveSidebarHoverCard           func(state.SidebarHoverCardKind, string, ui.Rect, ui.Point)
-	buildGroupActivity             func([]session.Summary, int, s.Color)
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	host := h.orEmpty()
-	if a == nil {
-		return &view{host: host}
-	}
-	return &view{
-		rt:                       a.RT,
-		signals:                  &a.Signals,
-		prefs:                    &a.Prefs,
-		sessionWindows:           func() map[string]*state.SessionPopoutWindow { return a.SessionWindows },
-		workspace:                &a.Workspace,
-		sessionList:              &a.SessionList,
-		composer:                 &a.Composer,
-		agentRuntime:             &a.AgentRuntime,
-		hostBridge:               &a.Host,
-		mainWin:                  a.MainWindow(),
-		projects:                 &a.Projects,
-		sessions:                 func() []session.Summary { return a.Sessions },
-		host:                     host,
-		currentID:                func() string { return a.CurrentID },
-		dataDir:                  func() string { return a.DataDir },
-		activePane:               a.ActivePane,
-		chatWorkspaceRoot:        a.ChatWorkspaceRoot,
-		currentSessionCWD:        a.CurrentSessionCWD,
-		currentWindow:            a.CurrentWindow,
-		dismissSidebarHoverCard:  a.DismissSidebarHoverCard,
-		findProject:              a.FindProject,
-		findProjectByPath:        a.FindProjectByPath,
-		findSession:              a.FindSession,
-		globalProjectSnapshot:    a.GlobalProjectSnapshot,
-		isChatWorkspacePath:      a.IsChatWorkspacePath,
-		patchSummary:             a.PatchSessionSummary,
-		projectForSession:        a.ProjectForSession,
-		pushToast:                a.PushToast,
-		reduceMotion:             a.ReduceMotion,
-		resetDraftModelSelection: a.ResetDraftModelSelection,
-		savePreferences:          a.SavePreferences,
-		selectDraftProject:       a.SelectDraftProject,
-		sessionCWD:               a.SessionCWD,
-		visiblePanes:             a.VisiblePanes,
-		windowForPane:            a.WindowForPane,
-		workspaceCacheEntryFor:   a.WorkspaceCacheEntryFor,
-
-		hasRunningSessionOrSubsessions: func(id string) bool { return sidebarsess.HasRunningSessionOrSubsessions(a, id) },
-		sidebarGroups:                  func() *state.SidebarGroupsCache { return sidebarsess.SidebarGroups(a, host.Sessions) },
-		isSectionCollapsed:             func(key string) bool { return sidebarsess.IsSectionCollapsed(a, key) },
-		toggleSectionCollapsed:         func(key string) { sidebarsess.ToggleSectionCollapsed(a, key) },
-		setSessionArchived:             func(id string, archived bool) { sidebarsess.SetSessionArchived(a, host.Sessions, id, archived) },
-		pressSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, hasPt bool, pt ui.Point) {
-			sidebarsess.PressSidebarHoverCard(a, host.Sessions, kind, id, hasPt, pt)
-		},
-		isSidebarDragging: func() bool { return sidebarsess.IsSidebarDragging(a) },
-		trackSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, rect ui.Rect) {
-			sidebarsess.TrackSidebarHoverCard(a, host.Sessions, kind, id, rect)
-		},
-		leaveSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string) {
-			sidebarsess.LeaveSidebarHoverCard(a, host.Sessions, kind, id)
-		},
-		moveSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, rect ui.Rect, pt ui.Point) {
-			sidebarsess.MoveSidebarHoverCard(a, host.Sessions, kind, id, rect, pt)
-		},
-		buildGroupActivity: func(list []session.Summary, count int, col s.Color) {
-			sidebarsess.BuildGroupActivity(a, host.Sessions, list, count, col)
-		},
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 func AddFolderToProject(a *state.App, h *Host, projectID, dir string) {
@@ -295,8 +184,8 @@ func BuildSidebarProjectStickyHeader(a *state.App, h *Host, keyPrefix string, pr
 	v := newView(a, h)
 	secKey := state.ProjectKeyPrefix + proj.ID
 	open := func() bool {
-		_ = v.signals.Watch(kit.DomainSidebar)
-		return !v.isSectionCollapsed(secKey)
+		_ = v.app.Signals.Watch(kit.DomainSidebar)
+		return !sidebarsess.IsSectionCollapsed(v.app, secKey)
 	}
 	v.buildProjectHeaderShell(keyPrefix+"sticky-proj-"+proj.ID, secKey, -1, proj, sessions, open, false, onToggle)
 }

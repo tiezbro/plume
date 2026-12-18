@@ -11,7 +11,6 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	wt "plume/internal/core/workspace/gitutil/worktree"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 )
 
@@ -97,116 +96,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                    *state.Runtime
-	signals               *kit.UISignals
-	prefs                 *state.Preferences
-	sessionList           *state.SessionListState
-	composer              *state.ComposerUIState
-	agentRuntime          *state.AgentRuntimeState
-	hostBridge            *state.HostBridgeState
-	mainWin               *state.WindowScope
-	sessions              func() []session.Summary
-	projects              *[]project.Project
-	replaceCurrentHistory func(string, string)
-	removeHistorySessions func(map[string]bool)
-	errorText             *string
-	sidebarScroll         **ui.ScrollState
-	sidebarDrawerScroll   **ui.ScrollState
-	host                  *Host
-
-	currentID                 func() string
-	dataDir                   func() string
-	views                     func() map[string]*state.SessionView
-	chatTitleMenuHandle       func() ui.Element
-	chatPaneHandle            func() ui.Element
-	sessionMenuAnchorHandle   func() ui.Element
-	activePane                func() *state.ChatPane
-	closeSessionMenu          func()
-	commitActiveSession       func(string)
-	currentWindow             func() *state.WindowScope
-	dismissSidebarHoverCard   func()
-	findProject               func(string) (*project.Project, int)
-	findProjectByPath         func(string) (*project.Project, int)
-	findSession               func(string) (session.Summary, bool)
-	handleSplitSessionRemoval func(string, bool) (bool, bool)
-	hasProjectDialog          func() bool
-	hasSessionDraft           func(string) bool
-	isChatWorkspacePath       func(string) bool
-	isRunning                 func(string) bool
-	patchSummary              func(string, func(*session.Summary)) bool
-	pushToast                 func(ui.Toast)
-	reduceMotion              func() bool
-	removeSummaries           func(map[string]bool)
-	restorePaneDraft          func(*state.ChatPane)
-	savePaneDraft             func(*state.ChatPane)
-	savePreferences           func()
-	saveSessionDraft          func(string, state.SessionDraft)
-	savedDraftCount           func() int
-	sessionActivity           func(string) state.SessionActivity
-	sessionCWD                func(string) string
-	visibleStageSessionIDs    func() []string
-	window                    func(string) *state.WindowScope
-	windowForPaneID           func(string) *state.WindowScope
-	windowPopoutPaneID        func() string
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	host := h.orEmpty()
-	if a == nil {
-		return &view{host: host}
-	}
-	return &view{
-		rt:                        a.RT,
-		signals:                   &a.Signals,
-		prefs:                     &a.Prefs,
-		sessionList:               &a.SessionList,
-		composer:                  &a.Composer,
-		agentRuntime:              &a.AgentRuntime,
-		hostBridge:                &a.Host,
-		mainWin:                   a.MainWindow(),
-		sessions:                  func() []session.Summary { return a.Sessions },
-		projects:                  &a.Projects,
-		replaceCurrentHistory:     a.ReplaceCurrentHistory,
-		removeHistorySessions:     a.RemoveHistorySessions,
-		errorText:                 &a.ErrorText,
-		sidebarScroll:             &a.SidebarScroll,
-		sidebarDrawerScroll:       &a.SidebarDrawerScroll,
-		host:                      host,
-		currentID:                 func() string { return a.CurrentID },
-		dataDir:                   func() string { return a.DataDir },
-		views:                     func() map[string]*state.SessionView { return a.Views },
-		chatTitleMenuHandle:       func() ui.Element { return a.ChatTitleMenuHandle },
-		chatPaneHandle:            func() ui.Element { return a.ChatPaneHandle },
-		sessionMenuAnchorHandle:   func() ui.Element { return a.SessionMenuAnchorHandle },
-		activePane:                a.ActivePane,
-		closeSessionMenu:          a.CloseSessionMenu,
-		commitActiveSession:       a.CommitActiveSession,
-		currentWindow:             a.CurrentWindow,
-		dismissSidebarHoverCard:   a.DismissSidebarHoverCard,
-		findProject:               a.FindProject,
-		findProjectByPath:         a.FindProjectByPath,
-		findSession:               a.FindSession,
-		handleSplitSessionRemoval: a.HandleSplitSessionRemoval,
-		hasProjectDialog:          a.HasProjectDialog,
-		hasSessionDraft:           a.HasSessionDraft,
-		isChatWorkspacePath:       a.IsChatWorkspacePath,
-		isRunning:                 a.IsRunning,
-		patchSummary:              a.PatchSessionSummary,
-		pushToast:                 a.PushToast,
-		reduceMotion:              a.ReduceMotion,
-		removeSummaries:           a.RemoveSessionSummaries,
-		restorePaneDraft:          a.RestorePaneDraft,
-		savePaneDraft:             a.SavePaneDraft,
-		savePreferences:           a.SavePreferences,
-		saveSessionDraft:          a.SaveSessionDraft,
-		savedDraftCount:           a.SavedDraftCount,
-		sessionActivity:           a.SessionActivity,
-		sessionCWD:                a.SessionCWD,
-		visibleStageSessionIDs:    a.VisibleStageSessionIDs,
-		window:                    a.Window,
-		windowForPaneID:           a.WindowForPaneID,
-		windowPopoutPaneID:        a.WindowPopoutPaneID,
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 func BuildGroupActivity(a *state.App, h *Host, sessions []session.Summary, count int, countColor s.Color) {

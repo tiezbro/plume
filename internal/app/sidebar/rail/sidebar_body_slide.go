@@ -203,7 +203,7 @@ func (a *view) buildSidebarBodySlide(m locales.Messages, req sidebarBodySlideReq
 		if !st.transitionActive {
 			return false
 		}
-		if a.reduceMotion() || r.Peek().Reduced || currentW() <= 0 {
+		if a.app.ReduceMotion() || r.Peek().Reduced || currentW() <= 0 {
 			st.clearTransition()
 			inTxSig.Set(0)
 			outTxSig.Set(0)
@@ -278,9 +278,9 @@ func (a *view) buildSidebarBodySlide(m locales.Messages, req sidebarBodySlideReq
 	}
 	firstNavWatch := true
 	ui.Watch(func() navKey {
-		_ = a.signals.Watch(kit.DomainSidebar)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainPlugins)
+		_ = a.app.Signals.Watch(kit.DomainSidebar)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainPlugins)
 		pageID := a.activePageSidebarID()
 		return navKey{pageID: pageID, activeNavID: a.activeTopNavID()}
 	}, func(_, _ navKey) {
@@ -290,12 +290,12 @@ func (a *view) buildSidebarBodySlide(m locales.Messages, req sidebarBodySlideReq
 		}
 		next, nextOrder := readNavSnapshot()
 		if next.id != "" {
-			a.sessionList.Shortcuts.EditMode = false
-			a.sessionList.Shortcuts.PickerOpen = false
-			a.sessionList.Shortcuts.ListMoreOpen = false
+			a.app.SessionList.Shortcuts.EditMode = false
+			a.app.SessionList.Shortcuts.PickerOpen = false
+			a.app.SessionList.Shortcuts.ListMoreOpen = false
 		}
 		prevID := st.current.id
-		st.syncTarget(next, nextOrder, currentW(), a.reduceMotion() || r.Peek().Reduced)
+		st.syncTarget(next, nextOrder, currentW(), a.app.ReduceMotion() || r.Peek().Reduced)
 		if st.transitionActive && next.id != prevID {
 			showLeaving := st.leavingStartAlpha > 0.01
 			outTxSig.Set(st.leavingStartTx)
@@ -371,7 +371,7 @@ func (a *view) renderSidebarBodyTarget(m locales.Messages, req sidebarBodySlideR
 			Width:         w,
 			StickyBg:      req.stickyBg,
 			VibrantOuter:  req.vibrantOuter != nil && req.vibrantOuter.Peek(),
-			ReducedMotion: a.reduceMotion() || theme.Peek().Reduced,
+			ReducedMotion: a.app.ReduceMotion() || theme.Peek().Reduced,
 		})
 		return
 	}

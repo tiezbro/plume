@@ -82,7 +82,7 @@ func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, paneID, windowI
 		if enabled {
 			tip = m.WtToggleTipOn()
 		}
-		uiSize := max(float32(12), a.prefs.FontSizeValue()-1)
+		uiSize := max(float32(12), a.app.Prefs.FontSizeValue()-1)
 
 		projID := curProj.ID
 		primitive.ClickableBox(primitive.ClickableBoxSpec{
@@ -116,7 +116,7 @@ func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, paneID, windowI
 			},
 			OnClick: func() {
 				a.setWorktreePickForProject(projID, !enabled)
-				a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+				a.app.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
 			},
 			Children: func(_ primitive.InteractiveState) {
 				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {

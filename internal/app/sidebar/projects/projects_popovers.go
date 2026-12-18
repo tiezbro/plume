@@ -59,18 +59,18 @@ func filterBranchNames(names []string, needle string) []string {
 // buildProjectPickerPopover 画输入框上方点击项目签弹出的项目选择列表（对齐旧 Plume ProjectPicker）。
 func (a *view) buildProjectPickerPopover(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	c := ui.Current()
 	ui.Show(func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		return a.workspace.ProjectPickerOpen
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		return a.app.Workspace.ProjectPickerOpen
 	}, func() {
-		querySig := ui.NewSignal(a.workspace.ProjectPickerQuery)
-		ui.Watch(querySig.Get, func(v, _ string) { a.workspace.ProjectPickerQuery = v })
-		scrollSt := kit.EnsureScroll(&a.workspace.ProjectPickerScroll)
+		querySig := ui.NewSignal(a.app.Workspace.ProjectPickerQuery)
+		ui.Watch(querySig.Get, func(v, _ string) { a.app.Workspace.ProjectPickerQuery = v })
+		scrollSt := kit.EnsureScroll(&a.app.Workspace.ProjectPickerScroll)
 
-		anchorHandle := win.AnchorButtonHandle(func(cp *state.ChatPane) ui.Element { return cp.ProjectPickerHandle }, a.workspace.ProjectPickerHandle)
+		anchorHandle := win.AnchorButtonHandle(func(cp *state.ChatPane) ui.Element { return cp.ProjectPickerHandle }, a.app.Workspace.ProjectPickerHandle)
 		placement := overlay.PlacementTop
 		if anchorHandle != (ui.Element{}) {
 			if b := anchorHandle.Bounds(); b.H > 0 && b.Y < 160 {
@@ -103,7 +103,7 @@ func (a *view) buildProjectPickerPopover(win *state.WindowScope) {
 				})
 			},
 			Header: func() {
-				kit.BuildPopoverSearchBar("ppick-search", querySig, &a.workspace.ProjectSearchHandle, locales.ProjectPickerSearchPlaceholder, closePicker)
+				kit.BuildPopoverSearchBar("ppick-search", querySig, &a.app.Workspace.ProjectSearchHandle, locales.ProjectPickerSearchPlaceholder, closePicker)
 			},
 			Body: func(_ ui.Element) {
 				type pickerBodyKey struct {
@@ -113,9 +113,9 @@ func (a *view) buildProjectPickerPopover(win *state.WindowScope) {
 					locale     string
 				}
 				ui.DynamicOn(func() pickerBodyKey {
-					sv := a.signals.Watch(kit.DomainSidebar)
+					sv := a.app.Signals.Watch(kit.DomainSidebar)
 					curID := ""
-					if curProj := a.projectForSession(win.AnchorSessionID()); curProj != nil {
+					if curProj := a.app.ProjectForSession(win.AnchorSessionID()); curProj != nil {
 						curID = curProj.ID
 					}
 					return pickerBodyKey{
@@ -125,11 +125,11 @@ func (a *view) buildProjectPickerPopover(win *state.WindowScope) {
 					}
 				}, func(k pickerBodyKey) {
 					curM := locales.In(k.locale)
-					listed := filterProjects(*a.projects, k.needle)
+					listed := filterProjects(a.app.Projects, k.needle)
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 						if len(listed) == 0 {
 							emptyText := curM.ProjectPickerEmpty()
-							if len(*a.projects) > 0 && k.needle != "" {
+							if len(a.app.Projects) > 0 && k.needle != "" {
 								emptyText = curM.ProjectPickerNoMatch()
 							}
 							overlay.MenuEmpty(emptyText)
@@ -161,8 +161,8 @@ func (a *view) buildProjectPickerPopover(win *state.WindowScope) {
 						a.addProjectFromDialog()
 					})
 					ui.Show(func() bool {
-						_ = a.signals.Watch(kit.DomainSidebar)
-						return a.projectForSession(win.AnchorSessionID()) != nil
+						_ = a.app.Signals.Watch(kit.DomainSidebar)
+						return a.app.ProjectForSession(win.AnchorSessionID()) != nil
 					}, func() {
 						sidebarsess.SessionMenuItem("ppick-none", icons.Close, locales.WorkspaceNoProject(), false, func() {
 							a.selectWorkspaceProjectFromPickerFor(win, "")
@@ -177,30 +177,30 @@ func (a *view) buildProjectPickerPopover(win *state.WindowScope) {
 // buildBranchMenuPopover 画点击 Git 分支签弹出的分支切换菜单（对齐旧 Plume BranchMenu）。
 func (a *view) buildBranchMenuPopover(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWin
+		win = a.app.MainWindow()
 	}
 	c := ui.Current()
 	r := theme.Reader()
 	ui.Show(func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainSidebar)
-		if !a.workspace.BranchMenuOpen {
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainSidebar)
+		if !a.app.Workspace.BranchMenuOpen {
 			return false
 		}
-		cwd := a.sessionCWD(win.AnchorSessionID())
+		cwd := a.app.SessionCWD(win.AnchorSessionID())
 		gitSt := a.gitStatusForCWD(cwd)
 		return cwd != "" && gitSt != nil && gitSt.IsRepo
 	}, func() {
-		cwd := a.sessionCWD(win.AnchorSessionID())
-		querySig := ui.NewSignal(a.workspace.BranchMenuQuery)
-		ui.Watch(querySig.Get, func(v, _ string) { a.workspace.BranchMenuQuery = v })
-		scrollSt := kit.EnsureScroll(&a.workspace.BranchMenuScroll)
+		cwd := a.app.SessionCWD(win.AnchorSessionID())
+		querySig := ui.NewSignal(a.app.Workspace.BranchMenuQuery)
+		ui.Watch(querySig.Get, func(v, _ string) { a.app.Workspace.BranchMenuQuery = v })
+		scrollSt := kit.EnsureScroll(&a.app.Workspace.BranchMenuScroll)
 		closeBranch := func() { a.closeBranchMenuFor(win) }
 
 		overlay.Popover(overlay.PopoverSpec{
 			Key:          "branch-menu-popover",
 			Column:       win.AnchorPaneHandle(),
-			Anchor:       win.AnchorButtonHandle(func(cp *state.ChatPane) ui.Element { return cp.BranchChipHandle }, a.workspace.BranchChipHandle),
+			Anchor:       win.AnchorButtonHandle(func(cp *state.ChatPane) ui.Element { return cp.BranchChipHandle }, a.app.Workspace.BranchChipHandle),
 			Placement:    overlay.PlacementTop,
 			Align:        overlay.AlignStart,
 			Width:        overlay.PopoverWidthWide,
@@ -221,7 +221,7 @@ func (a *view) buildBranchMenuPopover(win *state.WindowScope) {
 				})
 			},
 			Header: func() {
-				kit.BuildPopoverSearchBar("branch-search", querySig, &a.workspace.BranchSearchHandle, locales.BranchMenuSearchPlaceholder, closeBranch)
+				kit.BuildPopoverSearchBar("branch-search", querySig, &a.app.Workspace.BranchSearchHandle, locales.BranchMenuSearchPlaceholder, closeBranch)
 			},
 			Body: func(_ ui.Element) {
 				type branchBodyKey struct {
@@ -235,7 +235,7 @@ func (a *view) buildBranchMenuPopover(win *state.WindowScope) {
 					locale   string
 				}
 				ui.DynamicOn(func() branchBodyKey {
-					_ = a.signals.Watch(kit.DomainOverlays)
+					_ = a.app.Signals.Watch(kit.DomainOverlays)
 					gitSt := a.gitStatusForCWD(cwd)
 					cur, ahead, behind := "", 0, 0
 					if gitSt != nil {
@@ -347,22 +347,22 @@ func (a *view) buildBranchMenuPopover(win *state.WindowScope) {
 // buildProjectMenu 画侧栏项目行的操作菜单。
 func (a *view) buildProjectMenu() {
 	ui.DynamicOn(func() *state.ProjectMenuState {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainSidebar)
-		return a.workspace.ProjectMenu
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainSidebar)
+		return a.app.Workspace.ProjectMenu
 	}, func(menu *state.ProjectMenuState) {
 		if menu == nil {
 			return
 		}
-		proj, _ := a.findProject(menu.ProjectID)
+		proj, _ := a.app.FindProject(menu.ProjectID)
 		if proj == nil {
-			a.workspace.ProjectMenu = nil
+			a.app.Workspace.ProjectMenu = nil
 			return
 		}
 		projCopy := *proj
 		closeMenu := func() {
-			a.workspace.ProjectMenu = nil
-			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+			a.app.Workspace.ProjectMenu = nil
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		}
 		spec := overlay.PopoverSpec{
 			Key:       "project-menu-" + projCopy.ID,
@@ -376,7 +376,7 @@ func (a *view) buildProjectMenu() {
 		if menu.FromPoint {
 			spec.FromPoint, spec.Point, spec.Placement = true, menu.Point, overlay.PlacementBottom
 		} else {
-			spec.Anchor = a.workspace.ProjectMenuAnchorHandle
+			spec.Anchor = a.app.Workspace.ProjectMenuAnchorHandle
 		}
 		spec.Body = func(_ ui.Element) {
 			sidebarsess.SessionMenuItem("pmenu-new", icons.SquarePen, locales.ProjectMenuNewSession(), false, func() {
@@ -385,7 +385,7 @@ func (a *view) buildProjectMenu() {
 			})
 			sidebarsess.SessionMenuItem("pmenu-files", icons.FileCode, locales.ProjectMenuOpenFiles(), false, func() {
 				closeMenu()
-				a.selectDraftProject(projCopy.ID)
+				a.app.SelectDraftProject(projCopy.ID)
 				if a.host.OpenFilesPanelFor != nil {
 					a.host.OpenFilesPanelFor(projCopy.Path, projCopy.ExtraFolders())
 				}
@@ -402,10 +402,10 @@ func (a *view) buildProjectMenu() {
 				a.addFolderToProjectFromDialog(projCopy.ID)
 			})
 			sidebarsess.SessionMenuItem("pmenu-folders", icons.Pencil, locales.ProjectMenuEdit(), false, func() {
-				a.workspace.ProjectMenu = nil
-				a.workspace.ProjectFoldersModal = projCopy.ID
-				a.workspace.ProjectEditName = projCopy.Name
-				a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+				a.app.Workspace.ProjectMenu = nil
+				a.app.Workspace.ProjectFoldersModal = projCopy.ID
+				a.app.Workspace.ProjectEditName = projCopy.Name
+				a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 			})
 			sidebarsess.SessionMenuItem("pmenu-reveal", icons.ExternalLink, locales.SettingsRevealInFinder(), false, func() {
 				closeMenu()
@@ -413,7 +413,7 @@ func (a *view) buildProjectMenu() {
 			})
 			overlay.MenuSeparator()
 			unarchivedCount := 0
-			for _, sum := range a.sessions() {
+			for _, sum := range a.app.Sessions {
 				if !sum.Archived && sum.ProjectID == projCopy.ID {
 					unarchivedCount++
 				}
@@ -430,9 +430,9 @@ func (a *view) buildProjectMenu() {
 				a.archiveProjectSessions(projCopy.ID)
 			})
 			sidebarsess.SessionMenuItem("pmenu-remove", icons.Trash2, locales.ProjectMenuRemove(), true, func() {
-				a.workspace.ProjectMenu = nil
-				a.workspace.ProjectRemoveConfirm = &state.ProjectRemoveState{ProjectID: projCopy.ID, Name: projCopy.Name, Path: projCopy.Path}
-				a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+				a.app.Workspace.ProjectMenu = nil
+				a.app.Workspace.ProjectRemoveConfirm = &state.ProjectRemoveState{ProjectID: projCopy.ID, Name: projCopy.Name, Path: projCopy.Path}
+				a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 			})
 		}
 		overlay.Popover(spec)

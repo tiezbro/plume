@@ -33,7 +33,7 @@ type sidebarShortcutItem struct {
 
 // buildShortcutCatalog 汇总当前全部导航入口：常驻「主页」+ 内置「插件市场」+ 已启用插件注册的动态 RailPages。
 func (a *view) buildShortcutCatalog(m locales.Messages) []sidebarShortcutItem {
-	extBadge := a.agentRuntime.PendingHooks.PendingCount()
+	extBadge := a.app.AgentRuntime.PendingHooks.PendingCount()
 	marketTitle := m.SidebarNavMarketplace()
 	items := []sidebarShortcutItem{
 		{
@@ -151,8 +151,8 @@ func (a *view) resolveDualNavPinned(catalog []sidebarShortcutItem) (topNav, shor
 		byID[item.ID] = item
 	}
 
-	topIDs := a.prefs.ResolvedSidebarTopNav()
-	listIDs := a.prefs.ResolvedSidebarShortcuts()
+	topIDs := a.app.Prefs.ResolvedSidebarTopNav()
+	listIDs := a.app.Prefs.ResolvedSidebarShortcuts()
 	listExplicit := make(map[string]struct{}, len(listIDs))
 	for _, id := range listIDs {
 		listExplicit[id] = struct{}{}
@@ -174,7 +174,7 @@ func (a *view) resolveDualNavPinned(catalog []sidebarShortcutItem) (topNav, shor
 		topSeen[id] = struct{}{}
 		topNav = append(topNav, item)
 	}
-	if a.prefs.SidebarTopNav == nil {
+	if a.app.Prefs.SidebarTopNav == nil {
 		for _, item := range catalog {
 			if _, dup := topSeen[item.ID]; dup {
 				continue
@@ -204,7 +204,7 @@ func (a *view) resolveDualNavPinned(catalog []sidebarShortcutItem) (topNav, shor
 		listSeen[id] = struct{}{}
 		shortcuts = append(shortcuts, item)
 	}
-	if a.prefs.SidebarShortcuts == nil {
+	if a.app.Prefs.SidebarShortcuts == nil {
 		for _, item := range catalog {
 			if _, inTop := topSeen[item.ID]; inTop {
 				continue
@@ -222,16 +222,16 @@ func (a *view) resolveDualNavPinned(catalog []sidebarShortcutItem) (topNav, shor
 }
 
 func (a *view) isHomeActive() bool {
-	return a.mainWin.ActivePluginRailPage == "" && !a.agentRuntime.SidebarNav.IsExtensions()
+	return a.app.MainWindow().ActivePluginRailPage == "" && !a.app.AgentRuntime.SidebarNav.IsExtensions()
 }
 
 func (a *view) isShortcutActive(id string) bool {
-	if a.settings.SettingsOpen {
+	if a.app.Settings.SettingsOpen {
 		return false
 	}
-	page := a.mainWin.ActivePluginRailPage
+	page := a.app.MainWindow().ActivePluginRailPage
 	if id == state.SidebarShortcutExtensions {
-		return page == "" && a.agentRuntime.SidebarNav.IsExtensions()
+		return page == "" && a.app.AgentRuntime.SidebarNav.IsExtensions()
 	}
 	return page == id
 }
@@ -244,13 +244,13 @@ func (a *view) isTopNavItemActive(id string) bool {
 }
 
 func (a *view) activeTopNavID() string {
-	page := a.mainWin.ActivePluginRailPage
+	page := a.app.MainWindow().ActivePluginRailPage
 	switch {
 	case a.isHomeActive():
 		return state.SidebarTopNavHome
 	case page != "":
 		return page
-	case a.agentRuntime.SidebarNav.IsExtensions():
+	case a.app.AgentRuntime.SidebarNav.IsExtensions():
 		return state.SidebarShortcutExtensions
 	default:
 		return ""
