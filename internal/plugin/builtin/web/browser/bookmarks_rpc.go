@@ -258,7 +258,10 @@ func (p *browserPlugin) ensureBookmarksLoadedLocked(ctx context.Context, host *p
 	}
 	var loaded []browserBookmark
 	if found && len(bytes.TrimSpace(raw)) > 0 {
-		_ = json.Unmarshal(raw, &loaded)
+		// 书签 KV 损坏时直接报错阻断后续写入，防止下次增删静默覆盖清空全部历史书签。
+		if err := json.Unmarshal(raw, &loaded); err != nil {
+			return pluginapi.NewError(pluginapi.CodeInvalidResult, fmt.Sprintf("corrupt bookmarks store: %v", err))
+		}
 	}
 	p.bookmarks = normalizeBrowserBookmarks(loaded)
 	p.bookmarksLoaded = true

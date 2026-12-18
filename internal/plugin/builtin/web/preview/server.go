@@ -79,7 +79,9 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 
 	// 在未启动的新 Server 上注册静态校验过的处理器与 JSON Schema，不会返回注册错误。
 	_ = srv.OnStarted(p.handleStarted)
-	_ = srv.Tool(ToolName, previewInputSchema, p.handlePreviewTool)
+	if err := srv.Tool(ToolName, previewInputSchema, p.handlePreviewTool); err != nil {
+		panic("preview: register tool " + ToolName + ": " + err.Error())
+	}
 	_ = srv.OnIntercept(pluginapi.InterceptModelContext, pluginapi.PhaseBefore, p.handleModelContextIntercept)
 	_ = srv.OnHook(string(pluginapi.EventSessionDeleted), p.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventSessionOpened), p.handleHookEvent)

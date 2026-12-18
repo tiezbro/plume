@@ -71,7 +71,9 @@ func newServerWithService(id pluginapi.Identity, legacySeed *Settings) (*plugins
 
 	// 以下注册在未启动的新 Server 上仅校验静态非空回调与预校验 Schema，恒定成功。
 	_ = srv.OnStarted(svc.handleStarted)
-	_ = srv.Tool(BriefToolName, briefInputSchema, svc.handleBriefTool)
+	if err := srv.Tool(BriefToolName, briefInputSchema, svc.handleBriefTool); err != nil {
+		panic("review: register tool " + BriefToolName + ": " + err.Error())
+	}
 	_ = srv.OnCommandList(svc.handleCommandList)
 	_ = srv.OnCommand(reviewCommandName, svc.handleReviewCommand)
 	_ = srv.OnHook(string(pluginapi.EventSessionDeleted), svc.handleHookEvent)

@@ -123,10 +123,10 @@ func NewServer(id pluginapi.Identity, seed ...*Settings) (*pluginsdk.Server, plu
 
 	// 以下注册均采用静态合法标识与非空处理器，在未启动的新 Server 上恒定成功。
 	_ = srv.OnStarted(svc.handleStarted)
-	_ = srv.Tool(ToolReadMainChat, readMainChatSchema, svc.handleReadMainChat)
-	_ = srv.Tool(ToolControlMain, controlMainSchema, svc.handleControlMain)
-	_ = srv.Tool(ToolDispatchTask, dispatchTaskSchema, svc.handleDispatchTask)
-	_ = srv.Tool(ToolSendToSession, sendToSessionSchema, svc.handleSendToSession)
+	mustRegisterTool(ToolReadMainChat, srv.Tool(ToolReadMainChat, readMainChatSchema, svc.handleReadMainChat))
+	mustRegisterTool(ToolControlMain, srv.Tool(ToolControlMain, controlMainSchema, svc.handleControlMain))
+	mustRegisterTool(ToolDispatchTask, srv.Tool(ToolDispatchTask, dispatchTaskSchema, svc.handleDispatchTask))
+	mustRegisterTool(ToolSendToSession, srv.Tool(ToolSendToSession, sendToSessionSchema, svc.handleSendToSession))
 	_ = srv.OnIntercept(pluginapi.InterceptModelContext, pluginapi.PhaseBefore, svc.handleModelContextIntercept)
 	_ = srv.OnIntercept(pluginapi.InterceptToolExecute, pluginapi.PhaseBefore, svc.handleToolExecuteBefore)
 	_ = srv.OnCommandList(svc.handleCommandList)
@@ -536,4 +536,10 @@ func (s *sideChatService) visibleDispatchesForChild(childID string) []dispatchRe
 	out = append(out, terminal...)
 	out = append(out, active...)
 	return out
+}
+
+func mustRegisterTool(name string, err error) {
+	if err != nil {
+		panic("sidechat: register tool " + name + ": " + err.Error())
+	}
 }

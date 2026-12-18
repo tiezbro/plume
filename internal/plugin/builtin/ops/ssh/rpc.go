@@ -1,4 +1,4 @@
-// rpc.go 实现 terminal_session.* 全部 16 类强类型 ui.rpc 处理器、私有 ssh.ui_prefs 路由与脱敏状态事件广播。
+// rpc.go 实现 terminal_session.* 全部 16 类强类型 ui.rpc 处理器、私有 ssh.ui_prefs / ssh.test_host 路由与脱敏状态事件广播。
 package ssh
 
 import (
@@ -40,8 +40,11 @@ func (p *sshPlugin) handleUIRPC(ctx context.Context, req pluginapi.UIRPCRequest,
 		return pluginapi.UIRPCResponse{}, err
 	}
 	targetHost := p.resolveHost(host)
-	if req.Method == rpcMethodSSHUIPrefs {
+	switch req.Method {
+	case rpcMethodSSHUIPrefs:
 		return p.handleUIPrefsRPC(ctx, req, targetHost)
+	case rpcMethodSSHTestHost:
+		return p.handleTestHostRPC(ctx, req, targetHost)
 	}
 	if resp, handled, err := pluginsdk.DispatchTerminalSessionRPC(ctx, req, targetHost, p.terminalSessionHandlers()); handled {
 		return resp, err
@@ -490,7 +493,7 @@ func (p *sshPlugin) rpcAction(
 			Refresh: true,
 		}, nil
 
-	case viewActionListLocalConfig, viewActionImportLocalConfig, viewActionTestHost, viewActionSFTPMkdir:
+	case viewActionImportLocalConfig, viewActionSFTPMkdir:
 		return p.handleExtraViewAction(ctx, req, host)
 
 	default:

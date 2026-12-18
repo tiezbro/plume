@@ -85,9 +85,9 @@ func newServerWithService(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.M
 
 	// 以下注册项均使用静态有效标识符与非空回调，在未启动的新 Server 上恒定成功。
 	_ = srv.OnStarted(svc.handleStarted)
-	_ = srv.Tool(ToolListSessions, listSessionsSchema, svc.handleListSessions)
-	_ = srv.Tool(ToolReadSession, readSessionSchema, svc.handleReadSession)
-	_ = srv.Tool(ToolSendMessage, sendMessageSchema, svc.handleSendMessage)
+	mustRegisterTool(ToolListSessions, srv.Tool(ToolListSessions, listSessionsSchema, svc.handleListSessions))
+	mustRegisterTool(ToolReadSession, srv.Tool(ToolReadSession, readSessionSchema, svc.handleReadSession))
+	mustRegisterTool(ToolSendMessage, srv.Tool(ToolSendMessage, sendMessageSchema, svc.handleSendMessage))
 	_ = srv.OnCommandList(svc.handleCommandList)
 	_ = srv.OnCommand(InspectStatusCommandName, svc.handleInspectStatusCommand)
 	_ = srv.OnIntercept(pluginapi.InterceptModelContext, pluginapi.PhaseBefore, svc.handleModelContextIntercept)
@@ -100,6 +100,12 @@ func newServerWithService(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.M
 	_ = srv.OnHook(string(pluginapi.EventSessionArchived), svc.handleLifecycleHook)
 
 	return srv, manifest, svc
+}
+
+func mustRegisterTool(name string, err error) {
+	if err != nil {
+		panic("sessions: register tool " + name + ": " + err.Error())
+	}
 }
 
 // ContractSpec 返回便于应用壳层零 pluginsdk 导入装配的内置契约插件清单与双向流运行器。

@@ -2,8 +2,10 @@
 package ssh
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -315,4 +317,133 @@ func TestHostFormEditZeroEchoSinglePasswordAndImmediateSecretWipe(t *testing.T) 
 	if unmountSecret.Peek() != "" {
 		t.Fatalf("卸载视图时 ui.OnCleanup 必须立即清零秘密信号，got=%q", unmountSecret.Peek())
 	}
+}
+
+func TestHostFormConnectionTestUsesSSHTestHostRPC(t *testing.T) {
+	mZH := locales.In("zh-Hans")
+	sideH := newFakeSidebarHarness("win-host-form-test-rpc")
+	sideH.initCtx = marshalJSON(sidebarInitContext{ReducedMotion: true})
+
+	var (
+		testReqs   []pluginapi.SSHTestHostRequest
+		actionHits int
+		testCallNo int
+	)
+	sideH.rpcHandler = func(method string, args json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case pluginapi.TerminalSessionRPCState:
+			return marshalJSON(pluginapi.TerminalSessionStateResponse{}), nil
+		case pluginapi.TerminalSessionRPCAction:
+			actionHits++
+			return nil, errors.New("form test must not call terminal_session.action")
+		case rpcMethodSSHTestHost:
+			var req pluginapi.SSHTestHostRequest
+			dec := json.NewDecoder(bytes.NewReader(args))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				t.Fatalf("decode ssh.test_host args failed: %v raw=%s", err, string(args))
+			}
+			if err := dec.Decode(&struct{}{}); err != io.EOF {
+				t.Fatalf("unexpected trailing data in ssh.test_host args: %v", err)
+			}
+			testReqs = append(testReqs, req)
+			testCallNo++
+			switch testCallNo {
+			case 1:
+				return marshalJSON(pluginapi.SSHTestHostResponse{
+					OK:        true,
+					LatencyMs: 37,
+				}), nil
+			case 2:
+				return marshalJSON(pluginapi.SSHTestHostResponse{
+					OK:      false,
+					Message: "permission denied (publickey)",
+				}), nil
+			default:
+				return nil, errors.New("dial tcp timeout")
+			}
+		}
+		return marshalJSON(pluginapi.TerminalSessionActionResponse{OK: true}), nil
+	}
+
+	darkSig := ui.NewSignal(false)
+	tt, unmount := mountSidebarTestView(960, 720, func() {
+		bindSidebarTestTheme(darkSig, true)
+		BuildSidebar(sideH.view())
+	})
+	defer unmount()
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	if err := tt.Click(mZH.SshHostsAdd()); err != nil {
+		t.Fatalf("打开新建主机弹窗失败: %v", err)
+	}
+	tt.Frame()
+
+	if err := tt.Click(mZH.SshHostFieldAddress()); err != nil {
+		t.Fatalf("聚焦地址框失败: %v", err)
+	}
+	tt.Type("198.51.100.44")
+	if err := tt.Click(mZH.SshHostFieldPort()); err != nil {
+		t.Fatalf("聚焦端口框失败: %v", err)
+	}
+	for range 6 {
+		tt.Key(0, ui.KeyDelete)
+		tt.Key(0, ui.KeyBackspace)
+	}
+	tt.Type("2222")
+	if err := tt.Click(mZH.SshHostFieldUser()); err != nil {
+		t.Fatalf("聚焦用户名框失败: %v", err)
+	}
+	tt.Type("ops")
+	if err := tt.Click(mZH.SshHostFieldPassword()); err != nil {
+		t.Fatalf("聚焦密码框失败: %v", err)
+	}
+	tt.Type("test-only-secret")
+	if err := tt.Click(mZH.SshHostFieldProxyJump()); err != nil {
+		t.Fatalf("聚焦跳板机框失败: %v", err)
+	}
+	tt.Type("bastion")
+	tt.Frame()
+
+	// 1. 首次测试直调 ssh.test_host 并直接渲染延迟成功提示，绝不回显密码。
+	if err := tt.Click(mZH.SshHostTestConnection()); err != nil {
+		t.Fatalf("点击测试连接失败: %v", err)
+	}
+	tt.Frame()
+	if actionHits != 0 || len(testReqs) != 1 {
+		t.Fatalf("表单测试必须直调 ssh.test_host 而非 terminal_session.action: actionHits=%d testReqs=%d", actionHits, len(testReqs))
+	}
+	got := testReqs[0]
+	if got.Address != "198.51.100.44" || got.Port != 2222 || got.User != "ops" ||
+		got.AuthType != sshAuthAuto || got.Password != "test-only-secret" || got.ProxyJump != "bastion" {
+		t.Fatalf("ssh.test_host 请求字段不符: %+v", got)
+	}
+	if !tt.HasText(mZH.SshHostTestSuccess("37")) {
+		t.Fatalf("测试连接成功应直接展示延迟文案，texts=%v", tt.Texts())
+	}
+	if tt.HasText("test-only-secret") {
+		t.Fatal("测试连接期间界面绝不得回显明文密码")
+	}
+
+	// 2. 服务端返回 OK=false 的强类型响应，直接展示失败消息。
+	if err := tt.Click(mZH.SshHostTestConnection()); err != nil {
+		t.Fatalf("二次点击测试连接失败: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("permission denied (publickey)") {
+		t.Fatalf("应展示 SSHTestHostResponse.Message，texts=%v", tt.Texts())
+	}
+
+	// 3. RPC 报错时直接展示错误消息。
+	if err := tt.Click(mZH.SshHostTestConnection()); err != nil {
+		t.Fatalf("三次点击测试连接失败: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("dial tcp timeout") {
+		t.Fatalf("RPC 报错应展示在表单测试反馈区，texts=%v", tt.Texts())
+	}
+
+	assertSidebarCleanSignals(t, tt)
 }

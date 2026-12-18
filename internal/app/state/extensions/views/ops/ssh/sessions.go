@@ -288,15 +288,14 @@ func (ctrl *pageCtrl) trustAndConnect(req pluginapi.SSHTrustHostKeyRequest) {
 	})
 }
 
-// replaceChangedHostKeyAndReconnect 先探活获取远端最新 HostKey，再显式以 Replace=true 更新 KnownHosts 并重连。
+// replaceChangedHostKeyAndReconnect 先通过 ssh.test_host 探活获取远端最新 HostKey，再显式以 Replace=true 更新 KnownHosts 并重连。
 func (ctrl *pageCtrl) replaceChangedHostKeyAndReconnect(hostID string) {
 	hid := strings.TrimSpace(hostID)
 	if hid == "" || ctrl.disposed || ctrl.v.Call == nil {
 		return
 	}
-	callRPC(ctrl.v, pluginapi.TerminalSessionRPCAction, pluginapi.TerminalSessionActionRequest{
-		ActionID: actionTestHost,
-		HostID:   hid,
+	callRPC(ctrl.v, rpcMethodSSHTestHost, pluginapi.SSHTestHostRequest{
+		HostID: hid,
 	}, func(raw json.RawMessage, err error) {
 		if ctrl.disposed {
 			return
@@ -305,9 +304,8 @@ func (ctrl *pageCtrl) replaceChangedHostKeyAndReconnect(hostID string) {
 			ctrl.setConnectError(hid, err.Error())
 			return
 		}
-		var actResp pluginapi.TerminalSessionActionResponse
 		var res pluginapi.SSHTestHostResponse
-		if !decodeJSON(raw, &actResp) || !decodeJSON([]byte(actResp.DraftText), &res) {
+		if !decodeJSON(raw, &res) {
 			ctrl.connectHost(hid)
 			return
 		}

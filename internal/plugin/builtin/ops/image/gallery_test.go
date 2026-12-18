@@ -1,22 +1,13 @@
-// gallery_test.go 覆盖画廊排版算法（Justify/AspectOf/GroupByLocalDay）、
-// 谱系拓扑树（FamilyOf/BuildLineageTree）与画廊索引/多词搜索（IndexRecords/MatchesQuery/DrawingFor/EditedFrom）。
+// gallery_test.go 覆盖谱系家族提取与拓扑排序（FamilyOf/OrderLineageFamily）
+// 与画廊索引/多词搜索（IndexRecords/MatchesQuery/DrawingFor/EditedFrom）。
 package image
 
 import (
-	"fmt"
-	"math"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
-
-func assertNear32(t *testing.T, actual, expected float32, label string) {
-	t.Helper()
-	if math.Abs(float64(actual-expected)) >= 0.01 {
-		t.Fatalf("%s: got %.4f, want %.4f", label, actual, expected)
-	}
-}
 
 func mediaHex(letter string) string {
 	return strings.Repeat(letter, 32) + ".png"
@@ -34,209 +25,66 @@ func makeNodeMap(nodes ...FamilyNode) map[string]FamilyNode {
 	return m
 }
 
-func treeOrderIDs(tree LineageTree) []string {
-	out := make([]string, len(tree.Order))
-	for i, n := range tree.Order {
+func familyOrderIDs(order []FamilyNode) []string {
+	out := make([]string, len(order))
+	for i, n := range order {
 		out[i] = n.ID
 	}
 	return out
 }
 
-func treeLinkStrings(tree LineageTree) []string {
-	out := make([]string, len(tree.Links))
-	for i, l := range tree.Links {
-		lane := ""
-		if l.Lane >= 0 {
-			lane = fmt.Sprintf("@%d", l.Lane)
-		}
-		mark := ""
-		if l.OnPath {
-			mark = "*"
-		}
-		out[i] = fmt.Sprintf("%s→%s%s%s", tree.Order[l.From].ID, tree.Order[l.To].ID, lane, mark)
-	}
-	return out
-}
+// --- Lineage Order Tests ---
 
-// --- Layout Tests ---
-
-func TestGalleryLayoutJustifyAndAspect(t *testing.T) {
-	t.Run("full rows fill column width and preserve aspect ratio", func(t *testing.T) {
-		rows := Justify([]float32{1, 16.0 / 9.0, 1, 0.75, 1, 1}, 900, 220, 8)
-		if len(rows) < 2 {
-			t.Fatalf("expected at least 2 rows, got %d", len(rows))
-		}
-		for _, row := range rows[:len(rows)-1] {
-			var used float32
-			for _, tile := range row.Tiles {
-				used += tile.Width
-				assertNear32(t, tile.Height, row.Height, "same row height")
-			}
-			used += 8 * float32(len(row.Tiles)-1)
-			assertNear32(t, used, 900, "full row width")
-		}
-		var wide *PlacedTile
-		for i := range rows {
-			for j := range rows[i].Tiles {
-				if rows[i].Tiles[j].Index == 1 {
-					wide = &rows[i].Tiles[j]
-				}
-			}
-		}
-		if wide == nil {
-			t.Fatal("missing wide tile index 1")
-		}
-		assertNear32(t, wide.Width/wide.Height, 16.0/9.0, "wide tile aspect preserved")
-	})
-
-	t.Run("row height picks count closest to target", func(t *testing.T) {
-		rows := Justify([]float32{1, 1, 1, 1, 1, 1, 1, 1}, 1000, 240, 0)
-		counts := make([]int, len(rows))
-		for i, r := range rows {
-			counts[i] = len(r.Tiles)
-		}
-		if !reflect.DeepEqual(counts, []int{4, 4}) {
-			t.Fatalf("got row counts %v, want [4 4]", counts)
-		}
-		assertNear32(t, rows[0].Height, 250, "first row height")
-	})
-
-	t.Run("last row stays at target height instead of stretching", func(t *testing.T) {
-		rows := Justify([]float32{1, 1, 1, 1, 1, 1}, 1000, 240, 0)
-		last := rows[len(rows)-1]
-		if len(last.Tiles) != 2 {
-			t.Fatalf("last row tile count = %d, want 2", len(last.Tiles))
-		}
-		assertNear32(t, last.Height, 240, "last row height")
-	})
-
-	t.Run("ultra-wide single tile fills width without exceeding target", func(t *testing.T) {
-		rows := Justify([]float32{4, 1}, 800, 240, 8)
-		if len(rows) == 0 || len(rows[0].Tiles) != 1 {
-			t.Fatalf("expected 1 tile in first row, got %+v", rows)
-		}
-		assertNear32(t, rows[0].Height, 200, "wide row height")
-		for _, r := range rows {
-			if r.Height > 240.01 {
-				t.Fatalf("row height %.2f exceeds target", r.Height)
-			}
-		}
-	})
-
-	t.Run("AspectOf defaults, clamps, and parses aspectRatio string", func(t *testing.T) {
-		assertNear32(t, AspectOf(0, 0, ""), 1, "empty")
-		assertNear32(t, AspectOf(1024, 0, ""), 1, "zero height")
-		assertNear32(t, AspectOf(5504, 3072, ""), float32(5504.0/3072.0), "pixel dimensions")
-		assertNear32(t, AspectOf(4000, 100, ""), 4, "clamp max")
-		assertNear32(t, AspectOf(10, 4000, ""), 0.25, "clamp min")
-		assertNear32(t, AspectOf(0, 0, "16:9"), float32(16.0/9.0), "ratio string")
-		assertNear32(t, AspectOf(0, 0, "100:1"), 4, "ratio clamp max")
-		assertNear32(t, AspectOf(0, 0, "1:100"), 0.25, "ratio clamp min")
-		assertNear32(t, AspectOf(0, 0, "bad"), 1, "invalid ratio")
-	})
-
-	t.Run("zero width returns empty", func(t *testing.T) {
-		if rows := Justify([]float32{1, 1}, 0, 200, 8); len(rows) != 0 {
-			t.Fatalf("expected empty rows for zero width, got %+v", rows)
-		}
-	})
-
-	t.Run("GroupByLocalDay orders newest day first and preserves intra-day order", func(t *testing.T) {
-		at := func(y int, m time.Month, d, h int) time.Time {
-			return time.Date(y, m, d, h, 0, 0, 0, time.Local)
-		}
-		entries := []GalleryEntry{
-			{Kind: RecordKindDrawn, Record: Record{ID: "a", CreatedAt: at(2026, 10, 13, 9)}},
-			{Kind: RecordKindDrawn, Record: Record{ID: "b", CreatedAt: at(2026, 10, 12, 23)}},
-			{Kind: RecordKindDrawn, Record: Record{ID: "c", CreatedAt: at(2026, 10, 13, 1)}},
-			{Kind: RecordKindDrawn, Record: Record{ID: "d", CreatedAt: at(2026, 10, 11, 0)}},
-		}
-		sections := GroupByLocalDay(entries)
-		if len(sections) != 3 {
-			t.Fatalf("got %d sections, want 3", len(sections))
-		}
-		wantDays := []int{13, 12, 11}
-		wantIDs := [][]string{{"a", "c"}, {"b"}, {"d"}}
-		for i, sec := range sections {
-			if sec.Day.Day() != wantDays[i] || sec.Day.Hour() != 0 || sec.Day.Minute() != 0 {
-				t.Fatalf("section %d day = %v, want local midnight on day %d", i, sec.Day, wantDays[i])
-			}
-			gotIDs := make([]string, len(sec.Items))
-			for j, it := range sec.Items {
-				gotIDs[j] = it.Record.ID
-			}
-			if !reflect.DeepEqual(gotIDs, wantIDs[i]) {
-				t.Fatalf("section %d items = %v, want %v", i, gotIDs, wantIDs[i])
-			}
-		}
-	})
-}
-
-// --- Lineage Tree Tests ---
-
-func TestGalleryLineageTreeTopology(t *testing.T) {
-	t.Run("linear chain uses straight links with zero lanes", func(t *testing.T) {
+func TestGalleryLineageOrder(t *testing.T) {
+	t.Run("linear chain preserves chronological parent-to-child order", func(t *testing.T) {
 		nodes := makeNodeMap(
 			makeFamilyNode("dog", 1, nil, 0),
 			makeFamilyNode("hat", 2, []string{"dog"}, 0),
 			makeFamilyNode("girl", 3, []string{"hat"}, 0),
 		)
-		tree := BuildLineageTree(FamilyOf("hat", nodes), "girl")
-		if !reflect.DeepEqual(treeOrderIDs(tree), []string{"dog", "hat", "girl"}) {
-			t.Fatalf("order = %v", treeOrderIDs(tree))
-		}
-		if !reflect.DeepEqual(treeLinkStrings(tree), []string{"dog→hat*", "hat→girl*"}) {
-			t.Fatalf("links = %v", treeLinkStrings(tree))
-		}
-		if tree.Lanes != 0 {
-			t.Fatalf("lanes = %d, want 0", tree.Lanes)
+		order := OrderLineageFamily(FamilyOf("hat", nodes))
+		if !reflect.DeepEqual(familyOrderIDs(order), []string{"dog", "hat", "girl"}) {
+			t.Fatalf("order = %v", familyOrderIDs(order))
 		}
 	})
 
-	t.Run("branching finishes first branch then links second via gutter lane", func(t *testing.T) {
+	t.Run("branching finishes first branch before sibling", func(t *testing.T) {
 		nodes := makeNodeMap(
 			makeFamilyNode("day", 1, nil, 0),
 			makeFamilyNode("night", 2, []string{"day"}, 0),
 			makeFamilyNode("sunset", 3, []string{"day"}, 0),
 			makeFamilyNode("winter", 4, []string{"night"}, 0),
 		)
-		tree := BuildLineageTree(FamilyOf("day", nodes), "sunset")
-		if !reflect.DeepEqual(treeOrderIDs(tree), []string{"day", "night", "winter", "sunset"}) {
-			t.Fatalf("order = %v", treeOrderIDs(tree))
-		}
-		if !reflect.DeepEqual(treeLinkStrings(tree), []string{"day→night", "night→winter", "day→sunset@0*"}) {
-			t.Fatalf("links = %v", treeLinkStrings(tree))
-		}
-		if tree.Lanes != 1 {
-			t.Fatalf("lanes = %d, want 1", tree.Lanes)
-		}
-		treeWinter := BuildLineageTree(FamilyOf("day", nodes), "winter")
-		if !reflect.DeepEqual(treeLinkStrings(treeWinter), []string{"day→night*", "night→winter*", "day→sunset@0"}) {
-			t.Fatalf("winter links = %v", treeLinkStrings(treeWinter))
+		order := OrderLineageFamily(FamilyOf("day", nodes))
+		if !reflect.DeepEqual(familyOrderIDs(order), []string{"day", "night", "winter", "sunset"}) {
+			t.Fatalf("order = %v", familyOrderIDs(order))
 		}
 	})
 
-	t.Run("multi-parent merge waits for all parents so all links go downward", func(t *testing.T) {
+	t.Run("multi-parent merge waits for all parents so every parent precedes child", func(t *testing.T) {
 		nodes := makeNodeMap(
 			makeFamilyNode("dog", 1, nil, 0),
 			makeFamilyNode("photo", 2, nil, 0),
 			makeFamilyNode("both", 3, []string{"dog", "photo"}, 0),
 		)
-		tree := BuildLineageTree(FamilyOf("both", nodes), "both")
-		if !reflect.DeepEqual(treeOrderIDs(tree), []string{"dog", "photo", "both"}) {
-			t.Fatalf("order = %v", treeOrderIDs(tree))
+		order := OrderLineageFamily(FamilyOf("both", nodes))
+		if !reflect.DeepEqual(familyOrderIDs(order), []string{"dog", "photo", "both"}) {
+			t.Fatalf("order = %v", familyOrderIDs(order))
 		}
-		if !reflect.DeepEqual(treeLinkStrings(tree), []string{"dog→both@0*", "photo→both*"}) {
-			t.Fatalf("links = %v", treeLinkStrings(tree))
+		pos := make(map[string]int, len(order))
+		for i, n := range order {
+			pos[n.ID] = i
 		}
-		for _, l := range tree.Links {
-			if l.From >= l.To {
-				t.Fatalf("link not downward: %+v", l)
+		for _, n := range order {
+			for _, p := range n.Parents {
+				if pos[p] >= pos[n.ID] {
+					t.Fatalf("parent %s (%d) must precede child %s (%d)", p, pos[p], n.ID, pos[n.ID])
+				}
 			}
 		}
 	})
 
-	t.Run("multiple versions allocate nested lanes by batch index", func(t *testing.T) {
+	t.Run("multiple versions order deterministically by batch index", func(t *testing.T) {
 		nodes := makeNodeMap(
 			makeFamilyNode("dog", 1, nil, 0),
 			makeFamilyNode("v1", 2, []string{"dog"}, 0),
@@ -244,19 +92,13 @@ func TestGalleryLineageTreeTopology(t *testing.T) {
 			makeFamilyNode("v3", 2, []string{"dog"}, 2),
 			makeFamilyNode("final", 5, []string{"v3"}, 0),
 		)
-		tree := BuildLineageTree(FamilyOf("dog", nodes), "final")
-		if !reflect.DeepEqual(treeOrderIDs(tree), []string{"dog", "v1", "v2", "v3", "final"}) {
-			t.Fatalf("order = %v", treeOrderIDs(tree))
-		}
-		if !reflect.DeepEqual(treeLinkStrings(tree), []string{"dog→v1", "dog→v2@0", "dog→v3@1*", "v3→final*"}) {
-			t.Fatalf("links = %v", treeLinkStrings(tree))
-		}
-		if tree.Lanes != 2 {
-			t.Fatalf("lanes = %d, want 2", tree.Lanes)
+		order := OrderLineageFamily(FamilyOf("dog", nodes))
+		if !reflect.DeepEqual(familyOrderIDs(order), []string{"dog", "v1", "v2", "v3", "final"}) {
+			t.Fatalf("order = %v", familyOrderIDs(order))
 		}
 	})
 
-	t.Run("non-overlapping bent links reuse lanes", func(t *testing.T) {
+	t.Run("nested branches preserve depth-first deterministic order", func(t *testing.T) {
 		nodes := makeNodeMap(
 			makeFamilyNode("a", 1, nil, 0),
 			makeFamilyNode("b", 2, []string{"a"}, 0),
@@ -265,15 +107,9 @@ func TestGalleryLineageTreeTopology(t *testing.T) {
 			makeFamilyNode("e", 5, []string{"d"}, 0),
 			makeFamilyNode("f", 6, []string{"d"}, 0),
 		)
-		tree := BuildLineageTree(FamilyOf("a", nodes), "f")
-		if !reflect.DeepEqual(treeOrderIDs(tree), []string{"a", "b", "c", "d", "e", "f"}) {
-			t.Fatalf("order = %v", treeOrderIDs(tree))
-		}
-		if !reflect.DeepEqual(treeLinkStrings(tree), []string{"a→b", "a→c@0*", "c→d*", "d→e", "d→f@0*"}) {
-			t.Fatalf("links = %v", treeLinkStrings(tree))
-		}
-		if tree.Lanes != 1 {
-			t.Fatalf("lanes = %d, want 1", tree.Lanes)
+		order := OrderLineageFamily(FamilyOf("a", nodes))
+		if !reflect.DeepEqual(familyOrderIDs(order), []string{"a", "b", "c", "d", "e", "f"}) {
+			t.Fatalf("order = %v", familyOrderIDs(order))
 		}
 	})
 
@@ -284,19 +120,57 @@ func TestGalleryLineageTreeTopology(t *testing.T) {
 			makeFamilyNode("tree", 3, nil, 0),
 		)
 		fam := FamilyOf("dog", nodes)
-		got := make([]string, len(fam))
-		for i, n := range fam {
-			got[i] = n.ID
-		}
+		got := familyOrderIDs(fam)
 		if !reflect.DeepEqual(got, []string{"dog", "hat"}) {
 			t.Fatalf("family = %v, want [dog hat]", got)
 		}
 		if len(FamilyOf("nothing", nodes)) != 0 {
 			t.Fatal("expected empty family for unknown id")
 		}
-		lone := BuildLineageTree([]FamilyNode{makeFamilyNode("hat", 2, []string{"missing"}, 0)}, "hat")
-		if !reflect.DeepEqual(treeOrderIDs(lone), []string{"hat"}) || len(lone.Links) != 0 {
-			t.Fatalf("unexpected lone tree: %+v", lone)
+		lone := OrderLineageFamily([]FamilyNode{makeFamilyNode("hat", 2, []string{"missing"}, 0)})
+		if !reflect.DeepEqual(familyOrderIDs(lone), []string{"hat"}) {
+			t.Fatalf("unexpected lone order: %+v", lone)
+		}
+	})
+
+	t.Run("clampFamilyWindow and buildLineageEdges preserve multi-parent order and in-window edges", func(t *testing.T) {
+		idx := IndexRecords([]Record{
+			{ID: "img-a", Kind: RecordKindDrawn, MediaPath: mediaHex("a"), CreatedAt: time.Unix(1, 0)},
+			{ID: "img-b", Kind: RecordKindDrawn, MediaPath: mediaHex("b"), CreatedAt: time.Unix(2, 0)},
+			{ID: "img-m", Kind: RecordKindGiven, MediaPath: mediaHex("m"), FromMedia: mediaHex("a"), CreatedAt: time.Unix(3, 0)},
+			{ID: "img-c", Kind: RecordKindDrawn, MediaPath: mediaHex("c"), SourceMedia: []string{mediaHex("m"), mediaHex("b")}, CreatedAt: time.Unix(4, 0)},
+			{ID: "img-d", Kind: RecordKindDrawn, MediaPath: mediaHex("d"), SourceMedia: []string{mediaHex("c")}, CreatedAt: time.Unix(5, 0)},
+		})
+		ordered := OrderLineageFamily(FamilyOf(mediaHex("c"), idx.Nodes))
+		wantFull := []string{mediaHex("a"), mediaHex("m"), mediaHex("b"), mediaHex("c"), mediaHex("d")}
+		if !reflect.DeepEqual(familyOrderIDs(ordered), wantFull) {
+			t.Fatalf("ordered = %v, want %v", familyOrderIDs(ordered), wantFull)
+		}
+
+		clamped := clampFamilyWindow(ordered, mediaHex("c"), 3)
+		wantWindow := []string{mediaHex("b"), mediaHex("c"), mediaHex("d")}
+		if !reflect.DeepEqual(familyOrderIDs(clamped), wantWindow) {
+			t.Fatalf("clamped = %v, want %v", familyOrderIDs(clamped), wantWindow)
+		}
+
+		included := make(map[string]string, len(clamped))
+		for _, n := range clamped {
+			included[n.ID] = galleryItemID(idx.ByMedia[n.ID].Record, n.ID)
+		}
+		edges := buildLineageEdges(clamped, included, idx)
+		if len(edges) != 2 ||
+			edges[0].ParentID != "img-b" || edges[0].ChildID != "img-c" || edges[0].Relation != "edit" ||
+			edges[1].ParentID != "img-c" || edges[1].ChildID != "img-d" || edges[1].Relation != "edit" {
+			t.Fatalf("unexpected clamped edges: %+v", edges)
+		}
+
+		fullIncluded := make(map[string]string, len(ordered))
+		for _, n := range ordered {
+			fullIncluded[n.ID] = galleryItemID(idx.ByMedia[n.ID].Record, n.ID)
+		}
+		fullEdges := buildLineageEdges(ordered, fullIncluded, idx)
+		if len(fullEdges) != 4 || fullEdges[0].ParentID != "img-a" || fullEdges[0].ChildID != "img-m" || fullEdges[0].Relation != "annotation" {
+			t.Fatalf("unexpected full edges: %+v", fullEdges)
 		}
 	})
 }

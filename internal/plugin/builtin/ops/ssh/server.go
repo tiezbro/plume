@@ -74,9 +74,9 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 
 	// 在未启动的新 Server 上注册已静态预校验的回调与 Schema，不会返回注册错误。
 	_ = srv.OnStarted(p.handleStarted)
-	_ = srv.Tool(ToolNameSessions, sshSessionsInputSchema, p.handleSessionsTool)
-	_ = srv.Tool(ToolNameConnect, sshConnectInputSchema, p.handleConnectTool)
-	_ = srv.Tool(ToolNameRun, sshRunInputSchema, p.handleRunTool)
+	mustRegisterTool(ToolNameSessions, srv.Tool(ToolNameSessions, sshSessionsInputSchema, p.handleSessionsTool))
+	mustRegisterTool(ToolNameConnect, srv.Tool(ToolNameConnect, sshConnectInputSchema, p.handleConnectTool))
+	mustRegisterTool(ToolNameRun, srv.Tool(ToolNameRun, sshRunInputSchema, p.handleRunTool))
 	_ = srv.OnIntercept(pluginapi.InterceptModelContext, pluginapi.PhaseBefore, p.handleModelContextIntercept)
 	_ = srv.OnUIMount(p.handleUIMount)
 	_ = srv.OnUIUnmount(p.handleUIUnmount)
@@ -85,6 +85,12 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	_ = srv.OnLocaleChanged(p.handleLocaleChanged)
 
 	return srv, manifest
+}
+
+func mustRegisterTool(name string, err error) {
+	if err != nil {
+		panic("ssh: register tool " + name + ": " + err.Error())
+	}
 }
 
 // ContractSpec 返回供宿主壳层零 pluginsdk 导入装配的内置契约插件清单与双向流运行器。

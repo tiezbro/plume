@@ -205,10 +205,10 @@ func newServerWithOptions(id pluginapi.Identity, legacySeed *Settings, opts ...s
 
 	// 以下注册项均使用静态有效标识符与预校验 Schema，在未启动的新 Server 上恒定成功。
 	_ = srv.OnStarted(svc.handleStarted)
-	_ = srv.Tool(ToolSpawnSession, spawnSessionSchema, svc.handleSpawnSession)
-	_ = srv.Tool(ToolHandOffToSession, handOffSchema, svc.handleHandOffToSession)
-	_ = srv.Tool(ToolDismissTask, dismissTaskSchema, svc.handleDismissTask)
-	_ = srv.Tool(ToolArchiveSession, archiveSessionSchema, svc.handleArchiveSession)
+	mustRegisterTool(ToolSpawnSession, srv.Tool(ToolSpawnSession, spawnSessionSchema, svc.handleSpawnSession))
+	mustRegisterTool(ToolHandOffToSession, srv.Tool(ToolHandOffToSession, handOffSchema, svc.handleHandOffToSession))
+	mustRegisterTool(ToolDismissTask, srv.Tool(ToolDismissTask, dismissTaskSchema, svc.handleDismissTask))
+	mustRegisterTool(ToolArchiveSession, srv.Tool(ToolArchiveSession, archiveSessionSchema, svc.handleArchiveSession))
 	_ = srv.OnCommandList(svc.handleCommandList)
 	_ = srv.OnCommand(CmdViewLinked, svc.handleViewLinkedCommand)
 	_ = srv.OnCommand(CmdOpenSession, svc.handleOpenLinkedCommand)
@@ -516,4 +516,10 @@ func mapSortedKeys(m map[string]bool) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func mustRegisterTool(name string, err error) {
+	if err != nil {
+		panic("spawnsession: register tool " + name + ": " + err.Error())
+	}
 }

@@ -24,7 +24,7 @@ const (
 	sshAuthKey      = "key"
 	sshAuthAgent    = "agent"
 
-	actionTestHost          = "test_host"
+	rpcMethodSSHTestHost    = "ssh.test_host"
 	actionImportLocalConfig = "import_local_config"
 	actionSFTPMkdir         = "sftp_mkdir"
 )
@@ -156,7 +156,7 @@ func (st *sidebarState) runHostFormTest(
 	testMsgSig.Set(m.SshHostTesting())
 	testingSig.Set(true)
 
-	payload, _ := json.Marshal(pluginapi.SSHTestHostRequest{
+	req := pluginapi.SSHTestHostRequest{
 		HostID:     strings.TrimSpace(editingID),
 		Address:    strings.TrimSpace(addr),
 		Port:       port,
@@ -166,12 +166,8 @@ func (st *sidebarState) runHostFormTest(
 		KeyPath:    strings.TrimSpace(keyPath),
 		Passphrase: passphrase,
 		ProxyJump:  strings.TrimSpace(proxyJump),
-	})
-	callRPC(st.view, pluginapi.TerminalSessionRPCAction, pluginapi.TerminalSessionActionRequest{
-		ActionID: actionTestHost,
-		HostID:   strings.TrimSpace(editingID),
-		Text:     string(payload),
-	}, func(raw json.RawMessage, rpcErr error) {
+	}
+	callRPC(st.view, rpcMethodSSHTestHost, req, func(raw json.RawMessage, rpcErr error) {
 		if st.disposed {
 			return
 		}
@@ -181,23 +177,19 @@ func (st *sidebarState) runHostFormTest(
 			testMsgSig.Set(rpcErr.Error())
 			return
 		}
-		var actResp pluginapi.TerminalSessionActionResponse
-		if !decodeJSON(raw, &actResp) {
-			return
-		}
 		var res pluginapi.SSHTestHostResponse
-		if decodeJSON([]byte(actResp.DraftText), &res) {
-			if res.OK {
-				testOKSig.Set(true)
-				testMsgSig.Set(peekSidebarMessages(st.ctx).SshHostTestSuccess(fmt.Sprintf("%d", res.LatencyMs)))
-				return
-			}
+		if !decodeJSON(raw, &res) {
 			testOKSig.Set(false)
-			testMsgSig.Set(firstNonEmpty(res.Message, actResp.Message))
+			testMsgSig.Set("")
 			return
 		}
-		testOKSig.Set(actResp.OK)
-		testMsgSig.Set(actResp.Message)
+		if res.OK {
+			testOKSig.Set(true)
+			testMsgSig.Set(peekSidebarMessages(st.ctx).SshHostTestSuccess(fmt.Sprintf("%d", res.LatencyMs)))
+			return
+		}
+		testOKSig.Set(false)
+		testMsgSig.Set(res.Message)
 	})
 }
 

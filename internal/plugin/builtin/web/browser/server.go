@@ -116,12 +116,12 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 
 	// 以下注册均在未启动的新 Server 上绑定已静态预校验的 Schema 与非空回调，不会返回注册错误。
 	_ = srv.OnStarted(p.handleStarted)
-	_ = srv.Tool(ToolOpen, openToolInputSchema, p.handleOpenTool)
-	_ = srv.Tool(ToolRead, readToolInputSchema, p.handleReadTool)
-	_ = srv.Tool(ToolAct, actToolInputSchema, p.handleActTool)
-	_ = srv.Tool(ToolTabs, tabsToolInputSchema, p.handleTabsTool)
-	_ = srv.Tool(ToolViewport, viewportToolInputSchema, p.handleViewportTool)
-	_ = srv.Tool(ToolScreenshot, screenshotToolInputSchema, p.handleScreenshotTool)
+	mustRegisterTool(ToolOpen, srv.Tool(ToolOpen, openToolInputSchema, p.handleOpenTool))
+	mustRegisterTool(ToolRead, srv.Tool(ToolRead, readToolInputSchema, p.handleReadTool))
+	mustRegisterTool(ToolAct, srv.Tool(ToolAct, actToolInputSchema, p.handleActTool))
+	mustRegisterTool(ToolTabs, srv.Tool(ToolTabs, tabsToolInputSchema, p.handleTabsTool))
+	mustRegisterTool(ToolViewport, srv.Tool(ToolViewport, viewportToolInputSchema, p.handleViewportTool))
+	mustRegisterTool(ToolScreenshot, srv.Tool(ToolScreenshot, screenshotToolInputSchema, p.handleScreenshotTool))
 	_ = srv.OnCommandList(p.handleCommandList)
 	_ = srv.OnCommand(cmdOpenName, p.handleOpenCommand)
 	_ = srv.OnCommand(cmdNewTabName, p.handleNewTabCommand)
@@ -590,5 +590,11 @@ func (p *browserPlugin) notifyClearedApprovals(
 			"expired":    true,
 			"refresh":    refresh && i == len(removed)-1,
 		})
+	}
+}
+
+func mustRegisterTool(name string, err error) {
+	if err != nil {
+		panic("browser: register tool " + name + ": " + err.Error())
 	}
 }

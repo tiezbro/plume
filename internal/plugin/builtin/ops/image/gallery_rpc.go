@@ -147,8 +147,7 @@ func (s *imageService) handleGalleryDetail(
 	targetItem := buildGalleryItem(entry, mediaKey, idx, childrenByMedia, txt)
 
 	famNodes := FamilyOf(mediaKey, idx.Nodes)
-	tree := BuildLineageTree(famNodes, mediaKey)
-	orderedNodes := clampFamilyWindow(tree.Order, mediaKey, pluginapi.MaxViewListLimit)
+	orderedNodes := clampFamilyWindow(OrderLineageFamily(famNodes), mediaKey, pluginapi.MaxViewListLimit)
 
 	includedIDs := make(map[string]string, len(orderedNodes))
 	familyItems := make([]pluginapi.MediaGalleryItem, 0, len(orderedNodes))

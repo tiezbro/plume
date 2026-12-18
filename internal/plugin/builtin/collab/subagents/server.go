@@ -165,9 +165,9 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 
 	// 以下全部使用静态合法标识与非空处理器，在未启动的新 Server 上恒定成功。
 	_ = srv.OnStarted(svc.handleStarted)
-	_ = srv.Tool(ToolTask, taskToolSchema, svc.handleTaskTool)
-	_ = srv.Tool(ToolStopSubagent, stopSubagentToolSchema, svc.handleStopSubagentTool)
-	_ = srv.Tool(ToolYield, yieldToolSchema, svc.handleYieldTool)
+	mustRegisterTool(ToolTask, srv.Tool(ToolTask, taskToolSchema, svc.handleTaskTool))
+	mustRegisterTool(ToolStopSubagent, srv.Tool(ToolStopSubagent, stopSubagentToolSchema, svc.handleStopSubagentTool))
+	mustRegisterTool(ToolYield, srv.Tool(ToolYield, yieldToolSchema, svc.handleYieldTool))
 	_ = srv.OnCommandList(svc.handleCommandList)
 	_ = srv.OnCommand(CommandTogglePanel, svc.handleTogglePanelCommand)
 	_ = srv.OnCommand(CommandStopAll, svc.handleStopAllCommand)
@@ -633,4 +633,10 @@ func (s *subagentsService) handleLocaleChanged(ctx context.Context, locale strin
 	s.refreshAllToolCards(ctx, targetHost)
 	s.refreshEnvironmentSections(ctx, targetHost, "")
 	return nil
+}
+
+func mustRegisterTool(name string, err error) {
+	if err != nil {
+		panic("subagents: register tool " + name + ": " + err.Error())
+	}
 }

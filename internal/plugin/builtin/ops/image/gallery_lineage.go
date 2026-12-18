@@ -1,4 +1,4 @@
-// gallery_lineage.go 实现画廊作品衍生谱系家族提取（FamilyOf）与单列拓扑连线排布（BuildLineageTree）。
+// gallery_lineage.go 实现画廊作品衍生谱系家族提取（FamilyOf）与深度优先拓扑排序（OrderLineageFamily）。
 package image
 
 import (
@@ -13,22 +13,6 @@ type FamilyNode struct {
 	At      time.Time
 	Index   int
 	Parents []string
-}
-
-// TreeLink 描述谱系单列排布中从父行指向子行的向下连线。
-// Lane == -1 表示相邻两行直接竖线连接；Lane >= 0 表示左侧折线槽道号（从列向外 0, 1, ...）。
-type TreeLink struct {
-	From   int
-	To     int
-	Lane   int
-	OnPath bool
-}
-
-// LineageTree 描述单个作品家族排布后的节点顺序、所有连线及所需左侧槽道总数。
-type LineageTree struct {
-	Order []FamilyNode
-	Links []TreeLink
-	Lanes int
 }
 
 func compareFamilyNode(a, b FamilyNode) int {
@@ -98,9 +82,9 @@ func FamilyOf(id string, nodes map[string]FamilyNode) []FamilyNode {
 	return family
 }
 
-// BuildLineageTree 按深度优先拓扑顺序排布单个家族（多父合流等待全部父节点出现以确保所有连线向下），
-// 标记当前节点的祖先路径并贪心分配互不重叠的左侧槽道。
-func BuildLineageTree(family []FamilyNode, current string) LineageTree {
+// OrderLineageFamily 按深度优先拓扑顺序排列单个家族节点（多父合流等待全部父节点出现），
+// 为详情 RPC 的家族窗口截取与有向边构建提供确定性节点顺序。
+func OrderLineageFamily(family []FamilyNode) []FamilyNode {
 	members := make(map[string]FamilyNode, len(family))
 	for _, node := range family {
 		members[node.ID] = cloneFamilyNode(node)
@@ -189,86 +173,5 @@ func BuildLineageTree(family []FamilyNode, current string) LineageTree {
 	for _, node := range sortedFamily {
 		visit(node)
 	}
-
-	row := make(map[string]int, len(order))
-	for i, node := range order {
-		row[node.ID] = i
-	}
-	path := make(map[string]bool)
-	climb := []string{current}
-	for len(climb) > 0 {
-		id := climb[len(climb)-1]
-		climb = climb[:len(climb)-1]
-		if path[id] {
-			continue
-		}
-		node, ok := members[id]
-		if !ok {
-			continue
-		}
-		path[id] = true
-		climb = append(climb, parentsOf(node)...)
-	}
-
-	links := make([]TreeLink, 0)
-	for _, node := range order {
-		for _, p := range parentsOf(node) {
-			from, to := row[p], row[node.ID]
-			if from > to {
-				from, to = to, from
-			}
-			links = append(links, TreeLink{
-				From:   from,
-				To:     to,
-				Lane:   -1,
-				OnPath: path[p] && path[node.ID],
-			})
-		}
-	}
-
-	// 非相邻连线按区间端点闭区间判冲突，贪心分配最近空槽以保证折线不重叠也不共用端点折臂。
-	type span struct{ from, to int }
-	var taken [][]span
-	bentIdx := make([]int, 0, len(links))
-	for i, link := range links {
-		if link.To != link.From+1 {
-			bentIdx = append(bentIdx, i)
-		}
-	}
-	sort.Slice(bentIdx, func(i, j int) bool {
-		a, b := links[bentIdx[i]], links[bentIdx[j]]
-		if a.From != b.From {
-			return a.From < b.From
-		}
-		return a.To < b.To
-	})
-	for _, idx := range bentIdx {
-		link := links[idx]
-		lane := -1
-		for l, spans := range taken {
-			free := true
-			for _, sp := range spans {
-				if !(sp.to < link.From || sp.from > link.To) {
-					free = false
-					break
-				}
-			}
-			if free {
-				lane = l
-				break
-			}
-		}
-		if lane == -1 {
-			lane = len(taken)
-			taken = append(taken, nil)
-		}
-		taken[lane] = append(taken[lane], span{from: link.From, to: link.To})
-		links[idx].Lane = lane
-	}
-
-	return LineageTree{
-		Order: order,
-		Links: links,
-		Lanes: len(taken),
-	}
+	return order
 }

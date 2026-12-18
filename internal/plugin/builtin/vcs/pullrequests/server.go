@@ -56,7 +56,9 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 
 	// 以下注册在未启动的新 Server 上仅校验静态非空回调与预校验 Schema，恒定成功。
 	_ = srv.OnStarted(ps.handleStarted)
-	_ = srv.Tool(ToolReadPullRequest, readPRInputSchema, ps.handleReadPRTool)
+	if err := srv.Tool(ToolReadPullRequest, readPRInputSchema, ps.handleReadPRTool); err != nil {
+		panic("pullrequests: register tool " + ToolReadPullRequest + ": " + err.Error())
+	}
 	_ = srv.OnUIMount(ps.handleUIMount)
 	_ = srv.OnUIUnmount(ps.handleUIUnmount)
 	_ = srv.OnUIAction(ps.handleUIAction)

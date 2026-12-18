@@ -1,11 +1,12 @@
-// rpc_hosts.go 处理本机 ~/.ssh/config 发现导入、主机测试连接与 SFTP 新建目录等扩展视图动作。
+// rpc_hosts.go 实现私有 ssh.test_host ui.rpc 处理器，以及本机 ~/.ssh/config 导入与 SFTP 新建目录等扩展视图动作。
 package ssh
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
+	"io"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -13,9 +14,9 @@ import (
 )
 
 const (
-	viewActionListLocalConfig   = "list_local_config"
+	rpcMethodSSHTestHost = "ssh.test_host"
+
 	viewActionImportLocalConfig = "import_local_config"
-	viewActionTestHost          = "test_host"
 	viewActionSFTPMkdir         = "sftp_mkdir"
 )
 
@@ -25,19 +26,8 @@ func (p *sshPlugin) handleExtraViewAction(
 	host *pluginsdk.Host,
 ) (pluginapi.TerminalSessionActionResponse, error) {
 	switch strings.TrimSpace(req.ActionID) {
-	case viewActionListLocalConfig:
-		resp, err := host.SSH().ListLocalConfig(ctx)
-		if err != nil {
-			return pluginapi.TerminalSessionActionResponse{}, err
-		}
-		raw, _ := json.Marshal(resp)
-		return pluginapi.TerminalSessionActionResponse{OK: true, DraftText: string(raw)}, nil
-
 	case viewActionImportLocalConfig:
 		return p.handleImportLocalConfigAction(ctx, req, host)
-
-	case viewActionTestHost:
-		return p.handleTestHostAction(ctx, req, host)
 
 	case viewActionSFTPMkdir:
 		connID := strings.TrimSpace(req.ConnectionID)
@@ -151,35 +141,45 @@ func (p *sshPlugin) handleImportLocalConfigAction(
 	return pluginapi.TerminalSessionActionResponse{OK: true, Message: msg, Refresh: impResp.Imported > 0}, nil
 }
 
-func (p *sshPlugin) handleTestHostAction(
+// handleTestHostRPC 严格解码 ssh.test_host 参数并经 CapSSH 测试主机连通性，直接返回强类型 SSHTestHostResponse。
+func (p *sshPlugin) handleTestHostRPC(
 	ctx context.Context,
-	req pluginapi.TerminalSessionActionRequest,
+	req pluginapi.UIRPCRequest,
 	host *pluginsdk.Host,
-) (pluginapi.TerminalSessionActionResponse, error) {
-	testReq := pluginapi.SSHTestHostRequest{HostID: strings.TrimSpace(req.HostID)}
-	if strings.TrimSpace(req.Text) != "" {
-		_ = json.Unmarshal([]byte(req.Text), &testReq)
-		if testReq.HostID == "" {
-			testReq.HostID = strings.TrimSpace(req.HostID)
-		}
-	} else if req.Params != nil {
-		testReq.Address = strings.TrimSpace(req.Params["address"])
-		if port, err := strconv.Atoi(strings.TrimSpace(req.Params["port"])); err == nil {
-			testReq.Port = port
-		}
-		testReq.User = strings.TrimSpace(req.Params["user"])
-		testReq.AuthType = strings.TrimSpace(req.Params["authType"])
-		testReq.KeyPath = strings.TrimSpace(req.Params["keyPath"])
-		testReq.ProxyJump = strings.TrimSpace(req.Params["proxyJump"])
+) (pluginapi.UIRPCResponse, error) {
+	if host == nil {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
+
+	trimmed := bytes.TrimSpace(req.Args)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid ssh.test_host args: empty payload")
+	}
+
+	var testReq pluginapi.SSHTestHostRequest
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&testReq); err != nil {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid ssh.test_host args: "+err.Error())
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid ssh.test_host args: trailing data")
+	}
+
+	testReq.HostID = strings.TrimSpace(testReq.HostID)
+	testReq.Address = strings.TrimSpace(testReq.Address)
+	testReq.User = strings.TrimSpace(testReq.User)
+	testReq.AuthType = strings.TrimSpace(testReq.AuthType)
+	testReq.KeyPath = strings.TrimSpace(testReq.KeyPath)
+	testReq.ProxyJump = strings.TrimSpace(testReq.ProxyJump)
+
 	res, err := host.SSH().TestHost(ctx, testReq)
 	if err != nil {
-		return pluginapi.TerminalSessionActionResponse{}, err
+		return pluginapi.UIRPCResponse{}, err
 	}
-	raw, _ := json.Marshal(res)
-	return pluginapi.TerminalSessionActionResponse{
-		OK:        res.OK,
-		Message:   res.Message,
-		DraftText: string(raw),
-	}, nil
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	return pluginapi.UIRPCResponse{Result: raw}, nil
 }

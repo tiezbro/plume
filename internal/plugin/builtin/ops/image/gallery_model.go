@@ -35,7 +35,7 @@ type GalleryIndex struct {
 	Drawn []GalleryEntry
 	// ByMedia 按规范媒体键索引所有生成图与参考输入图（同媒体键 drawn 覆盖 given）。
 	ByMedia map[string]GalleryEntry
-	// Nodes 按规范媒体键索引谱系节点，供 FamilyOf 与 BuildLineageTree 使用。
+	// Nodes 按规范媒体键索引谱系节点，供 FamilyOf 与 OrderLineageFamily 使用。
 	Nodes map[string]FamilyNode
 	// FamilySizes 缓存每个媒体所属连通谱系家族的节点数。
 	FamilySizes map[string]int

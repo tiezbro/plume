@@ -70,7 +70,9 @@ func newServerAndService(id pluginapi.Identity, legacySeed ...Record) (*pluginsd
 
 	// 以下注册在未启动的新 Server 上仅校验静态非空回调与预校验 Schema，恒定成功。
 	_ = srv.OnStarted(svc.handleStarted)
-	_ = srv.Tool(ToolName, imageGenerateInputSchema, svc.handleGenerateTool)
+	if err := srv.Tool(ToolName, imageGenerateInputSchema, svc.handleGenerateTool); err != nil {
+		panic("image: register tool " + ToolName + ": " + err.Error())
+	}
 	_ = srv.OnHook(string(pluginapi.EventSessionDeleted), svc.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventSessionArchived), svc.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventTurnFinished), svc.handleHookEvent)

@@ -473,3 +473,27 @@ func TestBrowserSettingsSurfaceMountUnmountAndSyncFailurePropagation(t *testing.
 		}
 	}
 }
+
+func TestBrowserBookmarksCorruptStoreBlocksOverwrite(t *testing.T) {
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv,
+		plugintest.WithCapabilities(allBrowserCapabilities()...),
+		plugintest.WithStore(map[string]any{
+			bookmarksKVKey: map[string]any{"corrupt": true},
+		}),
+	)
+
+	_, err := callBrowserBookmarksRPC(t, h, SettingsSlotID, browserBookmarksRequest{Op: "list"})
+	assertAPIErrorCode(t, err, pluginapi.CodeInvalidResult, "corrupt bookmarks list")
+
+	_, err = callBrowserBookmarksRPC(t, h, SettingsSlotID, browserBookmarksRequest{
+		Op:       "add",
+		Bookmark: &browserBookmark{Title: "Go", URL: "https://go.dev"},
+	})
+	assertAPIErrorCode(t, err, pluginapi.CodeInvalidResult, "corrupt bookmarks add blocked")
+
+	raw, ok := h.StoreValue(bookmarksKVKey)
+	if !ok || !strings.Contains(string(raw), `"corrupt":true`) {
+		t.Fatalf("corrupt bookmarks store must not be overwritten: ok=%v raw=%q", ok, string(raw))
+	}
+}
