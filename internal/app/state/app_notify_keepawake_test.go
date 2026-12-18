@@ -35,7 +35,6 @@ func TestSyncKeepAwakeRespectsPolicyAndBackgroundScripts(t *testing.T) {
 	var calls []call
 	a := &App{
 		Prefs: Preferences{
-			KeepAwake:       BoolPtr(true),
 			KeepAwakePolicy: stateprefs.KeepAwakePolicySystem,
 		},
 		AgentRuntime: AgentRuntimeState{

@@ -101,8 +101,6 @@ type Preferences struct {
 	RetryPolicy *llm.RetryPolicy `json:"retryPolicy,omitempty"`
 	// SystemNotifications 控制后台会话跑完或出错时是否发系统通知，默认开。
 	SystemNotifications *bool `json:"systemNotifications,omitempty"`
-	// KeepAwake 控制有会话在跑时是否阻止系统休眠，默认开。
-	KeepAwake *bool `json:"keepAwake,omitempty"`
 	// KeepAwakePolicy 控制防休眠策略档位："off"（关闭）、"system"（默认，仅防系统休眠）、"display"（防系统休眠并保持亮屏）。
 	KeepAwakePolicy string `json:"keepAwakePolicy,omitempty"`
 
@@ -264,23 +262,19 @@ const (
 	KeepAwakePolicyDisplay = "display"
 )
 
-// ResolvedKeepAwakePolicy 返回归一化后的防休眠策略档位，向后兼容旧版 KeepAwake 布尔偏好。
+// ResolvedKeepAwakePolicy 返回归一化后的防休眠策略档位（缺省或非法值回退为 system）。
 func (p Preferences) ResolvedKeepAwakePolicy() string {
 	switch strings.ToLower(strings.TrimSpace(p.KeepAwakePolicy)) {
 	case KeepAwakePolicyOff:
 		return KeepAwakePolicyOff
 	case KeepAwakePolicyDisplay:
 		return KeepAwakePolicyDisplay
-	case KeepAwakePolicySystem:
-		return KeepAwakePolicySystem
 	default:
-		if p.KeepAwake != nil && !*p.KeepAwake {
-			return KeepAwakePolicyOff
-		}
 		return KeepAwakePolicySystem
 	}
 }
 
+// KeepAwakeEnabled 返回当前防休眠策略是否处于启用状态。
 func (p Preferences) KeepAwakeEnabled() bool {
 	return p.ResolvedKeepAwakePolicy() != KeepAwakePolicyOff
 }

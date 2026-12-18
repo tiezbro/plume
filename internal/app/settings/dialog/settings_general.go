@@ -104,7 +104,6 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 		)
 		a.buildBoolSettingRowIcon(icons.Sun, "set-keepawake", m.SettingsKeepAwakeTitle(), m.SettingsKeepAwakeDetail(),
 			ss.KeepAwake, func(on bool) {
-				a.app.Prefs.KeepAwake = state.BoolPtr(on)
 				if !on {
 					a.app.Prefs.KeepAwakePolicy = state.KeepAwakePolicyOff
 				} else if a.app.Prefs.KeepAwakePolicy == "" || a.app.Prefs.KeepAwakePolicy == state.KeepAwakePolicyOff {
@@ -166,7 +165,6 @@ func (a *view) buildBoolSettingRowIcon(icon *ui.SVG, key, title, detail string, 
 func (a *view) buildKeepAwakePolicyRow(m locales.Messages) {
 	settingsRev := a.app.Signals.Signal(kit.DomainSettings)
 	applyPolicy := func(policy string) {
-		a.app.Prefs.KeepAwake = state.BoolPtr(policy != state.KeepAwakePolicyOff)
 		a.app.Prefs.KeepAwakePolicy = policy
 		a.app.SavePreferences()
 		a.app.SyncKeepAwake()
