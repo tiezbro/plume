@@ -1,11 +1,9 @@
 name: CI
 
+# Ordinary pushes and pull requests do not run CI. A release tag runs
+# release.yml. This manual entry is for an explicit check only.
 on:
-  pull_request:
-  push:
-    tags-ignore:
-      - 'v*'
-      - 'pkg/v*'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
