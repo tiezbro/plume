@@ -154,13 +154,7 @@ func (a *view) startFilesWatchers(st *TabState) {
 				}
 				debounce = time.AfterFunc(250*time.Millisecond, func() {
 					update(func() {
-						if st.WatchGen != gen {
-							return
-						}
-						a.refreshFilesPanel(st)
-						if cwd := a.app.CurrentSessionCWD(); cwd != "" && a.host.RefreshGitStatusFor != nil {
-							a.host.RefreshGitStatusFor(cwd, true)
-						}
+						a.onWatchedDirChanged(st, gen, rootDir)
 					})
 				})
 			}
@@ -184,6 +178,24 @@ func (a *view) startFilesWatchers(st *TabState) {
 				}
 			}
 		}()
+	}
+}
+
+func (a *view) onWatchedDirChanged(st *TabState, gen int, rootDir string) {
+	if st == nil || st.WatchGen != gen {
+		return
+	}
+	a.refreshFilesPanel(st)
+	if a.host.RefreshGitStatusFor == nil {
+		return
+	}
+	// 因为文件面板可能独立于当前激活会话绑定其他项目目录，所以只刷新被监听目录而非 CurrentSessionCWD。
+	targetDir := strings.TrimSpace(rootDir)
+	if targetDir == "" {
+		targetDir = strings.TrimSpace(st.RootPath)
+	}
+	if targetDir != "" {
+		a.host.RefreshGitStatusFor(targetDir, true)
 	}
 }
 

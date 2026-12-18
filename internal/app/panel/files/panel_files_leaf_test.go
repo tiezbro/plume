@@ -3,6 +3,7 @@ package files
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -397,5 +398,104 @@ func TestFilesLeafStaleInflightCallbacksDroppedAfterHideAndDispose(t *testing.T)
 	}
 	if st2.Searching || len(st2.SearchHits) != 1 || st2.SearchHits[0].Path != topFile {
 		t.Fatalf("正常搜索应返回 top.go 命中：searching=%v hits=%+v", st2.Searching, st2.SearchHits)
+	}
+}
+
+func TestFilesWatcherRefreshesBoundDirNotCurrentSessionCWD(t *testing.T) {
+	boundDir := t.TempDir()
+	extraDir := t.TempDir()
+	otherSessionDir := t.TempDir()
+
+	uiQueue := make(chan func(), 64)
+	a := &state.App{
+		RT: state.NewRuntime(state.RuntimeOptions{Dispatch: func(fn func()) {
+			select {
+			case uiQueue <- fn:
+			default:
+			}
+		}}),
+		CurrentID: "sess-other",
+		Sessions: []session.Summary{
+			{ID: "sess-bound", CWD: boundDir, ProjectID: "proj-bound"},
+			{ID: "sess-other", CWD: otherSessionDir},
+		},
+		Projects: []project.Project{
+			{ID: "proj-bound", Name: "Bound", Path: boundDir, Folders: []string{boundDir, extraDir}},
+		},
+	}
+	t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
+
+	type gitRefreshCall struct {
+		cwd   string
+		force bool
+	}
+	var calls []gitRefreshCall
+	h := &Host{
+		RefreshGitStatusFor: func(cwd string, force bool) {
+			calls = append(calls, gitRefreshCall{cwd: cwd, force: force})
+		},
+	}
+	leaf := NewLeaf(a, h)
+	ref := statewf.PanelTabRef{
+		ID:    31,
+		Kind:  "files",
+		Owner: statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-bound"},
+	}
+	if err := leaf.Restore(ref, statewf.PanelRestoreVersionV1, nil); err != nil {
+		t.Fatalf("Restore 失败：%v", err)
+	}
+	defer leaf.Dispose(31)
+
+	st := h.tab(31)
+	if st == nil || st.RootPath != filepath.Clean(boundDir) {
+		t.Fatalf("面板应绑定到 boundDir=%q，got=%+v", boundDir, st)
+	}
+	if a.CurrentSessionCWD() != otherSessionDir {
+		t.Fatalf("当前会话应指向 otherSessionDir=%q，got=%q", otherSessionDir, a.CurrentSessionCWD())
+	}
+
+	// 1. 真实文件监听路径：startFilesWatchers 在后台 goroutine 注册 WatchFiles，
+	//    写入周期（400ms）须大于 250ms 防抖窗口，确保事件能稳定越过防抖并回调主线程。
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.After(5 * time.Second)
+	for seq := 0; len(calls) == 0; {
+		select {
+		case fn := <-uiQueue:
+			fn()
+		case <-ticker.C:
+			seq++
+			if err := os.WriteFile(filepath.Join(boundDir, "changed.txt"), []byte(fmt.Sprintf("v%d\n", seq)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		case <-deadline:
+			t.Fatalf("等待 boundDir 文件监听触发 RefreshGitStatusFor 超时")
+		}
+	}
+	cleanBound := filepath.Clean(boundDir)
+	cleanOther := filepath.Clean(otherSessionDir)
+	for _, call := range calls {
+		if filepath.Clean(call.cwd) == cleanOther {
+			t.Fatalf("文件监听回调误刷新了当前会话目录 otherSessionDir：%v", calls)
+		}
+		if filepath.Clean(call.cwd) != cleanBound || !call.force {
+			t.Fatalf("文件监听回调刷新参数不符：got=%+v want=(%q, true)", call, cleanBound)
+		}
+	}
+
+	// 2. 边界回归：额外监听目录、空 rootDir 回退 st.RootPath 以及过期 WatchGen 均不得读取 CurrentSessionCWD。
+	v := newView(a, h)
+	calls = nil
+	v.onWatchedDirChanged(st, st.WatchGen, extraDir)
+	v.onWatchedDirChanged(st, st.WatchGen, "")
+	v.onWatchedDirChanged(st, st.WatchGen-1, extraDir)
+	if len(calls) != 2 {
+		t.Fatalf("期望 2 次有效刷新（extraDir 与 st.RootPath 回退），实际=%+v", calls)
+	}
+	if filepath.Clean(calls[0].cwd) != filepath.Clean(extraDir) || !calls[0].force {
+		t.Fatalf("额外目录监听应刷新 extraDir：got=%+v want=%q", calls[0], filepath.Clean(extraDir))
+	}
+	if filepath.Clean(calls[1].cwd) != cleanBound || !calls[1].force {
+		t.Fatalf("空 rootDir 应回退刷新 st.RootPath：got=%+v want=%q", calls[1], cleanBound)
 	}
 }
