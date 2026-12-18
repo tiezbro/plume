@@ -1179,10 +1179,10 @@ func TestApplyWebSurfaceActionEffects(t *testing.T) {
 	h.settle()
 
 	var openedURL string
-	h.app.OpenExternalURL = func(raw string) error {
+	h.app.actions.SetOpenExternal(func(raw string) error {
 		openedURL = raw
 		return nil
-	}
+	})
 
 	// 1. DraftText 回填 + OpenURL 受控外链打开 + open_settings 跳转浏览器设置。
 	h.app.web.ApplyWebSurfaceActionEffects(s1.ID, "browser", "open_settings", pluginapi.WebSurfaceActionResponse{

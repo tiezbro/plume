@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/chat/transcript/cards"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
@@ -21,37 +20,11 @@ type view struct {
 	host *Host
 }
 
-func effectiveCardsHost(host *Host) *cards.Host {
-	host = host.orEmpty()
-	p := host.PluginSlotsHost
-	hasPluginCards := p.MatchToolCard != nil || p.BuildToolCard != nil || p.MatchDeliveryRow != nil || p.BuildDeliveryRow != nil
-	if !hasPluginCards {
-		return host.Cards
-	}
-	var merged cards.Host
-	if host.Cards != nil {
-		merged = *host.Cards
-	}
-	if merged.MatchToolCard == nil {
-		merged.MatchToolCard = p.MatchToolCard
-	}
-	if merged.BuildToolCard == nil {
-		merged.BuildToolCard = p.BuildToolCard
-	}
-	if merged.MatchDeliveryRow == nil {
-		merged.MatchDeliveryRow = p.MatchDeliveryRow
-	}
-	if merged.BuildDeliveryRow == nil {
-		merged.BuildDeliveryRow = p.BuildDeliveryRow
-	}
-	return &merged
-}
-
 func (a *view) matchToolCard(req stateplugins.ToolCardReq) bool {
 	if a == nil {
 		return false
 	}
-	if ch := effectiveCardsHost(a.host); ch != nil && ch.MatchToolCard != nil {
+	if ch := a.host.Cards; ch != nil && ch.MatchToolCard != nil {
 		return ch.MatchToolCard(req)
 	}
 	return false

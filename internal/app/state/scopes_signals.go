@@ -65,7 +65,7 @@ func (w *WindowScope) CloseTransientPopovers() {
 		hadOther = hadOther ||
 			menuOwned || a.Workspace.ProjectMenu != nil ||
 			a.SessionList.ProjectSortMenuOpen || pickerOwned || branchOwned ||
-			a.SessionList.Shortcuts.HasOverlay() || a.Host.Upd.HeaderPopoverOpen ||
+			a.SessionList.Shortcuts.HasOverlay() || a.HostRuntime.Upd.HeaderPopoverOpen ||
 			(a.Host.IsPluginFooterPopoverOpen != nil && a.Host.IsPluginFooterPopoverOpen()) ||
 			(a.Host.IsPanelAddMenuOpen != nil && a.Host.IsPanelAddMenuOpen()) || a.Composer.QuotePreviewID != "" || a.Composer.Ac.Open
 		a.DismissSidebarHoverCard()
@@ -80,8 +80,8 @@ func (w *WindowScope) CloseTransientPopovers() {
 			a.Workspace.BranchMenuOpen, a.Workspace.BranchMenuWindowID = false, ""
 		}
 		a.SessionList.Shortcuts.CloseTransient()
-		if a.Host.Upd.HeaderPopoverOpen {
-			a.Host.Upd.HeaderPopoverOpen, a.Host.Upd.HeaderPopoverClosedAt = false, time.Now()
+		if a.HostRuntime.Upd.HeaderPopoverOpen {
+			a.HostRuntime.Upd.HeaderPopoverOpen, a.HostRuntime.Upd.HeaderPopoverClosedAt = false, time.Now()
 		}
 		if a.Host.ClosePanelAddMenu != nil {
 			a.Host.ClosePanelAddMenu()

@@ -99,7 +99,6 @@ func bindVar1[A any](s *state.App, fn func(*state.App, ...A)) func(...A) {
 func (a *app) wireHosts() {
 	s := &a.App
 	a.wirePluginOpsHosts()
-	s.Host.OpenURL = a.actions.OpenURL
 	s.Host.PushPanelWindowToast = func(t ui.Toast) bool {
 		return deskwin.PushToastToFocusedPanelWindow(s, &a.desktop.windows, t)
 	}
@@ -118,7 +117,6 @@ func (a *app) wireHosts() {
 	a.turns.BindSessionSync()
 	a.wireSessionControllerCallbacks()
 	s.Host.OnSessionChanged = a.onActiveSessionChanged
-	s.Host.ReloadSessions = a.sessions.ReloadSessions
 	a.wireDesktopHosts()
 	a.wireChatHosts()
 	a.wireRuntimeHosts()
@@ -251,7 +249,8 @@ func (a *app) buildTurnHost() turnhost.Host {
 			OpenPlanPanel: func(sid, reqID, title, filePath, md string) {
 				turnhost.OpenPlanPanel(s, a.panelCtrl, &a.panels.plan, sid, reqID, title, filePath, md)
 			},
-			OpenSession: a.sessions.OpenSession,
+			OpenSession:    a.sessions.OpenSession,
+			ReloadSessions: a.sessions.ReloadSessions,
 		},
 		TurnOps: turnhost.TurnOps{
 			CreateTurnModel:               bind1R(s, setproviders.CreateTurnModel),
@@ -264,6 +263,7 @@ func (a *app) buildTurnHost() turnhost.Host {
 			StopSteward:                   a.steward.Stop,
 		},
 		WorkspaceOps: turnhost.WorkspaceOps{
+			OpenURL:                 a.actions.OpenURL,
 			SyncOpenPanelsWorkspace: a.sidebar.projects.SyncOpenPanelsWorkspace,
 			SyncPopoutPanelsForCWD:  a.sessions.SyncPopoutPanelsForCWD,
 			SetDeliveryReviewUndoing: func(sid, turnKey string, undoing bool) {
@@ -359,6 +359,7 @@ func (a *app) wireDesktopHosts() {
 		},
 	}
 	a.desktop.updater = deskupdater.Host{
+		OpenURL:              a.actions.OpenURL,
 		ResolvedThemePalette: bind0HR(s, &a.appearanceHost, appearancehost.ResolvedThemePalette),
 	}
 	a.desktop.bridge = a.buildDesktopBridgeHost()
@@ -496,7 +497,7 @@ func (a *app) buildDesktopOverlaysHost() deskoverlays.Host {
 			OpenScriptsSettings:        bind1(s, setdialog.OpenScriptsSettings),
 			PopulateEnvironmentGitHost: bind2H(s, &a.panels.git, panelgit.PopulateEnvironmentGitHost),
 			RevealProjectScript:        bind2(s, turnhost.RevealProjectScript),
-			RunProjectScript:           bind4(s, turnhost.RunProjectScript),
+			RunProjectScript:           bind4H(s, &a.turnHost, turnhost.RunProjectScript),
 			StopProjectScript:          bind2(s, turnhost.StopProjectScript),
 			TriggerEndpointDiscovery:   bind1(s, panelframe.TriggerEndpointDiscoveryForSession),
 		},

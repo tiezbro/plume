@@ -133,19 +133,6 @@ type TranscriptStatusGroup struct {
 	TaskIDs  []string
 }
 
-// TranscriptStatusReq 描述主会话对话流上下文中渲染原生状态胶囊（如子智能体状态卡）时的纯值上下文。
-type TranscriptStatusReq struct {
-	PaneID      string
-	SessionID   string
-	CWD         string
-	Width       float32
-	IsChild     bool
-	RoundIdx    int             // 所属对话回合索引（-1 表示未分组会话尾区）
-	GroupKey    string          // 稳定回合分组后缀（用于派生独立 islandKey / openSig / scrollState）
-	TaskIDs     []string        // 静态任务子集过滤（向后兼容单测或非流式场景）
-	ReadTaskIDs func() []string // 响应式任务子集读取函数（流式增量新增同回合子智能体时 0 重建实时同步）
-}
-
 // BuildTranscriptRoundRefs 按统一对话切轮规则构造每轮的工具调用列表与起止时间窗。
 func BuildTranscriptRoundRefs(n int, msgAt func(i int) (regularUser bool, startMs int64, callIDs []string)) []TranscriptRoundRef {
 	if n <= 0 || msgAt == nil {

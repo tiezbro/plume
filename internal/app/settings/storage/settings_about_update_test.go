@@ -24,7 +24,7 @@ func TestAboutPageDisplaysDeltaSavingsSpeedFallbackPreDownloadAndLocaleZeroRebui
 		DataDir: t.TempDir(),
 		Prefs:   state.DefaultPreferences(),
 	}
-	a.Host.Upd = state.UpdateState{
+	a.HostRuntime.Upd = state.UpdateState{
 		Status:       state.UpdateAvailable,
 		Version:      "0.2.0",
 		Notes:        "<!-- lang:zh-Hans -->\n- 增量包仅 4.2 MB\n<!-- lang:en -->\n- Delta patch only 4.2 MB",
@@ -64,8 +64,8 @@ func TestAboutPageDisplaysDeltaSavingsSpeedFallbackPreDownloadAndLocaleZeroRebui
 	tester.Frame()
 
 	// 1. 发现增量更新态：展示增量徽标、增量/全量体积、节省百分比、更新渠道与 Release Notes。
-	deltaStr := state.FormatByteSize(a.Host.Upd.DeltaSize)
-	fullStr := state.FormatByteSize(a.Host.Upd.FullSize)
+	deltaStr := state.FormatByteSize(a.HostRuntime.Upd.DeltaSize)
+	fullStr := state.FormatByteSize(a.HostRuntime.Upd.FullSize)
 	zhAll := strings.Join(tester.Texts(), "\n")
 	for _, want := range []string{"增量更新", deltaStr, fullStr, "95%", "增量包仅 4.2 MB", "更新渠道", "稳定版", "下载并安装"} {
 		if !strings.Contains(zhAll, want) {
@@ -80,11 +80,11 @@ func TestAboutPageDisplaysDeltaSavingsSpeedFallbackPreDownloadAndLocaleZeroRebui
 	}
 
 	// 2. 下载中态：展示实时速率与阶段文案，点击「暂停」触发 PausePendingUpdate。
-	a.Host.Upd.Status = state.UpdateDownloading
-	a.Host.Upd.Phase = state.UpdatePhaseDownloadingPatch
-	a.Host.Upd.Downloaded = 2_202_009 // ~2.1 MB
-	a.Host.Upd.Total = a.Host.Upd.DeltaSize
-	a.Host.Upd.SpeedBytesPerSec = 2_516_582 // ~2.4 MB/s
+	a.HostRuntime.Upd.Status = state.UpdateDownloading
+	a.HostRuntime.Upd.Phase = state.UpdatePhaseDownloadingPatch
+	a.HostRuntime.Upd.Downloaded = 2_202_009 // ~2.1 MB
+	a.HostRuntime.Upd.Total = a.HostRuntime.Upd.DeltaSize
+	a.HostRuntime.Upd.SpeedBytesPerSec = 2_516_582 // ~2.4 MB/s
 	a.Signals.Notify(kit.DomainSettings)
 	tester.Frame()
 
@@ -100,13 +100,13 @@ func TestAboutPageDisplaysDeltaSavingsSpeedFallbackPreDownloadAndLocaleZeroRebui
 	}
 
 	// 3. 暂停态：保留已下载进度不归零，并显示「继续」按钮。
-	a.Host.Upd.Status = state.UpdatePaused
-	a.Host.Upd.SpeedBytesPerSec = 0
+	a.HostRuntime.Upd.Status = state.UpdatePaused
+	a.HostRuntime.Upd.SpeedBytesPerSec = 0
 	a.Signals.Notify(kit.DomainSettings)
 	tester.Frame()
 
 	pausedAll := strings.Join(tester.Texts(), "\n")
-	if !strings.Contains(pausedAll, "已暂停下载") || !strings.Contains(pausedAll, state.FormatByteSize(a.Host.Upd.Downloaded)) {
+	if !strings.Contains(pausedAll, "已暂停下载") || !strings.Contains(pausedAll, state.FormatByteSize(a.HostRuntime.Upd.Downloaded)) {
 		t.Fatalf("暂停态应保留已下载体积并提示暂停，实际：\n%s", pausedAll)
 	}
 	if err := tester.Click("继续"); err != nil {
@@ -117,11 +117,11 @@ func TestAboutPageDisplaysDeltaSavingsSpeedFallbackPreDownloadAndLocaleZeroRebui
 	}
 
 	// 4. 差分失败回退全量态：展示回退提示文案。
-	a.Host.Upd.Status = state.UpdateDownloading
-	a.Host.Upd.Phase = state.UpdatePhaseFallbackFull
-	a.Host.Upd.IsDelta = false
-	a.Host.Upd.FallbackUsed = true
-	a.Host.Upd.Total = a.Host.Upd.FullSize
+	a.HostRuntime.Upd.Status = state.UpdateDownloading
+	a.HostRuntime.Upd.Phase = state.UpdatePhaseFallbackFull
+	a.HostRuntime.Upd.IsDelta = false
+	a.HostRuntime.Upd.FallbackUsed = true
+	a.HostRuntime.Upd.Total = a.HostRuntime.Upd.FullSize
 	a.Signals.Notify(kit.DomainSettings)
 	tester.Frame()
 
@@ -131,11 +131,11 @@ func TestAboutPageDisplaysDeltaSavingsSpeedFallbackPreDownloadAndLocaleZeroRebui
 	}
 
 	// 5. 后台预下载就绪态：展示预下载就绪提示与「重启后更新」，点击触发重启确认回调。
-	a.Host.Upd.Status = state.UpdateReady
-	a.Host.Upd.Phase = state.UpdatePhaseReady
-	a.Host.Upd.PreDownloaded = true
-	a.Host.Upd.FallbackUsed = false
-	a.Host.Upd.IsDelta = true
+	a.HostRuntime.Upd.Status = state.UpdateReady
+	a.HostRuntime.Upd.Phase = state.UpdatePhaseReady
+	a.HostRuntime.Upd.PreDownloaded = true
+	a.HostRuntime.Upd.FallbackUsed = false
+	a.HostRuntime.Upd.IsDelta = true
 	a.Signals.Notify(kit.DomainSettings)
 	tester.Frame()
 
@@ -190,7 +190,7 @@ func TestAboutPageCheckingStateNoDuplicateTextAndMarkdownNotes(t *testing.T) {
 		DataDir: t.TempDir(),
 		Prefs:   state.DefaultPreferences(),
 	}
-	a.Host.Upd = state.UpdateState{
+	a.HostRuntime.Upd = state.UpdateState{
 		Status: state.UpdateChecking,
 	}
 	host := &Host{
@@ -237,13 +237,13 @@ func TestAboutPageCheckingStateNoDuplicateTextAndMarkdownNotes(t *testing.T) {
 	dumpAboutShot(t, tester, "a01_about_checking_and_md_notes_light")
 
 	// 切至发现新版本带单语注释标记的 Markdown 说明卡：必须剥离 <!-- lang:... --> 且经 Markdown 渲染。
-	a.Host.Upd.Status = state.UpdateAvailable
-	a.Host.Upd.Version = "0.3.3"
-	a.Host.Upd.IsDelta = true
-	a.Host.Upd.DeltaSize = 3_900_000
-	a.Host.Upd.FullSize = 76_000_000
-	a.Host.Upd.SavedPercent = 94.8
-	a.Host.Upd.Notes = "<!-- lang:zh-Hans -->\n### 核心改进\n- **增量更新提速**：补丁体积极致压缩，支持 `42%` 实时悬浮进度。\n- **安全重启保护**：点击重启前自动检测活跃任务。"
+	a.HostRuntime.Upd.Status = state.UpdateAvailable
+	a.HostRuntime.Upd.Version = "0.3.3"
+	a.HostRuntime.Upd.IsDelta = true
+	a.HostRuntime.Upd.DeltaSize = 3_900_000
+	a.HostRuntime.Upd.FullSize = 76_000_000
+	a.HostRuntime.Upd.SavedPercent = 94.8
+	a.HostRuntime.Upd.Notes = "<!-- lang:zh-Hans -->\n### 核心改进\n- **增量更新提速**：补丁体积极致压缩，支持 `42%` 实时悬浮进度。\n- **安全重启保护**：点击重启前自动检测活跃任务。"
 	a.Signals.Notify(kit.DomainSettings)
 	tester.Frame()
 

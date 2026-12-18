@@ -144,6 +144,8 @@ func (a *view) refreshGitPanel(st *TabState) {
 		return
 	}
 	st.Loading = true
+	// 因为面板探测与侧栏刷新共享 WorkspaceCache[cwd]，所以发起前预占同目录代际号，但不主动置位 GitStatusBusy。
+	cacheGen := a.app.BeginGitStatusProbe(cwd, false)
 	tabCtx := a.tabLifeCtx(st)
 	prevSubRepos := append([]string(nil), st.SubRepos...)
 	baseCWD := strings.TrimSpace(a.app.CurrentSessionCWD())
@@ -161,10 +163,17 @@ func (a *view) refreshGitPanel(st *TabState) {
 		}
 		update(func() {
 			if st.disposed || st.Gen != gen {
+				// 因为本次探测可能覆盖了更早的在途刷新代际，所以提前退出时须按代际释放 GitStatusBusy，防止忙碌态永久滞留。
+				if a.app.AbandonGitStatusProbe(cwd, cacheGen) {
+					a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+				}
 				return
 			}
 			st.Loading = false
 			if err != nil {
+				if a.app.AbandonGitStatusProbe(cwd, cacheGen) {
+					a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+				}
 				st.ErrText = err.Error()
 				st.BrokenRepo = !res.IsRepo
 				st.RiskyRepoKind = gitutil.RiskyRepoNone
@@ -181,7 +190,7 @@ func (a *view) refreshGitPanel(st *TabState) {
 			st.Worktrees = worktrees
 			st.SubRepos = subRepos
 			st.RiskyRepoKind = risky
-			a.app.SetGitStatusSnapshot(cwd, res)
+			committed := a.app.CommitGitStatus(cwd, cacheGen, res)
 			a.reconcileGitOpenDiffs(st)
 			if st.View == ViewHistory {
 				a.loadGitHistory(st, true)
@@ -191,7 +200,11 @@ func (a *view) refreshGitPanel(st *TabState) {
 			if risky == gitutil.RiskyRepoNone && res.IsRepo && res.Root != "" && res.RemoteState != gitutil.RemoteNone && res.RemoteState != "" {
 				a.triggerSilentGitFetch(st, res.Root)
 			}
-			a.app.Signals.Notify(kit.DomainPanel)
+			if committed {
+				a.app.Signals.Notify(kit.DomainPanel, kit.DomainComposer, kit.DomainOverlays)
+			} else {
+				a.app.Signals.Notify(kit.DomainPanel)
+			}
 			a.notifyPopoutWindows()
 		})
 	}()

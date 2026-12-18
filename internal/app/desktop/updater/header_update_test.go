@@ -83,7 +83,7 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	// 1. Available 态：显示胶囊与非零预留宽；Hover 绝不自动弹浮层；点击才弹出精简浮层并展示增量节省；
 	// 点击「查看更新日志」进入主弹窗并关闭轻浮层。
 	fakeRel := &fakeRelease{version: "0.4.0", startedCh: make(chan struct{}, 2), finishCh: make(chan struct{}, 2)}
-	a.Host.Upd = state.UpdateState{
+	a.HostRuntime.Upd = state.UpdateState{
 		Status:       state.UpdateAvailable,
 		Version:      "0.4.0",
 		Release:      fakeRel,
@@ -137,7 +137,7 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	tester.Frame()
 
 	// 1b. 点击浮层内「下载并安装」后应立即自动收起浮层并开始下载。
-	a.Host.Upd.HeaderPopoverOpen = true
+	a.HostRuntime.Upd.HeaderPopoverOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	if err := tester.Click("下载并安装"); err != nil {
@@ -164,7 +164,7 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 		if !tester.HasText(label) {
 			t.Fatalf("%s 态未渲染胶囊文案 %q，texts=%q", stage, label, tester.Texts())
 		}
-		r := a.Host.Upd.HeaderBtnHandle.Bounds()
+		r := a.HostRuntime.Upd.HeaderBtnHandle.Bounds()
 		if r.W < minW || r.W > maxW || math.Abs(float64(r.H-availRect.H)) > 0.5 {
 			t.Fatalf("%s 态胶囊自然宽度/高度异常：got=%+v wantW=[%.0f,%.0f]", stage, r, minW, maxW)
 		}
@@ -173,18 +173,18 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 		}
 		return r
 	}
-	a.Host.Upd.Status = state.UpdateDownloading
-	a.Host.Upd.Downloaded = 2 * 1024 * 1024
-	a.Host.Upd.Total = 4 * 1024 * 1024
-	a.Host.Upd.SpeedBytesPerSec = 1_258_291
-	a.Host.Upd.HeaderPopoverOpen = true
+	a.HostRuntime.Upd.Status = state.UpdateDownloading
+	a.HostRuntime.Upd.Downloaded = 2 * 1024 * 1024
+	a.HostRuntime.Upd.Total = 4 * 1024 * 1024
+	a.HostRuntime.Upd.SpeedBytesPerSec = 1_258_291
+	a.HostRuntime.Upd.HeaderPopoverOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	r50 := assertNaturalPill("Downloading-50%", "下载中 50%", 68, 120)
 	if !tester.HasText("暂停") || !tester.HasText("50% · 2.0/4.0 MB · 1.2 MB/s") {
 		t.Fatalf("Downloading 态浮层应显示紧凑单行进度和暂停按钮，texts=%q", tester.Texts())
 	}
-	a.Host.Upd.Downloaded = 356 * 1024 * 1024 / 100
+	a.HostRuntime.Upd.Downloaded = 356 * 1024 * 1024 / 100
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	if r89 := assertNaturalPill("Downloading-89%", "下载中 89%", 68, 120); math.Abs(float64(r89.W-r50.W)) > 0.5 {
@@ -192,16 +192,16 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	}
 
 	// 极限长数字：中/英双语下均严格单行（高度 <= 22px）且不与右侧按钮重叠。
-	a.Host.Upd.Downloaded = 1284 * 1024 * 1024 / 10
-	a.Host.Upd.Total = 1337 * 1024 * 1024 / 10
-	a.Host.Upd.SpeedBytesPerSec = 12.8 * 1024 * 1024
+	a.HostRuntime.Upd.Downloaded = 1284 * 1024 * 1024 / 10
+	a.HostRuntime.Upd.Total = 1337 * 1024 * 1024 / 10
+	a.HostRuntime.Upd.SpeedBytesPerSec = 12.8 * 1024 * 1024
 	a.Signals.Notify(kit.DomainOverlays)
 	for _, tc := range []struct {
 		loc, btn, forbid string
 	}{{"zh-Hans", "关闭", "取消"}, {"en", "Close", "Cancel"}} {
 		tester.SetLocale(tc.loc)
 		tester.Frame()
-		wantLine := formatCompactTransferLine(96, a.Host.Upd.Downloaded, a.Host.Upd.Total, a.Host.Upd.SpeedBytesPerSec)
+		wantLine := formatCompactTransferLine(96, a.HostRuntime.Upd.Downloaded, a.HostRuntime.Upd.Total, a.HostRuntime.Upd.SpeedBytesPerSec)
 		metaR, okMeta := tester.Find(wantLine)
 		btnR, okBtn := tester.Find(tc.btn)
 		if !okMeta || !okBtn {
@@ -236,7 +236,7 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 		_ = png.Encode(f, tester.Image())
 	}
 	dumpUpdPNG("15_updater_downloading_close.png")
-	savedDownloaded := a.Host.Upd.Downloaded
+	savedDownloaded := a.HostRuntime.Upd.Downloaded
 	if err := tester.Click("关闭"); err != nil {
 		t.Fatalf("点击「关闭」失败: %v", err)
 	}
@@ -245,16 +245,16 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	if IsHeaderUpdatePopoverOpen(a) {
 		t.Fatalf("Downloading 态点击「关闭」后应收起浮层")
 	}
-	if a.Host.Upd.Status != state.UpdateDownloading || a.Host.Upd.Downloaded != savedDownloaded {
-		t.Fatalf("Downloading 态点击「关闭」不得中断下载：status=%v downloaded=%d", a.Host.Upd.Status, a.Host.Upd.Downloaded)
+	if a.HostRuntime.Upd.Status != state.UpdateDownloading || a.HostRuntime.Upd.Downloaded != savedDownloaded {
+		t.Fatalf("Downloading 态点击「关闭」不得中断下载：status=%v downloaded=%d", a.HostRuntime.Upd.Status, a.HostRuntime.Upd.Downloaded)
 	}
-	a.Host.Upd.HeaderPopoverOpen = true
+	a.HostRuntime.Upd.HeaderPopoverOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 
-	a.Host.Upd.Status = state.UpdatePaused
-	a.Host.Upd.Downloaded = 2 * 1024 * 1024
-	a.Host.Upd.Total = 4 * 1024 * 1024
+	a.HostRuntime.Upd.Status = state.UpdatePaused
+	a.HostRuntime.Upd.Downloaded = 2 * 1024 * 1024
+	a.HostRuntime.Upd.Total = 4 * 1024 * 1024
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	assertNaturalPill("Paused-50%", "已暂停 50%", 68, 120)
@@ -273,20 +273,20 @@ func TestHeaderUpdatePillFourStatesAndPopoverFlow(t *testing.T) {
 	if IsHeaderUpdatePopoverOpen(a) {
 		t.Fatalf("Paused 态点击「关闭」后应收起浮层")
 	}
-	if a.Host.Upd.Status != state.UpdatePaused || a.Host.Upd.Downloaded != 2*1024*1024 {
-		t.Fatalf("Paused 态点击「关闭」不得中断已暂停的下载：status=%v downloaded=%d", a.Host.Upd.Status, a.Host.Upd.Downloaded)
+	if a.HostRuntime.Upd.Status != state.UpdatePaused || a.HostRuntime.Upd.Downloaded != 2*1024*1024 {
+		t.Fatalf("Paused 态点击「关闭」不得中断已暂停的下载：status=%v downloaded=%d", a.HostRuntime.Upd.Status, a.HostRuntime.Upd.Downloaded)
 	}
-	a.Host.Upd.HeaderPopoverOpen = true
+	a.HostRuntime.Upd.HeaderPopoverOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 
-	a.Host.Upd.Status = state.UpdateReady
+	a.HostRuntime.Upd.Status = state.UpdateReady
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	assertNaturalPill("Ready", "重启后更新", 68, 120)
 
-	a.Host.Upd.Status = state.UpdateError
-	a.Host.Upd.ErrText = "网络超时"
+	a.HostRuntime.Upd.Status = state.UpdateError
+	a.HostRuntime.Upd.ErrText = "网络超时"
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	assertNaturalPill("Error", "更新失败", 58, 108)
@@ -444,7 +444,7 @@ func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
 	tester.Frame()
 
 	// 1. 后台静默检查失败（无已知新版本与 Release）时，顶栏胶囊必须保持 0px 彻底隐藏，绝不打扰。
-	a.Host.Upd = state.UpdateState{
+	a.HostRuntime.Upd = state.UpdateState{
 		Status:  state.UpdateError,
 		ErrText: "dial tcp timeout",
 	}
@@ -458,7 +458,7 @@ func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
 	}
 
 	// 2. Available 态：检验鼠标 Hover 进入与移出时的微交互零位移、零闪烁且背景色真实变化并还原。
-	a.Host.Upd = state.UpdateState{
+	a.HostRuntime.Upd = state.UpdateState{
 		Status:       state.UpdateAvailable,
 		Version:      "0.4.2",
 		Release:      fakeRel,
@@ -513,9 +513,9 @@ func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
 	}
 
 	// 3. 已发现新版本后下载失败进入 UpdateError：顶栏胶囊与轻浮层保持可见、展示错误原因，且点击「重试」立刻拉起重新下载。
-	a.Host.Upd.Status = state.UpdateError
-	a.Host.Upd.ErrText = "unexpected EOF while downloading patch"
-	a.Host.Upd.HeaderPopoverOpen = true
+	a.HostRuntime.Upd.Status = state.UpdateError
+	a.HostRuntime.Upd.ErrText = "unexpected EOF while downloading patch"
+	a.HostRuntime.Upd.HeaderPopoverOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 
@@ -529,8 +529,8 @@ func TestHeaderUpdatePillHoverMicroInteractionAndErrorRetryFlow(t *testing.T) {
 		t.Fatalf("点击轻浮层重试按钮失败：%v", err)
 	}
 	tester.Frame()
-	if a.Host.Upd.Status != state.UpdateDownloading {
-		t.Fatalf("点击重试后应立即切回 UpdateDownloading，got=%v", a.Host.Upd.Status)
+	if a.HostRuntime.Upd.Status != state.UpdateDownloading {
+		t.Fatalf("点击重试后应立即切回 UpdateDownloading，got=%v", a.HostRuntime.Upd.Status)
 	}
 	// 等待假下载协程启动后在主线程消费 UI 队列并取消，确保 -race 零竞态且 goroutine 干净退出。
 	select {

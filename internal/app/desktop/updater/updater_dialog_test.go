@@ -176,7 +176,7 @@ func TestUpdateDialogDownloadCancelRetryAndRelaunch(t *testing.T) {
 	}
 	t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
 	a.Host.Updater = upd
-	a.Host.Upd = state.UpdateState{
+	a.HostRuntime.Upd = state.UpdateState{
 		Status:  state.UpdateAvailable,
 		Version: rel.version,
 		Notes:   rel.notes,
@@ -216,15 +216,15 @@ func TestUpdateDialogDownloadCancelRetryAndRelaunch(t *testing.T) {
 	tester.Frame()
 
 	// 2. 下载中：展示进度条与「取消」按钮，点击取消回到可安装态。
-	if a.Host.Upd.Status != state.UpdateDownloading {
-		t.Fatalf("应进入下载中状态，实际=%v", a.Host.Upd.Status)
+	if a.HostRuntime.Upd.Status != state.UpdateDownloading {
+		t.Fatalf("应进入下载中状态，实际=%v", a.HostRuntime.Upd.Status)
 	}
 	if err := tester.Click("取消"); err != nil {
 		t.Fatalf("下载中应显示取消按钮：%v", err)
 	}
 	waitUntil(t, func() bool {
 		flushUpdates()
-		return a.Host.Upd.Status == state.UpdateAvailable
+		return a.HostRuntime.Upd.Status == state.UpdateAvailable
 	})
 	tester.Frame()
 
@@ -239,7 +239,7 @@ func TestUpdateDialogDownloadCancelRetryAndRelaunch(t *testing.T) {
 	}
 	waitUntil(t, func() bool {
 		flushUpdates()
-		return a.Host.Upd.Status == state.UpdateError
+		return a.HostRuntime.Upd.Status == state.UpdateError
 	})
 	tester.Frame()
 	if err := tester.Click("重试"); err != nil {
@@ -252,7 +252,7 @@ func TestUpdateDialogDownloadCancelRetryAndRelaunch(t *testing.T) {
 	}
 	waitUntil(t, func() bool {
 		flushUpdates()
-		return a.Host.Upd.Status == state.UpdateReady
+		return a.HostRuntime.Upd.Status == state.UpdateReady
 	})
 	tester.Frame()
 
@@ -289,7 +289,7 @@ func TestUpdateDialogDownloadCancelRetryAndRelaunch(t *testing.T) {
 
 func TestUpdateDialogPausedStateRendersResumeAndCancel(t *testing.T) {
 	a := &state.App{Prefs: state.DefaultPreferences()}
-	a.Host.Upd = state.UpdateState{
+	a.HostRuntime.Upd = state.UpdateState{
 		Status:     state.UpdatePaused,
 		Version:    "0.3.0",
 		Downloaded: 5 * 1024 * 1024,

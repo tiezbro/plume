@@ -33,7 +33,7 @@ func TestAboutPageAlwaysDisplaysLocalizedCurrentVersionNotes(t *testing.T) {
 		DataDir: t.TempDir(),
 		Prefs:   state.DefaultPreferences(),
 	}
-	a.Host.Upd.Status = state.UpdateIdle // 无待安装新版本时也必须常驻展示当前版本更新日志
+	a.HostRuntime.Upd.Status = state.UpdateIdle // 无待安装新版本时也必须常驻展示当前版本更新日志
 	host := &Host{
 		AppVersionString:    func() string { return "0.1.0" },
 		UpdateProgressRatio: func() float32 { return 0 },

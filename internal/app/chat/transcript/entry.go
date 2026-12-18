@@ -35,19 +35,13 @@ type VisiblePluginCards struct {
 	ConversationCardIDs map[string]struct{}
 }
 
-// PluginSlotsHost 封装对话流工具卡、投递行、回合页脚、回复动作、对话富卡片、状态胶囊与划词动作的插件窄回调契约。
+// PluginSlotsHost 封装对话流回合页脚、回复动作、对话富卡片与划词动作的插件窄回调契约。
 type PluginSlotsHost struct {
-	MatchToolCard          func(stateplugins.ToolCardReq) bool
-	BuildToolCard          func(locales.Messages, stateplugins.ToolCardReq)
-	MatchDeliveryRow       func(stateplugins.DeliveryRowReq) bool
-	BuildDeliveryRow       func(locales.Messages, stateplugins.DeliveryRowReq)
 	HasTurnFooter          func(sessionID string) bool
 	BuildTurnFooter        func(sessionID string) bool
 	BuildReplyActions      func(sessionID string) bool
 	HasConversationCards   func(sessionID string) bool
 	BuildConversationCards func(stateplugins.ConversationCardReq) bool
-	TranscriptStatusGroups func(sessionID string, isChild bool, rounds []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup
-	BuildTranscriptStatus  func(locales.Messages, stateplugins.TranscriptStatusReq)
 	SelectionActions       func(stateplugins.SelectionActionReq, locales.Messages) []stateplugins.SelectionActionItem
 }
 

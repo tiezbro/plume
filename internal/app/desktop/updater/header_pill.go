@@ -24,7 +24,7 @@ const (
 )
 
 func (a *view) onHeaderUpdatePillClick() {
-	u := &a.app.Host.Upd
+	u := &a.app.HostRuntime.Upd
 	if u.Status == state.UpdateReady {
 		a.requestRelaunchConfirm()
 		return
@@ -98,12 +98,12 @@ func (a *view) buildHeaderUpdatePillCore(hostAttrs ...s.Attr) {
 	msgsFn := func() locales.Messages { return locales.In(localeFn()) }
 	statusMemo := ui.NewMemo(func() state.UpdateStatus {
 		a.app.Signals.Watch(kit.DomainOverlays)
-		return a.app.Host.Upd.Status
+		return a.app.HostRuntime.Upd.Status
 	})
 	reducedFn := func() bool { return r.Get().Reduced }
 	progAnim := theme.AnimateToOrJump(func() float32 {
 		a.app.Signals.Watch(kit.DomainOverlays)
-		st := a.app.Host.Upd.Status
+		st := a.app.HostRuntime.Upd.Status
 		if st != state.UpdateDownloading && st != state.UpdatePaused {
 			return 0
 		}
@@ -112,7 +112,7 @@ func (a *view) buildHeaderUpdatePillCore(hostAttrs ...s.Attr) {
 
 	labelFn := func() string {
 		a.app.Signals.Watch(kit.DomainOverlays)
-		u := a.app.Host.Upd
+		u := a.app.HostRuntime.Upd
 		m := msgsFn()
 		switch u.Status {
 		case state.UpdateDownloading:
@@ -129,7 +129,7 @@ func (a *view) buildHeaderUpdatePillCore(hostAttrs ...s.Attr) {
 	}
 	tooltipFn := func() string {
 		a.app.Signals.Watch(kit.DomainOverlays)
-		u := a.app.Host.Upd
+		u := a.app.HostRuntime.Upd
 		if u.HeaderPopoverOpen {
 			return ""
 		}
@@ -187,12 +187,12 @@ func (a *view) buildHeaderUpdatePillCore(hostAttrs ...s.Attr) {
 		ShrinkZero:       true,
 		Expanded: func() bool {
 			a.app.Signals.Watch(kit.DomainOverlays)
-			return a.app.Host.Upd.HeaderPopoverOpen
+			return a.app.HostRuntime.Upd.HeaderPopoverOpen
 		},
 		ExtraStyle: styleAttrs,
 		OnClick:    a.onHeaderUpdatePillClick,
 	})
-	btn.Ref(&a.app.Host.Upd.HeaderBtnHandle)
+	btn.Ref(&a.app.HostRuntime.Upd.HeaderBtnHandle)
 	btn.Draw(func(painter *ui.Painter, rect ui.Rect) {
 		st := statusMemo.Peek()
 		if st != state.UpdateDownloading && st != state.UpdatePaused {

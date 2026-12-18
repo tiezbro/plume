@@ -325,7 +325,7 @@ func clearRunningScriptForTab(s *state.App, sessionID, tabID string) {
 
 // RunProjectScript 在当前会话托管终端中运行指定项目脚本（UI 主线程走 RunFromUIWithExit 零死锁，
 // 退出时经 onExit 回调自动清理 RunningScripts[sid]），记录上次运行并按配置自动打开预览地址。
-func RunProjectScript(s *state.App, sessionID, projectID, cwd, scriptID string) {
+func RunProjectScript(s *state.App, h *Host, sessionID, projectID, cwd, scriptID string) {
 	if s == nil || s.RT.Ext.Scripts == nil || s.RT.Ext.TermExec == nil {
 		return
 	}
@@ -391,8 +391,8 @@ func RunProjectScript(s *state.App, sessionID, projectID, cwd, scriptID string) 
 	notifyDomains(s, kit.DomainPanel, kit.DomainComposer, kit.DomainOverlays)
 	if target.AutoOpenPreview && strings.TrimSpace(target.PreviewURL) != "" {
 		var openErr error
-		if s.Host.OpenURL != nil {
-			openErr = s.Host.OpenURL(target.PreviewURL, sessionID, false)
+		if h != nil && h.OpenURL != nil {
+			openErr = h.OpenURL(target.PreviewURL, sessionID, false)
 		} else {
 			openErr = mygo.Shell.OpenExternal(target.PreviewURL)
 		}

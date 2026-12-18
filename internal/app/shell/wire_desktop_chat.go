@@ -126,6 +126,7 @@ func (a *app) wireChatHosts() {
 		HasModalBackdropOpen: hasModalBackdrop, OpenBrowserPanel: a.web.OpenBrowserPanel,
 		OpenFilePreview: openFilePreview, OpenPlanPanel: openPlanPanel, OpenSession: a.sessions.OpenSession,
 		OpenTasksPanel:          bind1H(s, &a.panels.frame, panelframe.OpenTasksPanel),
+		OpenURL:                 a.actions.OpenURL,
 		PanelFocusWithin:        bind0HR(s, &a.panels.frame, panelframe.PanelFocusWithin),
 		RefreshProjectConfigFor: bind1H(s, &a.sidebar.projects, sidebarproj.RefreshProjectConfigFor),
 		ResolveAskUser:          bind2H(s, &a.turnHost, turnhost.ResolveAskUser),
@@ -159,7 +160,7 @@ func (a *app) wireChatHosts() {
 		},
 		BeginInlineEdit: func(cp *state.ChatPane, msg *state.ChatMessage) { sessionops.BeginInlineEditFor(s, paneSID(cp), msg) },
 		ForkAtMessage: func(cp *state.ChatPane, msg *state.ChatMessage) {
-			sessionops.ForkAtMessageFor(s, paneSID(cp), msg, a.sessions.OpenSession)
+			sessionops.ForkAtMessageFor(s, paneSID(cp), msg, a.sessions.OpenSession, a.sessions.ReloadSessions)
 		},
 		OpenHookRunsModal: bind1(s, turnhost.OpenHookRunsModal), OpenMemoryPreview: bind2(s, turnhost.OpenMemoryFilePreview),
 		MediaThumbBitmapState: mediaThumb,

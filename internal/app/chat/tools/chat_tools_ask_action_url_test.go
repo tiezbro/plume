@@ -31,14 +31,15 @@ func assertCleanReactive(t *testing.T, tt *ui.Tester) {
 
 func TestAskUserCardActionURLValidRendersAndOpensExternalURL(t *testing.T) {
 	const targetURL = "https://accounts.google.com/signin/continue?plt=tok123&continue=https%3A%2F%2Fdevelopers.google.com%2Fgemini-code-assist%2Fauth%2Fauth_success_gemini"
-	var opened []string
+	type openCall struct {
+		raw           string
+		sessionID     string
+		forceExternal bool
+	}
+	var opened []openCall
 
 	a := &state.App{
 		CurrentID: "s-ask-1",
-		OpenExternalURL: func(raw string) error {
-			opened = append(opened, raw)
-			return nil
-		},
 		AgentRuntime: state.AgentRuntimeState{
 			Approvals: []*state.PendingApproval{
 				{
@@ -62,7 +63,13 @@ func TestAskUserCardActionURLValidRendersAndOpensExternalURL(t *testing.T) {
 			},
 		},
 	}
-	v := newView(a, &Host{})
+	h := &Host{
+		OpenURL: func(raw, sessionID string, forceExternal bool) error {
+			opened = append(opened, openCall{raw: raw, sessionID: sessionID, forceExternal: forceExternal})
+			return nil
+		},
+	}
+	v := newView(a, h)
 	p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
 	cp := a.EnsurePanes().Primary
 	cp.SessionID = "s-ask-1"
@@ -85,15 +92,15 @@ func TestAskUserCardActionURLValidRendersAndOpensExternalURL(t *testing.T) {
 	if err := tt.Click("前往验证"); err != nil {
 		t.Fatalf("点击操作链接按钮失败：%v", err)
 	}
-	if len(opened) != 1 || opened[0] != targetURL {
-		t.Fatalf("OpenExternalURL 调用不匹配，got=%v want=[%q]", opened, targetURL)
+	if len(opened) != 1 || opened[0].raw != targetURL || opened[0].sessionID != "s-ask-1" || !opened[0].forceExternal {
+		t.Fatalf("Host.OpenURL 调用不匹配，got=%+v want={raw:%q sessionID:%q forceExternal:true}", opened, targetURL, "s-ask-1")
 	}
 	if len(a.PendingToasts) != 0 {
 		t.Fatalf("成功打开链接不应触发错误 Toast，got=%+v", a.PendingToasts)
 	}
 
-	// 验证 OpenExternalURL 返回错误时通过 PushToast 反馈，不静默吞错。
-	a.OpenExternalURL = func(string) error {
+	// 验证 Host.OpenURL 返回错误时通过 PushToast 反馈，不静默吞错。
+	h.OpenURL = func(string, string, bool) error {
 		return errors.New("browser unavailable")
 	}
 	tt.Frame()
@@ -101,21 +108,18 @@ func TestAskUserCardActionURLValidRendersAndOpensExternalURL(t *testing.T) {
 		t.Fatalf("二次点击操作链接按钮失败：%v", err)
 	}
 	if len(a.PendingToasts) != 1 || !strings.Contains(a.PendingToasts[0].Title, "browser unavailable") {
-		t.Fatalf("OpenExternalURL 失败时应推送包含错误信息的 Toast，got=%+v", a.PendingToasts)
+		t.Fatalf("Host.OpenURL 失败时应推送包含错误信息的 Toast，got=%+v", a.PendingToasts)
 	}
 	assertCleanReactive(t, tt)
 }
 
 func TestAskUserCardActionURLFallbackLabel(t *testing.T) {
 	const targetURL = "https://example.com/verify"
-	var opened string
+	var opened, openedSID string
+	var openedForceExternal bool
 
 	a := &state.App{
 		CurrentID: "s-ask-fallback",
-		OpenExternalURL: func(raw string) error {
-			opened = raw
-			return nil
-		},
 		AgentRuntime: state.AgentRuntimeState{
 			Approvals: []*state.PendingApproval{
 				{
@@ -134,7 +138,12 @@ func TestAskUserCardActionURLFallbackLabel(t *testing.T) {
 			},
 		},
 	}
-	v := newView(a, &Host{})
+	v := newView(a, &Host{
+		OpenURL: func(raw, sessionID string, forceExternal bool) error {
+			opened, openedSID, openedForceExternal = raw, sessionID, forceExternal
+			return nil
+		},
+	})
 	p := kit.PlumePalette(true, s.Hex("#3b82f6"), 0)
 	cp := a.EnsurePanes().Primary
 	cp.SessionID = "s-ask-fallback"
@@ -150,8 +159,8 @@ func TestAskUserCardActionURLFallbackLabel(t *testing.T) {
 	if err := tt.Click("打开链接"); err != nil {
 		t.Fatalf("ActionLabel 为空时应使用兜底文案「打开链接」，点击失败：%v", err)
 	}
-	if opened != targetURL {
-		t.Fatalf("OpenExternalURL = %q, want %q", opened, targetURL)
+	if opened != targetURL || openedSID != "s-ask-fallback" || !openedForceExternal {
+		t.Fatalf("Host.OpenURL = (%q, %q, %v), want (%q, %q, true)", opened, openedSID, openedForceExternal, targetURL, "s-ask-fallback")
 	}
 	assertCleanReactive(t, tt)
 }
@@ -178,10 +187,6 @@ func TestAskUserCardActionURLRejectsUnsafeSchemesAndPayloads(t *testing.T) {
 			called := false
 			a := &state.App{
 				CurrentID: "s-unsafe",
-				OpenExternalURL: func(string) error {
-					called = true
-					return nil
-				},
 				AgentRuntime: state.AgentRuntimeState{
 					Approvals: []*state.PendingApproval{
 						{
@@ -201,7 +206,12 @@ func TestAskUserCardActionURLRejectsUnsafeSchemesAndPayloads(t *testing.T) {
 					},
 				},
 			}
-			v := newView(a, &Host{})
+			v := newView(a, &Host{
+				OpenURL: func(string, string, bool) error {
+					called = true
+					return nil
+				},
+			})
 			cp := a.EnsurePanes().Primary
 			cp.SessionID = "s-unsafe"
 
@@ -220,7 +230,7 @@ func TestAskUserCardActionURLRejectsUnsafeSchemesAndPayloads(t *testing.T) {
 				t.Fatalf("非法 ActionURL %q 不应存在可点击按钮", tc.actionURL)
 			}
 			if called {
-				t.Fatalf("非法 ActionURL %q 不应触发 OpenExternalURL", tc.actionURL)
+				t.Fatalf("非法 ActionURL %q 不应触发 Host.OpenURL", tc.actionURL)
 			}
 			assertCleanReactive(t, tt)
 		})

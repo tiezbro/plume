@@ -212,7 +212,7 @@ func applyHandoffEnableAutoOverride(a *state.App, reqID string) {
 		return
 	}
 	cwd := a.SessionCWD(sid)
-	if entry := a.WorkspaceCacheEntryFor(cwd); entry.HasCfg && strings.EqualFold(strings.TrimSpace(entry.ProjectCfg.PermissionMode), string(agent.PermissionAsk)) {
+	if cfg, ok := a.ProjectCfgFor(cwd); ok && strings.EqualFold(strings.TrimSpace(cfg.PermissionMode), string(agent.PermissionAsk)) {
 		return
 	}
 	if sessionops.ResolveSessionBasePermission(a, sid) == agent.PermissionAsk {

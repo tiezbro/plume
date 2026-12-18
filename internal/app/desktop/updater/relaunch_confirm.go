@@ -31,36 +31,36 @@ func (a *view) hasActiveUpdateTasks() bool {
 }
 
 func (a *view) isRelaunchConfirmOpen() bool {
-	return a.app.Host.Upd.RelaunchConfirmOpen
+	return a.app.HostRuntime.Upd.RelaunchConfirmOpen
 }
 
 func (a *view) requestRelaunchConfirm() {
-	if a.app.Host.Upd.Phase == state.UpdatePhaseInstalling {
+	if a.app.HostRuntime.Upd.Phase == state.UpdatePhaseInstalling {
 		return
 	}
-	a.app.Host.Upd.HeaderPopoverOpen = false
-	a.app.Host.Upd.DialogOpen = false
-	a.app.Host.Upd.RelaunchConfirmOpen = true
+	a.app.HostRuntime.Upd.HeaderPopoverOpen = false
+	a.app.HostRuntime.Upd.DialogOpen = false
+	a.app.HostRuntime.Upd.RelaunchConfirmOpen = true
 	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 }
 
 func (a *view) closeRelaunchConfirm() {
-	if !a.app.Host.Upd.RelaunchConfirmOpen {
+	if !a.app.HostRuntime.Upd.RelaunchConfirmOpen {
 		return
 	}
-	a.app.Host.Upd.RelaunchConfirmOpen = false
+	a.app.HostRuntime.Upd.RelaunchConfirmOpen = false
 	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) confirmRelaunchForUpdate() {
-	a.app.Host.Upd.RelaunchConfirmOpen = false
-	if deltaRel, ok := a.app.Host.Upd.Release.(state.DeltaUpdateRelease); ok {
-		if a.app.Host.Upd.Phase == state.UpdatePhaseInstalling {
+	a.app.HostRuntime.Upd.RelaunchConfirmOpen = false
+	if deltaRel, ok := a.app.HostRuntime.Upd.Release.(state.DeltaUpdateRelease); ok {
+		if a.app.HostRuntime.Upd.Phase == state.UpdatePhaseInstalling {
 			a.app.Signals.Notify(kit.DomainOverlays)
 			return
 		}
-		a.app.Host.Upd.Phase = state.UpdatePhaseInstalling
-		a.app.Host.Upd.ErrText = ""
+		a.app.HostRuntime.Upd.Phase = state.UpdatePhaseInstalling
+		a.app.HostRuntime.Upd.ErrText = ""
 		a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 		rt := a.app.RT
 		ctx := a.lifecycleContext()
@@ -70,9 +70,9 @@ func (a *view) confirmRelaunchForUpdate() {
 				rt.PostUI(func() {
 					m := a.currentMessages()
 					friendly := FormatFriendlyUpdateError(m, err)
-					a.app.Host.Upd.Status = state.UpdateError
-					a.app.Host.Upd.Phase = state.UpdatePhaseNone
-					a.app.Host.Upd.ErrText = friendly
+					a.app.HostRuntime.Upd.Status = state.UpdateError
+					a.app.HostRuntime.Upd.Phase = state.UpdatePhaseNone
+					a.app.HostRuntime.Upd.ErrText = friendly
 					a.app.PushToast(ui.Toast{Title: m.UpdaterInstallFailedToast(friendly), Type: "error"})
 					a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 				})

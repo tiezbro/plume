@@ -385,8 +385,8 @@ func TestSidebarShortcutsNarrowWindowAutoClosesDrawer(t *testing.T) {
 func TestSidebarFooterToolsNotifyPluginSlotAndNoDuplicateUpdate(t *testing.T) {
 	slotHits := 0
 	a := &state.App{SidebarOpen: true}
-	a.Host.Upd.Status = state.UpdateReady
-	a.Host.Upd.Version = "2.5.0"
+	a.HostRuntime.Upd.Status = state.UpdateReady
+	a.HostRuntime.Upd.Version = "2.5.0"
 	h := &Host{
 		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 		PluginSlotsHost: PluginSlotsHost{

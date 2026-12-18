@@ -163,7 +163,7 @@ func TestAppCloseDrainsWritersAndCancelsViews(t *testing.T) {
 
 	var viewCanceled, updCanceled atomic.Bool
 	a.Views["running"] = &state.SessionView{Id: "running", Cancel: func() { viewCanceled.Store(true) }}
-	a.Host.Upd.Cancel = func() { updCanceled.Store(true) }
+	a.HostRuntime.Upd.Cancel = func() { updCanceled.Store(true) }
 
 	a.Prefs.WideChat = true
 	a.SavePreferences()

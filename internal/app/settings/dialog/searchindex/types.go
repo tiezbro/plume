@@ -97,23 +97,23 @@ type WebSearchHost struct {
 
 // IndexHost 注入符号索引器、工作区列表、试搜/重建覆盖回调、LSP 探测配置与可选异步主线程回调。
 type IndexHost struct {
-	Indexer          *symbols.Indexer
-	WorkspaceRoot    string
-	Projects         []ProjectChoice
-	Reduced          bool
-	Icons            Icons
-	LifeCtx          context.Context
-	Update           func(fn func())
-	RunAsync         func(fn func())
-	QuerySymbols     func(ctx context.Context, workspaceRoot string, opts symbols.QueryOptions) (symbols.SearchResult, error)
-	OnRebuildIndex   func(ctx context.Context, workspaceRoot string) (symbols.IndexStats, error)
-	OnOpenFileAtLine func(filePath string, line int)
-	OnCopyText       func(text, toastMsg string)
-	ProbeLSP         func(workspaceRoot string) []LSPProbeStatus
-	LSPOverrides     map[corelsp.Language]corelsp.ServerSpec
-	LSPEnvFunc       func() []string
-	LSPLookPath      corelsp.LookPathFunc
-	ActiveLSPServers func() []corelsp.ServerStatus
+	Indexer             *symbols.Indexer
+	WorkspaceRoot       string
+	Projects            []ProjectChoice
+	Reduced             bool
+	Icons               Icons
+	LifeCtx             context.Context
+	Update              func(fn func())
+	RunAsync            func(fn func())
+	QuerySymbols        func(ctx context.Context, workspaceRoot string, opts symbols.QueryOptions) (symbols.SearchResult, error)
+	OnRebuildIndex      func(ctx context.Context, workspaceRoot string) (symbols.IndexStats, error)
+	OnOpenFileAtLine    func(filePath string, line int)
+	OnCopyTextWithToast func(text, toastMsg string)
+	ProbeLSP            func(workspaceRoot string) []LSPProbeStatus
+	LSPOverrides        map[corelsp.Language]corelsp.ServerSpec
+	LSPEnvFunc          func() []string
+	LSPLookPath         corelsp.LookPathFunc
+	ActiveLSPServers    func() []corelsp.ServerStatus
 }
 
 func ambiguousDetailText(names []string) string {

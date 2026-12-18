@@ -514,7 +514,7 @@ func TestUpdaterOpenAtLoginAndRecentSessionsTray(t *testing.T) {
 
 	// 1. 触发检查更新 -> 发现新版本 -> 活动栏出现更新提示圆点 -> 下载安装 -> 就绪重启。
 	deskupdater.OpenAboutAndCheckUpdates(&h.app.App)
-	h.applyUntil("检查更新完成", func() bool { return h.app.Host.Upd.Status == state.UpdateAvailable })
+	h.applyUntil("检查更新完成", func() bool { return h.app.HostRuntime.Upd.Status == state.UpdateAvailable })
 	h.settle()
 	if !deskupdater.HasUpdateIndicator(&h.app.App) {
 		t.Fatal("发现新版本后活动栏应显示更新圆点")
@@ -525,7 +525,7 @@ func TestUpdaterOpenAtLoginAndRecentSessionsTray(t *testing.T) {
 	if err := h.tester.Click("下载并安装"); err != nil {
 		t.Fatal(err)
 	}
-	h.applyUntil("下载安装完成", func() bool { return h.app.Host.Upd.Status == state.UpdateReady })
+	h.applyUntil("下载安装完成", func() bool { return h.app.HostRuntime.Upd.Status == state.UpdateReady })
 	h.settle()
 	if err := h.tester.Click("重启后更新"); err != nil {
 		t.Fatal(err)

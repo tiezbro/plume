@@ -150,7 +150,7 @@ func TestChatUserBubbleLayoutFoldInlineEditRevertAndFork(t *testing.T) {
 	}
 
 	// 4. 分叉用户消息：停止在目标消息之前，并把原提问放回新会话输入框。
-	sessionops.ForkAtMessageFor(&h.app.App, "", lastUser, h.app.sessions.OpenSession)
+	sessionops.ForkAtMessageFor(&h.app.App, "", lastUser, h.app.sessions.OpenSession, h.app.sessions.ReloadSessions)
 	h.applyUntil("等待用户消息分叉完成", func() bool {
 		cv := h.app.CurrentView()
 		return h.app.CurrentID != s.ID && h.app.CurrentID != "" && cv != nil && !cv.Loading

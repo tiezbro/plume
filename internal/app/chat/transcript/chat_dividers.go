@@ -121,12 +121,12 @@ func (a *view) buildDeliveryMessageFor(view *state.SessionView, cp *pane.ChatPan
 	}
 	ui.DynamicOn(ui.Current().Locale, func(loc string) {
 		if len(specs) == 1 {
-			cards.BuildDeliveryRow(a.app, effectiveCardsHost(a.host), locales.In(loc), specs[0])
+			cards.BuildDeliveryRow(a.app, a.host.Cards, locales.In(loc), specs[0])
 			return
 		}
 		ui.Column().Key(spec.Key+"-multi").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			for _, sp := range specs {
-				cards.BuildDeliveryRow(a.app, effectiveCardsHost(a.host), locales.In(loc), sp)
+				cards.BuildDeliveryRow(a.app, a.host.Cards, locales.In(loc), sp)
 			}
 		})
 	})
@@ -238,7 +238,7 @@ func (a *view) buildToolGroupOrPluginCardsLiveFor(
 							cardKey := fmt.Sprintf("tcard-%s-%d-%s", groupKey, idx, mb.Call.Id)
 							ui.Column().Key(paneScopedKey(cp, cardKey)).Style(s.Width(s.Fill)).Children(func() {
 								ui.DynamicOn(c.Locale, func(loc string) {
-									cards.TryBuildPluginToolCard(effectiveCardsHost(a.host), locales.In(loc), req)
+									cards.TryBuildPluginToolCard(a.host.Cards, locales.In(loc), req)
 									if strings.TrimSpace(mb.Call.AnsweredBy) != "" {
 										cards.BuildAnsweredBy(locales.In(loc), mb.Call.AnsweredBy)
 									}
@@ -448,33 +448,14 @@ func (a *view) buildConversationCardsFor(view *state.SessionView, cp *pane.ChatP
 	})
 }
 
-// buildTranscriptAgentStatusFor 在对话流归属回合的独立稳定行渲染任务状态胶囊（优先消费 TaskProjection，未接入时回落插件状态槽）。
+// buildTranscriptAgentStatusFor 在对话流归属回合的独立稳定行渲染任务状态胶囊（单一路径消费 TaskProjection）。
 func (a *view) buildTranscriptAgentStatusFor(view *state.SessionView, cp *pane.ChatPane, it state.TranscriptItem, readSnap func() transcriptSnap) {
-	if a == nil {
+	if a == nil || a.host.TaskProjection == nil {
 		return
 	}
 	rowKey := it.Key
-	if a.host.TaskProjection != nil {
-		ui.Column().Key(paneScopedKey(cp, "agent-status-row-"+rowKey)).Style(s.Width(s.Fill), s.Padding(2, 0, 4, 0)).Children(func() {
-			a.buildTaskStatusCapsuleFor(view, cp, it, readSnap)
-		})
-		return
-	}
-	if a.host.BuildTranscriptStatus == nil {
-		return
-	}
-	c := ui.Current()
-	sid := paneSessionID(cp, view)
-	cwd := a.paneCWD(cp, view)
-	isChild := cp != nil && cp.IsChild()
-	readTaskIDs := func() []string { return readSnap().statusGroups[rowKey] }
 	ui.Column().Key(paneScopedKey(cp, "agent-status-row-"+rowKey)).Style(s.Width(s.Fill), s.Padding(2, 0, 4, 0)).Children(func() {
-		ui.DynamicOn(c.Locale, func(loc string) {
-			a.host.BuildTranscriptStatus(locales.In(loc), stateplugins.TranscriptStatusReq{
-				PaneID: paneID(cp), SessionID: sid, CWD: cwd, IsChild: isChild,
-				RoundIdx: it.RoundIdx, GroupKey: it.GroupKey, ReadTaskIDs: readTaskIDs,
-			})
-		})
+		a.buildTaskStatusCapsuleFor(view, cp, it, readSnap)
 	})
 }
 

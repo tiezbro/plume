@@ -3,14 +3,15 @@
 package sessionctl
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -313,22 +314,10 @@ func TestHandleWorktreeArchiveAbortsAutoCleanWhenActiveQueryFails(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	var (
-		errMu      sync.Mutex
-		reportedOp []string
-	)
-	doneCh := make(chan struct{}, 4)
-	ctrl.OnWorktreeOpError = func(op, _ string, err error) {
-		if err != nil {
-			errMu.Lock()
-			reportedOp = append(reportedOp, op)
-			errMu.Unlock()
-			select {
-			case doneCh <- struct{}{}:
-			default:
-			}
-		}
-	}
+	var logBuf bytes.Buffer
+	prevLogOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prevLogOut) })
 
 	// 关闭底层会话库模拟 CollectWorktreeSessionSets 失败。
 	if err := store.Close(); err != nil {
@@ -336,20 +325,14 @@ func TestHandleWorktreeArchiveAbortsAutoCleanWhenActiveQueryFails(t *testing.T) 
 	}
 	ctrl.HandleWorktreeArchive(sArchive.ID, "proj-a006", repo, true)
 
-	select {
-	case <-doneCh:
-	case <-time.After(5 * time.Second):
-		t.Fatal("A006: expected worktree auto clean error report when active session query fails")
-	}
 	drainDispatchUntil(t, dispatchCh, func() bool {
 		return len(ctrl.worktreeArchiveCancel) == 0
 	}, "archive dispatch completion")
+	// 归档后台派发完成后立即恢复全局日志输出，再读取缓冲区以保证无并发写入竞争。
+	log.SetOutput(prevLogOut)
 
-	errMu.Lock()
-	hasAutoCleanErr := slices.Contains(reportedOp, "worktree auto clean")
-	errMu.Unlock()
-	if !hasAutoCleanErr {
-		t.Fatalf("A006: expected 'worktree auto clean' error report, got %v", reportedOp)
+	if gotLog := logBuf.String(); !strings.Contains(gotLog, "worktree auto clean") {
+		t.Fatalf("A006: expected 'worktree auto clean' warning log, got %q", gotLog)
 	}
 	for _, root := range []string{wt1.Record.Root, wt2.Record.Root} {
 		if _, statErr := os.Stat(root); statErr != nil {

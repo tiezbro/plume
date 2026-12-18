@@ -185,7 +185,7 @@ func (a *view) indexSettingsHost() searchset.IndexHost {
 			}
 			a.app.OpenLocalPath(filePath)
 		},
-		OnCopyText: func(text, toastMsg string) {
+		OnCopyTextWithToast: func(text, toastMsg string) {
 			ui.Current().WriteClipboard(text)
 			if toastMsg != "" {
 				a.app.PushToast(ui.Toast{Title: toastMsg, Type: "success"})

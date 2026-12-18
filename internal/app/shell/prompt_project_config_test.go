@@ -242,7 +242,7 @@ func TestPhase3ARevertToEmptyResetsPresetForkRetainsPersonaAndCacheSig(t *testin
 	if err := ps.Select("general"); err != nil {
 		t.Fatal(err)
 	}
-	sessionops.ForkAtMessageFor(&h.app.App, "", v1.Messages[1], h.app.sessions.OpenSession)
+	sessionops.ForkAtMessageFor(&h.app.App, "", v1.Messages[1], h.app.sessions.OpenSession, h.app.sessions.ReloadSessions)
 	h.applyUntil("等待分叉完成", func() bool { return h.app.CurrentID != "" && h.app.CurrentID != s1.ID })
 	forkedID := h.app.CurrentID
 	// 立刻遗忘原父会话身份，模拟随后删除原会话。

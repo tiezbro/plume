@@ -223,8 +223,8 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 
 	// 态 8：深色模式顶部胶囊导航 + 右键呼出统一「自定义侧栏导航」浮层（顶栏不被挤走图标、零编辑态残余）。
 	h.app.MainWindow().CloseTransientPopovers()
-	h.app.Host.Upd.Status = state.UpdateReady
-	h.app.Host.Upd.Version = "1.9.0"
+	h.app.HostRuntime.Upd.Status = state.UpdateReady
+	h.app.HostRuntime.Upd.Version = "1.9.0"
 	h.app.Signals.Notify()
 	h.tester.SetDark(true)
 	h.settle()

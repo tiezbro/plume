@@ -186,7 +186,7 @@ func (a *view) bindMarkdownLinkHandlers(opts *markdown.Options, cwd, sessionID, 
 		if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
 			shiftHeld := resolveWin().ShiftHeld
 			if a.host.OpenURL != nil && !strings.HasPrefix(dest, "mailto:") && !shiftHeld &&
-				((a.host.IsPluginEnabled != nil && a.host.IsPluginEnabled("plume.browser")) || a.app.OpenExternalURL != nil) {
+				a.host.IsPluginEnabled != nil && a.host.IsPluginEnabled("plume.browser") {
 				if err := a.host.OpenURL(dest, sessionID, shiftHeld); err != nil {
 					a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				}

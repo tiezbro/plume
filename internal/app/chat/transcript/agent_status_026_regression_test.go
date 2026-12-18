@@ -11,6 +11,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,26 +20,12 @@ import (
 
 	"plume/internal/app/chat/composer"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/display"
-	"plume/internal/ui/atoms/mascot"
-	agentstatus "plume/internal/ui/molecules/agentplan/status"
 	"plume/internal/ui/tokens/theme"
 )
-
-type spyRoundStatusSlots struct {
-	spyTranscriptStatusSlots
-	groups []stateplugins.TranscriptStatusGroup
-}
-
-func (p *spyRoundStatusSlots) TranscriptStatusGroups(sessionID string, isChild bool, _ []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup {
-	if isChild || sessionID == "" || !p.hasStatus.Load() {
-		return nil
-	}
-	return p.groups
-}
 
 func indexOfItemKind(items []state.TranscriptItem, kind state.TranscriptItemKind) int {
 	for i, it := range items {
@@ -52,34 +39,25 @@ func indexOfItemKind(items []state.TranscriptItem, kind state.TranscriptItemKind
 func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *testing.T) {
 	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
 
-	makeHarness := func(withStatus bool, groups []stateplugins.TranscriptStatusGroup) (*state.App, *view, *spyRoundStatusSlots) {
+	makeHarness := func(sid string, tasks []TaskCapsuleItem) (*state.App, *view, *fakeTaskProjectionProvider) {
 		a := newWiringTestApp()
 		a.Prefs.ShowThinking = true
 		a.RT = state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir()})
 		t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
 
-		spy := &spyRoundStatusSlots{
-			spyTranscriptStatusSlots: spyTranscriptStatusSlots{
-				openSig: ui.NewSignal(false),
-				snapSig: ui.NewSignal(&agentstatus.Snapshot{State: agentstatus.StateWorking, Headline: "2 个子智能体运行中"}),
-			},
-			groups: groups,
+		prov := newFakeTaskProjectionProvider()
+		if len(tasks) > 0 {
+			prov.SetTasks(sid, tasks)
 		}
-		spy.hasStatus.Store(withStatus)
-		return a, newView(a, &Host{
-			PluginSlotsHost: PluginSlotsHost{
-				TranscriptStatusGroups: spy.TranscriptStatusGroups,
-				BuildTranscriptStatus:  spy.BuildTranscriptStatus,
-			},
-		}), spy
+		return a, newView(a, &Host{TaskProjection: prov}), prov
 	}
 
-	// 场景 1：运行态（busy）下末行分别为 ItemReply / ItemToolGroup / ItemThinking / ItemUser，
+	// 场景 1：运行态（busy）下末行分别为 ItemReply / ItemToolGroup / ItemThinking / ItemUser / 空消息未分组，
 	// 均必须满足 ItemAgentStatus 索引严格 < ItemTail 索引，且前置行不得残留 HasTail=true。
 	busyCases := []struct {
 		name     string
 		msgs     []*state.ChatMessage
-		groups   []stateplugins.TranscriptStatusGroup
+		tasks    []TaskCapsuleItem
 		wantTool bool
 	}{
 		{
@@ -88,7 +66,7 @@ func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *t
 				{Id: 1, Seq: 0, Mine: true, Text: "请分析仓库", Done: true, CreatedAt: now},
 				{Id: 2, Seq: 1, Mine: false, Text: "正在调度子智能体分析…", Done: false, CreatedAt: now, StartedAt: now},
 			},
-			groups: []stateplugins.TranscriptStatusGroup{{RoundIdx: 0, GroupKey: "r0", TaskIDs: []string{"sa-1"}}},
+			tasks: []TaskCapsuleItem{{ID: "sa-1", State: TaskCapsuleRunning, CreatedAt: now.UnixMilli()}},
 		},
 		{
 			name: "last_is_tool_group_round_anchored",
@@ -99,7 +77,7 @@ func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *t
 					ToolCalls: []*state.ToolCallEntry{{Id: "tc-1", Name: "read_file", Done: true}},
 				},
 			},
-			groups:   []stateplugins.TranscriptStatusGroup{{RoundIdx: 0, GroupKey: "r0", TaskIDs: []string{"sa-1"}}},
+			tasks:    []TaskCapsuleItem{{ID: "sa-1", ToolCallID: "tc-1", State: TaskCapsuleRunning, CreatedAt: now.UnixMilli()}},
 			wantTool: true,
 		},
 		{
@@ -108,28 +86,34 @@ func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *t
 				{Id: 1, Seq: 0, Mine: true, Text: "先推理再行动", Done: true, CreatedAt: now},
 				{Id: 2, Seq: 1, Mine: false, Thinking: "正在思考并行拆分策略", Done: false, CreatedAt: now, StartedAt: now},
 			},
-			groups: []stateplugins.TranscriptStatusGroup{{RoundIdx: 0, GroupKey: "r0", TaskIDs: []string{"sa-1"}}},
+			tasks: []TaskCapsuleItem{{ID: "sa-1", State: TaskCapsuleRunning, CreatedAt: now.UnixMilli()}},
 		},
 		{
 			name: "last_is_user_with_standalone_tail",
 			msgs: []*state.ChatMessage{
 				{Id: 1, Seq: 0, Mine: true, Text: "启动新任务", Done: true, CreatedAt: now},
 			},
-			groups: []stateplugins.TranscriptStatusGroup{{RoundIdx: 0, GroupKey: "r0", TaskIDs: []string{"sa-1"}}},
+			tasks: []TaskCapsuleItem{{ID: "sa-1", State: TaskCapsuleRunning, CreatedAt: now.UnixMilli()}},
 		},
 		{
-			name: "ungrouped_status_with_standalone_tail",
+			name: "unmatched_active_task_with_standalone_tail",
 			msgs: []*state.ChatMessage{
-				{Id: 1, Seq: 0, Mine: true, Text: "启动未分组任务", Done: true, CreatedAt: now},
+				{Id: 1, Seq: 0, Mine: true, Text: "启动未匹配时间窗的活跃任务", Done: true, CreatedAt: now},
 			},
-			groups: []stateplugins.TranscriptStatusGroup{{RoundIdx: -1, GroupKey: "", TaskIDs: []string{"sa-1"}}},
+			tasks: []TaskCapsuleItem{{ID: "sa-1", State: TaskCapsuleRunning}},
+		},
+		{
+			name:  "ungrouped_status_with_standalone_tail",
+			msgs:  nil,
+			tasks: []TaskCapsuleItem{{ID: "sa-1", State: TaskCapsuleRunning}},
 		},
 	}
 
 	for _, tc := range busyCases {
 		t.Run(tc.name, func(t *testing.T) {
-			a, v, _ := makeHarness(true, tc.groups)
-			sv := &state.SessionView{Id: "sess-026-" + tc.name, Messages: tc.msgs, Cancel: func() {}}
+			sid := "sess-026-" + tc.name
+			a, v, _ := makeHarness(sid, tc.tasks)
+			sv := &state.SessionView{Id: sid, Messages: tc.msgs, Cancel: func() {}}
 			a.CurrentID = sv.Id
 			a.Views[sv.Id] = sv
 			cp := a.ActivePane()
@@ -176,10 +160,10 @@ func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *t
 
 	// 场景 2：非 busy 回合结束态，严格保持 正文 → ItemAgentStatus → ItemFooter（无 ItemTail）。
 	t.Run("idle_settled_status_above_footer", func(t *testing.T) {
-		groups := []stateplugins.TranscriptStatusGroup{{RoundIdx: 0, GroupKey: "r0", TaskIDs: []string{"sa-1"}}}
-		a, v, _ := makeHarness(true, groups)
+		const sid = "sess-026-idle"
+		a, v, _ := makeHarness(sid, []TaskCapsuleItem{{ID: "sa-1", State: TaskCapsuleDone, CreatedAt: now.UnixMilli()}})
 		sv := &state.SessionView{
-			Id: "sess-026-idle",
+			Id: sid,
 			Messages: []*state.ChatMessage{
 				{Id: 1, Seq: 0, Mine: true, Text: "请总结改动", Done: true, CreatedAt: now},
 				{Id: 2, Seq: 1, Mine: false, Text: "全部核验通过。", Done: true, CreatedAt: now, StartedAt: now, FinishedAt: now.Add(time.Second)},
@@ -206,10 +190,10 @@ func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *t
 
 	// 场景 3：同时内嵌 ShowActions 与 HasTail（例如停止/有未完成待办），顺序为 正文 → ItemAgentStatus → ItemFooter → ItemTail。
 	t.Run("both_footer_and_tail_split_after_status", func(t *testing.T) {
-		groups := []stateplugins.TranscriptStatusGroup{{RoundIdx: 0, GroupKey: "r0", TaskIDs: []string{"sa-1"}}}
-		a, v, _ := makeHarness(true, groups)
+		const sid = "sess-026-stopped"
+		a, v, _ := makeHarness(sid, []TaskCapsuleItem{{ID: "sa-1", State: TaskCapsuleStopped, CreatedAt: now.UnixMilli()}})
 		sv := &state.SessionView{
-			Id:       "sess-026-stopped",
+			Id:       sid,
 			LastStop: &session.TurnStop{Reason: session.StopReasonAborted},
 			Messages: []*state.ChatMessage{
 				{Id: 1, Seq: 0, Mine: true, Text: "执行任务", Done: true, CreatedAt: now},
@@ -234,10 +218,10 @@ func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *t
 
 	// 场景 4：无 ItemAgentStatus 时常规嵌入式 HasTail 行为 0 回归，且随后派发子智能体拆出 ItemTail 时宿主行 listItems 0 变化。
 	t.Run("no_status_preserves_embedded_tail_and_split_keeps_row_identity", func(t *testing.T) {
-		groups := []stateplugins.TranscriptStatusGroup{{RoundIdx: 0, GroupKey: "r0", TaskIDs: []string{"sa-1"}}}
-		a, v, spy := makeHarness(false, groups)
+		const sid = "sess-026-stable"
+		a, v, prov := makeHarness(sid, nil)
 		sv := &state.SessionView{
-			Id:     "sess-026-stable",
+			Id:     sid,
 			Cancel: func() {},
 			Messages: []*state.ChatMessage{
 				{Id: 1, Seq: 0, Mine: true, Text: "开始分析", Done: true, CreatedAt: now},
@@ -262,7 +246,7 @@ func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *t
 		}
 
 		// 随后派发子智能体，触发 HasTail 拆分为独立 ItemTail。
-		spy.hasStatus.Store(true)
+		prov.SetTasks(sid, []TaskCapsuleItem{{ID: "sa-1", State: TaskCapsuleRunning, CreatedAt: now.UnixMilli()}})
 		snapAfter := v.computeTranscriptSnap(sv, cp, vp, scrollSt, sv.Id, sv.UiKey(), false, now, 0)
 		replyRowAfter, ok := findListItemByKey(snapAfter.listItems, "reply-2")
 		if !ok {
@@ -294,30 +278,36 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 	a.RT = state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir()})
 	t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
 
-	initSnap := &agentstatus.Snapshot{
-		State:    agentstatus.StateWorking,
-		Headline: "2 个子智能体运行中",
-		Activity: "正在排查状态胶囊排序",
-		Elapsed:  "12s",
-		Items: []agentstatus.AgentItem{
-			{ID: "sa-1", Title: "核验排序几何", Role: "explore", Avatar: display.Avatar{Color: "blue"}, MascotState: mascot.StateWriting, State: agentstatus.StateWorking},
-			{ID: "sa-2", Title: "核验点阵脉冲", Role: "verify", Avatar: display.Avatar{Color: "violet"}, MascotState: mascot.StateThinking, State: agentstatus.StateWorking},
-		},
-	}
-	spy := &spyRoundStatusSlots{
-		spyTranscriptStatusSlots: spyTranscriptStatusSlots{
-			openSig: ui.NewSignal(false),
-			snapSig: ui.NewSignal(initSnap),
-		},
-		groups: []stateplugins.TranscriptStatusGroup{
-			{RoundIdx: 0, GroupKey: "r0", TaskIDs: []string{"sa-1", "sa-2"}},
-		},
-	}
-	spy.hasStatus.Store(true)
-
+	const sid = "sess-026-geom"
 	now := time.Now()
+	prov := newFakeTaskProjectionProvider()
+	prov.SetTasks(sid, []TaskCapsuleItem{
+		{
+			ID: "sa-1", ParentID: sid, ChildSessionID: "child-sa-1", ToolCallID: "tc-1",
+			Description: "核验排序几何", Agent: "explore", State: TaskCapsuleRunning,
+			CurrentActivity: "正在排查状态胶囊排序",
+			Avatar:          display.Avatar{Color: "blue"},
+			CreatedAt:       now.UnixMilli(), StartedAt: now.Add(-12 * time.Second).UnixMilli(),
+		},
+		{
+			ID: "sa-2", ParentID: sid, ChildSessionID: "child-sa-2", ToolCallID: "tc-1",
+			Description: "核验点阵脉冲", Agent: "verify", State: TaskCapsuleRunning,
+			Avatar:    display.Avatar{Color: "violet"},
+			CreatedAt: now.Add(time.Millisecond).UnixMilli(), StartedAt: now.Add(-10 * time.Second).UnixMilli(),
+		},
+	})
+
+	var statusMounts atomic.Int32
+	prevObs := testTaskCapsuleObserver
+	testTaskCapsuleObserver = func(event, _ string) {
+		if event == "mount" {
+			statusMounts.Add(1)
+		}
+	}
+	t.Cleanup(func() { testTaskCapsuleObserver = prevObs })
+
 	sv := &state.SessionView{
-		Id: "sess-026-geom",
+		Id: sid,
 		Messages: []*state.ChatMessage{
 			{Id: 1, Seq: 0, Mine: true, Text: "请验证运行态胶囊位于思考状态行上方", Done: true, CreatedAt: now},
 			{
@@ -346,11 +336,8 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 	h := &Host{
-		Composer: &composer.Host{},
-		PluginSlotsHost: PluginSlotsHost{
-			TranscriptStatusGroups: spy.TranscriptStatusGroups,
-			BuildTranscriptStatus:  spy.BuildTranscriptStatus,
-		},
+		Composer:       &composer.Host{},
+		TaskProjection: prov,
 	}
 
 	tt := ui.NewTester(func() {
@@ -360,18 +347,23 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 			})
 		})
 	}, 960, 720)
+	defer tt.Close()
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 
+	msgs := locales.In("zh-Hans")
+	regionTitle := msgs.AgentStatusHeaderTitle()
+	headerLabel := msgs.AgentStatusWorkingMany(2) + " · 正在排查状态胶囊排序"
+
 	replyRect, ok := tt.Find("正在调度子智能体并行分析上下文，请稍候…")
 	if !ok {
 		t.Fatalf("未找到流式回复正文，texts=%q", tt.Texts())
 	}
-	statusAcc, ok := tt.AccessByRole(ui.RoleRegion, "Agent status")
+	statusAcc, ok := tt.AccessByRole(ui.RoleRegion, regionTitle)
 	if !ok {
-		t.Fatalf("未找到状态胶囊 RoleRegion，texts=%q", tt.Texts())
+		t.Fatalf("未找到状态胶囊 RoleRegion(%q)，texts=%q", regionTitle, tt.Texts())
 	}
 	// 运行状态行必然渲染 tok/s 速率或运行态耗时读数。
 	var runningTailRect ui.Rect
@@ -398,25 +390,29 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 	}
 
 	// 验证点击胶囊展开浮层期间，文档流中胶囊与下方运行状态行 Y 坐标严格 0.0px 零顶飞。
-	mountsBefore := spy.statusMounts.Load()
-	headerBtn, ok := tt.AccessByRole(ui.RoleButton, "2 个子智能体运行中 · 正在排查状态胶囊排序")
+	mountsBefore := statusMounts.Load()
+	if mountsBefore == 0 {
+		t.Fatal("首帧应触发至少 1 次状态胶囊挂载")
+	}
+	headerBtn, ok := tt.AccessByRole(ui.RoleButton, headerLabel)
 	if !ok {
-		t.Fatalf("未找到状态胶囊触发按钮，texts=%q", tt.Texts())
+		t.Fatalf("未找到状态胶囊触发按钮(%q)，texts=%q", headerLabel, tt.Texts())
 	}
 	tt.ClickAt(headerBtn.Bounds.Center())
 	tt.Frame()
 	tt.Frame()
-	statusAfterOpen, _ := tt.AccessByRole(ui.RoleRegion, "Agent status")
+	statusAfterOpen, _ := tt.AccessByRole(ui.RoleRegion, regionTitle)
 	if math.Abs(float64(statusAfterOpen.Bounds.Y-statusAcc.Bounds.Y)) > 0.01 ||
 		math.Abs(float64(statusAfterOpen.Bounds.H-statusAcc.Bounds.H)) > 0.01 {
 		t.Fatalf("展开正上方浮层严禁顶飞胶囊或改变文档流高度：before=%+v after=%+v", statusAcc.Bounds, statusAfterOpen.Bounds)
 	}
-	if spy.statusMounts.Load() != mountsBefore {
-		t.Fatalf("展开浮层期间胶囊严禁重建：before=%d after=%d", mountsBefore, spy.statusMounts.Load())
+	if statusMounts.Load() != mountsBefore {
+		t.Fatalf("展开浮层期间胶囊严禁重建：before=%d after=%d", mountsBefore, statusMounts.Load())
 	}
 
-	// 回合结束（非 busy）：追加最终结算回复后，ItemTail 消失，快捷操作栏落于状态胶囊正下方（Status.Y < Footer.Y）。
-	spy.openSig.Set(false)
+	// 先收拢浮层再结算回合（非 busy）：追加最终结算回复后，ItemTail 消失，快捷操作栏落于状态胶囊正下方（Status.Y < Footer.Y）。
+	tt.ClickAt(headerBtn.Bounds.Center())
+	tt.Frame()
 	sv.Cancel = nil
 	sv.Messages[1].Done = true
 	sv.Messages[1].FinishedAt = time.Now()
@@ -432,7 +428,7 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 	tt.Frame()
 	tt.Frame()
 
-	statusIdle, ok := tt.AccessByRole(ui.RoleRegion, "Agent status")
+	statusIdle, ok := tt.AccessByRole(ui.RoleRegion, regionTitle)
 	if !ok {
 		t.Fatalf("回合结束后状态胶囊丢失，texts=%q", tt.Texts())
 	}
@@ -452,8 +448,8 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 			t.Fatalf("非 busy 结算回合后不应继续显示运行状态行，acc=%+v", acc)
 		}
 	}
-	if spy.statusMounts.Load() != mountsBefore {
-		t.Fatalf("从运行态结算到非 busy 态，状态胶囊应保持 0 重建：before=%d after=%d", mountsBefore, spy.statusMounts.Load())
+	if statusMounts.Load() != mountsBefore {
+		t.Fatalf("从运行态结算到非 busy 态，状态胶囊应保持 0 重建：before=%d after=%d", mountsBefore, statusMounts.Load())
 	}
 	assertCleanReactive(t, tt)
 }

@@ -405,7 +405,7 @@ func (a *view) populateEnvironmentGitHost(host *envview.Host, cwd string) {
 		}
 	}
 	host.OnLoadBranches = func(dir string) {
-		if a.app.Workspace.BranchLoadingCWD != dir && a.host.LoadBranchesFor != nil {
+		if !a.app.BranchLoadingFor(dir) && a.host.LoadBranchesFor != nil {
 			a.host.LoadBranchesFor(dir)
 		}
 	}

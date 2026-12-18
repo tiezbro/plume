@@ -118,7 +118,7 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 							return
 						}
 						a.app.Prefs.UpdateChannel = ch
-						a.app.Host.Upd.Channel = ch
+						a.app.HostRuntime.Upd.Channel = ch
 						a.app.SavePreferences()
 						a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 					})

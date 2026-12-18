@@ -101,10 +101,6 @@ func TestOpenURLDoesNotDeadlockWhenLinkOpenerCallsMainThread(t *testing.T) {
 
 	var mainThreadCallbackOK atomic.Bool
 	var fallbackCalled atomic.Bool
-	app.OpenExternalURL = func(string) error {
-		fallbackCalled.Store(true)
-		return nil
-	}
 
 	manifest := pluginapi.Manifest{
 		ManifestVersion: pluginapi.ManifestVersion,
@@ -163,6 +159,10 @@ func TestOpenURLDoesNotDeadlockWhenLinkOpenerCallsMainThread(t *testing.T) {
 		PluginRT:    func() *pluginruntime.Runtime { return pluginRT },
 		PluginUIMgr: func() *pluginui.Manager { return mgr },
 		ExtUI:       func() *pluginui.ExternalUIAdapter { return adapter },
+		OpenExternal: func(string) error {
+			fallbackCalled.Store(true)
+			return nil
+		},
 	})
 	defer h.Close()
 

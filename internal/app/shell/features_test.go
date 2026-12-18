@@ -375,7 +375,7 @@ func TestEditRevertForkAndQuote(t *testing.T) {
 	}
 
 	// 从回复分叉会话。
-	sessionops.ForkAtMessageFor(&h.app.App, "", h.app.Views[s.ID].Messages[1], h.app.sessions.OpenSession)
+	sessionops.ForkAtMessageFor(&h.app.App, "", h.app.Views[s.ID].Messages[1], h.app.sessions.OpenSession, h.app.sessions.ReloadSessions)
 	h.applyUntil("分叉完成", func() bool { return h.app.CurrentID != s.ID && h.app.CurrentID != "" })
 	forkedID := h.app.CurrentID
 	if got := h.app.sessions.SessionTitleByID(forkedID); !strings.HasSuffix(got, "（分叉）") {

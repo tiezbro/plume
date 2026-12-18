@@ -31,6 +31,7 @@ import (
 	"plume/internal/app/shell/appearancehost"
 	"plume/internal/app/shell/pluginops/capabilities"
 	"plume/internal/app/state"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/appearance/background"
 	"plume/internal/core/session"
 	opsessioncards "plume/internal/plugin/builtin/ops/sessioncards"
@@ -739,6 +740,34 @@ func checkShellCompositionBoundary(shellDir string, spec shellBoundarySpec) []st
 	// 4. 校验 capabilities.NewBackend 与 BackendDeps 签名绝不依赖 *state.App 或任何窗口类型。
 	violations = append(violations, checkCapabilitiesBackendSignature(filepath.Join(shellDir, "pluginops", "capabilities"))...)
 
+	// 5. 校验 pluginops/collab 生产代码严禁直接赋值兄弟控制器回调 WakeCollabSession / OnSessionLoaded。
+	violations = append(violations, checkCollabNoControllerCallbackWrites(filepath.Join(shellDir, "pluginops", "collab"))...)
+
+	return violations
+}
+
+func checkCollabNoControllerCallbackWrites(collabDir string) []string {
+	files, err := parseProductionGoFiles(collabDir)
+	if err != nil {
+		return []string{fmt.Sprintf("parse pluginops/collab: %v", err)}
+	}
+	forbidden := stringSet("WakeCollabSession", "OnSessionLoaded")
+	var violations []string
+	for _, pf := range files {
+		base := filepath.Base(pf.path)
+		ast.Inspect(pf.file, func(n ast.Node) bool {
+			assign, ok := n.(*ast.AssignStmt)
+			if !ok {
+				return true
+			}
+			for _, lhs := range assign.Lhs {
+				if sel, ok := lhs.(*ast.SelectorExpr); ok && forbidden[sel.Sel.Name] {
+					violations = append(violations, fmt.Sprintf("pluginops/collab/%s directly assigns sibling controller callback %q", base, sel.Sel.Name))
+				}
+			}
+			return true
+		})
+	}
 	return violations
 }
 
@@ -1032,6 +1061,26 @@ func NewBackend(deps BackendDeps, win *mg.Window) *Backend { return &Backend{} }
 		delete(missingLeaf.PluginOpsSameDomain, "pluginops/web")
 		if violations := checkShellCompositionBoundary(dir, missingLeaf); len(violations) == 0 || !strings.Contains(violations[0], "pluginops leaves") {
 			t.Fatalf("pluginops 五叶子清单漏项必须报错失败，got=%v", violations)
+		}
+	})
+
+	t.Run("negative_collab_controller_callback_write", func(t *testing.T) {
+		dir := t.TempDir()
+		writeValidShellBoundaryFixture(t, dir)
+		writeBoundaryFile(t, dir, "pluginops/collab/bad_wire.go", `package collab
+
+type fakeTurns struct{ WakeCollabSession func(string) }
+type fakeSessions struct{ OnSessionLoaded func(string) }
+
+func badWire(t *fakeTurns, s *fakeSessions) {
+	t.WakeCollabSession = func(string) {}
+	s.OnSessionLoaded = func(string) {}
+}
+`)
+		violations := checkShellCompositionBoundary(dir, spec)
+		joined := strings.Join(violations, "\n")
+		if !strings.Contains(joined, "WakeCollabSession") || !strings.Contains(joined, "OnSessionLoaded") {
+			t.Fatalf("pluginops/collab 直接赋值兄弟控制器回调必须检出失败，got=%v", violations)
 		}
 	})
 }
@@ -1376,11 +1425,97 @@ func TestCompositionRootDoubleWireAndCloseIdempotent(t *testing.T) {
 		t.Fatal("A019: 旧解绑句柄按实例指针比对时绝不得误清已重绑的新 ExternalEngines 实例")
 	}
 
+	// 校验组合根独占 collab 控制器回调装配、双次 wireCollabHub 旧代 detach 防误清、
+	// 已失效旧代回调与 Close 后迟到 OnWake Dispatch 静默屏蔽。
+	if a.turns.WakeCollabSession == nil || a.sessions.OnSessionLoaded == nil {
+		t.Fatalf("R7: newApp 后组合根应绑定 WakeCollabSession 与 OnSessionLoaded: wake=%v loaded=%v",
+			a.turns.WakeCollabSession != nil, a.sessions.OnSessionLoaded != nil)
+	}
+	gen0Wake := a.turns.WakeCollabSession
+	gen0Loaded := a.sessions.OnSessionLoaded
+	detachHub1 := a.wireCollabHub()
+	detachHub2 := a.wireCollabHub()
+	if a.turns.WakeCollabSession == nil || a.sessions.OnSessionLoaded == nil {
+		t.Fatalf("R7: 重复 wireCollabHub 后新代控制器回调必须保持绑定: wake=%v loaded=%v",
+			a.turns.WakeCollabSession != nil, a.sessions.OnSessionLoaded != nil)
+	}
+	// 旧代 detachHub1 重复调用绝不可误清 gen2 控制器绑定。
+	detachHub1()
+	detachHub1()
+	if a.turns.WakeCollabSession == nil || a.sessions.OnSessionLoaded == nil {
+		t.Fatal("R7: 旧代 detachHub1 不得清空新代 wireCollabHub 的控制器回调")
+	}
+	// 注入可立即触发的 ready 批次验证：旧代捕获的 gen0Wake/gen0Loaded 是 no-op，
+	// 而活跃代 OnSessionLoaded 仅在 hub.ReadyCount(sid) > 0 时尝试唤醒。
+	a.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
+	sWake, err := store.CreateWithOptions(ctx, session.CreateOptions{Title: "r7-wake-target"})
+	if err != nil {
+		t.Fatalf("create sWake: %v", err)
+	}
+	a.InsertSessionSummary(sWake, 0)
+	hub := a.RT.Collab.Hub()
+	// 0 ready 时调用活跃 OnSessionLoaded 绝不触发加载/视图创建。
+	a.sessions.OnSessionLoaded(sWake.ID)
+	if a.Views[sWake.ID] != nil {
+		t.Fatal("R7: ReadyCount == 0 时 OnSessionLoaded 不得触发唤醒")
+	}
+	hub.RestoreReady(sWake.ID, delivery.Batch{
+		Items: []delivery.ReadyItem{{
+			Kind: delivery.ReadyOther,
+			Report: &delivery.ReportItem{
+				ID: "r7-rep-1", SessionID: sWake.ID, ChildID: "c1", Title: "W", Status: "done", Summary: "done",
+			},
+		}},
+	})
+	gen0Wake(sWake.ID)
+	gen0Loaded(sWake.ID)
+	if hub.ReadyCount(sWake.ID) == 0 || a.Views[sWake.ID] != nil {
+		t.Fatalf("R7: 已失效旧代捕获的 WakeCollabSession/OnSessionLoaded 必须是 no-op: ready=%d view=%v",
+			hub.ReadyCount(sWake.ID), a.Views[sWake.ID])
+	}
+	// 直接调用 a.collab.Close() 也必须对称清空控制器回调，且捕获的旧代回调不再消费 hub.Ready；随后可再次重连并由 a.close() 统一释放。
+	gen2Wake := a.turns.WakeCollabSession
+	gen2Loaded := a.sessions.OnSessionLoaded
+	a.collab.Close()
+	if a.turns.WakeCollabSession != nil || a.sessions.OnSessionLoaded != nil {
+		t.Fatalf("R7: a.collab.Close() 后必须清空控制器协作回调: wake=%v loaded=%v",
+			a.turns.WakeCollabSession != nil, a.sessions.OnSessionLoaded != nil)
+	}
+	gen2Wake(sWake.ID)
+	gen2Loaded(sWake.ID)
+	if a.Views[sWake.ID] != nil || hub.ReadyCount(sWake.ID) == 0 {
+		t.Fatalf("R7: a.collab.Close() 后旧回调必须是 no-op 且不得消费 ready 批次: view=%v ready=%d",
+			a.Views[sWake.ID], hub.ReadyCount(sWake.ID))
+	}
+	detachHub3 := a.wireCollabHub()
+	if a.turns.WakeCollabSession == nil || a.sessions.OnSessionLoaded == nil {
+		t.Fatal("R7: a.collab.Close() 后重新 wireCollabHub 应恢复控制器回调绑定")
+	}
+
+	// 入队一条待派发 OnLetterHeld 回调，再调用 a.close()（重复幂等），随后排空 disp，确认关闭后完全清空且延迟回调/旧回调被屏蔽。
+	capturedActiveWake := a.turns.WakeCollabSession
+	capturedActiveLoaded := a.sessions.OnSessionLoaded
+	hub.SetStopped(sWake.ID, true)
+	hub.EnqueueLetter(delivery.PeerLetter{ID: "r7-let-held", FromSessionID: "peer", ToSessionID: sWake.ID, Text: "hold"})
+	hub.SetStopped(sWake.ID, false)
+
 	// 重复调用 a.close() 必须幂等无 panic，且每份已注册关闭资源只释放一次。
 	a.close()
 	a.close()
+	detachHub2()
+	detachHub3()
 	if got := onCloseHits.Load(); got != 1 {
 		t.Fatalf("A019: a.close() 重复调用后 OnClose 资源释放次数应为 1，实际=%d", got)
+	}
+	if a.turns.WakeCollabSession != nil || a.sessions.OnSessionLoaded != nil {
+		t.Fatalf("R7: a.close() 后必须清空控制器协作回调: wake=%v loaded=%v",
+			a.turns.WakeCollabSession != nil, a.sessions.OnSessionLoaded != nil)
+	}
+	disp.drain()
+	capturedActiveWake(sWake.ID)
+	capturedActiveLoaded(sWake.ID)
+	if a.Views[sWake.ID] != nil {
+		t.Fatalf("R7: a.close() 后旧回调与迟到 Dispatch 不得再唤醒会话: view=%v", a.Views[sWake.ID])
 	}
 }
 
@@ -1533,4 +1668,105 @@ func TestCompositionRootMidInitFailureLIFORollback(t *testing.T) {
 			t.Fatalf("A020: wirePluginRuntimeV2 失败回滚后 store.OnDeleted 不得残留，stat err=%v", err)
 		}
 	})
+
+	t.Run("collab_hub_wire_mid_init_failure_lifo_rollback", func(t *testing.T) {
+		ctx := context.Background()
+		a, store, pluginRT, _, disp := newBoundaryCompositionApp(t)
+
+		// 1. 模拟组合根启动期 LIFO 清理栈：先装配 wireCollabHub，随后 wirePluginRuntimeV2 在已关闭 runtime 失败，
+		// 按 LIFO 逆序回滚后控制器回调与 Agent CollabHub 必须全部归零，旧捕获回调与迟到 Dispatch 全部静默。
+		var pendingTimers []func()
+		type boundaryManualTimer struct{ stopped bool }
+		coord := delivery.NewCoordinator(delivery.CoordinatorOptions{
+			Hub: delivery.CollabHubOptions{
+				Window: time.Millisecond,
+				AfterFunc: func(_ time.Duration, fn func()) delivery.Timer {
+					mt := &boundaryManualTimer{}
+					pendingTimers = append(pendingTimers, func() {
+						if !mt.stopped {
+							fn()
+						}
+					})
+					return &boundaryTimerAdapter{stop: func() bool {
+						if mt.stopped {
+							return false
+						}
+						mt.stopped = true
+						return true
+					}}
+				},
+			},
+		})
+		a.RT.Collab.Coordinator = coord
+		a.RT.Collab.Waiters = coord
+		a.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
+		sRoll, err := store.CreateWithOptions(ctx, session.CreateOptions{Title: "r7-lifo-rollback"})
+		if err != nil {
+			t.Fatalf("create sRoll: %v", err)
+		}
+		a.InsertSessionSummary(sRoll, 0)
+
+		var cleanups []func()
+		var order []string
+		detachHub := a.wireCollabHub()
+		cleanups = append(cleanups, func() {
+			order = append(order, "collab_hub")
+			detachHub()
+		})
+		capturedWake := a.turns.WakeCollabSession
+		capturedLoaded := a.sessions.OnSessionLoaded
+
+		// 在回滚前制造一条已入队的 OnWake UI Dispatch，验证 LIFO 回滚后迟到排空绝不唤醒会话。
+		a.RT.Collab.Hub().EnqueueReport(delivery.ReportItem{
+			ID: "r7-lifo-rep", SessionID: sRoll.ID, ChildID: "c-lifo", Title: "W", Status: "done", Summary: "rollback",
+		})
+		for _, fire := range pendingTimers {
+			fire()
+		}
+		pendingTimers = nil
+
+		if err := pluginRT.Close(ctx); err != nil {
+			t.Fatalf("close pluginRT: %v", err)
+		}
+		unregV2, wireErr := a.wirePluginRuntimeV2(pluginRT, store)
+		cleanups = append(cleanups, func() {
+			order = append(order, "plugin_v2")
+			unregV2()
+		})
+		if wireErr == nil {
+			t.Fatal("A020/R7: 已关闭 pluginRT 的 wirePluginRuntimeV2 必须返回错误触发 LIFO 回滚")
+		}
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+		if !slices.Equal(order, []string{"plugin_v2", "collab_hub"}) {
+			t.Fatalf("A020/R7: LIFO 回滚顺序不符: got=%v", order)
+		}
+		if a.turns.WakeCollabSession != nil || a.sessions.OnSessionLoaded != nil {
+			t.Fatalf("A020/R7: LIFO 回滚后必须清空控制器协作回调: wake=%v loaded=%v",
+				a.turns.WakeCollabSession != nil, a.sessions.OnSessionLoaded != nil)
+		}
+		if a.RT.Agent.CollabHub() != nil {
+			t.Fatal("A020/R7: LIFO 回滚后 Agent.CollabHub 必须复位为 nil")
+		}
+		disp.drain()
+		capturedWake(sRoll.ID)
+		capturedLoaded(sRoll.ID)
+		if a.Views[sRoll.ID] != nil || a.RT.Collab.Hub().ReadyCount(sRoll.ID) == 0 {
+			t.Fatalf("A020/R7: LIFO 回滚后迟到 Dispatch 与旧回调不得再唤醒会话: view=%v ready=%d",
+				a.Views[sRoll.ID], a.RT.Collab.Hub().ReadyCount(sRoll.ID))
+		}
+
+		// 2. Runtime 已关闭后再调用 wireCollabHub 必须经 rt.OnClose 同步自回滚，不留残留回调。
+		a.close()
+		a.wireCollabHub()
+		if a.turns.WakeCollabSession != nil || a.sessions.OnSessionLoaded != nil {
+			t.Fatalf("A020/R7: 对已关闭 Runtime 调用 wireCollabHub 必须立即自回滚清空回调: wake=%v loaded=%v",
+				a.turns.WakeCollabSession != nil, a.sessions.OnSessionLoaded != nil)
+		}
+	})
 }
+
+type boundaryTimerAdapter struct{ stop func() bool }
+
+func (b *boundaryTimerAdapter) Stop() bool { return b.stop() }

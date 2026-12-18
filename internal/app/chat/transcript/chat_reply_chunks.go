@@ -379,7 +379,6 @@ type (
 	transcriptSnap struct {
 		items, listItems                  []state.TranscriptItem
 		groups                            map[string]liveToolGroup
-		statusGroups                      map[string][]string
 		taskGroups                        map[string][]TaskCapsuleItem
 		tail                              liveTailState
 		startRound, endRound, totalRounds int
@@ -482,18 +481,11 @@ func (a *view) computeTranscriptSnapWithCache(
 	if !hasLater && (hasConvCards || (isChild && cp.Child.RenderTurnFooter != nil)) {
 		items = spliceTranscriptBeforeTail(items, state.TranscriptItem{Kind: state.ItemConversationCard, Key: "plugin-conv-cards-" + sessionKey, RoundIdx: -1})
 	}
-	if !isChild {
-		if a.host.TaskProjection != nil {
-			if roundGrps, spliceGrps := taskGroupCache.Resolve(a.host.TaskProjection, sid, view.Messages); len(spliceGrps) > 0 {
-				items, statusGroups = cards.SpliceAgentStatusGroups(items, sessionKey, startRound, endRound, hasLater, spliceGrps)
-				items = ensureFooterAfterAgentStatus(items)
-				taskGroups = mapTaskGroupsByRowKey(sessionKey, roundGrps, statusGroups)
-			}
-		} else if a.host.TranscriptStatusGroups != nil {
-			if grps := a.host.TranscriptStatusGroups(sid, false, cards.CollectTranscriptRoundRefs(view.Messages)); len(grps) > 0 {
-				items, statusGroups = cards.SpliceAgentStatusGroups(items, sessionKey, startRound, endRound, hasLater, grps)
-				items = ensureFooterAfterAgentStatus(items)
-			}
+	if !isChild && a.host.TaskProjection != nil {
+		if roundGrps, spliceGrps := taskGroupCache.Resolve(a.host.TaskProjection, sid, view.Messages); len(spliceGrps) > 0 {
+			items, statusGroups = cards.SpliceAgentStatusGroups(items, sessionKey, startRound, endRound, hasLater, spliceGrps)
+			items = ensureFooterAfterAgentStatus(items)
+			taskGroups = mapTaskGroupsByRowKey(sessionKey, roundGrps, statusGroups)
 		}
 	}
 	if !hasLater && !isChild && cards.ShouldEmbedPlanInTranscript(a.app, view, sid) {
@@ -558,7 +550,7 @@ func (a *view) computeTranscriptSnapWithCache(
 		}
 	}
 	return transcriptSnap{
-		items: items, listItems: listItems, anchoredItems: anchoredItems, groups: groups, statusGroups: statusGroups,
+		items: items, listItems: listItems, anchoredItems: anchoredItems, groups: groups,
 		taskGroups: taskGroups, tail: tail, startRound: startRound, endRound: endRound,
 		totalRounds: totalRounds, roundWeights: roundWeights, hasLater: hasLater,
 		holding: holding, slack: vp.Slack, turnAnchorIdx: turnRes.anchorIdx, turnAnchorMsgID: turnAnchorMsgID, turnMinH: turnRes.minHeight,

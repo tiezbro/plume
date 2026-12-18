@@ -143,7 +143,7 @@ func (a *view) handleMarkdownLinkClickFor(dest, cwd, sessionID string) {
 	if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
 		shiftHeld := a.app.CurrentWindow().ShiftHeld
 		if a.host.OpenURL != nil && !strings.HasPrefix(dest, "mailto:") && !shiftHeld &&
-			((a.host.IsPluginEnabled != nil && a.host.IsPluginEnabled("plume.browser")) || a.app.OpenExternalURL != nil) {
+			a.host.IsPluginEnabled != nil && a.host.IsPluginEnabled("plume.browser") {
 			targetSID := sessionID
 			if targetSID == "" {
 				targetSID = a.app.ActiveSessionID()

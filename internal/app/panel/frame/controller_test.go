@@ -236,7 +236,6 @@ func TestControllerActivateScopeRestoreVisibilityAndLegacyMigration(t *testing.T
 
 func TestControllerAdoptDraftPreservesIDsAndMigratesPopout(t *testing.T) {
 	var adoptedOld, adoptedNew string
-	var updatedOwners []statewf.PanelOwnerKey
 	a := &state.App{
 		DataDir: t.TempDir(),
 		Prefs: state.Preferences{
@@ -248,9 +247,6 @@ func TestControllerAdoptDraftPreservesIDsAndMigratesPopout(t *testing.T) {
 	h := &Host{
 		OnPopoutSessionAdopted: func(oldSID, newSID string) {
 			adoptedOld, adoptedNew = oldSID, newSID
-		},
-		UpdateExtraLeafOwner: func(_ state.PanelTabKind, _ int, owner statewf.PanelOwnerKey) {
-			updatedOwners = append(updatedOwners, owner)
 		},
 	}
 	ctrl := NewController(a, h)
@@ -291,9 +287,6 @@ func TestControllerAdoptDraftPreservesIDsAndMigratesPopout(t *testing.T) {
 	}
 	if len(snap.Detached) != 1 || snap.Detached[0].ID != popRef.ID || snap.Detached[0].Owner.SessionID != "sess-formal" {
 		t.Fatalf("弹出草稿标签应同步过户到 sess-formal：got=%+v", snap.Detached)
-	}
-	if len(updatedOwners) == 0 || updatedOwners[len(updatedOwners)-1].SessionID != "sess-formal" {
-		t.Fatalf("应通知叶子更新 Owner，got=%+v", updatedOwners)
 	}
 	if _, stillDraft := a.Prefs.PanelSessions[""]; stillDraft {
 		t.Fatal("AdoptDraft 后应删除 prefs.PanelSessions[\"\"] 槽位")

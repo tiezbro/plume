@@ -22,40 +22,14 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/display"
-	"plume/internal/ui/atoms/mascot"
-	agentstatus "plume/internal/ui/molecules/agentplan/status"
 	"plume/internal/ui/tokens/theme"
 )
 
-type spyTranscriptStatusSlots struct {
-	hasStatus       atomic.Bool
-	statusMounts    atomic.Int32
-	composerMounts  atomic.Int32
-	openSig         *ui.Signal[bool]
-	snapSig         *ui.Signal[*agentstatus.Snapshot]
-	selectedAgentID string
+type spyComposerAboveSlot struct {
+	composerMounts atomic.Int32
 }
 
-func (p *spyTranscriptStatusSlots) TranscriptStatusGroups(sessionID string, isChild bool, _ []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup {
-	if isChild || sessionID == "" || !p.hasStatus.Load() {
-		return nil
-	}
-	return []stateplugins.TranscriptStatusGroup{{RoundIdx: -1, GroupKey: ""}}
-}
-
-func (p *spyTranscriptStatusSlots) BuildTranscriptStatus(_ locales.Messages, req stateplugins.TranscriptStatusReq) {
-	p.statusMounts.Add(1)
-	agentstatus.StatusIsland(agentstatus.Options{
-		Key:      "spy-agent-status-" + req.PaneID + "-" + req.SessionID,
-		Open:     p.openSig,
-		Snapshot: func() agentstatus.Snapshot { return *p.snapSig.Get() },
-		Callbacks: agentstatus.Callbacks{
-			OnSelectAgent: func(id string) { p.selectedAgentID = id; p.openSig.Set(false) },
-		},
-	})
-}
-
-func (p *spyTranscriptStatusSlots) BuildComposerAbove(_ locales.Messages, req stateplugins.ComposerAboveReq) {
+func (p *spyComposerAboveSlot) BuildComposerAbove(_ locales.Messages, req stateplugins.ComposerAboveReq) {
 	p.composerMounts.Add(1)
 	ui.Text("spy-above-"+req.SessionID).Style(s.FontSize(11), s.TextColor(theme.Color(func(cur theme.Palette) s.Color { return cur.InkFaint })))
 }
@@ -65,25 +39,40 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 	a.RT = state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir()})
 	t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
 
-	initSnap := &agentstatus.Snapshot{
-		State: agentstatus.StateWorking, Headline: "2 个子智能体运行中", Activity: "扫描 internal/app",
-		HeaderSummary: "2 个子智能体 · 2 运行中", Elapsed: "18s", Progress: 0.45,
-		Items: []agentstatus.AgentItem{
-			{ID: "sa-1", Title: "分析滚动状态机", Role: "explore", Avatar: display.Avatar{Color: "blue"}, MascotState: mascot.StateWriting, State: agentstatus.StateWorking, Activity: "read chat_transcript.go", CallsText: "5 次调用", CanStop: true},
-			{ID: "sa-2", Title: "验证单测门禁", Role: "verify", Avatar: display.Avatar{Color: "violet"}, MascotState: mascot.StateThinking, State: agentstatus.StateWorking, Activity: "go test ./...", CallsText: "3 次调用", CanStop: true},
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	prov := newFakeTaskProjectionProvider()
+	prov.SetTasks("sess-016", []TaskCapsuleItem{
+		{
+			ID: "sa-1", ParentID: "sess-016", ChildSessionID: "child-sa-1",
+			Description: "分析滚动状态机", Agent: "explore", State: TaskCapsuleRunning,
+			CurrentActivity: "扫描 internal/app", ToolCallCount: 5, CanStop: true,
+			Avatar:    display.Avatar{Color: "blue"},
+			CreatedAt: now.UnixMilli(), StartedAt: now.Add(-18 * time.Second).UnixMilli(),
 		},
-	}
-	spy := &spyTranscriptStatusSlots{
-		openSig: ui.NewSignal(false),
-		snapSig: ui.NewSignal(initSnap),
-	}
-	spy.hasStatus.Store(true)
+		{
+			ID: "sa-2", ParentID: "sess-016", ChildSessionID: "child-sa-2",
+			Description: "验证单测门禁", Agent: "verify", State: TaskCapsuleRunning,
+			CurrentActivity: "go test ./...", ToolCallCount: 3, CanStop: true,
+			Avatar:    display.Avatar{Color: "violet"},
+			CreatedAt: now.Add(time.Millisecond).UnixMilli(), StartedAt: now.Add(-10 * time.Second).UnixMilli(),
+		},
+	})
 
+	var statusMounts atomic.Int32
+	prevObs := testTaskCapsuleObserver
+	testTaskCapsuleObserver = func(event, _ string) {
+		if event == "mount" {
+			statusMounts.Add(1)
+		}
+	}
+	t.Cleanup(func() { testTaskCapsuleObserver = prevObs })
+
+	spy := &spyComposerAboveSlot{}
 	sv := &state.SessionView{
 		Id: "sess-016",
 		Messages: []*state.ChatMessage{
-			{Id: 1, Seq: 0, Mine: true, Text: "请并行排查并修复 #016", Done: true},
-			{Id: 2, Seq: 1, Mine: false, Text: "正在统筹子智能体并行分析上下文…", Done: false},
+			{Id: 1, Seq: 0, Mine: true, Text: "请并行排查并修复 #016", Done: true, CreatedAt: now},
+			{Id: 2, Seq: 1, Mine: false, Text: "正在统筹子智能体并行分析上下文…", Done: false, CreatedAt: now, StartedAt: now},
 		},
 	}
 	_, cancel := context.WithCancel(context.Background())
@@ -95,6 +84,7 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 	cp := a.ActivePane()
 	cp.SessionID = sv.Id
 
+	var selectedSID, selectedAgentID string
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 	h := &Host{
@@ -103,9 +93,9 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 				BuildComposerAbove: spy.BuildComposerAbove,
 			},
 		},
-		PluginSlotsHost: PluginSlotsHost{
-			TranscriptStatusGroups: spy.TranscriptStatusGroups,
-			BuildTranscriptStatus:  spy.BuildTranscriptStatus,
+		TaskProjection: prov,
+		OnOpenTask: func(sessionID, taskID string) {
+			selectedSID, selectedAgentID = sessionID, taskID
 		},
 	}
 
@@ -116,18 +106,23 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 			})
 		})
 	}, 960, 720)
+	defer tt.Close()
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 	tt.Frame()
+
+	msgs := locales.In("zh-Hans")
+	regionTitle := msgs.AgentStatusHeaderTitle()
+	headerLabel := msgs.AgentStatusWorkingMany(2) + " · 扫描 internal/app"
 
 	// 1. 验证落位：ItemAgentStatus 位于对话流正文下方、底部输入框上方（绝不脱离对话流）。
 	replyRect, ok := tt.Find("正在统筹子智能体并行分析上下文…")
 	if !ok {
 		t.Fatalf("未找到流式回复文本，texts=%q", tt.Texts())
 	}
-	cardCollapsed, ok := tt.AccessByRole(ui.RoleRegion, "Agent status")
+	cardCollapsed, ok := tt.AccessByRole(ui.RoleRegion, regionTitle)
 	if !ok {
-		t.Fatalf("对话流上下文尾部未挂载 ItemAgentStatus RoleRegion，texts=%q", tt.Texts())
+		t.Fatalf("对话流上下文尾部未挂载 ItemAgentStatus RoleRegion(%q)，texts=%q", regionTitle, tt.Texts())
 	}
 	composerAboveRect, ok := tt.Find("spy-above-sess-016")
 	if !ok {
@@ -139,13 +134,16 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 	if cardCollapsed.Bounds.Y+cardCollapsed.Bounds.H >= composerAboveRect.Y {
 		t.Fatalf("ItemAgentStatus 应位于对话流内、高于底部悬浮输入区：status=%+v composerAbove=%+v", cardCollapsed.Bounds, composerAboveRect)
 	}
-	statusMountsBefore := spy.statusMounts.Load()
+	statusMountsBefore := statusMounts.Load()
+	if statusMountsBefore == 0 {
+		t.Fatal("首帧应触发至少 1 次状态胶囊挂载")
+	}
 	composerMountsBefore := spy.composerMounts.Load()
 
 	// 2. 点击展开并验证高频流式更新 + 工具组新增 + 子智能体状态刷新期间 0 重建、0 瞬移！
-	headerBtn, ok := tt.AccessByRole(ui.RoleButton, "2 个子智能体运行中 · 扫描 internal/app")
+	headerBtn, ok := tt.AccessByRole(ui.RoleButton, headerLabel)
 	if !ok {
-		t.Fatalf("未找到状态胶囊触发按钮，texts=%q", tt.Texts())
+		t.Fatalf("未找到状态胶囊触发按钮(%q)，texts=%q", headerLabel, tt.Texts())
 	}
 	tt.ClickAt(headerBtn.Bounds.Center())
 	tt.Frame()
@@ -153,23 +151,22 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 	if !tt.HasText("分析滚动状态机") || !tt.HasText("验证单测门禁") {
 		t.Fatalf("展开后应列出全部子智能体，texts=%q", tt.Texts())
 	}
-	cardExpanded, _ := tt.AccessByRole(ui.RoleRegion, "Agent status")
+	cardExpanded, _ := tt.AccessByRole(ui.RoleRegion, regionTitle)
 	if cardExpanded.Bounds.X < 30 || cardExpanded.Bounds.Y < 40 {
 		t.Fatalf("展开态卡片不应落在窗口左上角：bounds=%+v", cardExpanded.Bounds)
 	}
 
 	// 高频模拟 15 次子智能体工具与调用计数刷新 + DomainPlugins + DomainChat 广播：
-	// ItemAgentStatus 与 ComposerAbove 挂载次数必须均保持 0 增长，卡片 X 坐标 0.0px 漂移！
+	// ItemAgentStatus 与 ComposerAbove 挂载次数必须均保持 0 增长，卡片 X/Y 坐标 0.0px 漂移！
 	for i := 1; i <= 15; i++ {
-		next := *spy.snapSig.Peek()
-		next.Items = append([]agentstatus.AgentItem(nil), next.Items...)
-		next.Items[1].Activity = fmt.Sprintf("write / %d 次调用", 3+i)
-		next.Items[1].CallsText = fmt.Sprintf("%d 次调用", 3+i)
-		spy.snapSig.Set(&next)
+		prov.MutateTask(sv.Id, "sa-2", func(item *TaskCapsuleItem) {
+			item.CurrentActivity = fmt.Sprintf("write / %d 次调用", 3+i)
+			item.ToolCallCount = 3 + i
+		})
 		a.Signals.Notify(kit.DomainChat, kit.DomainPlugins)
 		tt.Frame()
 
-		curCard, ok := tt.AccessByRole(ui.RoleRegion, "Agent status")
+		curCard, ok := tt.AccessByRole(ui.RoleRegion, regionTitle)
 		if !ok {
 			t.Fatalf("第 %d 次广播后 ItemAgentStatus 消失", i)
 		}
@@ -186,7 +183,7 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 	tt.Frame()
 	tt.Frame()
 
-	if got := spy.statusMounts.Load(); got != statusMountsBefore {
+	if got := statusMounts.Load(); got != statusMountsBefore {
 		t.Fatalf("流式更新与新增工具组期间 ItemAgentStatus 绝不可销毁重建：before=%d after=%d", statusMountsBefore, got)
 	}
 	if got := spy.composerMounts.Load(); got != composerMountsBefore {
@@ -203,8 +200,9 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 		t.Fatalf("回合结束后点击子智能体条目失败: %v", err)
 	}
 	tt.Frame()
-	if spy.selectedAgentID != "sa-2" || spy.openSig.Peek() {
-		t.Fatalf("点击子智能体应回传 sa-2 并收拢胶囊：selected=%q open=%v", spy.selectedAgentID, spy.openSig.Peek())
+	if selectedSID != sv.Id || selectedAgentID != "sa-2" || tt.HasText("分析滚动状态机") {
+		t.Fatalf("点击子智能体应回传 %q/sa-2 并收拢胶囊：sid=%q selected=%q stillOpen=%v",
+			sv.Id, selectedSID, selectedAgentID, tt.HasText("分析滚动状态机"))
 	}
 	assertCleanReactive(t, tt)
 }

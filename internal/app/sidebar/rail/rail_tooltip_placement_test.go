@@ -43,8 +43,8 @@ func TestSidebarAndTopToolbarTooltipPlacement(t *testing.T) {
 
 	for _, dark := range []bool{false, true} {
 		a := &state.App{SidebarOpen: true}
-		a.Host.Upd.Status = state.UpdateReady
-		a.Host.Upd.Version = "9.9.9"
+		a.HostRuntime.Upd.Status = state.UpdateReady
+		a.HostRuntime.Upd.Version = "9.9.9"
 		h := &Host{
 			Sessions:           &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 			ToggleCmdK:         func() {},

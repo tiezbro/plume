@@ -41,7 +41,6 @@ type App struct {
 	ProviderRegistry                 *providers.Registry
 	ProviderStore                    *providers.Store
 	ProviderHTTPClient               *http.Client
-	OpenExternalURL                  func(string) error
 	NewProviderModel                 func(ComposerModel) agent.Model
 	Models                           []ComposerModel
 	ModelCatalogGen                  uint64
@@ -71,6 +70,7 @@ type App struct {
 
 	// 命名子域状态（显式命名字段，取消匿名嵌入；窗口/窗格级浮层收敛在 windows[*WindowScope]）
 	Host           HostBridgeState
+	HostRuntime    HostRuntimeState
 	Workspace      WorkspaceUIState
 	SessionWindows map[string]*SessionPopoutWindow
 	Settings       SettingsUIState
@@ -102,34 +102,29 @@ type WorkspaceCacheEntry struct {
 	Branches        gitutil.BranchList
 	HasBranch       bool
 	BranchLoadGen   int
+	BranchLoading   bool
 	GitFiles        []string
 	GitFilesLoaded  bool
 	GitFilesLoading bool
 }
 
-// HostBridgeState 封装主线程调用的宿主原生桌面回调（零并发原语）。
+// HostBridgeState 封装主线程调用的宿主原生桌面回调与接口（零可变运行态、零并发原语）。
 type HostBridgeState struct {
 	OnSessionChanged                           func(sessionID string)
 	SetVibrancy, SetFontSmoothing              func(bool)
 	ApplyThemeSource                           func(mygo.ThemeSource)
 	NotifyDesktop                              func(sessionID, title, body string)
-	NotifiedApprovalKeys                       map[string]bool
-	NotifiedApprovalOrder                      []string
-	PendingDoneNotify                          map[string]bool
-	OpenURL                                    func(rawURL, sessionID string, forceExternal bool) error
 	SetKeepAwake                               func(active, keepDisplay bool)
 	MainWindowBounds                           func() mygo.Rectangle
 	IsWindowFocused                            func() bool
 	FocusMainWindow, MinimizeMainWindow        func()
 	ToggleMaximizeMainWindow, CloseMainWindow  func()
 	RefreshTray                                func()
-	ReloadSessions                             func()
 	OpenAtLogin                                func() bool
 	SetOpenAtLogin                             func(bool) error
 	ChosenLocale                               func() string
 	SetLocale                                  func(string)
 	Updater                                    AppUpdater
-	Upd                                        UpdateState
 	NewPopoutWindow                            PopoutWindowFactory
 	NewWebView                                 func(opts mygo.WebViewOptions) (*mygo.WebView, error)
 	OpenFileDialog, OpenDirDialog              func(opts mygo.OpenDialogOptions) ([]string, error)
@@ -147,8 +142,16 @@ type HostBridgeState struct {
 	IsPluginFooterPopoverOpen                  func() bool
 	ClosePluginFooterPopover                   func()
 	HasActiveTerminals                         func() bool
-	KeepAwakeActive                            bool
-	KeepAwakeDisplayActive                     bool
+}
+
+// HostRuntimeState 封装主线程独占的宿主桌面可变运行态（更新进度、通知去重与防休眠状态，零并发原语）。
+type HostRuntimeState struct {
+	Upd                    UpdateState
+	notifiedApprovalKeys   map[string]bool
+	notifiedApprovalOrder  []string
+	pendingDoneNotify      map[string]bool
+	keepAwakeActive        bool
+	keepAwakeDisplayActive bool
 }
 
 // WorkspaceUIState 封装项目菜单、多源目录、分支菜单与按目录索引的唯一缓存 WorkspaceCache。
@@ -165,7 +168,7 @@ type WorkspaceUIState struct {
 	ProjectCreate                                *ProjectCreateState
 	BranchMenuOpen, BranchSwitching              bool
 	BranchChipHandle, BranchSearchHandle         ui.Element
-	BranchMenuQuery, BranchLoadingCWD            string
+	BranchMenuQuery                              string
 	WorkspaceCache                               map[string]*WorkspaceCacheEntry
 }
 

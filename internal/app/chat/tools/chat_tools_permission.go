@@ -471,10 +471,10 @@ func buildAskActionURLRow(cp *state.ChatPane, a *view, pa *state.PendingApproval
 			FontWeight: 500,
 			Disabled:   func() bool { return pa.Answering },
 			OnClick: func() {
-				openURL := a.app.OpenExternalURL
+				openURL := a.host.OpenURL
 				if openURL == nil {
 					a.app.PushToast(ui.Toast{Title: "无法打开外部链接", Type: "warning"})
-				} else if err := openURL(rawURL); err != nil {
+				} else if err := openURL(rawURL, pa.Req.SessionID, true); err != nil {
 					a.app.PushToast(ui.Toast{Title: "打开外部链接失败：" + err.Error(), Type: "warning"})
 				}
 			},

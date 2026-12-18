@@ -35,6 +35,7 @@ type Host struct {
 	OpenPlanPanel           func(sessionID, reqID, title, filePath, md string)
 	OpenSession             func(sessionID string)
 	OpenTasksPanel          func(locateJobID string)
+	OpenURL                 func(rawURL, sessionID string, forceExternal bool) error
 	PanelFocusWithin        func() bool
 	RefreshProjectConfigFor func(cwd string)
 	ResolveAskUser          func(id string, reply statewf.AskUserReply)

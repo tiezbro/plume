@@ -69,7 +69,7 @@ func TestTranscriptRoutesSubagentDeliveryVsRelayUserBubbles(t *testing.T) {
 	}
 	builtBySeq := map[int]stateplugins.DeliveryRowReq{}
 	host := &Host{
-		PluginSlotsHost: PluginSlotsHost{
+		Cards: &CardsHost{
 			MatchDeliveryRow: func(_ stateplugins.DeliveryRowReq) bool { return true },
 			BuildDeliveryRow: func(_ locales.Messages, req stateplugins.DeliveryRowReq) {
 				builtBySeq[req.MessageSeq] = req

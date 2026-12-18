@@ -45,7 +45,7 @@ func TestPluginToolCardsSurviveUnrelatedDomainChatBroadcasts(t *testing.T) {
 
 	pal := theme.Compute(false, style.Color{}, 0)
 	v := newView(a, &Host{
-		PluginSlotsHost: PluginSlotsHost{
+		Cards: &CardsHost{
 			MatchToolCard: plug.MatchToolCard,
 			BuildToolCard: plug.BuildToolCard,
 		},

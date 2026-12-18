@@ -27,12 +27,8 @@ import (
 
 const worktreeProbeRefreshTTL = 10 * time.Second
 
-func reportWorktreeErrWith(onErr func(op, sessionID string, err error), op, id string, err error) {
+func reportWorktreeErr(op, id string, err error) {
 	if err == nil || errors.Is(err, context.Canceled) {
-		return
-	}
-	if onErr != nil {
-		onErr(op, id, err)
 		return
 	}
 	log.Printf("%s %s warning: %v", op, id, err)
@@ -56,18 +52,17 @@ func (s *Controller) spawnWorktreeOp(timeout time.Duration, fn func(ctx context.
 func (s *Controller) InitWorktree(dataDir string) *wt.Coordinator {
 	coord := wt.NewCoordinator(dataDir)
 	if s == nil {
-		reportWorktreeErrWith(nil, "worktree coordinator reload", "", coord.ReloadFromStore())
+		reportWorktreeErr("worktree coordinator reload", "", coord.ReloadFromStore())
 		return coord
 	}
 	s.Worktree = coord
-	onErr := s.OnWorktreeOpError
-	reportWorktreeErrWith(onErr, "worktree coordinator reload", "", coord.ReloadFromStore())
+	reportWorktreeErr("worktree coordinator reload", "", coord.ReloadFromStore())
 	if s.App != nil && s.App.RT != nil && s.App.RT.Data != nil && s.App.RT.Data.Store != nil {
 		app := s.App
 		store := app.RT.Data.Store
 		s.spawnWorktreeOp(20*time.Second, func(ctx context.Context, rt *state.Runtime) {
 			changed, err := capext.StartupMaintainWorktrees(ctx, coord, store)
-			reportWorktreeErrWith(onErr, "worktree startup maintain", "", err)
+			reportWorktreeErr("worktree startup maintain", "", err)
 			if changed {
 				rt.Dispatch(func() {
 					app.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays, kit.DomainSettings, kit.DomainPlugins)
@@ -165,11 +160,10 @@ func (s *Controller) WorktreeOps(store *session.Store) capext.WorktreeOps {
 		rt = app.RT
 	}
 	coord := s.Worktree
-	onErr := s.OnWorktreeOpError
 	return capext.NewCoordinatorWorktreeOps(coord, capext.CoordinatorWorktreeHooks{
 		Store: store,
 		ActiveSessionIDs: func(ctx context.Context) map[string]bool {
-			return activeSessionIDsForWorktree(ctx, app, rt, coord, store, onErr)
+			return activeSessionIDsForWorktree(ctx, app, rt, coord, store)
 		},
 		IsSessionRunning: func(ctx context.Context, sid string) bool {
 			// 因为 UI 查询失败时无法证实空闲，所以 fail-closed 返回 true 拦截危险工作树操作。
@@ -217,7 +211,6 @@ func activeSessionIDsForWorktree(
 	rt *state.Runtime,
 	coord *wt.Coordinator,
 	store *session.Store,
-	onErr func(op, sessionID string, err error),
 ) map[string]bool {
 	if app == nil || rt == nil {
 		return map[string]bool{}
@@ -231,7 +224,7 @@ func activeSessionIDsForWorktree(
 			return out
 		} else {
 			storeFailed = true
-			reportWorktreeErrWith(onErr, "worktree active sessions query", "", err)
+			reportWorktreeErr("worktree active sessions query", "", err)
 		}
 	}
 	out := map[string]bool{}
@@ -275,10 +268,9 @@ func (s *Controller) ProbeWorktreeAsync(op, sid string) {
 	}
 	app := s.App
 	coord := s.Worktree
-	onErr := s.OnWorktreeOpError
 	s.spawnWorktreeOp(5*time.Second, func(ctx context.Context, rt *state.Runtime) {
 		_, _, err := coord.ProbeAndCache(ctx, sid)
-		reportWorktreeErrWith(onErr, op, sid, err)
+		reportWorktreeErr(op, sid, err)
 		rt.Dispatch(func() {
 			app.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays)
 		})
@@ -335,7 +327,6 @@ func (s *Controller) OnWorktreeSessionDeleted(sid string) {
 	}
 	app := s.App
 	rt := app.RT
-	onErr := s.OnWorktreeOpError
 	prevDone, done := s.enqueueWorktreeSessionTurn(sid)
 	baseCtx := cmp.Or(rt.LifeCtx, context.Background())
 	rt.Spawn(func() {
@@ -353,7 +344,7 @@ func (s *Controller) OnWorktreeSessionDeleted(sid string) {
 			}
 		}
 		if _, ok := capext.LookupWorktreeRecord(coord, sid); ok {
-			reportWorktreeErrWith(onErr, "worktree delete cleanup", sid, coord.RemoveOnDelete(ctx, sid))
+			reportWorktreeErr("worktree delete cleanup", sid, coord.RemoveOnDelete(ctx, sid))
 			rt.Dispatch(func() {
 				if s.worktreeSessionTail[sid] == done {
 					delete(s.worktreeSessionTail, sid)
@@ -445,7 +436,6 @@ func (s *Controller) HandleWorktreeArchive(sid, projectID, cwd string, archived 
 	if rt.Data != nil {
 		store = rt.Data.Store
 	}
-	onErr := s.OnWorktreeOpError
 
 	baseCtx := cmp.Or(rt.LifeCtx, context.Background())
 
@@ -469,13 +459,13 @@ func (s *Controller) HandleWorktreeArchive(sid, projectID, cwd string, archived 
 				return
 			}
 			_, detachErr := coord.DetachOnArchive(opCtx, sid)
-			reportWorktreeErrWith(onErr, "worktree archive detach", sid, detachErr)
+			reportWorktreeErr("worktree archive detach", sid, detachErr)
 			if opCtx.Err() != nil {
 				return
 			}
 			// 活跃会话集合查询失败时直接中止 AutoClean 并上报错误，严禁用空集代替失败（A006）。
 			_, cleanErr := sessionops.AutoCleanArchivedWorktrees(opCtx, coord, store)
-			reportWorktreeErrWith(onErr, "worktree auto clean", sid, cleanErr)
+			reportWorktreeErr("worktree auto clean", sid, cleanErr)
 			rt.Dispatch(func() {
 				s.finishWorktreeArchiveOp(sid, gen, done)
 				if s.worktreeArchiveGen[sid] != gen {
@@ -538,7 +528,7 @@ func (s *Controller) HandleWorktreeArchive(sid, projectID, cwd string, archived 
 			RunInit:     runInit,
 		}
 		res, updated, err := sessionops.PrepareTurnWorkspace(opCtx, coord, store, req)
-		reportWorktreeErrWith(onErr, "worktree unarchive restore", sid, err)
+		reportWorktreeErr("worktree unarchive restore", sid, err)
 		targetProj := cmp.Or(projID, strings.TrimSpace(res.Record.Project))
 		if updated != nil && strings.TrimSpace(updated.ProjectID) != "" {
 			targetProj = strings.TrimSpace(updated.ProjectID)

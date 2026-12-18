@@ -81,10 +81,6 @@ func (c *Controller) updateLeafTabOwner(ref statewf.PanelTabRef) {
 		terminal.UpdateTabOwner(c.host.Terminal, ref.ID, ref.Owner)
 	case state.PanelPlan:
 		plan.UpdateTabOwner(c.host.Plan, ref.ID, ref.Owner)
-	default:
-		if c.host.UpdateExtraLeafOwner != nil {
-			c.host.UpdateExtraLeafOwner(state.PanelTabKind(ref.Kind), ref.ID, ref.Owner)
-		}
 	}
 }
 

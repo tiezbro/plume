@@ -92,7 +92,7 @@ func TestRunProjectScriptStopsPreviousRunningScriptBeforeLaunchingNext(t *testin
 		},
 	}
 
-	RunProjectScript(a, "s-1", "proj-1", dir, "test")
+	RunProjectScript(a, nil, "s-1", "proj-1", dir, "test")
 
 	if len(execStub.stopped) != 1 || execStub.stopped[0] != "s-1:tab-old-dev" {
 		t.Fatalf("切换新脚本前必须先停止旧运行中脚本，stopped=%v", execStub.stopped)

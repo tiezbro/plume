@@ -240,7 +240,7 @@ func TestIndexPageStatsTruncatedTrySearchMinTwoCharsOpenLineAndLSPProbe(t *testi
 			openedPath = filePath
 			openedLine = line
 		},
-		OnCopyText: func(text, toastMsg string) {
+		OnCopyTextWithToast: func(text, toastMsg string) {
 			copiedText = text
 			copiedToast = toastMsg
 		},

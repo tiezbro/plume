@@ -20,10 +20,10 @@ import (
 )
 
 func (a *view) openUpdateDialog() {
-	a.app.Host.Upd.HeaderPopoverOpen = false
-	a.app.Host.Upd.DialogOpen = true
-	kit.EnsureScroll(&a.app.Host.Upd.NotesScroll).ScrollTo(0, 0)
-	if a.app.Host.Upd.Status == state.UpdateIdle {
+	a.app.HostRuntime.Upd.HeaderPopoverOpen = false
+	a.app.HostRuntime.Upd.DialogOpen = true
+	kit.EnsureScroll(&a.app.HostRuntime.Upd.NotesScroll).ScrollTo(0, 0)
+	if a.app.HostRuntime.Upd.Status == state.UpdateIdle {
 		a.checkForUpdates(false)
 	}
 	a.app.Signals.Notify(kit.DomainOverlays)
@@ -31,18 +31,18 @@ func (a *view) openUpdateDialog() {
 }
 
 func (a *view) closeUpdateDialog() {
-	a.app.Host.Upd.DialogOpen = false
-	a.app.Host.Upd.RelaunchConfirmOpen = false
+	a.app.HostRuntime.Upd.DialogOpen = false
+	a.app.HostRuntime.Upd.RelaunchConfirmOpen = false
 	a.app.Signals.Notify(kit.DomainOverlays)
 	a.app.RT.Dispatch(func() {})
 }
 
 func (a *view) isUpdateDialogOpen() bool {
-	return a.app.Host.Upd.DialogOpen || a.app.Host.Upd.RelaunchConfirmOpen
+	return a.app.HostRuntime.Upd.DialogOpen || a.app.HostRuntime.Upd.RelaunchConfirmOpen
 }
 
 func (a *view) targetVersion(curVer string) string {
-	if v := strings.TrimSpace(a.app.Host.Upd.Version); v != "" {
+	if v := strings.TrimSpace(a.app.HostRuntime.Upd.Version); v != "" {
 		return v
 	}
 	return curVer
@@ -54,13 +54,13 @@ func (a *view) buildUpdateDialog() {
 	}
 	ui.Show(func() bool {
 		a.app.Signals.Watch(kit.DomainOverlays)
-		return a.app.Host.Upd.DialogOpen
+		return a.app.HostRuntime.Upd.DialogOpen
 	}, func() {
 		a.buildUpdateDialogContent()
 	})
 	ui.Show(func() bool {
 		a.app.Signals.Watch(kit.DomainOverlays)
-		return a.app.Host.Upd.RelaunchConfirmOpen
+		return a.app.HostRuntime.Upd.RelaunchConfirmOpen
 	}, func() {
 		a.buildRelaunchConfirmDialog()
 	})
@@ -85,13 +85,13 @@ func (a *view) buildUpdateDialogContent() {
 
 	statusMemo := ui.NewMemo(func() state.UpdateStatus {
 		a.app.Signals.Watch(kit.DomainOverlays)
-		return a.app.Host.Upd.Status
+		return a.app.HostRuntime.Upd.Status
 	})
 	notesMemo := ui.NewMemo(func() string {
 		a.app.Signals.Watch(kit.DomainOverlays)
 		loc := c.Locale()
-		if strings.TrimSpace(a.app.Host.Upd.Notes) != "" {
-			return SelectReleaseNotesForLocale(a.app.Host.Upd.Notes, loc)
+		if strings.TrimSpace(a.app.HostRuntime.Upd.Notes) != "" {
+			return SelectReleaseNotesForLocale(a.app.HostRuntime.Upd.Notes, loc)
 		}
 		target := a.targetVersion(curVer)
 		if target != "" && target != curVer {
@@ -124,7 +124,7 @@ func (a *view) buildUpdateDialogContent() {
 
 				ui.Show(func() bool {
 					a.app.Signals.Watch(kit.DomainOverlays)
-					u := a.app.Host.Upd
+					u := a.app.HostRuntime.Upd
 					hasRelease := u.Status == state.UpdateAvailable ||
 						u.Status == state.UpdateDownloading ||
 						u.Status == state.UpdatePaused ||
@@ -146,7 +146,7 @@ func (a *view) buildUpdateDialogContent() {
 
 				ui.Show(func() bool {
 					a.app.Signals.Watch(kit.DomainOverlays)
-					return a.app.Host.Upd.Status == state.UpdateError && strings.TrimSpace(a.app.Host.Upd.ErrText) != ""
+					return a.app.HostRuntime.Upd.Status == state.UpdateError && strings.TrimSpace(a.app.HostRuntime.Upd.ErrText) != ""
 				}, func() {
 					primitive.Surface(primitive.SurfaceSpec{
 						Key:       "upd-dialog-error",
@@ -162,7 +162,7 @@ func (a *view) buildUpdateDialogContent() {
 								LineHeight: 1.45,
 								Value: func() string {
 									a.app.Signals.Watch(kit.DomainOverlays)
-									return a.app.Host.Upd.ErrText
+									return a.app.HostRuntime.Upd.ErrText
 								},
 							})
 						},
@@ -179,7 +179,7 @@ func (a *view) buildUpdateDialogContent() {
 						Clip:       true,
 						ExtraStyle: []s.Attr{s.MaxHeight(maxNotesHFn)},
 						Children: func() {
-							layout.NativeScroll("upd-dialog-notes-scroll", kit.EnsureScroll(&a.app.Host.Upd.NotesScroll), layout.NativeScrollOptions{
+							layout.NativeScroll("upd-dialog-notes-scroll", kit.EnsureScroll(&a.app.HostRuntime.Upd.NotesScroll), layout.NativeScrollOptions{
 								FitContent:  true,
 								TopInset:    4,
 								BottomInset: func() float32 { return 4 },
@@ -257,7 +257,7 @@ func (a *view) buildUpdateDialogHeader(
 func (a *view) buildUpdateChannelSwitcher(msgsFn func() locales.Messages) {
 	disabledFn := func() bool {
 		a.app.Signals.Watch(kit.DomainOverlays)
-		return a.app.Host.Upd.Status == state.UpdateDownloading || a.app.Host.Upd.Status == state.UpdatePaused
+		return a.app.HostRuntime.Upd.Status == state.UpdateDownloading || a.app.HostRuntime.Upd.Status == state.UpdatePaused
 	}
 	primitive.Surface(primitive.SurfaceSpec{
 		Key:     "upd-dialog-channel-switch",
@@ -310,7 +310,7 @@ func (a *view) buildChannelPill(key, ch string, labelFn func() string, disabledF
 func (a *view) buildUpdateSizeSummaryBar(msgsFn func() locales.Messages) {
 	modeMemo := ui.NewMemo(func() string {
 		a.app.Signals.Watch(kit.DomainOverlays)
-		u := a.app.Host.Upd
+		u := a.app.HostRuntime.Upd
 		if u.FallbackUsed {
 			return "fallback"
 		}
@@ -361,7 +361,7 @@ func (a *view) buildUpdateSizeSummaryBar(msgsFn func() locales.Messages) {
 						Grow:        true,
 						Value: func() string {
 							a.app.Signals.Watch(kit.DomainOverlays)
-							u := a.app.Host.Upd
+							u := a.app.HostRuntime.Upd
 							pct := state.FormatSavedPercent(u.SavedPercent)
 							return msgsFn().UpdaterDeltaSavings(
 								state.FormatByteSize(u.DeltaSize),
@@ -390,7 +390,7 @@ func (a *view) buildUpdateSizeSummaryBar(msgsFn func() locales.Messages) {
 					})
 					ui.Show(func() bool {
 						a.app.Signals.Watch(kit.DomainOverlays)
-						return a.app.Host.Upd.FullSize > 0
+						return a.app.HostRuntime.Upd.FullSize > 0
 					}, func() {
 						primitive.Text(primitive.TextSpec{
 							Size:        primitive.SizeLabel,
@@ -398,7 +398,7 @@ func (a *view) buildUpdateSizeSummaryBar(msgsFn func() locales.Messages) {
 							TabularNums: true,
 							Value: func() string {
 								a.app.Signals.Watch(kit.DomainOverlays)
-								return msgsFn().UpdaterFullSizeLabel(state.FormatByteSize(a.app.Host.Upd.FullSize))
+								return msgsFn().UpdaterFullSizeLabel(state.FormatByteSize(a.app.HostRuntime.Upd.FullSize))
 							},
 						})
 					})
@@ -419,7 +419,7 @@ func (a *view) buildUpdateSizeSummaryBar(msgsFn func() locales.Messages) {
 						TabularNums: true,
 						Value: func() string {
 							a.app.Signals.Watch(kit.DomainOverlays)
-							return msgsFn().UpdaterFullSizeLabel(state.FormatByteSize(a.app.Host.Upd.FullSize))
+							return msgsFn().UpdaterFullSizeLabel(state.FormatByteSize(a.app.HostRuntime.Upd.FullSize))
 						},
 					})
 				},
@@ -435,7 +435,7 @@ func (a *view) buildUpdateProgressBlock(r ui.Reader[theme.Palette], msgsFn func(
 			cur := r.Peek()
 			ratio := a.updateProgressRatio()
 			barCol := cur.Accent
-			if a.app.Host.Upd.Status == state.UpdatePaused {
+			if a.app.HostRuntime.Upd.Status == state.UpdatePaused {
 				barCol = cur.Warning
 			}
 			painter.Fill(rect, cur.LineSoft, 3)
@@ -467,7 +467,7 @@ func (a *view) buildUpdateProgressBlock(r ui.Reader[theme.Palette], msgsFn func(
 }
 
 func (a *view) updateProgressMeta(m locales.Messages, pct int) string {
-	u := a.app.Host.Upd
+	u := a.app.HostRuntime.Upd
 	if u.Status == state.UpdatePaused {
 		total := u.EffectiveTotalBytes()
 		if total > 0 {
@@ -499,7 +499,7 @@ func (a *view) updateProgressMeta(m locales.Messages, pct int) string {
 }
 
 func (a *view) updateDialogStatusLine(m locales.Messages, curVer string) string {
-	u := a.app.Host.Upd
+	u := a.app.HostRuntime.Upd
 	switch u.Status {
 	case state.UpdateChecking:
 		return m.SettingsAboutVersionBase(curVer) + " · " + m.SettingsAboutStatusChecking()
@@ -574,7 +574,7 @@ func (a *view) buildUpdateDialogButtons(
 	ui.Show(func() bool { return statusMemo.Get() == state.UpdateError }, func() {
 		buildUpdateDlgBtn("upd-dlg-close-err", func() string { return msgsFn().UpdaterButtonClose() }, false, nil, closeModal)
 		buildUpdateDlgBtn("upd-dlg-retry", func() string { return msgsFn().UpdaterButtonRetry() }, true, nil, func() {
-			if a.app.Host.Upd.Release != nil {
+			if a.app.HostRuntime.Upd.Release != nil {
 				a.installPendingUpdate()
 				return
 			}
@@ -585,13 +585,13 @@ func (a *view) buildUpdateDialogButtons(
 		buildUpdateDlgBtn("upd-dlg-later-ready", func() string { return msgsFn().UpdaterButtonRestartLater() }, false, nil, closeModal)
 		buildUpdateDlgBtn("upd-dlg-relaunch", func() string {
 			a.app.Signals.Watch(kit.DomainOverlays)
-			if a.app.Host.Upd.PreDownloaded {
+			if a.app.HostRuntime.Upd.PreDownloaded {
 				return msgsFn().UpdaterButtonRelaunchApply()
 			}
 			return msgsFn().SettingsAboutButtonRelaunch()
 		}, true, func() bool {
 			a.app.Signals.Watch(kit.DomainOverlays)
-			return a.app.Host.Upd.Phase == state.UpdatePhaseInstalling
+			return a.app.HostRuntime.Upd.Phase == state.UpdatePhaseInstalling
 		}, a.relaunchForUpdate)
 	})
 	ui.Show(func() bool {

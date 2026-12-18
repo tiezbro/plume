@@ -228,7 +228,7 @@ func SubmitInlineEditFor(
 }
 
 // ForkAtMessageFor 从指定会话的目标消息分叉出新会话并切换打开，用户消息分叉时将正文与附件放回新会话草稿。
-func ForkAtMessageFor(a *state.App, sessionID string, msg *state.ChatMessage, openSession func(string)) {
+func ForkAtMessageFor(a *state.App, sessionID string, msg *state.ChatMessage, openSession func(string), reloadSessions func()) {
 	if a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
 		return
 	}
@@ -261,8 +261,8 @@ func ForkAtMessageFor(a *state.App, sessionID string, msg *state.ChatMessage, op
 			a.Signals.Notify(kit.DomainOverlays)
 			if err != nil {
 				a.PushToast(ui.Toast{Title: locales.AppForkFailedToast(err.Error()), Type: "error"})
-				if result.summary.ID != "" && a.Host.ReloadSessions != nil {
-					a.Host.ReloadSessions()
+				if result.summary.ID != "" && reloadSessions != nil {
+					reloadSessions()
 				}
 				return
 			}
@@ -281,7 +281,7 @@ func ForkAtMessageFor(a *state.App, sessionID string, msg *state.ChatMessage, op
 			}
 			if invalid {
 				if target == nil {
-					cleanupForkedOrphan(a, rt, forked.ID)
+					cleanupForkedOrphan(a, rt, forked.ID, reloadSessions)
 				}
 				return
 			}
@@ -357,7 +357,7 @@ func forkSession(rt *state.Runtime, sid string, throughSeq int, onForked func(st
 	return result, nil
 }
 
-func cleanupForkedOrphan(a *state.App, rt *state.Runtime, id string) {
+func cleanupForkedOrphan(a *state.App, rt *state.Runtime, id string, reloadSessions func()) {
 	run := func() {
 		err := rt.Data.Store.DeleteOrphan(rt.LifeCtx, id)
 		if err == nil && rt.Data.PromptPresets != nil {
@@ -369,8 +369,8 @@ func cleanupForkedOrphan(a *state.App, rt *state.Runtime, id string) {
 			} else {
 				a.RemoveSessionSummaries(map[string]bool{id: true})
 			}
-			if a.Host.ReloadSessions != nil {
-				a.Host.ReloadSessions()
+			if reloadSessions != nil {
+				reloadSessions()
 			}
 			a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		})

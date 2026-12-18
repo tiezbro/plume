@@ -55,7 +55,6 @@ type Host struct {
 	OnPopoutSessionAdopted   func(oldSID, newSID string)
 	SyncStageGeometry        func()
 	OnPanelTabMountSeq       func(tabID int, kind, windowID string, popout bool, mountSeq uint64)
-	UpdateExtraLeafOwner     func(kind state.PanelTabKind, tabID int, owner statewf.PanelOwnerKey)
 	SessionTitleByID         func(id string) string
 	StopSession              func(sessionID string)
 

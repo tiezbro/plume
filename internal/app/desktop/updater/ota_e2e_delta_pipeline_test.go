@@ -276,12 +276,12 @@ func TestOTADeltaPipelineEndToEndResumeFallbackRetryAndRelaunch(t *testing.T) {
 	app1, mu1 := newTestApp("work-delta", verifyInstaller, func() { relaunchCount.Add(1) })
 	CheckForUpdates(app1, true)
 	waitUpdaterCond(t, mu1, 5*time.Second, "场景 1 检查更新发现 v0.3.1", func() bool {
-		return app1.Host.Upd.Status == state.UpdateAvailable
+		return app1.HostRuntime.Upd.Status == state.UpdateAvailable
 	})
 	mu1.Lock()
-	if app1.Host.Upd.Version != "0.3.1" || !app1.Host.Upd.IsDelta || app1.Host.Upd.SavedPercent < 40 {
+	if app1.HostRuntime.Upd.Version != "0.3.1" || !app1.HostRuntime.Upd.IsDelta || app1.HostRuntime.Upd.SavedPercent < 40 {
 		t.Fatalf("场景 1 检查结果异常：ver=%q isDelta=%v saved=%.1f%%",
-			app1.Host.Upd.Version, app1.Host.Upd.IsDelta, app1.Host.Upd.SavedPercent)
+			app1.HostRuntime.Upd.Version, app1.HostRuntime.Upd.IsDelta, app1.HostRuntime.Upd.SavedPercent)
 	}
 	InstallPendingUpdate(app1)
 	mu1.Unlock()
@@ -292,25 +292,25 @@ func TestOTADeltaPipelineEndToEndResumeFallbackRetryAndRelaunch(t *testing.T) {
 		t.Fatal("等待首段补丁字节发送超时")
 	}
 	waitUpdaterCond(t, mu1, 5*time.Second, "场景 1 收到首段进度字节", func() bool {
-		return app1.Host.Upd.Status == state.UpdateDownloading && app1.Host.Upd.Downloaded > 0
+		return app1.HostRuntime.Upd.Status == state.UpdateDownloading && app1.HostRuntime.Upd.Downloaded > 0
 	})
 	mu1.Lock()
-	dlBeforePause := app1.Host.Upd.Downloaded
+	dlBeforePause := app1.HostRuntime.Upd.Downloaded
 	PausePendingUpdate(app1)
 	mu1.Unlock()
 	waitUpdaterCond(t, mu1, 5*time.Second, "场景 1 暂停结算", func() bool {
-		return app1.Host.Upd.Status == state.UpdatePaused && app1.Host.Upd.Cancel == nil
+		return app1.HostRuntime.Upd.Status == state.UpdatePaused && app1.HostRuntime.Upd.Cancel == nil
 	})
 	mu1.Lock()
-	if app1.Host.Upd.Downloaded < dlBeforePause || app1.Host.Upd.ErrText != "" {
+	if app1.HostRuntime.Upd.Downloaded < dlBeforePause || app1.HostRuntime.Upd.ErrText != "" {
 		t.Fatalf("暂停后应保留进度且零错误：dl=%d before=%d err=%q",
-			app1.Host.Upd.Downloaded, dlBeforePause, app1.Host.Upd.ErrText)
+			app1.HostRuntime.Upd.Downloaded, dlBeforePause, app1.HostRuntime.Upd.ErrText)
 	}
 	ResumePendingUpdate(app1)
 	mu1.Unlock()
 
 	waitUpdaterCond(t, mu1, 10*time.Second, "场景 1 断点续传合成完成进入 UpdateReady", func() bool {
-		return app1.Host.Upd.Status == state.UpdateReady
+		return app1.HostRuntime.Upd.Status == state.UpdateReady
 	})
 	if !rangeSeen.Load() {
 		t.Fatal("场景 1 Resume 续传必须携带真实 HTTP Range 请求头执行 206 断点续传")
@@ -354,17 +354,17 @@ func TestOTADeltaPipelineEndToEndResumeFallbackRetryAndRelaunch(t *testing.T) {
 	app2, mu2 := newTestApp("work-fallback", &recordingInstaller{}, func() {})
 	CheckForUpdates(app2, true)
 	waitUpdaterCond(t, mu2, 5*time.Second, "场景 2 发现新版本", func() bool {
-		return app2.Host.Upd.Status == state.UpdateAvailable
+		return app2.HostRuntime.Upd.Status == state.UpdateAvailable
 	})
 	mu2.Lock()
 	InstallPendingUpdate(app2)
 	mu2.Unlock()
 	waitUpdaterCond(t, mu2, 10*time.Second, "场景 2 损坏补丁自动降级全量包至 UpdateReady", func() bool {
-		return app2.Host.Upd.Status == state.UpdateReady
+		return app2.HostRuntime.Upd.Status == state.UpdateReady
 	})
 	mu2.Lock()
-	if !app2.Host.Upd.FallbackUsed || fullHits.Load() < 1 {
-		t.Fatalf("损坏补丁必须自动触发全量降级：fallback=%v fullHits=%d", app2.Host.Upd.FallbackUsed, fullHits.Load())
+	if !app2.HostRuntime.Upd.FallbackUsed || fullHits.Load() < 1 {
+		t.Fatalf("损坏补丁必须自动触发全量降级：fallback=%v fullHits=%d", app2.HostRuntime.Upd.FallbackUsed, fullHits.Load())
 	}
 	mu2.Unlock()
 
@@ -374,13 +374,13 @@ func TestOTADeltaPipelineEndToEndResumeFallbackRetryAndRelaunch(t *testing.T) {
 	app3, mu3 := newTestApp("work-retry", &recordingInstaller{}, func() {})
 	CheckForUpdates(app3, true)
 	waitUpdaterCond(t, mu3, 5*time.Second, "场景 3 发现新版本", func() bool {
-		return app3.Host.Upd.Status == state.UpdateAvailable
+		return app3.HostRuntime.Upd.Status == state.UpdateAvailable
 	})
 	mu3.Lock()
 	InstallPendingUpdate(app3)
 	mu3.Unlock()
 	waitUpdaterCond(t, mu3, 5*time.Second, "场景 3 下载失败进入 UpdateError", func() bool {
-		return app3.Host.Upd.Status == state.UpdateError && app3.Host.Upd.ErrText != ""
+		return app3.HostRuntime.Upd.Status == state.UpdateError && app3.HostRuntime.Upd.ErrText != ""
 	})
 	mu3.Lock()
 	if !newView(app3, nil).hasHeaderUpdatePill() {
@@ -390,7 +390,7 @@ func TestOTADeltaPipelineEndToEndResumeFallbackRetryAndRelaunch(t *testing.T) {
 	InstallPendingUpdate(app3)
 	mu3.Unlock()
 	waitUpdaterCond(t, mu3, 10*time.Second, "场景 3 重试后恢复完成进入 UpdateReady", func() bool {
-		return app3.Host.Upd.Status == state.UpdateReady && app3.Host.Upd.ErrText == ""
+		return app3.HostRuntime.Upd.Status == state.UpdateReady && app3.HostRuntime.Upd.ErrText == ""
 	})
 
 	// 场景 4：beta 渠道切换路由正确性（切 beta 自动拉取 /beta/ 清单并在轻量增量补丁命中时静默预下载至 UpdateReady）+ 同版本防降级不误报。
@@ -399,8 +399,8 @@ func TestOTADeltaPipelineEndToEndResumeFallbackRetryAndRelaunch(t *testing.T) {
 	mu3.Unlock()
 	waitUpdaterCond(t, mu3, 8*time.Second, "场景 4 切 beta 渠道重新拉取 /beta/ 清单并静默预下载完成", func() bool {
 		return betaHits.Load() >= 1 &&
-			(app3.Host.Upd.Status == state.UpdateAvailable ||
-				(app3.Host.Upd.Status == state.UpdateReady && app3.Host.Upd.PreDownloaded))
+			(app3.HostRuntime.Upd.Status == state.UpdateAvailable ||
+				(app3.HostRuntime.Upd.Status == state.UpdateReady && app3.HostRuntime.Upd.PreDownloaded))
 	})
 
 	// 同版本 0.3.1 检查 0.3.1 不应误报可用更新。

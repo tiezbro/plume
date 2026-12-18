@@ -277,10 +277,6 @@ func (a *app) chatComposerPluginSlots() chatcomposer.PluginSlotsHost {
 
 func (a *app) chatTranscriptPluginSlots() chattranscript.PluginSlotsHost {
 	return chattranscript.PluginSlotsHost{
-		MatchToolCard:        func(req stateplugins.ToolCardReq) bool { return a.extUI.MatchToolCard(req) },
-		BuildToolCard:        func(m locales.Messages, req stateplugins.ToolCardReq) { a.extUI.BuildToolCard(m, req) },
-		MatchDeliveryRow:     func(req stateplugins.DeliveryRowReq) bool { return a.extUI.MatchDeliveryRow(req) },
-		BuildDeliveryRow:     func(m locales.Messages, req stateplugins.DeliveryRowReq) { a.extUI.BuildDeliveryRow(m, req) },
 		HasTurnFooter:        func(sessionID string) bool { return a.extUI.HasTurnFooter(sessionID) },
 		BuildTurnFooter:      func(sessionID string) bool { return a.extUI.BuildTurnFooter(sessionID) },
 		BuildReplyActions:    func(sessionID string) bool { return a.extUI.BuildReplyActions(sessionID) },
@@ -288,10 +284,6 @@ func (a *app) chatTranscriptPluginSlots() chattranscript.PluginSlotsHost {
 		BuildConversationCards: func(req stateplugins.ConversationCardReq) bool {
 			return a.extUI.BuildConversationCards(req)
 		},
-		TranscriptStatusGroups: func(string, bool, []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup {
-			return nil
-		},
-		BuildTranscriptStatus: func(locales.Messages, stateplugins.TranscriptStatusReq) {},
 		SelectionActions: func(req stateplugins.SelectionActionReq, m locales.Messages) []stateplugins.SelectionActionItem {
 			return a.extUI.SelectionActions(req, m)
 		},

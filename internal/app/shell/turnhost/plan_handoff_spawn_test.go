@@ -165,8 +165,9 @@ func TestPlanSessionLauncherCancelTimingAtomicOwnership(t *testing.T) {
 		Sessions:  []session.Summary{origin},
 		Views:     map[string]*state.SessionView{origin.ID: {Id: origin.ID}},
 	}
+	ctrl := sessionctl.New(a1)
 	var started1 atomic.Int32
-	launcher1 := BuildPlanSessionLauncher(a1, nil, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+	launcher1 := BuildPlanSessionLauncher(a1, &Host{SessionOps: SessionOps{ReloadSessions: ctrl.ReloadSessions}}, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		started1.Add(1)
 		return true
 	})
@@ -184,8 +185,6 @@ func TestPlanSessionLauncherCancelTimingAtomicOwnership(t *testing.T) {
 		t.Fatal("等待计划移交 UI 回调入队超时")
 	}
 	// 让列表先读出待移交行，再取消。补偿前排队的快照也不能短暂复活孤儿。
-	ctrl := sessionctl.New(a1)
-	a1.Host.ReloadSessions = ctrl.ReloadSessions
 	ctrl.ReloadSessions()
 	rt1.FlushDB()
 	if len(queuedUI) != 1 {
@@ -561,13 +560,14 @@ func TestPlanHandoffU08CompensationModelSyncAndViewGeneration(t *testing.T) {
 			Sessions:  []session.Summary{origin},
 			Views:     map[string]*state.SessionView{origin.ID: {Id: origin.ID}},
 		}
-		a.Host.ReloadSessions = func() { reloaded.Add(1) }
-
 		var seq []string
-		host := &Host{SessionOps: SessionOps{OpenSession: func(id string) {
-			seq = append(seq, "open")
-			a.CommitActiveSession(id)
-		}}}
+		host := &Host{SessionOps: SessionOps{
+			OpenSession: func(id string) {
+				seq = append(seq, "open")
+				a.CommitActiveSession(id)
+			},
+			ReloadSessions: func() { reloaded.Add(1) },
+		}}
 		launcher := BuildPlanSessionLauncher(a, host, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 			seq = append(seq, "start")
 			// 关闭 DBWriter 模拟提交拒收：已受理发轮保留，但必须上报错误并触发对账重读。
@@ -606,9 +606,7 @@ func TestPlanHandoffU08CompensationModelSyncAndViewGeneration(t *testing.T) {
 			Sessions:  []session.Summary{origin},
 			Views:     map[string]*state.SessionView{origin.ID: {Id: origin.ID}},
 		}
-		a.Host.ReloadSessions = func() { reloaded.Add(1) }
-
-		launcher := BuildPlanSessionLauncher(a, nil, func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment) bool {
+		launcher := BuildPlanSessionLauncher(a, &Host{SessionOps: SessionOps{ReloadSessions: func() { reloaded.Add(1) }}}, func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment) bool {
 			// 在返回拒启前关闭 store，触发孤儿删库失败补偿路径。
 			_ = store.Close()
 			return false

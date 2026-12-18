@@ -72,10 +72,10 @@ func (a *view) appVersionString() string {
 }
 
 func (a *view) hasUpdateIndicator() bool {
-	return a.app.Host.Upd.Status == state.UpdateAvailable ||
-		a.app.Host.Upd.Status == state.UpdateDownloading ||
-		a.app.Host.Upd.Status == state.UpdatePaused ||
-		a.app.Host.Upd.Status == state.UpdateReady
+	return a.app.HostRuntime.Upd.Status == state.UpdateAvailable ||
+		a.app.HostRuntime.Upd.Status == state.UpdateDownloading ||
+		a.app.HostRuntime.Upd.Status == state.UpdatePaused ||
+		a.app.HostRuntime.Upd.Status == state.UpdateReady
 }
 
 func (a *view) hasHeaderUpdatePill() bool {
@@ -84,16 +84,16 @@ func (a *view) hasHeaderUpdatePill() bool {
 	}
 	// 已发现新版本并在下载或安装阶段出错时保留顶栏胶囊与轻浮层供一键重试；
 	// 后台静默检查更新本身失败（无已知新版本）时保持隐藏，避免静默打扰。
-	return a.app.Host.Upd.Status == state.UpdateError &&
-		(a.app.Host.Upd.Release != nil || strings.TrimSpace(a.app.Host.Upd.Version) != "")
+	return a.app.HostRuntime.Upd.Status == state.UpdateError &&
+		(a.app.HostRuntime.Upd.Release != nil || strings.TrimSpace(a.app.HostRuntime.Upd.Version) != "")
 }
 
 func (a *view) updateProgressRatio() float32 {
-	total := a.app.Host.Upd.EffectiveTotalBytes()
+	total := a.app.HostRuntime.Upd.EffectiveTotalBytes()
 	if total <= 0 {
 		return 0
 	}
-	r := float32(a.app.Host.Upd.Downloaded) / float32(total)
+	r := float32(a.app.HostRuntime.Upd.Downloaded) / float32(total)
 	return min(max(r, 0), 1)
 }
 
@@ -106,7 +106,7 @@ func (a *view) setUpdateChannel(channel string) {
 	norm := string(ota.NormalizeChannel(channel))
 	prev := a.app.Prefs.ResolvedUpdateChannel()
 	a.app.Prefs.UpdateChannel = norm
-	a.app.Host.Upd.Channel = norm
+	a.app.HostRuntime.Upd.Channel = norm
 	a.app.SavePreferences()
 
 	if prev == norm {
@@ -114,18 +114,18 @@ func (a *view) setUpdateChannel(channel string) {
 		return
 	}
 	// 正在下载或暂停中切换渠道时先持久化偏好，避免强行中断用户当前下载。
-	if a.app.Host.Upd.Status == state.UpdateDownloading || a.app.Host.Upd.Status == state.UpdatePaused {
+	if a.app.HostRuntime.Upd.Status == state.UpdateDownloading || a.app.HostRuntime.Upd.Status == state.UpdatePaused {
 		a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 		return
 	}
-	a.app.Host.Upd.OpGen++
-	if a.app.Host.Upd.Cancel != nil {
-		cancel := a.app.Host.Upd.Cancel
-		a.app.Host.Upd.Cancel = nil
+	a.app.HostRuntime.Upd.OpGen++
+	if a.app.HostRuntime.Upd.Cancel != nil {
+		cancel := a.app.HostRuntime.Upd.Cancel
+		a.app.HostRuntime.Upd.Cancel = nil
 		cancel()
 	}
 	a.clearDiscoveredReleaseState()
-	a.app.Host.Upd.Status = state.UpdateIdle
+	a.app.HostRuntime.Upd.Status = state.UpdateIdle
 	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 
 	if a.resolvedUpdater().Enabled() {
@@ -134,7 +134,7 @@ func (a *view) setUpdateChannel(channel string) {
 }
 
 func (a *view) clearDiscoveredReleaseState() {
-	u := &a.app.Host.Upd
+	u := &a.app.HostRuntime.Upd
 	u.Release = nil
 	u.Version = ""
 	u.Notes = ""
@@ -157,17 +157,17 @@ func (a *view) clearDiscoveredReleaseState() {
 }
 
 func (a *view) checkForUpdates(manual bool) {
-	if a.app.Host.Upd.Status == state.UpdateChecking || a.app.Host.Upd.Status == state.UpdateDownloading || a.app.Host.Upd.Status == state.UpdatePaused {
+	if a.app.HostRuntime.Upd.Status == state.UpdateChecking || a.app.HostRuntime.Upd.Status == state.UpdateDownloading || a.app.HostRuntime.Upd.Status == state.UpdatePaused {
 		return
 	}
 	upd := a.resolvedUpdater()
 	channel := a.app.Prefs.ResolvedUpdateChannel()
-	a.app.Host.Upd.Channel = channel
+	a.app.HostRuntime.Upd.Channel = channel
 	if !upd.Enabled() {
-		a.app.Host.Upd.Status = state.UpdateUnsupported
-		a.app.Host.Upd.Phase = state.UpdatePhaseNone
-		a.app.Host.Upd.ErrText = ""
-		a.app.Host.Upd.CheckedAt = time.Now()
+		a.app.HostRuntime.Upd.Status = state.UpdateUnsupported
+		a.app.HostRuntime.Upd.Phase = state.UpdatePhaseNone
+		a.app.HostRuntime.Upd.ErrText = ""
+		a.app.HostRuntime.Upd.CheckedAt = time.Now()
 		a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 		if manual {
 			a.app.PushToast(ui.Toast{Title: locales.UpdaterUnsupportedToast(), Type: "info"})
@@ -176,12 +176,12 @@ func (a *view) checkForUpdates(manual bool) {
 	}
 
 	ctx, cancel := context.WithTimeout(a.lifecycleContext(), 30*time.Second)
-	a.app.Host.Upd.OpGen++
-	gen := a.app.Host.Upd.OpGen
-	a.app.Host.Upd.Cancel = cancel
-	a.app.Host.Upd.Status = state.UpdateChecking
-	a.app.Host.Upd.Phase = state.UpdatePhaseChecking
-	a.app.Host.Upd.ErrText = ""
+	a.app.HostRuntime.Upd.OpGen++
+	gen := a.app.HostRuntime.Upd.OpGen
+	a.app.HostRuntime.Upd.Cancel = cancel
+	a.app.HostRuntime.Upd.Status = state.UpdateChecking
+	a.app.HostRuntime.Upd.Phase = state.UpdatePhaseChecking
+	a.app.HostRuntime.Upd.ErrText = ""
 	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 	rt := a.app.RT
 
@@ -197,29 +197,29 @@ func (a *view) checkForUpdates(manual bool) {
 		}
 		cancel()
 		rt.PostUI(func() {
-			if a.app.Host.Upd.OpGen != gen {
+			if a.app.HostRuntime.Upd.OpGen != gen {
 				return
 			}
 			defer a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
-			a.app.Host.Upd.Cancel = nil
-			a.app.Host.Upd.CheckedAt = time.Now()
+			a.app.HostRuntime.Upd.Cancel = nil
+			a.app.HostRuntime.Upd.CheckedAt = time.Now()
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
-					a.app.Host.Upd.Status = state.UpdateIdle
-					a.app.Host.Upd.Phase = state.UpdatePhaseNone
+					a.app.HostRuntime.Upd.Status = state.UpdateIdle
+					a.app.HostRuntime.Upd.Phase = state.UpdatePhaseNone
 					return
 				}
 				if errors.Is(err, mygo.ErrUpdatesDisabled) {
-					a.app.Host.Upd.Status = state.UpdateUnsupported
-					a.app.Host.Upd.Phase = state.UpdatePhaseNone
-					a.app.Host.Upd.ErrText = ""
+					a.app.HostRuntime.Upd.Status = state.UpdateUnsupported
+					a.app.HostRuntime.Upd.Phase = state.UpdatePhaseNone
+					a.app.HostRuntime.Upd.ErrText = ""
 					return
 				}
 				m := a.currentMessages()
 				friendly := FormatFriendlyUpdateError(m, err)
-				a.app.Host.Upd.Status = state.UpdateError
-				a.app.Host.Upd.Phase = state.UpdatePhaseNone
-				a.app.Host.Upd.ErrText = friendly
+				a.app.HostRuntime.Upd.Status = state.UpdateError
+				a.app.HostRuntime.Upd.Phase = state.UpdatePhaseNone
+				a.app.HostRuntime.Upd.ErrText = friendly
 				if manual {
 					a.app.PushToast(ui.Toast{Title: m.UpdaterCheckFailedToast(friendly), Type: "error"})
 				}
@@ -227,7 +227,7 @@ func (a *view) checkForUpdates(manual bool) {
 			}
 			if rel == nil {
 				a.clearDiscoveredReleaseState()
-				a.app.Host.Upd.Status = state.UpdateUpToDate
+				a.app.HostRuntime.Upd.Status = state.UpdateUpToDate
 				if manual {
 					a.app.PushToast(ui.Toast{Title: locales.UpdaterUpToDateToast(), Type: "success"})
 				}
@@ -239,7 +239,7 @@ func (a *view) checkForUpdates(manual bool) {
 }
 
 func (a *view) applyDiscoveredRelease(rel state.UpdateRelease, manual bool) {
-	u := &a.app.Host.Upd
+	u := &a.app.HostRuntime.Upd
 	sameVersion := u.Version != "" && u.Version == rel.Version()
 	if sameVersion && u.Status == state.UpdateReady {
 		u.Phase = state.UpdatePhaseReady
@@ -294,51 +294,51 @@ func (a *view) applyDiscoveredRelease(rel state.UpdateRelease, manual bool) {
 }
 
 func (a *view) pausePendingUpdate() {
-	if a.app.Host.Upd.Status != state.UpdateDownloading {
+	if a.app.HostRuntime.Upd.Status != state.UpdateDownloading {
 		return
 	}
-	a.app.Host.Upd.OpGen++
-	a.app.Host.Upd.Paused = true
-	a.app.Host.Upd.Status = state.UpdatePaused
-	a.app.Host.Upd.SpeedBytesPerSec = 0
-	if a.app.Host.Upd.Cancel != nil {
-		cancel := a.app.Host.Upd.Cancel
-		a.app.Host.Upd.Cancel = nil
+	a.app.HostRuntime.Upd.OpGen++
+	a.app.HostRuntime.Upd.Paused = true
+	a.app.HostRuntime.Upd.Status = state.UpdatePaused
+	a.app.HostRuntime.Upd.SpeedBytesPerSec = 0
+	if a.app.HostRuntime.Upd.Cancel != nil {
+		cancel := a.app.HostRuntime.Upd.Cancel
+		a.app.HostRuntime.Upd.Cancel = nil
 		cancel()
 	}
 	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 }
 
 func (a *view) cancelPendingUpdate() {
-	if a.app.Host.Upd.Status != state.UpdateDownloading && a.app.Host.Upd.Status != state.UpdatePaused {
+	if a.app.HostRuntime.Upd.Status != state.UpdateDownloading && a.app.HostRuntime.Upd.Status != state.UpdatePaused {
 		return
 	}
-	a.app.Host.Upd.OpGen++
-	cancelGen := a.app.Host.Upd.OpGen
-	prevDone := a.app.Host.Upd.ActiveDone
-	rel := a.app.Host.Upd.Release
+	a.app.HostRuntime.Upd.OpGen++
+	cancelGen := a.app.HostRuntime.Upd.OpGen
+	prevDone := a.app.HostRuntime.Upd.ActiveDone
+	rel := a.app.HostRuntime.Upd.Release
 
-	a.app.Host.Upd.Paused = false
-	a.app.Host.Upd.AutoPreDownload = false
-	a.app.Host.Upd.PreDownloaded = false
-	if a.app.Host.Upd.Cancel != nil {
-		cancel := a.app.Host.Upd.Cancel
-		a.app.Host.Upd.Cancel = nil
+	a.app.HostRuntime.Upd.Paused = false
+	a.app.HostRuntime.Upd.AutoPreDownload = false
+	a.app.HostRuntime.Upd.PreDownloaded = false
+	if a.app.HostRuntime.Upd.Cancel != nil {
+		cancel := a.app.HostRuntime.Upd.Cancel
+		a.app.HostRuntime.Upd.Cancel = nil
 		cancel()
 	}
-	a.app.Host.Upd.Status = state.UpdateAvailable
-	a.app.Host.Upd.Phase = state.UpdatePhaseNone
-	a.app.Host.Upd.ErrText = ""
-	a.app.Host.Upd.Downloaded = 0
-	a.app.Host.Upd.SpeedBytesPerSec = 0
-	a.app.Host.Upd.Resumed = false
-	a.app.Host.Upd.FallbackUsed = false
-	a.app.Host.Upd.FallbackReason = ""
-	if a.app.Host.Upd.DeltaSize > 0 {
-		a.app.Host.Upd.IsDelta = true
-		a.app.Host.Upd.Total = a.app.Host.Upd.DeltaSize
-	} else if a.app.Host.Upd.FullSize > 0 {
-		a.app.Host.Upd.Total = a.app.Host.Upd.FullSize
+	a.app.HostRuntime.Upd.Status = state.UpdateAvailable
+	a.app.HostRuntime.Upd.Phase = state.UpdatePhaseNone
+	a.app.HostRuntime.Upd.ErrText = ""
+	a.app.HostRuntime.Upd.Downloaded = 0
+	a.app.HostRuntime.Upd.SpeedBytesPerSec = 0
+	a.app.HostRuntime.Upd.Resumed = false
+	a.app.HostRuntime.Upd.FallbackUsed = false
+	a.app.HostRuntime.Upd.FallbackReason = ""
+	if a.app.HostRuntime.Upd.DeltaSize > 0 {
+		a.app.HostRuntime.Upd.IsDelta = true
+		a.app.HostRuntime.Upd.Total = a.app.HostRuntime.Upd.DeltaSize
+	} else if a.app.HostRuntime.Upd.FullSize > 0 {
+		a.app.HostRuntime.Upd.Total = a.app.HostRuntime.Upd.FullSize
 	}
 	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 
@@ -357,7 +357,7 @@ func (a *view) cancelPendingUpdate() {
 				shouldReset = false
 				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 				rt.CallUI(ctx, func() {
-					shouldReset = a.app.Host.Upd.OpGen == cancelGen
+					shouldReset = a.app.HostRuntime.Upd.OpGen == cancelGen
 				})
 				cancel()
 			}
@@ -369,64 +369,64 @@ func (a *view) cancelPendingUpdate() {
 }
 
 func (a *view) resumePendingUpdate() {
-	if a.app.Host.Upd.Release == nil {
+	if a.app.HostRuntime.Upd.Release == nil {
 		return
 	}
-	if a.app.Host.Upd.Status != state.UpdatePaused && a.app.Host.Upd.Status != state.UpdateAvailable {
+	if a.app.HostRuntime.Upd.Status != state.UpdatePaused && a.app.HostRuntime.Upd.Status != state.UpdateAvailable {
 		return
 	}
-	a.app.Host.Upd.Paused = false
+	a.app.HostRuntime.Upd.Paused = false
 	a.startPendingDownload(true, false)
 }
 
 func (a *view) installPendingUpdate() {
-	if a.app.Host.Upd.Release == nil || a.app.Host.Upd.Status == state.UpdateDownloading {
+	if a.app.HostRuntime.Upd.Release == nil || a.app.HostRuntime.Upd.Status == state.UpdateDownloading {
 		return
 	}
-	resume := a.app.Host.Upd.Status == state.UpdatePaused || a.app.Host.Upd.Downloaded > 0
+	resume := a.app.HostRuntime.Upd.Status == state.UpdatePaused || a.app.HostRuntime.Upd.Downloaded > 0
 	a.startPendingDownload(resume, false)
 }
 
 func (a *view) startPendingDownload(resume, background bool) {
-	if a.app.Host.Upd.Release == nil || a.app.Host.Upd.Status == state.UpdateDownloading {
+	if a.app.HostRuntime.Upd.Release == nil || a.app.HostRuntime.Upd.Status == state.UpdateDownloading {
 		return
 	}
-	rel := a.app.Host.Upd.Release
-	prevDone := a.app.Host.Upd.ActiveDone
+	rel := a.app.HostRuntime.Upd.Release
+	prevDone := a.app.HostRuntime.Upd.ActiveDone
 	ctx, cancel := context.WithCancel(a.lifecycleContext())
 	done := make(chan struct{})
 
-	a.app.Host.Upd.OpGen++
-	gen := a.app.Host.Upd.OpGen
-	a.app.Host.Upd.Cancel = cancel
-	a.app.Host.Upd.ActiveDone = done
-	a.app.Host.Upd.Paused = false
-	a.app.Host.Upd.Status = state.UpdateDownloading
-	a.app.Host.Upd.ErrText = ""
-	a.app.Host.Upd.SpeedBytesPerSec = 0
-	a.app.Host.Upd.AutoPreDownload = background
+	a.app.HostRuntime.Upd.OpGen++
+	gen := a.app.HostRuntime.Upd.OpGen
+	a.app.HostRuntime.Upd.Cancel = cancel
+	a.app.HostRuntime.Upd.ActiveDone = done
+	a.app.HostRuntime.Upd.Paused = false
+	a.app.HostRuntime.Upd.Status = state.UpdateDownloading
+	a.app.HostRuntime.Upd.ErrText = ""
+	a.app.HostRuntime.Upd.SpeedBytesPerSec = 0
+	a.app.HostRuntime.Upd.AutoPreDownload = background
 	if !resume {
-		a.app.Host.Upd.Downloaded = 0
-		a.app.Host.Upd.Resumed = false
-		a.app.Host.Upd.FallbackUsed = false
-		a.app.Host.Upd.FallbackReason = ""
-		a.app.Host.Upd.PreDownloaded = false
-		if a.app.Host.Upd.IsDelta && a.app.Host.Upd.DeltaSize > 0 {
-			a.app.Host.Upd.Total = a.app.Host.Upd.DeltaSize
-			a.app.Host.Upd.Phase = state.UpdatePhaseDownloadingPatch
+		a.app.HostRuntime.Upd.Downloaded = 0
+		a.app.HostRuntime.Upd.Resumed = false
+		a.app.HostRuntime.Upd.FallbackUsed = false
+		a.app.HostRuntime.Upd.FallbackReason = ""
+		a.app.HostRuntime.Upd.PreDownloaded = false
+		if a.app.HostRuntime.Upd.IsDelta && a.app.HostRuntime.Upd.DeltaSize > 0 {
+			a.app.HostRuntime.Upd.Total = a.app.HostRuntime.Upd.DeltaSize
+			a.app.HostRuntime.Upd.Phase = state.UpdatePhaseDownloadingPatch
 		} else {
-			if a.app.Host.Upd.FullSize > 0 {
-				a.app.Host.Upd.Total = a.app.Host.Upd.FullSize
+			if a.app.HostRuntime.Upd.FullSize > 0 {
+				a.app.HostRuntime.Upd.Total = a.app.HostRuntime.Upd.FullSize
 			} else {
-				a.app.Host.Upd.Total = 0
+				a.app.HostRuntime.Upd.Total = 0
 			}
-			a.app.Host.Upd.Phase = state.UpdatePhaseDownloadingFull
+			a.app.HostRuntime.Upd.Phase = state.UpdatePhaseDownloadingFull
 		}
-	} else if a.app.Host.Upd.Phase == state.UpdatePhaseNone {
-		if a.app.Host.Upd.IsDelta && !a.app.Host.Upd.FallbackUsed {
-			a.app.Host.Upd.Phase = state.UpdatePhaseDownloadingPatch
+	} else if a.app.HostRuntime.Upd.Phase == state.UpdatePhaseNone {
+		if a.app.HostRuntime.Upd.IsDelta && !a.app.HostRuntime.Upd.FallbackUsed {
+			a.app.HostRuntime.Upd.Phase = state.UpdatePhaseDownloadingPatch
 		} else {
-			a.app.Host.Upd.Phase = state.UpdatePhaseDownloadingFull
+			a.app.HostRuntime.Upd.Phase = state.UpdatePhaseDownloadingFull
 		}
 	}
 	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
@@ -469,7 +469,7 @@ func (a *view) startPendingDownload(resume, background bool) {
 			}
 			snap := p
 			rt.PostUI(func() {
-				if a.app.Host.Upd.OpGen != gen {
+				if a.app.HostRuntime.Upd.OpGen != gen {
 					return
 				}
 				a.applyProgressUpdate(snap)
@@ -489,11 +489,11 @@ func (a *view) startPendingDownload(resume, background bool) {
 		}
 		cancel()
 		rt.PostUI(func() {
-			if a.app.Host.Upd.ActiveDone == done {
-				a.app.Host.Upd.ActiveDone = nil
+			if a.app.HostRuntime.Upd.ActiveDone == done {
+				a.app.HostRuntime.Upd.ActiveDone = nil
 			}
 			// 仅当世代号仍匹配时结算，彻底杜绝旧下载协程覆盖新继续/取消后的状态与 Cancel 句柄。
-			if a.app.Host.Upd.OpGen != gen {
+			if a.app.HostRuntime.Upd.OpGen != gen {
 				return
 			}
 			a.finishPendingDownload(err, background)
@@ -502,7 +502,7 @@ func (a *view) startPendingDownload(resume, background bool) {
 }
 
 func (a *view) applyProgressUpdate(p state.UpdateProgress) {
-	u := &a.app.Host.Upd
+	u := &a.app.HostRuntime.Upd
 	if p.Phase != state.UpdatePhaseNone {
 		u.Phase = p.Phase
 	}
@@ -548,7 +548,7 @@ func (a *view) applyProgressUpdate(p state.UpdateProgress) {
 
 func (a *view) finishPendingDownload(err error, background bool) {
 	defer a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
-	u := &a.app.Host.Upd
+	u := &a.app.HostRuntime.Upd
 	u.Cancel = nil
 	u.SpeedBytesPerSec = 0
 	if err != nil {

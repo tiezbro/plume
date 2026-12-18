@@ -49,6 +49,9 @@ type Deps struct {
 	ExtUI       func() *pluginui.ExternalUIAdapter
 	MainWindow  func() *mygo.Window
 
+	// OpenExternal 允许注入自定义外链打开器（主要用于无头单测替身），未设置且存在主窗时回落原生 mygo.Shell.OpenExternal。
+	OpenExternal func(string) error
+
 	// 面板与文件预览受控操作（由组合根绑定 panel/frame、panel/preview 与 capabilities）。
 	LaunchPanelKind        func(kind state.PanelTabKind)
 	ClosePanelTab          func(tabID int)
@@ -109,6 +112,8 @@ type Host struct {
 
 	// showItemInFolder 允许包内单测替身覆盖系统文件管理器展示动作，生产默认走 mygo.Shell.ShowItemInFolder。
 	showItemInFolder func(absPath string)
+	// openExternal 以无锁原子指针保存可选外链打开替身，支持并发安全替换并保持单一路径。
+	openExternal atomic.Pointer[func(string) error]
 }
 
 // New 构造独立的 actions.Host，初始化生命周期取消上下文、命令/提及缓存与可见卡片追踪器。
@@ -137,8 +142,23 @@ func New(deps Deps) *Host {
 		cancel:           cancel,
 		showItemInFolder: mygo.Shell.ShowItemInFolder,
 	}
+	if deps.OpenExternal != nil {
+		h.SetOpenExternal(deps.OpenExternal)
+	}
 	h.cmds = newCommands(h)
 	return h
+}
+
+// SetOpenExternal 原子设置可选的外链打开回调（传 nil 恢复原生 Shell 路径），可并发安全供测试替身调用。
+func (h *Host) SetOpenExternal(fn func(string) error) {
+	if h == nil {
+		return
+	}
+	if fn == nil {
+		h.openExternal.Store(nil)
+		return
+	}
+	h.openExternal.Store(&fn)
 }
 
 // Close 幂等关闭宿主，取消所有在途后台任务（命令/提及拉取、PR 匹配、目录导出、媒体保存等）并失效缓存。

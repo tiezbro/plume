@@ -323,9 +323,7 @@ func (a *view) refreshGitStatusFor(cwd string, force bool) {
 	if update == nil {
 		return
 	}
-	e.GitStatusBusy = true
-	e.GitStatusGen++
-	gen := e.GitStatusGen
+	gen := a.app.BeginGitStatusProbe(cwd, true)
 	go func() {
 		st, err := gitutil.Inspect(context.Background(), cwd)
 		update(func() {

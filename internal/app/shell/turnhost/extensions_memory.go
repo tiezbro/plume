@@ -54,6 +54,7 @@ type SessionOps struct {
 	OpenMemoryDocumentPreview    func(sessionID, docID, name string, raw []byte) error
 	OpenPlanPanel                func(sid, reqID, title, filePath, md string)
 	OpenSession                  func(id string)
+	ReloadSessions               func()
 }
 
 // TurnOps 封装 turnhost 构造模型、一次性文本生成、投递消息与管家控制回调（7 字段）。
@@ -76,8 +77,9 @@ type TurnOps struct {
 	CancelApproval   func(id string)
 }
 
-// WorkspaceOps 封装 turnhost 刷新工作区面板、交付审核面板与广播文件变更回调（6 字段）。
+// WorkspaceOps 封装 turnhost 刷新工作区面板、交付审核面板、外链预览与广播文件变更回调（7 字段）。
 type WorkspaceOps struct {
+	OpenURL                   func(rawURL, sessionID string, forceExternal bool) error
 	SyncOpenPanelsWorkspace   func(force bool)
 	SyncPopoutPanelsForCWD    func(cleanScope string)
 	SetDeliveryReviewUndoing  func(sessionID, turnKey string, undoing bool)

@@ -47,7 +47,7 @@ import (
 	scheduledplugin "plume/internal/plugin/builtin/scheduled"
 	vcsworktree "plume/internal/plugin/builtin/vcs/worktree"
 	pluginruntime "plume/internal/plugin/runtime"
-	"plume/internal/plugin/runtime/capext"
+	"plume/internal/plugin/runtime/capext/scheduled"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/tokens/theme"
 )
@@ -374,10 +374,10 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 
 	var startTurnOverride collab.StartTurnFunc
 	h, pluginRT := setupPlan09Harness(t, func(a *app) error {
-		return a.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{
+		return a.collab.ConfigureScheduled(scheduled.SchedulerOptions{
 			Clock:               clock,
 			StartupCatchupDelay: -1,
-			AfterFunc:           func(time.Duration, func()) capext.ScheduledTimerStopper { return noopTimerStopper{} },
+			AfterFunc:           func(time.Duration, func()) scheduled.TimerStopper { return noopTimerStopper{} },
 			TickCh:              tickCh,
 			OnCheckDone:         func(n int) { checkDoneCh <- n },
 		}, func(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) bool {
@@ -479,7 +479,7 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 		t.Fatalf("应拉起恰好 1 个定时任务会话，实际=%v", launchedSIDs)
 	}
 	cause, hasCause := h.app.RT.Collab.Causes().Current(firstSID)
-	if !hasCause || cause.By != delivery.CauseRuntime || cause.PluginID != capext.ScheduledPluginID {
+	if !hasCause || cause.By != delivery.CauseRuntime || cause.PluginID != scheduled.PluginID {
 		t.Fatalf("定时任务会话应标记 CauseRuntime，got has=%v cause=%+v", hasCause, cause)
 	}
 	assertScheduledNotColdStarted("虚拟时钟触发后")
@@ -505,7 +505,7 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 				_, runErr := h.app.collab.Scheduled().Scheduler().RunNow(context.Background(), taskID)
 				if runErr == nil {
 					runNowOK.Add(1)
-				} else if errors.Is(runErr, capext.ErrScheduledTaskAlreadyRunning) {
+				} else if errors.Is(runErr, scheduled.ErrTaskAlreadyRunning) {
 					runNowBusy.Add(1)
 				}
 			} else {
@@ -695,7 +695,7 @@ func seedPlan09ThousandScheduledTasksFile(t *testing.T, dataDir string, count in
 			UpdatedAt:       baseMs + int64(i)*1000,
 		})
 	}
-	path := capext.ScheduledTasksStorePath(dataDir)
+	path := scheduled.StorePath(dataDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -824,9 +824,9 @@ func TestPlan09Scroll1000WorktreesAndScheduledTasksP95(t *testing.T) {
 
 	// 2. 1,000 个持久化定时任务（真实磁盘 1,000 条 tasks.json 加载到 ScheduledTaskScheduler）。
 	seedPlan09ThousandScheduledTasksFile(t, dataDir, itemCount)
-	sched, err := capext.NewScheduledTaskScheduler(dataDir, nil, capext.ScheduledSchedulerOptions{
+	sched, err := scheduled.NewScheduler(dataDir, nil, scheduled.SchedulerOptions{
 		StartupCatchupDelay: -1,
-		AfterFunc:           func(time.Duration, func()) capext.ScheduledTimerStopper { return noopTimerStopper{} },
+		AfterFunc:           func(time.Duration, func()) scheduled.TimerStopper { return noopTimerStopper{} },
 	})
 	if err != nil {
 		t.Fatalf("加载 1,000 条定时任务失败: %v", err)

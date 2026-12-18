@@ -56,8 +56,8 @@ func releaseNotesMarkdownTheme(p theme.Palette) *markdown.Theme {
 func (a *view) buildReleaseNotesMarkdown(key, body string) {
 	r := theme.Reader()
 	var onLink func(string)
-	if a.app.Host.OpenURL != nil {
-		openURL := a.app.Host.OpenURL
+	if a.host.OpenURL != nil {
+		openURL := a.host.OpenURL
 		onLink = func(raw string) { _ = openURL(raw, "", true) }
 	}
 	opts := &markdown.Options{

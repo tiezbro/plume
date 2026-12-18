@@ -578,20 +578,20 @@ func (a *App) NotifyApprovalDesktop(sessionID, dedupKey, title, body string) {
 	key := strings.TrimSpace(dedupKey)
 	if key != "" {
 		scopedKey := targetID + "\x00" + key
-		if a.Host.NotifiedApprovalKeys == nil {
-			a.Host.NotifiedApprovalKeys = map[string]bool{}
+		if a.HostRuntime.notifiedApprovalKeys == nil {
+			a.HostRuntime.notifiedApprovalKeys = map[string]bool{}
 		}
-		if a.Host.NotifiedApprovalKeys[scopedKey] {
+		if a.HostRuntime.notifiedApprovalKeys[scopedKey] {
 			return
 		}
-		if len(a.Host.NotifiedApprovalOrder) >= 256 {
-			for _, old := range a.Host.NotifiedApprovalOrder[:64] {
-				delete(a.Host.NotifiedApprovalKeys, old)
+		if len(a.HostRuntime.notifiedApprovalOrder) >= 256 {
+			for _, old := range a.HostRuntime.notifiedApprovalOrder[:64] {
+				delete(a.HostRuntime.notifiedApprovalKeys, old)
 			}
-			a.Host.NotifiedApprovalOrder = append([]string(nil), a.Host.NotifiedApprovalOrder[64:]...)
+			a.HostRuntime.notifiedApprovalOrder = append([]string(nil), a.HostRuntime.notifiedApprovalOrder[64:]...)
 		}
-		a.Host.NotifiedApprovalKeys[scopedKey] = true
-		a.Host.NotifiedApprovalOrder = append(a.Host.NotifiedApprovalOrder, scopedKey)
+		a.HostRuntime.notifiedApprovalKeys[scopedKey] = true
+		a.HostRuntime.notifiedApprovalOrder = append(a.HostRuntime.notifiedApprovalOrder, scopedKey)
 	}
 	a.Host.NotifyDesktop(targetID, title, body)
 }
@@ -639,11 +639,11 @@ func (a *App) HasActiveUpdateTasks() bool {
 func (a *App) SyncKeepAwake() {
 	want := a.Prefs.KeepAwakeEnabled() && a.NeedsKeepAwake()
 	wantDisplay := want && a.Prefs.KeepAwakeDisplayEnabled()
-	if want == a.Host.KeepAwakeActive && wantDisplay == a.Host.KeepAwakeDisplayActive {
+	if want == a.HostRuntime.keepAwakeActive && wantDisplay == a.HostRuntime.keepAwakeDisplayActive {
 		return
 	}
-	a.Host.KeepAwakeActive = want
-	a.Host.KeepAwakeDisplayActive = wantDisplay
+	a.HostRuntime.keepAwakeActive = want
+	a.HostRuntime.keepAwakeDisplayActive = wantDisplay
 	if a.Host.SetKeepAwake != nil {
 		a.Host.SetKeepAwake(want, wantDisplay)
 	}

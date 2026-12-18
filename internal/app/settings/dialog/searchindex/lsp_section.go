@@ -122,8 +122,8 @@ func copyIndexText(st *IndexState, host IndexHost, text, toastMsg string) {
 	if text == "" {
 		return
 	}
-	if host.OnCopyText != nil {
-		host.OnCopyText(text, toastMsg)
+	if host.OnCopyTextWithToast != nil {
+		host.OnCopyTextWithToast(text, toastMsg)
 	} else if c != nil {
 		c.WriteClipboard(text)
 	}

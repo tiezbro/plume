@@ -414,3 +414,58 @@ func TestDraftQuotesEqualContract(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceCacheBranchLoadingAndGitProbeLifecycle(t *testing.T) {
+	var nilApp *App
+	if nilApp.BranchLoadingFor("/tmp/repo") || nilApp.BeginGitStatusProbe("/tmp/repo", true) != 0 || nilApp.AbandonGitStatusProbe("/tmp/repo", 1) {
+		t.Fatal("nil App 的工作区缓存辅助方法必须安全返回零值")
+	}
+
+	var a App
+	if a.BranchLoadingFor("") || a.BranchLoadingFor("   ") || a.BranchLoadingFor("/tmp/missing") {
+		t.Fatal("空目录或未缓存目录的 BranchLoadingFor 应返回 false")
+	}
+	if a.Workspace.WorkspaceCache != nil {
+		t.Fatal("只读 BranchLoadingFor 不得分配 WorkspaceCache")
+	}
+	if a.BeginGitStatusProbe("  ", true) != 0 || a.AbandonGitStatusProbe("/tmp/missing", 1) {
+		t.Fatal("空目录或不存在缓存条目不应推进代际或报告清除忙碌态")
+	}
+
+	const dir = "/tmp/repo-probe"
+	gen1 := a.BeginGitStatusProbe(dir, false)
+	if gen1 != 1 || a.GitStatusBusyFor(dir) {
+		t.Fatalf("markBusy=false 应推进代际且保持非忙碌：gen=%d busy=%v", gen1, a.GitStatusBusyFor(dir))
+	}
+	if a.AbandonGitStatusProbe(dir, 0) {
+		t.Fatal("非法 gen<=0 不得清除忙碌态")
+	}
+	if a.AbandonGitStatusProbe(dir, gen1) {
+		t.Fatal("原本非忙碌时 AbandonGitStatusProbe 应返回 false")
+	}
+
+	gen2 := a.BeginGitStatusProbe(dir, true)
+	if gen2 != 2 || !a.GitStatusBusyFor(dir) {
+		t.Fatalf("markBusy=true 应推进代际并置位忙碌：gen=%d busy=%v", gen2, a.GitStatusBusyFor(dir))
+	}
+	if a.AbandonGitStatusProbe(dir, gen1) || !a.GitStatusBusyFor(dir) {
+		t.Fatal("过期代际 AbandonGitStatusProbe 不得清除较新探测的忙碌态")
+	}
+
+	gen3 := a.BeginGitStatusProbe(dir, false)
+	if gen3 != 3 || !a.GitStatusBusyFor(dir) {
+		t.Fatalf("markBusy=false 覆盖在途刷新时应保留已有忙碌态：gen=%d busy=%v", gen3, a.GitStatusBusyFor(dir))
+	}
+	if !a.AbandonGitStatusProbe(dir, gen3) || a.GitStatusBusyFor(dir) {
+		t.Fatal("匹配当前代际的 AbandonGitStatusProbe 应清除忙碌态并返回 true")
+	}
+	if a.AbandonGitStatusProbe(dir, gen3) {
+		t.Fatal("重复 AbandonGitStatusProbe 应幂等返回 false")
+	}
+
+	e := a.WorkspaceCacheEntryFor(dir)
+	e.BranchLoading = true
+	if !a.BranchLoadingFor(" " + dir + " ") {
+		t.Fatal("BranchLoadingFor 应按归一化目录返回 true")
+	}
+}

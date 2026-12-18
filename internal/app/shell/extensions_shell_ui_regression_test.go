@@ -176,7 +176,7 @@ func TestPhase5EndToEndWiring_Wave4BScriptsArchiveAndWorktree(t *testing.T) {
 	h.app.RT.Ext.TermExec = stubExec
 
 	// 1. UI 主线程启动脚本：必须命中 RunFromUIWithExit 而非阻塞 Run。
-	turnhost.RunProjectScript(&h.app.App, sid, proj.ID, cwd, "sc-dev")
+	turnhost.RunProjectScript(&h.app.App, &h.app.turnHost, sid, proj.ID, cwd, "sc-dev")
 	if stubExec.runFromUI != 1 || stubExec.runBlocked != 0 {
 		t.Fatalf("RunProjectScript 必须走 RunFromUIWithExit 防主线程死锁: ui=%d blocked=%d", stubExec.runFromUI, stubExec.runBlocked)
 	}
@@ -202,7 +202,7 @@ func TestPhase5EndToEndWiring_Wave4BScriptsArchiveAndWorktree(t *testing.T) {
 	}
 
 	// 4. 再次运行后模拟脚本自然退出：onExit 应经 Update 自动清理 RunningScripts[sid]。
-	turnhost.RunProjectScript(&h.app.App, sid, proj.ID, cwd, "sc-dev")
+	turnhost.RunProjectScript(&h.app.App, &h.app.turnHost, sid, proj.ID, cwd, "sc-dev")
 	tabID2 := h.app.AgentRuntime.RunningScripts[sid].JobID
 	stubExec.triggerExit(tabID2, 0)
 	h.applyUntil("脚本退出自动清理 RunningScripts", func() bool {

@@ -185,8 +185,8 @@ func BuildPlanSessionLauncher(
 			if delErr != nil {
 				a.PushToast(ui.Toast{Title: locales.AppHistoryUpdateFailedToast(delErr.Error()), Type: "error"})
 			}
-			if a.Host.ReloadSessions != nil {
-				a.Host.ReloadSessions()
+			if h != nil && h.ReloadSessions != nil {
+				h.ReloadSessions()
 			}
 		})
 		if delErr != nil {
@@ -257,7 +257,11 @@ func startPlanHandoff(a *state.App, h *Host, startTurn sessionops.StartTurnFn, s
 		return fmt.Errorf("plan handoff start turn rejected")
 	}
 	if needModelSync || needHarnessSync {
-		submitPlanHandoffModelSync(a, created.ID, created.Model, src.ThinkingEffort, created.HarnessID, needHarnessSync)
+		var reloadSessions func()
+		if h != nil {
+			reloadSessions = h.ReloadSessions
+		}
+		submitPlanHandoffModelSync(a, created.ID, created.Model, src.ThinkingEffort, created.HarnessID, needHarnessSync, reloadSessions)
 	}
 	// 优先经标准 OpenSession 切换会话（保存旧草稿/面板、更新导航历史、清浮层）。
 	if h != nil && h.OpenSession != nil {
@@ -271,7 +275,7 @@ func startPlanHandoff(a *state.App, h *Host, startTurn sessionops.StartTurnFn, s
 	return nil
 }
 
-func submitPlanHandoffModelSync(a *state.App, sid, modelID, effort, harnessID string, updateHarness bool) {
+func submitPlanHandoffModelSync(a *state.App, sid, modelID, effort, harnessID string, updateHarness bool, reloadSessions func()) {
 	if a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
 		return
 	}
@@ -281,8 +285,8 @@ func submitPlanHandoffModelSync(a *state.App, sid, modelID, effort, harnessID st
 	reportFailure := func(err error) {
 		log.Printf("plume: plan handoff persist model/harness failed for %q: %v", sid, err)
 		a.PushToast(ui.Toast{Title: locales.AppHistoryUpdateFailedToast(err.Error()), Type: "error"})
-		if a.Host.ReloadSessions != nil {
-			a.Host.ReloadSessions()
+		if reloadSessions != nil {
+			reloadSessions()
 		}
 	}
 	task := func() {

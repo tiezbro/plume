@@ -48,10 +48,9 @@ type Controller struct {
 	OnSessionOpenedNotify    func(sessionID string)
 	OnSessionDeletedNotify   func(sessionID string)
 
-	// 受管工作树单实例协调器与可选初始化/错误上报回调。
-	Worktree          *wt.Coordinator
-	RunWorktreeInit   func(ctx context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
-	OnWorktreeOpError func(op, sessionID string, err error)
+	// 受管工作树单实例协调器与可选初始化回调。
+	Worktree        *wt.Coordinator
+	RunWorktreeInit func(ctx context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
 
 	SidebarProj  *sidebarproj.Host
 	SidebarSess  *sidebarsess.Host

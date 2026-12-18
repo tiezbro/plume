@@ -86,8 +86,10 @@ func (h *Host) DefaultOpenExternalURL(rawURL, _ string, _ bool) error {
 	if err != nil {
 		return err
 	}
-	if h != nil && h.deps.App != nil && h.deps.App.OpenExternalURL != nil {
-		return h.deps.App.OpenExternalURL(cleanURL)
+	if h != nil {
+		if fnPtr := h.openExternal.Load(); fnPtr != nil && *fnPtr != nil {
+			return (*fnPtr)(cleanURL)
+		}
 	}
 	if h.mainWindow() != nil {
 		return mygo.Shell.OpenExternal(cleanURL)

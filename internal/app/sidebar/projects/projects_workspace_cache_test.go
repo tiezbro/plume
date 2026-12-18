@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -203,5 +204,140 @@ func TestRefreshGitStatusErrorInvalidationClearsStaleIsRepo(t *testing.T) {
 	}
 	if e.GitStatus.IsRepo {
 		t.Fatalf("目录删除后底层条目不得残留 IsRepo=true，got=%+v", e.GitStatus)
+	}
+}
+
+func initProjectsTestRepo(t *testing.T, dir, branch string) {
+	t.Helper()
+	runProjectsTestGit(t, dir, "init", "-b", branch)
+	runProjectsTestGit(t, dir, "config", "user.email", "test@example.com")
+	runProjectsTestGit(t, dir, "config", "user.name", "Test User")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runProjectsTestGit(t, dir, "add", "a.txt")
+	runProjectsTestGit(t, dir, "commit", "-m", "init")
+}
+
+func TestLoadBranchesInterleavedReposAndSupersededSameRepo(t *testing.T) {
+	repoA := t.TempDir()
+	repoB := t.TempDir()
+	initProjectsTestRepo(t, repoA, "main-a")
+	initProjectsTestRepo(t, repoB, "main-b")
+
+	uiQueue := make(chan func(), 16)
+	rt := state.NewRuntime(state.RuntimeOptions{Dispatch: func(fn func()) { uiQueue <- fn }})
+	t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+	a := &state.App{RT: rt}
+	v := newView(a, nil)
+
+	// 1. 交错发起 repoA 与 repoB 分支加载，两目录 BranchLoading 必须互相隔离。
+	v.loadBranchesFor(repoA)
+	if !a.BranchLoadingFor(repoA) || a.BranchLoadingFor(repoB) {
+		t.Fatalf("仅 repoA 应处于加载态：A=%v B=%v", a.BranchLoadingFor(repoA), a.BranchLoadingFor(repoB))
+	}
+	var cbA1 func()
+	select {
+	case cbA1 = <-uiQueue:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 repoA 初次分支加载回调超时")
+	}
+
+	v.loadBranchesFor(repoB)
+	if !a.BranchLoadingFor(repoA) || !a.BranchLoadingFor(repoB) {
+		t.Fatalf("交错发起 repoB 后两个目录都应保持 BranchLoading=true：A=%v B=%v", a.BranchLoadingFor(repoA), a.BranchLoadingFor(repoB))
+	}
+	var cbB func()
+	select {
+	case cbB = <-uiQueue:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 repoB 分支加载回调超时")
+	}
+
+	// repoB 先完成：只清 repoB 的 BranchLoading，不得清掉仍在途的 repoA。
+	cbB()
+	if a.BranchLoadingFor(repoB) {
+		t.Fatal("repoB 完成后 BranchLoadingFor(repoB) 应为 false")
+	}
+	if !a.BranchLoadingFor(repoA) {
+		t.Fatal("repoB 完成不得清除 repoA 的 BranchLoading")
+	}
+	if listB, ok := a.BranchesFor(repoB); !ok || listB.Current != "main-b" {
+		t.Fatalf("repoB 分支列表应已落入缓存：ok=%v list=%+v", ok, listB)
+	}
+
+	// 2. 同目录 repoA 再次发起更新加载（gen 2），早先 gen 1 迟到返回时不得覆盖缓存也不得提前清空 BranchLoading。
+	runProjectsTestGit(t, repoA, "checkout", "-b", "feat-a2")
+	v.loadBranchesFor(repoA)
+	var cbA2 func()
+	select {
+	case cbA2 = <-uiQueue:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 repoA 第二次分支加载回调超时")
+	}
+
+	cbA1()
+	if !a.BranchLoadingFor(repoA) {
+		t.Fatal("过时代际的分支加载回调不得提前清除 repoA 的 BranchLoading")
+	}
+	if _, ok := a.BranchesFor(repoA); ok {
+		t.Fatal("过时代际的分支加载回调不得写入过期分支列表")
+	}
+
+	cbA2()
+	if a.BranchLoadingFor(repoA) {
+		t.Fatal("最新代际完成后 repoA 的 BranchLoading 应清零")
+	}
+	listA, ok := a.BranchesFor(repoA)
+	if !ok || listA.Current != "feat-a2" {
+		t.Fatalf("repoA 应落入最新分支 feat-a2：ok=%v list=%+v", ok, listA)
+	}
+
+	// 3. 错误路径同样必须清除 BranchLoading，防止卡死。
+	missingDir := filepath.Join(t.TempDir(), "removed-repo")
+	v.loadBranchesFor(missingDir)
+	if !a.BranchLoadingFor(missingDir) {
+		t.Fatal("缺失目录发起分支加载时应先置位 BranchLoading")
+	}
+	select {
+	case cbErr := <-uiQueue:
+		cbErr()
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待缺失目录分支加载回调超时")
+	}
+	if a.BranchLoadingFor(missingDir) {
+		t.Fatal("分支加载失败后必须清除 BranchLoading")
+	}
+}
+
+func TestInvalidateGitStatusPreservesProjectCfgAndGitFiles(t *testing.T) {
+	a := &state.App{}
+	const repo = "/tmp/repo-partial-invalidate"
+	e := a.WorkspaceCacheEntryFor(repo)
+	e.GitStatus = gitutil.Status{IsRepo: true, Root: repo, Branch: "main"}
+	e.HasGit = true
+	e.GitStatusBusy = true
+	e.GitStatusGen = 4
+	e.ProjectCfg = project.ProjectConfig{PermissionMode: "ask"}
+	e.HasCfg = true
+	e.GitFiles = []string{"main.go", "pkg/a.go"}
+	e.GitFilesLoaded = true
+	e.Branches = gitutil.BranchList{Current: "main"}
+	e.HasBranch = true
+
+	if !a.InvalidateGitStatus(repo, 4) {
+		t.Fatal("匹配当前代际的 InvalidateGitStatus 应返回 true")
+	}
+	if e.HasGit || e.GitStatusBusy || e.GitStatus.IsRepo || e.GitStatus.Branch != "" {
+		t.Fatalf("InvalidateGitStatus 应仅清空 Git 状态字段：%+v", e)
+	}
+	if cfg, ok := a.ProjectCfgFor(repo); !ok || cfg.PermissionMode != "ask" {
+		t.Fatalf("InvalidateGitStatus 不得抹除 ProjectCfg：ok=%v cfg=%+v", ok, cfg)
+	}
+	if !e.GitFilesLoaded || !slices.Equal(e.GitFiles, []string{"main.go", "pkg/a.go"}) {
+		t.Fatalf("InvalidateGitStatus 不得抹除 GitFiles：loaded=%v files=%v", e.GitFilesLoaded, e.GitFiles)
+	}
+	if list, ok := a.BranchesFor(repo); !ok || list.Current != "main" {
+		t.Fatalf("InvalidateGitStatus 不得抹除 Branches：ok=%v list=%+v", ok, list)
 	}
 }

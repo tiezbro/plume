@@ -10,6 +10,7 @@ import (
 
 // Host 定义独立更新对话框所需的最小可选跨大域回调契约。
 type Host struct {
+	OpenURL              func(rawURL, sessionID string, forceExternal bool) error
 	ResolvedThemePalette func() theme.Palette
 }
 

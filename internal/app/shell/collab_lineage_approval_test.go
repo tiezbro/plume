@@ -655,8 +655,8 @@ func TestCollabM2ChatCardSlotsAndCollabRowsHeadless(t *testing.T) {
 	openSess := func(id string) { opened = append(opened, id) }
 	trHost := &chattranscript.Host{
 		OpenSession: openSess,
-		Cards:       &chattranscript.CardsHost{OpenSession: openSess},
-		PluginSlotsHost: chattranscript.PluginSlotsHost{
+		Cards: &chattranscript.CardsHost{
+			OpenSession:      openSess,
 			MatchToolCard:    probe.MatchToolCard,
 			BuildToolCard:    probe.BuildToolCard,
 			MatchDeliveryRow: probe.MatchDeliveryRow,

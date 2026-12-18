@@ -32,6 +32,7 @@ import (
 	collabsidechat "plume/internal/plugin/builtin/collab/sidechat"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
+	capextscheduled "plume/internal/plugin/runtime/capext/scheduled"
 )
 
 // StartTurnFunc 描述在 UI 主线程启动单轮对话的唯一发轮入口，通常由组合根直接绑定 turnctl.Controller.StartTurn。
@@ -93,8 +94,13 @@ type Deps struct {
 	OpenFilePreview            func(absPath string)
 	OpenSplitSession           func(sessionID string) bool
 	OpenRailPage               func(pageID string)
+	ReloadSessions             func()
 	NotifyScheduledPageChanged func(payload json.RawMessage)
 }
+
+// HubControllerBinder 由组合根提供，在单代 CollabHub 接线确立后绑定外部控制器回调，
+// 并返回在同代仍持有所有权时执行的对称清理函数。
+type HubControllerBinder func(isActive func() bool, hub *delivery.CollabHub) func()
 
 // Host 统一持有协作域唯一的 RolePolicyStore、TaskProjection、Scheduled 定时任务宿主与运行时订阅句柄。
 // 所有并发可见句柄均以 atomic 维护，无互斥锁。
@@ -103,12 +109,14 @@ type Host struct {
 	app                  *state.App
 	rt                   *state.Runtime
 	sessions             *sessionctl.Controller
+	reloadSessions       func()
 	turns                *turnctl.Controller
 	transcript           *chattranscript.Host
 	subagentTabs         *turnhost.SubagentTabBinder
 	roles                *RolePolicyStore
 	projection           *TaskProjection
 	scheduled            *Scheduled
+	hubWireGen           atomic.Uint64
 	detachHub            atomic.Pointer[func()]
 	detachRuntime        atomic.Pointer[func()]
 	sideChatModelGen     atomic.Uint64
@@ -123,30 +131,36 @@ func New(deps Deps) *Host {
 	if rt == nil && deps.App != nil {
 		rt = deps.App.RT
 	}
-	h := &Host{
-		deps:         deps,
-		app:          deps.App,
-		rt:           rt,
-		sessions:     deps.Sessions,
-		turns:        deps.Turns,
-		transcript:   deps.Transcript,
-		subagentTabs: deps.SubagentTabs,
-		roles:        NewRolePolicyStore(),
-		projection:   NewTaskProjection(rt),
+	reloadSessions := deps.ReloadSessions
+	if reloadSessions == nil && deps.Sessions != nil {
+		reloadSessions = deps.Sessions.ReloadSessions
 	}
-	if err := h.ConfigureScheduled(capext.ScheduledSchedulerOptions{}, deps.StartTurn); err != nil {
+	h := &Host{
+		deps:           deps,
+		app:            deps.App,
+		rt:             rt,
+		sessions:       deps.Sessions,
+		reloadSessions: reloadSessions,
+		turns:          deps.Turns,
+		transcript:     deps.Transcript,
+		subagentTabs:   deps.SubagentTabs,
+		roles:          NewRolePolicyStore(),
+		projection:     NewTaskProjection(rt),
+	}
+	if err := h.ConfigureScheduled(capextscheduled.SchedulerOptions{}, deps.StartTurn); err != nil {
 		logCollabErr("scheduled task scheduler init", "", err)
-		h.scheduled = newInactiveScheduled(h.scheduledDeps(capext.ScheduledSchedulerOptions{}, deps.StartTurn))
+		h.scheduled = newInactiveScheduled(h.scheduledDeps(capextscheduled.SchedulerOptions{}, deps.StartTurn))
 	}
 	return h
 }
 
-func (h *Host) scheduledDeps(opts capext.ScheduledSchedulerOptions, startTurn StartTurnFunc) ScheduledDeps {
+func (h *Host) scheduledDeps(opts capextscheduled.SchedulerOptions, startTurn StartTurnFunc) ScheduledDeps {
 	return ScheduledDeps{
 		App:              h.app,
 		Runtime:          h.rt,
 		DataDir:          h.deps.DataDir,
 		Sessions:         h.sessions,
+		ReloadSessions:   h.reloadSessions,
 		PluginRuntime:    h.deps.PluginRuntime,
 		StartTurn:        startTurn,
 		SchedulerOptions: opts,
@@ -156,7 +170,7 @@ func (h *Host) scheduledDeps(opts capext.ScheduledSchedulerOptions, startTurn St
 }
 
 // ConfigureScheduled 关闭旧调度器并以指定选项和唯一发轮回调重新装配定时任务宿主。
-func (h *Host) ConfigureScheduled(opts capext.ScheduledSchedulerOptions, startTurn StartTurnFunc) error {
+func (h *Host) ConfigureScheduled(opts capextscheduled.SchedulerOptions, startTurn StartTurnFunc) error {
 	if h == nil {
 		return errors.New("collab host unavailable")
 	}
@@ -195,13 +209,19 @@ func (h *Host) TaskProjection() *TaskProjection {
 	return h.projection
 }
 
-// WireCollabHub 将 L1 delivery.CollabHub 与 LetterLedger 接入主线程唤醒、Agent 步骤边界与会话截断监听。
-// 重复调用会先撤销上一次注册的截断订阅，避免产生重复监听。
-func (h *Host) WireCollabHub() {
+// WireCollabHub 将 L1 delivery.CollabHub 与 LetterLedger 接入主线程唤醒、Agent 步骤边界与会话截断监听，
+// 并以严格单调世代号统一管理本代回调与组合根控制器绑定（bind）的对称清理。
+// 重复调用会先撤销上一代接线；返回的摘除函数幂等且按世代所有权保护，绝不误清后续新代绑定。
+func (h *Host) WireCollabHub(bind HubControllerBinder) func() {
 	if h == nil || h.rt == nil {
-		return
+		return func() {}
 	}
 	h.releaseHubWiring()
+
+	// 世代号严格单调递增、永不归零，防止旧代闭包或迟到 Dispatch 与后续新代碰撞。
+	gen := h.hubWireGen.Add(1)
+	genPtr := &h.hubWireGen
+	isActive := func() bool { return genPtr.Load() == gen }
 
 	rt := h.rt
 	var hub *delivery.CollabHub
@@ -213,53 +233,56 @@ func (h *Host) WireCollabHub() {
 	if rt.Agent != nil && hub != nil {
 		rt.Agent.SetCollabHub(hub)
 	}
-	if h.turns != nil {
-		h.turns.WakeCollabSession = h.WakeCollabSessionOnUI
-	}
-	if h.sessions != nil && hub != nil {
-		h.sessions.OnSessionLoaded = func(sid string) {
-			if hub.ReadyCount(sid) > 0 {
-				h.WakeCollabSessionOnUI(sid)
-			}
-		}
+	var releaseControllers func()
+	if bind != nil {
+		releaseControllers = bind(isActive, hub)
 	}
 	if hub != nil {
 		notifyChat := func(_ string, _ []delivery.PeerLetter) {
+			if !isActive() {
+				return
+			}
 			rt.Dispatch(func() {
-				if h.app != nil {
+				if isActive() && h.app != nil {
 					h.app.Signals.Notify(kit.DomainChat)
 				}
 			})
 		}
 		hub.SetCallbacks(delivery.CollabHubCallbacks{
 			OnWake: func(sessionID string, _ delivery.ReadyKind) {
-				if strings.TrimSpace(sessionID) != "" {
-					rt.Dispatch(func() { h.WakeCollabSessionOnUI(sessionID) })
+				if !isActive() || strings.TrimSpace(sessionID) == "" {
+					return
 				}
+				rt.Dispatch(func() {
+					if isActive() {
+						h.WakeCollabSessionOnUI(sessionID)
+					}
+				})
 			},
 			OnAutoWakeLimitHit: func(sessionID string) {
-				if strings.TrimSpace(sessionID) != "" {
-					rt.Dispatch(func() {
-						if h.app == nil {
-							return
-						}
-						title := sessionID
-						if h.sessions != nil {
-							title = h.sessions.SessionTitleByID(sessionID)
-						}
-						h.app.PushToast(ui.Toast{
-							ID:     "collab-autowake-limit-" + sessionID,
-							Type:   "warning",
-							Action: locales.AppToastJump(),
-							Title:  fmt.Sprintf("%s · %d", title, delivery.AutoWakeLimit),
-							OnAction: func() {
-								if h.sessions != nil {
-									h.sessions.OpenSession(sessionID)
-								}
-							},
-						})
-					})
+				if !isActive() || strings.TrimSpace(sessionID) == "" {
+					return
 				}
+				rt.Dispatch(func() {
+					if !isActive() || h.app == nil {
+						return
+					}
+					title := sessionID
+					if h.sessions != nil {
+						title = h.sessions.SessionTitleByID(sessionID)
+					}
+					h.app.PushToast(ui.Toast{
+						ID:     "collab-autowake-limit-" + sessionID,
+						Type:   "warning",
+						Action: locales.AppToastJump(),
+						Title:  fmt.Sprintf("%s · %d", title, delivery.AutoWakeLimit),
+						OnAction: func() {
+							if isActive() && h.sessions != nil {
+								h.sessions.OpenSession(sessionID)
+							}
+						},
+					})
+				})
 			},
 			OnLetterHeld:   notifyChat,
 			OnLetterClosed: notifyChat,
@@ -271,8 +294,14 @@ func (h *Host) WireCollabHub() {
 			store = rt.Data.Store
 		}
 		ledger.SetOnChange(func(rec delivery.LetterReceipt) {
+			if !isActive() {
+				return
+			}
 			capext.HandleLetterLedgerChange(ledger, rec)
 			rt.Spawn(func() {
+				if !isActive() {
+					return
+				}
 				ctx, cancel := context.WithTimeout(cmp.Or(rt.LifeCtx, context.Background()), 5*time.Second)
 				defer cancel()
 				h.InvokeRunningPluginUIRPC(
@@ -288,10 +317,9 @@ func (h *Host) WireCollabHub() {
 	}
 
 	unsubTrunc := func() {}
-	unregisterClose := func() {}
 	if rt.Data != nil && rt.Data.Store != nil {
 		unsubTrunc = rt.Data.Store.OnTruncated(func(sessionID string, removedToolCallIDs []string) {
-			if sessionID == "" {
+			if !isActive() || sessionID == "" {
 				return
 			}
 			if rt.Agent != nil {
@@ -309,24 +337,46 @@ func (h *Host) WireCollabHub() {
 		})
 	}
 
+	var unregisterClose atomic.Pointer[func()]
 	var cleaned atomic.Bool
 	var detachFn func()
 	detachFn = func() {
 		if !cleaned.CompareAndSwap(false, true) {
 			return
 		}
+		// 通过单调 CAS(gen, gen+1) 争夺本代清理权：若已被新代接管则只撤本代局部订阅，绝不误清后续绑定。
+		stillOwner := genPtr.CompareAndSwap(gen, gen+1)
 		h.detachHub.CompareAndSwap(&detachFn, nil)
-		unregisterClose()
-		unsubTrunc()
-		if hub != nil {
-			hub.SetCallbacks(delivery.CollabHubCallbacks{})
+		if unreg := unregisterClose.Swap(nil); unreg != nil && *unreg != nil {
+			(*unreg)()
 		}
-		if ledger != nil {
-			ledger.SetOnChange(nil)
+		unsubTrunc()
+		if stillOwner {
+			if ledger != nil {
+				ledger.SetOnChange(nil)
+			}
+			if hub != nil {
+				hub.SetCallbacks(delivery.CollabHubCallbacks{})
+			}
+			if releaseControllers != nil {
+				releaseControllers()
+			}
+			if rt.Agent != nil && hub != nil && rt.Agent.CollabHub() == hub {
+				rt.Agent.SetCollabHub(nil)
+			}
 		}
 	}
-	unregisterClose = rt.OnClose(detachFn)
 	h.detachHub.Store(&detachFn)
+	unreg := rt.OnClose(detachFn)
+	unregisterClose.Store(&unreg)
+	if cleaned.Load() {
+		// 因为 rt 已关闭或并发解绑可能在 Store 前完成了 detachFn，所以补清残留句柄与 closeCallbacks。
+		h.detachHub.CompareAndSwap(&detachFn, nil)
+		if u := unregisterClose.Swap(nil); u != nil && *u != nil {
+			(*u)()
+		}
+	}
+	return detachFn
 }
 
 func (h *Host) releaseHubWiring() {
@@ -423,10 +473,8 @@ func (h *Host) onSubsessionDeletedUI(sid string) {
 }
 
 func (h *Host) reloadSessionsOnUI() {
-	if h.sessions != nil {
-		h.sessions.ReloadSessions()
-	} else if h.app != nil && h.app.Host.ReloadSessions != nil {
-		h.app.Host.ReloadSessions()
+	if h.reloadSessions != nil {
+		h.reloadSessions()
 	}
 }
 
@@ -584,10 +632,6 @@ func logCollabErr(op, id string, err error) {
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("%s %s warning: %v", op, id, err)
 	}
-}
-
-func parsePayloadBool(payload map[string]any, keys ...string) bool {
-	return slices.ContainsFunc(keys, func(k string) bool { return payload[k] == true })
 }
 
 func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.PluginEntry, bool) {

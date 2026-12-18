@@ -185,7 +185,7 @@ func TestForkAtMessageForConvergenceAndOrphanCleanup(t *testing.T) {
 
 		revBefore := a.SessionListRevision()
 		var openedID string
-		ForkAtMessageFor(a, src.ID, userMsg, func(id string) { openedID = id })
+		ForkAtMessageFor(a, src.ID, userMsg, func(id string) { openedID = id }, nil)
 
 		if a.MainWindow().Confirms.ForkingSession {
 			t.Fatal("分叉完成后必须复位 ForkingSession")
@@ -222,7 +222,7 @@ func TestForkAtMessageForConvergenceAndOrphanCleanup(t *testing.T) {
 			replyMsg := &state.ChatMessage{Id: 2, Seq: 1, Mine: false, Text: "第一答", Done: true}
 			v.Messages = []*state.ChatMessage{replyMsg}
 
-			ForkAtMessageFor(a, src.ID, replyMsg, nil)
+			ForkAtMessageFor(a, src.ID, replyMsg, nil, nil)
 			if asyncMode {
 				select {
 				case fn := <-uiCh:
@@ -261,7 +261,7 @@ func TestForkAtMessageForConvergenceAndOrphanCleanup(t *testing.T) {
 		v.Messages = []*state.ChatMessage{replyMsg}
 
 		opened := false
-		ForkAtMessageFor(a, src.ID, replyMsg, func(string) { opened = true })
+		ForkAtMessageFor(a, src.ID, replyMsg, func(string) { opened = true }, nil)
 
 		var applyFn func()
 		select {
@@ -311,13 +311,12 @@ func TestForkAtMessageForConvergenceAndOrphanCleanup(t *testing.T) {
 
 		reloaded := 0
 		a := &state.App{RT: rt, CurrentID: src.ID}
-		a.Host.ReloadSessions = func() { reloaded++ }
 		a.ReplaceSessionList([]session.Summary{src})
 		v, _ := a.EnsureSessionView(src.ID)
 		replyMsg := &state.ChatMessage{Id: 2, Seq: 1, Mine: false, Text: "第一答", Done: true}
 		v.Messages = []*state.ChatMessage{replyMsg}
 
-		ForkAtMessageFor(a, src.ID, replyMsg, nil)
+		ForkAtMessageFor(a, src.ID, replyMsg, nil, func() { reloaded++ })
 
 		var applyFn func()
 		select {
@@ -363,7 +362,7 @@ func TestForkAtMessageForConvergenceAndOrphanCleanup(t *testing.T) {
 		v.Messages = []*state.ChatMessage{replyMsg}
 
 		opened := false
-		ForkAtMessageFor(a, src.ID, replyMsg, func(string) { opened = true })
+		ForkAtMessageFor(a, src.ID, replyMsg, func(string) { opened = true }, nil)
 
 		var applyFn func()
 		select {
@@ -413,7 +412,7 @@ func TestForkAtMessageForConvergenceAndOrphanCleanup(t *testing.T) {
 		v.Messages = []*state.ChatMessage{userMsg}
 
 		var openedIDs []string
-		ForkAtMessageFor(a, src.ID, userMsg, func(id string) { openedIDs = append(openedIDs, id) })
+		ForkAtMessageFor(a, src.ID, userMsg, func(id string) { openedIDs = append(openedIDs, id) }, nil)
 
 		var applyFn func()
 		select {

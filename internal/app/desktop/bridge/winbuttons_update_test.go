@@ -39,7 +39,7 @@ func dumpWinTitlebarShot(t *testing.T, tt *ui.Tester, name string) {
 
 func TestWindowsCaptionButtonsUpdateDialogDimmingAndPillAvoidance(t *testing.T) {
 	a := &state.App{}
-	a.Host.Upd = state.UpdateState{
+	a.HostRuntime.Upd = state.UpdateState{
 		Status:  state.UpdateAvailable,
 		Version: "0.3.1",
 	}
@@ -97,7 +97,7 @@ func TestWindowsCaptionButtonsUpdateDialogDimmingAndPillAvoidance(t *testing.T) 
 	dumpWinTitlebarShot(t, tt, "h07_windows_titlebar_normal_light")
 
 	// 打开软件更新主模态弹窗：三键同步压暗，阻塞后台导航。
-	a.Host.Upd.DialogOpen = true
+	a.HostRuntime.Upd.DialogOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tt.Frame()
 	if !v.hasModalBackdropOpen() || !v.hasBlockingNavModal(true, true) {

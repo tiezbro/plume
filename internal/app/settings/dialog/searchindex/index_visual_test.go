@@ -19,7 +19,7 @@ import (
 
 func sampleIndexVisualState() (*IndexState, IndexHost) {
 	st := NewIndexState()
-	st.LoadedWorkspace = "/Users/mochida/Documents/plume-project/plume"
+	st.LoadedWorkspace = "/workspace/plume"
 	st.HasStats = true
 	st.Stats = symbols.IndexStats{
 		WorkspaceRoot: st.LoadedWorkspace,
@@ -47,7 +47,7 @@ func sampleIndexVisualState() (*IndexState, IndexHost) {
 			DisplayName: "Go",
 			Found:       true,
 			ServerName:  "gopls",
-			BinaryPath:  "/Users/mochida/.local/share/mise/installs/go/1.27.3/bin/gopls",
+			BinaryPath:  "/usr/local/bin/gopls",
 			RunningPID:  41820,
 		},
 		{Language: corelsp.LangRust, DisplayName: "Rust", Found: false},
@@ -63,10 +63,10 @@ func sampleIndexVisualState() (*IndexState, IndexHost) {
 		WorkspaceRoot: st.LoadedWorkspace,
 		Projects: []ProjectChoice{
 			{ID: "p1", Name: "plume", RootPath: st.LoadedWorkspace},
-			{ID: "p2", Name: "satin-mygo", RootPath: "/Users/mochida/Documents/plume-project/satin-mygo"},
+			{ID: "p2", Name: "satin-mygo", RootPath: "/workspace/satin-mygo"},
 		},
-		Reduced:    true,
-		OnCopyText: func(string, string) {},
+		Reduced:             true,
+		OnCopyTextWithToast: func(string, string) {},
 	}
 	return st, host
 }

@@ -460,36 +460,36 @@ func (a *App) MarkPendingDoneNotify(sessionID string) {
 	if a == nil || sessionID == "" {
 		return
 	}
-	if a.Host.PendingDoneNotify == nil {
-		a.Host.PendingDoneNotify = map[string]bool{}
+	if a.HostRuntime.pendingDoneNotify == nil {
+		a.HostRuntime.pendingDoneNotify = map[string]bool{}
 	}
-	a.Host.PendingDoneNotify[sessionID] = true
+	a.HostRuntime.pendingDoneNotify[sessionID] = true
 }
 
 // ClearPendingDoneNotify 清理指定会话的待补发完成通知标记（新回合启动或已即时通知时调用）。
 func (a *App) ClearPendingDoneNotify(sessionID string) {
-	if a == nil || sessionID == "" || a.Host.PendingDoneNotify == nil {
+	if a == nil || sessionID == "" || a.HostRuntime.pendingDoneNotify == nil {
 		return
 	}
-	delete(a.Host.PendingDoneNotify, sessionID)
+	delete(a.HostRuntime.pendingDoneNotify, sessionID)
 }
 
 // TryFlushPendingDoneNotify 在活跃后台任务全部收束且无待唤醒跟进轮时，补发此前暂扣的完成桌面通知。
 func (a *App) TryFlushPendingDoneNotify(sessionID, title, body string) bool {
-	if a == nil || sessionID == "" || !a.Host.PendingDoneNotify[sessionID] {
+	if a == nil || sessionID == "" || !a.HostRuntime.pendingDoneNotify[sessionID] {
 		return false
 	}
 	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil && a.RT.Ext.BgJobs.PendingCount(sessionID) > 0 {
 		return false
 	}
 	if v := a.Views[sessionID]; v != nil && v.Cancel != nil {
-		delete(a.Host.PendingDoneNotify, sessionID)
+		delete(a.HostRuntime.pendingDoneNotify, sessionID)
 		return false
 	}
 	if a.RT != nil && a.RT.Agent != nil && a.RT.Agent.DeliveryBus().PendingBackgroundNoticeCount(sessionID) > 0 {
 		return false
 	}
-	delete(a.Host.PendingDoneNotify, sessionID)
+	delete(a.HostRuntime.pendingDoneNotify, sessionID)
 	if !a.Prefs.NotificationsEnabled() || a.Host.NotifyDesktop == nil {
 		return false
 	}
@@ -518,13 +518,17 @@ func (a *App) WorkspaceCacheEntryFor(cwd string) *WorkspaceCacheEntry {
 	return e
 }
 
-// GitStatusFor 从唯一缓存读取指定目录当前有效的 Git 状态快照。
-func (a *App) GitStatusFor(cwd string) (gitutil.Status, bool) {
+func (a *App) workspaceCacheEntryIfPresent(cwd string) *WorkspaceCacheEntry {
 	cwd = strings.TrimSpace(cwd)
 	if a == nil || cwd == "" || a.Workspace.WorkspaceCache == nil {
-		return gitutil.Status{}, false
+		return nil
 	}
-	if e := a.Workspace.WorkspaceCache[cwd]; e != nil && e.HasGit {
+	return a.Workspace.WorkspaceCache[cwd]
+}
+
+// GitStatusFor 从唯一缓存读取指定目录当前有效的 Git 状态快照。
+func (a *App) GitStatusFor(cwd string) (gitutil.Status, bool) {
+	if e := a.workspaceCacheEntryIfPresent(cwd); e != nil && e.HasGit {
 		return e.GitStatus, true
 	}
 	return gitutil.Status{}, false
@@ -532,12 +536,41 @@ func (a *App) GitStatusFor(cwd string) (gitutil.Status, bool) {
 
 // GitStatusBusyFor 报告指定工作目录当前是否有在途的 Git 状态刷新。
 func (a *App) GitStatusBusyFor(cwd string) bool {
-	cwd = strings.TrimSpace(cwd)
-	if a == nil || cwd == "" || a.Workspace.WorkspaceCache == nil {
+	e := a.workspaceCacheEntryIfPresent(cwd)
+	return e != nil && e.GitStatusBusy
+}
+
+// BranchLoadingFor 报告指定工作目录当前是否有在途的 Git 分支列表加载。
+func (a *App) BranchLoadingFor(cwd string) bool {
+	e := a.workspaceCacheEntryIfPresent(cwd)
+	return e != nil && e.BranchLoading
+}
+
+// BeginGitStatusProbe 为指定工作目录递增 Git 状态探测代际号，并按需置位在途忙碌标记。
+func (a *App) BeginGitStatusProbe(cwd string, markBusy bool) int {
+	e := a.WorkspaceCacheEntryFor(cwd)
+	if e == nil {
+		return 0
+	}
+	if markBusy {
+		e.GitStatusBusy = true
+	}
+	e.GitStatusGen++
+	return e.GitStatusGen
+}
+
+// AbandonGitStatusProbe 在异步 Git 探测提前中止或失败时按代际清除在途忙碌标记，返回是否实际清除了忙碌态。
+func (a *App) AbandonGitStatusProbe(cwd string, gen int) bool {
+	if gen <= 0 {
 		return false
 	}
-	e := a.Workspace.WorkspaceCache[cwd]
-	return e != nil && e.GitStatusBusy
+	e := a.workspaceCacheEntryIfPresent(cwd)
+	if e == nil || e.GitStatusGen != gen {
+		return false
+	}
+	wasBusy := e.GitStatusBusy
+	e.GitStatusBusy = false
+	return wasBusy
 }
 
 // CommitGitStatus 按目录代际校验并提交最新 Git 状态；若 gen 已过期则拒绝覆盖缓存。
@@ -585,11 +618,7 @@ func (a *App) InvalidateGitStatus(cwd string, gen int) bool {
 
 // BranchesFor 从唯一缓存读取指定目录最近加载的 Git 分支列表。
 func (a *App) BranchesFor(cwd string) (gitutil.BranchList, bool) {
-	cwd = strings.TrimSpace(cwd)
-	if a == nil || cwd == "" || a.Workspace.WorkspaceCache == nil {
-		return gitutil.BranchList{}, false
-	}
-	if e := a.Workspace.WorkspaceCache[cwd]; e != nil && e.HasBranch {
+	if e := a.workspaceCacheEntryIfPresent(cwd); e != nil && e.HasBranch {
 		return e.Branches, true
 	}
 	return gitutil.BranchList{}, false
@@ -597,11 +626,7 @@ func (a *App) BranchesFor(cwd string) (gitutil.BranchList, bool) {
 
 // ProjectCfgFor 从唯一缓存读取指定目录已加载的项目级安全配置。
 func (a *App) ProjectCfgFor(cwd string) (project.ProjectConfig, bool) {
-	cwd = strings.TrimSpace(cwd)
-	if a == nil || cwd == "" || a.Workspace.WorkspaceCache == nil {
-		return project.ProjectConfig{}, false
-	}
-	if e := a.Workspace.WorkspaceCache[cwd]; e != nil && e.HasCfg {
+	if e := a.workspaceCacheEntryIfPresent(cwd); e != nil && e.HasCfg {
 		return e.ProjectCfg, true
 	}
 	return project.ProjectConfig{}, false

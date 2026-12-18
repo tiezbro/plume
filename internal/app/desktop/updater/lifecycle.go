@@ -18,12 +18,12 @@ func (a *view) shutdownAndFlush(timeout time.Duration) {
 	if timeout <= 0 {
 		timeout = DefaultShutdownFlushTimeout
 	}
-	cancel := a.app.Host.Upd.Cancel
-	done := a.app.Host.Upd.ActiveDone
-	if a.app.Host.Upd.Status == state.UpdateDownloading {
-		a.app.Host.Upd.Paused = true
+	cancel := a.app.HostRuntime.Upd.Cancel
+	done := a.app.HostRuntime.Upd.ActiveDone
+	if a.app.HostRuntime.Upd.Status == state.UpdateDownloading {
+		a.app.HostRuntime.Upd.Paused = true
 	}
-	a.app.Host.Upd.Cancel = nil
+	a.app.HostRuntime.Upd.Cancel = nil
 	if cancel != nil {
 		cancel()
 	}
@@ -76,7 +76,8 @@ func (a *view) startAutoUpdateLoop(stopCh <-chan struct{}) {
 			done := make(chan time.Duration, 1)
 			a.app.RT.Dispatch(func() {
 				hours := a.app.Prefs.ResolvedUpdateCheckHours()
-				if hours > 0 && a.app.Host.Upd.Status != state.UpdateDownloading && a.app.Host.Upd.Status != state.UpdatePaused && a.app.Host.Upd.Status != state.UpdateReady {
+				status := a.app.HostRuntime.Upd.Status
+				if hours > 0 && status != state.UpdateDownloading && status != state.UpdatePaused && status != state.UpdateReady {
 					a.checkForUpdates(false)
 				}
 				if hours <= 0 {

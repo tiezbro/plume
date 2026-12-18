@@ -61,7 +61,7 @@ func (a *view) loadBranchesFor(cwd string) {
 	if e == nil {
 		return
 	}
-	a.app.Workspace.BranchLoadingCWD = cwd
+	e.BranchLoading = true
 	e.BranchLoadGen++
 	gen := e.BranchLoadGen
 	update := a.app.RT.Dispatch
@@ -72,9 +72,7 @@ func (a *view) loadBranchesFor(cwd string) {
 			if cur == nil || cur.BranchLoadGen != gen {
 				return
 			}
-			if a.app.Workspace.BranchLoadingCWD == cwd {
-				a.app.Workspace.BranchLoadingCWD = ""
-			}
+			cur.BranchLoading = false
 			if err != nil {
 				return
 			}

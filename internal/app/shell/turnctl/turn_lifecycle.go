@@ -84,8 +84,6 @@ func (t *Controller) finishOrphanDeletionOnUI(sessionID string, delErr error) {
 	}
 	if t.Sessions != nil {
 		t.Sessions.ReloadSessions()
-	} else if t.App != nil && t.App.Host.ReloadSessions != nil {
-		t.App.Host.ReloadSessions()
 	}
 }
 

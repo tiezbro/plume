@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"image"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,6 +14,8 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"plume/internal/app/state"
+	envview "plume/internal/app/state/environment"
+	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/gitutil"
@@ -344,5 +348,185 @@ func drainUntil(t *testing.T, ch <-chan func(), done func() bool) {
 		case <-deadline:
 			t.Fatal("等待异步 UI 回调超时")
 		}
+	}
+}
+
+func TestGitPanelRefreshGenerationFenceAndAbandonBusy(t *testing.T) {
+	t.Run("late_panel_probe_rejected_by_newer_commit", func(t *testing.T) {
+		repo := t.TempDir()
+		initTempGitRepo(t, repo)
+
+		uiQueue := make(chan func(), 16)
+		a := &state.App{RT: &state.Runtime{}}
+		a.RT.BindDispatch(func(fn func()) { uiQueue <- fn })
+		h := &Host{}
+		st := &TabState{Cwd: repo, Visible: true}
+		st.EnsureMaps()
+		h.setTabState(1, st)
+
+		v := newView(a, h)
+		v.refreshGitPanel(st)
+		var cbOld func()
+		select {
+		case cbOld = <-uiQueue:
+		case <-time.After(5 * time.Second):
+			t.Fatal("等待 panel_git 探测回调超时")
+		}
+		if a.GitStatusBusyFor(repo) {
+			t.Fatal("panel_git 发起探测不应主动置位 GitStatusBusy")
+		}
+
+		// 模拟侧栏更晚发起且先完成的同目录 CommitGitStatus。
+		newerGen := a.BeginGitStatusProbe(repo, true)
+		if !a.CommitGitStatus(repo, newerGen, gitutil.Status{IsRepo: true, Root: repo, Branch: "feat-newer"}) {
+			t.Fatal("较新代际 CommitGitStatus 应成功提交")
+		}
+
+		// 较早发起的 panel_git 回调迟到返回，不得覆写较新缓存。
+		cbOld()
+		got, ok := a.GitStatusFor(repo)
+		if !ok || got.Branch != "feat-newer" {
+			t.Fatalf("迟到 panel_git 探测倒灌覆盖了 WorkspaceCache：ok=%v st=%+v", ok, got)
+		}
+		if a.WorkspaceCacheEntryFor(repo).GitStatusGen != newerGen || a.GitStatusBusyFor(repo) {
+			t.Fatalf("迟到 panel_git 探测不得改写代际或忙碌态：gen=%d want=%d busy=%v",
+				a.WorkspaceCacheEntryFor(repo).GitStatusGen, newerGen, a.GitStatusBusyFor(repo))
+		}
+	})
+
+	t.Run("disposed_superseding_probe_does_not_strand_busy", func(t *testing.T) {
+		repo := t.TempDir()
+		initTempGitRepo(t, repo)
+
+		uiQueue := make(chan func(), 16)
+		a := &state.App{RT: &state.Runtime{}}
+		a.RT.BindDispatch(func(fn func()) { uiQueue <- fn })
+		h := &Host{}
+		leaf := NewLeaf(a, h)
+		st := &TabState{Cwd: repo, Visible: true}
+		st.EnsureMaps()
+		h.setTabState(2, st)
+
+		projGen := a.BeginGitStatusProbe(repo, true)
+		newView(a, h).refreshGitPanel(st)
+		var cbPanel func()
+		select {
+		case cbPanel = <-uiQueue:
+		case <-time.After(5 * time.Second):
+			t.Fatal("等待覆盖探测回调超时")
+		}
+		// 较早的侧栏探测被 panel_git 覆盖，因此 CommitGitStatus 失败并留下 GitStatusBusy=true。
+		if a.CommitGitStatus(repo, projGen, gitutil.Status{IsRepo: true, Root: repo, Branch: "stale"}) {
+			t.Fatal("被 panel_git 覆盖的旧侧栏代际不应提交成功")
+		}
+		if !a.GitStatusBusyFor(repo) {
+			t.Fatal("panel_git 尚未结束前 GitStatusBusy 应仍为 true")
+		}
+
+		composerBefore := a.Signals.Signal(kit.DomainComposer).Peek()
+		overlaysBefore := a.Signals.Signal(kit.DomainOverlays).Peek()
+		leaf.Dispose(2)
+		cbPanel()
+
+		if a.GitStatusBusyFor(repo) {
+			t.Fatal("被 Dispose 的覆盖 panel_git 探测必须释放 GitStatusBusy，避免永久卡死")
+		}
+		if a.Signals.Signal(kit.DomainComposer).Peek() == composerBefore || a.Signals.Signal(kit.DomainOverlays).Peek() == overlaysBefore {
+			t.Fatal("释放滞留 GitStatusBusy 后应通知 DomainComposer 与 DomainOverlays")
+		}
+	})
+
+	t.Run("errored_superseding_probe_does_not_strand_busy", func(t *testing.T) {
+		repo := t.TempDir()
+		initTempGitRepo(t, repo)
+		// 破坏 .git/config 使 gitutil.Inspect 稳定返回错误，触发 panel_git 报错早退分支。
+		if err := os.WriteFile(filepath.Join(repo, ".git", "config"), []byte("[broken\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		uiQueue := make(chan func(), 16)
+		a := &state.App{RT: &state.Runtime{}}
+		a.RT.BindDispatch(func(fn func()) { uiQueue <- fn })
+		h := &Host{}
+		st := &TabState{Cwd: repo, Visible: true}
+		st.EnsureMaps()
+		h.setTabState(3, st)
+
+		projGen := a.BeginGitStatusProbe(repo, true)
+		newView(a, h).refreshGitPanel(st)
+		var cbErr func()
+		select {
+		case cbErr = <-uiQueue:
+		case <-time.After(5 * time.Second):
+			t.Fatal("等待报错 panel_git 回调超时")
+		}
+		if a.CommitGitStatus(repo, projGen, gitutil.Status{IsRepo: true, Root: repo, Branch: "stale"}) {
+			t.Fatal("被 panel_git 覆盖的旧侧栏代际不应提交成功")
+		}
+
+		composerBefore := a.Signals.Signal(kit.DomainComposer).Peek()
+		overlaysBefore := a.Signals.Signal(kit.DomainOverlays).Peek()
+		cbErr()
+
+		if st.ErrText == "" {
+			t.Fatal("损坏仓库应走入 err != nil 分支并记录 ErrText")
+		}
+		if a.GitStatusBusyFor(repo) {
+			t.Fatal("报错的覆盖 panel_git 探测必须释放 GitStatusBusy")
+		}
+		if a.Signals.Signal(kit.DomainComposer).Peek() == composerBefore || a.Signals.Signal(kit.DomainOverlays).Peek() == overlaysBefore {
+			t.Fatal("报错分支释放 GitStatusBusy 后应通知 DomainComposer 与 DomainOverlays")
+		}
+	})
+
+	t.Run("disposed_older_probe_does_not_clear_newer_busy", func(t *testing.T) {
+		repo := t.TempDir()
+		initTempGitRepo(t, repo)
+
+		uiQueue := make(chan func(), 16)
+		a := &state.App{RT: &state.Runtime{}}
+		a.RT.BindDispatch(func(fn func()) { uiQueue <- fn })
+		h := &Host{}
+		leaf := NewLeaf(a, h)
+		st := &TabState{Cwd: repo, Visible: true}
+		st.EnsureMaps()
+		h.setTabState(4, st)
+
+		newView(a, h).refreshGitPanel(st)
+		var cbOld func()
+		select {
+		case cbOld = <-uiQueue:
+		case <-time.After(5 * time.Second):
+			t.Fatal("等待旧 panel_git 回调超时")
+		}
+		// 更晚发起的侧栏刷新占用了新代际与 GitStatusBusy。
+		_ = a.BeginGitStatusProbe(repo, true)
+		leaf.Dispose(4)
+		cbOld()
+
+		if !a.GitStatusBusyFor(repo) {
+			t.Fatal("旧 panel_git 探测被 Dispose 退出时不得清除更新代际的 GitStatusBusy")
+		}
+	})
+}
+
+func TestEnvironmentGitHostBranchLoadingPerDir(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	a := &state.App{}
+	a.WorkspaceCacheEntryFor(dirA).BranchLoading = true
+
+	var loaded []string
+	h := &Host{LoadBranchesFor: func(cwd string) { loaded = append(loaded, cwd) }}
+
+	var envA, envB envview.Host
+	PopulateEnvironmentGitHost(a, h, &envA, dirA)
+	PopulateEnvironmentGitHost(a, h, &envB, dirB)
+
+	envA.OnLoadBranches(dirA)
+	envB.OnLoadBranches(dirB)
+
+	if len(loaded) != 1 || loaded[0] != dirB {
+		t.Fatalf("BranchLoading 必须按目录隔离，期望仅加载 dirB=%q，实际=%v", dirB, loaded)
 	}
 }

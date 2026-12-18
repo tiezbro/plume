@@ -420,12 +420,14 @@ func TestHostPickDirectoryAndUsageExportAuthFailure_A015(t *testing.T) {
 func TestHostOpenURLSecurityGuards(t *testing.T) {
 	app, rt, _ := newTestAppWithSerialUI(t, "")
 	var opened []string
-	app.OpenExternalURL = func(raw string) error {
-		opened = append(opened, raw)
-		return nil
-	}
-
-	h := New(Deps{App: app, RT: rt})
+	h := New(Deps{
+		App: app,
+		RT:  rt,
+		OpenExternal: func(raw string) error {
+			opened = append(opened, raw)
+			return nil
+		},
+	})
 	defer h.Close()
 
 	// 危险协议与无 Host 链接全部拦截。
@@ -456,15 +458,28 @@ func TestHostOpenURLSecurityGuards(t *testing.T) {
 		t.Fatalf("未接管本地 html 应返回 SchemeBlockedError，实际=%v", err)
 	}
 	if len(opened) != 0 {
-		t.Fatalf("被拦截 URL 不得流入 OpenExternalURL，实际=%v", opened)
+		t.Fatalf("被拦截 URL 不得流入 OpenExternal，实际=%v", opened)
 	}
 
-	// 合法 https 外链正常放行。
+	// 合法 https 外链经 actions.OpenURL -> DefaultOpenExternalURL 单向放行且零递归。
 	if err := h.OpenURL("https://example.com/docs", "sess-1", true); err != nil {
 		t.Fatalf("合法 https 外链打开失败: %v", err)
 	}
 	if len(opened) != 1 || opened[0] != "https://example.com/docs" {
 		t.Fatalf("期望打开 https://example.com/docs，实际=%v", opened)
+	}
+
+	// SetOpenExternal 可原子替换外链打开器。
+	var replaced []string
+	h.SetOpenExternal(func(raw string) error {
+		replaced = append(replaced, raw)
+		return nil
+	})
+	if err := h.OpenURL("https://example.com/next", "sess-1", true); err != nil {
+		t.Fatalf("替换后合法 https 外链打开失败: %v", err)
+	}
+	if len(replaced) != 1 || replaced[0] != "https://example.com/next" {
+		t.Fatalf("期望替换为新回调打开 https://example.com/next，实际=%v", replaced)
 	}
 }
 

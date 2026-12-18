@@ -559,10 +559,10 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	drv.setRedirect("https://origin-a.test/bounce", "https://origin-c.test/vault")
 
 	var extOpened []string
-	h.app.OpenExternalURL = func(raw string) error {
+	h.app.actions.SetOpenExternal(func(raw string) error {
 		extOpened = append(extOpened, raw)
 		return nil
-	}
+	})
 
 	pluginRT, svc := attachWebSurfacesRuntime(t, h, drv)
 	agentReg := h.app.RT.Agent.Registry()

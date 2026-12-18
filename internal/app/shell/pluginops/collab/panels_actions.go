@@ -4,6 +4,7 @@ package collab
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -312,4 +313,8 @@ func (h *Host) CloseSubsessionPanelsOnUI(pluginID string) {
 	if h.app != nil {
 		h.app.Signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainPlugins)
 	}
+}
+
+func parsePayloadBool(payload map[string]any, keys ...string) bool {
+	return slices.ContainsFunc(keys, func(k string) bool { return payload[k] == true })
 }
