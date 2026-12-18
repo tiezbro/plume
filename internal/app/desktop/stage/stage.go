@@ -23,37 +23,37 @@ const (
 
 // IsStageActive 报告主舞台双会话分屏当前是否处于接管态（含窄屏临时退化保活期，避免重挂聚焦窗格）。
 func (c *Controller) IsStageActive() bool {
-	return c != nil && c.ready && c.isSplitStageActive()
+	return c != nil && c.app != nil && c.app.IsSplitStageActive()
 }
 
 // ActiveSessionID 返回当前激活窗格绑定的会话 ID。
 func (c *Controller) ActiveSessionID() string {
-	if c == nil || !c.ready {
+	if c == nil || c.app == nil {
 		return ""
 	}
-	return c.currentID()
+	return c.app.CurrentID
 }
 
 // VisibleSessionIDs 返回当前屏上实际可见的非空会话 ID（分屏关闭返回 nil；窄屏退化单屏时仅返回焦点会话）。
 func (c *Controller) VisibleSessionIDs() []string {
-	if c == nil || !c.ready || !c.isSplitViewEnabled() {
+	if c == nil || c.app == nil || !c.app.IsSplitViewEnabled() {
 		return nil
 	}
-	if !c.isSplitStageActive() {
-		if curID := c.currentID(); curID != "" {
+	if !c.app.IsSplitStageActive() {
+		if curID := c.app.CurrentID; curID != "" {
 			return []string{curID}
 		}
 		return nil
 	}
-	return c.visibleStageSessionIDs()
+	return c.app.VisibleStageSessionIDs()
 }
 
 // IsSplitRendered 报告在给定窗口与舞台宽度下当前帧是否实际并排渲染双屏（未因窄窗退化）。
 func (c *Controller) IsSplitRendered(winW, stageW float32) bool {
-	if c == nil || !c.ready {
+	if c == nil || c.app == nil {
 		return false
 	}
-	return c.isSplitStageRendered(winW, stageW)
+	return c.app.IsSplitStageRendered(winW, stageW)
 }
 
 func layoutEqual(a, b pane.SplitLayout) bool {
@@ -80,8 +80,8 @@ func (c *Controller) reactiveWindowWidth(fallback float32) float32 {
 			return sz.Width
 		}
 	}
-	if c.ready {
-		if mainWin := c.mainWindow(); mainWin != nil && mainWin.LastWinW > 0 {
+	if c.app != nil {
+		if mainWin := c.app.MainWindow(); mainWin != nil && mainWin.LastWinW > 0 {
 			return mainWin.LastWinW
 		}
 	}
@@ -96,13 +96,13 @@ func (c *Controller) BuildStageBody(
 	if !c.IsStageActive() || renderPane == nil {
 		return false
 	}
-	c.chatSplit.LastStageW = width
-	c.syncSplitPanesFromController(c.currentID())
+	c.app.ChatSplit.LastStageW = width
+	c.app.SyncSplitPanesFromController(c.app.CurrentID)
 
 	r := theme.Reader()
 	palRed := theme.ReducedOf(r)
 	reducedFn := func() bool {
-		return palRed() || (c.ready && c.reduceMotion())
+		return palRed() || (c.app != nil && c.app.ReduceMotion())
 	}
 	readMsgs := c.messagesReader()
 	shellCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })
@@ -120,8 +120,8 @@ func (c *Controller) BuildStageBody(
 		if w <= 0 {
 			w = width
 		}
-		c.chatSplit.LastStageW = w
-		return c.ensureSplitStage().ComputeLayout(c.currentID(), ww, w)
+		c.app.ChatSplit.LastStageW = w
+		return c.app.EnsureSplitStage().ComputeLayout(c.app.CurrentID, ww, w)
 	}, layoutEqual)
 
 	showLeft := ui.NewMemo(func() bool {
@@ -283,13 +283,13 @@ func (c *Controller) resolveSessionTitle(sessionID string, m locales.Messages) s
 	if sessionID == "" {
 		return m.TrayNewSessionFallback()
 	}
-	if c.ready {
+	if c.app != nil {
 		if c.host.SessionTitleByID != nil {
 			if t := c.host.SessionTitleByID(sessionID); t != "" {
 				return t
 			}
 		}
-		if sess, ok := c.findSession(sessionID); ok && sess.Title != "" {
+		if sess, ok := c.app.FindSession(sessionID); ok && sess.Title != "" {
 			return sess.Title
 		}
 	}

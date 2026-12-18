@@ -12,7 +12,7 @@ import (
 
 // OpenSplit 在另一侧打开目标会话并同步更新 Composer.Panes 与右侧面板态；窗口宽 < 760px 时弹警告 Toast 拒绝分屏。
 func (c *Controller) OpenSplit(sessionID string) bool {
-	if c == nil || !c.ready || !c.isSplitViewEnabled() || sessionID == "" {
+	if c == nil || c.app == nil || !c.app.IsSplitViewEnabled() || sessionID == "" {
 		return false
 	}
 	winW := c.windowWidth()
@@ -21,21 +21,21 @@ func (c *Controller) OpenSplit(sessionID string) bool {
 		winW = pane.SplitCompactMaxWidth
 	}
 
-	curID := c.currentID()
-	ctrl := c.ensureSplitStage()
+	curID := c.app.CurrentID
+	ctrl := c.app.EnsureSplitStage()
 	res := ctrl.OpenSplit(curID, sessionID, winW)
 	if errors.Is(res.Err, pane.ErrSplitTooNarrow) {
-		c.pushToast(ui.Toast{Title: c.messages().SplitTooNarrow(), Type: "warning"})
+		c.app.PushToast(ui.Toast{Title: c.messages().SplitTooNarrow(), Type: "warning"})
 		return false
 	}
 	if res.Err != nil {
 		return false
 	}
 
-	c.mainWindow().CloseTransientPopovers()
+	c.app.MainWindow().CloseTransientPopovers()
 	switch res.Action {
 	case pane.SplitActionFocus:
-		c.syncSplitPanesFromController(c.currentID())
+		c.app.SyncSplitPanesFromController(c.app.CurrentID)
 		c.bumpUI()
 		return true
 	case pane.SplitActionSwapFocus:
@@ -55,12 +55,12 @@ func (c *Controller) OpenSplit(sessionID string) bool {
 		if c.host.SetSessionActivity != nil {
 			c.host.SetSessionActivity(sessionID, state.ActivityNone)
 		}
-		if res.NextCurrentID != c.currentID() {
+		if res.NextCurrentID != c.app.CurrentID {
 			c.switchFocusedSession(res.NextCurrentID, res.State.FocusedSide, false, "")
 		} else {
-			snap := c.captureSplitDraftSnapshot("")
-			c.syncSplitPanesFromController(c.currentID())
-			c.restoreSplitDraftsAfterTransition(snap)
+			snap := c.app.CaptureSplitDraftSnapshot("")
+			c.app.SyncSplitPanesFromController(c.app.CurrentID)
+			c.app.RestoreSplitDraftsAfterTransition(snap)
 			c.bumpUI()
 		}
 		return true
@@ -79,22 +79,22 @@ func (c *Controller) FocusPane(paneID string) bool {
 	if !ok {
 		return false
 	}
-	ctrl := c.ensureSplitStage()
+	ctrl := c.app.EnsureSplitStage()
 	st := ctrl.State()
-	curID := c.currentID()
+	curID := c.app.CurrentID
 	if targetSide == st.FocusedSide {
-		c.syncSplitPanesFromController(curID)
+		c.app.SyncSplitPanesFromController(curID)
 		return false
 	}
 
 	res := ctrl.SelectSession(curID, st.OtherSessionID)
 	switch res.Action {
 	case pane.SplitActionSwapFocus:
-		c.mainWindow().CloseTransientPopovers()
+		c.app.MainWindow().CloseTransientPopovers()
 		c.switchFocusedSession(res.NextCurrentID, res.State.FocusedSide, false, "")
 		return true
 	case pane.SplitActionCollapse:
-		c.mainWindow().CloseTransientPopovers()
+		c.app.MainWindow().CloseTransientPopovers()
 		closedPane := pane.SecondaryID
 		if res.State.FocusedSide == pane.SplitSideRight {
 			closedPane = pane.PrimaryID
@@ -111,14 +111,14 @@ func (c *Controller) CloseScreen(sessionID string) bool {
 	if !c.IsStageActive() {
 		return false
 	}
-	ctrl := c.ensureSplitStage()
-	curID := c.currentID()
+	ctrl := c.app.EnsureSplitStage()
+	curID := c.app.CurrentID
 	res := ctrl.CloseScreen(curID, sessionID)
 	if res.Action != pane.SplitActionClose {
 		return false
 	}
 
-	c.mainWindow().CloseTransientPopovers()
+	c.app.MainWindow().CloseTransientPopovers()
 	c.drag.reset()
 	closedPane := pane.SecondaryID
 	if res.SurvivingPaneID == pane.SplitPaneRightID {
@@ -130,39 +130,39 @@ func (c *Controller) CloseScreen(sessionID string) bool {
 		return true
 	}
 
-	snap := c.captureSplitDraftSnapshot("")
-	mgr := c.ensurePanes()
+	snap := c.app.CaptureSplitDraftSnapshot("")
+	mgr := c.app.EnsurePanes()
 	if mgr != nil && mgr.IsSplit() {
 		mgr.ClosePane(closedPane)
 	}
 	if mgr != nil && mgr.Primary != nil {
-		mgr.Primary.SessionID = c.currentID()
+		mgr.Primary.SessionID = c.app.CurrentID
 		mgr.ActiveID = mgr.Primary.ID
 	}
-	c.chatSplit.Share = ctrl.Share()
-	c.chatSplit.LastStageW = 0
-	c.restoreSplitDraftsAfterTransition(snap)
+	c.app.ChatSplit.Share = ctrl.Share()
+	c.app.ChatSplit.LastStageW = 0
+	c.app.RestoreSplitDraftsAfterTransition(snap)
 	// 关闭非焦点屏回到单屏后自动把光标交回输入框，减少额外点击。
-	c.composer.ComposerDraftState.PendingFocus = true
+	c.app.Composer.ComposerDraftState.PendingFocus = true
 	c.bumpUI()
 	return true
 }
 
 // switchFocusedSession 执行焦点切换并完整保留双屏各自的常驻会话面板态（不销毁任何后台终端 PTY）。
 func (c *Controller) switchFocusedSession(nextSessionID string, focusedSide pane.SplitSide, collapse bool, closedPaneID string) {
-	if c == nil || !c.ready {
+	if c == nil || c.app == nil {
 		return
 	}
-	snap := c.captureSplitDraftSnapshot("")
+	snap := c.app.CaptureSplitDraftSnapshot("")
 	prevPanelOpen := c.host.IsPanelOpen != nil && c.host.IsPanelOpen()
 	if c.host.SaveCurrentSessionPanelState != nil {
 		c.host.SaveCurrentSessionPanelState()
 	}
 
 	if collapse {
-		c.chatSplit.Share = c.ensureSplitStage().Share()
-		c.chatSplit.LastStageW = 0
-		mgr := c.ensurePanes()
+		c.app.ChatSplit.Share = c.app.EnsureSplitStage().Share()
+		c.app.ChatSplit.LastStageW = 0
+		mgr := c.app.EnsurePanes()
 		if mgr != nil && mgr.IsSplit() && closedPaneID != "" {
 			mgr.ClosePane(closedPaneID)
 		}
@@ -171,16 +171,16 @@ func (c *Controller) switchFocusedSession(nextSessionID string, focusedSide pane
 			mgr.ActiveID = mgr.Primary.ID
 		}
 	} else {
-		c.syncSplitPanesFromController(nextSessionID)
+		c.app.SyncSplitPanesFromController(nextSessionID)
 	}
-	c.commitActiveSession(nextSessionID)
+	c.app.CommitActiveSession(nextSessionID)
 
 	if c.host.ShowSession != nil {
 		c.host.ShowSession(nextSessionID)
 	}
-	c.restoreSplitDraftsAfterTransition(snap)
+	c.app.RestoreSplitDraftsAfterTransition(snap)
 	if collapse {
-		c.composer.ComposerDraftState.PendingFocus = true
+		c.app.Composer.ComposerDraftState.PendingFocus = true
 	}
 	if c.host.RestoreSessionPanelState != nil {
 		c.host.RestoreSessionPanelState(nextSessionID)

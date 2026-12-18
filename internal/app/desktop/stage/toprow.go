@@ -25,8 +25,8 @@ func (c *Controller) BuildStageTopRow(
 	if winW <= 0 {
 		winW = width
 	}
-	ctrl := c.ensureSplitStage()
-	initLay := ctrl.ComputeLayout(c.currentID(), winW, width)
+	ctrl := c.app.EnsureSplitStage()
+	initLay := ctrl.ComputeLayout(c.app.CurrentID, winW, width)
 	if !initLay.SplitRendered || len(initLay.Panes) < 2 {
 		return false
 	}
@@ -41,7 +41,7 @@ func (c *Controller) BuildStageTopRow(
 		if ww > 0 && ww < w {
 			w = ww
 		}
-		return c.ensureSplitStage().ComputeLayout(c.currentID(), ww, w)
+		return c.app.EnsureSplitStage().ComputeLayout(c.app.CurrentID, ww, w)
 	}, layoutEqual)
 	ui.Show(func() bool {
 		return c.IsStageActive() && layMemo.Get().SplitRendered
