@@ -108,6 +108,11 @@ func (a *ExternalUIAdapter) BuildPanelTabOverlay(m locales.Messages) {
 	})
 }
 
+// HasLinkOpener 报告当前是否存在已启用且声明了 link_opener 槽位的插件（无锁读预编译目录快照）。
+func (a *ExternalUIAdapter) HasLinkOpener() bool {
+	return a != nil && a.cfg.Manager != nil && a.cfg.Manager.HasRuntime() && len(a.slotsByKind(pluginapi.UISlotLinkOpener, "")) > 0
+}
+
 // OpenLink 将非强制外链路由至声明了 link_opener 槽位的外部插件（forceExternal 为真时始终让渡系统浏览器以防循环）。
 func (a *ExternalUIAdapter) OpenLink(rawURL, sessionID string, forceExternal bool) (bool, error) {
 	if forceExternal || a == nil || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() {
@@ -138,26 +143,22 @@ func (a *ExternalUIAdapter) OpenLink(rawURL, sessionID string, forceExternal boo
 	return false, nil
 }
 
-// SessionDeleteNote 汇总外部插件通过 delete_note 原生轻槽位或静态声明贡献的会话删除风险提示。
-func (a *ExternalUIAdapter) SessionDeleteNote(sessionID string) (stateplugins.SessionDeleteNote, bool) {
-	return a.SessionDeleteNoteExcluding(sessionID)
+func isExcludedPlugin(pluginID string, excludePluginIDs []string) bool {
+	for _, ex := range excludePluginIDs {
+		if ex != "" && pluginID == ex {
+			return true
+		}
+	}
+	return false
 }
 
-// SessionDeleteNoteExcluding 与 SessionDeleteNote 语义一致，但跳过指定插件 ID，避免与宿主直连探测重复触发。
-func (a *ExternalUIAdapter) SessionDeleteNoteExcluding(sessionID string, excludePluginIDs ...string) (stateplugins.SessionDeleteNote, bool) {
+// NativeSessionDeleteNoteOnUI 仅在 UI 主线程读取原生 delete_note 轻槽位不可变快照，严禁在后台协程调用。
+func (a *ExternalUIAdapter) NativeSessionDeleteNoteOnUI(excludePluginIDs ...string) (stateplugins.SessionDeleteNote, bool) {
 	if a == nil {
 		return stateplugins.SessionDeleteNote{}, false
 	}
-	excluded := func(pluginID string) bool {
-		for _, ex := range excludePluginIDs {
-			if ex != "" && pluginID == ex {
-				return true
-			}
-		}
-		return false
-	}
 	for _, surf := range a.nativeSurfacesBySlot(uischema.SlotDeleteNote, "") {
-		if excluded(surf.Owner) {
+		if isExcludedPlugin(surf.Owner, excludePluginIDs) {
 			continue
 		}
 		title, detail := firstNonEmptyStr(surf.Document.Title, surf.OwnerName, surf.Owner), firstNonEmptyStr(surf.Document.Subtitle, firstNodeSummaryText(surf.Document.Nodes))
@@ -165,13 +166,21 @@ func (a *ExternalUIAdapter) SessionDeleteNoteExcluding(sessionID string, exclude
 			return stateplugins.SessionDeleteNote{PluginID: surf.Owner, Title: title, Detail: detail}, true
 		}
 	}
+	return stateplugins.SessionDeleteNote{}, false
+}
+
+// ProbeSessionDeleteNoteRPC 线程安全地向声明了 delete_note 槽位的外部插件发起 RPC 探测，不访问任何主线程 UI 状态。
+func (a *ExternalUIAdapter) ProbeSessionDeleteNoteRPC(sessionID string, excludePluginIDs ...string) (stateplugins.SessionDeleteNote, bool) {
+	if a == nil || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() {
+		return stateplugins.SessionDeleteNote{}, false
+	}
 	entries := a.slotsByKind(pluginapi.UISlotDeleteNote, "")
-	if len(entries) == 0 || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() {
+	if len(entries) == 0 {
 		return stateplugins.SessionDeleteNote{}, false
 	}
 	var args json.RawMessage
 	for _, e := range entries {
-		if excluded(e.PluginID) {
+		if isExcludedPlugin(e.PluginID, excludePluginIDs) {
 			continue
 		}
 		if args == nil {

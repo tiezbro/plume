@@ -96,7 +96,7 @@ func (h *Host) DefaultOpenExternalURL(rawURL, _ string, _ bool) error {
 }
 
 // OpenURL 统一执行外链与本地单 .html 协议白名单检查，按优先级路由 extUI.OpenLink，
-// 且绝不将非 http/https 地址交给系统 OpenExternal。
+// 在异步 UI 运行态将插件 RPC 卸载至后台，避免内置浏览器建页 win.NewWebView -> MyGo.onMain 与 UI 主线程互等超时。
 func (h *Host) OpenURL(rawURL, sessionID string, forceExternal bool) error {
 	_, isLocal, err := deskweb.ValidateOpenURLScheme(rawURL)
 	if err != nil {
@@ -105,8 +105,29 @@ func (h *Host) OpenURL(rawURL, sessionID string, forceExternal bool) error {
 	if isLocal && forceExternal {
 		return &deskweb.SchemeBlockedError{Scheme: "file", RawURL: rawURL}
 	}
-	if extUI := h.extUI(); extUI != nil {
-		if handled, oErr := extUI.OpenLink(rawURL, sessionID, forceExternal); handled {
+	if extUI := h.extUI(); extUI != nil && !forceExternal && extUI.HasLinkOpener() {
+		if rt := h.rt; rt != nil && rt.HasDispatch() {
+			rt.Spawn(func() {
+				handled, oErr := extUI.OpenLink(rawURL, sessionID, false)
+				if handled {
+					if oErr != nil {
+						h.PushErrorToast(oErr.Error())
+					}
+					return
+				}
+				if isLocal {
+					h.PushErrorToast((&deskweb.SchemeBlockedError{Scheme: "file", RawURL: rawURL}).Error())
+					return
+				}
+				rt.PostUI(func() {
+					if dErr := h.DefaultOpenExternalURL(rawURL, sessionID, false); dErr != nil {
+						h.PushErrorToast(dErr.Error())
+					}
+				})
+			})
+			return nil
+		}
+		if handled, oErr := extUI.OpenLink(rawURL, sessionID, false); handled {
 			return oErr
 		}
 	}

@@ -31,41 +31,74 @@ const (
 	maxRailMeterRings  = 2
 )
 
-// OpenTerminal 将「新建终端」请求依次路由给声明了 terminal_opener 槽位的已启用外部插件（ui.rpc "terminal.open"）。
-// 仅当插件明确返回 handled=true 时短路接管；超时、错误或 handled=false 自动回退至下一个或内置终端面板。
-func (a *ExternalUIAdapter) OpenTerminal(req stateplugins.TerminalOpenReq) (bool, error) {
-	if a == nil || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() {
-		return false, nil
-	}
-	entries := a.slotsByKind(pluginapi.UISlotTerminalOpener, "")
-	args, err := marshalRaw(map[string]any{"sessionId": req.SessionID, "cwd": req.CWD, "title": req.Title})
-	if len(entries) == 0 || err != nil {
-		return false, nil
-	}
-	return a.invokeTerminalRPC(entries, "terminal.open", req.SessionID, args)
+// OpenTerminal 将「新建终端」路由给声明了 terminal_opener 的外部插件；无插件时立即返回 false 供调用方同步建内置终端，
+// 有插件时经 RunAsyncUI 卸载至后台执行 RPC，避免阻塞 UI 主线程。
+func (a *ExternalUIAdapter) OpenTerminal(req stateplugins.TerminalOpenReq, onFallback func(), onError func(error)) bool {
+	return a.dispatchTerminalSlot(pluginapi.UISlotTerminalOpener, "terminal.open", req.SessionID,
+		map[string]any{"sessionId": req.SessionID, "cwd": req.CWD, "title": req.Title}, false, onFallback, onError)
 }
 
-// RunInTerminal 将「在终端中运行命令」请求依次路由给声明了 terminal_runner 槽位的已启用外部插件（ui.rpc "terminal.run"）。
-// 仅当插件明确返回 handled=true 时短路接管；超时、错误或 handled=false 自动回退至内置 PTY 终端。
-func (a *ExternalUIAdapter) RunInTerminal(req stateplugins.TerminalRunReq) (bool, error) {
+// RunInTerminal 将「在终端运行命令」路由给声明了 terminal_runner 的外部插件；
+// 有插件时在后台执行 RPC，若遇超时错误则报错而不回退内置 PTY，避免重复执行有副作用的命令。
+func (a *ExternalUIAdapter) RunInTerminal(req stateplugins.TerminalRunReq, onFallback func(), onError func(error)) bool {
+	return a.dispatchTerminalSlot(pluginapi.UISlotTerminalRunner, "terminal.run", req.SessionID,
+		map[string]any{"sessionId": req.SessionID, "cwd": req.CWD, "command": req.Command}, true, onFallback, onError)
+}
+
+func (a *ExternalUIAdapter) dispatchTerminalSlot(
+	kind pluginapi.UISlotKind, method, sessionID string, payload map[string]any,
+	blockFallbackOnTimeout bool, onFallback func(), onError func(error),
+) bool {
 	if a == nil || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() {
-		return false, nil
+		return false
 	}
-	entries := a.slotsByKind(pluginapi.UISlotTerminalRunner, "")
-	args, err := marshalRaw(map[string]any{"sessionId": req.SessionID, "cwd": req.CWD, "command": req.Command})
-	if len(entries) == 0 || err != nil {
-		return false, nil
+	entries := a.slotsByKind(kind, "")
+	if len(entries) == 0 {
+		return false
 	}
-	return a.invokeTerminalRPC(entries, "terminal.run", req.SessionID, args)
+	args, err := marshalRaw(payload)
+	if err != nil {
+		return false
+	}
+	finish := func(handled bool, callErr error) {
+		if handled {
+			if callErr != nil && onError != nil {
+				onError(callErr)
+			}
+			return
+		}
+		if callErr != nil && blockFallbackOnTimeout {
+			if onError != nil {
+				onError(callErr)
+			}
+			return
+		}
+		if onFallback != nil {
+			onFallback()
+		}
+	}
+	if a.cfg.RunAsyncUI != nil && a.cfg.RunAsyncUI(func() func() {
+		handled, callErr := a.invokeTerminalRPC(entries, method, sessionID, args)
+		return func() { finish(handled, callErr) }
+	}) {
+		return true
+	}
+	handled, callErr := a.invokeTerminalRPC(entries, method, sessionID, args)
+	finish(handled, callErr)
+	return true
 }
 
 func (a *ExternalUIAdapter) invokeTerminalRPC(entries []ExternalSlotEntry, method, sessionID string, args json.RawMessage) (bool, error) {
+	var timeoutErr error
 	for _, e := range entries {
 		ctx, cancel := context.WithTimeout(context.Background(), terminalRPCTimeout)
 		resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, "", 0, pluginapi.UIRPCRequest{
 			SurfaceID: e.Slot.ID, Method: method, SessionID: sessionID, Args: args,
 		})
 		cancel()
+		if errors.Is(rpcErr, context.DeadlineExceeded) && timeoutErr == nil {
+			timeoutErr = rpcErr
+		}
 		var res struct {
 			Handled bool   `json:"handled"`
 			Error   string `json:"error"`
@@ -77,7 +110,7 @@ func (a *ExternalUIAdapter) invokeTerminalRPC(entries []ExternalSlotEntry, metho
 			return true, nil
 		}
 	}
-	return false, nil
+	return false, timeoutErr
 }
 
 // CleanupRequestCard 在审批、提问或计划请求结算/取消后立即卸载关联的 request_card 视图（同时覆盖 HTML 与宿主原生实例）。

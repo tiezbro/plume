@@ -207,11 +207,11 @@ func (a *app) wirePanelHosts() {
 		OpenURL:               a.actions.OpenURL,
 		ToggleSidebarClean:    bind0(s, deskbridge.ToggleSidebarClean),
 		NotifyPopoutWindows:   notifyPopout,
-		RunInTerminal: func(req stateplugins.TerminalRunReq) (bool, error) {
+		RunInTerminal: func(req stateplugins.TerminalRunReq, onFallback func(), onError func(error)) bool {
 			if a.extUI == nil {
-				return false, nil
+				return false
 			}
-			return a.extUI.RunInTerminal(req)
+			return a.extUI.RunInTerminal(req, onFallback, onError)
 		},
 	}
 	a.panels.frame = panelframe.Host{
@@ -280,7 +280,7 @@ func (a *app) wireSidebarHosts() {
 		SetAllProjectsCollapsed:  bind1(s, sidebarproj.SetAllProjectsCollapsed),
 		SetGlobalProjectSortMode: bind1(s, sidebarproj.SetGlobalProjectSortMode),
 		Worktree:                 a.worktreeCoord,
-		WorktreeDeleteWarning:    a.actions.WorktreeDeleteWarning,
+		PrepareDeleteWarning:     a.actions.PrepareDeleteWarning,
 	}
 	a.sidebar.projects = sidebarproj.Host{
 		Sessions: &a.sidebar.sessions,

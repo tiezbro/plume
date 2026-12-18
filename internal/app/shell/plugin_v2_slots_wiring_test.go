@@ -123,14 +123,26 @@ func (s *stubV2ShellSlots) BuildReplyActions(_ string) bool {
 	return true
 }
 
-func (s *stubV2ShellSlots) OpenTerminal(req stateplugins.TerminalOpenReq) (bool, error) {
+func (s *stubV2ShellSlots) OpenTerminal(req stateplugins.TerminalOpenReq, onFallback func(), onError func(error)) bool {
 	s.openTermReqs = append(s.openTermReqs, req)
-	return s.openTermHandled, s.openTermErr
+	if !s.openTermHandled {
+		return false
+	}
+	if s.openTermErr != nil && onError != nil {
+		onError(s.openTermErr)
+	}
+	return true
 }
 
-func (s *stubV2ShellSlots) RunInTerminal(req stateplugins.TerminalRunReq) (bool, error) {
+func (s *stubV2ShellSlots) RunInTerminal(req stateplugins.TerminalRunReq, onFallback func(), onError func(error)) bool {
 	s.runTermReqs = append(s.runTermReqs, req)
-	return s.runTermHandled, s.runTermErr
+	if !s.runTermHandled {
+		return false
+	}
+	if s.runTermErr != nil && onError != nil {
+		onError(s.runTermErr)
+	}
+	return true
 }
 
 func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {

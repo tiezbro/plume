@@ -494,10 +494,10 @@ func TestCatalogNotificationsWorktreeWarningAndStartPane(t *testing.T) {
 	if _, err := InspectLocalPluginDir(t.TempDir()); err == nil {
 		t.Fatal("空目录 InspectLocalPluginDir 应返回错误")
 	}
-	// 5. OnPluginUninstalled 与 WorktreeDeleteWarning 空态安全返回。
+	// 5. OnPluginUninstalled 与 PrepareDeleteWarning 空态安全返回。
 	h.OnPluginUninstalled("plume.ssh")
-	if _, _, _, hasWarn := h.WorktreeDeleteWarning("sess-1"); hasWarn {
-		t.Fatal("无删除说明时 WorktreeDeleteWarning 应返回 false")
+	if _, hasImm, probeRPC := h.PrepareDeleteWarning("sess-1"); hasImm || (probeRPC != nil && func() bool { _, ok := probeRPC(); return ok }()) {
+		t.Fatal("无删除说明时 PrepareDeleteWarning 应返回 false")
 	}
 	if err := h.SetPluginEnabled("plume.ssh", false); err != nil {
 		t.Fatalf("SetPluginEnabled(false) 失败: %v", err)

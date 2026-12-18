@@ -33,7 +33,7 @@ type PluginSlotsHost struct {
 	PanelConsumesEscape      func(tabID int, kind string) bool
 	CleanupPanelTab          func(tabID int, kind string)
 	CleanupDocumentViewer    func(viewerID string)
-	OpenTerminal             func(req stateplugins.TerminalOpenReq) (bool, error)
+	OpenTerminal             func(req stateplugins.TerminalOpenReq, onFallback func(), onError func(error)) bool
 	HasRailPage              func(pageID string) bool
 }
 

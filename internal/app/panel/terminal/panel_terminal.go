@@ -86,45 +86,49 @@ func (a *view) runCommandInTerminal(raw string) {
 	a.closePanelAddMenu()
 	sid := a.app.CurrentID
 	cwd := a.app.CurrentSessionCWD()
-	if a.host.RunInTerminal != nil {
-		handled, err := a.host.RunInTerminal(stateplugins.TerminalRunReq{
-			SessionID: sid,
-			CWD:       cwd,
-			Command:   cmd,
-		})
-		if handled {
-			if err != nil {
-				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+	fallback := func() {
+		st := a.findReusableLiveTab(sid)
+		if st != nil {
+			if a.host.RevealTab != nil {
+				a.host.RevealTab(sid, st.ID)
 			}
+		} else if a.host.EnsureTerminalTab != nil {
+			if ref, ok := a.host.EnsureTerminalTab(sid, cwd, true); ok && ref.Valid() {
+				st = a.host.tab(ref.ID)
+				if st == nil || (st.Term == nil && st.InitErr == "") {
+					a.startTab(ref, cwd)
+					st = a.host.tab(ref.ID)
+				}
+			}
+		}
+		if st == nil || st.Term == nil {
+			a.app.PushToast(ui.Toast{Title: locales.PanelTerminalNotReadyToast(), Type: "error"})
+			a.notifyPanel()
+			return
+		}
+		st.Term.Paste(cmd)
+		st.Term.Send([]byte("\r"))
+		a.notifyPanel()
+		a.focusElementDeferred(&st.Handle)
+	}
+	if a.host.RunInTerminal != nil {
+		if a.host.RunInTerminal(
+			stateplugins.TerminalRunReq{
+				SessionID: sid,
+				CWD:       cwd,
+				Command:   cmd,
+			},
+			fallback,
+			func(err error) {
+				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.notifyPanel()
+			},
+		) {
 			a.notifyPanel()
 			return
 		}
 	}
-
-	st := a.findReusableLiveTab(sid)
-	if st != nil {
-		if a.host.RevealTab != nil {
-			a.host.RevealTab(sid, st.ID)
-		}
-	} else if a.host.EnsureTerminalTab != nil {
-		if ref, ok := a.host.EnsureTerminalTab(sid, cwd, true); ok && ref.Valid() {
-			st = a.host.tab(ref.ID)
-			if st == nil || (st.Term == nil && st.InitErr == "") {
-				a.startTab(ref, cwd)
-				st = a.host.tab(ref.ID)
-			}
-		}
-	}
-
-	if st == nil || st.Term == nil {
-		a.app.PushToast(ui.Toast{Title: locales.PanelTerminalNotReadyToast(), Type: "error"})
-		a.notifyPanel()
-		return
-	}
-	st.Term.Paste(cmd)
-	st.Term.Send([]byte("\r"))
-	a.notifyPanel()
-	a.focusElementDeferred(&st.Handle)
+	fallback()
 }
 
 func (a *view) startTerminal(st *TabState) {

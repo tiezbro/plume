@@ -129,9 +129,8 @@ func TestSessionSyncBarrierFourActions(t *testing.T) {
 		uiDirty := workspace.NewWorkspaceDirtyTracker()
 		var queued []func()
 		barrier := NewSessionSyncBarrier(SyncBarrierDeps{
-			DirtyTracker:  func(bool) *workspace.WorkspaceDirtyTracker { return uiDirty },
-			DispatchUI:    func(fn func()) { queued = append(queued, fn) },
-			HasDispatchUI: func() bool { return true },
+			DirtyTracker: func(bool) *workspace.WorkspaceDirtyTracker { return uiDirty },
+			DispatchUI:   func(fn func()) { queued = append(queued, fn) },
 		})
 
 		barrier.OnWorkspaceMutated(ws, "x.go")
@@ -205,8 +204,7 @@ func TestSessionSyncBarrierFourActions(t *testing.T) {
 				asyncCalls = append(asyncCalls, ensure)
 				return uiDirty
 			},
-			DispatchUI:    func(fn func()) { queued = append(queued, fn) },
-			HasDispatchUI: func() bool { return true },
+			DispatchUI: func(fn func()) { queued = append(queued, fn) },
 		})
 		asyncBarrier.OnWorkspaceMutated(ws, "async.go")
 		asyncSnap := asyncBarrier.PeekDirtyForSession(ws, "sess-3")

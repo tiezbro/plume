@@ -360,8 +360,10 @@ func (a *app) panelFramePluginSlots() panelframe.PluginSlotsHost {
 			}
 		},
 		CleanupDocumentViewer: func(viewerID string) { a.extUI.CleanupDocumentViewer(viewerID) },
-		OpenTerminal:          func(req stateplugins.TerminalOpenReq) (bool, error) { return a.extUI.OpenTerminal(req) },
-		HasRailPage:           func(pageID string) bool { return a.extUI.HasRailPage(pageID) },
+		OpenTerminal: func(req stateplugins.TerminalOpenReq, onFallback func(), onError func(error)) bool {
+			return a.extUI.OpenTerminal(req, onFallback, onError)
+		},
+		HasRailPage: func(pageID string) bool { return a.extUI.HasRailPage(pageID) },
 	}
 }
 

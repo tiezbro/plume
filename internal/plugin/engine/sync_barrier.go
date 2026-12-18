@@ -19,14 +19,13 @@ import (
 // 严禁持有桌面应用层状态对象或 GUI 运行时句柄。
 // DirtyTracker(ensure) 仅在 UI 主线程写路径传 ensure=true 惰性初始化，读路径与后台同步路径一律传 ensure=false。
 type SyncBarrierDeps struct {
-	StoreFn       func() *session.Store
-	RunnerFn      func() Runner
-	Resets        *ResetTracker
-	EngineFor     func(agentID, pluginID, engineID string) TurnEngine
-	CapsLookupFn  func(agentID string) (pluginapi.EngineCapabilities, bool)
-	DirtyTracker  func(ensure bool) *workspace.WorkspaceDirtyTracker
-	DispatchUI    func(func())
-	HasDispatchUI func() bool
+	StoreFn      func() *session.Store
+	RunnerFn     func() Runner
+	Resets       *ResetTracker
+	EngineFor    func(agentID, pluginID, engineID string) TurnEngine
+	CapsLookupFn func(agentID string) (pluginapi.EngineCapabilities, bool)
+	DirtyTracker func(ensure bool) *workspace.WorkspaceDirtyTracker
+	DispatchUI   func(func())
 }
 
 // SessionSyncBarrier 统一协调会话删除、工作区变更、截断与分叉四类外部引擎同步屏障。
@@ -70,23 +69,14 @@ func (b *SessionSyncBarrier) store() *session.Store {
 	return b.deps.StoreFn()
 }
 
-func (b *SessionSyncBarrier) hasDispatchUI() bool {
-	if b == nil || b.deps.DispatchUI == nil {
-		return false
-	}
-	if b.deps.HasDispatchUI != nil {
-		return b.deps.HasDispatchUI()
-	}
-	return true
-}
-
 func (b *SessionSyncBarrier) syncAppDirty(fn func(*workspace.WorkspaceDirtyTracker) bool) bool {
 	if b == nil || b.deps.DirtyTracker == nil {
 		return false
 	}
 	dirtyFn := b.deps.DirtyTracker
-	if b.hasDispatchUI() {
-		// 因为主线程脏路径追踪器为无锁结构，所以后台协程必须经 DispatchUI 切回 UI 主线程同步，且仅只读获取（ensure=false）。
+	if b.deps.DispatchUI != nil {
+		// 因为主线程脏路径追踪器为无锁结构，所以只要装配了受控 UI 派发器（如 RT.PostUI），
+		// 后台同步一律经 DispatchUI 投递或在关闭后安全丢弃，严禁回退无锁直写。
 		b.deps.DispatchUI(func() {
 			if tracker := dirtyFn(false); tracker != nil {
 				fn(tracker)
@@ -129,7 +119,7 @@ func (b *SessionSyncBarrier) OnSessionDeleted(ctx context.Context, sessionID str
 		_, hadAck = b.ackedSessions[sid]
 		delete(b.ackedSessions, sid)
 	})
-	if hadAck || !b.hasDispatchUI() {
+	if hadAck || b.deps.DispatchUI == nil {
 		b.syncAppDirty(func(t *workspace.WorkspaceDirtyTracker) bool {
 			t.ForgetSession(sid)
 			return false
@@ -193,8 +183,8 @@ func (b *SessionSyncBarrier) PeekDirtyForSession(cwd, sessionID string) workspac
 	if len(snap.Paths) > 0 {
 		return snap
 	}
-	if b.deps.DirtyTracker != nil && !b.hasDispatchUI() {
-		// 因为后台回合读路径禁止跨线程写初始化主线程无锁 Workflow 字段，所以此处只传 ensure=false 只读访问。
+	if b.deps.DirtyTracker != nil && b.deps.DispatchUI == nil {
+		// 因为后台回合读路径禁止跨线程写初始化主线程无锁 Workflow 字段，所以仅无头同步测试直读 ensure=false。
 		if tracker := b.deps.DirtyTracker(false); tracker != nil {
 			return tracker.PeekDirtyForSessionKey(key, sessionID)
 		}

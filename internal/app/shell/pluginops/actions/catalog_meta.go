@@ -199,8 +199,9 @@ func (h *Host) OnPluginUninstalled(pluginID string) {
 		}
 		mgr.UnmountPlugin(pluginID, cutoffSeq)
 	}
-	if rt := h.rt; rt != nil && rt.HasDispatch() {
-		rt.Dispatch(cleanup)
+	// 因为 PostUI 在异步启动期入队、关闭后丢弃且无头测试直接内联，所以无需手工按 HasDispatch 回退后台直写 UI。
+	if rt := h.rt; rt != nil {
+		rt.PostUI(cleanup)
 		return
 	}
 	cleanup()
@@ -436,42 +437,21 @@ func isSubagentStartPaneRecord(rec delivery.TaskRecord) bool {
 	return rec.Origin == "" || rec.Origin == delivery.TaskOriginLocal || rec.Origin == delivery.TaskOriginProviderNative
 }
 
-// WorktreeDeleteWarning 汇总外部插件对目标会话附加的删除风险提示；
-// 当宿主已存在权威 worktree 协调器时跳过 plume.worktree 来源以避免重复探测（须在 UI 主线程调用）。
-func (h *Host) WorktreeDeleteWarning(sessionID string) (uncommitted []string, unmerged int, branch string, ok bool) {
+// PrepareDeleteWarning 在 UI 主线程截取原生 delete_note 轻槽位不可变快照；
+// 未命中时返回线程安全的后台 RPC 探测函数，彻底隔离主线程 pluginsurface.State 与后台协程。
+func (h *Host) PrepareDeleteWarning(sessionID string) (stateplugins.SessionDeleteNote, bool, func() (stateplugins.SessionDeleteNote, bool)) {
 	extUI := h.extUI()
 	if extUI == nil {
-		return nil, 0, "", false
+		return stateplugins.SessionDeleteNote{}, false, nil
 	}
-	var (
-		note    stateplugins.SessionDeleteNote
-		hasNote bool
-	)
+	var excluded []string
 	if h.deps.HasWorktreeCoordinator != nil && h.deps.HasWorktreeCoordinator() {
-		note, hasNote = extUI.SessionDeleteNoteExcluding(sessionID, vcsworktree.PluginID)
-	} else {
-		note, hasNote = extUI.SessionDeleteNote(sessionID)
+		excluded = []string{vcsworktree.PluginID}
 	}
-	if !hasNote {
-		return nil, 0, "", false
+	if note, ok := extUI.NativeSessionDeleteNoteOnUI(excluded...); ok {
+		return note, true, nil
 	}
-	if len(note.Uncommitted) > 0 || note.Unmerged > 0 || strings.TrimSpace(note.Branch) != "" {
-		seen := map[string]bool{}
-		for _, f := range note.Uncommitted {
-			if f != "" && !seen[f] {
-				seen[f] = true
-				uncommitted = append(uncommitted, f)
-			}
-		}
-		return uncommitted, note.Unmerged, strings.TrimSpace(note.Branch), true
+	return stateplugins.SessionDeleteNote{}, false, func() (stateplugins.SessionDeleteNote, bool) {
+		return extUI.ProbeSessionDeleteNoteRPC(sessionID, excluded...)
 	}
-	label := cmp.Or(strings.TrimSpace(note.Title), strings.TrimSpace(note.PluginID))
-	detail := strings.TrimSpace(note.Detail)
-	if label != "" || detail != "" {
-		if detail != "" {
-			uncommitted = []string{detail}
-		}
-		return uncommitted, 0, label, true
-	}
-	return nil, 0, "", false
 }

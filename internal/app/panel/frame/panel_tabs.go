@@ -157,20 +157,26 @@ func (c *Controller) newTerminalTab() (statewf.PanelTabRef, bool) {
 
 func (c *Controller) addTerminalTab() {
 	c.CloseAddMenu()
+	fallback := func() {
+		_, _ = c.newTerminalTab()
+	}
 	if c.host != nil && c.host.OpenTerminal != nil {
-		handled, err := c.host.OpenTerminal(stateplugins.TerminalOpenReq{
-			SessionID: c.app.CurrentID,
-			CWD:       c.app.CurrentSessionCWD(),
-		})
-		if handled {
-			if err != nil {
+		if c.host.OpenTerminal(
+			stateplugins.TerminalOpenReq{
+				SessionID: c.app.CurrentID,
+				CWD:       c.app.CurrentSessionCWD(),
+			},
+			fallback,
+			func(err error) {
 				c.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-			}
+				c.notifyPanelLayout()
+			},
+		) {
 			c.notifyPanelLayout()
 			return
 		}
 	}
-	_, _ = c.newTerminalTab()
+	fallback()
 }
 
 // launchPanelKind 从开始页或「+」添加面板菜单打开指定类型的面板：

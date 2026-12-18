@@ -52,8 +52,10 @@ func TestExternalUIAdapterTerminalOpenerAndRunnerRPC(t *testing.T) {
 	})
 
 	// 1. terminal.open 成功接管并透传 sessionId/cwd/title。
-	if handled, err := adapter.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: "s1", CWD: "/work", Title: "Shell"}); !handled || err != nil {
-		t.Fatalf("expected OpenTerminal handled=true err=nil, got handled=%v err=%v", handled, err)
+	var openFB bool
+	var openErr error
+	if !adapter.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: "s1", CWD: "/work", Title: "Shell"}, func() { openFB = true }, func(err error) { openErr = err }) || openFB || openErr != nil {
+		t.Fatalf("expected OpenTerminal handled without fallback/err, got fb=%v err=%v", openFB, openErr)
 	}
 	if len(calls) != 1 || calls[0].Method != "terminal.open" || calls[0].SurfaceID != "open-iterm" {
 		t.Fatalf("unexpected terminal.open RPC call: %+v", calls)
@@ -64,28 +66,38 @@ func TestExternalUIAdapterTerminalOpenerAndRunnerRPC(t *testing.T) {
 	}
 
 	// 2. terminal.run 接管并透传 command。
-	if handled, err := adapter.RunInTerminal(stateplugins.TerminalRunReq{SessionID: "s1", CWD: "/work", Command: "go test ./..."}); !handled || err != nil {
-		t.Fatalf("expected RunInTerminal handled=true err=nil, got handled=%v err=%v", handled, err)
+	var runFB bool
+	var runErr error
+	if !adapter.RunInTerminal(stateplugins.TerminalRunReq{SessionID: "s1", CWD: "/work", Command: "go test ./..."}, func() { runFB = true }, func(err error) { runErr = err }) || runFB || runErr != nil {
+		t.Fatalf("expected RunInTerminal handled without fallback/err, got fb=%v err=%v", runFB, runErr)
 	}
 	var runArgs map[string]string
 	if err := json.Unmarshal(calls[1].Args, &runArgs); err != nil || runArgs["command"] != "go test ./..." {
 		t.Fatalf("unexpected terminal.run args: %s err=%v", string(calls[1].Args), err)
 	}
 
-	// 3. handled=true 且携带 error 时返回 (true, err) 以提示 Toast 而不再重复打开内置终端。
+	// 3. handled=true 且携带 error 时调用 onError 且不回退内置终端。
 	runResp = json.RawMessage(`{"handled":true,"error":"tmux session missing"}`)
-	if handled, err := adapter.RunInTerminal(stateplugins.TerminalRunReq{SessionID: "s1", Command: "ls"}); !handled || err == nil || err.Error() != "tmux session missing" {
-		t.Fatalf("expected handled error returned, got handled=%v err=%v", handled, err)
+	runFB, runErr = false, nil
+	if !adapter.RunInTerminal(stateplugins.TerminalRunReq{SessionID: "s1", Command: "ls"}, func() { runFB = true }, func(err error) { runErr = err }) || runFB || runErr == nil || runErr.Error() != "tmux session missing" {
+		t.Fatalf("expected handled error returned without fallback, got fb=%v err=%v", runFB, runErr)
 	}
 
-	// 4. handled=false 或 RPC 错误时返回 (false, nil) 回退内置终端。
+	// 4. handled=false 时触发回退；terminal.run 遇超时错误时报错且绝不回退内置 PTY 防止重复执行命令。
 	openResp = json.RawMessage(`{"handled":false}`)
-	if handled, err := adapter.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: "s1"}); handled || err != nil {
-		t.Fatalf("expected handled=false fallback, got handled=%v err=%v", handled, err)
+	openFB, openErr = false, nil
+	if !adapter.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: "s1"}, func() { openFB = true }, func(err error) { openErr = err }) || !openFB || openErr != nil {
+		t.Fatalf("expected handled=false fallback, got fb=%v err=%v", openFB, openErr)
 	}
-	rpcErr = errors.New("rpc timeout")
-	if handled, err := adapter.RunInTerminal(stateplugins.TerminalRunReq{SessionID: "s1", Command: "ls"}); handled || err != nil {
-		t.Fatalf("expected RPC error fallback to built-in terminal, got handled=%v err=%v", handled, err)
+	rpcErr = context.DeadlineExceeded
+	runFB, runErr = false, nil
+	if !adapter.RunInTerminal(stateplugins.TerminalRunReq{SessionID: "s1", Command: "ls"}, func() { runFB = true }, func(err error) { runErr = err }) || runFB || !errors.Is(runErr, context.DeadlineExceeded) {
+		t.Fatalf("expected terminal.run timeout to surface error without double-executing fallback, got fb=%v err=%v", runFB, runErr)
+	}
+	rpcErr = errors.New("rpc unavailable")
+	runFB, runErr = false, nil
+	if !adapter.RunInTerminal(stateplugins.TerminalRunReq{SessionID: "s1", Command: "ls"}, func() { runFB = true }, func(err error) { runErr = err }) || !runFB || runErr != nil {
+		t.Fatalf("expected non-timeout RPC error to fallback cleanly, got fb=%v err=%v", runFB, runErr)
 	}
 
 	// 5. HasConversationCards & BuildConversationCards 失败回退。
@@ -126,8 +138,10 @@ func TestExternalUIAdapterTerminalLatestEnabledWinsAndFallback(t *testing.T) {
 		CatalogFn: func() []ExternalSlotEntry { return slots },
 	})
 
-	if handled, err := adapter.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: "s1"}); !handled || err != nil {
-		t.Fatalf("expected OpenTerminal handled, got handled=%v err=%v", handled, err)
+	var fb bool
+	var termErr error
+	if !adapter.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: "s1"}, func() { fb = true }, func(err error) { termErr = err }) || fb || termErr != nil {
+		t.Fatalf("expected OpenTerminal handled, got fb=%v err=%v", fb, termErr)
 	}
 	if len(calledPlugins) != 1 || calledPlugins[0] != "com.zeta.term" {
 		t.Fatalf("expected latest-enabled plugin com.zeta.term to win over alphabetically earlier com.alpha.term, got %v", calledPlugins)
@@ -137,8 +151,9 @@ func TestExternalUIAdapterTerminalLatestEnabledWinsAndFallback(t *testing.T) {
 	calledPlugins = nil
 	slots = slots[:1]
 	adapter.InvalidateCatalogCache()
-	if handled, err := adapter.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: "s1"}); !handled || err != nil {
-		t.Fatalf("expected fallback OpenTerminal handled, got handled=%v err=%v", handled, err)
+	fb, termErr = false, nil
+	if !adapter.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: "s1"}, func() { fb = true }, func(err error) { termErr = err }) || fb || termErr != nil {
+		t.Fatalf("expected fallback OpenTerminal handled, got fb=%v err=%v", fb, termErr)
 	}
 	if len(calledPlugins) != 1 || calledPlugins[0] != "com.alpha.term" {
 		t.Fatalf("expected fallback to com.alpha.term after disabling com.zeta.term, got %v", calledPlugins)

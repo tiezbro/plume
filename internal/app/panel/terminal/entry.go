@@ -33,7 +33,7 @@ type Host struct {
 	FocusPreviewPanel     func()
 	OpenFilePreviewAtLine func(filePath string, line int)
 	OpenURL               func(rawURL, sessionID string, forceExternal bool) error
-	RunInTerminal         func(req stateplugins.TerminalRunReq) (bool, error)
+	RunInTerminal         func(req stateplugins.TerminalRunReq, onFallback func(), onError func(error)) bool
 	ToggleSidebarClean    func()
 	ToggleTerminalPanel   func()
 

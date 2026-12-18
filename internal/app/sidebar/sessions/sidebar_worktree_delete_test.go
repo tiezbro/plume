@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	wt "plume/internal/core/workspace/gitutil/worktree"
@@ -43,11 +44,17 @@ func TestSessionDeleteDialogShowsWorktreeWarningAndUnarchiveBroadcasts(t *testin
 				archived:  archived,
 			})
 		},
-		WorktreeDeleteWarning: func(sid string) ([]string, int, string, bool) {
-			if sid == "s-wt" {
-				return []string{"src/app.go", "README.md"}, 2, "plume/session-aabbccdd", true
+		PrepareDeleteWarning: func(sid string) (stateplugins.SessionDeleteNote, bool, func() (stateplugins.SessionDeleteNote, bool)) {
+			return stateplugins.SessionDeleteNote{}, false, func() (stateplugins.SessionDeleteNote, bool) {
+				if sid == "s-wt" {
+					return stateplugins.SessionDeleteNote{
+						Uncommitted: []string{"src/app.go", "README.md"},
+						Unmerged:    2,
+						Branch:      "plume/session-aabbccdd",
+					}, true
+				}
+				return stateplugins.SessionDeleteNote{}, false
 			}
-			return nil, 0, "", false
 		},
 	}
 
@@ -139,11 +146,16 @@ func TestSessionDeleteDialogCoordinatorDirtyWorktreeWhenPluginDisabled(t *testin
 	}
 	host := &Host{
 		Worktree: coord,
-		WorktreeDeleteWarning: func(sid string) ([]string, int, string, bool) {
-			if sid == "s-dirty-wt" {
-				return []string{"dirty_change.go", "extra_note.md"}, 1, "", true
+		PrepareDeleteWarning: func(sid string) (stateplugins.SessionDeleteNote, bool, func() (stateplugins.SessionDeleteNote, bool)) {
+			return stateplugins.SessionDeleteNote{}, false, func() (stateplugins.SessionDeleteNote, bool) {
+				if sid == "s-dirty-wt" {
+					return stateplugins.SessionDeleteNote{
+						Uncommitted: []string{"dirty_change.go", "extra_note.md"},
+						Unmerged:    1,
+					}, true
+				}
+				return stateplugins.SessionDeleteNote{}, false
 			}
-			return nil, 0, "", false
 		},
 	}
 

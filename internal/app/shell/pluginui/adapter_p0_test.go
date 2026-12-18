@@ -336,8 +336,8 @@ func TestAdapterContributorsMetadataExtraSlotsAndCache(t *testing.T) {
 	}
 
 	// 5. DeleteNoteContributor 与 WelcomeLineContributor。
-	if note, ok := adapter.SessionDeleteNote("s1"); !ok || note.Title != "Active Worker" || note.Detail != "Still syncing" {
-		t.Fatalf("unexpected SessionDeleteNote: ok=%v note=%+v", ok, note)
+	if note, ok := adapter.NativeSessionDeleteNoteOnUI(); !ok || note.Title != "Active Worker" || note.Detail != "Still syncing" {
+		t.Fatalf("unexpected NativeSessionDeleteNoteOnUI: ok=%v note=%+v", ok, note)
 	}
 	if !adapter.HasWelcomeLine() {
 		t.Fatal("expected HasWelcomeLine true")

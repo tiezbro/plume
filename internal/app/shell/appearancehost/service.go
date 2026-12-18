@@ -59,11 +59,10 @@ func Init(a *state.App, h *Host) {
 			}
 			CommitView(a, h, next, true)
 		}
+		// 因为 PostUI 自动处理无头内联、启动期 FIFO 缓冲与关闭后丢弃，所以关闭期在途外观变更绝不回落后台直写 UI 状态。
 		if a.RT != nil {
-			if dispatch := a.RT.DispatchFn(); dispatch != nil {
-				dispatch(apply)
-				return
-			}
+			a.RT.PostUI(apply)
+			return
 		}
 		apply()
 	})

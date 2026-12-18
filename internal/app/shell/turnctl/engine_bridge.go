@@ -50,12 +50,10 @@ func (t *Controller) ensureEngineState() {
 				return t.App.AgentRuntime.Workflow.WorkspaceDirty
 			},
 			DispatchUI: func(fn func()) {
+				// 因为 PostUI 内置无头内联、启动缓冲、主线程派发与关闭安全丢弃四态，所以不再另设 HasDispatchUI 双轨回退。
 				if t.App != nil && t.App.RT != nil {
-					t.App.RT.Dispatch(fn)
+					t.App.RT.PostUI(fn)
 				}
-			},
-			HasDispatchUI: func() bool {
-				return t.App != nil && t.App.RT != nil && t.App.RT.HasDispatch()
 			},
 		})
 	})
