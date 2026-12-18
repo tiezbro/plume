@@ -48,9 +48,9 @@ func linkHoverTransitionFor(cur theme.Palette) *ui.Transition {
 func (a *view) resolveSessionView(sessionID string) *state.SessionView {
 	if sessionID != "" {
 		// 显式指定了 sessionID 时只查目标视图，缺失时不回落到 CurrentView，防止非激活分屏串读激活会话。
-		return a.sessionView(sessionID)
+		return a.app.Views[sessionID]
 	}
-	return a.currentView()
+	return a.app.CurrentView()
 }
 
 func (a *view) themeForKind(p theme.Palette, kind OptionKind) *markdown.Theme {
@@ -66,16 +66,16 @@ func (a *view) themeForKind(p theme.Palette, kind OptionKind) *markdown.Theme {
 
 func (a *view) sharedImageCacheFor(target *state.ChatPane, kind OptionKind) *markdown.Options {
 	if target == nil {
-		target = a.primaryPane()
+		target = a.app.PrimaryPane()
 	}
 	if target == nil {
 		switch kind {
 		case KindBubble:
-			return &a.composer.BubbleMD
+			return &a.app.Composer.BubbleMD
 		case KindThinking:
-			return &a.composer.ThinkingMD
+			return &a.app.Composer.ThinkingMD
 		default:
-			return &a.composer.Md
+			return &a.app.Composer.Md
 		}
 	}
 	comp := target.EnsureComposer()
@@ -93,10 +93,10 @@ func (a *view) sharedImageCacheFor(target *state.ChatPane, kind OptionKind) *mar
 // 并与所属窗格槽位共享解码图片缓存，既根除跨消息串号又避免虚拟列表滚动重复解码高清图。
 func (a *view) optionsForPane(target *state.ChatPane, p theme.Palette, cwd string, msgID int, kind OptionKind) *markdown.Options {
 	if target == nil {
-		target = a.activePane()
+		target = a.app.ActivePane()
 	}
 	if target == nil {
-		return a.optionsForSession(p, cwd, a.activeSessionID(), msgID, kind)
+		return a.optionsForSession(p, cwd, a.app.ActiveSessionID(), msgID, kind)
 	}
 	initTheme := a.themeForKind(p, kind)
 	opts := &markdown.Options{
@@ -139,9 +139,7 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 	opts.HardBreaks = true
 	if theme.IsBound() || markdownstyle.IsBound() {
 		opts.Theme = func() *markdown.Theme {
-			if a.signals != nil {
-				_ = a.signals.Watch(kit.DomainSettings)
-			}
+			_ = a.app.Signals.Watch(kit.DomainSettings)
 			_ = a.watchMarkdownProfile()
 			return a.themeForKind(pal.Get(), kind)
 		}
@@ -154,7 +152,7 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 		return filelink.MarkdownWorkspaceIndexes.RevisionFor(c)
 	}
 	opts.ResolveRevision = func() uint64 {
-		return a.workspaceResolveRevCtx(sessionID, c)
+		return filelink.WorkspaceResolveRevisionForCtx(a.app, sessionID, c)
 	}
 	opts.ResolveScope = func() string {
 		if sessionID != "" {
@@ -163,7 +161,7 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 		return cwd
 	}
 	opts.FileActionBar = func(link ui.Element, actions []markdown.FileLinkAction, start int, lineH float32) markdown.FileActionPlacement {
-		return filelink.MarkdownFileActionBar(link, actions, start, lineH, a.reduceMotion())
+		return filelink.MarkdownFileActionBar(link, actions, start, lineH, a.app.ReduceMotion())
 	}
 	isReplyBody := kind == KindReply
 	opts.CodeBlock = func(cb *markdown.CodeBlockView) {
@@ -178,7 +176,7 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 		if !markdown.IsPlausibleFileCode(code) {
 			return "", false
 		}
-		if ref := a.resolveWorkspaceFileRef(cwd, sessionID, code, c); ref.Ok {
+		if ref := filelink.ResolveWorkspaceFileRefFor(a.app, cwd, sessionID, code, c); ref.Ok {
 			return filelink.EncodeWorkspaceFileQuery(code), true
 		}
 		// 工作区外本机绝对路径（含 ~/）按绑定会话的 (cwd, sessionID, touched) 维度走多槽缓存，避免跨分屏互相驱逐。
@@ -190,14 +188,14 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 			if view := a.resolveSessionView(sessionID); view != nil {
 				touched = len(view.TouchedFiles)
 			}
-			if cached, ok := a.composer.FileRefCache.Lookup(cwd, rev, sessionID, touched, cacheKey); ok {
+			if cached, ok := a.app.Composer.FileRefCache.Lookup(cwd, rev, sessionID, touched, cacheKey); ok {
 				if cached.Ok {
 					return filelink.EncodeLocalFileLinkDest(cached), true
 				}
 				return "", false
 			}
-			extRef := a.resolveAbsoluteLocalRef(pathPart, line, endLine)
-			a.composer.FileRefCache.Store(cwd, rev, sessionID, touched, cacheKey, extRef)
+			extRef := filelink.ResolveAbsoluteLocalFileRef(a.app, pathPart, line, endLine)
+			a.app.Composer.FileRefCache.Store(cwd, rev, sessionID, touched, cacheKey, extRef)
 			if extRef.Ok {
 				return filelink.EncodeLocalFileLinkDest(extRef), true
 			}
@@ -212,7 +210,7 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 			ext = filepath.Ext(cands[0])
 			ic, _ = filelink.FileKindSVGAndColor(ext, pal.Peek())
 		} else {
-			ref := a.resolveWorkspaceFileRef(cwd, sessionID, dest, c)
+			ref := filelink.ResolveWorkspaceFileRefFor(a.app, cwd, sessionID, dest, c)
 			if !ref.Ok {
 				return markdown.InlineObject{}, false
 			}
@@ -254,17 +252,17 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 		}, true
 	}
 	opts.FileLink = func(dest, label string) (markdown.FileLink, bool) {
-		ref := a.resolveWorkspaceFileRef(cwd, sessionID, dest, c)
+		ref := filelink.ResolveWorkspaceFileRefFor(a.app, cwd, sessionID, dest, c)
 		if !ref.Ok {
 			return markdown.FileLink{}, false
 		}
 		caption, line := filelink.MarkdownFileLinkCaption(ref, label)
 		file := markdown.FileLink{Label: caption, Line: line, Tooltip: filelink.MarkdownFileRefTooltip(ref)}
 		popoutPaneID := ""
-		if a.isPopoutPaneID(paneID) {
+		if a.app.IsPopoutPaneID(paneID) {
 			popoutPaneID = paneID
 		} else {
-			popoutPaneID = a.windowPopoutPaneID()
+			popoutPaneID = a.app.WindowPopoutPaneID()
 		}
 		fromPopout := popoutPaneID != ""
 		if len(ref.Choices) > 1 {
@@ -286,14 +284,14 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 			}
 		} else {
 			file.Actions = []markdown.FileLinkAction{
-				{Label: curMsgs.MdContextOpenDefault(), Icon: icons.ExternalLink, OnClick: func() { a.openLocalPath(ref.AbsPath) }},
+				{Label: curMsgs.MdContextOpenDefault(), Icon: icons.ExternalLink, OnClick: func() { a.app.OpenLocalPath(ref.AbsPath) }},
 				{Label: curMsgs.SettingsRevealInFinder(), Icon: icons.CornerUpRight, OnClick: func() { mygo.Shell.ShowItemInFolder(ref.AbsPath) }},
 			}
 		}
 		return file, true
 	}
 	opts.Preview = func(dest string) func(tip ui.Element) {
-		return a.buildFileRefPreviewTooltip(dest, cwd, sessionID)
+		return filelink.BuildFileRefPreviewTooltipFor(a.app, dest, cwd, sessionID)
 	}
 	opts.OpenImage = func(info markdown.ImageInfo) {
 		title := info.Alt
@@ -327,10 +325,10 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 		opts.ImageScope = filepath.Clean(cwd)
 	}
 	// 对话回复支持相对路径、本机绝对路径与本机软链（统一受 workspace.IsSafeLocalPreviewPath 校验），远程图维持链接胶囊。
-	if a.composer.MdBind.LoadImageFn == nil || a.composer.MdBind.LoadImageDir != cwd {
-		a.composer.MdBind.LoadImageDir = cwd
-		a.composer.MdBind.LoadImageFn = a.replyImageLoader(cwd)
+	if a.app.Composer.MdBind.LoadImageFn == nil || a.app.Composer.MdBind.LoadImageDir != cwd {
+		a.app.Composer.MdBind.LoadImageDir = cwd
+		a.app.Composer.MdBind.LoadImageFn = a.replyImageLoader(cwd)
 	}
-	opts.LoadImage = a.composer.MdBind.LoadImageFn
+	opts.LoadImage = a.app.Composer.MdBind.LoadImageFn
 	opts.OnImageClick = nil
 }

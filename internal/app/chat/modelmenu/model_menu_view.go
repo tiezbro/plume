@@ -23,7 +23,7 @@ type modelMenuOpenMode struct {
 
 func (a *view) buildModelMenuFor(win *state.WindowScope, ps *state.PaneScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	if ps == nil && win != nil {
 		ps = win.ActivePaneScope()
@@ -39,9 +39,9 @@ func (a *view) buildModelMenuFor(win *state.WindowScope, ps *state.PaneScope) {
 }
 
 func (a *view) effectiveStarredFor(targetSID string) []string {
-	starred := a.prefs.StarredModels
-	if cwd := a.sessionCWD(targetSID); cwd != "" {
-		if eff, ok := a.projectModelOverrideFor(cwd); ok && eff.HasFavoriteModels {
+	starred := a.app.Prefs.StarredModels
+	if cwd := a.app.SessionCWD(targetSID); cwd != "" && a.app.ProjectModelOverrideFor != nil {
+		if eff := a.app.ProjectModelOverrideFor(cwd); eff.HasFavoriteModels {
 			return eff.FavoriteModels
 		}
 	}
@@ -74,7 +74,7 @@ func (a *view) buildModelMenuOpenFor(win *state.WindowScope, ps *state.PaneScope
 	c := ui.Current()
 	pal := theme.Reader()
 	palRed := theme.ReducedOf(pal)
-	readRed := func() bool { return a.reduceMotion() || palRed() }
+	readRed := func() bool { return a.app.ReduceMotion() || palRed() }
 	readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 	targetPane := ps.Pane
 	if targetPane == nil {
@@ -99,7 +99,7 @@ func (a *view) buildModelMenuOpenFor(win *state.WindowScope, ps *state.PaneScope
 	}
 	bundleMemo := ui.NewMemoFunc(func() scopeBundle {
 		_ = paneSig.ModelMenuCatalogRev.Get()
-		_ = a.signals.Watch(kit.DomainComposer)
+		_ = a.app.Signals.Watch(kit.DomainComposer)
 		cache := a.ensureModelMenuCacheFor(ps)
 		starred := a.effectiveStarredFor(targetSID)
 		lock := a.sessionEngineLockFor(targetSID)
@@ -357,7 +357,7 @@ func (a *view) buildModelMenuCard(
 
 		ui.Show(func() bool {
 			_ = paneSig.ModelMenuCatalogRev.Get()
-			return len(a.models()) == 0
+			return len(a.app.Models) == 0
 		}, func() {
 			overlay.MenuItem(overlay.MenuItemSpec{
 				Key: "model-menu-add-provider", Icon: icons.Plus, Title: ui.Untrack(readMsgs).ModelSettingsAddProvider(),

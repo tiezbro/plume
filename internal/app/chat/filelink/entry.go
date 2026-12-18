@@ -7,9 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
-	"plume/internal/core/session"
-	"plume/internal/core/workspace/project"
 )
 
 // Host 定义文件签解析、预览打开与多窗口刷新所需的最小跨大域回调契约。
@@ -29,62 +26,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                     *state.Runtime
-	signals                *kit.UISignals
-	prefs                  *state.Preferences
-	composer               *state.ComposerUIState
-	hostBridge             *state.HostBridgeState
-	host                   *Host
-	dataDir                string
-	hasOpenExternalURL     func() bool
-	activeSessionID        func() string
-	sessionView            func(string) *state.SessionView
-	findSession            func(string) (session.Summary, bool)
-	projectForSession      func(string) *project.Project
-	findProjectByPath      func(string) (*project.Project, int)
-	currentProject         func() *project.Project
-	currentWindow          func() *state.WindowScope
-	windowPopout           func() *state.SessionPopoutWindow
-	windowPopoutPaneID     func() string
-	isPopoutPaneID         func(string) bool
-	openLocalPath          func(string)
-	pushToast              func(ui.Toast)
-	workspaceCacheEntryFor func(string) *state.WorkspaceCacheEntry
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	host := h.orEmpty()
-	if a == nil {
-		return &view{host: host}
-	}
-	return &view{
-		rt:                 a.RT,
-		signals:            &a.Signals,
-		prefs:              &a.Prefs,
-		composer:           &a.Composer,
-		hostBridge:         &a.Host,
-		host:               host,
-		dataDir:            a.DataDir,
-		hasOpenExternalURL: func() bool { return a.OpenExternalURL != nil },
-		activeSessionID:    a.ActiveSessionID,
-		sessionView: func(sessionID string) *state.SessionView {
-			if sessionID == "" {
-				return a.Draft
-			}
-			return a.Views[sessionID]
-		},
-		findSession:            a.FindSession,
-		projectForSession:      a.ProjectForSession,
-		findProjectByPath:      a.FindProjectByPath,
-		currentProject:         a.CurrentProject,
-		currentWindow:          a.CurrentWindow,
-		windowPopout:           a.WindowPopout,
-		windowPopoutPaneID:     a.WindowPopoutPaneID,
-		isPopoutPaneID:         a.IsPopoutPaneID,
-		openLocalPath:          a.OpenLocalPath,
-		pushToast:              a.PushToast,
-		workspaceCacheEntryFor: a.WorkspaceCacheEntryFor,
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // BuildFileCandidatesPopover 渲染当前窗口同名模糊文件签的候选路径浮层（委托至 BuildFileCandidatesPopoverFor）。

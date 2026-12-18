@@ -59,11 +59,11 @@ func (a *view) openFilePreviewFromContext(target string, line int, fromPopout bo
 		a.host.OpenFilePreviewAtLine(target, line)
 	}
 	if fromPopout {
-		if a.rt != nil && a.rt.HasDispatch() {
-			a.rt.Dispatch(func() {})
+		if a.app.RT != nil && a.app.RT.HasDispatch() {
+			a.app.RT.Dispatch(func() {})
 		}
-		if a.hostBridge != nil && a.hostBridge.FocusMainWindow != nil {
-			a.hostBridge.FocusMainWindow()
+		if a.app.Host.FocusMainWindow != nil {
+			a.app.Host.FocusMainWindow()
 		}
 	}
 }
@@ -97,9 +97,9 @@ func (a *view) buildFileRefPreviewTooltipFor(dest, cwd, sessionID string) func(t
 		shown = markdown.FormatPathWithLine(ref.RelPath, ref.Line, ref.EndLine)
 	}
 	hint := locales.MdFileHoverOpenHint()
-	if ref.IsDir || strings.TrimSpace(a.prefs.PreferredEditor) == kit.PreferredEditorReveal {
+	if ref.IsDir || strings.TrimSpace(a.app.Prefs.PreferredEditor) == kit.PreferredEditorReveal {
 		hint = kit.PreferredEditorRevealLabel(m)
-	} else if ed, ok := kit.PreferredEditorCachedFor(a.prefs.PreferredEditor); ok {
+	} else if ed, ok := kit.PreferredEditorCachedFor(a.app.Prefs.PreferredEditor); ok {
 		hint = hint + " · " + ed.Name
 	}
 	return makeTip(shown, hint)
@@ -107,7 +107,7 @@ func (a *view) buildFileRefPreviewTooltipFor(dest, cwd, sessionID string) func(t
 
 // handleMarkdownLinkClick 处理对话内文件签、同名候选签与外链点击，所有系统调用均检查错误。
 func (a *view) handleMarkdownLinkClick(dest, cwd string) {
-	a.handleMarkdownLinkClickFor(dest, cwd, a.activeSessionID())
+	a.handleMarkdownLinkClickFor(dest, cwd, a.app.ActiveSessionID())
 }
 
 func (a *view) handleMarkdownLinkClickFor(dest, cwd, sessionID string) {
@@ -116,16 +116,16 @@ func (a *view) handleMarkdownLinkClickFor(dest, cwd, sessionID string) {
 		if len(safe) == 0 {
 			return
 		}
-		win := a.currentWindow()
+		win := a.app.CurrentWindow()
 		win.CloseTransientPopovers()
-		paneID := a.windowPopoutPaneID()
+		paneID := a.app.WindowPopoutPaneID()
 		win.FileCandidates = &state.FileCandidatesMenuState{
 			PaneID:     paneID,
 			Raw:        raw,
 			Line:       line,
 			Candidates: safe,
 		}
-		a.signals.Notify(kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainOverlays)
 		return
 	}
 	if ref := a.parseWorkspaceFileRefForSession(cwd, sessionID, dest, true); ref.Ok {
@@ -134,22 +134,22 @@ func (a *view) handleMarkdownLinkClickFor(dest, cwd, sessionID string) {
 			return
 		}
 		if ref.IsDir {
-			a.openLocalPath(ref.AbsPath)
+			a.app.OpenLocalPath(ref.AbsPath)
 			return
 		}
-		a.openFilePreviewFromContext(ref.AbsPath, ref.Line, a.windowPopout() != nil)
+		a.openFilePreviewFromContext(ref.AbsPath, ref.Line, a.app.WindowPopout() != nil)
 		return
 	}
 	if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
-		shiftHeld := a.currentWindow().ShiftHeld
+		shiftHeld := a.app.CurrentWindow().ShiftHeld
 		if a.host.OpenURL != nil && !strings.HasPrefix(dest, "mailto:") && !shiftHeld &&
-			((a.host.IsPluginEnabled != nil && a.host.IsPluginEnabled("plume.browser")) || a.hasOpenExternalURL()) {
+			((a.host.IsPluginEnabled != nil && a.host.IsPluginEnabled("plume.browser")) || a.app.OpenExternalURL != nil) {
 			targetSID := sessionID
 			if targetSID == "" {
-				targetSID = a.activeSessionID()
+				targetSID = a.app.ActiveSessionID()
 			}
 			if err := a.host.OpenURL(dest, targetSID, shiftHeld); err != nil {
-				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
 		} else {
 			ui.Current().OpenURL(dest)
@@ -201,13 +201,13 @@ func (a *view) buildMarkdownLinkContextMenuFor(m *ui.Menu, dest, cwd, sessionID 
 				label = a.host.PreviewRelPath(target)
 			}
 			m.Item(label).OnClick(func() {
-				a.openFilePreviewFromContext(target, line, a.windowPopout() != nil)
+				a.openFilePreviewFromContext(target, line, a.app.WindowPopout() != nil)
 			})
 		}
 		m.Separator()
 		m.Item(locales.MdContextCopyRelPath()).OnClick(func() {
 			c.WriteClipboard(markdown.FormatPathWithLine(raw, line, 0))
-			a.pushToast(ui.Toast{Title: locales.MdContextCopiedPathToast(), Type: "success"})
+			a.app.PushToast(ui.Toast{Title: locales.MdContextCopiedPathToast(), Type: "success"})
 		})
 		m.Separator()
 		m.EditItems()
@@ -220,19 +220,19 @@ func (a *view) buildMarkdownLinkContextMenuFor(m *ui.Menu, dest, cwd, sessionID 
 		if ref.IsDir {
 			if !isBundle {
 				m.Item(locales.MdContextOpen()).OnClick(func() {
-					a.openLocalPath(ref.AbsPath)
+					a.app.OpenLocalPath(ref.AbsPath)
 				})
 			}
 		} else {
 			m.Item(locales.MdContextOpenInFiles()).OnClick(func() {
-				a.openFilePreviewFromContext(ref.AbsPath, ref.Line, a.windowPopout() != nil)
+				a.openFilePreviewFromContext(ref.AbsPath, ref.Line, a.app.WindowPopout() != nil)
 			})
 			if !isBundle {
 				msgs := locales.In(c.Locale())
 				addDefault := func(sub *ui.Menu) {
-					sub.Item(msgs.MdContextOpenDefault()).OnClick(func() { a.openLocalPath(ref.AbsPath) })
+					sub.Item(msgs.MdContextOpenDefault()).OnClick(func() { a.app.OpenLocalPath(ref.AbsPath) })
 				}
-				if !BuildEditorMenu(m, ref, msgs, a.prefs.PreferredEditor, a.pushToast, addDefault) {
+				if !BuildEditorMenu(m, ref, msgs, a.app.Prefs.PreferredEditor, a.app.PushToast, addDefault) {
 					m.Submenu(msgs.MdContextOpenWith(), addDefault)
 				}
 			}
@@ -243,11 +243,11 @@ func (a *view) buildMarkdownLinkContextMenuFor(m *ui.Menu, dest, cwd, sessionID 
 		m.Separator()
 		m.Item(locales.MdContextCopyRelPath()).OnClick(func() {
 			c.WriteClipboard(relText)
-			a.pushToast(ui.Toast{Title: locales.MdContextCopiedPathToast(), Type: "success"})
+			a.app.PushToast(ui.Toast{Title: locales.MdContextCopiedPathToast(), Type: "success"})
 		})
 		m.Item(locales.MdContextCopyAbsPath()).OnClick(func() {
 			c.WriteClipboard(absText)
-			a.pushToast(ui.Toast{Title: locales.MdContextCopiedPathToast(), Type: "success"})
+			a.app.PushToast(ui.Toast{Title: locales.MdContextCopiedPathToast(), Type: "success"})
 		})
 		m.Separator()
 		m.EditItems()
@@ -263,7 +263,7 @@ func (a *view) buildMarkdownLinkContextMenuFor(m *ui.Menu, dest, cwd, sessionID 
 		})
 		m.Item(locales.MdContextCopyLink()).OnClick(func() {
 			c.WriteClipboard(dest)
-			a.pushToast(ui.Toast{Title: locales.MdContextCopiedLinkToast(), Type: "success"})
+			a.app.PushToast(ui.Toast{Title: locales.MdContextCopiedLinkToast(), Type: "success"})
 		})
 		m.Separator()
 	}
@@ -274,7 +274,7 @@ func (a *view) filterSafeCandidatePaths(cands []string) []string {
 	out := make([]string, 0, len(cands))
 	for _, cand := range cands {
 		canon := workspace.Canonical(cand)
-		if workspace.IsSecretPath(canon) || workspace.IsDataDirPath(a.dataDir, canon) {
+		if workspace.IsSecretPath(canon) || workspace.IsDataDirPath(a.app.DataDir, canon) {
 			continue
 		}
 		if err := workspace.IsSafeLocalPreviewPath(cand, nil); err != nil {
@@ -288,13 +288,13 @@ func (a *view) filterSafeCandidatePaths(cands []string) []string {
 // buildFileCandidatesPopoverFor 在指定窗口作用域内弹出同名模糊文件签的候选路径列表，供用户直达目标文件。
 func (a *view) buildFileCandidatesPopoverFor(win *state.WindowScope) {
 	if win == nil {
-		win = a.currentWindow()
+		win = a.app.CurrentWindow()
 	}
 	if win == nil {
 		return
 	}
 	menuMemo := ui.NewMemoFunc(func() *state.FileCandidatesMenuState {
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		st := win.FileCandidates
 		if st == nil || len(st.Candidates) == 0 {
 			return nil
@@ -319,7 +319,7 @@ func (a *view) renderFileCandidatesPopoverFor(win *state.WindowScope, st *state.
 	titleFn := locales.MdFileCandidatesTitle
 	closeMenu := func() {
 		win.FileCandidates = nil
-		a.signals.Notify(kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainOverlays)
 	}
 
 	kit.ModalDialog(kit.ModalDialogSpec{
@@ -352,7 +352,7 @@ func (a *view) renderFileCandidatesPopoverFor(win *state.WindowScope, st *state.
 								Padding: []float32{0, 8},
 								OnClick: func() {
 									line := st.Line
-									fromPopout := a.windowPopout() != nil || a.isPopoutPaneID(st.PaneID)
+									fromPopout := a.app.WindowPopout() != nil || a.app.IsPopoutPaneID(st.PaneID)
 									closeMenu()
 									a.openFilePreviewFromContext(target, line, fromPopout)
 								},

@@ -16,16 +16,16 @@ const (
 
 // ensureModelMenuCache 校验并在主窗激活窗格的模型目录变化时重建派生元数据。
 func (a *view) ensureModelMenuCache() *state.ModelMenuCache {
-	return a.ensureModelMenuCacheFor(a.activePaneScope())
+	return a.ensureModelMenuCacheFor(a.app.ActivePaneScope())
 }
 
 // ensureModelMenuCacheFor 校验并在模型目录变化时重建指定窗格的派生元数据，由索引持有品牌与搜索词。
 // 除综合世代号（含窗格 Gen 与跨窗 ModelCatalogGen）外还核对切片首址、长度与首尾 id，确保单测直接改写 a.Models 时也会自动失效重建。
 func (a *view) ensureModelMenuCacheFor(ps *state.PaneScope) *state.ModelMenuCache {
 	if ps == nil {
-		ps = a.activePaneScope()
+		ps = a.app.ActivePaneScope()
 	}
-	models := a.models()
+	models := a.app.Models
 	var ptr *state.ComposerModel
 	var firstID, lastID string
 	n := len(models)
@@ -35,7 +35,7 @@ func (a *view) ensureModelMenuCacheFor(ps *state.PaneScope) *state.ModelMenuCach
 		lastID = models[n-1].Id
 	}
 	// 因为模型目录刷新仅递增 App.ModelCatalogGen，所以必须与窗格 Gen 混合校验，保证所有窗格缓存立即失效。
-	gen := kit.FnvMixUint64(ps.ModelMenu.Gen, a.modelCatalogGen())
+	gen := kit.FnvMixUint64(ps.ModelMenu.Gen, a.app.ModelCatalogGen)
 	c := &ps.ModelMenu.Cache
 	if c.Valid && c.Gen == gen && c.Count == n && c.Ptr == ptr && c.FirstID == firstID && c.LastID == lastID {
 		return c

@@ -49,8 +49,8 @@ func (a *view) syncAllModelMenuSignals() {
 			}
 		}
 	}
-	syncWin(a.mainWindow())
-	for _, sw := range a.sessionWindows() {
+	syncWin(a.app.MainWindow())
+	for _, sw := range a.app.SessionWindows {
 		if sw != nil && sw.Scope != nil {
 			syncWin(sw.Scope)
 		}
@@ -59,16 +59,16 @@ func (a *view) syncAllModelMenuSignals() {
 
 // toggleModelStar 对齐 Plume toggleFavourite：加在末尾、取消保序，避免重排常用列表。
 func (a *view) toggleModelStar(id string) {
-	for i, st := range a.prefs.StarredModels {
+	for i, st := range a.app.Prefs.StarredModels {
 		if st == id {
-			a.prefs.StarredModels = append(a.prefs.StarredModels[:i], a.prefs.StarredModels[i+1:]...)
-			a.savePreferences()
+			a.app.Prefs.StarredModels = append(a.app.Prefs.StarredModels[:i], a.app.Prefs.StarredModels[i+1:]...)
+			a.app.SavePreferences()
 			a.syncAllModelMenuSignals()
 			return
 		}
 	}
-	a.prefs.StarredModels = append(a.prefs.StarredModels, id)
-	a.savePreferences()
+	a.app.Prefs.StarredModels = append(a.app.Prefs.StarredModels, id)
+	a.app.SavePreferences()
 	a.syncAllModelMenuSignals()
 }
 
@@ -108,7 +108,7 @@ func (a *view) favouriteIndices(groups []state.ModelGroup, starred []string) []i
 	if len(starred) == 0 {
 		return nil
 	}
-	models := a.models()
+	models := a.app.Models
 	inGroups := map[string]int{}
 	for _, g := range groups {
 		for _, idx := range g.Models {
@@ -125,7 +125,7 @@ func (a *view) favouriteIndices(groups []state.ModelGroup, starred []string) []i
 }
 
 func (a *view) openModelMenuFor(cp *state.ChatPane) {
-	win := a.windowForPane(cp)
+	win := a.app.WindowForPane(cp)
 	ps := win.EnsurePane(cp)
 	if ps == nil {
 		return
@@ -161,7 +161,7 @@ func (a *view) composerModelTriggerLabelFor(cp *state.ChatPane) (state.ComposerM
 	cache := a.ensureModelMenuCache()
 	model, ok := a.modelForPane(cp)
 	if !ok {
-		model = a.currentComposerModel()
+		model = a.app.CurrentComposerModel(a.app.ModelIdx)
 	}
 	label := model.Name
 	if cache.Clashes[strings.ToLower(strings.TrimSpace(model.Name))] {
@@ -186,7 +186,7 @@ func (a *view) sessionMotionScopeFor(cp *state.ChatPane) string {
 	if sid := a.paneSessionID(cp); sid != "" {
 		return sid
 	}
-	return "blank:" + a.prefs.SelectedProjectID
+	return "blank:" + a.app.Prefs.SelectedProjectID
 }
 
 func paneScopedKey(cp *state.ChatPane, name string) string {
@@ -210,34 +210,34 @@ func (a *view) buildModelTriggerFor(compact bool, cp *state.ChatPane) {
 	readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 
 	scopeMemo := ui.NewMemo(func() string {
-		_ = a.signals.Watch(kit.DomainComposer)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainChat)
-		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainComposer)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainChat)
+		_ = a.app.Signals.Watch(kit.DomainSettings)
 		return a.sessionMotionScopeFor(cp)
 	})
 	modelSnapMemo := ui.NewMemo(func() triggerModelSnap {
-		_ = a.signals.Watch(kit.DomainComposer)
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainComposer)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		model, label := a.composerModelTriggerLabelFor(cp)
 		return triggerModelSnap{id: model.Id, label: label, brand: kit.BrandOfModel(model.ModelID, model.Name)}
 	})
 	tipMemo := ui.NewMemo(func() string {
-		_ = a.signals.Watch(kit.DomainComposer)
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainComposer)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		model, _ := a.composerModelTriggerLabelFor(cp)
 		return modelTriggerTooltip(readMsgs(), model)
 	})
 	// 因为 openModelMenuFor/closeModelMenuFor 仅差量同步本窗格 PaneSignals，所以直接订阅窗格信号，避免跨分屏争抢全局锚点。
-	ps := a.paneScopeFor(cp)
+	ps := a.app.PaneScopeFor(cp)
 	paneSig := ps.PaneSignals()
 	openHereMemo := ui.NewMemo(func() bool {
 		return paneSig != nil && paneSig.ModelMenuOpen.Get()
 	})
 	isReduced := func() bool {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainComposer)
-		return a.reduceMotion() || palRed()
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainComposer)
+		return a.app.ReduceMotion() || palRed()
 	}
 
 	padEdges := s.Edges{Left: 7, Right: 6}
@@ -359,8 +359,8 @@ func (a *view) buildReadOnlyModelBadgeFor(cp *state.ChatPane, tip string) {
 	inkMutedCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaintCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	badgeMemo := ui.NewMemo(func() readOnlyBadgeSnap {
-		_ = a.signals.Watch(kit.DomainComposer)
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainComposer)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		m := readMsgs()
 		model, label := a.composerModelTriggerLabelFor(cp)
 		if strings.TrimSpace(label) == "" {

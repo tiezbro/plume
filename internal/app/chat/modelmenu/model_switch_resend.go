@@ -14,7 +14,7 @@ import (
 
 func (a *view) confirmModelSwitchAndResendFor(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	if win == nil {
 		return
@@ -26,20 +26,23 @@ func (a *view) confirmModelSwitchAndResendFor(win *state.WindowScope) {
 	win.Confirms.ModelSwitch = nil
 	win.ClearConfirmTarget()
 	win.SyncConfirmDialogSignals()
-	a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
-	idx := a.modelIndexByID(st.ModelID)
+	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+	idx := a.app.ModelIndexByID(st.ModelID)
 	if idx < 0 {
 		return
 	}
-	models := a.models()
+	models := a.app.Models
 	if !a.sessionEngineLockFor(st.SessionID).Allows(models[idx]) {
 		return
 	}
-	view := a.sessionView(st.SessionID)
+	view := a.app.Draft
+	if st.SessionID != "" {
+		view = a.app.Views[st.SessionID]
+	}
 	if view != nil && view.Disposed || st.SessionID != "" && view == nil {
 		return
 	}
-	if !a.selectModel(st.SessionID, idx, st.SessionID == a.activeSessionID()) || view == nil {
+	if !a.selectModel(st.SessionID, idx, st.SessionID == a.app.ActiveSessionID()) || view == nil {
 		return
 	}
 	// 提取当前轮最后一条用户消息（完整保留文字、图片附件与数据库 seq，避免丢附件或产生重复气泡）。
@@ -76,7 +79,7 @@ func (a *view) confirmModelSwitchAndResendFor(win *state.WindowScope) {
 
 func (a *view) buildModelSwitchConfirmDialogFor(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	if win == nil {
 		return
@@ -112,7 +115,7 @@ func (a *view) buildModelSwitchConfirmDialogFor(win *state.WindowScope) {
 				win.Confirms.ModelSwitch = nil
 				win.ClearConfirmTarget()
 				win.SyncConfirmDialogSignals()
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 			},
 			OnConfirm: func() {
 				a.confirmModelSwitchAndResendFor(win)

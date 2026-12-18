@@ -40,7 +40,7 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 		resolvedSID = sessionID
 	}
 	if resolvedSID != "" {
-		if sum, ok := a.findSession(resolvedSID); ok && sum.IsSubsession() {
+		if sum, ok := a.app.FindSession(resolvedSID); ok && sum.IsSubsession() {
 			return false
 		}
 	}
@@ -81,8 +81,8 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 		}
 
 		snapMemo := ui.NewMemo(func() choiceRenderKey {
-			_ = a.signals.Watch(kit.DomainChat)
-			_ = a.signals.Watch(kit.DomainPlugins)
+			_ = a.app.Signals.Watch(kit.DomainChat)
+			_ = a.app.Signals.Watch(kit.DomainPlugins)
 			_ = settleRev.Get()
 			code := b.Code()
 			block, ok := workflow.ParseChoicesBlock(code)
@@ -100,13 +100,13 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 				return choiceRenderKey{code: code, done: done, persistKey: persistKey, cardKey: cardKey, locale: locale}
 			}
 			// 零 DB IO 读取主线程 Steward 快照，插件代管会话下响应隐藏选择卡、解除代管后自动恢复。
-			stewarded := a.agentRuntime.Steward.Active
+			stewarded := a.app.AgentRuntime.Steward.Active
 			if !stewarded && targetSessionID != "" {
-				if sum, exists := a.findSession(targetSessionID); exists && sum.Steward != "" {
+				if sum, exists := a.app.FindSession(targetSessionID); exists && sum.Steward != "" {
 					stewarded = true
 				}
 			}
-			dismissed := isChoiceCardDismissed(a.agentRuntime.Workflow.ChoiceDismissed[targetSessionID], persistKey, cardKey)
+			dismissed := isChoiceCardDismissed(a.app.AgentRuntime.Workflow.ChoiceDismissed[targetSessionID], persistKey, cardKey)
 			outcome, pickedIdx := workflow.ChoicePending, -1
 			if done {
 				outcome, pickedIdx = workflow.OutcomeOf(block, collectLaterUserTexts(view, msgID))
@@ -115,14 +115,14 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 			if outcome == workflow.ChoicePicked && pickedIdx >= 0 && pickedIdx < len(block.Items) {
 				pickedLabel = block.Items[pickedIdx].Label
 			} else if outcome == workflow.ChoicePending {
-				if pick, exists := a.agentRuntime.Workflow.ChoicePicking[cardKey]; exists && pick.StartedAt > 0 {
+				if pick, exists := a.app.AgentRuntime.Workflow.ChoicePicking[cardKey]; exists && pick.StartedAt > 0 {
 					pickedLabel = pick.Label
 				}
 			}
 			canSend := done && !stewarded && a.host.SendChoiceCardMessage != nil
 			return choiceRenderKey{
 				code: code, valid: true, done: done, dismissed: dismissed, stewarded: stewarded, outcome: outcome,
-				pickedLabel: pickedLabel, errMsg: a.agentRuntime.Workflow.ChoiceError[cardKey],
+				pickedLabel: pickedLabel, errMsg: a.app.AgentRuntime.Workflow.ChoiceError[cardKey],
 				canSend: canSend, persistKey: persistKey, cardKey: cardKey, locale: locale,
 			}
 		})
@@ -134,10 +134,10 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 			rev                      uint64
 		}
 		ui.Watch(func() settleWatchKey {
-			_ = a.signals.Watch(kit.DomainChat)
+			_ = a.app.Signals.Watch(kit.DomainChat)
 			rev := settleRev.Get()
 			sk := snapMemo.Get()
-			pick, hasPick := a.agentRuntime.Workflow.ChoicePicking[sk.cardKey]
+			pick, hasPick := a.app.AgentRuntime.Workflow.ChoicePicking[sk.cardKey]
 			return settleWatchKey{
 				cardKey: sk.cardKey, outcome: sk.outcome,
 				hasPick: hasPick && pick.StartedAt > 0, running: view.Cancel != nil, queued: len(view.Queue) > 0, rev: rev,
@@ -146,17 +146,17 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 			if w.cardKey == "" {
 				return
 			}
-			a.agentRuntime.Workflow.EnsureInit()
+			a.app.AgentRuntime.Workflow.EnsureInit()
 			if w.outcome == workflow.ChoiceSuperseded || w.outcome == workflow.ChoicePicked {
 				stopSettle()
-				delete(a.agentRuntime.Workflow.ChoicePicking, w.cardKey)
+				delete(a.app.AgentRuntime.Workflow.ChoicePicking, w.cardKey)
 				return
 			}
 			if !w.hasPick {
 				stopSettle()
 				return
 			}
-			before := a.agentRuntime.Workflow.ChoicePicking[w.cardKey]
+			before := a.app.AgentRuntime.Workflow.ChoicePicking[w.cardKey]
 			if lbl := a.resolveChoicePicking(c, view, w.cardKey, &cancelSettle, func() { settleRev.Set(settleRev.Peek() + 1) }); lbl == "" && before.StartedAt > 0 {
 				settleRev.Set(settleRev.Peek() + 1)
 			}
@@ -235,7 +235,7 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 						},
 						OnClick: func() {
 							a.host.DismissChoiceCard(targetSessionID, sk.persistKey)
-							a.signals.Notify(kit.DomainChat)
+							a.app.Signals.Notify(kit.DomainChat)
 						},
 						Children: func(_ primitive.InteractiveState) {
 							kit.AnimatedIconGroup("choice-close-ico-"+renderKey, icons.Close, 16, s.Color{})
@@ -298,11 +298,11 @@ func (a *view) renderChoiceOptionButton(pal ui.Reader[theme.Palette], renderKey 
 	}
 	if canSend {
 		spec.OnClick = func() {
-			a.agentRuntime.Workflow.PrimeChoicePickLabel(cardKey, it.Label)
+			a.app.AgentRuntime.Workflow.PrimeChoicePickLabel(cardKey, it.Label)
 			if a.host.SendChoiceCardMessage != nil {
 				a.host.SendChoiceCardMessage(targetSessionID, cardKey, it.Send)
 			}
-			a.signals.Notify(kit.DomainChat)
+			a.app.Signals.Notify(kit.DomainChat)
 		}
 	}
 	primitive.ClickableBox(spec)
@@ -310,7 +310,7 @@ func (a *view) renderChoiceOptionButton(pal ui.Reader[theme.Palette], renderKey 
 
 // resolveChoicePicking 维护点击后的瞬时已选过渡态，对齐 Electron SETTLE_MS(1000ms) 结算释放逻辑。
 func (a *view) resolveChoicePicking(c *ui.Context, view *state.SessionView, cardKey string, cancelSettle *func(), onExpire func()) string {
-	pick, ok := a.agentRuntime.Workflow.ChoicePicking[cardKey]
+	pick, ok := a.app.AgentRuntime.Workflow.ChoicePicking[cardKey]
 	if !ok || pick.StartedAt <= 0 {
 		return ""
 	}
@@ -325,25 +325,25 @@ func (a *view) resolveChoicePicking(c *ui.Context, view *state.SessionView, card
 		if !pick.SeenRun || pick.SettleAt != 0 {
 			pick.SeenRun = true
 			pick.SettleAt = 0
-			a.agentRuntime.Workflow.ChoicePicking[cardKey] = pick
+			a.app.AgentRuntime.Workflow.ChoicePicking[cardKey] = pick
 		}
 		return pick.Label
 	}
 	if queued {
 		if pick.SettleAt != 0 {
 			pick.SettleAt = 0
-			a.agentRuntime.Workflow.ChoicePicking[cardKey] = pick
+			a.app.AgentRuntime.Workflow.ChoicePicking[cardKey] = pick
 		}
 		return pick.Label
 	}
 	// 会话既未运行也无排队：自观察到停稳起满 1000ms 仍未进入会话则放开重选。
 	if pick.SettleAt == 0 {
 		pick.SettleAt = nowMs
-		a.agentRuntime.Workflow.ChoicePicking[cardKey] = pick
+		a.app.AgentRuntime.Workflow.ChoicePicking[cardKey] = pick
 	}
 	elapsed := nowMs - pick.SettleAt
 	if elapsed >= choiceSettleMS {
-		delete(a.agentRuntime.Workflow.ChoicePicking, cardKey)
+		delete(a.app.AgentRuntime.Workflow.ChoicePicking, cardKey)
 		return ""
 	}
 	if cur := activeUICtx(c); cur != nil {
@@ -356,7 +356,7 @@ func (a *view) resolveChoicePicking(c *ui.Context, view *state.SessionView, card
 			if onExpire != nil {
 				onExpire()
 			}
-			a.signals.Notify(kit.DomainChat)
+			a.app.Signals.Notify(kit.DomainChat)
 		})
 	}
 	return pick.Label

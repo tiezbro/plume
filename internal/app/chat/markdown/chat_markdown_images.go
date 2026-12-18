@@ -76,13 +76,13 @@ func localImagePathValidator(a *state.App, baseDir string) func(string) error {
 // replyImageLoader 为对话回复提供本机图片加载器：支持工作区相对路径、本机绝对路径与本机软链（经 IsSafeLocalPreviewPath 校验），
 // 不发起任何远程 HTTP/HTTPS 图片请求。
 func (a *view) replyImageLoader(cwd string) func(string) (ui.ImageSource, error) {
-	return markdown.LocalFileImages(cwd, a.localImageValidator(cwd))
+	return markdown.LocalFileImages(cwd, localImagePathValidator(a.app, cwd))
 }
 
 // documentImageLoader 为文档预览提供图片加载器：本机路径走 IsSafeLocalPreviewPath 校验，
 // HTTPS 远程图片走无 Cookie、防 HTTP 降级重定向、带体积与超时上限的安全拉取。
 func (a *view) documentImageLoader(docDir string) func(string) (ui.ImageSource, error) {
-	localLoader := markdown.LocalFileImages(docDir, a.localImageValidator(docDir))
+	localLoader := markdown.LocalFileImages(docDir, localImagePathValidator(a.app, docDir))
 	return func(rawURL string) (ui.ImageSource, error) {
 		trimmed := strings.TrimSpace(rawURL)
 		if strings.HasPrefix(strings.ToLower(trimmed), "https://") {

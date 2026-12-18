@@ -66,13 +66,13 @@ func (l sessionEngineLock) Allows(m state.ComposerModel) bool {
 // sessionHasStarted 判断目标会话（或空白页草稿）是否已产生消息，未发过消息的新会话不施加引擎锁定。
 func (a *view) sessionHasStarted(sessionID string) bool {
 	if sessionID == "" {
-		v := a.sessionView("")
+		v := a.app.Draft
 		return v != nil && len(v.Messages) > 0
 	}
-	if s, ok := a.findSession(sessionID); ok && s.MessageCount > 0 {
+	if s, ok := a.app.FindSession(sessionID); ok && s.MessageCount > 0 {
 		return true
 	}
-	if v := a.sessionView(sessionID); v != nil && len(v.Messages) > 0 {
+	if v := a.app.Views[sessionID]; v != nil && len(v.Messages) > 0 {
 		return true
 	}
 	return false
@@ -88,12 +88,12 @@ func (a *view) sessionEngineLockFor(sessionID string) sessionEngineLock {
 	if !a.sessionHasStarted(sessionID) {
 		return sessionEngineLock{}
 	}
-	if explicitID := a.explicitSessionModelID(sessionID); explicitID != "" && a.modelIndexByID(explicitID) < 0 {
+	if explicitID := a.app.ExplicitSessionModelIDFor(sessionID); explicitID != "" && a.app.ModelIndexByID(explicitID) < 0 {
 		// 原绑定模型已下线或对应插件已卸载，不按回退默认模型施加锁定，允许用户显式改选。
 		return sessionEngineLock{}
 	}
-	models := a.models()
-	curIdx := a.modelIndexForSession(sessionID)
+	models := a.app.Models
+	curIdx := a.app.ModelIndexForSession(sessionID)
 	if curIdx < 0 || curIdx >= len(models) {
 		return sessionEngineLock{}
 	}
@@ -126,7 +126,7 @@ type modelMenuScope struct {
 }
 
 func (a *view) scopeModelMenuForLock(cache *state.ModelMenuCache, lock sessionEngineLock, starred []string) modelMenuScope {
-	models := a.models()
+	models := a.app.Models
 	if !lock.Locked {
 		return modelMenuScope{
 			groups:       cache.Groups,

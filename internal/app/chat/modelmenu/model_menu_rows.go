@@ -115,7 +115,7 @@ func buildVisibleMenuWindow(a *view, ps *state.PaneScope, snap menuSnapshot, sea
 	n := endIdx - startIdx
 	refs := make([]visibleRowRef, 0, n)
 	byKey := make(map[string]visibleMenuRowData, n)
-	models := a.models()
+	models := a.app.Models
 	for i := startIdx; i < endIdx; i++ {
 		item := items[i]
 		sec := snap.sections[item.sectionIdx]
@@ -310,7 +310,7 @@ func buildModelMenuRow(rc *menuRenderCtx, ref visibleRowRef) {
 
 	starredMemo := ui.NewMemo(func() bool {
 		_ = rc.paneSig.ModelMenuCatalogRev.Get()
-		return rc.a.isModelStarred(rowData.Get().modelID)
+		return rc.a.app.IsModelStarred(rowData.Get().modelID)
 	})
 	starTipMemo := ui.NewMemo(func() string {
 		m := rc.readMsgs()

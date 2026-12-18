@@ -63,8 +63,8 @@ func (a *view) buildRunningIndicatorReactive(
 	c := ui.Current()
 	pal := theme.Reader()
 	palRed := theme.ReducedOf(pal)
-	readRed := func() bool { return a.reduceMotion() || palRed() }
-	sid := a.currentID()
+	readRed := func() bool { return a.app.ReduceMotion() || palRed() }
+	sid := a.app.CurrentID
 	if cp != nil {
 		sid = cp.SessionID
 	}
@@ -93,7 +93,7 @@ func (a *view) buildRunningIndicatorReactive(
 		if sv != nil {
 			run = &sv.TurnRun
 		}
-		if reqKind, customWait := a.activeHumanRequestWaiting(sid); reqKind != "" {
+		if reqKind, customWait := chattools.ActiveHumanRequestWaitingForSession(a.app, sid); reqKind != "" {
 			ensureTurnRunIdentity(run, turnMsgs, m, now)
 			run.BeginHumanWait(now)
 			waitText := customWait
@@ -160,7 +160,7 @@ func (a *view) buildRunningIndicatorReactive(
 		mood := RunningMood(toolHintName, toolHintSummary, retrying, writing)
 		factKey, factText := "idle", ""
 		if !retrying && toolsBusy {
-			factText = chattools.DescribeRunningCallsFor(msgs, activeCalls, a.sessionCWD(sid))
+			factText = chattools.DescribeRunningCallsFor(msgs, activeCalls, a.app.SessionCWD(sid))
 			if len(activeCalls) == 1 && activeCalls[0].Id != "" {
 				factKey = activeCalls[0].Id
 			} else if len(activeCalls) > 1 {
@@ -178,11 +178,8 @@ func (a *view) buildRunningIndicatorReactive(
 		if awaiting {
 			statusKey = "silent"
 		}
-		modelID, modelName := a.resolveMessageModel(cp, sv, append(append([]*state.ChatMessage(nil), turnMsgs...), m)...)
-		waitStyle := markdown.StreamWaitBrand
-		if a.prefs != nil {
-			waitStyle = markdown.NormalizeWaitIndicator(a.prefs.ResolvedStreamText().WaitIndicator)
-		}
+		modelID, modelName := a.app.ResolveMessageModel(cp, sv, append(append([]*state.ChatMessage(nil), turnMsgs...), m)...)
+		waitStyle := markdown.NormalizeWaitIndicator(a.app.Prefs.ResolvedStreamText().WaitIndicator)
 		return runningViewSnap{
 			mode: 2, turnKey: turnKey, waitStyle: waitStyle, mood: mood, factKey: factKey, factText: factText,
 			idleText: runningPhraseForMood(mood, elapsed), retrying: retrying,
@@ -196,9 +193,9 @@ func (a *view) buildRunningIndicatorReactive(
 	}
 
 	snapMemo := ui.NewMemoFunc(func() runningViewSnap {
-		_ = a.signals.Watch(kit.DomainChat)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainChat)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainSettings)
 		_ = clockTick.Get()
 		if m := readMsg(); m != nil {
 			_ = m.EnsureStream().Progress.Get()

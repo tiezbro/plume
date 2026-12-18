@@ -38,11 +38,11 @@ func (a *view) configureDocumentMarkdownOptions(opts *markdown.Options, p theme.
 	a.bindRichMarkdownOptions(opts, pal, docDir, "", "", false, 0, KindReply, false)
 	opts.OnLink = func(dest string) {
 		if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
-			shiftHeld := a.currentWindow().ShiftHeld
+			shiftHeld := a.app.CurrentWindow().ShiftHeld
 			if a.host.OpenURL != nil && !strings.HasPrefix(dest, "mailto:") && !shiftHeld &&
-				((a.host.IsPluginEnabled != nil && a.host.IsPluginEnabled("plume.browser")) || a.hasOpenExternalURL()) {
-				if err := a.host.OpenURL(dest, a.activeSessionID(), shiftHeld); err != nil {
-					a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				((a.host.IsPluginEnabled != nil && a.host.IsPluginEnabled("plume.browser")) || a.app.OpenExternalURL != nil) {
+				if err := a.host.OpenURL(dest, a.app.ActiveSessionID(), shiftHeld); err != nil {
+					a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				}
 			} else if ctx := activeUICtx(c); ctx != nil {
 				ctx.OpenURL(dest)
@@ -81,7 +81,7 @@ func (a *view) configureDocumentMarkdownOptions(opts *markdown.Options, p theme.
 	if docDir != "" {
 		opts.ImageScope = "doc:" + filepath.Clean(docDir)
 	}
-	validate := a.localImageValidator(docDir)
+	validate := localImagePathValidator(a.app, docDir)
 	opts.LoadImage = a.documentImageLoader(docDir)
 	openDocImg := func(rawURL, title string) {
 		if isHTTPSURL(rawURL) {

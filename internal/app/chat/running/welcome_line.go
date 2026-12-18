@@ -30,8 +30,8 @@ func (a *view) resolveWelcomeLine(loc string) welcomeLineState {
 	}
 
 	locale := strings.TrimSpace(loc)
-	if locale == "" && a.hostBridge != nil && a.hostBridge.ChosenLocale != nil {
-		locale = strings.TrimSpace(a.hostBridge.ChosenLocale())
+	if locale == "" && a.app.Host.ChosenLocale != nil {
+		locale = strings.TrimSpace(a.app.Host.ChosenLocale())
 	}
 	if locale == "" {
 		locale = strings.TrimSpace(i18n.Locale())
@@ -43,8 +43,8 @@ func (a *view) resolveWelcomeLine(loc string) welcomeLineState {
 	if !ready {
 		if a.host.RefreshWelcomeLine != nil {
 			var lifeCtx context.Context
-			if a.rt != nil {
-				lifeCtx = a.rt.LifeCtx
+			if a.app.RT != nil {
+				lifeCtx = a.app.RT.LifeCtx
 			}
 			if lifeCtx == nil {
 				lifeCtx = context.Background()
@@ -95,9 +95,9 @@ func (a *view) buildWelcomeLine(
 				)
 				target := cp
 				if target == nil {
-					target = a.activePane()
+					target = a.app.ActivePane()
 				}
-				draft := &a.composer.ComposerDraftState
+				draft := &a.app.Composer.ComposerDraftState
 				if target != nil {
 					draft = &target.EnsureComposer().ComposerDraftState
 				}

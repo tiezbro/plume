@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
@@ -23,7 +24,7 @@ import (
 
 // plumeEditorTheme 返回与 Plume 色板和所选浅/深代码主题一致的 MyGo editor.Theme，供文件预览、Git Diff 与审批卡共用。
 func (a *view) plumeEditorTheme(p theme.Palette, bg s.Color) *editor.Theme {
-	ct := codetheme.SyntaxColors(p, bg, a.prefs.CodeLightThemeID(), a.prefs.CodeDarkThemeID())
+	ct := codetheme.SyntaxColors(p, bg, a.app.Prefs.CodeLightThemeID(), a.app.Prefs.CodeDarkThemeID())
 	fg := ct.Text
 	ct.LineNumber = fg.Alpha(0.45)
 	ct.ActiveLineNumber = fg
@@ -88,7 +89,7 @@ func (a *view) mountPluginOrPlainCodeBlock(b *markdown.CodeBlockView, msgID int,
 		return false
 	}
 	hasPluginBlock := ui.NewMemo(func() bool {
-		_ = a.signals.Watch(kit.DomainPlugins)
+		_ = a.app.Signals.Watch(kit.DomainPlugins)
 		if b.Open() {
 			return false
 		}
@@ -125,7 +126,7 @@ func (a *view) renderPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessio
 	}
 	initP := pal.Peek()
 	initTh := a.replyMarkdownTheme(initP)
-	cs := a.prefs.CodeStyle()
+	cs := a.app.Prefs.CodeStyle()
 	codeSize := cs.FontSize
 	letterSpacing := cs.LetterSpacingEm
 	srcLine := b.SourceLine()
@@ -143,9 +144,7 @@ func (a *view) renderPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessio
 	hoveredSig := ui.NewSignal(false)
 
 	readProf := func() markdownstyle.Profile {
-		if a.signals != nil {
-			_ = a.signals.Watch(kit.DomainSettings)
-		}
+		_ = a.app.Signals.Watch(kit.DomainSettings)
 		return a.watchMarkdownProfile()
 	}
 	readSurface := func(cur theme.Palette) (markdownstyle.Profile, markdownstyle.CodeSurface) {
@@ -305,13 +304,13 @@ func (a *view) renderPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessio
 			}),
 		).Children(func() {
 			effSize := codeSize
-			if a.prefs.CodeFontSize == 0 && initP.SkinCodeSize > 0 {
+			if a.app.Prefs.CodeFontSize == 0 && initP.SkinCodeSize > 0 {
 				effSize = initP.SkinCodeSize
 			}
 			bodyEl := b.BodyWithPadding(effSize, 0, 0, 0, 0)
 			if letterSpacing != 0 {
 				bodyEl.Style(s.LetterSpacing(letterSpacing))
-			} else if a.prefs.CodeLetterSpacing == 0 && initP.SkinCodeTrackingEm != 0 {
+			} else if a.app.Prefs.CodeLetterSpacing == 0 && initP.SkinCodeTrackingEm != 0 {
 				bodyEl.Style(s.LetterSpacing(initP.SkinCodeTrackingEm))
 			}
 		})
@@ -324,7 +323,7 @@ func (a *view) buildPluginCodeBlockReq(b *markdown.CodeBlockView, msgID int, ses
 	if paneID != "" {
 		blockID = fmt.Sprintf("%s:%d:%d", paneID, msgID, srcLine)
 	}
-	popout, windowID, newWV := a.resolveWebViewTarget(nil)
+	popout, windowID, newWV := state.ResolveSessionWebViewTarget(a.app, nil)
 	return stateplugins.CodeBlockReq{
 		SessionID:     sessionID,
 		BlockID:       blockID,

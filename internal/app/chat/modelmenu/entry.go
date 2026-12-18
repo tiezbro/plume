@@ -3,7 +3,6 @@ package modelmenu
 
 import (
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 )
@@ -23,85 +22,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	signals                     *kit.UISignals
-	prefs                       *state.Preferences
-	composer                    *state.ComposerUIState
-	sessionWindows              func() map[string]*state.SessionPopoutWindow
-	host                        *Host
-	models                      func() []state.ComposerModel
-	modelCatalogGen             func() uint64
-	setModelIdx                 func(int)
-	currentComposerModel        func() state.ComposerModel
-	isModelStarred              func(string) bool
-	savePreferences             func()
-	reduceMotion                func() bool
-	activePane                  func() *state.ChatPane
-	isActivePane                func(*state.ChatPane) bool
-	activeSessionID             func() string
-	sessionView                 func(string) *state.SessionView
-	findSession                 func(string) (session.Summary, bool)
-	sessionCWD                  func(string) string
-	applySessionModelChange     func(string, session.ModelChange)
-	explicitSessionModelID      func(string) string
-	modelIndexByID              func(string) int
-	modelIndexForSession        func(string) int
-	thinkingEffortForSession    func(string) llm.ThinkingEffort
-	setLastChosenThinkingEffort func(string)
-	projectModelOverrideFor     func(string) (state.ProjectModelOverride, bool)
-	mainWindow                  func() *state.WindowScope
-	windowForPane               func(*state.ChatPane) *state.WindowScope
-	paneScopeFor                func(*state.ChatPane) *state.PaneScope
-	activePaneScope             func() *state.PaneScope
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	host := h.orEmpty()
-	if a == nil {
-		return &view{host: host}
-	}
-	return &view{
-		signals:              &a.Signals,
-		prefs:                &a.Prefs,
-		composer:             &a.Composer,
-		sessionWindows:       func() map[string]*state.SessionPopoutWindow { return a.SessionWindows },
-		host:                 host,
-		models:               func() []state.ComposerModel { return a.Models },
-		modelCatalogGen:      func() uint64 { return a.ModelCatalogGen },
-		setModelIdx:          func(index int) { a.ModelIdx = index },
-		currentComposerModel: func() state.ComposerModel { return a.CurrentComposerModel(a.ModelIdx) },
-		isModelStarred:       a.IsModelStarred,
-		savePreferences:      a.SavePreferences,
-		reduceMotion:         a.ReduceMotion,
-		activePane:           a.ActivePane,
-		isActivePane:         a.IsActivePane,
-		activeSessionID:      a.ActiveSessionID,
-		sessionView: func(sessionID string) *state.SessionView {
-			if sessionID == "" {
-				return a.Draft
-			}
-			return a.Views[sessionID]
-		},
-		findSession: a.FindSession,
-		sessionCWD:  a.SessionCWD,
-		applySessionModelChange: func(id string, change session.ModelChange) {
-			a.PatchSessionSummary(id, change.Apply)
-		},
-		explicitSessionModelID:      a.ExplicitSessionModelIDFor,
-		modelIndexByID:              a.ModelIndexByID,
-		modelIndexForSession:        a.ModelIndexForSession,
-		thinkingEffortForSession:    a.ThinkingEffortForSession,
-		setLastChosenThinkingEffort: func(v string) { a.LastChosenThinkingEffort = v },
-		projectModelOverrideFor: func(cwd string) (state.ProjectModelOverride, bool) {
-			if a.ProjectModelOverrideFor == nil {
-				return state.ProjectModelOverride{}, false
-			}
-			return a.ProjectModelOverrideFor(cwd), true
-		},
-		mainWindow:      a.MainWindow,
-		windowForPane:   a.WindowForPane,
-		paneScopeFor:    a.PaneScopeFor,
-		activePaneScope: a.ActivePaneScope,
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 func ActiveThinkingEffort(a *state.App, h *Host) llm.ThinkingEffort {

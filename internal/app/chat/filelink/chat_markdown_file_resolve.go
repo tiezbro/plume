@@ -21,7 +21,7 @@ func (a *view) ensureGitFilesIndex(cwd string) []string {
 	if cwd == "" {
 		return nil
 	}
-	entry := a.workspaceCacheEntryFor(cwd)
+	entry := a.app.WorkspaceCacheEntryFor(cwd)
 	if entry == nil {
 		return nil
 	}
@@ -33,7 +33,7 @@ func (a *view) ensureGitFilesIndex(cwd string) []string {
 	}
 	entry.GitFilesLoading = true
 	dir := cwd
-	rt := a.rt
+	rt := a.app.RT
 	run := func(async bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -42,7 +42,7 @@ func (a *view) ensureGitFilesIndex(cwd string) []string {
 			files = nil
 		}
 		apply := func() {
-			e := a.workspaceCacheEntryFor(dir)
+			e := a.app.WorkspaceCacheEntryFor(dir)
 			if e == nil {
 				return
 			}
@@ -69,7 +69,7 @@ func (a *view) ensureGitFilesIndex(cwd string) []string {
 
 // isMessageQuietForFuzzyFileRef 流式输出期间若距上次新字符到达不足 300ms，则暂缓模糊文件索引查找，停稳 300ms 后自动放行。
 func (a *view) isMessageQuietForFuzzyFileRef(msgID int, now time.Time) bool {
-	return a.isMessageQuietForFuzzyFileRefFor(a.activeSessionID(), msgID, now)
+	return a.isMessageQuietForFuzzyFileRefFor(a.app.ActiveSessionID(), msgID, now)
 }
 
 func (a *view) isMessageQuietForFuzzyFileRefFor(sessionID string, msgID int, now time.Time) bool {
@@ -128,9 +128,9 @@ func (a *view) resolveAbsoluteLocalFileRef(rawPath string, line, endLine int) st
 	if !ok {
 		return state.WorkspaceFileRef{}
 	}
-	if a.rt != nil && a.rt.HasDispatch() {
+	if a.app.RT != nil && a.app.RT.HasDispatch() {
 		var onReady func()
-		if update := a.rt.DispatchFn(); update != nil {
+		if update := a.app.RT.DispatchFn(); update != nil {
 			var notify func()
 			if a.host != nil {
 				notify = a.host.NotifyPopoutWindows
@@ -143,7 +143,7 @@ func (a *view) resolveAbsoluteLocalFileRef(rawPath string, line, endLine int) st
 				})
 			}
 		}
-		kind, safe, ready := MarkdownWorkspaceIndexes.ProbeExternalLocal(a.dataDir, abs, onReady)
+		kind, safe, ready := MarkdownWorkspaceIndexes.ProbeExternalLocal(a.app.DataDir, abs, onReady)
 		if !ready || !safe || kind == state.WorkspacePathMissing || (kind == state.WorkspacePathDir && line > 0) {
 			return state.WorkspaceFileRef{}
 		}
@@ -158,7 +158,7 @@ func (a *view) resolveAbsoluteLocalFileRefSync(rawPath string, line, endLine int
 	if !ok {
 		return state.WorkspaceFileRef{}
 	}
-	kind, safe := MarkdownWorkspaceIndexes.ProbeExternalLocalSync(a.dataDir, abs)
+	kind, safe := MarkdownWorkspaceIndexes.ProbeExternalLocalSync(a.app.DataDir, abs)
 	if !safe || kind == state.WorkspacePathMissing || (kind == state.WorkspacePathDir && line > 0) {
 		return state.WorkspaceFileRef{}
 	}

@@ -15,7 +15,6 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/appearance"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/engines/markdown/diagram"
@@ -29,14 +28,10 @@ func (a *view) resolvedMarkdownProfile() markdownstyle.Profile {
 	if markdownstyle.IsBound() {
 		return markdownstyle.Peek()
 	}
-	if a == nil || a.prefs == nil {
+	if a == nil {
 		return markdownstyle.DefaultProfile()
 	}
-	var sv appearance.View
-	if a.appearanceView != nil {
-		sv = a.appearanceView()
-	}
-	prof, _ := prefs.ResolveMarkdownStyleSnapshot(a.prefs.MarkdownStyleSnapshot(), sv)
+	prof, _ := prefs.ResolveMarkdownStyleSnapshot(a.app.Prefs.MarkdownStyleSnapshot(), a.app.Appearance.View)
 	return prof
 }
 
@@ -209,34 +204,34 @@ func plumeMarkdownTheme(
 func (a *view) baseMarkdownTheme(p theme.Palette) *markdown.Theme {
 	if p.Animating && !p.HasSkin {
 		q := kit.QuantizedDarkMix(p.DarkMix)
-		lightC := a.prefs.ContrastValueFor(false)
-		darkC := a.prefs.ContrastValueFor(true)
+		lightC := a.app.Prefs.ContrastValueFor(false)
+		darkC := a.app.Prefs.ContrastValueFor(true)
 		contrast := lightC + (darkC-lightC)*float64(q)
-		base := a.prefs.CustomBaseColors()
+		base := a.app.Prefs.CustomBaseColors()
 		animKey := state.MdAnimPaletteKey{Q: q, Accent: p.Accent, Contrast: contrast, Base: base}
-		if !a.composer.MdAnimPalValid || a.composer.MdAnimPalKey != animKey {
-			a.composer.MdAnimPal = kit.MixPalette(
+		if !a.app.Composer.MdAnimPalValid || a.app.Composer.MdAnimPalKey != animKey {
+			a.app.Composer.MdAnimPal = kit.MixPalette(
 				kit.PlumePaletteWithColors(false, p.Accent, lightC, base),
 				kit.PlumePaletteWithColors(true, p.Accent, darkC, base),
 				q,
 			)
-			a.composer.MdAnimPalKey = animKey
-			a.composer.MdAnimPalValid = true
+			a.app.Composer.MdAnimPalKey = animKey
+			a.app.Composer.MdAnimPalValid = true
 		}
-		p = a.composer.MdAnimPal
+		p = a.app.Composer.MdAnimPal
 	}
-	cs := a.prefs.CodeStyle()
-	cs.Font = a.resolvedCodeFont()
+	cs := a.app.Prefs.CodeStyle()
+	cs.Font = a.app.ResolvedCodeFont()
 	effCodeSize := cs.FontSize
-	if a.prefs.CodeFontSize == 0 && p.SkinCodeSize > 0 {
+	if a.app.Prefs.CodeFontSize == 0 && p.SkinCodeSize > 0 {
 		effCodeSize = p.SkinCodeSize
 	}
 	effCodeLH := cs.LineHeight
-	if a.prefs.CodeLineHeight == 0 && p.SkinCodeLineHeight > 0 {
+	if a.app.Prefs.CodeLineHeight == 0 && p.SkinCodeLineHeight > 0 {
 		effCodeLH = p.SkinCodeLineHeight
 	}
 	effCodeTrack := cs.LetterSpacingEm
-	if a.prefs.CodeLetterSpacing == 0 && p.SkinCodeTrackingEm != 0 {
+	if a.app.Prefs.CodeLetterSpacing == 0 && p.SkinCodeTrackingEm != 0 {
 		effCodeTrack = p.SkinCodeTrackingEm
 	}
 	prof := a.resolvedMarkdownProfile()
@@ -246,10 +241,10 @@ func (a *view) baseMarkdownTheme(p theme.Palette) *markdown.Theme {
 	}
 	key := state.MdThemeKey{
 		Palette:         p,
-		UiFont:          a.prefs.UiFontStackFor(p.DarkMix >= 0.5),
+		UiFont:          a.app.Prefs.UiFontStackFor(p.DarkMix >= 0.5),
 		CodeFont:        cs.Font,
-		FontSize:        a.prefs.FontSizeValue(),
-		CodeFontSize:    float32(a.prefs.CodeFontSize),
+		FontSize:        a.app.Prefs.FontSizeValue(),
+		CodeFontSize:    float32(a.app.Prefs.CodeFontSize),
 		CodeLineHeight:  effCodeLH,
 		CodeLightTheme:  cs.LightThemeID,
 		CodeDarkTheme:   cs.DarkThemeID,
@@ -258,38 +253,38 @@ func (a *view) baseMarkdownTheme(p theme.Palette) *markdown.Theme {
 		LetterSpacingEm: effCodeTrack,
 		MarkdownProfile: prof,
 	}
-	if a.composer.BaseMDTheme == nil || a.composer.MdThemeKey != key {
-		a.composer.BaseMDTheme = plumeMarkdownTheme(
+	if a.app.Composer.BaseMDTheme == nil || a.app.Composer.MdThemeKey != key {
+		a.app.Composer.BaseMDTheme = plumeMarkdownTheme(
 			p,
 			key.UiFont, key.CodeFont,
 			key.FontSize, effCodeSize, effCodeLH,
 			key.CodeLightTheme, key.CodeDarkTheme,
 			inlineSpec, prof,
 		)
-		a.composer.MdThemeKey = key
-		a.composer.MdTheme = nil
-		a.composer.BubbleMDTheme = nil
-		a.composer.ThinkingMDTheme = nil
-		a.composer.DocumentMDTheme = nil
+		a.app.Composer.MdThemeKey = key
+		a.app.Composer.MdTheme = nil
+		a.app.Composer.BubbleMDTheme = nil
+		a.app.Composer.ThinkingMDTheme = nil
+		a.app.Composer.DocumentMDTheme = nil
 	}
-	return a.composer.BaseMDTheme
+	return a.app.Composer.BaseMDTheme
 }
 
 // replyMarkdownTheme 完整遵循当前阅读排版 Profile，供助手回复正文使用。
 func (a *view) replyMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.baseMarkdownTheme(p)
-	if a.composer.MdTheme != nil {
-		return a.composer.MdTheme
+	if a.app.Composer.MdTheme != nil {
+		return a.app.Composer.MdTheme
 	}
-	key := a.composer.MdThemeKey
+	key := a.app.Composer.MdThemeKey
 	p = key.Palette
 	prof := key.MarkdownProfile
 	th := *base
 	th.Strong = p.Ink
 	th.StrongWeight = int(theme.WeightSemibold)
 	// 默认遵循阅读排版的行内字号比例；若用户显式指定了绝对代码字号则按比例换算。
-	if a.prefs.CodeFontSize > 0 {
-		th.CodeSize = a.prefs.CodeFontSizeValue() / th.FontSize
+	if a.app.Prefs.CodeFontSize > 0 {
+		th.CodeSize = a.app.Prefs.CodeFontSizeValue() / th.FontSize
 	} else {
 		th.CodeSize = prof.InlineSize
 	}
@@ -297,34 +292,34 @@ func (a *view) replyMarkdownTheme(p theme.Palette) *markdown.Theme {
 		th.Headings[i].Weight = th.StrongWeight
 		th.Headings[i].LineHeight = 1.4
 	}
-	a.composer.MdTheme = &th
+	a.app.Composer.MdTheme = &th
 	return &th
 }
 
 // bubbleMarkdownTheme 继承气泡字号、紧行高与满墨色，同时统一复用当前阅读排版的行内代码与代码块风格。
 func (a *view) bubbleMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.baseMarkdownTheme(p)
-	if a.composer.BubbleMDTheme != nil {
-		return a.composer.BubbleMDTheme
+	if a.app.Composer.BubbleMDTheme != nil {
+		return a.app.Composer.BubbleMDTheme
 	}
 	th := *base
-	th.FontSize = a.prefs.FontSizeValue()
+	th.FontSize = a.app.Prefs.FontSizeValue()
 	th.LineHeight = 24.0 / 14.0
 	th.LetterSpacing = 0
 	th.Text = p.Ink
 	th.Strong = p.Ink
-	a.composer.BubbleMDTheme = &th
-	return a.composer.BubbleMDTheme
+	a.app.Composer.BubbleMDTheme = &th
+	return a.app.Composer.BubbleMDTheme
 }
 
 // thinkingMarkdownTheme 保持思考区轻柔字色与紧致行高，同时统一复用行内代码底色保护与排版契约。
 func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.baseMarkdownTheme(p)
-	if a.composer.ThinkingMDTheme != nil {
-		return a.composer.ThinkingMDTheme
+	if a.app.Composer.ThinkingMDTheme != nil {
+		return a.app.Composer.ThinkingMDTheme
 	}
 	th := *base
-	th.FontSize = a.prefs.FontSizeValue()
+	th.FontSize = a.app.Prefs.FontSizeValue()
 	th.LineHeight = 1.5
 	th.Text = p.InkFaint
 	th.Muted = p.InkFaint
@@ -333,17 +328,17 @@ func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	for i := range th.Headings {
 		th.Headings[i].Color = p.InkMuted
 	}
-	a.composer.ThinkingMDTheme = &th
-	return a.composer.ThinkingMDTheme
+	a.app.Composer.ThinkingMDTheme = &th
+	return a.app.Composer.ThinkingMDTheme
 }
 
 // documentMarkdownTheme 供计划面板与计划卡正文使用，继承行内代码、代码块与核心阅读排版风格。
 func (a *view) documentMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.baseMarkdownTheme(p)
-	if a.composer.DocumentMDTheme != nil {
-		return a.composer.DocumentMDTheme
+	if a.app.Composer.DocumentMDTheme != nil {
+		return a.app.Composer.DocumentMDTheme
 	}
-	key := a.composer.MdThemeKey
+	key := a.app.Composer.MdThemeKey
 	prof := key.MarkdownProfile
 	th := *base
 	th.Text = p.Shell.Mix(p.Ink, 0.90)
@@ -356,8 +351,8 @@ func (a *view) documentMarkdownTheme(p theme.Palette) *markdown.Theme {
 	for i := range th.Headings {
 		th.Headings[i].LineHeight = 1.32
 	}
-	a.composer.DocumentMDTheme = &th
-	return a.composer.DocumentMDTheme
+	a.app.Composer.DocumentMDTheme = &th
+	return a.app.Composer.DocumentMDTheme
 }
 
 // buildDocumentMarkdown 以静态文档模式（无流式逐字揭示）渲染完整 Markdown 内容，供窄屏计划审批卡正文等处复用。
@@ -373,9 +368,7 @@ func (a *view) buildDocumentMarkdown(key, text, docDir string) {
 	}
 	if theme.IsBound() || markdownstyle.IsBound() {
 		opts.Theme = func() *markdown.Theme {
-			if a.signals != nil {
-				_ = a.signals.Watch(kit.DomainSettings)
-			}
+			_ = a.app.Signals.Watch(kit.DomainSettings)
 			_ = a.watchMarkdownProfile()
 			return a.documentMarkdownTheme(pal.Get())
 		}
@@ -512,7 +505,7 @@ func (a *view) buildDisplayMathBlock(tex string, pal ui.Reader[theme.Palette], k
 	if pal == nil {
 		pal = theme.Reader()
 	}
-	fontSize := a.prefs.FontSizeValue()
+	fontSize := a.app.Prefs.FontSizeValue()
 	if fontSize <= 0 {
 		fontSize = theme.FontTitle
 	}

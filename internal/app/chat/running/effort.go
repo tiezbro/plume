@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	chatmodelmenu "plume/internal/app/chat/modelmenu"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
@@ -26,25 +27,25 @@ const (
 )
 
 func (a *view) thinkingModelAndOptions(cp *state.ChatPane) ([]kit.ThinkingOption, int) {
-	model, ok := a.modelForPane(cp)
+	model, ok := chatmodelmenu.ModelForPane(a.app, a.host.ModelMenu, cp)
 	if !ok {
-		model = a.currentComposerModel()
+		model = a.app.CurrentComposerModel(a.app.ModelIdx)
 	}
 	options := kit.ThinkingOptionsForModel(model.SupportsThinking, model.ThinkingOptions)
-	idx := kit.ThinkingOptionIndex(a.thinkingEffortForPane(cp), options)
+	idx := kit.ThinkingOptionIndex(chatmodelmenu.ThinkingEffortForPane(a.app, a.host.ModelMenu, cp), options)
 	return options, idx
 }
 
 // buildThinkingTriggerFor 为指定 ChatPane 画输入框右侧与模型选择器成对的推理强度按钮。
 func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
 	ui.Show(func() bool {
-		_ = a.signals.Watch(kit.DomainSettings)
-		return a.hasModels()
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		return len(a.app.Models) > 0
 	}, func() {
 		c := ui.Current()
 		pal := theme.Reader()
 		palRed := theme.ReducedOf(pal)
-		readRed := func() bool { return a.reduceMotion() || palRed() }
+		readRed := func() bool { return a.app.ReduceMotion() || palRed() }
 		readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 		hoveredSig := ui.NewSignal(false)
 		type triggerSnap struct {
@@ -52,20 +53,20 @@ func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
 			menuOpen              bool
 		}
 		scopeMemo := ui.NewMemo(func() string {
-			_ = a.signals.Watch(kit.DomainOverlays)
-			_ = a.signals.Watch(kit.DomainComposer)
-			_ = a.signals.Watch(kit.DomainSettings)
-			_ = a.signals.Watch(kit.DomainChat)
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
+			_ = a.app.Signals.Watch(kit.DomainComposer)
+			_ = a.app.Signals.Watch(kit.DomainSettings)
+			_ = a.app.Signals.Watch(kit.DomainChat)
 			return a.paneSessionMotionScope(cp)
 		})
-		win := a.windowForPane(cp)
+		win := a.app.WindowForPane(cp)
 		ps := win.EnsurePane(cp)
 		paneSig := ps.PaneSignals()
 		snapMemo := ui.NewMemo(func() triggerSnap {
-			_ = a.signals.Watch(kit.DomainOverlays)
-			_ = a.signals.Watch(kit.DomainComposer)
-			_ = a.signals.Watch(kit.DomainSettings)
-			_ = a.signals.Watch(kit.DomainChat)
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
+			_ = a.app.Signals.Watch(kit.DomainComposer)
+			_ = a.app.Signals.Watch(kit.DomainSettings)
+			_ = a.app.Signals.Watch(kit.DomainChat)
 			m := readMsgs()
 			options, idx := a.thinkingModelAndOptions(cp)
 			opt := options[idx]
@@ -193,7 +194,7 @@ func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
 // buildThinkingMenuFor 为指定窗口与窗格作用域画点开推理强度按钮后的点阵滑杆弹层。
 func (a *view) buildThinkingMenuFor(win *state.WindowScope, ps *state.PaneScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	if ps == nil && win != nil {
 		ps = win.ActivePaneScope()
@@ -204,10 +205,10 @@ func (a *view) buildThinkingMenuFor(win *state.WindowScope, ps *state.PaneScope)
 	paneSig := ps.PaneSignals()
 	win.WatchOverlaysDomainBridge()
 	overlay.PopoverHost(func() bool {
-		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainSettings)
 		return paneSig.ThinkingOpen.Get()
 	}, overlay.PopoverHostOptions{}, func() {
-		if !a.hasModels() {
+		if len(a.app.Models) == 0 {
 			// 因为此处于构建期，不可写信号触发 OwnedWrites，所以仅归零窗格字段并早退。
 			ps.ThinkingOpen = false
 			return
@@ -215,7 +216,7 @@ func (a *view) buildThinkingMenuFor(win *state.WindowScope, ps *state.PaneScope)
 		c := ui.Current()
 		pal := theme.Reader()
 		palRed := theme.ReducedOf(pal)
-		readRed := func() bool { return a.reduceMotion() || palRed() }
+		readRed := func() bool { return a.app.ReduceMotion() || palRed() }
 		readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 		inkMutedCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })
 		inkFaintCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -243,9 +244,9 @@ func (a *view) buildThinkingMenuFor(win *state.WindowScope, ps *state.PaneScope)
 
 		previewIdxSig := ui.NewSignal(-1)
 		curIdxMemo := ui.NewMemo(func() int {
-			_ = a.signals.Watch(kit.DomainOverlays)
-			_ = a.signals.Watch(kit.DomainSettings)
-			_ = a.signals.Watch(kit.DomainChat)
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
+			_ = a.app.Signals.Watch(kit.DomainSettings)
+			_ = a.app.Signals.Watch(kit.DomainChat)
 			if pIdx := previewIdxSig.Get(); pIdx >= 0 {
 				return min(max(0, pIdx), maxIdx)
 			}
@@ -254,7 +255,7 @@ func (a *view) buildThinkingMenuFor(win *state.WindowScope, ps *state.PaneScope)
 		})
 		helpOpenSig := ui.NewSignal(ps.ThinkingHelpOpen)
 		helpOpenMemo := ui.NewMemo(func() bool {
-			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
 			_ = helpOpenSig.Get()
 			return ps.ThinkingHelpOpen
 		})
@@ -391,7 +392,7 @@ func (a *view) buildEffortDotSlider(
 		if targetPane != nil {
 			return targetPane.SessionID
 		}
-		if ap := a.activePane(); ap != nil {
+		if ap := a.app.ActivePane(); ap != nil {
 			return ap.SessionID
 		}
 		return ""
@@ -427,10 +428,10 @@ func (a *view) buildEffortDotSlider(
 				return
 			}
 			nextEffort := options[nextIdx].Value
-			if a.thinkingEffortForPane(targetPane) != nextEffort {
-				a.chooseThinkingEffortForPane(targetPane, nextEffort)
+			if chatmodelmenu.ThinkingEffortForPane(a.app, a.host.ModelMenu, targetPane) != nextEffort {
+				chatmodelmenu.ChooseThinkingEffortForPane(a.app, a.host.ModelMenu, targetPane, nextEffort)
 			}
-			a.signals.Notify(kit.DomainOverlays, kit.DomainSettings, kit.DomainChat)
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings, kit.DomainChat)
 		},
 	})
 

@@ -4,14 +4,8 @@ package running
 import (
 	"context"
 
-	"github.com/egoist/mygo/ui"
-
 	chatmodelmenu "plume/internal/app/chat/modelmenu"
-	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
-	statewf "plume/internal/app/state/workflow"
-	"plume/internal/core/llm"
 )
 
 // Host 定义欢迎页、思考档位菜单与运行指示行所需的最小跨大域回调契约。
@@ -31,67 +25,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                          *state.Runtime
-	signals                     *kit.UISignals
-	prefs                       *state.Preferences
-	composer                    *state.ComposerUIState
-	chatSplit                   *state.ChatSplitState
-	chatPaneHandle              *ui.Element
-	hostBridge                  *state.HostBridgeState
-	host                        *Host
-	currentID                   func() string
-	hasModels                   func() bool
-	reduceMotion                func() bool
-	activePane                  func() *state.ChatPane
-	activeSessionID             func() string
-	mainWindow                  func() *state.WindowScope
-	windowForPane               func(*state.ChatPane) *state.WindowScope
-	sessionCWD                  func(string) string
-	resolveMessageModel         func(*state.ChatPane, *state.SessionView, ...*state.ChatMessage) (string, string)
-	currentComposerModel        func() state.ComposerModel
-	activeHumanRequestWaiting   func(string) (statewf.HumanRequestKind, string)
-	modelForPane                func(*state.ChatPane) (state.ComposerModel, bool)
-	thinkingEffortForPane       func(*state.ChatPane) llm.ThinkingEffort
-	chooseThinkingEffortForPane func(*state.ChatPane, llm.ThinkingEffort)
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	host := h.orEmpty()
-	if a == nil {
-		return &view{host: host}
-	}
-	return &view{
-		rt:                   a.RT,
-		signals:              &a.Signals,
-		prefs:                &a.Prefs,
-		composer:             &a.Composer,
-		chatSplit:            &a.ChatSplit,
-		chatPaneHandle:       &a.ChatPaneHandle,
-		hostBridge:           &a.Host,
-		host:                 host,
-		currentID:            func() string { return a.CurrentID },
-		hasModels:            func() bool { return len(a.Models) > 0 },
-		reduceMotion:         a.ReduceMotion,
-		activePane:           a.ActivePane,
-		activeSessionID:      a.ActiveSessionID,
-		mainWindow:           a.MainWindow,
-		windowForPane:        a.WindowForPane,
-		sessionCWD:           a.SessionCWD,
-		resolveMessageModel:  a.ResolveMessageModel,
-		currentComposerModel: func() state.ComposerModel { return a.CurrentComposerModel(a.ModelIdx) },
-		activeHumanRequestWaiting: func(sid string) (statewf.HumanRequestKind, string) {
-			return chattools.ActiveHumanRequestWaitingForSession(a, sid)
-		},
-		modelForPane: func(cp *state.ChatPane) (state.ComposerModel, bool) {
-			return chatmodelmenu.ModelForPane(a, host.ModelMenu, cp)
-		},
-		thinkingEffortForPane: func(cp *state.ChatPane) llm.ThinkingEffort {
-			return chatmodelmenu.ThinkingEffortForPane(a, host.ModelMenu, cp)
-		},
-		chooseThinkingEffortForPane: func(cp *state.ChatPane, effort llm.ThinkingEffort) {
-			chatmodelmenu.ChooseThinkingEffortForPane(a, host.ModelMenu, cp, effort)
-		},
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // BuildRunningIndicatorFor 为指定 ChatPane 与会话视图渲染运行状态指示行。
@@ -153,14 +92,11 @@ func (a *view) paneSessionMotionScope(cp *state.ChatPane) string {
 	var sid string
 	if cp != nil {
 		sid = cp.SessionID
-	} else if a != nil && a.activeSessionID != nil {
-		sid = a.activeSessionID()
+	} else {
+		sid = a.app.ActiveSessionID()
 	}
 	if sid != "" {
 		return sid
 	}
-	if a != nil && a.prefs != nil {
-		return "blank:" + a.prefs.SelectedProjectID
-	}
-	return "blank:"
+	return "blank:" + a.app.Prefs.SelectedProjectID
 }
