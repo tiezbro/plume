@@ -26,10 +26,10 @@ import (
 )
 
 func (a *view) fetchMagpieModels() {
-	if !a.gateway.Connected {
+	if !a.app.Gateway.Connected {
 		return
 	}
-	st := &a.settings.SettingsModels
+	st := &a.app.Settings.SettingsModels
 	if st.FetchingProviders == nil {
 		st.FetchingProviders = map[string]bool{}
 	}
@@ -38,36 +38,36 @@ func (a *view) fetchMagpieModels() {
 	}
 	st.FetchingProviders[setproviders.MagpieVirtualProviderID] = true
 	st.FetchError = ""
-	a.signals.Notify(kit.DomainSettings)
+	a.app.Signals.Notify(kit.DomainSettings)
 
-	gwSnap := *a.gateway
-	client := a.providerHTTPClient()
+	gwSnap := a.app.Gateway
+	client := a.app.ProviderHTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	rt := a.rt
+	rt := a.app.RT
 	run := func(async bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		fetched, err := magpie.FetchModels(ctx, gwSnap, client)
 		finish := func() {
-			delete(a.settings.SettingsModels.FetchingProviders, setproviders.MagpieVirtualProviderID)
+			delete(a.app.Settings.SettingsModels.FetchingProviders, setproviders.MagpieVirtualProviderID)
 			if err != nil {
-				if a.settings.SettingsModels.SelectedID == setproviders.MagpieVirtualProviderID {
-					a.settings.SettingsModels.FetchError = err.Error()
+				if a.app.Settings.SettingsModels.SelectedID == setproviders.MagpieVirtualProviderID {
+					a.app.Settings.SettingsModels.FetchError = err.Error()
 				}
-				a.signals.Notify(kit.DomainSettings)
+				a.app.Signals.Notify(kit.DomainSettings)
 				return
 			}
 			if len(fetched) == 0 {
-				a.pushToast(ui.Toast{Title: "未从 Magpie 网关拉取到新模型", Type: "info"})
-				a.signals.Notify(kit.DomainSettings)
+				a.app.PushToast(ui.Toast{Title: "未从 Magpie 网关拉取到新模型", Type: "info"})
+				a.app.Signals.Notify(kit.DomainSettings)
 				return
 			}
 			a.updateMagpieGateway(func(gw *magpie.Gateway) {
 				gw.Models = mergeMagpieFetchedModels(gw.Models, fetched)
 			})
-			a.pushToast(ui.Toast{Title: fmt.Sprintf("已同步 %d 个 Magpie 模型", len(fetched)), Type: "success"})
+			a.app.PushToast(ui.Toast{Title: fmt.Sprintf("已同步 %d 个 Magpie 模型", len(fetched)), Type: "success"})
 		}
 		if async {
 			rt.Dispatch(finish)
@@ -83,10 +83,10 @@ func (a *view) fetchMagpieModels() {
 }
 
 func (a *view) buildMagpieModelsSection(prov llm.ProviderConfig, m locales.Messages) {
-	st := &a.settings.SettingsModels
+	st := &a.app.Settings.SettingsModels
 	fetching := st.FetchingProviders[prov.ID]
 	testingProvider := st.TestingProviders[prov.ID]
-	canEdit := a.gateway.Connected
+	canEdit := a.app.Gateway.Connected
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -126,7 +126,7 @@ func (a *view) buildMagpieModelsSection(prov llm.ProviderConfig, m locales.Messa
 									st.SelectedModels[mod.ModelID] = true
 								}
 							}
-							a.signals.Notify(kit.DomainSettings)
+							a.app.Signals.Notify(kit.DomainSettings)
 						},
 					})
 					action.Button(action.ButtonSpec{
@@ -138,7 +138,7 @@ func (a *view) buildMagpieModelsSection(prov llm.ProviderConfig, m locales.Messa
 						Disabled: func() bool { return len(picked) == 0 },
 						OnClick: func() {
 							st.DeleteModelsConf = &state.ModelDeleteConfirmState{ProviderID: prov.ID, ModelIDs: picked}
-							a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+							a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 						},
 					})
 					action.Button(action.ButtonSpec{
@@ -149,11 +149,11 @@ func (a *view) buildMagpieModelsSection(prov llm.ProviderConfig, m locales.Messa
 						OnClick: func() {
 							st.SelectingModels = false
 							st.SelectedModels = nil
-							a.signals.Notify(kit.DomainSettings)
+							a.app.Signals.Notify(kit.DomainSettings)
 						},
 					})
 				} else if canEdit {
-					a.buildFetchModelsButton("magpie-fetch-models", fetching, testingProvider, m, a.fetchMagpieModels)
+					setproviders.BuildFetchModelsButton(a.app, "magpie-fetch-models", fetching, testingProvider, m, a.fetchMagpieModels)
 					action.Button(action.ButtonSpec{
 						Key:   "magpie-add-model",
 						Label: func() string { return m.ProviderModelsAdd() },
@@ -162,7 +162,7 @@ func (a *view) buildMagpieModelsSection(prov llm.ProviderConfig, m locales.Messa
 						Size:  action.SizeSM,
 						OnClick: func() {
 							st.OpenModelModal(prov, nil)
-							a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+							a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 						},
 					})
 					if len(prov.Models) > 1 {
@@ -175,7 +175,7 @@ func (a *view) buildMagpieModelsSection(prov llm.ProviderConfig, m locales.Messa
 							OnClick: func() {
 								st.SelectingModels = true
 								st.SelectedModels = map[string]bool{}
-								a.signals.Notify(kit.DomainSettings)
+								a.app.Signals.Notify(kit.DomainSettings)
 							},
 						})
 					}
@@ -212,11 +212,11 @@ func (a *view) buildMagpieModelsSection(prov llm.ProviderConfig, m locales.Messa
 }
 
 func (a *view) buildMagpieModelRow(prov llm.ProviderConfig, mod llm.ProviderModel, topDivider, canEdit bool, m locales.Messages) {
-	st := &a.settings.SettingsModels
+	st := &a.app.Settings.SettingsModels
 	fullID := prov.ID + "/" + mod.ModelID
-	activeModel, hasActive := a.activeModel()
+	activeModel, hasActive := a.app.ActiveModel()
 	isImage := llm.IsImageModel(mod)
-	isDefault := (isImage && a.effectiveImageModelID() == fullID) || (!isImage && hasActive && activeModel.Id == fullID)
+	isDefault := (isImage && setproviders.EffectiveImageModelID(a.app, a.host.Providers) == fullID) || (!isImage && hasActive && activeModel.Id == fullID)
 	brand := kit.BrandOfModel(mod.ModelID, mod.Name)
 	alias := ""
 	if mod.Name != "" && mod.Name != mod.ModelID {
@@ -273,12 +273,12 @@ func (a *view) buildMagpieModelRow(prov llm.ProviderConfig, mod llm.ProviderMode
 						} else {
 							st.SelectedModels[modSnap.ModelID] = true
 						}
-						a.signals.Notify(kit.DomainSettings)
+						a.app.Signals.Notify(kit.DomainSettings)
 						return
 					}
 					if canEdit {
 						st.OpenModelModal(prov, &modSnap)
-						a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+						a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 					}
 				},
 				Children: func(_ primitive.InteractiveState) {
@@ -333,7 +333,7 @@ func (a *view) buildMagpieModelRow(prov llm.ProviderConfig, mod llm.ProviderMode
 				}
 				if !selecting && canEdit {
 					menuOpenFn := func() bool {
-						_ = a.signals.Watch(kit.DomainOverlays)
+						_ = a.app.Signals.Watch(kit.DomainOverlays)
 						return st.RowMenuProviderID == prov.ID && st.RowMenuModelID == modSnap.ModelID
 					}
 					action.IconButton(action.IconSpec{
@@ -354,7 +354,7 @@ func (a *view) buildMagpieModelRow(prov llm.ProviderConfig, mod llm.ProviderMode
 							} else {
 								st.RowMenuProviderID, st.RowMenuModelID = prov.ID, modSnap.ModelID
 							}
-							a.signals.Notify(kit.DomainOverlays)
+							a.app.Signals.Notify(kit.DomainOverlays)
 						},
 					})
 				}

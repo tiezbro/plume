@@ -7,6 +7,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	setcatalog "plume/internal/app/settings/catalog"
+	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
@@ -25,17 +27,17 @@ type providerAvatarKey struct {
 }
 
 func (a *view) providerModelsSectionSignature(providerID string) uint64 {
-	st := &a.settings.SettingsModels
-	prov := a.findDisplayProvider(providerID)
+	st := &a.app.Settings.SettingsModels
+	prov := setproviders.FindDisplayProvider(a.app, providerID)
 	h := uint64(14695981039346656037)
 	if prov == nil {
 		return h
 	}
 	activeID := ""
-	if active, ok := a.activeModel(); ok {
+	if active, ok := a.app.ActiveModel(); ok {
 		activeID = active.Id
 	}
-	effImg := a.effectiveImageModelID()
+	effImg := setproviders.EffectiveImageModelID(a.app, a.host.Providers)
 	h = kit.FnvMixBool(h, prov.Enabled)
 	h = kit.FnvMixBool(h, prov.ReadOnlyConnection)
 	h = kit.FnvMixBool(h, st.FetchingProviders[prov.ID])
@@ -54,7 +56,7 @@ func (a *view) providerModelsSectionSignature(providerID string) uint64 {
 		h = kit.FnvMixBool(h, mod.SupportsImages)
 		h = kit.FnvMixBool(h, mod.SupportsThinking)
 		h = kit.FnvMixBool(h, mod.SupportsTools)
-		h = kit.FnvMixBool(h, a.isModelStarred(fullID))
+		h = kit.FnvMixBool(h, a.app.IsModelStarred(fullID))
 		h = kit.FnvMixBool(h, st.SelectedModels[mod.ModelID])
 		h = kit.FnvMixBool(h, st.TestingModels[fullID])
 		if res, ok := st.ModelTestResults[fullID]; ok {
@@ -67,7 +69,7 @@ func (a *view) providerModelsSectionSignature(providerID string) uint64 {
 }
 
 func (a *view) buildProviderEditor(providerID string, m locales.Messages) {
-	st := &a.settings.SettingsModels
+	st := &a.app.Settings.SettingsModels
 	scrollSt := kit.EnsureScroll(&st.EditorScroll)
 	winSize := ui.Current().Size()
 
@@ -88,7 +90,7 @@ func (a *view) buildProviderEditor(providerID string, m locales.Messages) {
 		).Children(func() {
 			a.buildProviderHeading(providerID, m)
 			ui.DynamicOn(func() string {
-				_ = a.signals.Watch(kit.DomainSettings)
+				_ = a.app.Signals.Watch(kit.DomainSettings)
 				return st.SaveError
 			}, func(saveErr string) {
 				if saveErr == "" {
@@ -105,21 +107,21 @@ func (a *view) buildProviderEditor(providerID string, m locales.Messages) {
 			ui.Column().Style(
 				s.Width(s.Fill), s.Gap(theme.Space20),
 				s.When(func() bool {
-					_ = a.signals.Watch(kit.DomainSettings)
-					prov := a.findDisplayProvider(providerID)
+					_ = a.app.Signals.Watch(kit.DomainSettings)
+					prov := setproviders.FindDisplayProvider(a.app, providerID)
 					return prov != nil && !prov.Enabled
 				}, s.Opacity(0.62)),
 			).Children(func() {
 				a.buildProviderConnectionCard(providerID, m)
 				ui.DynamicOn(func() uint64 {
-					_ = a.signals.Watch(kit.DomainSettings)
+					_ = a.app.Signals.Watch(kit.DomainSettings)
 					return a.providerModelsSectionSignature(providerID)
 				}, func(uint64) {
-					prov := a.findDisplayProvider(providerID)
+					prov := setproviders.FindDisplayProvider(a.app, providerID)
 					if prov == nil {
 						return
 					}
-					a.buildProviderModelsSection(*prov, m)
+					setcatalog.BuildProviderModelsSection(a.app, a.host.catalogHost(), *prov, m)
 				})
 			})
 		})
@@ -127,27 +129,27 @@ func (a *view) buildProviderEditor(providerID string, m locales.Messages) {
 }
 
 func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
-	st := &a.settings.SettingsModels
+	st := &a.app.Settings.SettingsModels
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	initProv := a.findDisplayProvider(providerID)
+	initProv := setproviders.FindDisplayProvider(a.app, providerID)
 	if initProv == nil {
 		return
 	}
 
 	enabledSig := ui.NewSignal(initProv.Enabled)
 	firstSync := true
-	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.app.Signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
 		if firstSync {
 			firstSync = false
 			return
 		}
-		if cur := a.findDisplayProvider(providerID); cur != nil && enabledSig.Peek() != cur.Enabled {
+		if cur := setproviders.FindDisplayProvider(a.app, providerID); cur != nil && enabledSig.Peek() != cur.Enabled {
 			enabledSig.Set(cur.Enabled)
 		}
 	})
 	renamingMemo := ui.NewMemo(func() bool {
-		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainSettings)
 		return st.Renaming
 	})
 
@@ -155,8 +157,8 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 		s.Width(s.Fill), s.Wrap(true), s.GapX(theme.Space12), s.GapY(theme.Space8), s.Align(s.Center),
 	).Children(func() {
 		ui.DynamicOn(func() providerAvatarKey {
-			_ = a.signals.Watch(kit.DomainSettings)
-			if cur := a.findDisplayProvider(providerID); cur != nil {
+			_ = a.app.Signals.Watch(kit.DomainSettings)
+			if cur := setproviders.FindDisplayProvider(a.app, providerID); cur != nil {
 				return providerAvatarKey{name: cur.Name, enabled: cur.Enabled}
 			}
 			return providerAvatarKey{}
@@ -171,16 +173,16 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 					st.Renaming = false
 					next := strings.TrimSpace(nameSig.Peek())
 					st.DraftName = next
-					cur := a.findDisplayProvider(providerID)
+					cur := setproviders.FindDisplayProvider(a.app, providerID)
 					curName := ""
 					if cur != nil {
 						curName = cur.Name
 					}
 					if next != "" && next != curName {
-						a.updateProvider(providerID, func(cfg *llm.ProviderConfig) { cfg.Name = next })
+						setproviders.UpdateProvider(a.app, a.host.Providers, providerID, func(cfg *llm.ProviderConfig) { cfg.Name = next })
 					} else {
 						st.DraftName = curName
-						a.signals.Notify(kit.DomainSettings)
+						a.app.Signals.Notify(kit.DomainSettings)
 					}
 				}
 				ti := ui.TextInputBase(nameSig).
@@ -189,10 +191,10 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Mods == 0 && k.Key == ui.KeyEscape {
 							st.Renaming = false
-							if cur := a.findDisplayProvider(providerID); cur != nil {
+							if cur := setproviders.FindDisplayProvider(a.app, providerID); cur != nil {
 								st.DraftName = cur.Name
 							}
-							a.signals.Notify(kit.DomainSettings)
+							a.app.Signals.Notify(kit.DomainSettings)
 							return true
 						}
 						return false
@@ -217,16 +219,16 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 							s.Shrink(1), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip),
 						},
 						OnClick: func() {
-							if cur := a.findDisplayProvider(providerID); cur != nil {
+							if cur := setproviders.FindDisplayProvider(a.app, providerID); cur != nil {
 								st.DraftName = cur.Name
 							}
 							st.Renaming = true
-							a.signals.Notify(kit.DomainSettings)
+							a.app.Signals.Notify(kit.DomainSettings)
 						},
 						Children: func(_ primitive.InteractiveState) {
 							ui.Text(func() string {
-								_ = a.signals.Watch(kit.DomainSettings)
-								if cur := a.findDisplayProvider(providerID); cur != nil {
+								_ = a.app.Signals.Watch(kit.DomainSettings)
+								if cur := setproviders.FindDisplayProvider(a.app, providerID); cur != nil {
 									return cur.Name
 								}
 								return ""
@@ -238,7 +240,7 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 		})
 
 		kit.SettingsSwitch("provider-enable-"+providerID, m.ProviderEnable(), enabledSig, func(on bool) {
-			a.updateProvider(providerID, func(cfg *llm.ProviderConfig) { cfg.Enabled = on })
+			setproviders.UpdateProvider(a.app, a.host.Providers, providerID, func(cfg *llm.ProviderConfig) { cfg.Enabled = on })
 		})
 
 		ui.Row().Style(s.NoShrink(true), s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
@@ -250,11 +252,11 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 				IconSize: 14,
 				Tone:     action.IconToneGhost,
 				OnClick: func() {
-					if cur := a.findDisplayProvider(providerID); cur != nil {
+					if cur := setproviders.FindDisplayProvider(a.app, providerID); cur != nil {
 						st.DraftName = cur.Name
 					}
 					st.Renaming = true
-					a.signals.Notify(kit.DomainSettings)
+					a.app.Signals.Notify(kit.DomainSettings)
 				},
 			})
 			action.IconButton(action.IconSpec{
@@ -265,11 +267,11 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 				IconSize: 14,
 				Tone:     action.IconToneDangerHover,
 				Disabled: func() bool {
-					_ = a.signals.Watch(kit.DomainSettings)
-					return a.managedProviderBusy(providerID)
+					_ = a.app.Signals.Watch(kit.DomainSettings)
+					return setproviders.ManagedProviderBusy(a.app, providerID)
 				},
 				OnClick: func() {
-					cur := a.findDisplayProvider(providerID)
+					cur := setproviders.FindDisplayProvider(a.app, providerID)
 					if cur == nil {
 						return
 					}
@@ -278,7 +280,7 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 						ProviderName: cur.Name,
 						ModelCount:   len(cur.Models),
 					}
-					a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 				},
 			})
 		})

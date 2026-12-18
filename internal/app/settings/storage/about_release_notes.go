@@ -295,8 +295,8 @@ func aboutNotesMarkdownTheme(p theme.Palette) *markdown.Theme {
 func (a *view) buildAboutNotesMarkdown(key, body string) {
 	r := theme.Reader()
 	var onLink func(string)
-	if a.appHost != nil && a.appHost.OpenURL != nil {
-		openURL := a.appHost.OpenURL
+	if a.app.Host.OpenURL != nil {
+		openURL := a.app.Host.OpenURL
 		onLink = func(raw string) { _ = openURL(raw, "", true) }
 	}
 	opts := &markdown.Options{

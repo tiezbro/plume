@@ -11,7 +11,6 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
-	coreappearance "plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/molecules/form"
@@ -46,25 +45,25 @@ func (a *view) effectiveDarkMode() bool {
 }
 
 func (a *view) resetCodeAppearanceDefaults() {
-	a.prefs.CodeLightTheme = ""
-	a.prefs.CodeDarkTheme = ""
-	a.prefs.CodeFont = ""
-	a.prefs.CodeFontSize = 0
-	a.prefs.CodeLineHeight = 0
-	a.prefs.CodeLetterSpacing = 0
-	a.prefs.InlineCodeBorder = nil
-	a.prefs.InlineCodeMode = ""
-	a.prefs.InlineCodeLightBg = ""
-	a.prefs.InlineCodeLightFg = ""
-	a.prefs.InlineCodeDarkBg = ""
-	a.prefs.InlineCodeDarkFg = ""
-	a.settings.AppearanceFonts.CodeCustomOpen = false
-	a.settings.AppearanceFonts.CodeFontEditing = false
-	a.settings.AppearanceFonts.CodeFontDraft = ""
+	a.app.Prefs.CodeLightTheme = ""
+	a.app.Prefs.CodeDarkTheme = ""
+	a.app.Prefs.CodeFont = ""
+	a.app.Prefs.CodeFontSize = 0
+	a.app.Prefs.CodeLineHeight = 0
+	a.app.Prefs.CodeLetterSpacing = 0
+	a.app.Prefs.InlineCodeBorder = nil
+	a.app.Prefs.InlineCodeMode = ""
+	a.app.Prefs.InlineCodeLightBg = ""
+	a.app.Prefs.InlineCodeLightFg = ""
+	a.app.Prefs.InlineCodeDarkBg = ""
+	a.app.Prefs.InlineCodeDarkFg = ""
+	a.app.Settings.AppearanceFonts.CodeCustomOpen = false
+	a.app.Settings.AppearanceFonts.CodeFontEditing = false
+	a.app.Settings.AppearanceFonts.CodeFontDraft = ""
 }
 
 func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[bool]) {
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 	table.SectionBlockWithAction(m.SettingsCodeAppearanceGroup(), func() {
 		action.Button(action.ButtonSpec{
 			Key:      "reset-code-appearance",
@@ -76,7 +75,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 			OnClick: func() {
 				a.resetCodeAppearanceDefaults()
 				a.saveAndNotify(kit.DomainSettings)
-				a.pushToast(ui.Toast{Title: m.SettingsCodeResetToast(), Type: "success"})
+				a.app.PushToast(ui.Toast{Title: m.SettingsCodeResetToast(), Type: "success"})
 			},
 		})
 	}, func() {
@@ -90,11 +89,11 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				Width: 186,
 			})
 			sel.Menu(func(menu *ui.Menu) {
-				cur := codetheme.FindLight(a.prefs.CodeLightThemeID())
+				cur := codetheme.FindLight(a.app.Prefs.CodeLightThemeID())
 				for _, spec := range codetheme.LightThemes {
 					item := spec
 					menu.Item(codetheme.Label(m, item)).Checked(item.ID == cur.ID).OnClick(func() {
-						a.prefs.CodeLightTheme = item.ID
+						a.app.Prefs.CodeLightTheme = item.ID
 						a.saveAndNotify(kit.DomainSettings)
 					})
 				}
@@ -111,11 +110,11 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				Width: 186,
 			})
 			sel.Menu(func(menu *ui.Menu) {
-				cur := codetheme.FindDark(a.prefs.CodeDarkThemeID())
+				cur := codetheme.FindDark(a.app.Prefs.CodeDarkThemeID())
 				for _, spec := range codetheme.DarkThemes {
 					item := spec
 					menu.Item(codetheme.Label(m, item)).Checked(item.ID == cur.ID).OnClick(func() {
-						a.prefs.CodeDarkTheme = item.ID
+						a.app.Prefs.CodeDarkTheme = item.ID
 						a.saveAndNotify(kit.DomainSettings)
 					})
 				}
@@ -144,7 +143,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 		a.buildCodeFontRows(m)
 
 		kit.SettingsRow(m.SettingsCodeFontSizeTitle(), m.SettingsCodeFontSizeDetail(), func() {
-			codeSizeSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.prefs.CodeFontSizeValue()) })
+			codeSizeSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.app.Prefs.CodeFontSizeValue()) })
 			form.NumberField(form.NumberFieldSpec{
 				Key:   "set-codefontsize",
 				Label: m.SettingsCodeFontSizeTitle(),
@@ -154,7 +153,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				Step:  1,
 				Unit:  "px",
 				OnChange: func(v float64) {
-					a.prefs.CodeFontSize = int(math.Round(v))
+					a.app.Prefs.CodeFontSize = int(math.Round(v))
 					a.saveAndNotify(kit.DomainSettings)
 				},
 			})
@@ -162,7 +161,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 
 		kit.SettingsRow(m.SettingsCodeLineHeightTitle(), m.SettingsCodeLineHeightDetail(), func() {
 			lhPresetSig := watchFineSignal(ss.CodeStyle, func() int {
-				curLH := a.prefs.CodeLineHeightValue()
+				curLH := a.app.Prefs.CodeLineHeightValue()
 				for i, v := range codeLineHeightPresetVals {
 					if math.Abs(float64(curLH-v)) < 0.005 {
 						return i
@@ -170,7 +169,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				}
 				return -1
 			})
-			lhNumSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.prefs.CodeLineHeightValue()) })
+			lhNumSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.app.Prefs.CodeLineHeightValue()) })
 			labels := []string{
 				m.SettingsCodeLineHeightCompact(),
 				m.SettingsCodeLineHeightStandard(),
@@ -180,7 +179,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 				anim.PlumeSegmented("set-code-lh-preset", lhPresetSig, labels, false, func(idx int) {
 					if idx >= 0 && idx < len(codeLineHeightPresetVals) {
-						a.prefs.CodeLineHeight = codeLineHeightPresetVals[idx]
+						a.app.Prefs.CodeLineHeight = codeLineHeightPresetVals[idx]
 						a.saveAndNotify(kit.DomainSettings)
 					}
 				})
@@ -193,7 +192,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 					Step:  0.05,
 					Width: 74,
 					OnChange: func(v float64) {
-						a.prefs.CodeLineHeight = float32(v)
+						a.app.Prefs.CodeLineHeight = float32(v)
 						a.saveAndNotify(kit.DomainSettings)
 					},
 				})
@@ -201,7 +200,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 		})
 
 		kit.SettingsRow(m.SettingsCodeLetterSpacingTitle(), m.SettingsCodeLetterSpacingDetail(), func() {
-			lsSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.prefs.CodeLetterSpacingValue()) })
+			lsSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.app.Prefs.CodeLetterSpacingValue()) })
 			form.NumberField(form.NumberFieldSpec{
 				Key:   "set-code-letter-spacing",
 				Label: m.SettingsCodeLetterSpacingTitle(),
@@ -212,7 +211,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				Unit:  "em",
 				Width: 96,
 				OnChange: func(v float64) {
-					a.prefs.CodeLetterSpacing = float32(math.Round(v*100) / 100)
+					a.app.Prefs.CodeLetterSpacing = float32(math.Round(v*100) / 100)
 					a.saveAndNotify(kit.DomainSettings)
 				},
 			})
@@ -221,17 +220,13 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 }
 
 func (a *view) buildReadingEntryRow(m locales.Messages) {
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 	r := theme.Reader()
 	kit.SettingsRowIcon(icons.BookOpen, m.SettingsAppearanceReadingEntryTitle(), m.SettingsAppearanceReadingEntryDetail(), func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text(func() string {
 				snap := ss.MarkdownStyle.Get()
-				var sv coreappearance.View
-				if a.appearanceView != nil {
-					sv = a.appearanceView()
-				}
-				_, meta := prefs.ResolveMarkdownStyleSnapshot(snap, sv)
+				_, meta := prefs.ResolveMarkdownStyleSnapshot(snap, a.app.Appearance.View)
 				if meta.EffectiveSource == prefs.MarkdownCustom {
 					return m.SettingsReadingPresetCustom()
 				}
@@ -253,9 +248,7 @@ func (a *view) buildReadingEntryRow(m locales.Messages) {
 				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
 			)
 			kit.SettingsButton("appearance-open-reading", m.SettingsAppearanceReadingEntryAction(), func() {
-				if a.openSettings != nil {
-					a.openSettings(state.SecReading)
-				}
+				a.app.OpenSettings(state.SecReading)
 			})
 		})
 	})

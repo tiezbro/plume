@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
@@ -23,12 +24,12 @@ func (a *view) buildProviderModelRow(
 	topDivider, managed bool,
 	m locales.Messages,
 ) {
-	st := a.models
+	st := &a.app.Settings.SettingsModels
 	fullID := prov.ID + "/" + mod.ModelID
-	activeModel, hasActive := a.activeModel()
+	activeModel, hasActive := a.app.ActiveModel()
 	isImage := llm.IsImageModel(mod)
-	isDefault := (isImage && a.imageModelID() == fullID) || (!isImage && hasActive && activeModel.Id == fullID)
-	isStarred := a.isStarred(fullID)
+	isDefault := (isImage && setproviders.EffectiveImageModelID(a.app, a.host.Providers) == fullID) || (!isImage && hasActive && activeModel.Id == fullID)
+	isStarred := a.app.IsModelStarred(fullID)
 	brand := kit.BrandOfModel(mod.ModelID, mod.Name)
 	alias := ""
 	if mod.Name != "" && mod.Name != mod.ModelID {
@@ -94,18 +95,22 @@ func (a *view) buildProviderModelRow(
 						} else {
 							st.SelectedModels[modSnap.ModelID] = true
 						}
-						a.signals.Notify(kit.DomainSettings)
+						a.app.Signals.Notify(kit.DomainSettings)
 						return
 					}
 					if managed {
 						if !prov.Enabled {
 							return
 						}
-						a.setDefault(fullID, isImage)
+						if isImage {
+							setproviders.SetImageModelID(a.app, fullID)
+						} else {
+							setproviders.SetDefaultModelID(a.app, a.host.Providers, fullID)
+						}
 						return
 					}
 					st.OpenModelModal(prov, &modSnap)
-					a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 				},
 				Children: func(_ primitive.InteractiveState) {
 					if selecting {
@@ -250,7 +255,7 @@ func (a *view) buildProviderModelRowActions(
 	isImage, isStarred, testing, managed bool,
 	m locales.Messages,
 ) {
-	st := a.models
+	st := &a.app.Settings.SettingsModels
 	if managed {
 		starTip, starIc, starTone := m.ModelMenuFavoriteTooltip(), icons.Star, action.IconToneGhost
 		if isStarred {
@@ -266,18 +271,18 @@ func (a *view) buildProviderModelRowActions(
 			Tone:     starTone,
 			Active:   func() bool { return isStarred },
 			OnClick: func() {
-				if a.toggleStar != nil {
-					a.toggleStar(fullID)
+				if a.host.ToggleModelStar != nil {
+					a.host.ToggleModelStar(fullID)
 				}
-				a.signals.Notify(kit.DomainSettings)
+				a.app.Signals.Notify(kit.DomainSettings)
 			},
 		})
 		return
 	}
 	ui.Row().Style(s.NoShrink(true), s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
-		a.buildTestButton(rowKey+"-test", prov.ID, mod.ModelID, isImage, testing, m)
+		setproviders.BuildModelTestButton(a.app, a.host.Providers, rowKey+"-test", prov.ID, mod.ModelID, isImage, testing, m)
 		menuOpenFn := func() bool {
-			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
 			return st.RowMenuProviderID == prov.ID && st.RowMenuModelID == mod.ModelID
 		}
 		action.IconButton(action.IconSpec{
@@ -300,7 +305,7 @@ func (a *view) buildProviderModelRowActions(
 					st.RowMenuProviderID = prov.ID
 					st.RowMenuModelID = mod.ModelID
 				}
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 			},
 		})
 	})

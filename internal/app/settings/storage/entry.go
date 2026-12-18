@@ -5,8 +5,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
-	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 )
 
@@ -37,40 +35,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt              *state.Runtime
-	signals         *kit.UISignals
-	prefs           *state.Preferences
-	settings        *state.SettingsUIState
-	appHost         *state.HostBridgeState
-	dataDir         string
-	sessions        func() []session.Summary
-	viewByID        func(string) *state.SessionView
-	mainWindow      func() *state.WindowScope
-	savePreferences func()
-	pushToast       func(ui.Toast)
-	host            *Host
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	return &view{
-		rt:       a.RT,
-		signals:  &a.Signals,
-		prefs:    &a.Prefs,
-		settings: &a.Settings,
-		appHost:  &a.Host,
-		dataDir:  a.DataDir,
-		sessions: func() []session.Summary { return a.Sessions },
-		viewByID: func(id string) *state.SessionView {
-			if a.Views == nil {
-				return nil
-			}
-			return a.Views[id]
-		},
-		mainWindow:      a.MainWindow,
-		savePreferences: a.SavePreferences,
-		pushToast:       a.PushToast,
-		host:            h.orEmpty(),
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // BuildAboutPage 渲染「设置 › 关于」页面。

@@ -25,61 +25,58 @@ func (a *view) deactivateReadingSettings() {
 
 func (a *view) readingHost() readingview.Host {
 	notify := func() {
-		a.savePreferences()
-		a.syncSettingsSignals()
-		a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+		a.app.SavePreferences()
+		a.app.SyncSettingsSignals()
+		a.app.Signals.Notify(kit.DomainSettings, kit.DomainTheme)
 		if a.host != nil && a.host.NotifyPopoutWindows != nil {
 			a.host.NotifyPopoutWindows()
 		}
 	}
 	return readingview.Host{
 		ReadPref: func() prefs.MarkdownStylePref {
-			return a.prefs.ResolvedMarkdownStyle()
+			return a.app.Prefs.ResolvedMarkdownStyle()
 		},
 		SavePref: func(pref prefs.MarkdownStylePref) {
-			a.prefs.SetMarkdownStyle(pref)
+			a.app.Prefs.SetMarkdownStyle(pref)
 			notify()
 		},
 		ResetPref: func() {
-			a.prefs.ResetMarkdownStyle()
+			a.app.Prefs.ResetMarkdownStyle()
 			notify()
 		},
 		ReadInlineSpec: func() codetheme.InlineSpec {
-			return a.prefs.InlineCodeSpec()
+			return a.app.Prefs.InlineCodeSpec()
 		},
 		SaveInlineColors: func(lightBg, lightFg, darkBg, darkFg string) {
-			a.prefs.InlineCodeLightBg = lightBg
-			a.prefs.InlineCodeLightFg = lightFg
-			a.prefs.InlineCodeDarkBg = darkBg
-			a.prefs.InlineCodeDarkFg = darkFg
+			a.app.Prefs.InlineCodeLightBg = lightBg
+			a.app.Prefs.InlineCodeLightFg = lightFg
+			a.app.Prefs.InlineCodeDarkBg = darkBg
+			a.app.Prefs.InlineCodeDarkFg = darkFg
 			notify()
 		},
 		ReadCodeStyle: func() prefs.CodeStyle {
-			return a.prefs.CodeStyle()
+			return a.app.Prefs.CodeStyle()
 		},
 		ReadBodyFontSize: func() float32 {
-			return a.prefs.FontSizeValue()
+			return a.app.Prefs.FontSizeValue()
 		},
 		ReadUIFont: func(dark bool) string {
-			return a.prefs.UiFontStackFor(dark)
+			return a.app.Prefs.UiFontStackFor(dark)
 		},
 		ReadSkinView: func() coreappearance.View {
-			if a.appearanceView != nil {
-				return a.appearanceView()
-			}
-			return coreappearance.View{}
+			return a.app.Appearance.View
 		},
 		InitialDark: func() bool {
 			return theme.Peek().Dark
 		},
 		SetDraft: func(draft prefs.MarkdownStyleDraftSnap) {
-			if ss := a.settingsSignals(); ss != nil && ss.MarkdownStyleDraft != nil {
+			if ss := a.app.SettingsSignals(); ss != nil && ss.MarkdownStyleDraft != nil {
 				if ss.MarkdownStyleDraft.Peek() != draft {
 					ss.MarkdownStyleDraft.Set(draft)
 				}
 			}
 		},
-		PushToast: a.pushToast,
+		PushToast: a.app.PushToast,
 	}
 }
 
@@ -89,9 +86,9 @@ func (a *view) buildReadingSettingsPage(m locales.Messages) {
 	first := true
 	ui.Watch(func() [3]uint64 {
 		return [3]uint64{
-			a.signals.Watch(kit.DomainSettings),
-			a.signals.Watch(kit.DomainTheme),
-			a.signals.Watch(kit.DomainPlugins),
+			a.app.Signals.Watch(kit.DomainSettings),
+			a.app.Signals.Watch(kit.DomainTheme),
+			a.app.Signals.Watch(kit.DomainPlugins),
 		}
 	}, func(_, _ [3]uint64) {
 		if first {

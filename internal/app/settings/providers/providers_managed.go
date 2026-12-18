@@ -15,10 +15,7 @@ import (
 )
 
 func (a *view) findPluginProvider(id string) (llm.ProviderConfig, bool) {
-	if a.pluginProviders == nil {
-		return llm.ProviderConfig{}, false
-	}
-	for _, p := range *a.pluginProviders {
+	for _, p := range a.app.PluginProviders {
 		if p.ID == id {
 			return p, true
 		}
@@ -27,24 +24,24 @@ func (a *view) findPluginProvider(id string) (llm.ProviderConfig, bool) {
 }
 
 func (a *view) managedProviderBusy(id string) bool {
-	if id == "" || a.settings == nil {
+	if id == "" {
 		return false
 	}
-	return a.settings.SettingsModels.ManagedBusy[id]
+	return a.app.Settings.SettingsModels.ManagedBusy[id]
 }
 
 func (a *view) setManagedProviderBusy(id string, busy bool) {
-	if id == "" || a.settings == nil {
+	if id == "" {
 		return
 	}
 	if busy {
-		if a.settings.SettingsModels.ManagedBusy == nil {
-			a.settings.SettingsModels.ManagedBusy = map[string]bool{}
+		if a.app.Settings.SettingsModels.ManagedBusy == nil {
+			a.app.Settings.SettingsModels.ManagedBusy = map[string]bool{}
 		}
-		a.settings.SettingsModels.ManagedBusy[id] = true
+		a.app.Settings.SettingsModels.ManagedBusy[id] = true
 		return
 	}
-	delete(a.settings.SettingsModels.ManagedBusy, id)
+	delete(a.app.Settings.SettingsModels.ManagedBusy, id)
 }
 
 func (a *view) attachManagedTokenSource(cfg *llm.ProviderConfig, managedBy string) {
@@ -55,7 +52,7 @@ func (a *view) attachManagedTokenSource(cfg *llm.ProviderConfig, managedBy strin
 	if mb == "" || mb == "Magpie" {
 		return
 	}
-	reg := a.providerRegistry()
+	reg := a.app.ProviderRegistry
 	if reg == nil {
 		return
 	}
@@ -81,8 +78,8 @@ func (a *view) updateManagedProvider(id string, mutate func(*llm.ProviderConfig)
 	}
 	clean, err := llm.ValidateProvider(cand)
 	if err != nil {
-		a.settings.SettingsModels.SaveError = err.Error()
-		a.signals.Notify(kit.DomainSettings)
+		a.app.Settings.SettingsModels.SaveError = err.Error()
+		a.app.Signals.Notify(kit.DomainSettings)
 		return
 	}
 	a.persistManagedProvider(clean, nil)
@@ -124,19 +121,19 @@ func (a *view) saveManagedProviderModel(providerID string, next llm.ProviderMode
 			oldFull := providerID + "/" + origModelID
 			newFull := providerID + "/" + next.ModelID
 			changedPref := false
-			if a.prefs.Model == oldFull {
-				a.prefs.Model = newFull
+			if a.app.Prefs.Model == oldFull {
+				a.app.Prefs.Model = newFull
 				changedPref = true
 			}
-			if a.prefs.ImageModel == oldFull {
-				a.prefs.ImageModel = newFull
+			if a.app.Prefs.ImageModel == oldFull {
+				a.app.Prefs.ImageModel = newFull
 				changedPref = true
 			}
 			if changedPref {
-				a.savePreferences()
+				a.app.SavePreferences()
 			}
 		}
-		if a.prefs.Model == "" && len(*a.models) > 0 {
+		if a.app.Prefs.Model == "" && len(a.app.Models) > 0 {
 			a.setDefaultModelID(providerID + "/" + next.ModelID)
 		}
 	}
@@ -168,42 +165,42 @@ func (a *view) deleteManagedProviderModels(providerID string, modelIDs []string)
 	cand.Models = kept
 	clean, err := llm.ValidateProvider(cand)
 	if err != nil {
-		a.settings.SettingsModels.SaveError = err.Error()
-		a.signals.Notify(kit.DomainSettings)
+		a.app.Settings.SettingsModels.SaveError = err.Error()
+		a.app.Signals.Notify(kit.DomainSettings)
 		return
 	}
 	_ = a.persistManagedProvider(clean, nil)
 }
 
 func (a *view) persistManagedProvider(clean llm.ProviderConfig, onSuccess func()) error {
-	reg := a.providerRegistry()
+	reg := a.app.ProviderRegistry
 	if reg == nil {
 		return providers.ErrSourceNotFound
 	}
 	id := clean.ID
 	a.setManagedProviderBusy(id, true)
-	a.settings.SettingsModels.SaveError = ""
-	a.signals.Notify(kit.DomainSettings)
+	a.app.Settings.SettingsModels.SaveError = ""
+	a.app.Signals.Notify(kit.DomainSettings)
 
 	applyResult := func(err error) {
 		a.setManagedProviderBusy(id, false)
 		if err != nil {
-			a.settings.SettingsModels.SaveError = err.Error()
-			a.signals.Notify(kit.DomainSettings)
+			a.app.Settings.SettingsModels.SaveError = err.Error()
+			a.app.Signals.Notify(kit.DomainSettings)
 			return
 		}
-		a.settings.SettingsModels.SaveError = ""
+		a.app.Settings.SettingsModels.SaveError = ""
 		a.syncPluginProvidersFromRegistry()
 		if onSuccess != nil {
 			onSuccess()
 		}
 		a.notifyPopoutWindows()
-		a.signals.Notify(kit.DomainSettings)
+		a.app.Signals.Notify(kit.DomainSettings)
 	}
 
 	var update func(func())
-	if a.rt != nil {
-		update = a.rt.DispatchFn()
+	if a.app.RT != nil {
+		update = a.app.RT.DispatchFn()
 	}
 	if update == nil {
 		err := reg.SaveProvider(clean)
@@ -222,24 +219,24 @@ func (a *view) deleteManagedProvider(id string) {
 	if a.managedProviderBusy(id) {
 		return
 	}
-	reg := a.providerRegistry()
+	reg := a.app.ProviderRegistry
 	if reg == nil {
 		return
 	}
 	a.setManagedProviderBusy(id, true)
-	a.settings.SettingsModels.SaveError = ""
-	a.signals.Notify(kit.DomainSettings)
+	a.app.Settings.SettingsModels.SaveError = ""
+	a.app.Signals.Notify(kit.DomainSettings)
 
 	applyResult := func(err error) {
 		a.setManagedProviderBusy(id, false)
 		if err != nil {
-			a.settings.SettingsModels.SaveError = err.Error()
-			a.signals.Notify(kit.DomainSettings)
+			a.app.Settings.SettingsModels.SaveError = err.Error()
+			a.app.Signals.Notify(kit.DomainSettings)
 			return
 		}
 		a.clearProviderTestResult(id)
 		a.syncPluginProvidersFromRegistry()
-		if a.settings.SettingsModels.SelectedID == id {
+		if a.app.Settings.SettingsModels.SelectedID == id {
 			next := ""
 			if all := a.allDisplayProviders(); len(all) > 0 {
 				next = all[0].ID
@@ -247,12 +244,12 @@ func (a *view) deleteManagedProvider(id string) {
 			a.selectSettingsProvider(next)
 		}
 		a.notifyPopoutWindows()
-		a.signals.Notify(kit.DomainSettings)
+		a.app.Signals.Notify(kit.DomainSettings)
 	}
 
 	var update func(func())
-	if a.rt != nil {
-		update = a.rt.DispatchFn()
+	if a.app.RT != nil {
+		update = a.app.RT.DispatchFn()
 	}
 	if update == nil {
 		applyResult(reg.RemoveProvider(id))
@@ -266,7 +263,7 @@ func (a *view) deleteManagedProvider(id string) {
 }
 
 func (a *view) handleManagedTurnFailure(providerID string, fail llm.Failure) {
-	reg := a.providerRegistry()
+	reg := a.app.ProviderRegistry
 	if reg == nil || providerID == "" || providerID == MagpieVirtualProviderID {
 		return
 	}
@@ -276,11 +273,11 @@ func (a *view) handleManagedTurnFailure(providerID string, fail llm.Failure) {
 		}
 		a.syncPluginProvidersFromRegistry()
 		a.notifyPopoutWindows()
-		a.pushToast(ui.Toast{Title: locales.ProviderManagedPausedToast(), Type: "warning"})
+		a.app.PushToast(ui.Toast{Title: locales.ProviderManagedPausedToast(), Type: "warning"})
 	}
 	var update func(func())
-	if a.rt != nil {
-		update = a.rt.DispatchFn()
+	if a.app.RT != nil {
+		update = a.app.RT.DispatchFn()
 	}
 	if update == nil {
 		handled, nErr := reg.NotifyFailure(providerID, fail)

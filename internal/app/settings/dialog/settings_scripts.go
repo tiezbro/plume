@@ -14,33 +14,33 @@ import (
 )
 
 func (a *view) ensureScriptsStore() *corescripts.Store {
-	if a.rt == nil {
-		if strings.TrimSpace(*a.dataDir) != "" {
-			return corescripts.NewStore(*a.dataDir)
+	if a.app.RT == nil {
+		if strings.TrimSpace(a.app.DataDir) != "" {
+			return corescripts.NewStore(a.app.DataDir)
 		}
 		return nil
 	}
-	if a.rt.Ext.Scripts == nil && strings.TrimSpace(*a.dataDir) != "" {
-		a.rt.Ext.Scripts = corescripts.NewStore(*a.dataDir)
+	if a.app.RT.Ext.Scripts == nil && strings.TrimSpace(a.app.DataDir) != "" {
+		a.app.RT.Ext.Scripts = corescripts.NewStore(a.app.DataDir)
 	}
-	return a.rt.Ext.Scripts
+	return a.app.RT.Ext.Scripts
 }
 
 func (a *view) deactivateScriptsSettings() {
-	a.agentRuntime.ScriptsSettings.ResetOverlays()
-	scriptssettings.Notify(&a.agentRuntime.ScriptsSettings)
+	a.app.AgentRuntime.ScriptsSettings.ResetOverlays()
+	scriptssettings.Notify(&a.app.AgentRuntime.ScriptsSettings)
 }
 
 func (a *view) openScriptsSettings(projectID string) {
 	if pid := strings.TrimSpace(projectID); pid != "" {
-		a.agentRuntime.ScriptsSettings.SelectProject(pid)
-	} else if pr := a.projectForSession(a.currentID()); pr != nil {
-		a.agentRuntime.ScriptsSettings.SelectProject(pr.ID)
+		a.app.AgentRuntime.ScriptsSettings.SelectProject(pid)
+	} else if pr := a.app.ProjectForSession(a.app.CurrentID); pr != nil {
+		a.app.AgentRuntime.ScriptsSettings.SelectProject(pr.ID)
 	} else {
-		a.agentRuntime.ScriptsSettings.SelectGlobal()
+		a.app.AgentRuntime.ScriptsSettings.SelectGlobal()
 	}
-	scriptssettings.Notify(&a.agentRuntime.ScriptsSettings)
-	a.openSettings(state.SecScripts)
+	scriptssettings.Notify(&a.app.AgentRuntime.ScriptsSettings)
+	a.app.OpenSettings(state.SecScripts)
 }
 
 func (a *view) openScriptEditor(projectID, scriptID string) {
@@ -55,24 +55,24 @@ func (a *view) openScriptEditor(projectID, scriptID string) {
 	}
 	pid := strings.TrimSpace(projectID)
 	if pid == "" {
-		if pr := a.projectForSession(a.currentID()); pr != nil {
+		if pr := a.app.ProjectForSession(a.app.CurrentID); pr != nil {
 			pid = pr.ID
 		}
 	}
 	list, _ := store.EffectiveForProject(pid)
 	for _, sc := range list {
 		if sc.ID == sid {
-			a.agentRuntime.ScriptsSettings.Editor.OpenEdit(sc)
-			scriptssettings.Notify(&a.agentRuntime.ScriptsSettings)
-			a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			a.app.AgentRuntime.ScriptsSettings.Editor.OpenEdit(sc)
+			scriptssettings.Notify(&a.app.AgentRuntime.ScriptsSettings)
+			a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 			return
 		}
 	}
 }
 
 func (a *view) scriptsSettingsHost() scriptssettings.Host {
-	choices := make([]statediag.ProjectChoice, 0, len(a.projects()))
-	for _, pr := range a.projects() {
+	choices := make([]statediag.ProjectChoice, 0, len(a.app.Projects))
+	for _, pr := range a.app.Projects {
 		choices = append(choices, statediag.ProjectChoice{
 			ID:       pr.ID,
 			Name:     pr.Name,
@@ -82,28 +82,28 @@ func (a *view) scriptsSettingsHost() scriptssettings.Host {
 	return scriptssettings.Host{
 		Store:    a.ensureScriptsStore(),
 		Projects: choices,
-		Reduced:  a.reduceMotion(),
+		Reduced:  a.app.ReduceMotion(),
 		OnChanged: func() {
-			a.signals.Notify(kit.DomainSettings)
+			a.app.Signals.Notify(kit.DomainSettings)
 		},
 	}
 }
 
 func (a *view) buildScriptsSettingsPage() {
-	scriptssettings.BuildPage(&a.agentRuntime.ScriptsSettings, a.scriptsSettingsHost())
+	scriptssettings.BuildPage(&a.app.AgentRuntime.ScriptsSettings, a.scriptsSettingsHost())
 }
 
 func (a *view) buildScriptsSettingsOverlays() {
 	active := ui.NewMemo(func() bool {
-		_ = a.signals.Watch(kit.DomainSettings)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		return a.settings.SettingsOpen && a.settings.SettingsSection == state.SecScripts
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		return a.app.Settings.SettingsOpen && a.app.Settings.SettingsSection == state.SecScripts
 	})
 	ui.DynamicOn(active.Get, func(on bool) {
 		if !on {
 			return
 		}
-		scriptssettings.BuildOverlays(&a.agentRuntime.ScriptsSettings, a.scriptsSettingsHost())
+		scriptssettings.BuildOverlays(&a.app.AgentRuntime.ScriptsSettings, a.scriptsSettingsHost())
 	})
 }
 
@@ -118,11 +118,11 @@ func (a *view) buildSetupStatusBar() {
 		hasOpen    bool
 	}
 	ui.DynamicOn(func() setupBarKey {
-		_ = a.signals.Watch(kit.DomainSettings)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainComposer)
-		bar := &a.agentRuntime.SetupBar
-		if !bar.Active || (bar.SessionID != "" && bar.SessionID != a.currentID()) {
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainComposer)
+		bar := &a.app.AgentRuntime.SetupBar
+		if !bar.Active || (bar.SessionID != "" && bar.SessionID != a.app.CurrentID) {
 			return setupBarKey{}
 		}
 		return setupBarKey{
@@ -137,7 +137,7 @@ func (a *view) buildSetupStatusBar() {
 		if !k.active {
 			return
 		}
-		bar := &a.agentRuntime.SetupBar
+		bar := &a.app.AgentRuntime.SetupBar
 		scriptssettings.BuildSetupStatusBar(bar, scriptssettings.Icons{}, c.Now())
 	})
 }

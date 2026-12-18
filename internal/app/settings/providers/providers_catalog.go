@@ -13,10 +13,10 @@ import (
 
 // startModelCatalogSync 先换上缓存的目录，启动后拉一次、之后每小时一次（对齐 Electron agent.ts）；ctx 取消即停。
 func (a *view) startModelCatalogSync(ctx context.Context) {
-	cacheFile := catalog.CatalogCachePath(*a.dataDir)
+	cacheFile := catalog.CatalogCachePath(a.app.DataDir)
 	catalog.LoadCachedCatalog(cacheFile)
 	client := a.catalogHTTPClient()
-	update := a.rt.Dispatch
+	update := a.app.RT.Dispatch
 	go func() {
 		ticker := time.NewTicker(catalog.CatalogSyncInterval)
 		defer ticker.Stop()
@@ -27,7 +27,7 @@ func (a *view) startModelCatalogSync(ctx context.Context) {
 			}
 			if res.Status == catalog.CatalogUpdated {
 				// 目录换了：设置页的目录状态行与搜索结果要重画。
-				update(func() { a.signals.Notify(kit.DomainSettings) })
+				update(func() { a.app.Signals.Notify(kit.DomainSettings) })
 			}
 			select {
 			case <-ctx.Done():
@@ -40,30 +40,30 @@ func (a *view) startModelCatalogSync(ctx context.Context) {
 
 // updateModelCatalogNow 是设置页的「立即更新」：同一时间只跑一次，结果写在目录状态行上。
 func (a *view) updateModelCatalogNow() {
-	st := &a.settings.SettingsModels
+	st := &a.app.Settings.SettingsModels
 	if st.UpdatingCatalog {
 		return
 	}
 	st.UpdatingCatalog = true
 	st.CatalogResult = nil
-	a.signals.Notify(kit.DomainSettings)
-	cacheFile := catalog.CatalogCachePath(*a.dataDir)
+	a.app.Signals.Notify(kit.DomainSettings)
+	cacheFile := catalog.CatalogCachePath(a.app.DataDir)
 	client := a.catalogHTTPClient()
-	update := a.rt.Dispatch
+	update := a.app.RT.Dispatch
 	go func() {
 		// SyncCatalog 自带 30 秒超时，这个协程一定会结束。
 		res := catalog.SyncCatalog(context.Background(), cacheFile, client)
 		update(func() {
-			a.settings.SettingsModels.UpdatingCatalog = false
-			a.settings.SettingsModels.CatalogResult = &res
-			a.signals.Notify(kit.DomainSettings)
+			a.app.Settings.SettingsModels.UpdatingCatalog = false
+			a.app.Settings.SettingsModels.CatalogResult = &res
+			a.app.Signals.Notify(kit.DomainSettings)
 		})
 	}()
 }
 
 // catalogHTTPClient 复用设置页的出站客户端：测试里注入的替身同时接管供应商请求与目录拉取。
 func (a *view) catalogHTTPClient() *http.Client {
-	if client := a.providerHTTPClient(); client != nil {
+	if client := a.app.ProviderHTTPClient; client != nil {
 		return client
 	}
 	return http.DefaultClient

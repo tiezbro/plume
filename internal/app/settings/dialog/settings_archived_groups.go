@@ -41,19 +41,19 @@ func (a *view) archivedGroupStateReaders(
 	resolveData func(bool) archivedViewData,
 ) (isForced, isExpanded func() bool, labelFn, countFn func() string) {
 	isForced = func() bool {
-		_ = a.signals.Watch(kit.DomainSettings)
-		return strings.TrimSpace(querySig.Get()) != "" || a.settings.ArchivedProjectFilter != "" || a.settings.ArchivedSelectMode
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		return strings.TrimSpace(querySig.Get()) != "" || a.app.Settings.ArchivedProjectFilter != "" || a.app.Settings.ArchivedSelectMode
 	}
 	isExpanded = func() bool {
-		_ = a.signals.Watch(kit.DomainSettings)
-		return isForced() || a.settings.ArchivedExpandedGroups[gKey]
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		return isForced() || a.app.Settings.ArchivedExpandedGroups[gKey]
 	}
 
 	// 因为分组在被筛选或删空移出前可能触发一次末帧绑定读取，所以保留最近一次有效标题与条数避免闪空。
 	var lastLabel string
 	var lastCount int
 	readHeaderMeta := func() (string, int) {
-		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainSettings)
 		for _, g := range resolveData(false).groups {
 			if g.key == gKey {
 				lastLabel = g.label
@@ -92,7 +92,7 @@ func (a *view) buildArchivedGroupSection(
 	}
 
 	sessionsMemo := ui.NewMemoFunc(func() []session.Summary {
-		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainSettings)
 		for _, g := range resolveData(false).groups {
 			if g.key == gKey {
 				return g.sessions
@@ -262,9 +262,9 @@ func (a *view) buildArchivedGroupHeaderRow(spec archivedGroupHeaderSpec, ap arch
 		OnHover:    func(in bool) { hovered.Set(in) },
 		OnClick: func() {
 			if !ui.Untrack(spec.isForced) {
-				next := !a.settings.ArchivedExpandedGroups[gKey]
-				a.settings.ArchivedExpandedGroups[gKey] = next
-				a.signals.Notify(kit.DomainSettings)
+				next := !a.app.Settings.ArchivedExpandedGroups[gKey]
+				a.app.Settings.ArchivedExpandedGroups[gKey] = next
+				a.app.Signals.Notify(kit.DomainSettings)
 				if spec.onAfterToggle != nil {
 					spec.onAfterToggle(next)
 				}
@@ -295,14 +295,14 @@ func (a *view) buildArchivedSessionRow(sess session.Summary, ap archivedPalette,
 	}
 	watchSettingsBool := func(read func() bool) func() bool {
 		return func() bool {
-			_ = a.signals.Watch(kit.DomainSettings)
+			_ = a.app.Signals.Watch(kit.DomainSettings)
 			return read()
 		}
 	}
 	ui.Row().Key("arch-"+sess.ID).Style(
 		s.Width(s.Fill), s.Padding(10, 16, 10, 32), s.Gap(12), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(ap.lineSoft),
 	).Children(func() {
-		ui.Show(watchSettingsBool(func() bool { return a.settings.ArchivedSelectMode }), func() {
+		ui.Show(watchSettingsBool(func() bool { return a.app.Settings.ArchivedSelectMode }), func() {
 			primitive.ClickableBox(primitive.ClickableBoxSpec{
 				Key:     "arch-cb-" + sess.ID,
 				Label:   func() string { return m.SettingsArchivedSelectItemLabel(title) },
@@ -314,7 +314,7 @@ func (a *view) buildArchivedSessionRow(sess session.Summary, ap archivedPalette,
 				Justify: s.Center,
 				OnClick: func() { a.toggleArchivedSelected(sess.ID) },
 				Children: func(_ primitive.InteractiveState) {
-					ui.DynamicOn(watchSettingsBool(func() bool { return a.settings.ArchivedSelected[sess.ID] }), func(checked bool) {
+					ui.DynamicOn(watchSettingsBool(func() bool { return a.app.Settings.ArchivedSelected[sess.ID] }), func(checked bool) {
 						ic, col := icons.Square, ap.inkFaint
 						if checked {
 							ic, col = icons.CheckSquare, ap.accent
@@ -334,11 +334,11 @@ func (a *view) buildArchivedSessionRow(sess session.Summary, ap archivedPalette,
 				s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
 			},
 			OnClick: func() {
-				if a.settings.ArchivedSelectMode {
+				if a.app.Settings.ArchivedSelectMode {
 					a.toggleArchivedSelected(sess.ID)
 					return
 				}
-				a.closeSettings()
+				a.app.CloseSettings()
 				if a.host.OpenSession != nil {
 					a.host.OpenSession(sess.ID)
 				}
@@ -352,25 +352,25 @@ func (a *view) buildArchivedSessionRow(sess session.Summary, ap archivedPalette,
 						ui.Text(title).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(ap.ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 					})
 					ui.Text(func() string {
-						_ = a.signals.Watch(kit.DomainSettings)
+						_ = a.app.Signals.Watch(kit.DomainSettings)
 						return m.SettingsArchivedItemDetail(sess.MessageCount, kit.SessionAgeIfValid(m, sess.UpdatedAt, kit.WallNow(c)))
 					}).Style(s.FontSize(12), s.TextColor(ap.inkFaint), s.SingleLine(true))
 				})
 			},
 		})
-		ui.Show(watchSettingsBool(func() bool { return !a.settings.ArchivedSelectMode }), func() {
+		ui.Show(watchSettingsBool(func() bool { return !a.app.Settings.ArchivedSelectMode }), func() {
 			ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {
 				kit.SettingsButton("arch-restore-"+sess.ID, m.SettingsArchivedRestore(), func() {
 					if a.host.SetSessionArchived != nil {
 						a.host.SetSessionArchived(sess.ID, false)
 					}
-					a.signals.Notify(kit.DomainSettings)
+					a.app.Signals.Notify(kit.DomainSettings)
 				})
 				kit.SettingsDangerButton("arch-del-"+sess.ID, m.SettingsArchivedDelete(), func() {
 					if a.host.OpenSessionDeleteConfirm != nil {
 						a.host.OpenSessionDeleteConfirm(sess)
 					}
-					a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 				})
 			})
 		})

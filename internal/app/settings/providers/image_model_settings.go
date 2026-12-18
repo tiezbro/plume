@@ -33,7 +33,7 @@ func (a *view) projectOverrideImageModel(models []state.ComposerModel) string {
 	if a.host == nil || a.host.EffectiveProjectImageModel == nil {
 		return ""
 	}
-	cwd := a.currentSessionCWD()
+	cwd := a.app.CurrentSessionCWD()
 	if cwd == "" {
 		return ""
 	}
@@ -55,7 +55,7 @@ func (a *view) effectiveImageModelID() string {
 		return id
 	}
 	for _, model := range models {
-		if model.Id == a.prefs.ImageModel {
+		if model.Id == a.app.Prefs.ImageModel {
 			return model.Id
 		}
 	}
@@ -78,7 +78,7 @@ func (a *view) setImageModelID(id string) {
 			return
 		}
 	}
-	a.prefs.ImageModel = id
-	a.savePreferences()
-	a.signals.Notify(kit.DomainSettings, kit.DomainComposer)
+	a.app.Prefs.ImageModel = id
+	a.app.SavePreferences()
+	a.app.Signals.Notify(kit.DomainSettings, kit.DomainComposer)
 }

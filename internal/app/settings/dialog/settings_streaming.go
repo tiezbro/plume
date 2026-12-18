@@ -23,39 +23,33 @@ func (a *view) deactivateStreamingSettings() {
 func (a *view) streamingHost() streamview.Host {
 	return streamview.Host{
 		ReadConfig: func() markdown.StreamTextConfig {
-			return a.prefs.ResolvedStreamText()
+			return a.app.Prefs.ResolvedStreamText()
 		},
 		SaveConfig: func(cfg markdown.StreamTextConfig) {
-			a.prefs.SetStreamText(cfg)
-			a.savePreferences()
-			a.syncSettingsSignals()
-			a.signals.Notify(kit.DomainSettings, kit.DomainChat)
+			a.app.Prefs.SetStreamText(cfg)
+			a.app.SavePreferences()
+			a.app.SyncSettingsSignals()
+			a.app.Signals.Notify(kit.DomainSettings, kit.DomainChat)
 			if a.host != nil && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
 			}
 		},
 		ResetAll: func() {
-			a.prefs.SetStreamText(markdown.DefaultStreamTextConfig())
-			a.savePreferences()
-			a.syncSettingsSignals()
-			a.signals.Notify(kit.DomainSettings, kit.DomainChat)
+			a.app.Prefs.SetStreamText(markdown.DefaultStreamTextConfig())
+			a.app.SavePreferences()
+			a.app.SyncSettingsSignals()
+			a.app.Signals.Notify(kit.DomainSettings, kit.DomainChat)
 			if a.host != nil && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
 			}
 		},
-		ReduceMotion: a.reduceMotion,
-		PushToast:    a.pushToast,
+		ReduceMotion: a.app.ReduceMotion,
+		PushToast:    a.app.PushToast,
 		ActiveModelID: func() string {
-			if a.prefs != nil {
-				return a.prefs.Model
-			}
-			return ""
+			return a.app.Prefs.Model
 		},
 		ActiveModelName: func() string {
-			if a.prefs != nil {
-				return a.prefs.Model
-			}
-			return ""
+			return a.app.Prefs.Model
 		},
 	}
 }
@@ -64,7 +58,7 @@ func (a *view) buildStreamingSettingsPage(m locales.Messages) {
 	st := a.streamingState()
 	host := a.streamingHost()
 	first := true
-	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.app.Signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
 		if first {
 			first = false
 			return

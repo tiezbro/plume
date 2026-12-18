@@ -25,10 +25,8 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
-	coreappearance "plume/internal/core/appearance"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/tokens/theme"
@@ -210,122 +208,12 @@ func (h *Host) readingState() *readingview.State {
 }
 
 type view struct {
-	rt           *state.Runtime
-	signals      *kit.UISignals
-	prefs        *state.Preferences
-	settings     *state.SettingsUIState
-	appHost      *state.HostBridgeState
-	agentRuntime *state.AgentRuntimeState
-	dataDir      *string
-	sidebarOpen  *bool
-
-	currentID         func() string
-	sessions          func() []session.Summary
-	projects          func() []project.Project
-	models            func() []state.ComposerModel
-	mainWindow        func() *state.WindowScope
-	findProject       func(string) (*project.Project, int)
-	projectForSession func(string) *project.Project
-	currentSessionCWD func() string
-	activeModel       func() (state.ComposerModel, bool)
-	modelIndexByID    func(string) int
-
-	settingsSignals                 func() *state.SettingsReactiveSignals
-	syncSettingsSignals             func()
-	watchSettingsDomainBridge       func()
-	reduceMotion                    func() bool
-	watchReduceMotion               func() bool
-	openSettings                    func(state.SettingsSectionID)
-	closeSettings                   func()
-	hasSettingsModelsOverlay        func() bool
-	hasProjectDialog                func() bool
-	retryConfirmationInWindow       func(*state.RetryConfirmState, string) bool
-	savePreferences                 func()
-	setLastChosenThinkingEffort     func(string)
-	pushToast                       func(ui.Toast)
-	openLocalPath                   func(string)
-	syncMemorySettingsSignal        func(string, bool)
-	syncSideChatSettingsSignal      func(string, bool)
-	notifySettingsPluginDetail      func()
-	notifySettingsProjectLayers     func()
-	collapseSplitToActiveSinglePane func()
-	clearAllNativeUIDiagnostics     func()
-	syncKeepAwake                   func()
-	globalProjectSnapshot           func() project.GlobalSnapshot
-	chatWorkspaceRoot               func() string
-	validateChatWorkspaceRoot       func(string) (string, error)
-	appearanceView                  func() coreappearance.View
-
-	buildAppearancePage func(locales.Messages)
-	buildModelsPage     func(locales.Messages)
-	buildStoragePage    func(locales.Messages)
-	buildAboutPage      func(locales.Messages)
-	refreshStorageInfo  func()
-	imageModels         func() []state.ComposerModel
-	setDefaultModelID   func(string)
-	setImageModelID     func(string)
-	host                *Host
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	host := h.orEmpty()
-	return &view{
-		rt:           a.RT,
-		signals:      &a.Signals,
-		prefs:        &a.Prefs,
-		settings:     &a.Settings,
-		appHost:      &a.Host,
-		agentRuntime: &a.AgentRuntime,
-		dataDir:      &a.DataDir,
-		sidebarOpen:  &a.SidebarOpen,
-
-		currentID:         func() string { return a.CurrentID },
-		sessions:          func() []session.Summary { return a.Sessions },
-		projects:          func() []project.Project { return a.Projects },
-		models:            func() []state.ComposerModel { return a.Models },
-		mainWindow:        a.MainWindow,
-		findProject:       a.FindProject,
-		projectForSession: a.ProjectForSession,
-		currentSessionCWD: a.CurrentSessionCWD,
-		activeModel:       a.ActiveModel,
-		modelIndexByID:    a.ModelIndexByID,
-
-		settingsSignals:                 a.SettingsSignals,
-		syncSettingsSignals:             a.SyncSettingsSignals,
-		watchSettingsDomainBridge:       a.WatchSettingsDomainBridge,
-		reduceMotion:                    a.ReduceMotion,
-		watchReduceMotion:               a.WatchReduceMotion,
-		openSettings:                    a.OpenSettings,
-		closeSettings:                   a.CloseSettings,
-		hasSettingsModelsOverlay:        a.HasSettingsModelsOverlay,
-		hasProjectDialog:                a.HasProjectDialog,
-		retryConfirmationInWindow:       a.RetryConfirmationInWindow,
-		savePreferences:                 a.SavePreferences,
-		setLastChosenThinkingEffort:     func(v string) { a.LastChosenThinkingEffort = v },
-		pushToast:                       a.PushToast,
-		openLocalPath:                   a.OpenLocalPath,
-		syncMemorySettingsSignal:        a.SyncMemorySettingsSignal,
-		syncSideChatSettingsSignal:      a.SyncSideChatSettingsSignal,
-		notifySettingsPluginDetail:      a.NotifySettingsPluginDetail,
-		notifySettingsProjectLayers:     a.NotifySettingsProjectLayers,
-		collapseSplitToActiveSinglePane: a.CollapseSplitToActiveSinglePane,
-		clearAllNativeUIDiagnostics:     a.ClearAllNativeUIDiagnostics,
-		syncKeepAwake:                   a.SyncKeepAwake,
-		globalProjectSnapshot:           a.GlobalProjectSnapshot,
-		chatWorkspaceRoot:               a.ChatWorkspaceRoot,
-		validateChatWorkspaceRoot:       a.ValidateChatWorkspaceRoot,
-		appearanceView:                  func() coreappearance.View { return a.Appearance.View },
-
-		buildAppearancePage: func(m locales.Messages) { appearance.BuildAppearancePage(a, host.Appearance, m) },
-		buildModelsPage:     func(m locales.Messages) { models.BuildModelsPage(a, host.Models, m) },
-		buildStoragePage:    func(m locales.Messages) { storage.BuildStoragePage(a, host.Storage, m) },
-		buildAboutPage:      func(m locales.Messages) { storage.BuildAboutPage(a, host.Storage, m) },
-		refreshStorageInfo:  func() { storage.RefreshStorageInfo(a) },
-		imageModels:         func() []state.ComposerModel { return setproviders.ImageModels(a) },
-		setDefaultModelID:   func(id string) { setproviders.SetDefaultModelID(a, host.Providers, id) },
-		setImageModelID:     func(id string) { setproviders.SetImageModelID(a, id) },
-		host:                host,
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // BuildSettingsOverlay 渲染主设置模态浮层壳与当前分组页。
@@ -507,24 +395,24 @@ type archivedViewData struct {
 }
 
 func (a *view) resolveArchivedData(rawQuery string, m locales.Messages) archivedViewData {
-	if a.settings.ArchivedProjectFilter != "" && a.settings.ArchivedProjectFilter != archivedLooseGroupKey {
-		if pr, _ := a.findProject(a.settings.ArchivedProjectFilter); pr == nil {
-			a.settings.ArchivedProjectFilter = ""
+	if a.app.Settings.ArchivedProjectFilter != "" && a.app.Settings.ArchivedProjectFilter != archivedLooseGroupKey {
+		if pr, _ := a.app.FindProject(a.app.Settings.ArchivedProjectFilter); pr == nil {
+			a.app.Settings.ArchivedProjectFilter = ""
 		}
 	}
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
-	allCount, archived := a.archivedSessionsCached(q, a.settings.ArchivedProjectFilter)
+	allCount, archived := a.archivedSessionsCached(q, a.app.Settings.ArchivedProjectFilter)
 	return archivedViewData{
 		query: q, allCount: allCount, archived: archived,
 		groups:        a.buildArchivedGroups(archived, m),
-		forceExpanded: q != "" || a.settings.ArchivedProjectFilter != "" || a.settings.ArchivedSelectMode,
+		forceExpanded: q != "" || a.app.Settings.ArchivedProjectFilter != "" || a.app.Settings.ArchivedSelectMode,
 	}
 }
 
 func (a *view) archivedSelectedIDs(archived []session.Summary) []string {
 	selectedIDs := make([]string, 0)
 	for _, sess := range archived {
-		if a.settings.ArchivedSelected[sess.ID] {
+		if a.app.Settings.ArchivedSelected[sess.ID] {
 			selectedIDs = append(selectedIDs, sess.ID)
 		}
 	}
@@ -533,7 +421,7 @@ func (a *view) archivedSelectedIDs(archived []session.Summary) []string {
 
 func (a *view) anyArchivedGroupCollapsed(groups []archivedProjectGroup) bool {
 	for _, g := range groups {
-		if !a.settings.ArchivedExpandedGroups[g.key] {
+		if !a.app.Settings.ArchivedExpandedGroups[g.key] {
 			return true
 		}
 	}
@@ -541,12 +429,12 @@ func (a *view) anyArchivedGroupCollapsed(groups []archivedProjectGroup) bool {
 }
 
 func (a *view) toggleArchivedSelected(sessionID string) {
-	if a.settings.ArchivedSelected[sessionID] {
-		delete(a.settings.ArchivedSelected, sessionID)
+	if a.app.Settings.ArchivedSelected[sessionID] {
+		delete(a.app.Settings.ArchivedSelected, sessionID)
 	} else {
-		a.settings.ArchivedSelected[sessionID] = true
+		a.app.Settings.ArchivedSelected[sessionID] = true
 	}
-	a.signals.Notify(kit.DomainSettings)
+	a.app.Signals.Notify(kit.DomainSettings)
 }
 
 type archivedPalette struct {
@@ -596,7 +484,7 @@ func isPluginSettingsSection(sec state.SettingsSectionID) bool {
 }
 
 func (a *view) activePluginDetailName(m locales.Messages) string {
-	if a.settings.SettingsSection != state.SecPlugins {
+	if a.app.Settings.SettingsSection != state.SecPlugins {
 		return ""
 	}
 	if selectedID := a.pluginsState().SelectedID(); selectedID != "" {

@@ -4,7 +4,6 @@ package catalog
 import (
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 )
@@ -23,50 +22,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	models           *state.SettingsModelsState
-	signals          *kit.UISignals
-	activeModel      func() (state.ComposerModel, bool)
-	isStarred        func(string) bool
-	toggleStar       func(string)
-	imageModelID     func() string
-	setDefault       func(string, bool)
-	findProvider     func(string) *llm.ProviderConfig
-	applyFetched     func(string, []string, []string)
-	confirmImport    func([]llm.ProviderConfig)
-	buildFetchButton func(string, bool, bool, locales.Messages)
-	buildTestButton  func(string, string, string, bool, bool, locales.Messages)
+	app  *state.App
+	host *Host
 }
 
-func newView(app *state.App, host *Host) *view {
-	host = host.orEmpty()
-	return &view{
-		models:       &app.Settings.SettingsModels,
-		signals:      &app.Signals,
-		activeModel:  app.ActiveModel,
-		isStarred:    app.IsModelStarred,
-		toggleStar:   host.ToggleModelStar,
-		imageModelID: func() string { return setproviders.EffectiveImageModelID(app, host.Providers) },
-		setDefault: func(id string, image bool) {
-			if image {
-				setproviders.SetImageModelID(app, id)
-			} else {
-				setproviders.SetDefaultModelID(app, host.Providers, id)
-			}
-		},
-		findProvider: func(id string) *llm.ProviderConfig { return setproviders.FindDisplayProvider(app, id) },
-		applyFetched: func(id string, add, remove []string) {
-			setproviders.ApplyFetchedModels(app, host.Providers, id, add, remove)
-		},
-		confirmImport: func(chosen []llm.ProviderConfig) { setproviders.ConfirmProviderImport(app, host.Providers, chosen) },
-		buildFetchButton: func(id string, fetching, disabled bool, m locales.Messages) {
-			setproviders.BuildFetchModelsButton(app, "provider-fetch-models-"+id, fetching, disabled, m, func() {
-				setproviders.RunProviderFetchModels(app, id)
-			})
-		},
-		buildTestButton: func(key, providerID, modelID string, image, testing bool, m locales.Messages) {
-			setproviders.BuildModelTestButton(app, host.Providers, key, providerID, modelID, image, testing, m)
-		},
-	}
+func newView(a *state.App, h *Host) *view {
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // BuildFetchModelsDialog 渲染拉取远端模型同步弹窗（响应 FetchModal 与 Settings 域信号）。

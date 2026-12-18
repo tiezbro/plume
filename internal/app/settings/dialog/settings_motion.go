@@ -24,53 +24,50 @@ func (a *view) deactivateMotionSettings() {
 func (a *view) motionHost() motionview.Host {
 	return motionview.Host{
 		ReadPref: func() prefs.InteractionMotionPref {
-			return a.prefs.ResolvedInteractionMotion()
+			return a.app.Prefs.ResolvedInteractionMotion()
 		},
 		SavePref: func(pref prefs.InteractionMotionPref) {
-			a.prefs.SetInteractionMotion(pref)
-			a.savePreferences()
-			a.syncSettingsSignals()
-			a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+			a.app.Prefs.SetInteractionMotion(pref)
+			a.app.SavePreferences()
+			a.app.SyncSettingsSignals()
+			a.app.Signals.Notify(kit.DomainSettings, kit.DomainTheme)
 			if a.host != nil && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
 			}
 		},
 		ResetPref: func() {
-			a.prefs.ResetInteractionMotion()
-			a.savePreferences()
-			a.syncSettingsSignals()
-			a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+			a.app.Prefs.ResetInteractionMotion()
+			a.app.SavePreferences()
+			a.app.SyncSettingsSignals()
+			a.app.Signals.Notify(kit.DomainSettings, kit.DomainTheme)
 			if a.host != nil && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
 			}
 		},
 		ReadReduceMotion: func() string {
-			return a.prefs.ReduceMotionMode()
+			return a.app.Prefs.ReduceMotionMode()
 		},
 		SaveReduceMotion: func(mode string) {
-			a.prefs.ReduceMotion = mode
-			a.savePreferences()
-			a.syncSettingsSignals()
-			a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+			a.app.Prefs.ReduceMotion = mode
+			a.app.SavePreferences()
+			a.app.SyncSettingsSignals()
+			a.app.Signals.Notify(kit.DomainSettings, kit.DomainTheme)
 			if a.host != nil && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
 			}
 		},
-		EffectiveReduced: a.reduceMotion,
+		EffectiveReduced: a.app.ReduceMotion,
 		ReadSkinView: func() appearance.View {
-			if a.appearanceView != nil {
-				return a.appearanceView()
-			}
-			return appearance.View{}
+			return a.app.Appearance.View
 		},
 		SetDraft: func(draft prefs.MotionDraftSnap) {
-			if ss := a.settingsSignals(); ss != nil && ss.MotionDraft != nil {
+			if ss := a.app.SettingsSignals(); ss != nil && ss.MotionDraft != nil {
 				if ss.MotionDraft.Peek() != draft {
 					ss.MotionDraft.Set(draft)
 				}
 			}
 		},
-		PushToast: a.pushToast,
+		PushToast: a.app.PushToast,
 	}
 }
 
@@ -80,9 +77,9 @@ func (a *view) buildMotionSettingsPage(m locales.Messages) {
 	first := true
 	ui.Watch(func() [3]uint64 {
 		return [3]uint64{
-			a.signals.Watch(kit.DomainSettings),
-			a.signals.Watch(kit.DomainTheme),
-			a.signals.Watch(kit.DomainPlugins),
+			a.app.Signals.Watch(kit.DomainSettings),
+			a.app.Signals.Watch(kit.DomainTheme),
+			a.app.Signals.Watch(kit.DomainPlugins),
 		}
 	}, func(_, _ [3]uint64) {
 		if first {

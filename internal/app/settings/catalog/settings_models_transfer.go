@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
@@ -23,9 +24,9 @@ import (
 
 func (a *view) buildProviderImportDialog(m locales.Messages) {
 	ui.DynamicOn(func() *state.ProviderImportModalState {
-		_ = a.signals.Watch(kit.DomainSettings)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		return a.models.ImportModal
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		return a.app.Settings.SettingsModels.ImportModal
 	}, func(d *state.ProviderImportModalState) {
 		if d == nil {
 			return
@@ -36,8 +37,8 @@ func (a *view) buildProviderImportDialog(m locales.Messages) {
 
 func (a *view) buildProviderImportDialogBody(d *state.ProviderImportModalState, m locales.Messages) {
 	closeModal := func() {
-		a.models.ImportModal = nil
-		a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+		a.app.Settings.SettingsModels.ImportModal = nil
+		a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 	}
 	selRev := ui.NewSignal(uint64(0))
 	bump := func() { selRev.Set(selRev.Peek() + 1) }
@@ -145,7 +146,7 @@ func (a *view) buildProviderImportDialogBody(d *state.ProviderImportModalState, 
 					}, func(chosenCount int) {
 						overlay.DialogActionButton("pimp-ok", m.ProviderTransferImportSelected(chosenCount), overlay.DialogTonePrimary, chosenCount == 0, func() {
 							chosen, _, _, _ := computePlan()
-							a.confirmImport(chosen)
+							setproviders.ConfirmProviderImport(a.app, a.host.Providers, chosen)
 						})
 					})
 				})

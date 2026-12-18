@@ -194,7 +194,7 @@ func themeSourceIcon(source mygo.ThemeSource) *ui.SVG {
 
 func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool], skinMemo *ui.Memo[skinBannerKey]) {
 	r := theme.Reader()
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 
 	lightPal := theme.Compute(false, theme.AccentBlue, 0.5)
 	darkPal := theme.Compute(true, theme.AccentBlue, 0.5)
@@ -207,7 +207,7 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 			}
 			return mygo.ThemeLight, true
 		}
-		sel := mygo.ThemeSource(a.prefs.Theme)
+		sel := mygo.ThemeSource(a.app.Prefs.Theme)
 		if sel != mygo.ThemeLight && sel != mygo.ThemeDark {
 			sel = mygo.ThemeSystem
 		}
@@ -218,7 +218,7 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 		if _, _, ok := a.activeStudioSkinInfo(m); ok {
 			return r.Peek().Accent
 		}
-		return a.prefs.ResolvedAccentColorFor(a.effectiveDarkMode())
+		return a.app.Prefs.ResolvedAccentColorFor(a.effectiveDarkMode())
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
@@ -279,8 +279,8 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 							return
 						}
 						a.setThemeSource(source)
-						a.syncSettingsSignals()
-						a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+						a.app.SyncSettingsSignals()
+						a.app.Signals.Notify(kit.DomainSettings, kit.DomainTheme)
 					},
 					Children: func(_ primitive.InteractiveState) {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(9), s.Align(s.Center)).Children(func() {

@@ -40,11 +40,11 @@ func (a *view) readModeColors(r ui.Reader[theme.Palette], darkMode, hasSkin bool
 		cur := r.Peek()
 		return form.ColorToHex(cur.Accent), form.ColorToHex(cur.Shell), form.ColorToHex(cur.Ink)
 	}
-	accentHex = a.prefs.AccentHexFor(darkMode)
+	accentHex = a.app.Prefs.AccentHexFor(darkMode)
 	if darkMode {
-		return accentHex, a.prefs.DarkBgHex(), a.prefs.DarkFgHex()
+		return accentHex, a.app.Prefs.DarkBgHex(), a.app.Prefs.DarkFgHex()
 	}
-	return accentHex, a.prefs.LightBgHex(), a.prefs.LightFgHex()
+	return accentHex, a.app.Prefs.LightBgHex(), a.app.Prefs.LightFgHex()
 }
 
 func buildReactiveAppearanceSection(_ ui.Reader[theme.Palette], titleFn func() string, rows func()) {
@@ -57,7 +57,7 @@ func buildReactiveAppearanceRow(_ ui.Reader[theme.Palette], icon *ui.SVG, titleF
 
 func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool], skinMemo *ui.Memo[skinBannerKey]) {
 	r := theme.Reader()
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	type colorSyncKey struct {
@@ -123,13 +123,13 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 								dark := darkMemo.Peek()
 								pr := presetAt(dark, idx)
 								if dark {
-									a.prefs.DarkAccentColor = pr.Accent
-									a.prefs.DarkBackground = pr.Bg
-									a.prefs.DarkForeground = pr.Fg
+									a.app.Prefs.DarkAccentColor = pr.Accent
+									a.app.Prefs.DarkBackground = pr.Bg
+									a.app.Prefs.DarkForeground = pr.Fg
 								} else {
-									a.prefs.LightAccentColor = pr.Accent
-									a.prefs.LightBackground = pr.Bg
-									a.prefs.LightForeground = pr.Fg
+									a.app.Prefs.LightAccentColor = pr.Accent
+									a.app.Prefs.LightBackground = pr.Bg
+									a.app.Prefs.LightForeground = pr.Fg
 								}
 								a.saveAndNotify()
 							},
@@ -180,15 +180,15 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 
 		kit.SettingsRowIcon(icons.Sliders, m.SettingsContrastTitle(), m.SettingsContrastDetail(), func() {
 			contrastSig := watchFineSignal(contrastSyncMemo, func() float64 {
-				return a.prefs.ContrastValueFor(darkMemo.Peek())
+				return a.app.Prefs.ContrastValueFor(darkMemo.Peek())
 			})
 			dragDark := darkMemo.Peek()
 			applyContrast := func(dark bool, v float64) {
 				rounded := math.Round(v*100) / 100
 				if dark {
-					a.prefs.DarkContrast = &rounded
+					a.app.Prefs.DarkContrast = &rounded
 				} else {
-					a.prefs.LightContrast = &rounded
+					a.app.Prefs.LightContrast = &rounded
 				}
 			}
 			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -208,7 +208,7 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 						},
 						OnPreview: func(next float64) {
 							applyContrast(dragDark, next)
-							a.signals.Notify(kit.DomainTheme)
+							a.app.Signals.Notify(kit.DomainTheme)
 						},
 						OnCommit: func(next float64) {
 							applyContrast(dragDark, next)
@@ -228,8 +228,8 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 					if a.host.SetWindowVibrancy != nil {
 						a.host.SetWindowVibrancy(on)
 					}
-					a.syncSettingsSignals()
-					a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+					a.app.SyncSettingsSignals()
+					a.app.Signals.Notify(kit.DomainSettings, kit.DomainTheme)
 				})
 			})
 		}
@@ -239,29 +239,29 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 func (a *view) setModeColor(darkMode bool, slot int, hex string) {
 	switch {
 	case darkMode && slot == 0:
-		a.prefs.DarkAccentColor = hex
+		a.app.Prefs.DarkAccentColor = hex
 	case darkMode && slot == 1:
-		a.prefs.DarkBackground = hex
+		a.app.Prefs.DarkBackground = hex
 	case darkMode:
-		a.prefs.DarkForeground = hex
+		a.app.Prefs.DarkForeground = hex
 	case slot == 0:
-		a.prefs.LightAccentColor = hex
+		a.app.Prefs.LightAccentColor = hex
 	case slot == 1:
-		a.prefs.LightBackground = hex
+		a.app.Prefs.LightBackground = hex
 	default:
-		a.prefs.LightForeground = hex
+		a.app.Prefs.LightForeground = hex
 	}
 	a.saveAndNotify()
 }
 
 func (a *view) colorPickerAnchorFor(key string) *ui.Element {
-	if a.settings.ColorPickerAnchors == nil {
-		a.settings.ColorPickerAnchors = map[string]*ui.Element{}
+	if a.app.Settings.ColorPickerAnchors == nil {
+		a.app.Settings.ColorPickerAnchors = map[string]*ui.Element{}
 	}
-	h := a.settings.ColorPickerAnchors[key]
+	h := a.app.Settings.ColorPickerAnchors[key]
 	if h == nil {
 		h = &ui.Element{}
-		a.settings.ColorPickerAnchors[key] = h
+		a.app.Settings.ColorPickerAnchors[key] = h
 	}
 	return h
 }
@@ -274,7 +274,7 @@ func buildColorFieldWithPicker[S comparable](
 	readOnly bool,
 	onChange func(string),
 ) {
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 	anchor := a.colorPickerAnchorFor(key)
 	hexSig := watchFineSignal(watchSrc, readHex)
 	_, trigger := form.ColorField(form.ColorFieldSpec{
@@ -284,13 +284,13 @@ func buildColorFieldWithPicker[S comparable](
 		ReadOnly: readOnly,
 		OnChange: onChange,
 		OnPickClick: func() {
-			if a.settings.ColorPickerKey == key {
-				a.settings.ColorPickerKey = ""
+			if a.app.Settings.ColorPickerKey == key {
+				a.app.Settings.ColorPickerKey = ""
 			} else {
-				a.settings.ColorPickerKey = key
+				a.app.Settings.ColorPickerKey = key
 			}
-			a.syncSettingsSignals()
-			a.signals.Notify(kit.DomainSettings)
+			a.app.SyncSettingsSignals()
+			a.app.Signals.Notify(kit.DomainSettings)
 		},
 	})
 	trigger.Ref(anchor)
@@ -328,10 +328,10 @@ func (a *view) renderColorPickerPopover(anchor ui.Element, key, label string, he
 		Role:        ui.RoleDialog,
 		Label:       func() string { return label },
 		OnClose: func() {
-			if a.settings.ColorPickerKey == key {
-				a.settings.ColorPickerKey = ""
-				a.syncSettingsSignals()
-				a.signals.Notify(kit.DomainSettings)
+			if a.app.Settings.ColorPickerKey == key {
+				a.app.Settings.ColorPickerKey = ""
+				a.app.SyncSettingsSignals()
+				a.app.Signals.Notify(kit.DomainSettings)
 			}
 		},
 		Body: func(ui.Element) {

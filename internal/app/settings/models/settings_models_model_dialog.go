@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	setcatalog "plume/internal/app/settings/catalog"
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -23,9 +24,9 @@ import (
 
 func (a *view) buildModelEditorDialog(m locales.Messages) {
 	ui.DynamicOn(func() *state.ModelEditorModalState {
-		_ = a.signals.Watch(kit.DomainSettings)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		return a.settings.SettingsModels.ModelModal
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
+		return a.app.Settings.SettingsModels.ModelModal
 	}, func(d *state.ModelEditorModalState) {
 		if d == nil {
 			return
@@ -36,12 +37,12 @@ func (a *view) buildModelEditorDialog(m locales.Messages) {
 
 func (a *view) buildModelEditorDialogBody(d *state.ModelEditorModalState, m locales.Messages) {
 	closeModal := func() {
-		a.settings.SettingsModels.ModelModal = nil
-		a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+		a.app.Settings.SettingsModels.ModelModal = nil
+		a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 	}
 	ms := newModelEditorSignals(d)
 	firstSync := true
-	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.app.Signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
 		if firstSync {
 			firstSync = false
 			return
@@ -102,7 +103,7 @@ func (a *view) buildModelEditorDialogBody(d *state.ModelEditorModalState, m loca
 		if d.ProviderID == setproviders.MagpieVirtualProviderID {
 			errMsg = a.saveMagpieModel(next, d.OrigModelID)
 		} else {
-			errMsg = a.saveProviderModel(d.ProviderID, next, d.OrigModelID)
+			errMsg = setproviders.SaveProviderModel(a.app, a.host.Providers, d.ProviderID, next, d.OrigModelID)
 		}
 		if errMsg != "" {
 			d.ErrText = errMsg
@@ -160,7 +161,9 @@ func (a *view) buildModelEditorDialogBody(d *state.ModelEditorModalState, m loca
 					}, func() {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space16), s.Padding(0, theme.Space2)).Children(func() {
 							buildModelEditorIdentity(d, ms, submit, m)
-							a.buildModelCatalogFill(
+							setcatalog.BuildModelCatalogFill(
+								a.app,
+								a.host.catalogHost(),
 								d,
 								func() string { return strings.TrimSpace(ms.id.Get()) },
 								func() { ms.syncFrom(d) },

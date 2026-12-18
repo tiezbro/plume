@@ -7,7 +7,6 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/core/appearance"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
@@ -32,41 +31,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                  *state.Runtime
-	signals             *kit.UISignals
-	prefs               *state.Preferences
-	settings            *state.SettingsUIState
-	appHost             *state.HostBridgeState
-	dataDir             string
-	settingsSignals     func() *state.SettingsReactiveSignals
-	syncSettingsSignals func()
-	savePreferences     func()
-	openSettings        func(state.SettingsSectionID)
-	pushToast           func(ui.Toast)
-	resolvedCodeFont    func() string
-	appearanceView      func() appearance.View
-	host                *Host
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	v := &view{host: h.orEmpty()}
-	if a == nil {
-		return v
-	}
-	v.rt = a.RT
-	v.signals = &a.Signals
-	v.prefs = &a.Prefs
-	v.settings = &a.Settings
-	v.appHost = &a.Host
-	v.dataDir = a.DataDir
-	v.settingsSignals = a.SettingsSignals
-	v.syncSettingsSignals = a.SyncSettingsSignals
-	v.savePreferences = a.SavePreferences
-	v.openSettings = a.OpenSettings
-	v.pushToast = a.PushToast
-	v.resolvedCodeFont = a.ResolvedCodeFont
-	v.appearanceView = func() appearance.View { return a.Appearance.View }
-	return v
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // watchFineSignal 仅订阅单一细粒度来源信号，值变化时才差量同步派生控件信号，避免跨控件串扰。
@@ -87,10 +57,10 @@ func watchFineSignal[S comparable, T comparable](src ui.Reader[S], read func() T
 
 func (a *view) newDarkModeMemo() *ui.Memo[bool] {
 	r := theme.Reader()
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 	return ui.NewMemo(func() bool {
 		themePref := ss.Theme.Get()
-		_ = a.signals.Watch(kit.DomainTheme)
+		_ = a.app.Signals.Watch(kit.DomainTheme)
 		palDark := r.Get().Dark
 		if a.host.ActiveSkinOverride != nil {
 			if skin := a.host.ActiveSkinOverride(); skin != nil {
@@ -141,13 +111,13 @@ func (a *view) setThemeSource(source mygo.ThemeSource) {
 }
 
 func (a *view) saveAndNotify(domains ...kit.UIDomain) {
-	a.savePreferences()
+	a.app.SavePreferences()
 	a.notifyPopoutWindows()
 	if len(domains) == 0 {
-		a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+		a.app.Signals.Notify(kit.DomainSettings, kit.DomainTheme)
 		return
 	}
-	a.signals.Notify(domains...)
+	a.app.Signals.Notify(domains...)
 }
 
 // BuildAppearancePage 渲染「设置 › 外观」页面。

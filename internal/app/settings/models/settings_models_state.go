@@ -191,7 +191,7 @@ func mergeMagpieFetchedModels(existing, fetched []magpie.Model) []magpie.Model {
 func (a *view) pickedMagpieModelIDs(prov llm.ProviderConfig) []string {
 	var out []string
 	for _, mod := range prov.Models {
-		if a.settings.SettingsModels.SelectedModels[mod.ModelID] {
+		if a.app.Settings.SettingsModels.SelectedModels[mod.ModelID] {
 			out = append(out, mod.ModelID)
 		}
 	}

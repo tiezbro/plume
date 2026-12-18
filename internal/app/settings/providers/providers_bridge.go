@@ -21,18 +21,18 @@ import (
 )
 
 func (a *view) ensureProviderStore() *providers.Store {
-	dataDir := *a.dataDir
+	dataDir := a.app.DataDir
 	if dataDir == "" {
 		return nil
 	}
-	if *a.providerStore == nil || (*a.providerStore).DataDir() != dataDir {
-		*a.providerStore = providers.NewStore(dataDir)
+	if a.app.ProviderStore == nil || a.app.ProviderStore.DataDir() != dataDir {
+		a.app.ProviderStore = providers.NewStore(dataDir)
 	}
-	return *a.providerStore
+	return a.app.ProviderStore
 }
 
 func (a *view) pluginDisplayProviders() []llm.ProviderConfig {
-	return *a.pluginProviders
+	return a.app.PluginProviders
 }
 
 func (a *view) uniquePluginProviders() []llm.ProviderConfig {
@@ -40,9 +40,9 @@ func (a *view) uniquePluginProviders() []llm.ProviderConfig {
 	if len(plugs) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool, len(*a.providers)+1)
+	seen := make(map[string]bool, len(a.app.Providers)+1)
 	seen[MagpieVirtualProviderID] = true
-	for _, p := range *a.providers {
+	for _, p := range a.app.Providers {
 		seen[p.ID] = true
 	}
 	var out []llm.ProviderConfig
@@ -56,9 +56,9 @@ func (a *view) uniquePluginProviders() []llm.ProviderConfig {
 }
 
 func (a *view) syncPluginProvidersFromRegistry() {
-	reg := a.providerRegistry()
+	reg := a.app.ProviderRegistry
 	if reg == nil {
-		*a.pluginProviders = nil
+		a.app.PluginProviders = nil
 		a.rebuildModels()
 		return
 	}
@@ -72,7 +72,7 @@ func (a *view) syncPluginProvidersFromRegistry() {
 		}
 		out = append(out, p)
 	}
-	*a.pluginProviders = out
+	a.app.PluginProviders = out
 	a.rebuildModels()
 }
 
@@ -88,17 +88,17 @@ func (a *view) clearProviderAPIKey(providerID string) {
 	}
 	if store := a.ensureProviderStore(); store != nil {
 		if err := store.ClearProviderKey(providerID); err != nil {
-			a.settings.SettingsModels.SaveError = err.Error()
+			a.app.Settings.SettingsModels.SaveError = err.Error()
 			return
 		}
 	}
-	(*a.providers)[idx].APIKey = ""
-	(*a.providers)[idx].HasKey = false
-	if a.settings.SettingsModels.SelectedID == providerID {
-		a.settings.SettingsModels.DraftAPIKey = ""
-		a.settings.SettingsModels.ShowAPIKey = false
+	a.app.Providers[idx].APIKey = ""
+	a.app.Providers[idx].HasKey = false
+	if a.app.Settings.SettingsModels.SelectedID == providerID {
+		a.app.Settings.SettingsModels.DraftAPIKey = ""
+		a.app.Settings.SettingsModels.ShowAPIKey = false
 	}
-	a.settings.SettingsModels.SaveError = ""
+	a.app.Settings.SettingsModels.SaveError = ""
 	a.clearProviderTestResult(providerID)
 	a.rebuildModels()
 }
@@ -114,13 +114,13 @@ func (a *view) applyFetchedModels(providerID string, addIDs, removeIDs []string)
 	for _, id := range removeIDs {
 		removeSet[id] = true
 	}
-	lostDefault := a.prefs.Model == ""
-	cand := (*a.providers)[idx]
+	lostDefault := a.app.Prefs.Model == ""
+	cand := a.app.Providers[idx]
 	kept := make([]llm.ProviderModel, 0, len(cand.Models)+len(addIDs))
 	seen := map[string]bool{}
 	for _, m := range cand.Models {
 		if removeSet[m.ModelID] {
-			if a.prefs.Model == providerID+"/"+m.ModelID {
+			if a.app.Prefs.Model == providerID+"/"+m.ModelID {
 				lostDefault = true
 			}
 			continue
@@ -141,16 +141,16 @@ func (a *view) applyFetchedModels(providerID string, addIDs, removeIDs []string)
 	cand.Models = kept
 	clean, err := llm.ValidateProvider(cand)
 	if err != nil {
-		a.settings.SettingsModels.SaveError = err.Error()
+		a.app.Settings.SettingsModels.SaveError = err.Error()
 		return
 	}
-	list := append([]llm.ProviderConfig(nil), (*a.providers)...)
+	list := append([]llm.ProviderConfig(nil), a.app.Providers...)
 	list[idx] = clean
 	if err := a.persistProviders(list); err != nil {
-		a.settings.SettingsModels.SaveError = err.Error()
+		a.app.Settings.SettingsModels.SaveError = err.Error()
 		return
 	}
-	*a.providers = list
+	a.app.Providers = list
 	a.rebuildModels()
 	if lostDefault && len(added) > 0 {
 		a.setDefaultModelID(providerID + "/" + added[0])
@@ -171,58 +171,58 @@ func (a *view) handleTurnProviderFailure(providerID string, err error) {
 // bootstrapProvidersAndGateway 按安全启动顺序先同步预读本地 Magpie 网关，再加载供应商并重建模型列表。
 // 这样重启期间若 Magpie 仍连接则保留原选中模型不被覆写；若重启期间 Magpie 已断开则精确恢复 PreMagpieModel。
 func (a *view) bootstrapProvidersAndGateway() error {
-	wasMagpie := strings.HasPrefix(a.prefs.Model, "magpie/")
-	if *a.dataDir != "" {
-		gw, err := magpie.Read(*a.dataDir)
+	wasMagpie := strings.HasPrefix(a.app.Prefs.Model, "magpie/")
+	if a.app.DataDir != "" {
+		gw, err := magpie.Read(a.app.DataDir)
 		if err != nil {
-			*a.gatewayError = err.Error()
+			a.app.GatewayError = err.Error()
 		} else {
-			*a.gatewayError = ""
-			*a.gateway = gw
+			a.app.GatewayError = ""
+			a.app.Gateway = gw
 		}
 	}
 	loadErr := a.loadProviders()
-	if !a.gateway.Connected && wasMagpie {
+	if !a.app.Gateway.Connected && wasMagpie {
 		a.restorePreMagpieModel()
 	}
 	return loadErr
 }
 
 func (a *view) restorePreMagpieModel() {
-	avail := make([]providers.ModelRef, 0, len(*a.models))
-	for _, m := range *a.models {
+	avail := make([]providers.ModelRef, 0, len(a.app.Models))
+	for _, m := range a.app.Models {
 		avail = append(avail, providers.ModelRef{ProviderID: m.ProviderID, ModelID: m.ModelID})
 	}
 	restored := false
-	if prev, ok := a.magpieFallback.ResolveAfterDisconnect(avail); ok {
+	if prev, ok := a.app.MagpieFallback.ResolveAfterDisconnect(avail); ok {
 		prevID := prev.ProviderID + "/" + prev.ModelID
-		if idx := a.modelIndexByID(prevID); idx >= 0 {
-			*a.modelIdx = idx
-			a.prefs.Model = prevID
+		if idx := a.app.ModelIndexByID(prevID); idx >= 0 {
+			a.app.ModelIdx = idx
+			a.app.Prefs.Model = prevID
 			restored = true
 		}
 	}
-	if restored || a.prefs.PreMagpieModel != "" {
-		a.prefs.PreMagpieModel = ""
-		a.savePreferences()
+	if restored || a.app.Prefs.PreMagpieModel != "" {
+		a.app.Prefs.PreMagpieModel = ""
+		a.app.SavePreferences()
 	}
 }
 
 func (a *view) toggleMagpieEnabled(enabled bool) {
-	if !a.gateway.Connected {
+	if !a.app.Gateway.Connected {
 		return
 	}
-	wasMagpieModel := strings.HasPrefix(a.prefs.Model, "magpie/")
+	wasMagpieModel := strings.HasPrefix(a.app.Prefs.Model, "magpie/")
 	v := enabled
-	next := *a.gateway
+	next := a.app.Gateway
 	next.Enabled = &v
-	if *a.dataDir != "" {
-		if err := magpie.Write(*a.dataDir, next); err != nil {
-			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+	if a.app.DataDir != "" {
+		if err := magpie.Write(a.app.DataDir, next); err != nil {
+			a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			return
 		}
 	}
-	*a.gateway = next
+	a.app.Gateway = next
 	a.rebuildModels()
 	if !enabled && wasMagpieModel {
 		a.restorePreMagpieModel()
@@ -261,16 +261,16 @@ func AnthropicModel(gateway magpie.Gateway, modelID string) agent.Model {
 }
 
 func (a *view) setGateway(gateway magpie.Gateway) {
-	wasMagpieModel := strings.HasPrefix(a.prefs.Model, "magpie/")
-	*a.gateway = gateway
-	if gateway.Connected && gateway.IsEnabled() && gateway.DefaultModel != "" && gateway.DefaultModel != a.prefs.MagpieDefault {
-		if prev := ParseModelRefString(a.prefs.Model); prev.ProviderID != "" && prev.ProviderID != state.MagpieVirtualProviderID {
-			a.magpieFallback.RememberBeforeMagpie(prev)
-			a.prefs.PreMagpieModel = prev.ProviderID + "/" + prev.ModelID
+	wasMagpieModel := strings.HasPrefix(a.app.Prefs.Model, "magpie/")
+	a.app.Gateway = gateway
+	if gateway.Connected && gateway.IsEnabled() && gateway.DefaultModel != "" && gateway.DefaultModel != a.app.Prefs.MagpieDefault {
+		if prev := ParseModelRefString(a.app.Prefs.Model); prev.ProviderID != "" && prev.ProviderID != state.MagpieVirtualProviderID {
+			a.app.MagpieFallback.RememberBeforeMagpie(prev)
+			a.app.Prefs.PreMagpieModel = prev.ProviderID + "/" + prev.ModelID
 		}
-		a.prefs.MagpieDefault = gateway.DefaultModel
-		a.prefs.Model = "magpie/" + gateway.DefaultModel
-		a.savePreferences()
+		a.app.Prefs.MagpieDefault = gateway.DefaultModel
+		a.app.Prefs.Model = "magpie/" + gateway.DefaultModel
+		a.app.SavePreferences()
 	}
 	if !gateway.Connected {
 		a.rebuildModels()
@@ -282,7 +282,7 @@ func (a *view) setGateway(gateway magpie.Gateway) {
 	}
 	a.rebuildModels()
 	a.syncSessionModelAndEffort()
-	a.signals.Notify(kit.DomainComposer, kit.DomainSettings, kit.DomainChat)
+	a.app.Signals.Notify(kit.DomainComposer, kit.DomainSettings, kit.DomainChat)
 }
 
 func (a *view) resolveComposerModelPricing(model state.ComposerModel) *llm.ModelPricing {
@@ -342,14 +342,14 @@ func resolveModelPricing(modelKey string, provs []llm.ProviderConfig) *llm.Model
 }
 
 func (a *view) disconnectMagpie() {
-	if *a.dataDir != "" {
-		if err := magpie.Disconnect(*a.dataDir); err != nil {
-			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+	if a.app.DataDir != "" {
+		if err := magpie.Disconnect(a.app.DataDir); err != nil {
+			a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			return
 		}
 	}
 	a.clearProviderTestResult(MagpieVirtualProviderID)
-	*a.gatewayError = ""
+	a.app.GatewayError = ""
 	if a.host != nil && a.host.SetGateway != nil {
 		a.host.SetGateway(magpie.Gateway{})
 	} else {
@@ -359,14 +359,14 @@ func (a *view) disconnectMagpie() {
 }
 
 func (a *view) selectSettingsProvider(id string) {
-	if a.settings.SettingsModels.SelectedID == id {
+	if a.app.Settings.SettingsModels.SelectedID == id {
 		return
 	}
-	st := &a.settings.SettingsModels
+	st := &a.app.Settings.SettingsModels
 	st.SelectedID, st.Renaming, st.SaveError, st.FetchError = id, false, "", ""
 	st.SelectingModels, st.SelectedModels, st.RowMenuModelID = false, nil, ""
 	st.SyncEditorDraft(a.findDisplayProvider(id))
-	a.signals.Notify(kit.DomainSettings)
+	a.app.Signals.Notify(kit.DomainSettings)
 }
 
 func ParseModelRefString(fullID string) providers.ModelRef {

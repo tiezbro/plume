@@ -37,23 +37,23 @@ func formatRetryRuleSummary(m locales.Messages, rule llm.RetryRule) string {
 }
 
 func (a *view) updateRetryRule(kind llm.FailureKind, mutate func(*llm.RetryRule)) {
-	pol := a.prefs.ResolvedRetryPolicy()
+	pol := a.app.Prefs.ResolvedRetryPolicy()
 	if kind == llm.FailureNetwork {
 		mutate(&pol.Network)
 	} else {
 		mutate(&pol.Upstream)
 	}
 	norm := llm.NormalizeRetryPolicy(pol)
-	a.prefs.RetryPolicy = &norm
-	a.savePreferences()
+	a.app.Prefs.RetryPolicy = &norm
+	a.app.SavePreferences()
 	if a.host.NotifyPopoutWindows != nil {
 		a.host.NotifyPopoutWindows()
 	}
-	a.signals.Notify(kit.DomainSettings)
+	a.app.Signals.Notify(kit.DomainSettings)
 }
 
 func (a *view) retryRuleFor(kind llm.FailureKind) llm.RetryRule {
-	pol := a.prefs.ResolvedRetryPolicy()
+	pol := a.app.Prefs.ResolvedRetryPolicy()
 	if kind == llm.FailureNetwork {
 		return pol.Network
 	}
@@ -71,10 +71,10 @@ func (a *view) buildRetrySettingsSection(m locales.Messages) {
 	}
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 	reducedFn := func() bool {
 		_ = ss.ReduceMotion.Get()
-		return a.watchReduceMotion()
+		return a.app.WatchReduceMotion()
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
@@ -103,7 +103,7 @@ func (a *view) buildRetryFaultRow(
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 	openReader := func() bool {
 		return ss.RetryOpenKind.Get() == kind
 	}
@@ -142,13 +142,13 @@ func (a *view) buildRetryFaultRow(
 			Expanded:  openReader,
 			OnHover:   func(in bool) { hovered.Set(in) },
 			OnClick: func() {
-				if a.settings.RetryOpenKind == kind {
-					a.settings.RetryOpenKind = ""
+				if a.app.Settings.RetryOpenKind == kind {
+					a.app.Settings.RetryOpenKind = ""
 				} else {
-					a.settings.RetryOpenKind = kind
+					a.app.Settings.RetryOpenKind = kind
 				}
-				a.syncSettingsSignals()
-				a.signals.Notify(kit.DomainSettings)
+				a.app.SyncSettingsSignals()
+				a.app.Signals.Notify(kit.DomainSettings)
 			},
 			Children: func(_ primitive.InteractiveState) {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -198,7 +198,7 @@ func (a *view) buildRetryFaultEditor(m locales.Messages, kind llm.FailureKind, k
 	maxWaitSig := ui.NewSignal(float64(initMaxWait))
 	linearSig := ui.NewSignal(initLinear)
 
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 	firstSync := true
 	ui.Watch(ss.RetryRev.Get, func(_, _ uint64) {
 		if firstSync {

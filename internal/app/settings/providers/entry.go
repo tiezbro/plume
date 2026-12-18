@@ -3,13 +3,8 @@ package providers
 
 import (
 	"context"
-	"net/http"
-
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/providers"
@@ -37,63 +32,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt                     *state.Runtime
-	signals                *kit.UISignals
-	prefs                  *state.Preferences
-	settings               *state.SettingsUIState
-	appHost                *state.HostBridgeState
-	magpieFallback         *providers.MagpieFallbackTracker
-	dataDir                *string
-	gateway                *magpie.Gateway
-	gatewayError           *string
-	providers              *[]llm.ProviderConfig
-	pluginProviders        *[]llm.ProviderConfig
-	providerStore          **providers.Store
-	providerRegistry       func() *providers.Registry
-	providerHTTPClient     func() *http.Client
-	models                 *[]state.ComposerModel
-	modelIdx               *int
-	modelCatalogGen        *uint64
-	newModel               func() state.ModelFactory
-	newProviderModel       func() func(state.ComposerModel) agent.Model
-	currentSessionCWD      func() string
-	modelIndexByID         func(string) int
-	savePreferences        func()
-	syncSessionModelEffort func()
-	pushToast              func(ui.Toast)
-	drawActionSpinner      func(float32, s.Color)
-	host                   *Host
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	return &view{
-		rt:                     a.RT,
-		signals:                &a.Signals,
-		prefs:                  &a.Prefs,
-		settings:               &a.Settings,
-		appHost:                &a.Host,
-		magpieFallback:         &a.MagpieFallback,
-		dataDir:                &a.DataDir,
-		gateway:                &a.Gateway,
-		gatewayError:           &a.GatewayError,
-		providers:              &a.Providers,
-		pluginProviders:        &a.PluginProviders,
-		providerStore:          &a.ProviderStore,
-		providerRegistry:       func() *providers.Registry { return a.ProviderRegistry },
-		providerHTTPClient:     func() *http.Client { return a.ProviderHTTPClient },
-		models:                 &a.Models,
-		modelIdx:               &a.ModelIdx,
-		modelCatalogGen:        &a.ModelCatalogGen,
-		newModel:               func() state.ModelFactory { return a.NewModel },
-		newProviderModel:       func() func(state.ComposerModel) agent.Model { return a.NewProviderModel },
-		currentSessionCWD:      a.CurrentSessionCWD,
-		modelIndexByID:         a.ModelIndexByID,
-		savePreferences:        a.SavePreferences,
-		syncSessionModelEffort: a.SyncSessionModelAndEffortOnSwitch,
-		pushToast:              a.PushToast,
-		drawActionSpinner:      a.DrawActionSpinner,
-		host:                   h.orEmpty(),
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 func (a *view) notifyPopoutWindows() {
@@ -107,9 +51,7 @@ func (a *view) syncSessionModelAndEffort() {
 		a.host.SyncSessionModelAndEffortOnSwitch()
 		return
 	}
-	if a.syncSessionModelEffort != nil {
-		a.syncSessionModelEffort()
-	}
+	a.app.SyncSessionModelAndEffortOnSwitch()
 }
 
 func AddProvider(a *state.App, h *Host, name, baseURL string, api llm.APIFormat, apiKey string, autoFetch bool) error {

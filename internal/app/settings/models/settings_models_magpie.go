@@ -21,7 +21,7 @@ import (
 )
 
 func (a *view) buildMagpieManagedEditor(m locales.Messages) {
-	st := &a.settings.SettingsModels
+	st := &a.app.Settings.SettingsModels
 	scrollSt := kit.EnsureScroll(&st.EditorScroll)
 	winSize := ui.Current().Size()
 
@@ -42,7 +42,7 @@ func (a *view) buildMagpieManagedEditor(m locales.Messages) {
 		).Children(func() {
 			a.buildMagpieHeading(m)
 			ui.DynamicOn(func() string {
-				_ = a.signals.Watch(kit.DomainSettings)
+				_ = a.app.Signals.Watch(kit.DomainSettings)
 				return st.SaveError
 			}, func(saveErr string) {
 				if saveErr != "" {
@@ -63,8 +63,8 @@ func (a *view) buildMagpieManagedEditor(m locales.Messages) {
 				},
 			})
 			ui.DynamicOn(func() string {
-				_ = a.signals.Watch(kit.DomainSettings)
-				return *a.gatewayError
+				_ = a.app.Signals.Watch(kit.DomainSettings)
+				return a.app.GatewayError
 			}, func(gwErr string) {
 				if gwErr != "" {
 					feedback.Banner(feedback.BannerSpec{
@@ -77,15 +77,15 @@ func (a *view) buildMagpieManagedEditor(m locales.Messages) {
 				}
 			})
 
-			if a.gateway.Connected {
+			if a.app.Gateway.Connected {
 				a.buildMagpieConnectionCard(m)
 			}
 
 			ui.DynamicOn(func() uint64 {
-				_ = a.signals.Watch(kit.DomainSettings)
+				_ = a.app.Signals.Watch(kit.DomainSettings)
 				return a.providerModelsSectionSignature(setproviders.MagpieVirtualProviderID)
 			}, func(uint64) {
-				prov := a.findDisplayProvider(setproviders.MagpieVirtualProviderID)
+				prov := setproviders.FindDisplayProvider(a.app, setproviders.MagpieVirtualProviderID)
 				if prov == nil {
 					return
 				}
@@ -96,27 +96,27 @@ func (a *view) buildMagpieManagedEditor(m locales.Messages) {
 }
 
 func (a *view) buildMagpieHeading(m locales.Messages) {
-	st := &a.settings.SettingsModels
+	st := &a.app.Settings.SettingsModels
 	provID := setproviders.MagpieVirtualProviderID
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	enabledSig := ui.NewSignal(a.gateway.IsEnabled())
+	enabledSig := ui.NewSignal(a.app.Gateway.IsEnabled())
 	firstSync := true
-	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.app.Signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
 		if firstSync {
 			firstSync = false
 			return
 		}
-		if en := a.gateway.IsEnabled(); enabledSig.Peek() != en {
+		if en := a.app.Gateway.IsEnabled(); enabledSig.Peek() != en {
 			enabledSig.Set(en)
 		}
 	})
 	renamingMemo := ui.NewMemo(func() bool {
-		_ = a.signals.Watch(kit.DomainSettings)
-		return st.Renaming && a.gateway.Connected
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		return st.Renaming && a.app.Gateway.Connected
 	})
 	curName := func() string {
-		if cur := a.findDisplayProvider(provID); cur != nil {
+		if cur := setproviders.FindDisplayProvider(a.app, provID); cur != nil {
 			return cur.Name
 		}
 		return ""
@@ -126,8 +126,8 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 		s.Width(s.Fill), s.Wrap(true), s.GapX(theme.Space12), s.GapY(theme.Space8), s.Align(s.Center),
 	).Children(func() {
 		ui.DynamicOn(func() providerAvatarKey {
-			_ = a.signals.Watch(kit.DomainSettings)
-			if cur := a.findDisplayProvider(provID); cur != nil {
+			_ = a.app.Signals.Watch(kit.DomainSettings)
+			if cur := setproviders.FindDisplayProvider(a.app, provID); cur != nil {
 				return providerAvatarKey{name: cur.Name, enabled: cur.Enabled}
 			}
 			return providerAvatarKey{}
@@ -135,7 +135,7 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 			buildProviderAvatar(ak.name, 36, !ak.enabled)
 		})
 		ui.Column().Style(s.Grow(1), s.Basis(160), s.MinWidth(0), s.MaxWidth(s.Percent(100))).Children(func() {
-			if a.gateway.Connected {
+			if a.app.Gateway.Connected {
 				ui.Show(renamingMemo, func() {
 					nameSig := ui.NewSignal(st.DraftName)
 					commit := func() {
@@ -146,7 +146,7 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 							a.updateMagpieGateway(func(gw *magpie.Gateway) { gw.Name = next })
 						} else {
 							st.DraftName = prev
-							a.signals.Notify(kit.DomainSettings)
+							a.app.Signals.Notify(kit.DomainSettings)
 						}
 					}
 					ti := ui.TextInputBase(nameSig).
@@ -156,7 +156,7 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 							if k.Mods == 0 && k.Key == ui.KeyEscape {
 								st.Renaming = false
 								st.DraftName = curName()
-								a.signals.Notify(kit.DomainSettings)
+								a.app.Signals.Notify(kit.DomainSettings)
 								return true
 							}
 							return false
@@ -180,11 +180,11 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 							OnClick: func() {
 								st.DraftName = curName()
 								st.Renaming = true
-								a.signals.Notify(kit.DomainSettings)
+								a.app.Signals.Notify(kit.DomainSettings)
 							},
 							Children: func(_ primitive.InteractiveState) {
 								ui.Text(func() string {
-									_ = a.signals.Watch(kit.DomainSettings)
+									_ = a.app.Signals.Watch(kit.DomainSettings)
 									return curName()
 								}).Style(
 									s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
@@ -195,15 +195,15 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 				})
 			} else {
 				ui.Text(func() string {
-					_ = a.signals.Watch(kit.DomainSettings)
+					_ = a.app.Signals.Watch(kit.DomainSettings)
 					return curName()
 				}).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink))
 			}
 		})
 
-		if a.gateway.Connected {
+		if a.app.Gateway.Connected {
 			kit.SettingsSwitch("magpie-enable", m.ProviderEnable(), enabledSig, func(on bool) {
-				a.toggleMagpieEnabled(on)
+				setproviders.ToggleMagpieEnabled(a.app, a.host.Providers, on)
 			})
 			action.IconButton(action.IconSpec{
 				Key:      "magpie-rename-icon",
@@ -215,7 +215,7 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 				OnClick: func() {
 					st.DraftName = curName()
 					st.Renaming = true
-					a.signals.Notify(kit.DomainSettings)
+					a.app.Signals.Notify(kit.DomainSettings)
 				},
 			})
 		}

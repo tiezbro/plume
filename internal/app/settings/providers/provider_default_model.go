@@ -20,27 +20,27 @@ import (
 )
 
 func (a *view) setDefaultModelID(fullID string) {
-	idx := a.modelIndexByID(fullID)
+	idx := a.app.ModelIndexByID(fullID)
 	if idx < 0 {
 		return
 	}
-	prevModel := a.prefs.Model
-	nextModel := (*a.models)[idx].Id
+	prevModel := a.app.Prefs.Model
+	nextModel := a.app.Models[idx].Id
 	if strings.HasPrefix(nextModel, "magpie/") {
 		if !strings.HasPrefix(prevModel, "magpie/") {
 			if ref := ParseModelRefString(prevModel); ref.ProviderID != "" {
-				a.magpieFallback.RememberBeforeMagpie(ref)
-				a.prefs.PreMagpieModel = ref.ProviderID + "/" + ref.ModelID
+				a.app.MagpieFallback.RememberBeforeMagpie(ref)
+				a.app.Prefs.PreMagpieModel = ref.ProviderID + "/" + ref.ModelID
 			}
 		}
-	} else if strings.HasPrefix(prevModel, "magpie/") || a.prefs.PreMagpieModel != "" {
-		a.magpieFallback.Clear()
-		a.prefs.PreMagpieModel = ""
+	} else if strings.HasPrefix(prevModel, "magpie/") || a.app.Prefs.PreMagpieModel != "" {
+		a.app.MagpieFallback.Clear()
+		a.app.Prefs.PreMagpieModel = ""
 	}
-	a.prefs.Model = nextModel
-	a.savePreferences()
+	a.app.Prefs.Model = nextModel
+	a.app.SavePreferences()
 	a.syncSessionModelAndEffort()
-	a.signals.Notify(kit.DomainSettings, kit.DomainComposer)
+	a.app.Signals.Notify(kit.DomainSettings, kit.DomainComposer)
 }
 
 func (a *view) providerTestElapsedSeconds(run *providerTestRun) int {
@@ -78,7 +78,7 @@ func (a *view) buildProviderTestButton(
 		if run != nil && run.target != "" {
 			tip = fmt.Sprintf("%s · %s", m.CommonCancel(), run.target)
 		}
-		tickSig := a.settings.SettingsModels.EnsureTestElapsedTick()
+		tickSig := a.app.Settings.SettingsModels.EnsureTestElapsedTick()
 		primitive.ClickableBox(primitive.ClickableBoxSpec{
 			Key:     key,
 			Label:   func() string { return m.ProviderTesting() },
@@ -103,7 +103,7 @@ func (a *view) buildProviderTestButton(
 			},
 			OnClick: func() { a.cancelProviderTest(providerID, "") },
 			Children: func(_ primitive.InteractiveState) {
-				a.drawActionSpinner(13, r.Peek().Accent)
+				a.app.DrawActionSpinner(13, r.Peek().Accent)
 				ui.Text(func() string {
 					_ = tickSig.Get()
 					if elapsed := a.providerTestElapsedSeconds(a.activeTestRun(providerID, "")); elapsed > 0 {
@@ -222,7 +222,7 @@ func (a *view) buildFetchModelsButton(
 			return s.Of(s.Radius(cur.RSM), s.Background(cur.Accent.Alpha(0.08)))
 		}),
 	).Children(func() {
-		a.drawActionSpinner(12, r.Peek().Accent)
+		a.app.DrawActionSpinner(12, r.Peek().Accent)
 		ui.Text(m.ProviderModelsFetching()).Style(
 			s.FontSize(theme.FontLabel),
 			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
@@ -277,7 +277,7 @@ func (a *view) buildModelTestButton(
 		},
 		OnClick: func() { a.cancelProviderTest(providerID, modelID) },
 		Children: func(_ primitive.InteractiveState) {
-			a.drawActionSpinner(12, r.Peek().Accent)
+			a.app.DrawActionSpinner(12, r.Peek().Accent)
 		},
 	})
 }

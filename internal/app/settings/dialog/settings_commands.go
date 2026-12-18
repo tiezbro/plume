@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	commandsview "plume/internal/app/settings/commands"
+	"plume/internal/app/settings/storage"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/commands"
@@ -19,19 +20,19 @@ func (a *view) commandsState() *commandsview.State {
 }
 
 func (a *view) deactivateCommandsSettings() {
-	a.settings.SettingsCommandsActive = false
+	a.app.Settings.SettingsCommandsActive = false
 	if a.host != nil && a.host.commands != nil {
 		a.host.commands.ResetOverlays()
 	}
 }
 
 func (a *view) switchSettingsSection(id state.SettingsSectionID) {
-	a.settings.SettingsSection = id
-	if a.settings.SettingsScroll != nil {
-		a.settings.SettingsScroll.ScrollTo(0, 0)
+	a.app.Settings.SettingsSection = id
+	if a.app.Settings.SettingsScroll != nil {
+		a.app.Settings.SettingsScroll.ScrollTo(0, 0)
 	}
-	a.settings.ColorPickerKey = ""
-	a.settings.StorageDatePickerOpen = false
+	a.app.Settings.ColorPickerKey = ""
+	a.app.Settings.StorageDatePickerOpen = false
 	if id != state.SecDefaultModels {
 		a.deactivateDefaultModelsSettings()
 	}
@@ -48,26 +49,26 @@ func (a *view) switchSettingsSection(id state.SettingsSectionID) {
 		a.deactivateReadingSettings()
 	}
 	if id == state.SecStorage {
-		a.refreshStorageInfo()
+		storage.RefreshStorageInfo(a.app)
 	}
-	a.syncSettingsSignals()
-	a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+	a.app.SyncSettingsSignals()
+	a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 }
 
 func (a *view) openCommandsSettings() {
 	st := a.commandsState()
 	st.ResetOverlays()
-	a.settings.SettingsCommandsActive = false
+	a.app.Settings.SettingsCommandsActive = false
 	st.Notify()
-	a.openSettings(state.SecCommands)
+	a.app.OpenSettings(state.SecCommands)
 }
 
 func (a *view) commandsSettingsProjects() []commandsview.ProjectChoice {
-	if len(a.projects()) == 0 {
+	if len(a.app.Projects) == 0 {
 		return nil
 	}
-	raw := make([]commandsview.ProjectChoice, 0, len(a.projects()))
-	for _, proj := range a.projects() {
+	raw := make([]commandsview.ProjectChoice, 0, len(a.app.Projects))
+	for _, proj := range a.app.Projects {
 		abs := commands.IsAbsoluteProject(proj.Path)
 		if abs == "" {
 			continue
@@ -97,8 +98,8 @@ func (a *view) commandsSettingsHost(m locales.Messages) commandsview.Host {
 	return commandsview.Host{
 		Projects:       a.commandsSettingsProjects,
 		Builtins:       builtins,
-		DataDir:        *a.dataDir,
-		Reduced:        a.reduceMotion(),
+		DataDir:        a.app.DataDir,
+		Reduced:        a.app.ReduceMotion(),
 		OnRefresh:      func() { a.startCommandsRefresh(commandsRefreshOptions{force: true, notifyInline: true}) },
 		OnScopeChanged: func(_ string) { a.startCommandsRefresh(commandsRefreshOptions{force: true, notifyInline: true}) },
 		OnOpenPath:     func(path string) { a.openCommandFile(path) },
@@ -111,15 +112,15 @@ func (a *view) commandsSettingsHost(m locales.Messages) commandsview.Host {
 func (a *view) buildCommandsSettingsPage(m locales.Messages) {
 	st := a.commandsState()
 	host := a.commandsSettingsHost(m)
-	if !a.settings.SettingsOpen {
+	if !a.app.Settings.SettingsOpen {
 		commandsview.BuildPage(m, st, host)
 		return
 	}
-	if a.settings.SettingsSection == state.SecCommands {
+	if a.app.Settings.SettingsSection == state.SecCommands {
 		cwd := commands.IsAbsoluteProject(st.ActiveCWD(a.commandsSettingsProjects()))
-		key := *a.dataDir + "\x00" + cwd
-		if !a.settings.SettingsCommandsActive || (!st.Loading && st.LoadedKey != key) {
-			a.settings.SettingsCommandsActive = true
+		key := a.app.DataDir + "\x00" + cwd
+		if !a.app.Settings.SettingsCommandsActive || (!st.Loading && st.LoadedKey != key) {
+			a.app.Settings.SettingsCommandsActive = true
 			// 因为此处位于视图构建体内，同步兜底路径不得写信号以免触发 OwnedWrites。
 			a.startCommandsRefresh(commandsRefreshOptions{force: true, notifyInline: false})
 		}
@@ -134,10 +135,10 @@ func (a *view) buildCommandsSettingsOverlays() {
 		loc string
 	}
 	active := ui.NewMemo(func() overlayKey {
-		_ = a.signals.Watch(kit.DomainSettings)
-		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.app.Signals.Watch(kit.DomainSettings)
+		_ = a.app.Signals.Watch(kit.DomainOverlays)
 		return overlayKey{
-			on:  a.settings.SettingsOpen && a.settings.SettingsSection == state.SecCommands,
+			on:  a.app.Settings.SettingsOpen && a.app.Settings.SettingsSection == state.SecCommands,
 			loc: c.Locale(),
 		}
 	})
@@ -162,7 +163,7 @@ func (a *view) refreshSettingsCommands(force bool) {
 func (a *view) startCommandsRefresh(opts commandsRefreshOptions) {
 	st := a.commandsState()
 	cwd := a.commandsSettingsActiveCWD()
-	dataDir := *a.dataDir
+	dataDir := a.app.DataDir
 	key := dataDir + "\x00" + cwd
 	if !opts.force && st.Loaded && st.LoadedKey == key {
 		return
@@ -174,7 +175,7 @@ func (a *view) startCommandsRefresh(opts commandsRefreshOptions) {
 	st.LoadGen++
 	gen := st.LoadGen
 	st.Loading = true
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 
 	apply := func(res commands.LoadResult, notify bool) {
 		if st.LoadGen != gen {
@@ -182,7 +183,7 @@ func (a *view) startCommandsRefresh(opts commandsRefreshOptions) {
 		}
 		if a.commandsSettingsActiveCWD() != cwd {
 			st.Loading = false
-			if a.settings.SettingsOpen && a.settings.SettingsSection == state.SecCommands {
+			if a.app.Settings.SettingsOpen && a.app.Settings.SettingsSection == state.SecCommands {
 				a.startCommandsRefresh(commandsRefreshOptions{force: true, notifyInline: notify})
 			}
 			return
@@ -209,30 +210,30 @@ func (a *view) startCommandsRefresh(opts commandsRefreshOptions) {
 
 func (a *view) openCommandFile(path string) {
 	var err error
-	if a.appHost.OpenCommandFileFn != nil {
-		err = a.appHost.OpenCommandFileFn(path)
-	} else if ed, ok := kit.PreferredEditorFor(a.prefs.PreferredEditor); ok {
+	if a.app.Host.OpenCommandFileFn != nil {
+		err = a.app.Host.OpenCommandFileFn(path)
+	} else if ed, ok := kit.PreferredEditorFor(a.app.Prefs.PreferredEditor); ok {
 		err = kit.OpenPathInEditor(ed, path, 0)
 	} else {
-		err = a.appHost.OpenLocalPathChecked(path)
+		err = a.app.Host.OpenLocalPathChecked(path)
 	}
 	if err != nil {
-		a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 	}
 }
 
 func (a *view) openCommandFolder(scope commands.Scope, cwd string, m locales.Messages) {
-	dir, err := commands.EnsureFolder(*a.dataDir, cwd, scope)
+	dir, err := commands.EnsureFolder(a.app.DataDir, cwd, scope)
 	if err != nil {
 		msg := err.Error()
 		if errors.Is(err, commands.ErrScopeNeedsProject) {
 			msg = m.CmdScopeNeedsProject()
 		}
-		a.pushToast(ui.Toast{Title: msg, Type: "error"})
+		a.app.PushToast(ui.Toast{Title: msg, Type: "error"})
 		return
 	}
-	if err := a.appHost.OpenLocalPathChecked(dir); err != nil {
-		a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+	if err := a.app.Host.OpenLocalPathChecked(dir); err != nil {
+		a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 	}
 }
 
@@ -254,9 +255,9 @@ func (a *view) createCommandFromSettings(name string, scope commands.Scope, cwd 
 	st.CreateBusy = true
 	st.CreateError = ""
 	st.Notify()
-	dataDir := *a.dataDir
+	dataDir := a.app.DataDir
 	tpl := m.CmdTemplate(name)
-	update := a.rt.DispatchFn()
+	update := a.app.RT.DispatchFn()
 
 	finish := func(file string, err error) {
 		if err != nil {
@@ -293,9 +294,9 @@ func (a *view) createCommandFromSettings(name string, scope commands.Scope, cwd 
 func (a *view) removeCommandFromSettings(cmd commands.DiskCommand, cwd string, m locales.Messages) {
 	st := a.commandsState()
 	st.SetPending(cmd.Path, true)
-	dataDir := *a.dataDir
-	update := a.rt.DispatchFn()
-	trashFn := a.appHost.TrashPathFn
+	dataDir := a.app.DataDir
+	update := a.app.RT.DispatchFn()
+	trashFn := a.app.Host.TrashPathFn
 	if trashFn == nil {
 		trashFn = mygo.Shell.TrashItem
 	}
@@ -309,9 +310,9 @@ func (a *view) removeCommandFromSettings(cmd commands.DiskCommand, cwd string, m
 	}
 	finish := func(notLoaded bool, err error) {
 		if notLoaded {
-			a.pushToast(ui.Toast{Title: m.CmdDeleteFailed(m.CmdNotALoadedCommand()), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: m.CmdDeleteFailed(m.CmdNotALoadedCommand()), Type: "error"})
 		} else if err != nil {
-			a.pushToast(ui.Toast{Title: m.CmdDeleteFailed(err.Error()), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: m.CmdDeleteFailed(err.Error()), Type: "error"})
 		}
 		st.SetPending(cmd.Path, false)
 		if a.host.InvalidateAutocompleteCaches != nil {

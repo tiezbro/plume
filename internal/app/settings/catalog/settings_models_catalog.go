@@ -19,7 +19,7 @@ import (
 )
 
 func (a *view) buildProviderModelsSection(prov llm.ProviderConfig, m locales.Messages) {
-	st := a.models
+	st := &a.app.Settings.SettingsModels
 	// 仅 Magpie 外部网关同步的模型目录保持只读；ChatGPT 订阅通道允许正常增删改测模型。
 	managed := prov.ID == setproviders.MagpieVirtualProviderID
 	fetching := st.FetchingProviders[prov.ID]
@@ -82,7 +82,7 @@ func (a *view) buildProviderModelsSection(prov llm.ProviderConfig, m locales.Mes
 }
 
 func (a *view) buildModelBatchSelectActions(prov llm.ProviderConfig, m locales.Messages) {
-	st := a.models
+	st := &a.app.Settings.SettingsModels
 	pickedIDs := a.pickedProviderModelIDs(prov)
 	allPicked := len(prov.Models) > 0 && len(pickedIDs) == len(prov.Models)
 	selAllLbl := m.SettingsArchivedSelectAll()
@@ -105,7 +105,7 @@ func (a *view) buildModelBatchSelectActions(prov llm.ProviderConfig, m locales.M
 					st.SelectedModels[mod.ModelID] = true
 				}
 			}
-			a.signals.Notify(kit.DomainSettings)
+			a.app.Signals.Notify(kit.DomainSettings)
 		},
 	})
 	action.Button(action.ButtonSpec{
@@ -120,7 +120,7 @@ func (a *view) buildModelBatchSelectActions(prov llm.ProviderConfig, m locales.M
 				ProviderID: prov.ID,
 				ModelIDs:   pickedIDs,
 			}
-			a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 		},
 	})
 	action.Button(action.ButtonSpec{
@@ -131,15 +131,17 @@ func (a *view) buildModelBatchSelectActions(prov llm.ProviderConfig, m locales.M
 		OnClick: func() {
 			st.SelectingModels = false
 			st.SelectedModels = nil
-			a.signals.Notify(kit.DomainSettings)
+			a.app.Signals.Notify(kit.DomainSettings)
 		},
 	})
 }
 
 func (a *view) buildModelSectionActions(prov llm.ProviderConfig, fetching, testingProvider bool, m locales.Messages) {
-	st := a.models
+	st := &a.app.Settings.SettingsModels
 	if !prov.ReadOnlyConnection {
-		a.buildFetchButton(prov.ID, fetching, testingProvider, m)
+		setproviders.BuildFetchModelsButton(a.app, "provider-fetch-models-"+prov.ID, fetching, testingProvider, m, func() {
+			setproviders.RunProviderFetchModels(a.app, prov.ID)
+		})
 	}
 	action.Button(action.ButtonSpec{
 		Key:   "provider-add-model-" + prov.ID,
@@ -149,7 +151,7 @@ func (a *view) buildModelSectionActions(prov llm.ProviderConfig, fetching, testi
 		Size:  action.SizeSM,
 		OnClick: func() {
 			st.OpenModelModal(prov, nil)
-			a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 		},
 	})
 	if len(prov.Models) > 1 {
@@ -162,7 +164,7 @@ func (a *view) buildModelSectionActions(prov llm.ProviderConfig, fetching, testi
 			OnClick: func() {
 				st.SelectingModels = true
 				st.SelectedModels = map[string]bool{}
-				a.signals.Notify(kit.DomainSettings)
+				a.app.Signals.Notify(kit.DomainSettings)
 			},
 		})
 	}
@@ -171,7 +173,7 @@ func (a *view) buildModelSectionActions(prov llm.ProviderConfig, fetching, testi
 func (a *view) pickedProviderModelIDs(prov llm.ProviderConfig) []string {
 	out := make([]string, 0)
 	for _, mod := range prov.Models {
-		if a.models.SelectedModels[mod.ModelID] {
+		if a.app.Settings.SettingsModels.SelectedModels[mod.ModelID] {
 			out = append(out, mod.ModelID)
 		}
 	}

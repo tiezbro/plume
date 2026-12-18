@@ -90,7 +90,7 @@ func (a *view) deactivateExtSettings() {
 }
 
 func (a *view) hasExtSettingsChildOverlay() bool {
-	switch a.settings.SettingsSection {
+	switch a.app.Settings.SettingsSection {
 	case state.SecDefaultModels:
 		return a.host != nil && a.host.defaultModels != nil && a.host.defaultModels.HasChildOverlay()
 	case state.SecHooks:
@@ -102,7 +102,7 @@ func (a *view) hasExtSettingsChildOverlay() bool {
 	case state.SecMemory:
 		return a.host != nil && a.host.memory != nil && a.host.memory.HasChildOverlay()
 	default:
-		if pid, ok := pluginIDForSettingsSection(a.settings.SettingsSection); ok {
+		if pid, ok := pluginIDForSettingsSection(a.app.Settings.SettingsSection); ok {
 			if p := a.pluginSlots(); p != nil && p.HasChildOverlay != nil && p.HasChildOverlay(pid) {
 				return true
 			}
@@ -134,67 +134,67 @@ func pluginIDForSettingsSection(sec state.SettingsSectionID) (string, bool) {
 }
 
 func (a *view) hooksSettingsHost() hooksset.Host {
-	projects := make([]hooksset.ProjectChoice, 0, len(a.projects()))
-	for _, pr := range a.projects() {
+	projects := make([]hooksset.ProjectChoice, 0, len(a.app.Projects))
+	for _, pr := range a.app.Projects {
 		projects = append(projects, hooksset.ProjectChoice{ID: pr.ID, Name: pr.Name, RootPath: pr.Path})
 	}
 	h := hooksset.Host{
-		Projects: projects, Reduced: a.reduceMotion(),
+		Projects: projects, Reduced: a.app.ReduceMotion(),
 		OnChanged: func() {
 			if a.host.RefreshPendingHooks != nil {
-				a.host.RefreshPendingHooks(a.currentSessionCWD())
+				a.host.RefreshPendingHooks(a.app.CurrentSessionCWD())
 			}
-			a.signals.Notify(kit.DomainSettings)
+			a.app.Signals.Notify(kit.DomainSettings)
 		},
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil {
-		h.Store = a.rt.Ext.ExtBundle.HooksStore
+	if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.ExtBundle != nil {
+		h.Store = a.app.RT.Ext.ExtBundle.HooksStore
 	}
 	return h
 }
 
 func (a *view) webSearchSettingsHost() searchset.WebSearchHost {
 	h := searchset.WebSearchHost{
-		Reduced: a.reduceMotion(),
+		Reduced: a.app.ReduceMotion(),
 		OnOpenURL: func(rawURL string) {
 			if err := mygo.Shell.OpenExternal(rawURL); err != nil {
-				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
 		},
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil {
-		h.Store = a.rt.Ext.ExtBundle.WebSearchStore
+	if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.ExtBundle != nil {
+		h.Store = a.app.RT.Ext.ExtBundle.WebSearchStore
 	}
 	return h
 }
 
 func (a *view) indexSettingsHost() searchset.IndexHost {
-	projects := make([]searchset.ProjectChoice, 0, len(a.projects()))
-	for _, pr := range a.projects() {
+	projects := make([]searchset.ProjectChoice, 0, len(a.app.Projects))
+	for _, pr := range a.app.Projects {
 		projects = append(projects, searchset.ProjectChoice{ID: pr.ID, Name: pr.Name, RootPath: pr.Path})
 	}
 	h := searchset.IndexHost{
-		WorkspaceRoot: a.currentSessionCWD(), Projects: projects, Reduced: a.reduceMotion(),
+		WorkspaceRoot: a.app.CurrentSessionCWD(), Projects: projects, Reduced: a.app.ReduceMotion(),
 		OnOpenFileAtLine: func(filePath string, line int) {
-			a.closeSettings()
-			a.agentRuntime.LeaveExtensions()
-			a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			a.app.CloseSettings()
+			a.app.AgentRuntime.LeaveExtensions()
+			a.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 			if a.host.OpenFilePreviewAtLine != nil {
 				a.host.OpenFilePreviewAtLine(filePath, line)
 				return
 			}
-			a.openLocalPath(filePath)
+			a.app.OpenLocalPath(filePath)
 		},
 		OnCopyText: func(text, toastMsg string) {
 			ui.Current().WriteClipboard(text)
 			if toastMsg != "" {
-				a.pushToast(ui.Toast{Title: toastMsg, Type: "success"})
+				a.app.PushToast(ui.Toast{Title: toastMsg, Type: "success"})
 			}
 		},
 	}
-	if a.rt != nil {
-		h.LifeCtx, h.Update = a.rt.LifeCtx, a.rt.DispatchFn()
-		if b := a.rt.Ext.ExtBundle; b != nil {
+	if a.app.RT != nil {
+		h.LifeCtx, h.Update = a.app.RT.LifeCtx, a.app.RT.DispatchFn()
+		if b := a.app.RT.Ext.ExtBundle; b != nil {
 			h.Indexer = b.Symbols
 			if b.LSP != nil {
 				h.ActiveLSPServers = b.LSP.ActiveServers
@@ -205,40 +205,40 @@ func (a *view) indexSettingsHost() searchset.IndexHost {
 }
 
 func (a *view) memorySettingsHost() memset.Host {
-	projects := make([]memset.ProjectChoice, 0, len(a.projects()))
-	for _, pr := range a.projects() {
+	projects := make([]memset.ProjectChoice, 0, len(a.app.Projects))
+	for _, pr := range a.app.Projects {
 		projects = append(projects, memset.ProjectChoice{ID: pr.ID, Name: pr.Name, RootPath: pr.Path})
 	}
 	disabledReason := ""
 	if a.host != nil && a.host.MemorySummarizeDisabledReason != nil {
 		disabledReason = a.host.MemorySummarizeDisabledReason()
-	} else if a.agentRuntime.MemoryPreview.SummarizeCap.Tier != "" {
-		disabledReason = a.agentRuntime.MemoryPreview.SummarizeDisabledReason()
+	} else if a.app.AgentRuntime.MemoryPreview.SummarizeCap.Tier != "" {
+		disabledReason = a.app.AgentRuntime.MemoryPreview.SummarizeDisabledReason()
 	}
 	h := memset.Host{
-		WorkspaceDir: a.currentSessionCWD(), Projects: projects, Reduced: a.reduceMotion(),
+		WorkspaceDir: a.app.CurrentSessionCWD(), Projects: projects, Reduced: a.app.ReduceMotion(),
 		AutoSummarizeDisabledReason: disabledReason,
 		OnOpenPath: func(path string) {
-			a.openLocalPath(path)
+			a.app.OpenLocalPath(path)
 		},
 		OnChanged: func() {
 			mst := a.memorySettingsState()
-			a.syncMemorySettingsSignal(mst.Settings.SummarizeModel, mst.Settings.ProjectEnabled && mst.Settings.AutoSummarizeEnabled)
-			a.signals.Notify(kit.DomainSettings)
+			a.app.SyncMemorySettingsSignal(mst.Settings.SummarizeModel, mst.Settings.ProjectEnabled && mst.Settings.AutoSummarizeEnabled)
+			a.app.Signals.Notify(kit.DomainSettings)
 		},
 		RunAsync: func(work func() error, onDone func(error)) {
 			if work == nil {
 				return
 			}
 			// 无活跃 UI 调度器（如无头测试或 RT 未初始化）时同步内联；生产环境经 RT.Spawn 在后台执行磁盘清空并经 RT.Dispatch 回流主线程。
-			if a.rt == nil || a.rt.DispatchFn() == nil {
+			if a.app.RT == nil || a.app.RT.DispatchFn() == nil {
 				err := work()
 				if onDone != nil {
 					onDone(err)
 				}
 				return
 			}
-			rt := a.rt
+			rt := a.app.RT
 			rt.Spawn(func() {
 				err := work()
 				if onDone != nil {
@@ -247,8 +247,8 @@ func (a *view) memorySettingsHost() memset.Host {
 			})
 		},
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil {
-		h.Store = a.rt.Ext.ExtBundle.Memory
+	if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.ExtBundle != nil {
+		h.Store = a.app.RT.Ext.ExtBundle.Memory
 	}
 	return h
 }
@@ -291,7 +291,7 @@ func (a *view) buildExtOrPluginSettingsSection(sec state.SettingsSectionID, m lo
 
 func (a *view) buildExtSettingsOverlays() {
 	c := ui.Current()
-	ss := a.settingsSignals()
+	ss := a.app.SettingsSignals()
 	type overlayKey struct {
 		open bool
 		sec  state.SettingsSectionID
@@ -324,27 +324,27 @@ func (a *view) pluginsState() *pluginsview.State {
 }
 
 func (a *view) openPluginSettings(pluginID string) {
-	kit.EnsureScroll(&a.settings.SettingsScroll).ScrollTo(0, 0)
-	a.agentRuntime.SettingsPluginsActive = true
+	kit.EnsureScroll(&a.app.Settings.SettingsScroll).ScrollTo(0, 0)
+	a.app.AgentRuntime.SettingsPluginsActive = true
 	st := a.pluginsState()
 	st.ResetTransient()
 	if id := strings.TrimSpace(pluginID); id != "" {
 		st.OpenDetail(id)
 	}
 	st.Notify()
-	a.openSettings(state.SecPlugins)
-	a.notifySettingsPluginDetail()
+	a.app.OpenSettings(state.SecPlugins)
+	a.app.NotifySettingsPluginDetail()
 }
 
 func (a *view) closePluginDetail() {
 	a.pluginsState().CloseDetail()
-	kit.EnsureScroll(&a.settings.SettingsScroll).ScrollTo(0, 0)
-	a.notifySettingsPluginDetail()
-	a.signals.Notify(kit.DomainSettings)
+	kit.EnsureScroll(&a.app.Settings.SettingsScroll).ScrollTo(0, 0)
+	a.app.NotifySettingsPluginDetail()
+	a.app.Signals.Notify(kit.DomainSettings)
 }
 
 func (a *view) deactivatePluginsSettings() {
-	a.agentRuntime.SettingsPluginsActive = false
+	a.app.AgentRuntime.SettingsPluginsActive = false
 	if a.host != nil && a.host.pluginsView != nil {
 		a.host.pluginsView.ResetTransient()
 	}
@@ -352,7 +352,7 @@ func (a *view) deactivatePluginsSettings() {
 
 func (a *view) pluginsHost() pluginsview.Host {
 	h := pluginsview.Host{
-		Reduced: a.reduceMotion(),
+		Reduced: a.app.ReduceMotion(),
 		Catalog: a.pluginCatalog,
 		SetEnabled: func(pluginID string, enabled bool) error {
 			p := a.pluginSlots()
@@ -364,29 +364,29 @@ func (a *view) pluginsHost() pluginsview.Host {
 			}
 			if pluginID == "plume.side-chat" {
 				modelID, _ := a.sideChatDefaultModelValue()
-				a.syncSideChatSettingsSignal(modelID, enabled)
+				a.app.SyncSideChatSettingsSignal(modelID, enabled)
 			}
-			a.signals.Notify(kit.DomainSettings)
+			a.app.Signals.Notify(kit.DomainSettings)
 			return nil
 		},
 		CanRenderSettings: a.hasPluginSettings,
 		BuildSettingsBody: a.buildPluginSettingsBody,
 		OnOpenDetail: func(string) {
-			kit.EnsureScroll(&a.settings.SettingsScroll).ScrollTo(0, 0)
-			a.notifySettingsPluginDetail()
-			a.signals.Notify(kit.DomainSettings)
+			kit.EnsureScroll(&a.app.Settings.SettingsScroll).ScrollTo(0, 0)
+			a.app.NotifySettingsPluginDetail()
+			a.app.Signals.Notify(kit.DomainSettings)
 		},
 		OnCloseDetail: a.closePluginDetail,
 		MarketAutoUpdateEnabled: func() bool {
-			return a.prefs.MarketAutoUpdateEnabled()
+			return a.app.Prefs.MarketAutoUpdateEnabled()
 		},
 		OnToggleMarketAutoUpdate: func(enabled bool) {
-			a.prefs.MarketAutoUpdate = state.BoolPtr(enabled)
-			a.savePreferences()
-			if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.MarketAutoUpdater != nil {
-				a.rt.Ext.MarketAutoUpdater.SetEnabled(enabled)
+			a.app.Prefs.MarketAutoUpdate = state.BoolPtr(enabled)
+			a.app.SavePreferences()
+			if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.MarketAutoUpdater != nil {
+				a.app.RT.Ext.MarketAutoUpdater.SetEnabled(enabled)
 			}
-			a.signals.Notify(kit.DomainSettings)
+			a.app.Signals.Notify(kit.DomainSettings)
 		},
 	}
 	return h
@@ -394,12 +394,12 @@ func (a *view) pluginsHost() pluginsview.Host {
 
 func (a *view) buildPluginsSettingsPage(m locales.Messages) {
 	st := a.pluginsState()
-	if a.settings.SettingsOpen && a.settings.SettingsSection == state.SecPlugins && !a.agentRuntime.SettingsPluginsActive {
-		a.agentRuntime.SettingsPluginsActive = true
+	if a.app.Settings.SettingsOpen && a.app.Settings.SettingsSection == state.SecPlugins && !a.app.AgentRuntime.SettingsPluginsActive {
+		a.app.AgentRuntime.SettingsPluginsActive = true
 		st.ResetTransient()
 	}
 	firstSync := true
-	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainPlugins) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.app.Signals.Watch(kit.DomainPlugins) }, func(_, _ uint64) {
 		if firstSync {
 			firstSync = false
 			return
