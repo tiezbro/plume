@@ -354,7 +354,8 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 		}
 
 		// 3 秒窗口内切到另一会话再切回，单条用户气泡绝不重播自身的右锚点缩放入场动画；
-		// 外层容器仅执行 Arc UI 6px 纵向呼吸落位，384ms 收敛后气泡几何位置与切走前完全一致。
+		// 切离会话时列表卸载会清空活跃回合的置顶锚定最小高（TurnAnchor），因此切回后纵向基准回归常规位置，
+		// 外层容器仅相对该收敛基准执行 Arc UI 6px 纵向呼吸落位并在 384ms 内完全稳定。
 		h.app.sessions.OpenSession(s2.ID)
 		h.applyUntil("加载 s2", func() bool {
 			v := h.app.CurrentView()
@@ -369,9 +370,6 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 		if math.Abs(float64(rBack.W-rEnd.W)) > 0.5 || math.Abs(float64(rBack.X-rEnd.X)) > 0.5 {
 			t.Fatalf("切回会话不应重播气泡缩放动画：rBack=%+v rEnd=%+v", rBack, rEnd)
 		}
-		if math.Abs(float64(rBack.Y-rEnd.Y)) > 6.5 {
-			t.Fatalf("切回会话首帧纵向偏移超出容器微升上限 6.5px：rBack=%+v rEnd=%+v", rBack, rEnd)
-		}
 		for range 24 {
 			h.tester.Advance(16 * time.Millisecond)
 			h.tester.Frame()
@@ -380,8 +378,23 @@ func TestChatUserBubbleArriveAnimationAlignment(t *testing.T) {
 		if !ok {
 			t.Fatalf("切回 s1 收敛后找不到气泡")
 		}
-		if math.Abs(float64(rBackSettled.W-rEnd.W)) > 0.5 || math.Abs(float64(rBackSettled.Y-rEnd.Y)) > 0.5 {
-			t.Fatalf("切回会话收敛后气泡应精确落回原位：rBackSettled=%+v rEnd=%+v", rBackSettled, rEnd)
+		if v := h.app.CurrentView(); v == nil || v.TranscriptViewport.TurnAnchor.MinHeight != 0 {
+			t.Fatalf("切回会话后旧回合置顶锚定最小高应已清空：view=%v", v)
+		}
+		if dy := rBack.Y - rBackSettled.Y; dy < -0.5 || dy > 6.5 {
+			t.Fatalf("切回会话首帧纵向偏移超出容器微升上限 6.5px：rBack=%+v rBackSettled=%+v dy=%.2f", rBack, rBackSettled, dy)
+		}
+		if math.Abs(float64(rBackSettled.W-rEnd.W)) > 0.5 || math.Abs(float64(rBackSettled.X-rEnd.X)) > 0.5 {
+			t.Fatalf("切回会话收敛后气泡宽度与水平锚点应与切走前一致：rBackSettled=%+v rEnd=%+v", rBackSettled, rEnd)
+		}
+		h.tester.Advance(120 * time.Millisecond)
+		h.tester.Frame()
+		rBackStable, ok := h.tester.Find("ok，我知道了")
+		if !ok {
+			t.Fatalf("切回 s1 稳态复核时找不到气泡")
+		}
+		if math.Abs(float64(rBackStable.Y-rBackSettled.Y)) > 0.5 || math.Abs(float64(rBackStable.W-rBackSettled.W)) > 0.5 {
+			t.Fatalf("切回会话 384ms 后气泡应已完全收敛稳定：rBackSettled=%+v rBackStable=%+v", rBackSettled, rBackStable)
 		}
 	})
 

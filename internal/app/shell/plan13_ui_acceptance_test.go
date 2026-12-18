@@ -369,6 +369,9 @@ func TestPlan13CmdKAndStartPaneNavigationRegression(t *testing.T) {
 	}
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
+	// 移开停留在顶栏「搜索」按钮上的指针，避免原生 Tooltip 在 settle 停留后弹出并以 layerEscape 拦截后续独立页退出键。
+	h.tester.MoveTo(ui.Point{X: 640, Y: 410})
+	h.settle()
 	if scheduledEntry.Run == nil {
 		t.Fatal("定时任务 Cmd+K 条目缺少 Run 回调")
 	}
