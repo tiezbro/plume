@@ -205,10 +205,7 @@ func (o *OpenAIChat) streamOnce(
 	if err != nil {
 		return finish(llm.StopError, err)
 	}
-	client := o.config.Client
-	if client == nil {
-		client = llm.DefaultStreamHTTPClient
-	}
+	client := llm.WrapProviderHTTPClient(o.config.Client, 0)
 	resp, err := client.Do(req)
 	if err != nil {
 		return failed(llm.ClassifyTransportError(err))

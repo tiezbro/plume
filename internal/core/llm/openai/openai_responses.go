@@ -121,16 +121,13 @@ func (o *OpenAIResponses) streamOnce(
 	if err != nil {
 		return failed(err)
 	}
-	client := o.config.Client
-	if client == nil {
-		client = llm.DefaultStreamHTTPClient
-	}
+	client := llm.WrapProviderHTTPClient(o.config.Client, 0)
 	route := strings.TrimSpace(opts.Route)
 	if route == "" {
 		route = strings.TrimSpace(o.config.Route)
 	}
-	if route == llm.ProviderRouteChatGPTPlan && client.CheckRedirect == nil {
-		// 因为 chatgpt-plan 携带 OAuth Bearer 令牌与对话正文，所以浅拷贝客户端并禁止自动跟随重定向，防止凭据外泄且不影响全局中转客户端。
+	if route == llm.ProviderRouteChatGPTPlan && (o.config.Client == nil || o.config.Client.CheckRedirect == nil) {
+		// 因为 chatgpt-plan 携带 OAuth Bearer 令牌与对话正文，所以浅拷贝客户端并禁止自动跟随任何重定向，防止凭据外泄且不影响全局中转客户端。
 		cloned := *client
 		cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse

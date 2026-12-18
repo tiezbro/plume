@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"plume/internal/infra/locales"
+	"plume/internal/infra/netguard"
 )
 
 const (
@@ -24,8 +25,10 @@ const (
 	maxWireImageBytes = 20 << 20 // 发送给模型的本地图片单文件上限 20 MiB
 )
 
-// DefaultStreamHTTPClient 设置连接、TLS 与首字节响应头超时（不设总 Client.Timeout，避免打断正常长流式回复）。
+// DefaultStreamHTTPClient 设置连接、TLS 与首字节响应头超时（不设总 Client.Timeout，避免打断正常长流式回复），
+// 并默认拦截跨源重定向防止 x-api-key、Authorization 与 307/308 正文泄露至第三方源。
 var DefaultStreamHTTPClient = &http.Client{
+	CheckRedirect: RejectCrossOriginRedirect,
 	Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -34,6 +37,35 @@ var DefaultStreamHTTPClient = &http.Client{
 		IdleConnTimeout:       90 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	},
+}
+
+// RejectCrossOriginRedirect 拦截跨协议、跨主机或跨端口的 HTTP 重定向，防止凭据请求头与 307/308 正文泄露至第三方源。
+func RejectCrossOriginRedirect(req *http.Request, via []*http.Request) error {
+	return netguard.RejectCrossOriginRedirect(req, via)
+}
+
+// WrapProviderHTTPClient 为未显式设置 CheckRedirect 的客户端挂载同源重定向守卫；
+// base 为 nil 时复用共享传输配置，避免新建连接池。
+func WrapProviderHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
+	if base == nil {
+		if timeout <= 0 {
+			return DefaultStreamHTTPClient
+		}
+		cloned := *DefaultStreamHTTPClient
+		cloned.Timeout = timeout
+		return &cloned
+	}
+	if base.CheckRedirect != nil && (timeout <= 0 || base.Timeout == timeout) {
+		return base
+	}
+	cloned := *base
+	if cloned.CheckRedirect == nil {
+		cloned.CheckRedirect = RejectCrossOriginRedirect
+	}
+	if timeout > 0 && cloned.Timeout == 0 {
+		cloned.Timeout = timeout
+	}
+	return &cloned
 }
 
 // errStreamIdleTimeout 为内部哨兵，用于标识底层字节流在 idleTimeout 内无任何新字节到达。

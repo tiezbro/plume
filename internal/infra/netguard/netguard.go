@@ -112,11 +112,23 @@ func NewClient(opts Options) *http.Client {
 			if len(via) > 0 && (!sameOrigin(via[0].URL, req.URL) || !sameOrigin(via[len(via)-1].URL, req.URL)) {
 				req.Header.Del("Authorization")
 				req.Header.Del("Proxy-Authorization")
+				req.Header.Del("X-Api-Key")
 				req.Header.Del("Cookie")
 			}
 			return nil
 		},
 	}
+}
+
+// RejectCrossOriginRedirect 拦截跨协议、跨主机或跨端口的 HTTP 重定向，防止凭据请求头与 307/308 正文泄露至第三方源。
+func RejectCrossOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("netguard: stopped after 10 redirects")
+	}
+	if len(via) == 0 || !SameOriginStrict(via[0].URL, req.URL) {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 // ValidateURL 校验远端请求 URL 的控制字符、userinfo、协议白名单以及目标主机/IP 的 SSRF 安全边界。

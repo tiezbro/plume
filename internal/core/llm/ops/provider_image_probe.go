@@ -25,9 +25,7 @@ func testImageProviderModel(ctx context.Context, p llm.ProviderConfig, modelID s
 	started := time.Now()
 	probeCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client = llm.WrapProviderHTTPClient(client, 0)
 
 	statusCode, raw, err := postImageProbe(probeCtx, p, "/v1/images/generations", map[string]any{
 		"model":   modelID,

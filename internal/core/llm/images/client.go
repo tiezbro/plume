@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"plume/internal/infra/netguard"
 )
 
 // Client 封装多协议 AI 生图客户端，支持并发安全路由记忆与 5 分钟超时保护。
@@ -43,7 +45,14 @@ func (c *Client) privateDownloadAllowed() bool {
 // NewClient 构造双协议生图客户端（httpClient 为 nil 时使用默认超时 5 分钟的客户端）。
 func NewClient(httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: DefaultTimeout}
+		httpClient = &http.Client{
+			Timeout:       DefaultTimeout,
+			CheckRedirect: netguard.RejectCrossOriginRedirect,
+		}
+	} else if httpClient.CheckRedirect == nil {
+		cloned := *httpClient
+		cloned.CheckRedirect = netguard.RejectCrossOriginRedirect
+		httpClient = &cloned
 	}
 	return &Client{
 		httpClient: httpClient,

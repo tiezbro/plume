@@ -61,9 +61,7 @@ func NewProviderClient(p llm.ProviderConfig, modelID string, maxTokens int, clie
 
 // FetchProviderModels 请求供应商 `/v1/models` 并解析 OpenAI `data`、中转 `models` 或纯字符串数组三种返回格式。
 func FetchProviderModels(ctx context.Context, p llm.ProviderConfig, client *http.Client) llm.FetchModelsResult {
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client = llm.WrapProviderHTTPClient(client, providerListingTimeout)
 	reqCtx, cancel := context.WithTimeout(ctx, providerListingTimeout)
 	defer cancel()
 

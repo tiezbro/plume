@@ -174,10 +174,7 @@ func (a *Anthropic) streamOnce(
 	if err != nil {
 		return finish(llm.StopError, err)
 	}
-	client := a.config.Client
-	if client == nil {
-		client = llm.DefaultStreamHTTPClient
-	}
+	client := llm.WrapProviderHTTPClient(a.config.Client, 0)
 	response, err := client.Do(request)
 	if err != nil {
 		return failed(llm.ClassifyTransportError(err))

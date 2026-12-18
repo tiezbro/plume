@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"plume/internal/core/llm"
 	"plume/internal/infra/storage/atomicfile"
 )
 
@@ -200,9 +201,7 @@ func FetchModels(ctx context.Context, gw Gateway, client *http.Client) ([]Model,
 	if strings.HasSuffix(base, "/v1") {
 		endpoint = base + "/models"
 	}
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
+	client = llm.WrapProviderHTTPClient(client, 15*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
