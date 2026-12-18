@@ -122,10 +122,11 @@ func TestMarketOpsNotifiesSignalsAndDecodesIcons(t *testing.T) {
 		t.Fatalf("InspectLocalDirAsync 应填充预览并触发信号: id=%q rev=%d->%d", gotID, before, after)
 	}
 
-	// 3. LoadLocalBundleIconsAsync 解码 icon.png 后应写入位图缓存并递增信号。
+	// 3. LoadLocalBundleIconsAsync 解码 icon.png 后应写入位图缓存、触发 SyncHubState 并递增信号。
 	before = after
+	beforeSync := syncHits
 	rt.CallUI(context.Background(), func() {
-		LoadLocalBundleIconsAsync(a, skills.SkillLoadResult{}, []coremarket.ResolvedPluginSource{{ID: "demo.plugin", Dir: srcDir}})
+		LoadLocalBundleIconsAsync(a, skills.SkillLoadResult{}, []coremarket.ResolvedPluginSource{{ID: "demo.plugin", Dir: srcDir}}, deps.SyncHubState)
 	})
 	rt.WaitTurns()
 	var hasBmp bool
@@ -133,8 +134,29 @@ func TestMarketOpsNotifiesSignalsAndDecodesIcons(t *testing.T) {
 		hasBmp = a.AgentRuntime.ExtensionsHub.Market.Icons["file:"+filepath.Clean(srcDir)] != nil
 		after = sigAll.Peek()
 	})
-	if !hasBmp || after <= before {
-		t.Fatalf("LoadLocalBundleIconsAsync 应解码位图并递增信号: hasBmp=%v rev=%d->%d", hasBmp, before, after)
+	if !hasBmp || after <= before || syncHits <= beforeSync {
+		t.Fatalf("LoadLocalBundleIconsAsync 应解码位图、触发 SyncHubState 并递增信号: hasBmp=%v rev=%d->%d sync=%d->%d", hasBmp, before, after, beforeSync, syncHits)
+	}
+
+	// 4. 仅存在 icon.svg 时应解析写入 IconSVGs 并触发 SyncHubState。
+	svgDir := filepath.Join(dir, "svg-plugin")
+	if err := os.MkdirAll(svgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(svgDir, "icon.svg"), []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#339cff"/></svg>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeSync = syncHits
+	rt.CallUI(context.Background(), func() {
+		LoadLocalBundleIconsAsync(a, skills.SkillLoadResult{}, []coremarket.ResolvedPluginSource{{ID: "svg.plugin", Dir: svgDir}}, deps.SyncHubState)
+	})
+	rt.WaitTurns()
+	var hasSVG bool
+	rt.CallUI(context.Background(), func() {
+		hasSVG = a.AgentRuntime.ExtensionsHub.Market.IconSVGs["file:"+filepath.Clean(svgDir)] != nil
+	})
+	if !hasSVG || syncHits <= beforeSync {
+		t.Fatalf("LoadLocalBundleIconsAsync 应解析 icon.svg 并触发 SyncHubState: hasSVG=%v sync=%d->%d", hasSVG, beforeSync, syncHits)
 	}
 }
 

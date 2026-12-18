@@ -70,7 +70,7 @@ func buildPluginDetailPage(m locales.Messages, st *State, host Host, item statep
 					s.Grow(1), s.Basis(240), s.MinWidth(0), s.MaxWidth(s.Percent(100)),
 					s.Align(s.Start), s.Gap(theme.Space12),
 				).Children(func() {
-					buildPluginDetailIcon(item.Icon)
+					buildPluginDetailIcon(item)
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space6)).Children(func() {
 						ui.DynamicOn(func() pluginTitleKey {
 							_ = st.pageRev.Get()
@@ -172,20 +172,8 @@ func buildPluginDetailPage(m locales.Messages, st *State, host Host, item statep
 	})
 }
 
-func buildPluginDetailIcon(icon *ui.SVG) {
-	if icon == nil {
-		icon = icons.Box
-	}
-	r := theme.Reader()
-	ui.Box().Style(
-		s.Width(36), s.Height(36), s.BorderWidth(1),
-		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RBtn), s.Background(cur.Elevated), s.BorderColor(cur.LineSoft))
-		}),
-	).Children(func() {
-		ui.Icon(icon).Style(s.Width(18), s.Height(18), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })))
-	})
+func buildPluginDetailIcon(item stateplugins.PluginOverview) {
+	buildPluginIconBadge(item, 36, 20, 18)
 }
 
 func buildPluginDetailTitleLine(m locales.Messages, item stateplugins.PluginOverview) {

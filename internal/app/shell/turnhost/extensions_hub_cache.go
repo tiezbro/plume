@@ -130,7 +130,7 @@ func loadExtensionsHubSnapshot(s *state.App, th *Host, cwd string) *extensionsHu
 	if th != nil {
 		th.extHubCache = snap
 	}
-	marketops.LoadLocalBundleIconsAsync(s, skillRes, snap.pluginSources)
+	marketops.LoadLocalBundleIconsAsync(s, skillRes, snap.pluginSources, func() { syncExtensionsHub(s) })
 	return snap
 }
 

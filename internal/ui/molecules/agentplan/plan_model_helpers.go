@@ -63,6 +63,12 @@ func (l Labels) withCoreDefaults() Labels {
 	if l.SubstepShowLess == "" {
 		l.SubstepShowLess = "Show recent"
 	}
+	if l.CollapsePlan == "" {
+		l.CollapsePlan = "Collapse plan"
+	}
+	if l.ExpandPlan == "" {
+		l.ExpandPlan = "Expand plan"
+	}
 	return l
 }
 

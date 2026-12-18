@@ -55,6 +55,7 @@ func (c *Controller) disposeLayoutTabs(layout *scopeLayout) {
 	if layout == nil {
 		return
 	}
+	c.flushClosingGhost()
 	for _, ref := range layout.Tabs {
 		c.setTabVisible(ref, false)
 		c.disposeTab(ref)

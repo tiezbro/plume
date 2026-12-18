@@ -17,6 +17,7 @@ import (
 	"plume/internal/core/commands/skills"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/edgefade"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
@@ -297,7 +298,8 @@ func BuildHubPage(st *stateext.HubState, host HubHost) {
 				s.Align(s.Center), s.BorderColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineSoft })), s.BorderWidth(0, 0, 1, 0),
 			).Children(func() { BuildHubTopBar(st, host) })
 		}
-		layout.NativeScroll("ext-hub-scroll", st.HubScrollState(), layout.NativeScrollOptions{
+		scroll := st.HubScrollState()
+		layout.NativeScroll("ext-hub-scroll", scroll, layout.NativeScrollOptions{
 			TopInset: 6, BottomInset: func() float32 { return 6 },
 			OnScrollElement: func(sc ui.Element) {
 				scSize := sc.Size()
@@ -307,6 +309,16 @@ func BuildHubPage(st *stateext.HubState, host HubHost) {
 						sig.ScrollViewH.Set(sz.Height)
 					}
 				})
+				if host.HasTopWindowHeader && scroll != nil {
+					// 顶栏无底边框时，在滚离顶部后用纯 GPU 真 Alpha 渐隐消除卡片顶/底圆角线硬切残影。
+					edgefade.Attach(sc, func() edgefade.Spec {
+						viewH, maxY, curY := scSize.Get().Height, scroll.MaxY(), scroll.Y()
+						if viewH <= 1 || maxY <= 1 || curY <= 0.5 {
+							return edgefade.Spec{}
+						}
+						return edgefade.Spec{TopFade: min(float32(18), min(viewH*0.4, curY))}
+					})
+				}
 			},
 		}, func() {
 			center := ui.Column().Key("ext-hub-center").Style(s.Width(s.Fill), s.Align(s.Center))

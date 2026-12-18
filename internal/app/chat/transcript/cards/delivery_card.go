@@ -192,7 +192,7 @@ func buildDeliveryCardContent(a *state.App, host *Host, view *state.SessionView,
 	}
 
 	ui.Column().Key("delivery-card-"+cacheKey).Style(
-		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
+		s.Width(s.Fill), s.NoShrink(true), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card.Alpha(0.30)), s.BorderColor(cur.Line))
 		}),

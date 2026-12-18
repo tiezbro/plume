@@ -34,9 +34,25 @@ func followStiffness(rate float64) float64 {
 	return min(1/followTauMinMs, max(1/followTauMaxMs, 3*rate/followChaseLag))
 }
 
+// followAnimStiffness 将跟底弹簧参数换算为等效刚度，避免首次从 Duration 切入较低 Stiffness 时误清 glideFor 触发跳追。
+func followAnimStiffness(an ui.Animation) float64 {
+	if an.Spring.Stiffness > 0 {
+		return an.Spring.Stiffness
+	}
+	dur := an.Spring.Duration
+	if dur <= 0 {
+		dur = an.Duration
+	}
+	if dur <= 0 {
+		return 0
+	}
+	w := 2 * math.Pi / dur.Seconds()
+	return w * w
+}
+
 // shouldEscalateFollowAnim 判断活跃滑行期是否需要升级跟底弹簧：
 // 因为 MyGo ListElement.FollowAnimation 会清零 glideFor 触发单帧跳追，
-// 所以活跃滑行期仅在首次切入刚度追赶模式或刚度显著提档（>1.8x）时放行，避免段落间速率小幅回落反复重置滑行。
+// 所以活跃滑行期仅在等效刚度显著提档（>1.8x）时放行，避免初始 Duration 切入刚度模式或速率小幅波动反复重置滑行。
 func shouldEscalateFollowAnim(prev *ui.Animation, next ui.Animation) bool {
 	if prev == nil {
 		return true
@@ -44,10 +60,11 @@ func shouldEscalateFollowAnim(prev *ui.Animation, next ui.Animation) bool {
 	if next.Spring.Stiffness <= 0 {
 		return false
 	}
-	if prev.Spring.Stiffness <= 0 {
+	prevK := followAnimStiffness(*prev)
+	if prevK <= 0 {
 		return true
 	}
-	return next.Spring.Stiffness > prev.Spring.Stiffness*1.8
+	return next.Spring.Stiffness > prevK*1.8
 }
 
 // FollowReleaseSpeed 返回释放层此刻的放出速率（像素/毫秒）。
@@ -172,7 +189,7 @@ func (a *view) buildGrowingReply(vp *state.TranscriptViewport, key string, readL
 		}
 		nextPin := float32(-1)
 		if pinned {
-			nextPin = float32(st.ramp.At)
+			nextPin = float32(math.Round(st.ramp.At))
 		}
 		setPinnedH(nextPin)
 		kit.SetSignalIfChanged(settledSig, settled)
@@ -395,15 +412,20 @@ func transcriptBottomPadding(floating bool, effective, measured, viewport float3
 		inset = height + 34
 	}
 	if viewport > 0 && inset > viewport-72 {
-		return max(measured, viewport-72)
+		return float32(math.Round(float64(max(measured, viewport-72))))
 	}
-	return inset
+	return float32(math.Round(float64(inset)))
 }
 
 func watchTranscriptDockGrowth(height ui.Reader[float32], list *ui.ListElement[state.TranscriptItem, string], scroll *ui.ScrollState, blocked func() bool) {
+	first := true
 	ui.Watch(height.Get, func(next, prev float32) {
+		if first {
+			first = false
+			return
+		}
 		grew := (prev > 0.5 && next > prev+0.5) || (prev <= 0.5 && next > initialDockHeight+0.5)
-		if !grew || blocked() {
+		if !grew || blocked() || (scroll != nil && scroll.Scrolling()) {
 			return
 		}
 		if list.AtEnd() || (scroll.MaxY() > 0 && scroll.MaxY()-scroll.Y() <= max(next-prev, next-initialDockHeight)+16) {

@@ -39,6 +39,7 @@ type Host struct {
 	OnOpenTask     func(sessionID, taskID string) // 点击执行记录子任务条目时直达只读/详情任务定位
 	OnOpenSubagent func(id string)                // 兼容保留字段（OnOpenTask 为空时作为子任务定位回落）
 
+	plans          *statewf.UnifiedPlanManager
 	tabs           map[int]*TabState
 	nextLocalTabID int
 }
@@ -56,7 +57,12 @@ type view struct {
 }
 
 func newView(a *state.App, h *Host) *view {
-	return &view{app: a, host: h.orEmpty()}
+	host := h.orEmpty()
+	if a != nil {
+		a.AgentRuntime.Workflow.EnsureInit()
+		host.plans = a.AgentRuntime.Workflow.Plans
+	}
+	return &view{app: a, host: host}
 }
 
 func (a *view) hasOpenTaskHandler() bool {

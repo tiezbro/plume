@@ -54,12 +54,6 @@ func (pc paneComposer) scoped(name string) string {
 	}
 	return name
 }
-func composerLivePlaceholderFor(m locales.Messages, running bool, cp *pane.ChatPane, cardW float32) string {
-	if running && (cp == nil || !cp.Child.SteerMode) && cardW > 0 && cardW < 460 {
-		return m.ChatComposerPlaceholderSteerCompact()
-	}
-	return composerPlaceholderFor(m, running, cp)
-}
 func (a *view) composerBinding(cp *pane.ChatPane) paneComposer {
 	if cp == nil {
 		cp = a.app.ActivePane()
@@ -338,7 +332,11 @@ func (a *view) buildComposerFor(centered bool, cp *pane.ChatPane) {
 				})
 				_, fontSize, lineH := a.composerChipMetrics(0)
 				if pc.cp.Child.ComposerDisabled {
-					a.buildDisabledComposerInput(pc, composerPlaceholderFor(initM, ui.Untrack(runningFn), pc.cp), fontSize, lineH)
+					waitingApproval := ui.Untrack(func() bool {
+						return a.waitingApprovalForPane(pc)
+					})
+					ph := composerPlaceholderWithApprovalFor(initM, ui.Untrack(runningFn), waitingApproval, pc.cp, 0)
+					a.buildDisabledComposerInput(pc, ph, fontSize, lineH)
 				} else {
 					a.buildComposerRichInput(composerRichInputParams{
 						c:               c,
@@ -444,7 +442,7 @@ func (a *view) buildComposerRichInput(p composerRichInputParams) {
 		Label: locales.ChatComposerLabel,
 		Placeholder: func() string {
 			a.watchDomains(kit.DomainComposer)
-			return composerLivePlaceholderFor(locales.In(c.Locale()), runningFn(), pc.cp, resolveCardW())
+			return composerPlaceholderWithApprovalFor(locales.In(c.Locale()), runningFn(), a.waitingApprovalForPane(pc), pc.cp, resolveCardW())
 		},
 		GhostSuggestion: func() string {
 			a.watchDomains(kit.DomainChat, kit.DomainComposer, kit.DomainPlugins)

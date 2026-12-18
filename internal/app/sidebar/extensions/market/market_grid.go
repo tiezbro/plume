@@ -16,6 +16,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	stateext "plume/internal/app/state/extensions"
+	"plume/internal/app/state/kit"
 	"plume/internal/infra/assets"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -240,14 +242,98 @@ func OfficialPluginBitmapFor(name string) *ui.Bitmap {
 	return res
 }
 
-// BuildEntryIcon 优先渲染远端/本地真实 PNG Logo；无图时无缝回退至内嵌的 23 枚 Plume 官方 192×192 设计师 PNG。
-func BuildEntryIcon(name string, bmp *ui.Bitmap, size, radius float32, dimmed bool) {
-	BuildEntryIconDynamic(name, bmp, size, radius, func() bool { return dimmed })
+type entryIconKey struct {
+	bmp *ui.Bitmap
+	svg *ui.SVG
+}
+
+func resolveLiveIconKey(st *stateext.HubState, id, root, iconURL string) entryIconKey {
+	if st == nil {
+		return entryIconKey{}
+	}
+	return entryIconKey{
+		bmp: st.Market.IconForEntryOrID(id, root, iconURL),
+		svg: st.Market.IconSVGForEntryOrID(id, root, iconURL),
+	}
+}
+
+func resolveBrandSpec(id, name string) (kit.ModelBrand, kit.BrandSpec, bool) {
+	brand := kit.BrandOfModel(id, name)
+	if brand == kit.BrandOther {
+		return kit.BrandOther, kit.BrandSpec{}, false
+	}
+	spec, ok := kit.BrandMarks[brand]
+	if !ok || spec.SVG == nil {
+		return kit.BrandOther, kit.BrandSpec{}, false
+	}
+	return brand, spec, true
+}
+
+func buildVectorIconContainer(size, radius float32, withPlate bool, dimmedFn func() bool, dimOpacity float32, render func(iconSide float32)) {
+	r := theme.Reader()
+	attrs := []s.Attr{
+		s.Width(size), s.Height(size),
+		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+	}
+	iconSide := size
+	if withPlate {
+		iconSide = min(size*0.76, max(float32(22), size-14))
+		attrs = append(attrs,
+			s.Radius(radius),
+			s.BorderWidth(1),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(
+					s.Background(cur.Card),
+					s.BorderColor(cur.LineSoft.Alpha(theme.Lerp(0.45, 0.65, cur.DarkMix))),
+				)
+			}),
+		)
+	}
+	if dimmedFn != nil {
+		attrs = append(attrs, s.When(dimmedFn, s.Opacity(dimOpacity)))
+	}
+	ui.Box().Style(attrs...).Children(func() {
+		render(iconSide)
+	})
+}
+
+// BuildLiveEntryIcon 订阅 HubSignals.Rev，仅在目标位图或 SVG 指针变化时原地重建图标槽，不重建整张卡片。
+func BuildLiveEntryIcon(st *stateext.HubState, sig *HubSignals, id, name, root, iconURL string, size, radius float32, dimmedFn func() bool) {
+	if st == nil {
+		BuildEntryIconDynamic(id, name, nil, nil, size, radius, dimmedFn)
+		return
+	}
+	if sig == nil {
+		sig, _ = AcquireHubSignals(st)
+	}
+	ui.DynamicOn(func() entryIconKey {
+		_ = sig.Rev.Get()
+		return resolveLiveIconKey(st, id, root, iconURL)
+	}, func(k entryIconKey) {
+		BuildEntryIconDynamic(id, name, k.bmp, k.svg, size, radius, dimmedFn)
+	})
+}
+
+// BuildEntryIcon 按真实位图 → 真实 SVG → 官方品牌矢量 → 23 枚官方 PNG → 语义矢量图标的优先级渲染条目图标。
+func BuildEntryIcon(id, name string, bmp *ui.Bitmap, svg *ui.SVG, size, radius float32, dimmed bool) {
+	BuildEntryIconDynamic(id, name, bmp, svg, size, radius, func() bool { return dimmed })
 }
 
 // BuildEntryIconDynamic 渲染支持响应式淡化态与响应式主题边框的条目图标。
-func BuildEntryIconDynamic(name string, bmp *ui.Bitmap, size, radius float32, dimmedFn func() bool) {
+func BuildEntryIconDynamic(id, name string, bmp *ui.Bitmap, svg *ui.SVG, size, radius float32, dimmedFn func() bool) {
+	if bmp == nil && svg != nil {
+		buildVectorIconContainer(size, radius, size >= 40, dimmedFn, 0.48, func(iconSide float32) {
+			ui.Image(svg).Fit(ui.Contain).Style(s.Width(iconSide), s.Height(iconSide), s.NoShrink(true))
+		})
+		return
+	}
 	if bmp == nil {
+		if brand, _, ok := resolveBrandSpec(id, name); ok {
+			buildVectorIconContainer(size, radius, size >= 40, dimmedFn, 0.48, func(iconSide float32) {
+				kit.BuildModelBrandIcon(brand, iconSide)
+			})
+			return
+		}
 		bmp = OfficialPluginBitmapFor(name)
 	}
 	r := theme.Reader()
@@ -273,10 +359,14 @@ func BuildEntryIconDynamic(name string, bmp *ui.Bitmap, size, radius float32, di
 	BuildTintMark(name, size, radius, dimmed)
 }
 
-// BuildTintMark 优先渲染官方 192×192 设计师高清 PNG；仅极端解码异常时退回中性单色矢量图标槽。
+// BuildTintMark 优先复用官方品牌矢量或 192×192 设计师高清 PNG；仅极端解码异常时退回中性单色矢量图标槽。
 func BuildTintMark(name string, size, radius float32, dimmed bool) {
+	if _, _, ok := resolveBrandSpec("", name); ok {
+		BuildEntryIcon("", name, nil, nil, size, radius, dimmed)
+		return
+	}
 	if bmp := OfficialPluginBitmapFor(name); bmp != nil {
-		BuildEntryIcon(name, bmp, size, radius, dimmed)
+		BuildEntryIcon("", name, bmp, nil, size, radius, dimmed)
 		return
 	}
 	r := theme.Reader()

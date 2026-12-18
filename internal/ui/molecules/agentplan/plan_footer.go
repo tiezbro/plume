@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -20,9 +21,12 @@ func buildPlanFooter(
 	key string, pal ui.Reader[theme.Palette], snapMemo *ui.Memo[Snapshot],
 	metricsMemo *ui.Memo[planMetrics], isDraftMemo *ui.Memo[bool],
 	compactMemo *ui.Memo[bool], ctrl *draftController,
-	readReduced func() bool, labels labelSource, cb Callbacks,
+	readReduced func() bool, labels labelSource, hideFooterFn func() bool, cb Callbacks,
 ) {
-	springCollapse(key+"-footer-wrap", pal, isDraftMemo.Get, readReduced, nil, func() {
+	showFooter := ui.NewMemo(func() bool {
+		return isDraftMemo.Get() && (hideFooterFn == nil || !hideFooterFn())
+	})
+	springCollapse(key+"-footer-wrap", pal, showFooter.Get, readReduced, nil, func() {
 		ui.Column().Key(key+"-footer").Style(s.Width(s.Fill), s.Shrink(0)).Children(func() {
 			buildDraftFooterBar(key, pal, snapMemo, metricsMemo, compactMemo, ctrl, readReduced, labels, cb)
 		})
@@ -90,6 +94,7 @@ func buildDraftFooterBar(
 				Radius:     primitive.RadiusSM,
 				Height:     planDraftFooterBtnHeight,
 				Padding:    s.Padding(0, 12),
+				Gap:        5,
 				Justify:    s.Center,
 				ShrinkZero: true,
 				PressScale: theme.PressScaleDown,
@@ -126,6 +131,7 @@ func buildDraftFooterBar(
 					}
 				},
 				Children: func(_ primitive.InteractiveState) {
+					ui.Icon(icons.Sparkles).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(mutedCol))
 					ui.Text(keepLabelFn).Style(
 						s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.SingleLine(true),
 					)
@@ -139,6 +145,7 @@ func buildDraftFooterBar(
 				Radius:     primitive.RadiusSM,
 				Height:     planDraftFooterBtnHeight,
 				Padding:    s.Padding(0, 13),
+				Gap:        5,
 				Justify:    s.Center,
 				ShrinkZero: true,
 				PressScale: theme.PressScaleDown,
@@ -168,6 +175,7 @@ func buildDraftFooterBar(
 					}
 				},
 				Children: func(_ primitive.InteractiveState) {
+					ui.Icon(icons.Check).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Float })))
 					labels.text(func(l Labels) string { return l.ApprovePlan }).Style(
 						s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightSemibold), s.SingleLine(true),
 					)

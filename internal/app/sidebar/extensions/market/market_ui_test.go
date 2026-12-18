@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	stateext "plume/internal/app/state/extensions"
+	"plume/internal/app/state/kit"
 	coremarket "plume/internal/core/commands/market"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
@@ -227,7 +228,7 @@ func TestBuildTintMarkNeverRendersSingleLetterFallback(t *testing.T) {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		ui.Row().Style(s.Gap(8), s.Padding(12)).Children(func() {
 			for _, n := range names {
-				BuildEntryIcon(n, nil, 40, p.RBtn, false)
+				BuildEntryIcon("", n, nil, nil, 40, p.RBtn, false)
 			}
 		})
 	}, 720, 120)
@@ -941,6 +942,145 @@ func TestDetailViewEnableToggleAndServiceConflicts(t *testing.T) {
 	}
 	if tester.HasText("svc.shared") || tester.HasText("svc.owned") {
 		t.Fatalf("冲突消除后横幅应同步消失，texts=%v", tester.Texts())
+	}
+	assertCleanMarketSignals(t, tester)
+}
+
+func cropRGBABytes(img image.Image, r ui.Rect) []byte {
+	rect := image.Rect(int(r.X), int(r.Y), int(r.X+r.W), int(r.Y+r.H)).Intersect(img.Bounds())
+	out := make([]byte, 0, rect.Dx()*rect.Dy()*4)
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			cr, cg, cb, ca := img.At(x, y).RGBA()
+			out = append(out, byte(cr>>8), byte(cg>>8), byte(cb>>8), byte(ca>>8))
+		}
+	}
+	return out
+}
+
+func TestBuildGalleryIconUsesOfficialBrandVectorSVG(t *testing.T) {
+	p := testMarketPalette()
+	render := func(build func()) []byte {
+		tt := ui.NewTester(func() {
+			theme.With(p, func() {
+				ui.Current().Root().Style(s.Background(p.Shell))
+				ui.Box().Style(s.Width(32), s.Height(32)).Children(build)
+			})
+		}, 32, 32)
+		defer tt.Close()
+		tt.Frame()
+		assertCleanMarketSignals(t, tt)
+		return cropRGBABytes(tt.Image(), ui.Rect{W: 32, H: 32})
+	}
+
+	cases := []struct {
+		id, name string
+		want     kit.ModelBrand
+	}{
+		{"antigravity-acp", "Antigravity (ACP)", kit.BrandAntigravity},
+		{"codex-cli", "Codex CLI", kit.BrandOpenAI},
+		{"gemini-cli-acp", "Gemini CLI (ACP)", kit.BrandGemini},
+		{"kiro-cli-acp", "Kiro CLI (ACP)", kit.BrandKiro},
+		{"opencode-acp", "OpenCode (ACP)", kit.BrandOpenCode},
+		{"pi-coding-agent", "Pi Coding Agent", kit.BrandPi},
+		{"qwen-code-acp", "Qwen Code (ACP)", kit.BrandQwen},
+		{"chatgpt-subscription", "ChatGPT 订阅", kit.BrandOpenAI},
+	}
+	for _, tc := range cases {
+		brand, _, ok := resolveBrandSpec(tc.id, tc.name)
+		if !ok || brand != tc.want {
+			t.Fatalf("插件 (%q, %q) 应命中品牌 %q，got=(%q, %v)", tc.id, tc.name, tc.want, brand, ok)
+		}
+		gotPix := render(func() { BuildGalleryIcon(tc.id, tc.name, nil, nil, nil) })
+		wantPix := render(func() {
+			ui.Box().Style(s.Width(arcGalleryIconS), s.Height(arcGalleryIconS), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				kit.BuildModelBrandIcon(tc.want, arcGalleryIconS)
+			})
+		})
+		if !bytes.Equal(gotPix, wantPix) {
+			t.Fatalf("插件 %q 的 BuildGalleryIcon 应直接渲染官方品牌矢量 SVG", tc.name)
+		}
+		fallbackPNG := OfficialPluginBitmapFor(tc.name)
+		pngPix := render(func() { BuildGalleryIcon("unrelated", tc.name, fallbackPNG, nil, nil) })
+		if bytes.Equal(gotPix, pngPix) {
+			t.Fatalf("插件 %q 不应回退为官方通用 PNG 图标", tc.name)
+		}
+	}
+}
+
+func TestBuildCatalogViewRefreshesIconSlotOnHubRev(t *testing.T) {
+	p := testMarketPalette()
+	var hub stateext.HubState
+	hub.EnsureInit()
+	hub.SetTab(stateext.TabPlugins)
+	hub.Market.SetFilter(stateext.TabPlugins, stateext.FilterAll)
+	iconURL := "https://example.invalid/live-refresh.png"
+	entries := []coremarket.Entry{
+		{ID: "acme.live-icon", Kind: coremarket.KindPlugin, Name: "Live Icon Demo", Description: "图标异步刷新测试", IconURL: iconURL, Author: "Acme", Category: "工具"},
+	}
+	hub.Market.Catalog = coremarket.CatalogSnapshot{Entries: entries, Loaded: true}
+
+	tester := ui.NewTester(func() {
+		theme.With(p, func() {
+			ui.Current().Root().Style(s.Background(p.Shell))
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16)).Children(func() {
+				BuildCatalogView(&hub, stateext.TabPlugins, 2, entries, "", "其他", CatalogCallbacks{})
+			})
+		})
+	}, 960, 360)
+	defer tester.Close()
+	tester.SetLocale("zh-Hans")
+	defer tester.SetLocale("")
+	tester.Frame()
+
+	wantLabel := locales.In("zh-Hans").ExtMarketViewDetailNamed("Live Icon Demo")
+	var icoRect ui.Rect
+	for _, n := range tester.AccessAll() {
+		if n.Name == wantLabel && n.Bounds.W > 0 && n.Bounds.W <= 32 && n.Bounds.H > 0 && n.Bounds.H <= 32 {
+			icoRect = n.Bounds
+			break
+		}
+	}
+	if icoRect.W <= 0 {
+		t.Fatalf("未定位到卡片左上角图标槽，label=%q", wantLabel)
+	}
+	beforePix := cropRGBABytes(tester.Image(), icoRect)
+
+	// 写入异步解码位图并触发 SyncHubState 后，图标槽像素应立即刷新。
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			img.Set(x, y, color.NRGBA{R: 16, G: 220, B: 96, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	bmp, err := ui.DecodeBitmap(buf.Bytes())
+	if err != nil || bmp == nil {
+		t.Fatalf("解码绿色测试 PNG 失败：%v", err)
+	}
+	hub.Market.Icons[iconURL] = bmp
+	SyncHubState(&hub)
+	tester.Frame()
+	afterBmpPix := cropRGBABytes(tester.Image(), icoRect)
+	if bytes.Equal(beforePix, afterBmpPix) {
+		t.Fatal("更新 st.Market.Icons 并调用 SyncHubState 后，卡片图标槽像素未刷新")
+	}
+
+	// 切换为 SVG 图标缓存并再次 SyncHubState，图标槽同样应实时刷新。
+	svg, err := ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#ef4444"/></svg>`))
+	if err != nil || svg == nil {
+		t.Fatalf("解析红色测试 SVG 失败：%v", err)
+	}
+	delete(hub.Market.Icons, iconURL)
+	hub.Market.IconSVGs[iconURL] = svg
+	SyncHubState(&hub)
+	tester.Frame()
+	afterSVGPix := cropRGBABytes(tester.Image(), icoRect)
+	if bytes.Equal(afterBmpPix, afterSVGPix) || bytes.Equal(beforePix, afterSVGPix) {
+		t.Fatal("更新 st.Market.IconSVGs 并调用 SyncHubState 后，卡片图标槽像素未刷新")
 	}
 	assertCleanMarketSignals(t, tester)
 }

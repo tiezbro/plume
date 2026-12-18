@@ -284,7 +284,7 @@ func buildSkillBundleCard(lc extmarket.LiveColors, st *stateext.HubState, sig *e
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(92), style.Padding(theme.Space12, theme.Space12+2), style.Gap(theme.Space12),
 		style.Radius(func() float32 { return lc.R.Get().RCard }), style.Align(style.Start), extmarket.CardInteractiveStyle(false),
 	).Children(func() {
-		extmarket.BuildEntryIconDynamic(grp.title, st.Market.IconForEntryOrID(bundleID, bundleRoot, ""), 40, lc.R.Peek().RBtn, dimmedFn)
+		extmarket.BuildLiveEntryIcon(st, sig, bundleID, grp.title, bundleRoot, "", 40, lc.R.Peek().RBtn, dimmedFn)
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.MinHeight(26)).Children(func() {
 				primitive.ClickableBox(primitive.ClickableBoxSpec{
@@ -342,7 +342,7 @@ func buildSkillCard(lc extmarket.LiveColors, st *stateext.HubState, sig *extmark
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(92), style.Padding(theme.Space12, theme.Space12+2), style.Gap(theme.Space12),
 		style.Radius(func() float32 { return lc.R.Get().RCard }), style.Align(style.Start), extmarket.CardInteractiveStyle(false),
 	).Children(func() {
-		extmarket.BuildEntryIconDynamic(sk.Name, st.Market.IconForEntryOrID("", filepath.Dir(sk.Path), ""), 40, lc.R.Peek().RBtn, dimmedFn)
+		extmarket.BuildLiveEntryIcon(st, sig, "", sk.Name, filepath.Dir(sk.Path), "", 40, lc.R.Peek().RBtn, dimmedFn)
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Gap(theme.Space4)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.MinHeight(26)).Children(func() {
 				ui.Text(sk.Name).Style(

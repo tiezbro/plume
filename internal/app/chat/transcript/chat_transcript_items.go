@@ -524,3 +524,78 @@ func BuildTranscriptItemsForView(view *state.SessionView, running, showThinking 
 func BuildTranscriptItemsForViewWithOptions(view *state.SessionView, running, showThinking, blockingBg bool) []state.TranscriptItem {
 	return buildTranscriptItemsForViewEx(view, transcriptBuildOpts{Running: running, ShowThinking: showThinking, BlockingBg: blockingBg, WinEnd: -1})
 }
+
+func snapHasKind(items []state.TranscriptItem, kind state.TranscriptItemKind) bool {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// visibleTranscriptListItems 在末段流式回复尚未完全显现时过滤 ItemDelivery，
+// 避免交付卡提前占位或与仍在追高的正文重叠穿模。
+func visibleTranscriptListItems(items []state.TranscriptItem, lastReplyRevealed bool) []state.TranscriptItem {
+	if lastReplyRevealed || !snapHasKind(items, state.ItemDelivery) {
+		return items
+	}
+	out := make([]state.TranscriptItem, 0, len(items))
+	for _, it := range items {
+		if it.Kind != state.ItemDelivery {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// shouldTrimSlackOnSettle 判断回合刚结算或交付卡刚出现时是否应清理已过期的末尾垫底 Slack，
+// 同时保留读者主动收起折叠块后的静置防突坠窗口。
+func shouldTrimSlackOnSettle(vp *state.TranscriptViewport, now time.Time, prev, sn transcriptSnap) bool {
+	if vp == nil || vp.Slack <= 0 || sn.holding || now.Before(vp.SlackHoldUntil) {
+		return false
+	}
+	settled := prev.tail.running && !sn.tail.running
+	deliveryAppeared := len(prev.items) > 0 && !snapHasKind(prev.items, state.ItemDelivery) && snapHasKind(sn.items, state.ItemDelivery)
+	return settled || deliveryAppeared
+}
+
+// shouldSnapFollowOnInsert 在用户处于底端跟底态且列表新插入工具组/尾槽/交付卡时立即贴底，
+// 避免新增行被 180ms 弹簧滞后推入底部输入区背面吞没多帧。
+func shouldSnapFollowOnInsert(
+	vp *state.TranscriptViewport,
+	listEl *ui.ListElement[state.TranscriptItem, string],
+	scrollSt *ui.ScrollState,
+	prev, sn transcriptSnap,
+	userDragging, followReleased bool,
+) bool {
+	if len(prev.listItems) == 0 || len(sn.listItems) <= len(prev.listItems) {
+		return false
+	}
+	if vp == nil || vp.PendingScrollToEnd || vp.Returning || vp.TurnAnchor.PendingScroll || vp.TurnAnchor.Gliding || sn.holding || sn.slack > 0 || sn.hasLater {
+		return false
+	}
+	if userDragging || followReleased || listEl == nil || !listEl.AtEnd() || (scrollSt != nil && scrollSt.Scrolling()) {
+		return false
+	}
+	last := sn.listItems[len(sn.listItems)-1]
+	return sn.tail.running && last.Kind != state.ItemSlack ||
+		last.Kind == state.ItemToolGroup || last.Kind == state.ItemTail || last.Kind == state.ItemDelivery
+}
+
+func canSnapInsertedTranscript(
+	c *ui.Context,
+	vp *state.TranscriptViewport,
+	listEl *ui.ListElement[state.TranscriptItem, string],
+	scrollSt *ui.ScrollState,
+	snapMemo *ui.Memo[transcriptSnap],
+	sameGen, userDragging, followReleased bool,
+) bool {
+	if !sameGen || userDragging || followReleased || listEl == nil || !listEl.Valid() || vp == nil {
+		return false
+	}
+	if vp.Returning || vp.TurnAnchor.PendingScroll || vp.TurnAnchor.Gliding || c.Now().Before(vp.HoldUntil) || vp.Slack > 0 || ui.Untrack(snapMemo.Get).hasLater {
+		return false
+	}
+	return scrollSt == nil || !scrollSt.Scrolling()
+}

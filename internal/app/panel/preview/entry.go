@@ -464,6 +464,12 @@ func (a *view) openPreviewExternally(st *TabState) {
 	if st == nil || st.Path == "" {
 		return
 	}
+	if st.VideoPlayer != nil {
+		st.VideoPlayer.Pause()
+	}
+	if st.AudioPlayer != nil {
+		st.AudioPlayer.Pause()
+	}
 	if previewShouldUseCodeEditor(st.Mode) {
 		if ed, ok := kit.PreferredEditorFor(a.app.Prefs.PreferredEditor); ok {
 			if err := kit.OpenPathInEditor(ed, st.Path, 0); err != nil {

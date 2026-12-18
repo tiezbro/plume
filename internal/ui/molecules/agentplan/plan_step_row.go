@@ -249,6 +249,17 @@ func buildPlanStepRowInner(args stepRowArgs, rowKey string, mot stepRowMotionOpt
 	openFn := func() bool { return args.openSig == nil || args.openSig.Get() }
 
 	hoveredSig := ui.NewSignal(false)
+	// Draft ↔ Exec 原地变形切换时清零悬停态，避免鼠标未派发 leave 导致首帧残留行尾引导箭头与浅灰底。
+	firstDraftHover := true
+	ui.Watch(args.isDraftMemo.Get, func(nowDraft, wasDraft bool) {
+		if firstDraftHover {
+			firstDraftHover = false
+			return
+		}
+		if nowDraft != wasDraft && hoveredSig.Peek() {
+			hoveredSig.Set(false)
+		}
+	})
 	m := buildPlanStepRowMemos(args, mot.streamSuggested, readReduced)
 	shiftAnim := attachStepRowDragShift(args, readReduced)
 	isDraggingMe := func() bool {

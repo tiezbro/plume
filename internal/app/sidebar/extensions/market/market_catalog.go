@@ -262,12 +262,16 @@ func BuildCatalogCard(
 	itemState := ResolveCatalogItemState(snap, entry, sources, meta)
 	if entry.Kind != coremarket.KindSkill {
 		isBusy := busyID == entry.ID
-		buildArcGalleryCatalogCard(r, entry, logo, otherLabel, cb, func() (CatalogItemState, bool) {
+		buildArcGalleryCatalogCard(r, entry, func() {
+			BuildGalleryIcon(entry.ID, entry.Name, logo, nil, nil)
+		}, otherLabel, cb, func() (CatalogItemState, bool) {
 			return itemState, isBusy
 		})
 		return
 	}
-	buildCatalogCardFrame(r, entry, logo, otherLabel, cb, func() {
+	buildCatalogCardFrame(r, entry, func() {
+		BuildEntryIcon(entry.ID, entry.Name, logo, nil, 40, r.Peek().RBtn, false)
+	}, otherLabel, cb, func() {
 		buildCatalogCardAction(r, entry, itemState, busyID == entry.ID, cb.OnInstall, cb.OnOpenDetail)
 	})
 }
@@ -276,7 +280,6 @@ func buildCatalogCardLive(
 	r ui.Reader[theme.Palette], st *stateext.HubState, sig *HubSignals,
 	entry coremarket.Entry, otherLabel string, cb CatalogCallbacks,
 ) {
-	logo := st.Market.Icons[entry.IconURL]
 	readState := func() (CatalogItemState, bool) {
 		_ = sig.Rev.Get()
 		var sources []coremarket.ResolvedPluginSource
@@ -290,14 +293,18 @@ func buildCatalogCardLive(
 		return ResolveCatalogItemState(st.Market.Catalog, entry, sources, meta), st.Market.BusyEntryID == entry.ID
 	}
 	if entry.Kind != coremarket.KindSkill {
-		buildArcGalleryCatalogCard(r, entry, logo, otherLabel, cb, readState)
+		buildArcGalleryCatalogCard(r, entry, func() {
+			BuildLiveGalleryIcon(st, sig, entry.ID, entry.Name, "", entry.IconURL, nil)
+		}, otherLabel, cb, readState)
 		return
 	}
 	type cardActionKey struct {
 		st   CatalogItemState
 		busy bool
 	}
-	buildCatalogCardFrame(r, entry, logo, otherLabel, cb, func() {
+	buildCatalogCardFrame(r, entry, func() {
+		BuildLiveEntryIcon(st, sig, entry.ID, entry.Name, "", entry.IconURL, 40, r.Peek().RBtn, nil)
+	}, otherLabel, cb, func() {
 		ui.DynamicOn(func() cardActionKey {
 			itemSt, busy := readState()
 			return cardActionKey{st: itemSt, busy: busy}
@@ -309,7 +316,7 @@ func buildCatalogCardLive(
 
 func buildCatalogCardFrame(
 	r ui.Reader[theme.Palette], item coremarket.Entry,
-	logo *ui.Bitmap, otherLabel string, cb CatalogCallbacks, renderAction func(),
+	renderIcon func(), otherLabel string, cb CatalogCallbacks, renderAction func(),
 ) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -320,7 +327,9 @@ func buildCatalogCardFrame(
 		CardInteractiveStyle(false),
 	)
 	card.Children(func() {
-		BuildEntryIcon(item.Name, logo, 40, r.Peek().RBtn, false)
+		if renderIcon != nil {
+			renderIcon()
+		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(theme.Space4)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.MinHeight(26)).Children(func() {
 				primitive.ClickableBox(primitive.ClickableBoxSpec{

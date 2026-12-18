@@ -119,7 +119,7 @@ func buildPluginsReserveTab(st *stateext.HubState, sig *extmarket.HubSignals, ho
 					extmarket.BuildIDGrid("ext-plugins-grid", colsFn, readResIDs, func(id string) {
 						for _, e := range host.Plugins {
 							if e.PluginID == id {
-								buildPluginReserveCard(lc, st, e)
+								buildPluginReserveCard(lc, st, sig, e)
 								return
 							}
 						}
@@ -130,7 +130,7 @@ func buildPluginsReserveTab(st *stateext.HubState, sig *extmarket.HubSignals, ho
 	})
 }
 
-func buildPluginReserveCard(lc extmarket.LiveColors, st *stateext.HubState, entry stateext.PluginReserveEntry) {
+func buildPluginReserveCard(lc extmarket.LiveColors, st *stateext.HubState, sig *extmarket.HubSignals, entry stateext.PluginReserveEntry) {
 	statusText := locales.ExtReserveStatusDefault
 	statusColFn := func(cur theme.Palette) s.Color { return cur.InkFaint }
 	if entry.Enabled != nil && *entry.Enabled {
@@ -154,7 +154,7 @@ func buildPluginReserveCard(lc extmarket.LiveColors, st *stateext.HubState, entr
 		extmarket.ArcGalleryCardStyle(nil),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
-			extmarket.BuildGalleryIcon(entry.PluginID, st.Market.IconForEntryOrID(entry.PluginID, "", ""), nil)
+			extmarket.BuildLiveGalleryIcon(st, sig, entry.PluginID, entry.PluginID, "", "", nil)
 			extmarket.BuildGalleryMetaTag(lc.R, icons.Circle, statusText, statusColFn, false)
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 0, 0), s.Gap(5)).Children(func() {

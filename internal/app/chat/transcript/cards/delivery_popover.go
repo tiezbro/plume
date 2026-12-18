@@ -456,14 +456,20 @@ func buildDeliveryFileName(pal ui.Reader[theme.Palette], displayPath string, fon
 	})
 }
 
-// buildDeliveryCounts 渲染界面字体 + tnum 的 +added / −removed 统计，显式沿用调用方色板 Reader。
+// buildDeliveryCounts 渲染界面字体 + tnum 的 +added / −removed 统计，显式沿用调用方色板 Reader，并省略 0 值噪声。
 func buildDeliveryCounts(pal ui.Reader[theme.Palette], added, removed int, fontSize float32) {
+	if added <= 0 && removed <= 0 {
+		return
+	}
 	ui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(5)).Children(func() {
-		ui.Text(fmt.Sprintf("+%d", added)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palOk(pal)), s.SingleLine(true))
-		ui.Text(fmt.Sprintf("−%d", removed)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palDanger(pal)), s.SingleLine(true))
+		if added > 0 {
+			ui.Text(fmt.Sprintf("+%d", added)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palOk(pal)), s.SingleLine(true))
+		}
+		if removed > 0 {
+			ui.Text(fmt.Sprintf("−%d", removed)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palDanger(pal)), s.SingleLine(true))
+		}
 	})
 }
-
 func splitFileDisplay(rel string) (dir, name string) {
 	slash := filepath.ToSlash(rel)
 	if idx := strings.LastIndex(slash, "/"); idx >= 0 {

@@ -173,14 +173,33 @@ func (m *UnifiedPlanManager) UpdateGoal(sid, goal string) bool {
 }
 
 // SelectStep 更新中栏 ↔ 右侧栏双向选中节点 ID，并将右侧视图自动切至节点详情页（DetailTabNode）。
+// 当用户主动选中的不是当前进行中步骤时，会置位 UserPinnedStep 暂停自动跟随；点回进行中步骤时恢复跟随。
 func (m *UnifiedPlanManager) SelectStep(sid, stepID string) bool {
+	return m.selectStep(sid, stepID, true)
+}
+
+// SelectStepAuto 以非钉选方式更新选中节点（供打开详情面板默认聚焦，后续仍随执行推进自动跟随当前步）。
+func (m *UnifiedPlanManager) SelectStepAuto(sid, stepID string) bool {
+	return m.selectStep(sid, stepID, false)
+}
+
+func (m *UnifiedPlanManager) selectStep(sid, stepID string, userInitiated bool) bool {
 	st := m.Get(sid)
 	if st == nil || st.Plan == nil {
 		return false
 	}
 	stepID = strings.TrimSpace(stepID)
-	if stepID != "" && findStepIndex(st.Plan.Steps, stepID) < 0 {
-		return false
+	idx := -1
+	if stepID != "" {
+		idx = findStepIndex(st.Plan.Steps, stepID)
+		if idx < 0 {
+			return false
+		}
+	}
+	if userInitiated {
+		st.UserPinnedStep = idx >= 0 && st.Plan.Steps[idx].State != corewf.TodoInProgress
+	} else {
+		st.UserPinnedStep = false
 	}
 	if st.SelectedStepID == stepID && st.DetailTab == DetailTabNode {
 		return false

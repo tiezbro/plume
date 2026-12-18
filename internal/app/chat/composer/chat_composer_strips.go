@@ -2,6 +2,8 @@
 package composer
 
 import (
+	"cmp"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -280,7 +282,7 @@ func (a *view) openSentAttachmentTargetFor(sid string, target kit.SentAttachment
 	if target.Path == "" || !a.checkSentPathExists(m, target.Label, target.Name, target.Path) {
 		return
 	}
-	if c.Modifiers()&(ui.Cmd|ui.Ctrl) == 0 && a.isPathInWorkspaceFor(sid, target.Path) && a.host.OpenFilePreview != nil {
+	if c.Modifiers()&(ui.Cmd|ui.Ctrl) == 0 && (a.isPathInWorkspaceFor(sid, target.Path) || kit.IsPreviewVideoExt(filepath.Ext(target.Path))) && a.host.OpenFilePreview != nil {
 		a.host.OpenFilePreview(target.Path)
 		return
 	}
@@ -299,7 +301,8 @@ func (a *view) buildSentAttachmentContextMenu(target kit.SentAttachment, onPrevi
 	c := ui.Current()
 	m := locales.In(ui.Untrack(c.Locale))
 	onDisk, canCopyImg := strings.TrimSpace(target.Path) != "", target.IsImage && strings.TrimSpace(target.MediaPath) != ""
-	canPreview, canCopy := target.IsImage && onPreviewImage != nil, canCopyImg || onDisk
+	canPreviewVideo := !target.IsImage && !target.IsFolder && onDisk && kit.IsPreviewVideoExt(filepath.Ext(target.Path)) && a.host.OpenFilePreview != nil
+	canPreview, canCopy := (target.IsImage && onPreviewImage != nil) || canPreviewVideo, canCopyImg || onDisk
 	copyPath := func() {
 		c.WriteClipboard(target.Path)
 		a.app.PushToast(ui.Toast{Title: ui.Untrack(locales.MdContextCopiedPathToast), Type: "success"})
@@ -322,7 +325,11 @@ func (a *view) buildSentAttachmentContextMenu(target kit.SentAttachment, onPrevi
 	hasTop := false
 	if canPreview {
 		hasTop = true
-		menu.Item(ui.Untrack(locales.ChatAttachmentMenuPreview)).OnClick(onPreviewImage)
+		onPreview := onPreviewImage
+		if canPreviewVideo {
+			onPreview = func() { a.openVideoPreview(m, target) }
+		}
+		menu.Item(ui.Untrack(locales.ChatAttachmentMenuPreview)).OnClick(onPreview)
 	}
 	if onDisk {
 		hasTop = true
@@ -429,6 +436,11 @@ func (a *view) applyPendingDraftAndQuotes(loc string, pc paneComposer, cardW flo
 	} else if pc.draft.PendingFocusEnd {
 		pc.draft.ComposerField.SetCaretEnd()
 		pc.draft.PendingFocusEnd = false
+	}
+}
+func (a *view) openVideoPreview(m locales.Messages, target kit.SentAttachment) {
+	if a.checkSentPathExists(m, target.Label, target.Name, target.Path) {
+		a.host.OpenFilePreview(target.Path)
 	}
 }
 func (a *view) openSentAttachmentExternal(m locales.Messages, target kit.SentAttachment) {
@@ -593,7 +605,8 @@ func (a *view) hasDockedPlanForPane(cp *pane.ChatPane, sv *state.SessionView) bo
 	win := a.app.CurrentWindow()
 	prev := win.RenderPane
 	win.RenderPane = cp
-	ok := cards.HasDockedComposerPlan(a.app, sv, sv.UiKey())
+	// 新建草稿落盘后 sv.UiKey() 仍保留 draft-0x...，优先按 sv.Id 对齐 UnifiedPlanManager。
+	ok := cards.HasDockedComposerPlan(a.app, sv, cmp.Or(strings.TrimSpace(sv.Id), sv.UiKey()))
 	win.RenderPane = prev
 	return ok
 }
@@ -613,25 +626,20 @@ func (a *view) composerAuxFlags(
 	if centered {
 		return false, false, queue
 	}
+	rightBusy, planKey := false, cmp.Or(strings.TrimSpace(sv.Id), sv.UiKey())
 	if !isChild {
 		handedOff = cards.HasHandedOffStripForSession(a.app, pc.sid())
-		envSt := a.app.EnvCardStateFor(pc.cp)
-		rightDocked := false
-		if envSt != nil {
+		if envSt := a.app.EnvCardStateFor(pc.cp); envSt != nil {
 			_ = envSt.Version()
-			rightDocked = envSt.IsRightPlanDocked()
+			rightBusy = envSt.IsRightPlanDocked() || envSt.IsRightPlanAlive()
 		}
 		a.app.AgentRuntime.Workflow.EnsureInit()
-		_ = a.app.AgentRuntime.Workflow.Plans.SessionSignal(sv.UiKey()).Get()
-		if !rightDocked && (suppressTodo == nil || !suppressTodo()) {
-			win := a.app.CurrentWindow()
-			prev := win.RenderPane
-			win.RenderPane = pc.cp
-			planOrTodo = cards.HasDockedComposerPlan(a.app, sv, sv.UiKey())
-			win.RenderPane = prev
+		_ = a.app.AgentRuntime.Workflow.Plans.SessionSignal(planKey).Get()
+		if !rightBusy && (suppressTodo == nil || !suppressTodo()) {
+			planOrTodo = a.hasDockedPlanForPane(pc.cp, sv)
 		}
 	}
-	if !planOrTodo && (suppressTodo == nil || !suppressTodo()) {
+	if !planOrTodo && !rightBusy && !a.app.Prefs.TodoInTranscript() && (suppressTodo == nil || !suppressTodo()) {
 		planOrTodo = cards.HasOpenSessionTodos(a.app, sv)
 	}
 	return handedOff, planOrTodo, queue

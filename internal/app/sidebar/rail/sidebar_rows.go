@@ -176,6 +176,7 @@ func (a *view) sessionAgeNow(c *ui.Context, fixedNow time.Time, track bool) time
 
 func (a *view) buildSessionRowMainButton(ctx *sessionRowViewCtx) {
 	const controlsReserve float32 = 22*3 + 2*2 + 6 + 8
+	palRed := theme.ReducedOf(ctx.r)
 	consumeDrag := func() bool { return false }
 	mainBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
 		Key:        ctx.rowKey + "-btn",
@@ -226,7 +227,7 @@ func (a *view) buildSessionRowMainButton(ctx *sessionRowViewCtx) {
 						curNow := a.sessionAgeNow(ctx.c, ctx.now, true)
 						return a.computeSidebarTrailKey(
 							curSummary, ctx.opts, ctx.selected(), ctx.collapsed(),
-							dec, a.app.ReduceMotion() || ctx.r.Peek().Reduced,
+							dec, a.app.ReduceMotion() || palRed(),
 							widgetTick, curNow, ctx.c.Locale(),
 						)
 					}, func(tk sidebarTrailKey) {

@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
@@ -93,7 +94,7 @@ func buildPluginItemShell(
 	ui.Column().Key(keyPrefix + "item-" + item.ID).Style(pluginEntryAttrs(topDivider)...).Children(func() {
 		ui.Row().Key(keyPrefix + "row-" + item.ID).Style(pluginRowAttrs()...).Children(func() {
 			ui.Row().Style(s.Grow(1), s.Basis(220), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Align(infoAlign), s.Gap(theme.Space12)).Children(func() {
-				buildPluginLeadingIcon(item.Icon)
+				buildPluginLeadingIcon(item)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
 					ui.DynamicOn(func() pluginTitleKey {
 						_ = st.pageRev.Get()
@@ -185,19 +186,32 @@ func buildPluginToggleSwitch(m locales.Messages, st *State, host Host, item stat
 	})
 }
 
-func buildPluginLeadingIcon(icon *ui.SVG) {
-	if icon == nil {
-		icon = icons.Box
-	}
+func buildPluginLeadingIcon(item stateplugins.PluginOverview) {
+	buildPluginIconBadge(item, 30, 16, 15)
+}
+
+func buildPluginIconBadge(item stateplugins.PluginOverview, boxSize, brandSize, iconSize float32) {
 	r := theme.Reader()
 	ui.Box().Style(
-		s.Width(30), s.Height(30), s.BorderWidth(1),
+		s.Width(boxSize), s.Height(boxSize), s.BorderWidth(1),
 		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RBtn), s.Background(cur.Elevated), s.BorderColor(cur.LineSoft))
 		}),
 	).Children(func() {
-		ui.Icon(icon).Style(s.Width(15), s.Height(15), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })))
+		if item.Source != stateplugins.SourceBuiltin {
+			brand := kit.BrandOfModel(item.ID, item.Name)
+			if spec, ok := kit.BrandMarks[brand]; ok && spec.SVG != nil {
+				// 复用 BuildModelBrandIcon，避免彩色品牌 SVG 被 ui.Icon 统一染成单色灰。
+				kit.BuildModelBrandIcon(brand, brandSize)
+				return
+			}
+		}
+		icon := item.Icon
+		if icon == nil {
+			icon = icons.Box
+		}
+		ui.Icon(icon).Style(s.Width(iconSize), s.Height(iconSize), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })))
 	})
 }
 
