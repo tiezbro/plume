@@ -22,12 +22,12 @@ import (
 // buildRevertWithFilesDialog 渲染「撤回消息 / 编辑重发」时的文件变更预演与双按钮确认弹窗。
 func (a *view) buildRevertWithFilesDialog(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	r := theme.Reader()
 	ovSig := win.OverlaySignals()
 	ui.DynamicOn(ovSig.WorkflowRevertKey.Get, func(key uint64) {
-		rm := a.agentRuntime.Workflow.RevertModal
+		rm := a.app.AgentRuntime.Workflow.RevertModal
 		if key == 0 || rm == nil || !win.OwnsSharedConfirm(rm.WindowID) {
 			return
 		}
@@ -36,7 +36,7 @@ func (a *view) buildRevertWithFilesDialog(win *state.WindowScope) {
 }
 
 func (a *view) renderRevertWithFilesDialog(win *state.WindowScope, r ui.Reader[theme.Palette]) {
-	st := a.agentRuntime.Workflow.RevertModal
+	st := a.app.AgentRuntime.Workflow.RevertModal
 	if st == nil || !win.OwnsSharedConfirm(st.WindowID) {
 		return
 	}
@@ -74,7 +74,7 @@ func (a *view) renderRevertWithFilesDialog(win *state.WindowScope, r ui.Reader[t
 		CancelDisabled: st.Submitting,
 		OnCancel: func() {
 			if !st.Submitting {
-				a.agentRuntime.Workflow.RevertModal = nil
+				a.app.AgentRuntime.Workflow.RevertModal = nil
 				win.ClearConfirmTarget()
 				win.SyncConfirmDialogSignals()
 			}
@@ -211,9 +211,9 @@ func buildRevertPlanFileRow(idx int, f filechanges.RevertFile, r ui.Reader[theme
 // buildDeliveryUndoConfirmDialog 渲染交付卡单文件或整轮原子撤销的二次确认弹窗。
 func (a *view) buildDeliveryUndoConfirmDialog(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
-	req := a.agentRuntime.Workflow.UndoConfirm
+	req := a.app.AgentRuntime.Workflow.UndoConfirm
 	if req == nil || !win.OwnsSharedConfirm(req.WindowID) {
 		return
 	}
@@ -234,7 +234,7 @@ func (a *view) buildDeliveryUndoConfirmDialog(win *state.WindowScope) {
 		ConfirmLabel: ui.Untrack(locales.DeliveryUndoConfirmButton),
 		ConfirmTone:  kit.DialogToneDanger,
 		OnCancel: func() {
-			a.agentRuntime.Workflow.UndoConfirm = nil
+			a.app.AgentRuntime.Workflow.UndoConfirm = nil
 			win.ClearConfirmTarget()
 			win.SyncConfirmDialogSignals()
 		},
@@ -250,7 +250,7 @@ func (a *view) buildDeliveryUndoConfirmDialog(win *state.WindowScope) {
 
 func (a *view) buildRevertConfirmDialog(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	if win.Confirms.Revert == nil {
 		return
@@ -277,7 +277,7 @@ func (a *view) buildRevertConfirmDialog(win *state.WindowScope) {
 // buildRetryConfirmDialog 对齐旧 Plume ResumeRow.tsx 的「重新生成这次回答？」确认框，避免误丢长回合工作。
 func (a *view) buildRetryConfirmDialog(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	if win.Confirms.Retry == nil {
 		return
@@ -286,14 +286,14 @@ func (a *view) buildRetryConfirmDialog(win *state.WindowScope) {
 		BackdropKey: "retry-backdrop", DialogKey: "retry-dialog", Width: 420, EstHeight: 190,
 		Title: ui.Untrack(locales.RetryConfirmTitle), Detail: ui.Untrack(locales.RetryConfirmDetail),
 		CancelKey: "retry-cancel", ConfirmKey: "retry-ok", ConfirmLabel: ui.Untrack(locales.RetryConfirmButton), ConfirmTone: kit.DialogToneDanger,
-		OnCancel: func() { a.closeRetryConfirmation(win) },
+		OnCancel: func() { a.app.CloseRetryConfirmation(win) },
 		OnConfirm: func() {
 			request := win.Confirms.Retry
 			if request == nil {
 				return
 			}
 			targetSID := request.SessionID
-			a.closeRetryConfirmation(win)
+			a.app.CloseRetryConfirmation(win)
 			if a.host.RetryLastTurn != nil {
 				a.host.RetryLastTurn(targetSID)
 			}
@@ -302,7 +302,7 @@ func (a *view) buildRetryConfirmDialog(win *state.WindowScope) {
 }
 
 func (a *view) buildArchivedClearDialog() {
-	if !a.settings.ArchivedClearConfirm {
+	if !a.app.Settings.ArchivedClearConfirm {
 		return
 	}
 	kit.ConfirmDialog(kit.ConfirmDialogSpec{
@@ -310,12 +310,12 @@ func (a *view) buildArchivedClearDialog() {
 		Title: ui.Untrack(locales.ArchivedClearConfirmTitle), Detail: ui.Untrack(locales.ArchivedClearConfirmDetail),
 		CancelKey: "arch-clear-cancel", ConfirmKey: "arch-clear-ok", ConfirmLabel: ui.Untrack(locales.ArchivedClearConfirmButton), ConfirmTone: kit.DialogToneDanger,
 		OnCancel: func() {
-			a.settings.ArchivedClearConfirm = false
-			a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+			a.app.Settings.ArchivedClearConfirm = false
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 		},
 		OnConfirm: func() {
-			a.settings.ArchivedClearConfirm = false
-			a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+			a.app.Settings.ArchivedClearConfirm = false
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 			if a.host.DeleteAllArchivedSessions != nil {
 				a.host.DeleteAllArchivedSessions()
 			}

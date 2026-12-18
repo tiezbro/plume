@@ -237,15 +237,15 @@ func loadOrGenerateDiskThumb(mediaDir, relPath string, maxSide int) (*ui.Bitmap,
 }
 
 func (a *view) finishMediaBitmapLoad(key string, bmp *ui.Bitmap, err error) {
-	a.composer.MediaBitmaps.Init()
-	delete(a.composer.MediaBitmaps.Loading, key)
+	a.app.Composer.MediaBitmaps.Init()
+	delete(a.app.Composer.MediaBitmaps.Loading, key)
 	if err != nil || bmp == nil {
-		a.composer.MediaBitmaps.Failed[key] = true
+		a.app.Composer.MediaBitmaps.Failed[key] = true
 	} else {
-		a.composer.MediaBitmaps.PutWithBudget(key, bmp, maxMediaBitmapEntries, maxMediaBitmapBytes)
+		a.app.Composer.MediaBitmaps.PutWithBudget(key, bmp, maxMediaBitmapEntries, maxMediaBitmapBytes)
 	}
-	a.composer.MediaBitmaps.BumpKey(key)
-	a.composer.MediaBitmaps.Bump()
+	a.app.Composer.MediaBitmaps.BumpKey(key)
+	a.app.Composer.MediaBitmaps.Bump()
 }
 
 // mediaBitmapState 查询原图 LRU 缓存（供灯箱等需要全分辨率原图的场景）；未命中时由受限后台池异步读盘解码。
@@ -259,13 +259,13 @@ func (a *view) mediaBitmapState(relOrAbs string) (bmp *ui.Bitmap, loading bool) 
 		key = filepath.Clean(relOrAbs)
 		filePath = key
 	}
-	if cached, ok := a.composer.MediaBitmaps.Get(key); ok {
+	if cached, ok := a.app.Composer.MediaBitmaps.Get(key); ok {
 		return cached, false
 	}
-	if a.composer.MediaBitmaps.Failed[key] {
+	if a.app.Composer.MediaBitmaps.Failed[key] {
 		return nil, false
 	}
-	if !a.rt.HasDispatch() {
+	if !a.app.RT.HasDispatch() {
 		raw, err := os.ReadFile(filePath)
 		if err != nil || !llm.IsImageDimensionsSafe(raw) {
 			if err == nil {
@@ -278,11 +278,11 @@ func (a *view) mediaBitmapState(relOrAbs string) (bmp *ui.Bitmap, loading bool) 
 		a.finishMediaBitmapLoad(key, decoded, err)
 		return decoded, false
 	}
-	a.composer.MediaBitmaps.Init()
-	if !a.composer.MediaBitmaps.Loading[key] {
-		a.composer.MediaBitmaps.Loading[key] = true
-		update := a.rt.Dispatch
-		runMediaDecodeJob(a.rt, func() {
+	a.app.Composer.MediaBitmaps.Init()
+	if !a.app.Composer.MediaBitmaps.Loading[key] {
+		a.app.Composer.MediaBitmaps.Loading[key] = true
+		update := a.app.RT.Dispatch
+		runMediaDecodeJob(a.app.RT, func() {
 			raw, err := os.ReadFile(filePath)
 			var decoded *ui.Bitmap
 			if err == nil {
@@ -294,7 +294,7 @@ func (a *view) mediaBitmapState(relOrAbs string) (bmp *ui.Bitmap, loading bool) 
 			}
 			update(func() {
 				a.finishMediaBitmapLoad(key, decoded, err)
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 			})
 		})
 	}
@@ -307,14 +307,14 @@ func (a *view) mediaThumbBitmapState(relPath string, maxSide int) (bmp *ui.Bitma
 	if relPath == "" {
 		return nil, false
 	}
-	if filepath.IsAbs(relPath) || strings.EqualFold(filepath.Ext(relPath), ".gif") || a.dataDir == "" {
+	if filepath.IsAbs(relPath) || strings.EqualFold(filepath.Ext(relPath), ".gif") || a.app.DataDir == "" {
 		return a.mediaBitmapState(relPath)
 	}
 	dir := a.mediaDir()
 	base := filepath.Base(relPath)
 	thumb := MediaThumbPath(dir, base, maxSide)
 	if thumb != "" {
-		if cached, ok := a.composer.MediaBitmaps.Get(thumb); ok {
+		if cached, ok := a.app.Composer.MediaBitmaps.Get(thumb); ok {
 			return cached, false
 		}
 	}
@@ -328,21 +328,21 @@ func (a *view) mediaThumbBitmapState(relPath string, maxSide int) (bmp *ui.Bitma
 		if cand == "" || cand == thumb {
 			continue
 		}
-		if cached, ok := a.composer.MediaBitmaps.Get(cand); ok && cached != nil {
+		if cached, ok := a.app.Composer.MediaBitmaps.Get(cand); ok && cached != nil {
 			fallback = cached
 			break
 		}
 	}
-	if a.composer.MediaBitmaps.Generating != nil && a.composer.MediaBitmaps.Generating[base] {
+	if a.app.Composer.MediaBitmaps.Generating != nil && a.app.Composer.MediaBitmaps.Generating[base] {
 		return fallback, fallback == nil
 	}
-	if thumb == "" || a.composer.MediaBitmaps.Failed[thumb] {
+	if thumb == "" || a.app.Composer.MediaBitmaps.Failed[thumb] {
 		if fallback != nil {
 			return fallback, false
 		}
 		return a.mediaBitmapState(relPath)
 	}
-	if !a.rt.HasDispatch() {
+	if !a.app.RT.HasDispatch() {
 		decoded, err := loadOrGenerateDiskThumb(dir, base, maxSide)
 		a.finishMediaBitmapLoad(thumb, decoded, err)
 		if decoded != nil {
@@ -353,11 +353,11 @@ func (a *view) mediaThumbBitmapState(relPath string, maxSide int) (bmp *ui.Bitma
 		}
 		return a.mediaBitmapState(relPath)
 	}
-	a.composer.MediaBitmaps.Init()
-	if !a.composer.MediaBitmaps.Loading[thumb] {
-		a.composer.MediaBitmaps.Loading[thumb] = true
-		update := a.rt.Dispatch
-		runMediaDecodeJob(a.rt, func() {
+	a.app.Composer.MediaBitmaps.Init()
+	if !a.app.Composer.MediaBitmaps.Loading[thumb] {
+		a.app.Composer.MediaBitmaps.Loading[thumb] = true
+		update := a.app.RT.Dispatch
+		runMediaDecodeJob(a.app.RT, func() {
 			decoded, err := loadOrGenerateDiskThumb(dir, base, maxSide)
 			update(func() {
 				a.finishMediaBitmapLoad(thumb, decoded, err)

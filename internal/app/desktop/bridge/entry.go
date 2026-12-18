@@ -3,7 +3,6 @@ package bridge
 
 import (
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 )
 
 // Host 定义桌面原生桥接（菜单、托盘、窗口按钮与模态门控）所需的最小跨大域回调契约。
@@ -40,39 +39,12 @@ func callBool(fn func() bool) bool {
 }
 
 type view struct {
-	signals                   *kit.UISignals
-	appHost                   *state.HostBridgeState
-	settings                  *state.SettingsUIState
-	agentRuntime              *state.AgentRuntimeState
-	sessionList               *state.SessionListState
-	sidebarOpen               *bool
-	mainWindow                func() *state.WindowScope
-	closeSettings             func()
-	leavePluginRailPage       func()
-	hasProjectDialog          func() bool
-	hasSettingsModelsOverlay  func() bool
-	retryConfirmationInWindow func(*state.RetryConfirmState, string) bool
-	host                      *Host
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	v := &view{host: h.orEmpty()}
-	if a == nil {
-		return v
-	}
-	v.signals = &a.Signals
-	v.appHost = &a.Host
-	v.settings = &a.Settings
-	v.agentRuntime = &a.AgentRuntime
-	v.sessionList = &a.SessionList
-	v.sidebarOpen = &a.SidebarOpen
-	v.mainWindow = a.MainWindow
-	v.closeSettings = a.CloseSettings
-	v.leavePluginRailPage = a.LeavePluginRailPage
-	v.hasProjectDialog = a.HasProjectDialog
-	v.hasSettingsModelsOverlay = a.HasSettingsModelsOverlay
-	v.retryConfirmationInWindow = a.RetryConfirmationInWindow
-	return v
+	return &view{app: a, host: h.orEmpty()}
 }
 
 func BuildWindowsCaptionButtons(a *state.App, h *Host, height float32) {

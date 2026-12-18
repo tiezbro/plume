@@ -11,10 +11,8 @@ import (
 	"plume/internal/app/desktop/overlays"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
-	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/commands"
-	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
@@ -115,123 +113,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	ready        bool
-	rt           *state.Runtime
-	signals      *kit.UISignals
-	prefs        *state.Preferences
-	appHost      *state.HostBridgeState
-	agentRuntime *state.AgentRuntimeState
-	sessionList  *state.SessionListState
-
-	currentID                  func() string
-	viewByID                   func(string) *state.SessionView
-	mainWindow                 func() *state.WindowScope
-	windowByID                 func(string) *state.WindowScope
-	disposeWindow              func(string)
-	disposeWindowIf            func(string, *state.WindowScope)
-	setPopoutWindowFocused     func(any, bool)
-	closeSettings              func()
-	findSession                func(string) (session.Summary, bool)
-	activeSessionID            func() string
-	mountPendingToastConsumer  func(*ui.Context, any, *[]ui.Toast, func() bool)
-	reduceMotion               func() bool
-	watchReduceMotion          func() bool
-	mainDraftPane              func(string) *state.ChatPane
-	savePaneDraft              func(*state.ChatPane)
-	restorePaneDraft           func(*state.ChatPane)
-	bindWindowPopout           func(*state.SessionPopoutWindow)
-	bindPopoutWindowAppearance func(ui.Reader[theme.Palette])
-	viewForPane                func(*state.ChatPane) *state.SessionView
-	resetDraftModelSelection   func()
-	syncKeepAwake              func()
-	enqueuePopoutToast         func(any, *[]ui.Toast, state.PopoutWindow, ui.Toast)
-	drainPopoutToasts          func(any, *[]ui.Toast)
-	savedSessionDraft          func(string) state.SessionDraft
-	saveSessionDraft           func(string, state.SessionDraft)
-	enqueueSessionWindowToast  func(*state.SessionPopoutWindow, ui.Toast)
-	sessionWindowsRef          *map[string]*state.SessionPopoutWindow
-
-	ensurePanelScope              func(*PanelPopoutWindow) *state.WindowScope
-	ensureSessionScope            func(*state.SessionPopoutWindow) *state.WindowScope
-	attachSessionPopoutFocus      func(*state.SessionPopoutWindow, state.PopoutWindow)
-	hasBlockingNavModal           func(allowSettings, allowCmdK bool) bool
-	buildWinCaptionButtonsFor     func(h float32, keyPrefix string, dimmed bool, onMin, onMax, onClose func())
-	buildWinCaptionButtonsForLive func(h float32, keyPrefix string, dimmedFn func() bool, onMin, onMax, onClose func())
-	buildPanelWindowLightbox      func(win *state.WindowScope, paneID string)
-	buildToastViewportAt          func(topPad float32)
-	buildEnvironmentToggleForPane func(cp *state.ChatPane)
-	buildSessionWindowOverlays    func(win *state.WindowScope, ps *state.PaneScope)
-
+	app  *state.App
 	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	host := h.orEmpty()
-	v := &view{host: host}
-	if a == nil {
-		return v
-	}
-	v.ready = true
-	v.rt = a.RT
-	v.signals = &a.Signals
-	v.prefs = &a.Prefs
-	v.appHost = &a.Host
-	v.agentRuntime = &a.AgentRuntime
-	v.sessionList = &a.SessionList
-	v.currentID = func() string { return a.CurrentID }
-	v.viewByID = func(id string) *state.SessionView { return a.Views[id] }
-	v.mainWindow = a.MainWindow
-	v.windowByID = a.Window
-	v.disposeWindow = a.DisposeWindow
-	v.disposeWindowIf = a.DisposeWindowIf
-	v.setPopoutWindowFocused = a.SetPopoutWindowFocused
-	v.closeSettings = a.CloseSettings
-	v.findSession = a.FindSession
-	v.activeSessionID = a.ActiveSessionID
-	v.mountPendingToastConsumer = a.MountPendingToastConsumer
-	v.reduceMotion = a.ReduceMotion
-	v.watchReduceMotion = a.WatchReduceMotion
-	v.mainDraftPane = a.MainDraftPane
-	v.savePaneDraft = a.SavePaneDraft
-	v.restorePaneDraft = a.RestorePaneDraft
-	v.bindWindowPopout = a.BindWindowPopout
-	v.bindPopoutWindowAppearance = a.BindPopoutWindowAppearance
-	v.viewForPane = a.ViewForPane
-	v.resetDraftModelSelection = a.ResetDraftModelSelection
-	v.syncKeepAwake = a.SyncKeepAwake
-	v.enqueuePopoutToast = a.EnqueuePopoutToast
-	v.drainPopoutToasts = a.DrainPopoutToasts
-	v.savedSessionDraft = a.SavedSessionDraft
-	v.saveSessionDraft = a.SaveSessionDraft
-	v.enqueueSessionWindowToast = a.EnqueueSessionWindowToast
-	v.sessionWindowsRef = &a.SessionWindows
-	v.ensurePanelScope = func(pw *PanelPopoutWindow) *state.WindowScope { return pw.EnsureScope(a) }
-	v.ensureSessionScope = func(sw *state.SessionPopoutWindow) *state.WindowScope { return sw.EnsureScope(a) }
-	v.attachSessionPopoutFocus = func(sw *state.SessionPopoutWindow, win state.PopoutWindow) {
-		attachPopoutFocusRefresh(a, sw, win)
-	}
-	v.hasBlockingNavModal = func(allowSettings, allowCmdK bool) bool {
-		return bridge.HasBlockingNavModal(a, host.Bridge, allowSettings, allowCmdK)
-	}
-	v.buildWinCaptionButtonsFor = func(hh float32, keyPrefix string, dimmed bool, onMin, onMax, onClose func()) {
-		bridge.BuildWindowsCaptionButtonsFor(a, hh, keyPrefix, dimmed, onMin, onMax, onClose)
-	}
-	v.buildWinCaptionButtonsForLive = func(hh float32, keyPrefix string, dimmedFn func() bool, onMin, onMax, onClose func()) {
-		bridge.BuildWindowsCaptionButtonsForLive(a, hh, keyPrefix, dimmedFn, onMin, onMax, onClose)
-	}
-	v.buildPanelWindowLightbox = func(win *state.WindowScope, paneID string) {
-		overlays.BuildPanelWindowLightbox(a, host.Overlays, win, paneID)
-	}
-	v.buildToastViewportAt = func(topPad float32) {
-		overlays.BuildToastViewportAt(a, topPad)
-	}
-	v.buildEnvironmentToggleForPane = func(cp *state.ChatPane) {
-		overlays.BuildEnvironmentToggleForPane(a, host.Overlays, cp)
-	}
-	v.buildSessionWindowOverlays = func(win *state.WindowScope, ps *state.PaneScope) {
-		overlays.BuildSessionWindowOverlays(a, host.Overlays, win, ps)
-	}
-	return v
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // BuildPanelWindowView 在独立工具面板弹出窗的根视图作用域内挂载标题栏、主体、浮层与 Toast 视口。

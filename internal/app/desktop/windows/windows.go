@@ -18,7 +18,7 @@ func DefaultPopoutWindowFactory(opts mygo.WindowOptions) state.PopoutWindow {
 }
 
 func (a *view) closeAllSessionTerminals() {
-	if a == nil || !a.ready {
+	if a == nil {
 		return
 	}
 	disposeViaCloseTab := a.host.CloseAllPanels == nil

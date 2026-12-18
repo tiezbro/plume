@@ -389,9 +389,6 @@ func writeEscapedHTMLText(b *strings.Builder, text string) {
 // decodeClipboardMessage 解析并校验系统剪贴板中的 Plume 图文消息载荷，返回正文、有效图片附件与原芯片标签。
 // 安全边界：因为剪贴板可被外部进程写入，所以此处仅允许指向本机 session-media 目录内的常规非软链图片文件。
 func (a *view) decodeClipboardMessage(data transfer.Data) (text string, atts []state.PendingAttachment, oldLabels []string, ok bool) {
-	if a == nil || a.composer == nil {
-		return "", nil, nil, false
-	}
 	raw, err := data.Read(PlumeMessageClipboardFormat)
 	if err != nil || len(raw) == 0 {
 		return "", nil, nil, false
@@ -439,9 +436,9 @@ func (a *view) decodeClipboardMessage(data transfer.Data) (text string, atts []s
 		if strings.ContainsRune(srcPath, '\x00') {
 			srcPath = ""
 		}
-		a.composer.NextAttachmentID++
+		a.app.Composer.NextAttachmentID++
 		atts = append(atts, state.PendingAttachment{
-			Id:         fmt.Sprintf("att-%d", a.composer.NextAttachmentID),
+			Id:         fmt.Sprintf("att-%d", a.app.Composer.NextAttachmentID),
 			Name:       name,
 			Kind:       kit.AttachmentKindImage,
 			IsImage:    true,

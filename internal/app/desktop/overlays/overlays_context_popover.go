@@ -59,7 +59,7 @@ type ctxPopoverView struct {
 
 func (a *view) buildContextPopoverFor(win *state.WindowScope, ps *state.PaneScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	if ps == nil {
 		ps = win.ActivePaneScope()
@@ -73,7 +73,7 @@ func (a *view) buildContextPopoverFor(win *state.WindowScope, ps *state.PaneScop
 			sid = ps.Pane.SessionID
 		}
 		if sid == "" && !win.Popout {
-			sid = a.activeSessionID()
+			sid = a.app.ActiveSessionID()
 		}
 		if sid != "" && a.host.ContextUsageForSession != nil {
 			return a.host.ContextUsageForSession(sid)
@@ -94,7 +94,7 @@ func (a *view) buildContextPopoverFor(win *state.WindowScope, ps *state.PaneScop
 	c := ui.Current()
 	r := theme.Reader()
 	reducedOf := theme.ReducedOf(r)
-	reducedFn := func() bool { return a.watchReduceMotion() || reducedOf() }
+	reducedFn := func() bool { return a.app.WatchReduceMotion() || reducedOf() }
 	activeMain := ui.NewSignal("")
 	activeCache := ui.NewSignal("")
 	memoryFilesOpen := ui.NewSignal(false)
@@ -121,9 +121,9 @@ func (a *view) buildContextPopoverFor(win *state.WindowScope, ps *state.PaneScop
 			paneSig := ps.PaneSignals()
 			var lastSnap ctxUsageSnap
 			usageMemo := ui.NewMemoFunc(func() ctxUsageSnap {
-				_ = a.signals.Watch(kit.DomainChat)
-				_ = a.signals.Watch(kit.DomainComposer)
-				_ = a.signals.Watch(kit.DomainSettings)
+				_ = a.app.Signals.Watch(kit.DomainChat)
+				_ = a.app.Signals.Watch(kit.DomainComposer)
+				_ = a.app.Signals.Watch(kit.DomainSettings)
 				_ = paneSig.ContextMenuOpen.Get()
 				info, ok := resolveUsage()
 				if !ok {

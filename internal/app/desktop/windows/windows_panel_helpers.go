@@ -17,12 +17,12 @@ import (
 
 // dispatchPanelWindowShortcuts 在独立面板弹出窗内挂载已启用插件的全局快捷键（如弹出浏览器窗 ⌘T 新建标签页）。
 func (a *view) dispatchPanelWindowShortcuts(pw *PanelPopoutWindow) {
-	if a == nil || !a.ready || pw == nil || a.host.HandlePluginGlobalShortcut == nil {
+	if a == nil || pw == nil || a.host.HandlePluginGlobalShortcut == nil {
 		return
 	}
 	sid := pw.TabRef.Owner.SessionID
 	if sid == "" {
-		sid = a.activeSessionID()
+		sid = a.app.ActiveSessionID()
 	}
 	a.host.HandlePluginGlobalShortcut(sid)
 }
@@ -101,7 +101,7 @@ func (a *view) popoutPinButton(key string, pinnedSig *ui.Signal[bool], palReader
 
 // buildPanelWindowExtras 为独立面板弹出窗挂载插件面板关闭确认浮层。
 func (a *view) buildPanelWindowExtras(pw *PanelPopoutWindow, m locales.Messages) {
-	if a == nil || !a.ready || pw == nil || a.host.BuildPluginPanelOverlays == nil {
+	if a == nil || pw == nil || a.host.BuildPluginPanelOverlays == nil {
 		return
 	}
 	a.host.BuildPluginPanelOverlays(m)
@@ -137,18 +137,18 @@ func attachPopoutFocusRefresh(a *state.App, sw *state.SessionPopoutWindow, win s
 
 // attachPanelPopoutFocus 监听独立面板弹出窗获焦/失焦事件，同步原子聚焦态、触发预览热刷新并清理对应窗口 ShiftHeld。
 func (a *view) attachPanelPopoutFocus(pw *PanelPopoutWindow, win state.PopoutWindow) {
-	if a == nil || !a.ready || pw == nil || win == nil {
+	if a == nil || pw == nil || win == nil {
 		return
 	}
 	if win.IsFocused() {
-		a.setPopoutWindowFocused(pw, true)
+		a.app.SetPopoutWindowFocused(pw, true)
 	}
-	rt := a.rt
+	rt := a.app.RT
 	host := a.host.orEmpty()
 	winID := pw.windowID()
 	if fw, ok := win.(interface{ OnFocus(func()) func() }); ok {
 		fw.OnFocus(func() {
-			a.setPopoutWindowFocused(pw, true)
+			a.app.SetPopoutWindowFocused(pw, true)
 			rt.PostUI(func() {
 				if !pw.Closing && !pw.Docking &&
 					pw.TabRef.Kind == string(state.PanelPreview) &&
@@ -160,9 +160,9 @@ func (a *view) attachPanelPopoutFocus(pw *PanelPopoutWindow, win state.PopoutWin
 	}
 	if bw, ok := win.(interface{ OnBlur(func()) func() }); ok {
 		bw.OnBlur(func() {
-			a.setPopoutWindowFocused(pw, false)
+			a.app.SetPopoutWindowFocused(pw, false)
 			rt.PostUI(func() {
-				if ws := a.windowByID(winID); ws != nil {
+				if ws := a.app.Window(winID); ws != nil {
 					ws.ShiftHeld = false
 				}
 			})

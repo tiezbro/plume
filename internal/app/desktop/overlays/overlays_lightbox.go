@@ -36,14 +36,14 @@ func cancelTimer(fn *func()) {
 }
 
 func (a *view) buildImageLightbox() {
-	a.buildImageLightboxFor(a.mainWindow(), func(lb *state.ImageLightboxState) bool {
+	a.buildImageLightboxFor(a.app.MainWindow(), func(lb *state.ImageLightboxState) bool {
 		return lb != nil && len(lb.Images) > 0
 	})
 }
 
 func (a *view) buildImageLightboxFor(win *state.WindowScope, match func(*state.ImageLightboxState) bool) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	c := ui.Current()
 	r := theme.Reader()
@@ -54,10 +54,10 @@ func (a *view) buildImageLightboxFor(win *state.WindowScope, match func(*state.I
 	if a.host != nil && !win.Popout {
 		st = &a.host.lightboxMotion
 	}
-	isReduced := func() bool { return ui.Untrack(reducedOf) || a.reduceMotion() }
-	watchReduced := func() bool { return reducedOf() || a.watchReduceMotion() }
+	isReduced := func() bool { return ui.Untrack(reducedOf) || a.app.ReduceMotion() }
+	watchReduced := func() bool { return reducedOf() || a.app.WatchReduceMotion() }
 	readLB := func() *state.ImageLightboxState {
-		a.signals.Watch(kit.DomainOverlays)
+		a.app.Signals.Watch(kit.DomainOverlays)
 		if lb := win.Lightbox.Active; match(lb) {
 			return lb
 		}
@@ -142,7 +142,7 @@ func (a *view) buildImageLightboxFor(win *state.WindowScope, match func(*state.I
 		OffsetX: ctrl.offXSig.Get,
 		OffsetY: ctrl.offYSig.Get,
 		RenderRevision: func() [2]uint64 {
-			return [2]uint64{a.signals.Watch(kit.DomainOverlays), a.composer.MediaBitmaps.EnsureVersion().Get()}
+			return [2]uint64{a.app.Signals.Watch(kit.DomainOverlays), a.app.Composer.MediaBitmaps.EnsureVersion().Get()}
 		},
 		ResolveSource: func(idx int) (ui.ImageSource, bool, string) {
 			cur := ctrl.imageAt(idx)

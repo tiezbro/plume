@@ -4,10 +4,7 @@ package updater
 import (
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -24,36 +21,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt              *state.Runtime
-	signals         *kit.UISignals
-	prefs           *state.Preferences
-	appHost         *state.HostBridgeState
-	settings        *state.SettingsUIState
-	host            *Host
-	openSettings    func(state.SettingsSectionID)
-	savePreferences func()
-	pushToast       func(ui.Toast)
-	closePopovers   func()
-	hasActiveTasks  func() bool
+	app  *state.App
+	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	if a == nil {
-		return &view{host: h.orEmpty()}
-	}
-	return &view{
-		rt:              a.RT,
-		signals:         &a.Signals,
-		prefs:           &a.Prefs,
-		appHost:         &a.Host,
-		settings:        &a.Settings,
-		host:            h.orEmpty(),
-		openSettings:    a.OpenSettings,
-		savePreferences: a.SavePreferences,
-		pushToast:       a.PushToast,
-		closePopovers:   func() { a.MainWindow().CloseTransientPopovers() },
-		hasActiveTasks:  a.HasActiveUpdateTasks,
-	}
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // AppVersionString 返回当前应用语义化版本号字符串。

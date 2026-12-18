@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	deskannotate "plume/internal/app/desktop/annotate"
 	envreg "plume/internal/app/desktop/overlays/environment"
 	"plume/internal/app/state"
 	envview "plume/internal/app/state/environment"
@@ -45,10 +46,10 @@ func (a *view) showPopoverOverlay(fn func(), cond func() bool, domains ...kit.UI
 	}
 	overlay.PopoverHost(func() bool {
 		if len(domains) == 0 {
-			a.signals.Watch(kit.DomainOverlays)
+			a.app.Signals.Watch(kit.DomainOverlays)
 		} else {
 			for _, d := range domains {
-				a.signals.Watch(d)
+				a.app.Signals.Watch(d)
 			}
 		}
 		return cond()
@@ -61,10 +62,10 @@ func (a *view) showOverlay(fn func(), cond func() bool, domains ...kit.UIDomain)
 	}
 	ui.Show(func() bool {
 		if len(domains) == 0 {
-			a.signals.Watch(kit.DomainOverlays)
+			a.app.Signals.Watch(kit.DomainOverlays)
 		} else {
 			for _, d := range domains {
-				a.signals.Watch(d)
+				a.app.Signals.Watch(d)
 			}
 		}
 		return cond()
@@ -123,7 +124,7 @@ func (a *view) buildPaneOverlays(win *state.WindowScope, ps *state.PaneScope, b 
 func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() float32) {
 	// 常驻 Overlay 节点以保证退场动画播完；同时挂载主窗专属粗→细差量桥接避免旧路径漏同步。
 	ui.Overlay(func() {})
-	win := a.mainWindow()
+	win := a.app.MainWindow()
 	ovSig := win.OverlaySignals()
 	win.BindOverlaysDomainBridge()
 	host := a.host.orEmpty()
@@ -131,32 +132,32 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 	if b == nil {
 		b = &OverlayBuilders{}
 	}
-	anchorInPopout := func() bool { return a.isPopoutPaneID(win.AnchorPaneID) }
+	anchorInPopout := func() bool { return a.app.IsPopoutPaneID(win.AnchorPaneID) }
 	winOwnsShared := func(ownerWinID string) bool { return ownerWinID == "" || ownerWinID == win.WindowID }
 
 	callOverlayAtLive(b.BuildSidebarDrawer, drawerTop, drawerTopFn)
 	if b.BuildSessionMenu != nil {
 		a.showPopoverOverlay(func() { b.BuildSessionMenu(win) }, func() bool {
-			return a.sessionList.Menu != nil && winOwnsShared(a.sessionList.Menu.WindowID) && !(a.sessionList.Menu.BelowAnchor && anchorInPopout())
+			return a.app.SessionList.Menu != nil && winOwnsShared(a.app.SessionList.Menu.WindowID) && !(a.app.SessionList.Menu.BelowAnchor && anchorInPopout())
 		}, kit.DomainOverlays, kit.DomainSidebar)
 	}
 	a.showPopoverOverlay(b.BuildProjectMenu, func() bool {
-		return a.workspace.ProjectMenu != nil
+		return a.app.Workspace.ProjectMenu != nil
 	}, kit.DomainOverlays, kit.DomainSidebar)
 	a.showPopoverOverlay(b.BuildProjectSortMenu, func() bool {
-		return a.sessionList.ProjectSortMenuOpen
+		return a.app.SessionList.ProjectSortMenuOpen
 	}, kit.DomainOverlays, kit.DomainSidebar)
 	a.showPopoverOverlay(b.BuildSidebarShortcutsPicker, func() bool {
-		return a.sessionList.Shortcuts.HasOverlay()
+		return a.app.SessionList.Shortcuts.HasOverlay()
 	}, kit.DomainOverlays, kit.DomainSidebar)
 	if b.BuildProjectPickerPopover != nil {
 		a.showPopoverOverlay(func() { b.BuildProjectPickerPopover(win) }, func() bool {
-			return !anchorInPopout() && a.workspace.ProjectPickerOpen && winOwnsShared(a.workspace.ProjectPickerWindowID)
+			return !anchorInPopout() && a.app.Workspace.ProjectPickerOpen && winOwnsShared(a.app.Workspace.ProjectPickerWindowID)
 		}, kit.DomainOverlays, kit.DomainComposer)
 	}
 	if b.BuildBranchMenuPopover != nil {
 		a.showPopoverOverlay(func() { b.BuildBranchMenuPopover(win) }, func() bool {
-			return !anchorInPopout() && a.workspace.BranchMenuOpen && winOwnsShared(a.workspace.BranchMenuWindowID)
+			return !anchorInPopout() && a.app.Workspace.BranchMenuOpen && winOwnsShared(a.app.Workspace.BranchMenuWindowID)
 		}, kit.DomainOverlays, kit.DomainComposer)
 	}
 	a.buildNotifyMenu(win)
@@ -164,9 +165,9 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 
 	// 按持久 PaneScope 分别挂载主/副分屏与可见子窗格的独立弹层宿主，彻底隔离左右分屏菜单与补全锚点。
 	panesMemo := ui.NewMemoFunc(func() []string {
-		a.signals.Watch(kit.DomainLayout)
-		a.signals.Watch(kit.DomainOverlays)
-		a.signals.Watch(kit.DomainChat)
+		a.app.Signals.Watch(kit.DomainLayout)
+		a.app.Signals.Watch(kit.DomainOverlays)
+		a.app.Signals.Watch(kit.DomainChat)
 		return win.ActiveOverlayPaneIDs()
 	}, slices.Equal)
 	ui.For(panesMemo, func(id string) string { return id }, func(paneID string) {
@@ -193,9 +194,9 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 	callOverlay(b.BuildSettingsOverlay)
 	callOverlay(b.BuildPluginNativeOverlays)
 	ui.Show(func() bool {
-		a.signals.Watch(kit.DomainSettings)
-		a.signals.Watch(kit.DomainOverlays)
-		return a.settings.SettingsOpen
+		a.app.Signals.Watch(kit.DomainSettings)
+		a.app.Signals.Watch(kit.DomainOverlays)
+		return a.app.Settings.SettingsOpen
 	}, func() {
 		callOverlay(b.BuildSettingsModelsOverlays)
 		callOverlay(b.BuildCommandsSettingsOverlays)
@@ -212,22 +213,22 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 	}, kit.DomainOverlays)
 	if b.BuildSessionRenameDialog != nil {
 		a.showOverlay(func() { b.BuildSessionRenameDialog(win) }, func() bool {
-			return a.sessionList.Rename != nil && win.OwnsSharedConfirm(a.sessionList.Rename.WindowID)
+			return a.app.SessionList.Rename != nil && win.OwnsSharedConfirm(a.app.SessionList.Rename.WindowID)
 		}, kit.DomainOverlays, kit.DomainSidebar)
 	}
 	if b.BuildSessionDeleteDialog != nil {
 		a.showOverlay(func() { b.BuildSessionDeleteDialog(win) }, func() bool {
-			return a.sessionList.ConfirmDelete != nil && win.OwnsSharedConfirm(a.sessionList.ConfirmDelete.WindowID)
+			return a.app.SessionList.ConfirmDelete != nil && win.OwnsSharedConfirm(a.app.SessionList.ConfirmDelete.WindowID)
 		}, kit.DomainOverlays, kit.DomainSidebar)
 	}
 	a.showOverlay(b.BuildProjectFoldersDialog, func() bool {
-		return a.workspace.ProjectFoldersModal != ""
+		return a.app.Workspace.ProjectFoldersModal != ""
 	}, kit.DomainOverlays, kit.DomainSidebar)
 	a.showOverlay(b.BuildProjectRemoveDialog, func() bool {
-		return a.workspace.ProjectRemoveConfirm != nil
+		return a.app.Workspace.ProjectRemoveConfirm != nil
 	}, kit.DomainOverlays, kit.DomainSidebar)
 	a.showOverlay(b.BuildProjectCreateDialog, func() bool {
-		return a.workspace.ProjectCreate != nil
+		return a.app.Workspace.ProjectCreate != nil
 	}, kit.DomainOverlays, kit.DomainSidebar)
 	if b.BuildFullAccessConfirmDialog != nil {
 		a.showByCond(func() { b.BuildFullAccessConfirmDialog(win) }, ovSig.FullAccessConfirm.Get)
@@ -238,10 +239,10 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 	a.showByCond(func() { a.buildRevertWithFilesDialog(win) }, ovSig.WorkflowRevertOpen.Get)
 	a.showByCond(func() { a.buildDeliveryUndoConfirmDialog(win) }, ovSig.WorkflowUndoOpen.Get)
 	a.showByCond(func() { a.buildRetryConfirmDialog(win) }, func() bool {
-		return a.retryConfirmationInWindow(ovSig.RetryConfirm.Get(), "")
+		return a.app.RetryConfirmationInWindow(ovSig.RetryConfirm.Get(), "")
 	})
 	a.showOverlay(a.buildArchivedClearDialog, func() bool {
-		return a.settings.ArchivedClearConfirm
+		return a.app.Settings.ArchivedClearConfirm
 	}, kit.DomainOverlays, kit.DomainSettings)
 	if b.BuildStorageAndArchiveConfirmDialogs != nil {
 		a.showByCond(func() { b.BuildStorageAndArchiveConfirmDialogs(win) }, func() bool {
@@ -265,7 +266,7 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 	}
 	if b.BuildFileCandidatesPopover != nil {
 		a.showOverlay(func() { b.BuildFileCandidatesPopover(win) }, func() bool {
-			return win.FileCandidates != nil && len(win.FileCandidates.Candidates) > 0 && !a.isPopoutPaneID(win.FileCandidates.PaneID)
+			return win.FileCandidates != nil && len(win.FileCandidates.Candidates) > 0 && !a.app.IsPopoutPaneID(win.FileCandidates.PaneID)
 		}, kit.DomainOverlays)
 	}
 	if b.BuildModelSwitchConfirmDialog != nil {
@@ -274,10 +275,10 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 		})
 	}
 	a.buildImageLightboxFor(win, func(lb *state.ImageLightboxState) bool {
-		return lb != nil && len(lb.Images) > 0 && !a.isPopoutPaneID(lb.PaneID)
+		return lb != nil && len(lb.Images) > 0 && !a.app.IsPopoutPaneID(lb.PaneID)
 	})
 	if host.Annotate != nil {
-		a.buildAnnotateOverlay(host.Annotate)
+		deskannotate.BuildOverlay(host.Annotate)
 	}
 	callOverlayAtLive(b.BuildSidebarHoverCard, drawerTop, drawerTopFn)
 	callOverlay(b.BuildSidebarCarriedPill)
@@ -302,18 +303,18 @@ func (a *view) buildSessionWindowOverlays(win *state.WindowScope, ps *state.Pane
 
 	if b.BuildSessionMenu != nil {
 		a.showPopoverOverlay(func() { b.BuildSessionMenu(win) }, func() bool {
-			m := a.sessionList.Menu
+			m := a.app.SessionList.Menu
 			return m != nil && m.BelowAnchor && (m.WindowID == win.WindowID || (m.WindowID == "" && isAnchor()))
 		}, kit.DomainOverlays, kit.DomainSidebar)
 	}
 	if b.BuildProjectPickerPopover != nil {
 		a.showPopoverOverlay(func() { b.BuildProjectPickerPopover(win) }, func() bool {
-			return a.workspace.ProjectPickerOpen && (a.workspace.ProjectPickerWindowID == win.WindowID || (a.workspace.ProjectPickerWindowID == "" && isAnchor()))
+			return a.app.Workspace.ProjectPickerOpen && (a.app.Workspace.ProjectPickerWindowID == win.WindowID || (a.app.Workspace.ProjectPickerWindowID == "" && isAnchor()))
 		}, kit.DomainOverlays, kit.DomainComposer)
 	}
 	if b.BuildBranchMenuPopover != nil {
 		a.showPopoverOverlay(func() { b.BuildBranchMenuPopover(win) }, func() bool {
-			return a.workspace.BranchMenuOpen && (a.workspace.BranchMenuWindowID == win.WindowID || (a.workspace.BranchMenuWindowID == "" && isAnchor()))
+			return a.app.Workspace.BranchMenuOpen && (a.app.Workspace.BranchMenuWindowID == win.WindowID || (a.app.Workspace.BranchMenuWindowID == "" && isAnchor()))
 		}, kit.DomainOverlays, kit.DomainComposer)
 	}
 	a.buildPaneOverlays(win, ps, b)
@@ -340,7 +341,7 @@ func (a *view) buildSessionWindowOverlays(win *state.WindowScope, ps *state.Pane
 	a.showByCond(func() { a.buildRevertWithFilesDialog(win) }, ovSig.WorkflowRevertOpen.Get)
 	a.showByCond(func() { a.buildDeliveryUndoConfirmDialog(win) }, ovSig.WorkflowUndoOpen.Get)
 	a.showByCond(func() { a.buildRetryConfirmDialog(win) }, func() bool {
-		return a.retryConfirmationInWindow(ovSig.RetryConfirm.Get(), cp.ID)
+		return a.app.RetryConfirmationInWindow(ovSig.RetryConfirm.Get(), cp.ID)
 	})
 	if b.BuildModelSwitchConfirmDialog != nil {
 		a.showByCond(func() { b.BuildModelSwitchConfirmDialog(win) }, func() bool {
@@ -349,12 +350,12 @@ func (a *view) buildSessionWindowOverlays(win *state.WindowScope, ps *state.Pane
 	}
 	if b.BuildSessionRenameDialog != nil {
 		a.showOverlay(func() { b.BuildSessionRenameDialog(win) }, func() bool {
-			return a.sessionList.Rename != nil && win.OwnsSharedConfirm(a.sessionList.Rename.WindowID)
+			return a.app.SessionList.Rename != nil && win.OwnsSharedConfirm(a.app.SessionList.Rename.WindowID)
 		}, kit.DomainOverlays, kit.DomainSidebar)
 	}
 	if b.BuildSessionDeleteDialog != nil {
 		a.showOverlay(func() { b.BuildSessionDeleteDialog(win) }, func() bool {
-			return a.sessionList.ConfirmDelete != nil && win.OwnsSharedConfirm(a.sessionList.ConfirmDelete.WindowID)
+			return a.app.SessionList.ConfirmDelete != nil && win.OwnsSharedConfirm(a.app.SessionList.ConfirmDelete.WindowID)
 		}, kit.DomainOverlays, kit.DomainSidebar)
 	}
 	a.buildImageLightboxFor(win, func(lb *state.ImageLightboxState) bool {
@@ -363,10 +364,10 @@ func (a *view) buildSessionWindowOverlays(win *state.WindowScope, ps *state.Pane
 }
 
 func (a *view) resolvedGitStatusForCWD(cwd string) *gitutil.Status {
-	if a.workspace.GitStatusPath == cwd && a.workspace.GitStatus != nil {
-		return a.workspace.GitStatus
+	if a.app.Workspace.GitStatusPath == cwd && a.app.Workspace.GitStatus != nil {
+		return a.app.Workspace.GitStatus
 	}
-	if cached, ok := a.workspace.GitStatusCache[cwd]; ok {
+	if cached, ok := a.app.Workspace.GitStatusCache[cwd]; ok {
 		st := cached
 		return &st
 	}
@@ -385,11 +386,11 @@ func mixGitStatusSig(h uint64, st *gitutil.Status) uint64 {
 
 func (a *view) watchEnvBandQuickSig(c *ui.Context, win *state.WindowScope, cwd string, envRt *envview.RuntimeState) uint64 {
 	for _, d := range []kit.UIDomain{kit.DomainChat, kit.DomainComposer, kit.DomainSettings, kit.DomainSidebar, kit.DomainPanel, kit.DomainPlugins, kit.DomainOverlays} {
-		_ = a.signals.Watch(d)
+		_ = a.app.Signals.Watch(d)
 	}
 	_ = win.OverlaySignals().EnvCardRev.Get()
 	_ = envRt.Version()
-	prefs := a.prefs.EnvironmentCardPrefs()
+	prefs := a.app.Prefs.EnvironmentCardPrefs()
 	h := kit.FnvMixString(kit.FnvMixString(14695981039346656037, cwd), c.Locale())
 	h = kit.FnvMixBool(h, prefs.IsHidden(envreg.SectionQuickPanels))
 	if st := a.resolvedGitStatusForCWD(cwd); st != nil && st.IsRepo {
@@ -403,39 +404,39 @@ func (a *view) watchEnvBandQuickSig(c *ui.Context, win *state.WindowScope, cwd s
 
 func (a *view) watchEnvBandHeadSig(c *ui.Context, win *state.WindowScope, sid, cwd string, envState *envview.State, envRt *envview.RuntimeState) uint64 {
 	for _, d := range []kit.UIDomain{kit.DomainSettings, kit.DomainSidebar, kit.DomainChat, kit.DomainOverlays} {
-		_ = a.signals.Watch(d)
+		_ = a.app.Signals.Watch(d)
 	}
 	_ = win.OverlaySignals().EnvCardRev.Get()
 	_, _ = envState.Version(), envRt.Version()
-	prefs := a.prefs.EnvironmentCardPrefs()
+	prefs := a.app.Prefs.EnvironmentCardPrefs()
 	projID, projectRoot := "", cwd
-	if proj := a.projectForSession(sid); proj != nil {
+	if proj := a.app.ProjectForSession(sid); proj != nil {
 		projID = proj.ID
 		if strings.TrimSpace(proj.Path) != "" {
 			projectRoot = proj.Path
 		}
 	}
 	h := kit.FnvMixString(kit.FnvMixString(kit.FnvMixString(14695981039346656037, cwd), projID), c.Locale())
-	h = kit.FnvMixString(h, a.prefs.PreferredEditor)
-	h = kit.FnvMixUint64(h, a.signals.Watch(kit.DomainEditors))
+	h = kit.FnvMixString(h, a.app.Prefs.PreferredEditor)
+	h = kit.FnvMixUint64(h, a.app.Signals.Watch(kit.DomainEditors))
 	h = kit.FnvMixBool(kit.FnvMixBool(h, prefs.IsHidden(envview.SectionOpenIn)), prefs.IsHidden(envreg.SectionScripts))
 	h = kit.FnvMixString(h, envRt.BusyScriptID)
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Scripts != nil && projID != "" {
-		scList, _ := a.rt.Ext.Scripts.EffectiveForProject(projID)
+	if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.Scripts != nil && projID != "" {
+		scList, _ := a.app.RT.Ext.Scripts.EffectiveForProject(projID)
 		for _, sc := range scList {
 			h = kit.FnvMixString(kit.FnvMixString(kit.FnvMixString(h, sc.ID), sc.Name), sc.Command)
 		}
-		if p, ok := a.rt.Ext.Scripts.PrimaryForProject(projID); ok {
+		if p, ok := a.app.RT.Ext.Scripts.PrimaryForProject(projID); ok {
 			h = kit.FnvMixString(h, p.ID)
 		}
 	}
-	if a.agentRuntime.RunningScripts != nil && sid != "" {
-		if rs := a.agentRuntime.RunningScripts[sid]; rs != nil {
+	if a.app.AgentRuntime.RunningScripts != nil && sid != "" {
+		if rs := a.app.AgentRuntime.RunningScripts[sid]; rs != nil {
 			h = kit.FnvMixString(kit.FnvMixUint64(kit.FnvMixString(h, rs.JobID), uint64(rs.Port)), rs.URL)
 		}
 	}
-	if a.agentRuntime.RepoScriptsCache.Root == strings.TrimSpace(projectRoot) {
-		h = kit.FnvMixUint64(h, uint64(len(a.agentRuntime.RepoScriptsCache.Scripts)))
+	if a.app.AgentRuntime.RepoScriptsCache.Root == strings.TrimSpace(projectRoot) {
+		h = kit.FnvMixUint64(h, uint64(len(a.app.AgentRuntime.RepoScriptsCache.Scripts)))
 	}
 	return h
 }
@@ -444,14 +445,14 @@ func (a *view) watchEnvBandHeadSig(c *ui.Context, win *state.WindowScope, sid, c
 // 确保同项目切会话命中 GitStatusCache 时 VCS 分区零重建、零闪烁。
 func (a *view) watchEnvBandVCSSig(c *ui.Context, win *state.WindowScope, cwd string, envState *envview.State) uint64 {
 	for _, d := range []kit.UIDomain{kit.DomainChat, kit.DomainComposer, kit.DomainSettings, kit.DomainSidebar, kit.DomainPanel, kit.DomainOverlays} {
-		_ = a.signals.Watch(d)
+		_ = a.app.Signals.Watch(d)
 	}
 	_ = win.OverlaySignals().EnvCardRev.Get()
 	_ = envState.Version()
-	prefs := a.prefs.EnvironmentCardPrefs()
+	prefs := a.app.Prefs.EnvironmentCardPrefs()
 	h := kit.FnvMixString(kit.FnvMixString(14695981039346656037, cwd), c.Locale())
 	h = kit.FnvMixBool(kit.FnvMixBool(h, prefs.IsHidden(envview.SectionGitBranch)), prefs.IsHidden(envview.SectionGitActions))
-	h = kit.FnvMixBool(h, a.workspace.BranchSwitching)
+	h = kit.FnvMixBool(h, a.app.Workspace.BranchSwitching)
 	gw := envState.GitWork
 	h = kit.FnvMixBool(kit.FnvMixBool(kit.FnvMixBool(h, gw.Initializing), gw.Switching), gw.Committing)
 	h = kit.FnvMixString(kit.FnvMixString(h, gw.ProgressLabel), gw.InlineSuccess)
@@ -462,33 +463,33 @@ func (a *view) watchEnvBandVCSSig(c *ui.Context, win *state.WindowScope, cwd str
 // 绝不使用裸 len(sv.Messages)，避免普通对话流式输出时反复整区重建。
 func (a *view) watchEnvBandBodySig(c *ui.Context, win *state.WindowScope, sid string, sv *state.SessionView, envState *envview.State, envRt *envview.RuntimeState) uint64 {
 	for _, d := range []kit.UIDomain{kit.DomainChat, kit.DomainSettings, kit.DomainSidebar, kit.DomainPlugins, kit.DomainOverlays} {
-		_ = a.signals.Watch(d)
+		_ = a.app.Signals.Watch(d)
 	}
 	_ = win.OverlaySignals().EnvCardRev.Get()
 	_, _ = envState.Version(), envRt.Version()
-	prefs := a.prefs.EnvironmentCardPrefs()
+	prefs := a.app.Prefs.EnvironmentCardPrefs()
 	h := kit.FnvMixString(kit.FnvMixString(14695981039346656037, c.Locale()), strings.Join(prefs.Hidden, "\x00"))
 	h = kit.FnvMixBool(kit.FnvMixString(kit.FnvMixString(h, envRt.BusyJobID), envRt.BusyWakeupID), envState.AllReferences)
 	if sid != "" {
-		for _, s := range a.sessions() {
+		for _, s := range a.app.Sessions {
 			if s.Archived || s.ParentID() != sid {
 				continue
 			}
 			owner := strings.TrimSpace(s.Owner)
 			if owner == "plume.subagents" || owner == "plume.side-chat" {
-				svChild := a.viewByID(s.ID)
+				svChild := a.app.Views[s.ID]
 				running := svChild != nil && svChild.Loading
 				h = kit.FnvMixBool(kit.FnvMixString(kit.FnvMixString(kit.FnvMixString(h, owner), s.ID), s.Title), running)
 			}
 		}
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.BgJobs != nil {
-			for _, j := range a.rt.Ext.BgJobs.List(sid) {
+		if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.BgJobs != nil {
+			for _, j := range a.app.RT.Ext.BgJobs.List(sid) {
 				h = kit.FnvMixString(kit.FnvMixString(h, j.ID), string(j.Status))
 			}
-			h = kit.FnvMixUint64(h, uint64(len(a.agentRuntime.JobsPanel.Endpoints)))
+			h = kit.FnvMixUint64(h, uint64(len(a.app.AgentRuntime.JobsPanel.Endpoints)))
 		}
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Wakeups != nil {
-			for _, w := range a.rt.Ext.Wakeups.List(sid) {
+		if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.Wakeups != nil {
+			for _, w := range a.app.RT.Ext.Wakeups.List(sid) {
 				h = kit.FnvMixBool(kit.FnvMixString(kit.FnvMixString(h, w.ID), string(w.Kind)), w.Running)
 			}
 		}
@@ -533,10 +534,10 @@ func (a *view) watchEnvBandBodySig(c *ui.Context, win *state.WindowScope, sid st
 }
 
 func (a *view) watchEnvBandFootSig(c *ui.Context, win *state.WindowScope, sv *state.SessionView) uint64 {
-	_ = a.signals.Watch(kit.DomainChat)
-	_ = a.signals.Watch(kit.DomainSettings)
+	_ = a.app.Signals.Watch(kit.DomainChat)
+	_ = a.app.Signals.Watch(kit.DomainSettings)
 	_ = win.OverlaySignals().EnvCardRev.Get()
-	prefs := a.prefs.EnvironmentCardPrefs()
+	prefs := a.app.Prefs.EnvironmentCardPrefs()
 	compCount := 0
 	if sv != nil {
 		compCount = len(sv.CompactionRuns)
@@ -557,7 +558,7 @@ func (a *view) watchEnvCardSig(
 	dockSlot, hasPaneHost bool,
 ) uint64 {
 	for _, d := range []kit.UIDomain{kit.DomainComposer, kit.DomainChat, kit.DomainSettings, kit.DomainSidebar, kit.DomainPanel, kit.DomainPlugins} {
-		_ = a.signals.Watch(d)
+		_ = a.app.Signals.Watch(d)
 	}
 	_ = win.OverlaySignals().EnvCardRev.Get()
 	_, _ = envState.Version(), envRt.Version()
@@ -565,13 +566,13 @@ func (a *view) watchEnvCardSig(
 	if !dockSlot && hasPaneHost && mode == envview.ModeDocked {
 		return 0
 	}
-	open := envState.IsEffectiveOpen(mode, a.prefs.EnvironmentCardPrefs())
+	open := envState.IsEffectiveOpen(mode, a.app.Prefs.EnvironmentCardPrefs())
 	if !dockSlot && !open {
 		if prog, moving, _ := envState.Motion.Sample(c.Now()); !moving && prog <= 0.001 {
 			return 0
 		}
 	}
-	cwd := a.sessionCWD(sid)
+	cwd := a.app.SessionCWD(sid)
 	h := kit.FnvMixBool(kit.FnvMixBool(kit.FnvMixUint64(kit.FnvMixString(kit.FnvMixString(14695981039346656037, sid), cwd), uint64(mode)), envState.DockedActive), open)
 	h = kit.FnvMixUint64(h, a.watchEnvBandQuickSig(c, win, cwd, envRt))
 	h = kit.FnvMixUint64(h, a.watchEnvBandHeadSig(c, win, sid, cwd, envState, envRt))

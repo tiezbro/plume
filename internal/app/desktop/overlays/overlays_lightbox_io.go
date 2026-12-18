@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	deskannotate "plume/internal/app/desktop/annotate"
 	"plume/internal/app/desktop/media"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
@@ -36,37 +37,37 @@ func currentLocaleSafe() string {
 }
 
 func (a *view) readLightboxImageBytes(img state.LightboxImage) ([]byte, error) {
-	return a.readLightboxImageBytesFn(img)
+	return media.ReadLightboxImageBytes(a.app, img)
 }
 
 func (a *view) resolveLightboxSource(cur state.LightboxImage) (ui.ImageSource, bool) {
-	return a.resolveLightboxSourceFn(cur)
+	return media.ResolveLightboxSource(a.app, cur)
 }
 
 func (a *view) markdownImageSourceState(root, path string) (ui.ImageSource, bool) {
-	return a.markdownImageSourceStateFn(root, path)
+	return media.MarkdownImageSourceState(a.app, root, path)
 }
 
 func (a *view) inlineImageSourceState(data string) (ui.ImageSource, bool) {
-	return a.inlineImageSourceStateFn(data)
+	return media.InlineImageSourceState(a.app, data)
 }
 
 func (a *view) inlineImageBitmapState(data string) (*ui.Bitmap, bool) {
-	return a.inlineImageBitmapStateFn(data)
+	return media.InlineImageBitmapState(a.app, data)
 }
 
 func (a *view) writeImageToClipboard(raw []byte) error {
-	if a.appHost.WriteClipboardImage != nil {
-		return a.appHost.WriteClipboardImage(raw)
+	if a.app.Host.WriteClipboardImage != nil {
+		return a.app.Host.WriteClipboardImage(raw)
 	}
 	return mygo.Clipboard.WriteImage(raw)
 }
 
 func (a *view) saveLightboxImageWithBytes(cur state.LightboxImage, raw []byte) {
-	if a.appHost.SaveFileDialog == nil {
+	if a.app.Host.SaveFileDialog == nil {
 		return
 	}
-	saveDlg, update, defName := a.appHost.SaveFileDialog, a.rt.Dispatch, cur.Title
+	saveDlg, update, defName := a.app.Host.SaveFileDialog, a.app.RT.Dispatch, cur.Title
 	if defName == "" {
 		defName = "image.png"
 	}
@@ -76,26 +77,26 @@ func (a *view) saveLightboxImageWithBytes(cur state.LightboxImage, raw []byte) {
 			return
 		}
 		if wErr := media.WriteFileAtomic(dst, raw, 0o644); wErr != nil {
-			update(func() { a.pushToast(ui.Toast{Title: locales.LightboxSaveFailedToast(wErr.Error()), Type: "error"}) })
+			update(func() { a.app.PushToast(ui.Toast{Title: locales.LightboxSaveFailedToast(wErr.Error()), Type: "error"}) })
 			return
 		}
-		update(func() { a.pushToast(ui.Toast{Title: locales.LightboxSavedToast(filepath.Base(dst))}) })
+		update(func() { a.app.PushToast(ui.Toast{Title: locales.LightboxSavedToast(filepath.Base(dst))}) })
 	}()
 }
 
 func (a *view) copyLightboxImage(cur state.LightboxImage, m locales.Messages) bool {
 	raw, err := a.readLightboxImageBytes(cur)
 	if err != nil {
-		a.pushToast(ui.Toast{Title: m.LightboxCopyFailedToast(err.Error()), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: m.LightboxCopyFailedToast(err.Error()), Type: "error"})
 		return false
 	}
 	if err := a.writeImageToClipboard(raw); err != nil {
-		if a.appHost.SaveFileDialog != nil {
-			a.pushToast(ui.Toast{Title: m.LightboxCopyFallbackSaveToast()})
+		if a.app.Host.SaveFileDialog != nil {
+			a.app.PushToast(ui.Toast{Title: m.LightboxCopyFallbackSaveToast()})
 			a.saveLightboxImageWithBytes(cur, raw)
 			return false
 		}
-		a.pushToast(ui.Toast{Title: m.LightboxCopyFailedToast(err.Error()), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: m.LightboxCopyFailedToast(err.Error()), Type: "error"})
 		return false
 	}
 	return true
@@ -108,31 +109,31 @@ func (a *view) openLightboxAnnotate(cur state.LightboxImage, m locales.Messages,
 	} else if cur.Root != "" {
 		rel, err := filepath.Rel(cur.Root, cur.Path)
 		if err != nil {
-			a.pushToast(ui.Toast{Title: m.LightboxReadSourceFailedToast(err.Error()), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: m.LightboxReadSourceFailedToast(err.Error()), Type: "error"})
 			return
 		}
 		validated, err := markdown.FileImagePath(cur.Root, rel)
 		if err != nil {
-			a.pushToast(ui.Toast{Title: m.LightboxReadSourceFailedToast(err.Error()), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: m.LightboxReadSourceFailedToast(err.Error()), Type: "error"})
 			return
 		}
 		src = validated
 	}
 	host := a.host.orEmpty()
 	if cur.OnAttach != nil && host.Annotate != nil {
-		a.openAnnotateWithCallback(host.Annotate, src, a.activeSessionID(), cur.OnAttach)
+		deskannotate.OpenWithCallback(host.Annotate, src, a.app.ActiveSessionID(), cur.OnAttach)
 		return
 	}
-	openAnnotate(src, cur.FromBubble, a.activeSessionID())
+	openAnnotate(src, cur.FromBubble, a.app.ActiveSessionID())
 }
 
 func (a *view) saveLightboxImage(cur state.LightboxImage, m locales.Messages) {
-	if a.appHost.SaveFileDialog == nil {
+	if a.app.Host.SaveFileDialog == nil {
 		return
 	}
 	raw, err := a.readLightboxImageBytes(cur)
 	if err != nil {
-		a.pushToast(ui.Toast{Title: m.LightboxReadSourceFailedToast(err.Error()), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: m.LightboxReadSourceFailedToast(err.Error()), Type: "error"})
 		return
 	}
 	a.saveLightboxImageWithBytes(cur, raw)
@@ -142,12 +143,12 @@ func (a *view) openSingleMarkdownImageLightbox(root, path, title string) {
 	if strings.TrimSpace(path) == "" {
 		return
 	}
-	a.openImageLightboxFor(a.windowOverlayPaneID(), []state.LightboxImage{{Title: title, Path: path, Root: root}}, 0)
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.OpenImageLightboxFor(WindowOverlayPaneID(a.app), []state.LightboxImage{{Title: title, Path: path, Root: root}}, 0)
+	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) openContentImagesLightbox(imgs []llm.Content, index int) {
-	a.openContentImagesLightboxFor(a.windowOverlayPaneID(), imgs, index)
+	a.openContentImagesLightboxFor(WindowOverlayPaneID(a.app), imgs, index)
 }
 
 func (a *view) openContentImagesLightboxFor(paneID string, imgs []llm.Content, index int) {
@@ -170,8 +171,8 @@ func (a *view) openContentImagesLightboxFor(paneID string, imgs []llm.Content, i
 		}
 		lbImages = append(lbImages, state.LightboxImage{Title: title, Path: p, Data: d, FromBubble: true})
 	}
-	a.openImageLightboxFor(paneID, lbImages, index)
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.OpenImageLightboxFor(paneID, lbImages, index)
+	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()) {
@@ -217,7 +218,7 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 			openAnnotate := host.OpenLightboxAnnotate
 			if openAnnotate == nil && host.Annotate != nil {
 				openAnnotate = func(srcPath string, fromBubble bool, sessionID string) {
-					a.openAnnotate(host.Annotate, srcPath, fromBubble, sessionID)
+					deskannotate.Open(host.Annotate, srcPath, fromBubble, sessionID)
 				}
 			}
 			if openAnnotate != nil {
@@ -252,7 +253,7 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 			glassIconBtn("lightbox-save", icons.Download, locales.Messages.LightboxSaveAsLabel, locales.Messages.LightboxSaveAsTooltip, theme.TooltipBottom, func() {
 				a.saveLightboxImage(ctrl.imageAt(ctrl.idxSig.Peek()), curMsg())
 			})
-			glassIconBtn("lightbox-close", icons.Close, locales.Messages.LightboxCloseLabel, locales.Messages.SettingsCloseTooltip, theme.TooltipBottom, a.closeImageLightbox)
+			glassIconBtn("lightbox-close", icons.Close, locales.Messages.LightboxCloseLabel, locales.Messages.SettingsCloseTooltip, theme.TooltipBottom, a.app.CloseImageLightbox)
 		})
 	})
 

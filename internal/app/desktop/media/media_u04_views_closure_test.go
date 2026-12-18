@@ -1,4 +1,4 @@
-// media_u04_views_closure_test.go 回归验证 M048：desktop/media 通过实时 views 闭包读取当前会话视图表而非冻结初始化时的 map 头。
+// media_u04_views_closure_test.go 回归验证 M048：desktop/media 通过实时 App.Views 读取当前会话视图表而非冻结初始化时的 map 头。
 package media
 
 import (
@@ -12,14 +12,16 @@ import (
 )
 
 func TestU04MediaReadsLiveViewsClosureAfterMapInitAndDetach(t *testing.T) {
-	dir := t.TempDir()
-	imgPath := filepath.Join(dir, "shot.png")
-	if err := os.WriteFile(imgPath, []byte("fake-png"), 0o600); err != nil {
-		t.Fatal(err)
+	dataDir := t.TempDir()
+	workDir := t.TempDir()
+	for _, name := range []string{"shot.png", "shot2.png"} {
+		if err := os.WriteFile(filepath.Join(workDir, name), []byte("fake-png"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// 构造 view 时 a.Views 故意为 nil，验证后续经 EnsureSessionView 初始化与摘除都能被同一 view 实时观测。
-	a := &state.App{DataDir: dir}
+	a := &state.App{DataDir: dataDir}
 	v := newView(a)
 
 	sv, created := a.EnsureSessionView("s-live")
@@ -30,19 +32,18 @@ func TestU04MediaReadsLiveViewsClosureAfterMapInitAndDetach(t *testing.T) {
 		{Attachments: []llm.Content{{Type: "image", Path: "queued-img.png"}}},
 	}
 	sv.Messages = []*state.ChatMessage{
-		{Id: 7, Text: "![shot](shot.png)"},
+		{Id: 7, Text: "![shot](shot.png) ![second](shot2.png)"},
 	}
 
 	keep := v.activeDraftMediaKeepSet()
 	if !keep["queued-img.png"] {
-		t.Fatalf("views 闭包应实时观测到后初始化的 Views 媒体引用：keep=%+v", keep)
+		t.Fatalf("应实时观测到后初始化的 Views 媒体引用：keep=%+v", keep)
 	}
 
-	var openedText string
-	v.openMarkdownLocal = func(_, _, mdText, _, _ string) { openedText = mdText }
-	v.openMarkdownImageLightbox("s-live", "pane-1", dir, 7, "shot.png", "shot")
-	if openedText != "![shot](shot.png)" {
-		t.Fatalf("views 闭包应实时定位到后登记会话的消息正文：got=%q", openedText)
+	v.openMarkdownImageLightbox("s-live", "pane-1", workDir, 7, "shot.png", "fallback")
+	lb := a.WindowForPaneID("pane-1").Lightbox.Active
+	if lb == nil || lb.PaneID != "pane-1" || len(lb.Images) != 2 || lb.Images[0].Title != "shot" {
+		t.Fatalf("应实时定位到后登记会话的消息正文并采集多图打开灯箱：got=%+v", lb)
 	}
 
 	// 摘除后再次读取，不得残留已摘除视图的媒体引用。

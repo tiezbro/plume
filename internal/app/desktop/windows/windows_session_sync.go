@@ -8,20 +8,20 @@ import (
 )
 
 func (a *view) sessionWindows() map[string]*state.SessionPopoutWindow {
-	if a == nil || a.sessionWindowsRef == nil {
+	if a == nil {
 		return nil
 	}
-	return *a.sessionWindowsRef
+	return a.app.SessionWindows
 }
 
 func (a *view) ensureSessionWindows() map[string]*state.SessionPopoutWindow {
-	if a == nil || a.sessionWindowsRef == nil {
+	if a == nil {
 		return nil
 	}
-	if *a.sessionWindowsRef == nil {
-		*a.sessionWindowsRef = map[string]*state.SessionPopoutWindow{}
+	if a.app.SessionWindows == nil {
+		a.app.SessionWindows = map[string]*state.SessionPopoutWindow{}
 	}
-	return *a.sessionWindowsRef
+	return a.app.SessionWindows
 }
 
 func (a *view) syncSessionWindowDraftByID(sessionID string) {
@@ -44,7 +44,7 @@ func (a *view) mainDraftWithText(main *state.ChatPane, sessionID, text string) s
 		composer := main.EnsureComposer()
 		return state.SessionDraft{Text: text, Attachments: composer.Attachments, Quotes: composer.Quotes}
 	}
-	draft := a.savedSessionDraft(sessionID)
+	draft := a.app.SavedSessionDraft(sessionID)
 	draft.Text = text
 	return draft
 }
@@ -54,17 +54,17 @@ func (a *view) syncSessionWindowDraftWithMedia(sw *state.SessionPopoutWindow, sy
 		return
 	}
 	sw.InputDirty = false
-	main := a.mainDraftPane(sw.SessionID)
+	main := a.app.MainDraftPane(sw.SessionID)
 	source := sw.EnsurePane().EnsureComposer()
 	draft := state.SessionDraft{Text: source.Input, Attachments: source.Attachments, Quotes: source.Quotes}
 	mediaEdited := len(source.AttachmentChips.Detached) > 0 || len(source.QuoteChips.Detached) > 0
 	if !syncEmptyMedia && !mediaEdited && len(source.Attachments) == 0 && len(source.Quotes) == 0 {
 		draft = a.mainDraftWithText(main, sw.SessionID, source.Input)
 	}
-	a.saveSessionDraft(sw.SessionID, draft)
+	a.app.SaveSessionDraft(sw.SessionID, draft)
 	if main != nil && draft.SyncToPane(main) {
-		a.signals.Notify(kit.DomainComposer)
-		if dispatch := a.rt.DispatchFn(); dispatch != nil {
+		a.app.Signals.Notify(kit.DomainComposer)
+		if dispatch := a.app.RT.DispatchFn(); dispatch != nil {
 			dispatch(func() {})
 		}
 	}
@@ -76,7 +76,7 @@ func (a *view) pushDraftToSessionWindow(sessionID, text string) {
 	if sessionID == "" || sw == nil || sw.Closing {
 		return
 	}
-	sw.SyncDraft(a.mainDraftWithText(a.mainDraftPane(sessionID), sessionID, text))
+	sw.SyncDraft(a.mainDraftWithText(a.app.MainDraftPane(sessionID), sessionID, text))
 }
 
 func (a *view) cleanupSessionWindowOverlays(sw *state.SessionPopoutWindow) {
@@ -87,28 +87,28 @@ func (a *view) cleanupSessionWindowOverlays(sw *state.SessionPopoutWindow) {
 	// 优先直接操作本窗口持有的 sw.Scope，避免旧窗延迟清理时按固定 sessionID 反查误伤重开的新窗作用域。
 	swScope := sw.Scope
 	if swScope == nil && a.sessionWindows()[sw.SessionID] == sw {
-		swScope = a.windowByID(state.SessionWindowID(sw.SessionID))
+		swScope = a.app.Window(state.SessionWindowID(sw.SessionID))
 	}
 	if swScope != nil {
 		swScope.CloseTransientPopovers()
 		swScope.CloseImageLightbox()
-		if rm := a.agentRuntime.Workflow.RevertModal; rm != nil && swScope.OwnsSharedConfirm(rm.WindowID) {
-			a.agentRuntime.Workflow.RevertModal = nil
+		if rm := a.app.AgentRuntime.Workflow.RevertModal; rm != nil && swScope.OwnsSharedConfirm(rm.WindowID) {
+			a.app.AgentRuntime.Workflow.RevertModal = nil
 		}
-		if uc := a.agentRuntime.Workflow.UndoConfirm; uc != nil && swScope.OwnsSharedConfirm(uc.WindowID) {
-			a.agentRuntime.Workflow.UndoConfirm = nil
+		if uc := a.app.AgentRuntime.Workflow.UndoConfirm; uc != nil && swScope.OwnsSharedConfirm(uc.WindowID) {
+			a.app.AgentRuntime.Workflow.UndoConfirm = nil
 		}
-		if rn := a.sessionList.Rename; rn != nil && swScope.OwnsSharedConfirm(rn.WindowID) {
-			a.sessionList.Rename = nil
+		if rn := a.app.SessionList.Rename; rn != nil && swScope.OwnsSharedConfirm(rn.WindowID) {
+			a.app.SessionList.Rename = nil
 		}
-		if dl := a.sessionList.ConfirmDelete; dl != nil && swScope.OwnsSharedConfirm(dl.WindowID) {
-			a.sessionList.ConfirmDelete = nil
+		if dl := a.app.SessionList.ConfirmDelete; dl != nil && swScope.OwnsSharedConfirm(dl.WindowID) {
+			a.app.SessionList.ConfirmDelete = nil
 		}
 		swScope.Confirms = state.ConfirmDialogsUIState{}
 		swScope.FileCandidates = nil
 		swScope.SyncConfirmDialogSignals()
 	}
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func panelPopoutPaneID(pw *PanelPopoutWindow) string {
@@ -122,7 +122,7 @@ func (a *view) cleanupPanelWindowOverlays(pw *PanelPopoutWindow) {
 	if pw == nil {
 		return
 	}
-	pwScope := a.windowByID(pw.windowID())
+	pwScope := a.app.Window(pw.windowID())
 	if pwScope == nil {
 		pwScope = pw.Scope
 	}
@@ -142,11 +142,11 @@ func (a *view) closeSessionWindow(sessionID string) {
 		a.syncSessionWindowDraft(sw)
 	}
 	sw.Closing = true
-	a.drainPopoutToasts(sw, &sw.PendingToasts)
+	a.app.DrainPopoutToasts(sw, &sw.PendingToasts)
 	a.cleanupSessionWindowOverlays(sw)
-	a.setPopoutWindowFocused(sw, false)
+	a.app.SetPopoutWindowFocused(sw, false)
 	delete(sessWins, sessionID)
-	a.disposeWindowIf(state.SessionWindowID(sessionID), sw.Scope)
+	a.app.DisposeWindowIf(state.SessionWindowID(sessionID), sw.Scope)
 	if sw.Win != nil {
 		sw.Win.Close()
 	}
@@ -156,7 +156,7 @@ func (a *view) sendToSession(sessionID, text string) {
 	if sessionID == "" {
 		return
 	}
-	view := a.viewByID(sessionID)
+	view := a.app.Views[sessionID]
 	if view == nil || view.Disposed {
 		return
 	}
@@ -176,9 +176,9 @@ func (a *view) clearSessionWindowText(sw *state.SessionPopoutWindow, setText fun
 	sw.InputDirty = true
 	// 因为独立窗清空输入（尤其 setText==nil 写入 PendingDraftSet=true）在主窗未打开同会话时不会由跨窗同步发出信号，
 	// 所以须在 Batch 内合并通知 DomainComposer/DomainOverlays，确保编辑器当场消费清空指令而不残留冲掉后续新输入。
-	a.signals.Batch(func() {
+	a.app.Signals.Batch(func() {
 		a.syncSessionWindowDraftWithMedia(sw, true)
-		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 	})
 }
 
@@ -206,10 +206,10 @@ func (a *view) isSessionVisible(sessionID string) bool {
 }
 
 func (a *view) isSessionVisibleWith(sessionID string, extraVisible ...string) bool {
-	if a == nil || !a.ready || sessionID == "" {
+	if a == nil || sessionID == "" {
 		return false
 	}
-	if a.currentID() == sessionID {
+	if a.app.CurrentID == sessionID {
 		return true
 	}
 	if sessWins := a.sessionWindows(); sessWins != nil && sessWins[sessionID] != nil {
@@ -220,7 +220,7 @@ func (a *view) isSessionVisibleWith(sessionID string, extraVisible ...string) bo
 			return true
 		}
 	}
-	if check := a.appHost.ExtraSessionVisible; check != nil && check(sessionID) {
+	if check := a.app.Host.ExtraSessionVisible; check != nil && check(sessionID) {
 		return true
 	}
 	return false
@@ -231,7 +231,7 @@ func (a *view) isSessionHighlightedInSidebar(sessionID string) bool {
 }
 
 func (a *view) onSessionArchivedOrDeleted(sessionID string, deleted bool, wasArchived bool) {
-	if a == nil || !a.ready || sessionID == "" {
+	if a == nil || sessionID == "" {
 		return
 	}
 	if sw := a.sessionWindows()[sessionID]; sw != nil && (deleted || !wasArchived) {

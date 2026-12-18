@@ -28,7 +28,7 @@ const (
 )
 
 func (a *view) mediaDir() string {
-	return filepath.Join(a.dataDir, "session-media")
+	return filepath.Join(a.app.DataDir, "session-media")
 }
 
 // saveImageAttachment 做安全像素尺寸护栏与无损优化后按内容哈希存进 session-media/，返回待发附件；
@@ -77,36 +77,36 @@ func (a *view) saveImageAttachment(name string, raw []byte, mediaType string) (s
 		_ = os.Chtimes(MediaThumbPath(dir, filename, MediaThumbLargeMax), now, now)
 		_ = os.Chtimes(MediaThumbPath(dir, filename, MediaThumbSmallMax), now, now)
 	}
-	a.composer.MediaBitmaps.Init()
-	if a.rt.HasDispatch() {
-		a.composer.MediaBitmaps.Generating[filename] = true
+	a.app.Composer.MediaBitmaps.Init()
+	if a.app.RT.HasDispatch() {
+		a.app.Composer.MediaBitmaps.Generating[filename] = true
 		rawCopy := append([]byte(nil), optRaw...)
-		update := a.rt.Dispatch
-		runMediaDecodeJob(a.rt, func() {
+		update := a.app.RT.Dispatch
+		runMediaDecodeJob(a.app.RT, func() {
 			prewarmed := buildThumbBitmapsInMemory(dir, filename, rawCopy, mediaType)
 			update(func() {
-				a.composer.MediaBitmaps.Init()
-				delete(a.composer.MediaBitmaps.Generating, filename)
-				delete(a.composer.MediaBitmaps.Failed, MediaThumbPath(dir, filename, MediaThumbLargeMax))
-				delete(a.composer.MediaBitmaps.Failed, MediaThumbPath(dir, filename, MediaThumbSmallMax))
+				a.app.Composer.MediaBitmaps.Init()
+				delete(a.app.Composer.MediaBitmaps.Generating, filename)
+				delete(a.app.Composer.MediaBitmaps.Failed, MediaThumbPath(dir, filename, MediaThumbLargeMax))
+				delete(a.app.Composer.MediaBitmaps.Failed, MediaThumbPath(dir, filename, MediaThumbSmallMax))
 				for k, bmp := range prewarmed {
-					a.composer.MediaBitmaps.PutWithBudget(k, bmp, maxMediaBitmapEntries, maxMediaBitmapBytes)
+					a.app.Composer.MediaBitmaps.PutWithBudget(k, bmp, maxMediaBitmapEntries, maxMediaBitmapBytes)
 				}
-				a.composer.MediaBitmaps.Bump()
-				a.signals.Notify(kit.DomainComposer)
+				a.app.Composer.MediaBitmaps.Bump()
+				a.app.Signals.Notify(kit.DomainComposer)
 			})
 		})
 	} else {
 		for k, bmp := range buildThumbBitmapsInMemory(dir, filename, optRaw, mediaType) {
-			a.composer.MediaBitmaps.PutWithBudget(k, bmp, maxMediaBitmapEntries, maxMediaBitmapBytes)
+			a.app.Composer.MediaBitmaps.PutWithBudget(k, bmp, maxMediaBitmapEntries, maxMediaBitmapBytes)
 		}
 	}
 	if name == "" {
 		name = locales.AttachClipboardName() + ext
 	}
-	a.composer.NextAttachmentID++
+	a.app.Composer.NextAttachmentID++
 	return state.PendingAttachment{
-		Id:        fmt.Sprintf("att-%d", a.composer.NextAttachmentID),
+		Id:        fmt.Sprintf("att-%d", a.app.Composer.NextAttachmentID),
 		Name:      name,
 		Kind:      kit.AttachmentKindImage,
 		IsImage:   true,
@@ -134,9 +134,9 @@ func (a *view) loadFileAttachment(path string) (state.PendingAttachment, error) 
 	}
 	name := filepath.Base(cleanPath)
 	if info.IsDir() {
-		a.composer.NextAttachmentID++
+		a.app.Composer.NextAttachmentID++
 		return state.PendingAttachment{
-			Id:         fmt.Sprintf("att-%d", a.composer.NextAttachmentID),
+			Id:         fmt.Sprintf("att-%d", a.app.Composer.NextAttachmentID),
 			Name:       name,
 			Kind:       kit.AttachmentKindFolder,
 			IsFolder:   true,
@@ -172,9 +172,9 @@ func (a *view) loadFileAttachment(path string) (state.PendingAttachment, error) 
 		var att state.PendingAttachment
 		if strings.EqualFold(filepath.Ext(name), ".svg") && len(raw) <= maxTextAttachmentBytes && utf8.Valid(raw) && !kit.LooksBinary(raw) {
 			text, truncated, totalChars := doctext.TruncateMaxChars(string(raw), doctext.MaxChars)
-			a.composer.NextAttachmentID++
+			a.app.Composer.NextAttachmentID++
 			att = state.PendingAttachment{
-				Id: fmt.Sprintf("att-%d", a.composer.NextAttachmentID), Name: name, Kind: kit.AttachmentKindImage,
+				Id: fmt.Sprintf("att-%d", a.app.Composer.NextAttachmentID), Name: name, Kind: kit.AttachmentKindImage,
 				MediaType: "image/svg+xml", SourcePath: cleanPath, TextBody: text, TotalChars: totalChars,
 				Truncated: truncated || totalChars > InlineTextChars,
 			}
@@ -206,9 +206,9 @@ func (a *view) loadNonImageRegularAttachment(cleanPath, name string, kind kit.At
 		if err != nil || res == nil {
 			return a.makeBodilessAttachment(name, kind, mimeType, cleanPath), nil
 		}
-		a.composer.NextAttachmentID++
+		a.app.Composer.NextAttachmentID++
 		att := state.PendingAttachment{
-			Id:         fmt.Sprintf("att-%d", a.composer.NextAttachmentID),
+			Id:         fmt.Sprintf("att-%d", a.app.Composer.NextAttachmentID),
 			Name:       name,
 			Kind:       kind,
 			MediaType:  mimeType,
@@ -264,9 +264,9 @@ func (a *view) loadNonImageRegularAttachment(cleanPath, name string, kind kit.At
 
 	// 纯文本 / 代码 / CSV：抽取至 12 万字，超 3 万字在发送时智能截断为 4000 字 + 磁盘路径。
 	text, truncated, totalChars := doctext.TruncateMaxChars(string(raw), doctext.MaxChars)
-	a.composer.NextAttachmentID++
+	a.app.Composer.NextAttachmentID++
 	return state.PendingAttachment{
-		Id:         fmt.Sprintf("att-%d", a.composer.NextAttachmentID),
+		Id:         fmt.Sprintf("att-%d", a.app.Composer.NextAttachmentID),
 		Name:       name,
 		Kind:       kind,
 		MediaType:  "text/plain",
@@ -278,7 +278,7 @@ func (a *view) loadNonImageRegularAttachment(cleanPath, name string, kind kit.At
 }
 
 func (a *view) makeBodilessAttachment(name string, kind kit.AttachmentKind, mimeType, cleanPath string) state.PendingAttachment {
-	a.composer.NextAttachmentID++
+	a.app.Composer.NextAttachmentID++
 	if kind == "" {
 		kind = kit.AttachmentKindBinary
 	}
@@ -286,7 +286,7 @@ func (a *view) makeBodilessAttachment(name string, kind kit.AttachmentKind, mime
 		mimeType = "application/octet-stream"
 	}
 	return state.PendingAttachment{
-		Id:         fmt.Sprintf("att-%d", a.composer.NextAttachmentID),
+		Id:         fmt.Sprintf("att-%d", a.app.Composer.NextAttachmentID),
 		Name:       name,
 		Kind:       kind,
 		Bodiless:   true,

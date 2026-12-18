@@ -17,52 +17,52 @@ import (
 )
 
 func (a *view) hasModalBackdropOpen() bool {
-	mainWin := a.mainWindow()
-	mainWorkflowConfirm := (a.agentRuntime.Workflow.RevertModal != nil && mainWin.OwnsSharedConfirm(a.agentRuntime.Workflow.RevertModal.WindowID)) ||
-		(a.agentRuntime.Workflow.UndoConfirm != nil && mainWin.OwnsSharedConfirm(a.agentRuntime.Workflow.UndoConfirm.WindowID))
-	return mainWin.OnboardingOpen || a.settings.SettingsOpen || mainWin.Lightbox.Active != nil || mainWin.CmdK.Open ||
-		mainWin.HasSessionDialog() || a.hasProjectDialog() || callBool(a.host.HasPluginModalOpen) || callBool(a.host.HasMainGitDialog) ||
+	mainWin := a.app.MainWindow()
+	mainWorkflowConfirm := (a.app.AgentRuntime.Workflow.RevertModal != nil && mainWin.OwnsSharedConfirm(a.app.AgentRuntime.Workflow.RevertModal.WindowID)) ||
+		(a.app.AgentRuntime.Workflow.UndoConfirm != nil && mainWin.OwnsSharedConfirm(a.app.AgentRuntime.Workflow.UndoConfirm.WindowID))
+	return mainWin.OnboardingOpen || a.app.Settings.SettingsOpen || mainWin.Lightbox.Active != nil || mainWin.CmdK.Open ||
+		mainWin.HasSessionDialog() || a.app.HasProjectDialog() || callBool(a.host.HasPluginModalOpen) || callBool(a.host.HasMainGitDialog) ||
 		mainWin.EnvCard.GitWork.ConfirmDefault != nil ||
-		(a.settings.SettingsOpen && a.settings.SettingsSection == state.SecModels && a.hasSettingsModelsOverlay()) ||
+		(a.app.Settings.SettingsOpen && a.app.Settings.SettingsSection == state.SecModels && a.app.HasSettingsModelsOverlay()) ||
 		callBool(a.host.HasSettingsCommandsOverlay) ||
-		mainWin.Confirms.FullAccess || mainWin.Confirms.Revert != nil || a.retryConfirmationInWindow(mainWin.Confirms.Retry, "") ||
+		mainWin.Confirms.FullAccess || mainWin.Confirms.Revert != nil || a.app.RetryConfirmationInWindow(mainWin.Confirms.Retry, "") ||
 		mainWorkflowConfirm ||
-		a.settings.ArchivedClearConfirm || mainWin.Confirms.StoragePurge != nil || len(mainWin.Confirms.ArchivedBatchDeleteIDs) > 0 ||
+		a.app.Settings.ArchivedClearConfirm || mainWin.Confirms.StoragePurge != nil || len(mainWin.Confirms.ArchivedBatchDeleteIDs) > 0 ||
 		mainWin.Confirms.TerminalClose != nil || mainWin.Confirms.TerminalRename != nil ||
 		mainWin.Confirms.FileDelete != nil || mainWin.Confirms.FileConflict != nil ||
 		mainWin.FileCandidates != nil || mainWin.Confirms.ModelSwitch != nil ||
 		callBool(a.host.HasExtensionsModalOpen) ||
 		callBool(a.host.HasDiagnosticsModalOpen) ||
-		(a.appHost != nil && (a.appHost.Upd.DialogOpen || a.appHost.Upd.RelaunchConfirmOpen))
+		a.app.Host.Upd.DialogOpen || a.app.Host.Upd.RelaunchConfirmOpen
 }
 
 // hasBlockingNavModal 判定是否存在不可被菜单/托盘导航动作直接顶掉的阻塞模态弹窗；
 // 若设置页正开着子弹窗/确认框，同样视为阻塞，杜绝 !a.settingsOpen 短路穿透造成双模态叠层。
 func (a *view) hasBlockingNavModal(allowSettings, allowCmdK bool) bool {
-	mainWin := a.mainWindow()
+	mainWin := a.app.MainWindow()
 	if mainWin.OnboardingOpen {
 		return true
 	}
-	if a.settings.SettingsOpen && callBool(a.host.HasSettingsChildOverlay) {
+	if a.app.Settings.SettingsOpen && callBool(a.host.HasSettingsChildOverlay) {
 		return true
 	}
-	mainWorkflowConfirm := (a.agentRuntime.Workflow.RevertModal != nil && mainWin.OwnsSharedConfirm(a.agentRuntime.Workflow.RevertModal.WindowID)) ||
-		(a.agentRuntime.Workflow.UndoConfirm != nil && mainWin.OwnsSharedConfirm(a.agentRuntime.Workflow.UndoConfirm.WindowID))
-	if mainWin.Lightbox.Active != nil || mainWin.HasSessionDialog() || a.hasProjectDialog() ||
+	mainWorkflowConfirm := (a.app.AgentRuntime.Workflow.RevertModal != nil && mainWin.OwnsSharedConfirm(a.app.AgentRuntime.Workflow.RevertModal.WindowID)) ||
+		(a.app.AgentRuntime.Workflow.UndoConfirm != nil && mainWin.OwnsSharedConfirm(a.app.AgentRuntime.Workflow.UndoConfirm.WindowID))
+	if mainWin.Lightbox.Active != nil || mainWin.HasSessionDialog() || a.app.HasProjectDialog() ||
 		callBool(a.host.HasPluginModalOpen) || callBool(a.host.HasMainGitDialog) ||
 		mainWin.EnvCard.GitWork.ConfirmDefault != nil ||
-		mainWin.Confirms.FullAccess || mainWin.Confirms.Revert != nil || a.retryConfirmationInWindow(mainWin.Confirms.Retry, "") ||
+		mainWin.Confirms.FullAccess || mainWin.Confirms.Revert != nil || a.app.RetryConfirmationInWindow(mainWin.Confirms.Retry, "") ||
 		mainWorkflowConfirm ||
-		a.settings.ArchivedClearConfirm || mainWin.Confirms.StoragePurge != nil || len(mainWin.Confirms.ArchivedBatchDeleteIDs) > 0 ||
+		a.app.Settings.ArchivedClearConfirm || mainWin.Confirms.StoragePurge != nil || len(mainWin.Confirms.ArchivedBatchDeleteIDs) > 0 ||
 		mainWin.Confirms.TerminalClose != nil || mainWin.Confirms.TerminalRename != nil ||
 		mainWin.Confirms.FileDelete != nil || mainWin.Confirms.FileConflict != nil ||
 		mainWin.FileCandidates != nil || mainWin.Confirms.ModelSwitch != nil ||
 		callBool(a.host.HasExtensionsModalOpen) ||
 		callBool(a.host.HasDiagnosticsModalOpen) ||
-		(a.appHost != nil && (a.appHost.Upd.DialogOpen || a.appHost.Upd.RelaunchConfirmOpen)) {
+		a.app.Host.Upd.DialogOpen || a.app.Host.Upd.RelaunchConfirmOpen {
 		return true
 	}
-	if a.settings.SettingsOpen && !allowSettings {
+	if a.app.Settings.SettingsOpen && !allowSettings {
 		return true
 	}
 	if mainWin.CmdK.Open && !allowCmdK {
@@ -72,25 +72,25 @@ func (a *view) hasBlockingNavModal(allowSettings, allowCmdK bool) bool {
 }
 
 func (a *view) toggleSidebarClean() {
-	a.mainWindow().CloseTransientPopovers()
-	*a.sidebarOpen = !*a.sidebarOpen
-	if !*a.sidebarOpen {
-		a.sessionList.ProjDrag = state.SidebarProjectDragState{}
-		a.sessionList.SessDrag = state.SidebarSessionDragState{}
+	a.app.MainWindow().CloseTransientPopovers()
+	a.app.SidebarOpen = !a.app.SidebarOpen
+	if !a.app.SidebarOpen {
+		a.app.SessionList.ProjDrag = state.SidebarProjectDragState{}
+		a.app.SessionList.SessDrag = state.SidebarSessionDragState{}
 	}
-	a.signals.Notify(kit.DomainLayout, kit.DomainSidebar)
+	a.app.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)
 }
 
 // buildWindowsCaptionButtons 仅在 Windows 顶带右侧绘制最小化、最大化/还原、关闭三枚按钮；
 // 当全局弹窗/灯箱/设置遮罩打开时按浅色 40% / 深色 50% 压暗，避免系统亮钮浮在暗幕上方突兀刺眼。
 func (a *view) buildWindowsCaptionButtons(h float32) {
 	a.buildWindowsCaptionButtonsForLive(h, "win", func() bool {
-		a.signals.Watch(kit.DomainOverlays)
-		a.signals.Watch(kit.DomainSettings)
-		a.signals.Watch(kit.DomainSidebar)
-		a.signals.Watch(kit.DomainPanel)
+		a.app.Signals.Watch(kit.DomainOverlays)
+		a.app.Signals.Watch(kit.DomainSettings)
+		a.app.Signals.Watch(kit.DomainSidebar)
+		a.app.Signals.Watch(kit.DomainPanel)
 		return a.hasModalBackdropOpen()
-	}, a.appHost.MinimizeMainWindow, a.appHost.ToggleMaximizeMainWindow, a.appHost.CloseMainWindow)
+	}, a.app.Host.MinimizeMainWindow, a.app.Host.ToggleMaximizeMainWindow, a.app.Host.CloseMainWindow)
 }
 
 func (a *view) buildWindowsCaptionButtonsFor(

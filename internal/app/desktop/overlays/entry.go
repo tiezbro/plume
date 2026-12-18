@@ -14,10 +14,8 @@ import (
 	"plume/internal/app/state/anim"
 	envview "plume/internal/app/state/environment"
 	stateplugins "plume/internal/app/state/extensions/plugins"
-	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/overlay/lightbox"
 	"plume/internal/ui/tokens/theme"
@@ -171,160 +169,12 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	ready        bool
-	rt           *state.Runtime
-	signals      *kit.UISignals
-	prefs        *state.Preferences
-	appHost      *state.HostBridgeState
-	workspace    *state.WorkspaceUIState
-	settings     *state.SettingsUIState
-	composer     *state.ComposerUIState
-	chatSplit    *state.ChatSplitState
-	agentRuntime *state.AgentRuntimeState
-	sessionList  *state.SessionListState
-
-	currentID                 func() string
-	sessions                  func() []session.Summary
-	projects                  func() []project.Project
-	viewByID                  func(string) *state.SessionView
-	toastCount                func(string) int
-	mainWindow                func() *state.WindowScope
-	currentWindow             func() *state.WindowScope
-	windowForPane             func(*state.ChatPane) *state.WindowScope
-	windowPopout              func() *state.SessionPopoutWindow
-	windowPopoutPaneID        func() string
-	windowOverlayPaneID       func() string
-	isPopoutPaneID            func(string) bool
-	viewForPane               func(*state.ChatPane) *state.SessionView
-	currentView               func() *state.SessionView
-	sessionCWD                func(string) string
-	currentSessionCWD         func() string
-	activeSessionID           func() string
-	activePane                func() *state.ChatPane
-	findSession               func(string) (session.Summary, bool)
-	projectForSession         func(string) *project.Project
-	currentProject            func() *project.Project
-	selectDraftProject        func(string)
-	isRunning                 func(string) bool
-	sessionActivity           func(string) state.SessionActivity
-	reduceMotion              func() bool
-	watchReduceMotion         func() bool
-	pushToast                 func(ui.Toast)
-	savePreferences           func()
-	openLocalPath             func(string)
-	notifyAllEnvCardsChanged  func()
-	envCardStateFor           func(*state.ChatPane) *envview.State
-	envRuntimeStateFor        func(*state.ChatPane) *envview.RuntimeState
-	openSettings              func(state.SettingsSectionID)
-	closeSettings             func()
-	openPluginRailPage        func(string)
-	leavePluginRailPage       func()
-	retryConfirmationInWindow func(*state.RetryConfirmState, string) bool
-	closeRetryConfirmation    func(*state.WindowScope)
-	openImageLightboxFor      func(string, []state.LightboxImage, int)
-	closeImageLightbox        func()
-	isSplitStageActive        func() bool
-	visibleStageSessionIDs    func() []string
-	isCompactWindow           func() bool
-	commitActiveSession       func(string)
-	savePaneDraft             func(*state.ChatPane)
-
-	buildAnnotateOverlay       func(*deskannotate.Host)
-	openAnnotate               func(*deskannotate.Host, string, bool, string)
-	openAnnotateWithCallback   func(*deskannotate.Host, string, string, func([]byte))
-	mediaThumbBitmapState      func(string, int) (*ui.Bitmap, bool)
-	readLightboxImageBytesFn   func(state.LightboxImage) ([]byte, error)
-	resolveLightboxSourceFn    func(state.LightboxImage) (ui.ImageSource, bool)
-	markdownImageSourceStateFn func(string, string) (ui.ImageSource, bool)
-	inlineImageSourceStateFn   func(string) (ui.ImageSource, bool)
-	inlineImageBitmapStateFn   func(string) (*ui.Bitmap, bool)
-
+	app  *state.App
 	host *Host
 }
 
 func newView(a *state.App, h *Host) *view {
-	v := &view{host: h.orEmpty()}
-	if a == nil {
-		return v
-	}
-	v.ready = true
-	v.rt = a.RT
-	v.signals = &a.Signals
-	v.prefs = &a.Prefs
-	v.appHost = &a.Host
-	v.workspace = &a.Workspace
-	v.settings = &a.Settings
-	v.composer = &a.Composer
-	v.chatSplit = &a.ChatSplit
-	v.agentRuntime = &a.AgentRuntime
-	v.sessionList = &a.SessionList
-	v.currentID = func() string { return a.CurrentID }
-	v.sessions = func() []session.Summary { return a.Sessions }
-	v.projects = func() []project.Project { return a.Projects }
-	v.viewByID = func(id string) *state.SessionView { return a.Views[id] }
-	v.toastCount = a.ToastCount
-	v.mainWindow = a.MainWindow
-	v.currentWindow = a.CurrentWindow
-	v.windowForPane = a.WindowForPane
-	v.windowPopout = a.WindowPopout
-	v.windowPopoutPaneID = a.WindowPopoutPaneID
-	v.windowOverlayPaneID = func() string { return WindowOverlayPaneID(a) }
-	v.isPopoutPaneID = a.IsPopoutPaneID
-	v.viewForPane = a.ViewForPane
-	v.currentView = a.CurrentView
-	v.sessionCWD = a.SessionCWD
-	v.currentSessionCWD = a.CurrentSessionCWD
-	v.activeSessionID = a.ActiveSessionID
-	v.activePane = a.ActivePane
-	v.findSession = a.FindSession
-	v.projectForSession = a.ProjectForSession
-	v.currentProject = a.CurrentProject
-	v.selectDraftProject = a.SelectDraftProject
-	v.isRunning = a.IsRunning
-	v.sessionActivity = a.SessionActivity
-	v.reduceMotion = a.ReduceMotion
-	v.watchReduceMotion = a.WatchReduceMotion
-	v.pushToast = a.PushToast
-	v.savePreferences = a.SavePreferences
-	v.openLocalPath = a.OpenLocalPath
-	v.notifyAllEnvCardsChanged = a.NotifyAllEnvCardsChanged
-	v.envCardStateFor = a.EnvCardStateFor
-	v.envRuntimeStateFor = a.EnvRuntimeStateFor
-	v.openSettings = a.OpenSettings
-	v.closeSettings = a.CloseSettings
-	v.openPluginRailPage = a.OpenPluginRailPage
-	v.leavePluginRailPage = a.LeavePluginRailPage
-	v.retryConfirmationInWindow = a.RetryConfirmationInWindow
-	v.closeRetryConfirmation = a.CloseRetryConfirmation
-	v.openImageLightboxFor = a.OpenImageLightboxFor
-	v.closeImageLightbox = a.CloseImageLightbox
-	v.isSplitStageActive = a.IsSplitStageActive
-	v.visibleStageSessionIDs = a.VisibleStageSessionIDs
-	v.isCompactWindow = a.IsCompactWindow
-	v.commitActiveSession = a.CommitActiveSession
-	v.savePaneDraft = a.SavePaneDraft
-	v.buildAnnotateOverlay = deskannotate.BuildOverlay
-	v.openAnnotate = deskannotate.Open
-	v.openAnnotateWithCallback = deskannotate.OpenWithCallback
-	v.mediaThumbBitmapState = func(p string, maxSide int) (*ui.Bitmap, bool) {
-		return media.MediaThumbBitmapState(a, p, maxSide)
-	}
-	v.readLightboxImageBytesFn = func(img state.LightboxImage) ([]byte, error) {
-		return media.ReadLightboxImageBytes(a, img)
-	}
-	v.resolveLightboxSourceFn = func(cur state.LightboxImage) (ui.ImageSource, bool) {
-		return media.ResolveLightboxSource(a, cur)
-	}
-	v.markdownImageSourceStateFn = func(root, path string) (ui.ImageSource, bool) {
-		return media.MarkdownImageSourceState(a, root, path)
-	}
-	v.inlineImageSourceStateFn = func(data string) (ui.ImageSource, bool) {
-		return media.InlineImageSourceState(a, data)
-	}
-	v.inlineImageBitmapStateFn = func(data string) (*ui.Bitmap, bool) {
-		return media.InlineImageBitmapState(a, data)
-	}
-	return v
+	return &view{app: a, host: h.orEmpty()}
 }
 
 // BuildEnvironmentCard 渲染当前会话右上角的环境卡片浮层。

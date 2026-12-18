@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/desktop/bridge"
+	"plume/internal/app/desktop/overlays"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
@@ -18,7 +19,7 @@ import (
 )
 
 func (a *view) resolvedWindowThemeTarget(watchPrefs bool) kit.ThemeTarget {
-	dark := a.prefs.Theme == string(mygo.ThemeDark)
+	dark := a.app.Prefs.Theme == string(mygo.ThemeDark)
 	if a.host.ResolvedDarkTarget != nil {
 		dark = a.host.ResolvedDarkTarget()
 	}
@@ -30,18 +31,18 @@ func (a *view) resolvedWindowThemeTarget(watchPrefs bool) kit.ThemeTarget {
 	if a.host.EffectiveDarkTarget != nil {
 		fontDark = a.host.EffectiveDarkTarget()
 	}
-	reduced := a.reduceMotion()
+	reduced := a.app.ReduceMotion()
 	if watchPrefs {
-		reduced = a.watchReduceMotion()
+		reduced = a.app.WatchReduceMotion()
 	}
 	return kit.ThemeTarget{
 		Dark:     dark,
-		Accent:   a.prefs.ResolvedAccentColorFor(dark),
-		Contrast: a.prefs.ContrastValueFor(dark),
-		Base:     a.prefs.CustomBaseColors(),
+		Accent:   a.app.Prefs.ResolvedAccentColorFor(dark),
+		Contrast: a.app.Prefs.ContrastValueFor(dark),
+		Base:     a.app.Prefs.CustomBaseColors(),
 		Skin:     skinOv,
 		Reduced:  reduced,
-		UIFont:   a.prefs.UiFontStackFor(fontDark),
+		UIFont:   a.app.Prefs.UiFontStackFor(fontDark),
 	}
 }
 
@@ -64,7 +65,7 @@ func (a *view) resolvedWindowPaletteAndFont() (theme.Palette, string) {
 	}
 	if a.host.ResolvedThemePalette != nil {
 		out := a.host.ResolvedThemePalette()
-		return out, a.prefs.UiFontStackFor(out.DarkMix >= 0.5)
+		return out, a.app.Prefs.UiFontStackFor(out.DarkMix >= 0.5)
 	}
 	t := a.resolvedWindowThemeTarget(false)
 	out := kit.PlumePaletteWithColors(t.Dark, t.Accent, t.Contrast, t.Base)
@@ -75,22 +76,22 @@ func (a *view) resolvedWindowPaletteAndFont() (theme.Palette, string) {
 // windowPaletteReader 为独立弹出窗口构造响应式主题读取器，自动同步原生 ui.Theme 与 UI 字体栈。
 func (a *view) windowPaletteReader() ui.Reader[theme.Palette] {
 	theme.BindPointerCursor(ui.NewMemo(func() bool {
-		a.signals.Watch(kit.DomainSettings)
-		return a.prefs.UsePointerCursorEnabled()
+		a.app.Signals.Watch(kit.DomainSettings)
+		return a.app.Prefs.UsePointerCursorEnabled()
 	}))
 	if a.host.ResolvedDarkTarget == nil && a.host.ResolvedThemePalette != nil {
 		memo := ui.NewMemo(func() theme.Palette {
-			a.signals.Watch(kit.DomainTheme)
+			a.app.Signals.Watch(kit.DomainTheme)
 			return a.host.ResolvedThemePalette()
 		})
 		ui.Effect(func() {
 			p := memo.Get()
-			anim.ApplyPlumeThemeContextWithFont(p, a.prefs.UiFontStackFor(p.DarkMix >= 0.5))
+			anim.ApplyPlumeThemeContextWithFont(p, a.app.Prefs.UiFontStackFor(p.DarkMix >= 0.5))
 		})
 		return memo
 	}
 	return kit.NewThemeResolver(func() kit.ThemeTarget {
-		a.signals.Watch(kit.DomainTheme)
+		a.app.Signals.Watch(kit.DomainTheme)
 		return a.resolvedWindowThemeTarget(true)
 	})
 }
@@ -108,25 +109,25 @@ func (a *view) openSessionWindow(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	a.mainWindow().CloseTransientPopovers()
+	a.app.MainWindow().CloseTransientPopovers()
 	sessWins := a.ensureSessionWindows()
 	if existing := sessWins[sessionID]; existing != nil && existing.Win != nil {
 		existing.Win.Focus()
 		return
 	}
 	a.host.ShowSession(sessionID)
-	if target := a.mainDraftPane(sessionID); target != nil {
-		a.savePaneDraft(target)
+	if target := a.app.MainDraftPane(sessionID); target != nil {
+		a.app.SavePaneDraft(target)
 	}
 	sw := &state.SessionPopoutWindow{
 		SessionID: sessionID,
 		Viewport:  state.TranscriptViewport{QnavHovered: -1},
 	}
 	cp := sw.EnsurePane()
-	swScope := a.ensureSessionScope(sw)
+	swScope := sw.EnsureScope(a.app)
 	swScope.EnsurePane(cp)
 	cp.Composer.PendingFocus = true
-	a.restorePaneDraft(cp)
+	a.app.RestorePaneDraft(cp)
 
 	opts := mygo.WindowOptions{
 		Title:          a.host.SessionTitleByID(sessionID) + " — Plume",
@@ -145,14 +146,14 @@ func (a *view) openSessionWindow(sessionID string) {
 	} else if runtime.GOOS == "windows" {
 		opts.HideWindowButtons = true
 	}
-	if a.appHost.MainWindowBounds != nil {
-		if mb := a.appHost.MainWindowBounds(); mb.Width > 0 && mb.Height > 0 {
+	if a.app.Host.MainWindowBounds != nil {
+		if mb := a.app.Host.MainWindowBounds(); mb.Width > 0 && mb.Height > 0 {
 			opts.X = mb.X + 52
 			opts.Y = mb.Y + 52
 		}
 	}
 
-	factory := a.appHost.NewPopoutWindow
+	factory := a.app.Host.NewPopoutWindow
 	if factory == nil {
 		factory = DefaultPopoutWindowFactory
 	}
@@ -165,10 +166,10 @@ func (a *view) openSessionWindow(sessionID string) {
 	sw.Win = win
 	swScope.Win = win
 	sessWins[sessionID] = sw
-	a.attachSessionPopoutFocus(sw, win)
-	rt := a.rt
+	attachPopoutFocusRefresh(a.app, sw, win)
+	rt := a.app.RT
 	win.OnClosed(func() {
-		a.setPopoutWindowFocused(sw, false)
+		a.app.SetPopoutWindowFocused(sw, false)
 		rt.PostUI(func() {
 			alreadyClosing := sw.Closing
 			if !alreadyClosing && sw.InputDirty {
@@ -177,33 +178,29 @@ func (a *view) openSessionWindow(sessionID string) {
 			sw.Closing = true
 			if !alreadyClosing {
 				a.cleanupSessionWindowOverlays(sw)
-				a.drainPopoutToasts(sw, &sw.PendingToasts)
+				a.app.DrainPopoutToasts(sw, &sw.PendingToasts)
 			}
 			if cur := a.sessionWindows()[sessionID]; cur == sw {
 				delete(a.sessionWindows(), sessionID)
 			}
-			a.disposeWindowIf(state.SessionWindowID(sessionID), sw.Scope)
-			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+			a.app.DisposeWindowIf(state.SessionWindowID(sessionID), sw.Scope)
+			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		})
 	})
 }
 
 func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
-	swScope := a.ensureSessionScope(sw)
+	swScope := sw.EnsureScope(a.app)
 	cp := sw.EnsurePane()
 	ps := swScope.EnsurePane(cp)
-	a.bindWindowPopout(sw)
+	a.app.BindWindowPopout(sw)
 	swScope.BindOverlaysDomainBridge()
 	c := ui.Current()
 	anim.BindWindowScrollClaim(c)
 	anim.BindWindowLightboxOwnership(c)
 
 	palReader := a.windowPaletteReader()
-	if a.bindPopoutWindowAppearance != nil {
-		a.bindPopoutWindowAppearance(palReader)
-	} else {
-		theme.Bind(palReader)
-	}
+	a.app.BindPopoutWindowAppearance(palReader)
 	c.Root().Style(s.Background(func() s.Color { return palReader.Get().Shell })).ObserveInput(func(ev ui.InputEvent) {
 		swScope.ShiftHeld = ev.Mods&ui.Shift != 0
 		if a.host.ObserveSelectionQuotePopoutInput != nil {
@@ -226,7 +223,7 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 		}
 		firstWinSync = false
 	})
-	a.mountPendingToastConsumer(c, sw, &sw.PendingToasts, func() bool { return !sw.Closing })
+	a.app.MountPendingToastConsumer(c, sw, &sw.PendingToasts, func() bool { return !sw.Closing })
 
 	headerH, leftPad, rightPad := float32(32), float32(12), float32(12)
 	barReader := c.TitleBar()
@@ -268,7 +265,7 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 					s.NoShrink(true),
 				)
 				ui.Text(func() string {
-					a.signals.Watch(kit.DomainSidebar)
+					a.app.Signals.Watch(kit.DomainSidebar)
 					_ = c.Locale()
 					if a.host.SessionTitleByID != nil {
 						return a.host.SessionTitleByID(sw.SessionID)
@@ -276,8 +273,8 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 					return ""
 				}).Style(
 					s.FontSize(func() float32 {
-						a.signals.Watch(kit.DomainSettings)
-						return a.prefs.FontSizeValue()
+						a.app.Signals.Watch(kit.DomainSettings)
+						return a.app.Prefs.FontSizeValue()
 					}),
 					s.FontWeight(400), s.TextColor(s.Palette.Text),
 					s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
@@ -288,7 +285,7 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 				s.NoShrink(true), s.Align(s.Center), s.Gap(4),
 			).Children(func() {
 				a.buildSessionPluginToolbar(sw.SessionID)
-				a.buildEnvironmentToggleForPane(cp)
+				overlays.BuildEnvironmentToggleForPane(a.app, a.host.Overlays, cp)
 			})
 
 			a.popoutPinButton("sw-pin-"+sw.SessionID, pinnedSig, palReader, func() {
@@ -300,27 +297,27 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 			})
 
 			a.popoutHeaderButton("sw-dock-"+sw.SessionID, locales.WindowOpenInMain, icons.ArrowUpRight, palReader, func() {
-				if a.hasBlockingNavModal(true, true) {
-					if a.appHost.FocusMainWindow != nil {
-						a.appHost.FocusMainWindow()
+				if bridge.HasBlockingNavModal(a.app, a.host.Bridge, true, true) {
+					if a.app.Host.FocusMainWindow != nil {
+						a.app.Host.FocusMainWindow()
 					}
 					return
 				}
 				sid := sw.SessionID
-				a.closeSettings()
-				mainWin := a.mainWindow()
+				a.app.CloseSettings()
+				mainWin := a.app.MainWindow()
 				mainWin.CmdK.Open = false
 				mainWin.SyncCmdKSignals()
 				mainWin.CloseTransientPopovers()
 				a.closeSessionWindow(sid)
 				a.host.OpenSession(sid)
-				if a.appHost.FocusMainWindow != nil {
-					a.appHost.FocusMainWindow()
+				if a.app.Host.FocusMainWindow != nil {
+					a.app.Host.FocusMainWindow()
 				}
 			})
 			if runtime.GOOS == "windows" {
 				onMin, onMax, onClose := bridge.BindPopoutWindowCaptionActions(sw.Win)
-				a.buildWinCaptionButtonsFor(headerH, "sw-"+sw.SessionID, false, onMin, onMax, onClose)
+				bridge.BuildWindowsCaptionButtonsFor(a.app, headerH, "sw-"+sw.SessionID, false, onMin, onMax, onClose)
 			}
 		})
 
@@ -333,8 +330,8 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 					if a.host.BuildBackdropLayer != nil {
 						hasMsgs := ui.NewMemo(func() bool {
-							a.signals.Watch(kit.DomainChat)
-							sv := a.viewForPane(cp)
+							a.app.Signals.Watch(kit.DomainChat)
+							sv := a.app.ViewForPane(cp)
 							return sv != nil && len(sv.Messages) > 0
 						})
 						mountBackdrop := func(scope string) {
@@ -352,6 +349,6 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 			}
 		})
 	})
-	a.buildSessionWindowOverlays(swScope, ps)
-	a.buildToastViewportAt(headerH + 8)
+	overlays.BuildSessionWindowOverlays(a.app, a.host.Overlays, swScope, ps)
+	overlays.BuildToastViewportAt(a.app, headerH+8)
 }

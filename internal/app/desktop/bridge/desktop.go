@@ -115,7 +115,7 @@ type DesktopBridge struct {
 	awakeDisplay bool
 }
 
-// NewDesktopBridge 构造绑定指定窗口、窄化状态回调与宿主契约的原生桌面桥接器，不持有 *state.App。
+// NewDesktopBridge 构造绑定指定窗口与宿主契约的原生桌面桥接器。
 func NewDesktopBridge(window *mygo.Window, a *state.App, h *Host) *DesktopBridge {
 	host := h.orEmpty()
 	b := &DesktopBridge{
@@ -202,18 +202,18 @@ func bindMainWindowFocusBridge(a *state.App, h *Host, win windowFocusTarget) (of
 
 // currentChosenLocale 返回用户手动选定的界面语言标签，跟随系统时返回 ""。
 func (a *view) currentChosenLocale() string {
-	if a.appHost == nil || a.appHost.ChosenLocale == nil {
+	if a.app.Host.ChosenLocale == nil {
 		return ""
 	}
-	return a.appHost.ChosenLocale()
+	return a.app.Host.ChosenLocale()
 }
 
 // changeLocale 切换界面语言；传 "" 表示跟随系统语言。
 func (a *view) changeLocale(tag string) {
-	if a.appHost == nil || a.appHost.SetLocale == nil {
+	if a.app.Host.SetLocale == nil {
 		return
 	}
-	a.appHost.SetLocale(tag)
+	a.app.Host.SetLocale(tag)
 }
 
 func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pluginruntime.Runtime, deepLinks *DeepLinkBuffer) *DesktopBridge {

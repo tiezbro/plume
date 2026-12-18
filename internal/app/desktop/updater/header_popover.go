@@ -23,7 +23,7 @@ import (
 const headerUpdatePopoverWidth float32 = 360
 
 func (a *view) isHeaderUpdatePopoverOpen() bool {
-	return a.appHost != nil && a.appHost.Upd.HeaderPopoverOpen && a.hasHeaderUpdatePill()
+	return a.app.Host.Upd.HeaderPopoverOpen && a.hasHeaderUpdatePill()
 }
 
 func (a *view) closeHeaderUpdatePopover() {
@@ -31,24 +31,21 @@ func (a *view) closeHeaderUpdatePopover() {
 }
 
 func (a *view) closeHeaderUpdatePopoverWithGuard(recordClosedAt bool) {
-	if a.appHost == nil {
-		return
-	}
 	if !recordClosedAt {
-		a.appHost.Upd.HeaderPopoverClosedAt = time.Time{}
+		a.app.Host.Upd.HeaderPopoverClosedAt = time.Time{}
 	}
-	if !a.appHost.Upd.HeaderPopoverOpen {
+	if !a.app.Host.Upd.HeaderPopoverOpen {
 		return
 	}
-	a.appHost.Upd.HeaderPopoverOpen = false
+	a.app.Host.Upd.HeaderPopoverOpen = false
 	if recordClosedAt {
-		a.appHost.Upd.HeaderPopoverClosedAt = time.Now()
+		a.app.Host.Upd.HeaderPopoverClosedAt = time.Now()
 	}
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) buildHeaderUpdatePopover() {
-	if a.appHost == nil || ui.Current() == nil {
+	if ui.Current() == nil {
 		return
 	}
 	c := ui.Current()
@@ -56,13 +53,13 @@ func (a *view) buildHeaderUpdatePopover() {
 	curVer := a.appVersionString()
 	msgsFn := func() locales.Messages { return locales.In(c.Locale()) }
 	statusMemo := ui.NewMemo(func() state.UpdateStatus {
-		a.signals.Watch(kit.DomainOverlays)
-		return a.appHost.Upd.Status
+		a.app.Signals.Watch(kit.DomainOverlays)
+		return a.app.Host.Upd.Status
 	})
 
 	spec := overlay.PopoverSpec{
 		Key:         "header-update-popover",
-		Anchor:      a.appHost.Upd.HeaderBtnHandle,
+		Anchor:      a.app.Host.Upd.HeaderBtnHandle,
 		Placement:   overlay.PlacementBottom,
 		Align:       overlay.AlignEnd,
 		Width:       headerUpdatePopoverWidth,
@@ -116,8 +113,8 @@ func (a *view) buildHeaderPopoverTopRow(r ui.Reader[theme.Palette], curVer strin
 			TabularNums: true,
 			Grow:        true,
 			Value: func() string {
-				a.signals.Watch(kit.DomainOverlays)
-				target := strings.TrimPrefix(strings.TrimSpace(a.appHost.Upd.Version), "v")
+				a.app.Signals.Watch(kit.DomainOverlays)
+				target := strings.TrimPrefix(strings.TrimSpace(a.app.Host.Upd.Version), "v")
 				if target == "" {
 					return msgsFn().UpdaterDialogTitle()
 				}
@@ -161,8 +158,8 @@ func (a *view) buildHeaderPopoverTopRow(r ui.Reader[theme.Palette], curVer strin
 func (a *view) buildHeaderPopoverAvailableRow(r ui.Reader[theme.Palette], msgsFn func() locales.Messages) {
 	ui.Row().Key("header-upd-pop-available").Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 		ui.Text(func() string {
-			a.signals.Watch(kit.DomainOverlays)
-			u := a.appHost.Upd
+			a.app.Signals.Watch(kit.DomainOverlays)
+			u := a.app.Host.Upd
 			m := msgsFn()
 			if u.IsDelta && !u.FallbackUsed && u.DeltaSize > 0 && u.FullSize > 0 {
 				return m.UpdaterHeaderDeltaCompact(state.FormatByteSize(u.DeltaSize), state.FormatSavedPercent(u.SavedPercent))
@@ -175,8 +172,8 @@ func (a *view) buildHeaderPopoverAvailableRow(r ui.Reader[theme.Palette], msgsFn
 			s.Grow(1), s.MinWidth(0), s.FontSize(theme.FontCaption), s.SingleLine(true),
 			s.FontFeatures("tnum"), s.Overflow(s.Clip),
 			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-				a.signals.Watch(kit.DomainOverlays)
-				u := a.appHost.Upd
+				a.app.Signals.Watch(kit.DomainOverlays)
+				u := a.app.Host.Upd
 				if u.IsDelta && !u.FallbackUsed && u.DeltaSize > 0 && u.FullSize > 0 {
 					return cur.Accent.MixOklab(cur.Ink, theme.Lerp(0.42, 0.38, cur.DarkMix))
 				}
@@ -208,7 +205,7 @@ func (a *view) buildHeaderPopoverAvailableRow(r ui.Reader[theme.Palette], msgsFn
 func (a *view) buildHeaderPopoverTransfer(r ui.Reader[theme.Palette], statusMemo ui.Reader[state.UpdateStatus], msgsFn func() locales.Messages) {
 	reducedFn := func() bool { return r.Get().Reduced }
 	progAnim := theme.AnimateToOrJump(func() float32 {
-		a.signals.Watch(kit.DomainOverlays)
+		a.app.Signals.Watch(kit.DomainOverlays)
 		return a.updateProgressRatio()
 	}, ui.Animation{Spring: ui.SpringOptions{Duration: 200 * time.Millisecond, Bounce: 0}}, reducedFn)
 
@@ -218,7 +215,7 @@ func (a *view) buildHeaderPopoverTransfer(r ui.Reader[theme.Palette], statusMemo
 			cur := r.Peek()
 			ratio := progAnim.Peek()
 			barCol := cur.Accent
-			if a.appHost.Upd.Status == state.UpdatePaused {
+			if a.app.Host.Upd.Status == state.UpdatePaused {
 				barCol = cur.Warning
 			}
 			painter.Fill(rect, cur.Ink.Alpha(theme.Lerp(0.10, 0.18, cur.DarkMix)), 2.5)
@@ -229,8 +226,8 @@ func (a *view) buildHeaderPopoverTransfer(r ui.Reader[theme.Palette], statusMemo
 		theme.RepaintOn(track, r)
 		first := true
 		ui.Watch(func() [2]float32 {
-			_ = a.signals.Watch(kit.DomainOverlays)
-			return [2]float32{progAnim.Get(), float32(a.appHost.Upd.Status)}
+			_ = a.app.Signals.Watch(kit.DomainOverlays)
+			return [2]float32{progAnim.Get(), float32(a.app.Host.Upd.Status)}
 		}, func(_, _ [2]float32) {
 			if first {
 				first = false
@@ -241,7 +238,7 @@ func (a *view) buildHeaderPopoverTransfer(r ui.Reader[theme.Palette], statusMemo
 
 		ui.Row().Key("header-upd-pop-transfer-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 			ui.Text(func() string {
-				a.signals.Watch(kit.DomainOverlays)
+				a.app.Signals.Watch(kit.DomainOverlays)
 				pct := int(math.Round(float64(a.updateProgressRatio() * 100)))
 				return a.compactPopoverProgressText(msgsFn(), pct)
 			}).Key("header-upd-pop-progress-meta").Style(
@@ -311,8 +308,8 @@ func (a *view) buildHeaderPopoverReadyRow(msgsFn func() locales.Messages) {
 				Tone:  action.TonePrimary,
 				Size:  action.SizeSM,
 				Disabled: func() bool {
-					a.signals.Watch(kit.DomainOverlays)
-					return a.appHost.Upd.Phase == state.UpdatePhaseInstalling
+					a.app.Signals.Watch(kit.DomainOverlays)
+					return a.app.Host.Upd.Phase == state.UpdatePhaseInstalling
 				},
 				OnClick: a.requestRelaunchConfirm,
 			})
@@ -335,8 +332,8 @@ func (a *view) buildHeaderPopoverError(r ui.Reader[theme.Palette], msgsFn func()
 		},
 		Children: func() {
 			ui.Text(func() string {
-				a.signals.Watch(kit.DomainOverlays)
-				if txt := strings.TrimSpace(a.appHost.Upd.ErrText); txt != "" {
+				a.app.Signals.Watch(kit.DomainOverlays)
+				if txt := strings.TrimSpace(a.app.Host.Upd.ErrText); txt != "" {
 					return txt
 				}
 				return msgsFn().SettingsAboutStatusError()
@@ -363,7 +360,7 @@ func (a *view) buildHeaderPopoverError(r ui.Reader[theme.Palette], msgsFn func()
 			Size:  action.SizeSM,
 			OnClick: func() {
 				a.closeHeaderUpdatePopover()
-				if a.appHost.Upd.Release != nil {
+				if a.app.Host.Upd.Release != nil {
 					a.installPendingUpdate()
 					return
 				}
@@ -374,7 +371,7 @@ func (a *view) buildHeaderPopoverError(r ui.Reader[theme.Palette], msgsFn func()
 }
 
 func (a *view) compactPopoverProgressText(m locales.Messages, pct int) string {
-	u := a.appHost.Upd
+	u := a.app.Host.Upd
 	if u.Status == state.UpdatePaused {
 		return m.UpdaterHeaderPausedCompact(pct)
 	}

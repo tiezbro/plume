@@ -14,13 +14,13 @@ func (a *view) buildDockedEnvironmentCardLive(c *ui.Context, cp *state.ChatPane,
 	readSess := func() (string, *state.SessionView) {
 		if cp != nil {
 			if cp.SessionID != "" {
-				return cp.SessionID, a.viewForPane(cp)
+				return cp.SessionID, a.app.ViewForPane(cp)
 			}
-			if !cp.IsPrimary() || a.composer.Panes.IsSplit() {
+			if !cp.IsPrimary() || a.app.Composer.Panes.IsSplit() {
 				return "", nil
 			}
 		}
-		return a.currentID(), a.currentView()
+		return a.app.CurrentID, a.app.CurrentView()
 	}
 	buildAllSections := func(sid string, sv *state.SessionView) (envview.Prefs, []envview.SectionSnapshot) {
 		loc := ui.Untrack(c.Locale)
@@ -30,7 +30,7 @@ func (a *view) buildDockedEnvironmentCardLive(c *ui.Context, cp *state.ChatPane,
 		ctx := a.environmentProviderCtx(loc, m, host, envState, envRt, true)
 		reg := a.ensureEnvRegistry()
 		secs := mergeEnvironmentSections(reg.BuildSections(ctx), a.pluginEnvironmentSections(m, host, ctx.ProjectID))
-		return a.prefs.EnvironmentCardPrefs(), secs
+		return a.app.Prefs.EnvironmentCardPrefs(), secs
 	}
 	makeBand := func(
 		sigFn func(sid, cwd string, sv *state.SessionView) uint64,
@@ -45,7 +45,7 @@ func (a *view) buildDockedEnvironmentCardLive(c *ui.Context, cp *state.ChatPane,
 		return envview.CardBandSource{
 			Key: func() envview.CardBandKey {
 				sid, sv := readSess()
-				cwd := a.sessionCWD(sid)
+				cwd := a.app.SessionCWD(sid)
 				sig := sigFn(sid, cwd, sv)
 				bandSID := ""
 				if trackSession {
@@ -72,20 +72,20 @@ func (a *view) buildDockedEnvironmentCardLive(c *ui.Context, cp *state.ChatPane,
 			},
 		}
 	}
-	win := a.windowForPane(cp)
+	win := a.app.WindowForPane(cp)
 	envview.BuildCardLive(envState, envview.CardLiveSpec{
 		Context: func() envview.ContextHost {
-			_ = a.signals.Watch(kit.DomainSettings)
+			_ = a.app.Signals.Watch(kit.DomainSettings)
 			_ = win.OverlaySignals().EnvCardRev.Get()
 			sid, _ := readSess()
 			return envview.ContextHost{
 				SessionID: sid,
-				CWD:       a.sessionCWD(sid),
-				Reduced:   a.reduceMotion(),
+				CWD:       a.app.SessionCWD(sid),
+				Reduced:   a.app.ReduceMotion(),
 				Prefs: func() envview.Prefs {
-					_ = a.signals.Watch(kit.DomainSettings)
+					_ = a.app.Signals.Watch(kit.DomainSettings)
 					_ = win.OverlaySignals().EnvCardRev.Get()
-					return a.prefs.EnvironmentCardPrefs()
+					return a.app.Prefs.EnvironmentCardPrefs()
 				},
 				OnSavePrefs:     a.saveEnvironmentCardPrefs,
 				Mode:            envview.ModeDocked,
@@ -94,14 +94,14 @@ func (a *view) buildDockedEnvironmentCardLive(c *ui.Context, cp *state.ChatPane,
 			}
 		},
 		MaxAvailHeight: func() float32 {
-			_ = a.signals.Watch(kit.DomainLayout)
+			_ = a.app.Signals.Watch(kit.DomainLayout)
 			_ = envState.Version()
 			sh := float32(0)
 			if cp != nil {
 				sh = max(cp.StageH, cp.PaneRect.H)
 			}
 			if sh <= 0 {
-				sh = a.chatSplit.StageH
+				sh = a.app.ChatSplit.StageH
 			}
 			if sh <= 0 {
 				return 0

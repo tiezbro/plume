@@ -20,13 +20,13 @@ import (
 
 func (a *view) buildCmdKOverlay(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	r := theme.Reader()
 	ovSig := win.OverlaySignals()
 	win.WatchOverlaysDomainBridge()
 	reducedOf := theme.ReducedOf(r)
-	reducedFn := func() bool { return a.watchReduceMotion() || reducedOf() }
+	reducedFn := func() bool { return a.app.WatchReduceMotion() || reducedOf() }
 	openReader := ovSig.CmdKOpen.Get
 	var localTrack theme.DialogMotionTrack
 	track := &localTrack
@@ -64,10 +64,10 @@ func (a *view) buildCmdKOverlayBody(
 	}
 
 	snapMemo := ui.NewMemoFunc(func() cmdKViewSnap {
-		a.signals.Watch(kit.DomainSidebar)
-		a.signals.Watch(kit.DomainPanel)
-		a.signals.Watch(kit.DomainSettings)
-		a.signals.Watch(kit.DomainPlugins)
+		a.app.Signals.Watch(kit.DomainSidebar)
+		a.app.Signals.Watch(kit.DomainPanel)
+		a.app.Signals.Watch(kit.DomainSettings)
+		a.app.Signals.Watch(kit.DomainPlugins)
 		return a.buildCmdKSnap(locales.In(c.Locale()), querySig.Get())
 	}, nil)
 	keysMemo := ui.NewMemoFunc(func() []string { return snapMemo.Get().keys }, slices.Equal)

@@ -67,19 +67,19 @@ func (pw *PanelPopoutWindow) EnsureScope(a *state.App) *state.WindowScope {
 }
 
 func (a *view) disposePanelScope(pw *PanelPopoutWindow) {
-	if a == nil || !a.ready || pw == nil {
+	if a == nil || pw == nil {
 		return
 	}
 	winID := pw.windowID()
 	if pw.Scope != nil {
-		a.disposeWindowIf(winID, pw.Scope)
+		a.app.DisposeWindowIf(winID, pw.Scope)
 		return
 	}
-	a.disposeWindow(winID)
+	a.app.DisposeWindow(winID)
 }
 
 func (a *view) popoutPanelTab(tabID int) {
-	if a == nil || !a.ready || tabID <= 0 || a.host.DetachPanelTab == nil {
+	if a == nil || tabID <= 0 || a.host.DetachPanelTab == nil {
 		return
 	}
 	id := a.host.nextPanelWinID + 1
@@ -101,7 +101,7 @@ func (a *view) popoutPanelTab(tabID int) {
 		WindowID: winID,
 		TabRef:   ref,
 	}
-	pwScope := a.ensurePanelScope(pw)
+	pwScope := pw.EnsureScope(a.app)
 
 	tabLabel := ""
 	if a.host.PanelTabLabel != nil {
@@ -124,14 +124,14 @@ func (a *view) popoutPanelTab(tabID int) {
 	} else if runtime.GOOS == "windows" {
 		opts.HideWindowButtons = true
 	}
-	if a.appHost.MainWindowBounds != nil {
-		if mb := a.appHost.MainWindowBounds(); mb.Width > 0 && mb.Height > 0 {
+	if a.app.Host.MainWindowBounds != nil {
+		if mb := a.app.Host.MainWindowBounds(); mb.Width > 0 && mb.Height > 0 {
 			opts.X = mb.X + 72
 			opts.Y = mb.Y + 72
 		}
 	}
 
-	factory := a.appHost.NewPopoutWindow
+	factory := a.app.Host.NewPopoutWindow
 	if factory == nil {
 		factory = DefaultPopoutWindowFactory
 	}
@@ -149,7 +149,7 @@ func (a *view) popoutPanelTab(tabID int) {
 		if !recovered && a.host.ClosePanelTab != nil {
 			a.host.ClosePanelTab(ref.ID, true)
 		}
-		a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
+		a.app.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 		return
 	}
 	if runtime.GOOS == "windows" {
@@ -168,7 +168,7 @@ func (a *view) popoutPanelTab(tabID int) {
 	pwScope.Win = win
 	a.host.panelWindows = append(a.host.panelWindows, pw)
 
-	rt := a.rt
+	rt := a.app.RT
 	host := a.host.orEmpty()
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if pw.Closing || pw.Docking {
@@ -185,27 +185,27 @@ func (a *view) popoutPanelTab(tabID int) {
 				if host.PanelTabLabel != nil {
 					closeTitle = host.PanelTabLabel(pw.TabRef, locales.In(locales.ActiveLocale()))
 				}
-				mainWin := a.mainWindow()
+				mainWin := a.app.MainWindow()
 				mainWin.Confirms.TerminalClose = &state.TerminalCloseConfirmState{
 					TabID: pw.TabRef.ID,
 					Title: closeTitle,
 				}
 				mainWin.SyncConfirmDialogSignals()
-				a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-				if a.appHost.FocusMainWindow != nil {
-					a.appHost.FocusMainWindow()
+				a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+				if a.app.Host.FocusMainWindow != nil {
+					a.app.Host.FocusMainWindow()
 				}
 			})
 		}
 	})
 	a.attachPanelPopoutFocus(pw, win)
 	win.OnClosed(func() {
-		a.setPopoutWindowFocused(pw, false)
+		a.app.SetPopoutWindowFocused(pw, false)
 		rt.PostUI(func() {
 			alreadyClosing := pw.Closing
 			pw.Closing = true
 			a.cleanupPanelWindowOverlays(pw)
-			a.drainPopoutToasts(pw, &pw.PendingToasts)
+			a.app.DrainPopoutToasts(pw, &pw.PendingToasts)
 			a.removePanelWindow(pw)
 			a.disposePanelScope(pw)
 			// 因为 closePanelWindow(pw, true) 会先置 Closing=true 并完成解绑与释放，所以仅在原生关窗路径补调一次。
@@ -217,14 +217,14 @@ func (a *view) popoutPanelTab(tabID int) {
 					host.ClosePanelTab(pw.TabRef.ID, true)
 				}
 			}
-			a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 		})
 	})
-	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
+	a.app.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
 
 func (a *view) removePanelWindow(target *PanelPopoutWindow) {
-	a.setPopoutWindowFocused(target, false)
+	a.app.SetPopoutWindowFocused(target, false)
 	next := a.host.panelWindows[:0]
 	for _, pw := range a.host.panelWindows {
 		if pw != target {
@@ -235,14 +235,14 @@ func (a *view) removePanelWindow(target *PanelPopoutWindow) {
 }
 
 func (a *view) closePanelWindow(pw *PanelPopoutWindow, disposeTab bool) {
-	if a == nil || !a.ready || pw == nil || pw.Closing {
+	if a == nil || pw == nil || pw.Closing {
 		return
 	}
 	wasDocking := pw.Docking
 	pw.Closing = true
-	a.setPopoutWindowFocused(pw, false)
+	a.app.SetPopoutWindowFocused(pw, false)
 	a.cleanupPanelWindowOverlays(pw)
-	a.drainPopoutToasts(pw, &pw.PendingToasts)
+	a.app.DrainPopoutToasts(pw, &pw.PendingToasts)
 	if !disposeTab {
 		pw.Docking = true
 	}
@@ -258,21 +258,21 @@ func (a *view) closePanelWindow(pw *PanelPopoutWindow, disposeTab bool) {
 	if disposeTab && a.host.ClosePanelTab != nil {
 		a.host.ClosePanelTab(pw.TabRef.ID, true)
 	}
-	a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 }
 
 func (a *view) dockPanelWindow(pw *PanelPopoutWindow) {
-	if a == nil || !a.ready || pw == nil || !pw.TabRef.Valid() || pw.Docking || pw.Closing {
+	if a == nil || pw == nil || !pw.TabRef.Valid() || pw.Docking || pw.Closing {
 		return
 	}
-	if a.hasBlockingNavModal(true, true) {
-		if a.appHost.FocusMainWindow != nil {
-			a.appHost.FocusMainWindow()
+	if bridge.HasBlockingNavModal(a.app, a.host.Bridge, true, true) {
+		if a.app.Host.FocusMainWindow != nil {
+			a.app.Host.FocusMainWindow()
 		}
 		return
 	}
-	a.closeSettings()
-	mainWin := a.mainWindow()
+	a.app.CloseSettings()
+	mainWin := a.app.MainWindow()
 	mainWin.CmdK.Open = false
 	mainWin.SyncCmdKSignals()
 	mainWin.CloseTransientPopovers()
@@ -285,8 +285,8 @@ func (a *view) dockPanelWindow(pw *PanelPopoutWindow) {
 	a.closePanelWindow(pw, false)
 
 	ownerSID := ref.Owner.SessionID
-	if ownerSID != "" && ownerSID != a.currentID() {
-		if _, ok := a.findSession(ownerSID); ok && a.host.OpenSession != nil {
+	if ownerSID != "" && ownerSID != a.app.CurrentID {
+		if _, ok := a.app.FindSession(ownerSID); ok && a.host.OpenSession != nil {
 			a.host.OpenSession(ownerSID)
 		}
 	}
@@ -296,26 +296,26 @@ func (a *view) dockPanelWindow(pw *PanelPopoutWindow) {
 			SessionID: ownerSID,
 		})
 	}
-	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
+	a.app.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	a.notifyAndFocusMainWindow()
 }
 
 func (a *view) notifyAndFocusMainWindow() {
-	if dispatch := a.rt.DispatchFn(); dispatch != nil {
+	if dispatch := a.app.RT.DispatchFn(); dispatch != nil {
 		dispatch(func() {})
 	}
-	if a.appHost.FocusMainWindow != nil {
-		a.appHost.FocusMainWindow()
+	if a.app.Host.FocusMainWindow != nil {
+		a.app.Host.FocusMainWindow()
 	}
 }
 
 func (a *view) pushToastToFocusedPanelWindow(t ui.Toast) bool {
-	if a == nil || !a.ready || a.host == nil {
+	if a == nil || a.host == nil {
 		return false
 	}
 	for _, pw := range a.host.panelWindows {
 		if pw != nil && !pw.Closing && pw.Win != nil && pw.Win.IsFocused() {
-			a.enqueuePopoutToast(pw, &pw.PendingToasts, pw.Win, t)
+			a.app.EnqueuePopoutToast(pw, &pw.PendingToasts, pw.Win, t)
 			return true
 		}
 	}
@@ -323,11 +323,11 @@ func (a *view) pushToastToFocusedPanelWindow(t ui.Toast) bool {
 }
 
 func (a *view) buildPanelWindowView(pw *PanelPopoutWindow) {
-	if a == nil || !a.ready || pw == nil {
+	if a == nil || pw == nil {
 		return
 	}
 	c := ui.Current()
-	winScope := a.ensurePanelScope(pw)
+	winScope := pw.EnsureScope(a.app)
 	winScope.BindOverlaysDomainBridge()
 	anim.BindWindowScrollClaim(c)
 	anim.BindWindowLightboxOwnership(c)
@@ -335,11 +335,7 @@ func (a *view) buildPanelWindowView(pw *PanelPopoutWindow) {
 	overlays.BindPanelPopoutPaneID(paneID)
 
 	palReader := a.windowPaletteReader()
-	if a.bindPopoutWindowAppearance != nil {
-		a.bindPopoutWindowAppearance(palReader)
-	} else {
-		theme.Bind(palReader)
-	}
+	a.app.BindPopoutWindowAppearance(palReader)
 	c.Root().Style(s.Background(func() s.Color { return palReader.Get().Shell })).ObserveInput(func(ev ui.InputEvent) {
 		winScope.ShiftHeld = ev.Mods&ui.Shift != 0
 	})
@@ -350,7 +346,7 @@ func (a *view) buildPanelWindowView(pw *PanelPopoutWindow) {
 		}
 	})
 	a.dispatchPanelWindowShortcuts(pw)
-	a.mountPendingToastConsumer(c, pw, &pw.PendingToasts, func() bool { return !pw.Closing })
+	a.app.MountPendingToastConsumer(c, pw, &pw.PendingToasts, func() bool { return !pw.Closing })
 
 	headerH, leftPad, rightPad := float32(32), float32(12), float32(10)
 	barReader := c.TitleBar()
@@ -391,9 +387,9 @@ func (a *view) buildPanelWindowView(pw *PanelPopoutWindow) {
 			})
 			if runtime.GOOS == "windows" {
 				onMin, onMax, onClose := bridge.BindPopoutWindowCaptionActions(pw.Win)
-				a.buildWinCaptionButtonsForLive(headerH, fmt.Sprintf("pw-%d", pw.ID), func() bool {
-					a.signals.Watch(kit.DomainPanel)
-					a.signals.Watch(kit.DomainOverlays)
+				bridge.BuildWindowsCaptionButtonsForLive(a.app, headerH, fmt.Sprintf("pw-%d", pw.ID), func() bool {
+					a.app.Signals.Watch(kit.DomainPanel)
+					a.app.Signals.Watch(kit.DomainOverlays)
 					return a.host.PanelTabHasGitDialog != nil && a.host.PanelTabHasGitDialog(pw.TabRef.ID)
 				}, onMin, onMax, onClose)
 			}
@@ -408,12 +404,12 @@ func (a *view) buildPanelWindowView(pw *PanelPopoutWindow) {
 		})
 	})
 	a.buildPanelWindowExtras(pw, locales.In(ui.Untrack(c.Locale)))
-	a.buildPanelWindowLightbox(winScope, paneID)
-	a.buildToastViewportAt(headerH + 8)
+	overlays.BuildPanelWindowLightbox(a.app, a.host.Overlays, winScope, paneID)
+	overlays.BuildToastViewportAt(a.app, headerH+8)
 }
 
 func (a *view) notifyPopoutWindows() {
-	if a == nil || !a.ready {
+	if a == nil {
 		return
 	}
 	for _, sw := range a.sessionWindows() {
@@ -429,7 +425,7 @@ func (a *view) notifyPopoutWindows() {
 }
 
 func (a *view) closeAllPopoutWindows(disposeTabs bool) {
-	if a == nil || !a.ready {
+	if a == nil {
 		return
 	}
 	for sid := range a.sessionWindows() {

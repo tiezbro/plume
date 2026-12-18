@@ -14,7 +14,7 @@ import (
 
 func (a *view) executeSessionWindowCommand(sw *state.SessionPopoutWindow, action commands.BuiltinAction, rest string, setText func(string)) {
 	if problem := sw.EnsurePane().EnsureComposer().LocalCommandError(action, rest); problem != nil {
-		a.enqueueSessionWindowToast(sw, *problem)
+		a.app.EnqueueSessionWindowToast(sw, *problem)
 		return
 	}
 	if action == commands.ActionManage {
@@ -23,10 +23,10 @@ func (a *view) executeSessionWindowCommand(sw *state.SessionPopoutWindow, action
 	} else {
 		a.clearSessionWindowInput(sw, setText)
 		a.host.ApplySessionProjectForClear(sw.SessionID)
-		a.resetDraftModelSelection()
+		a.app.ResetDraftModelSelection()
 		a.host.DiscardDraft()
-		a.syncKeepAwake()
-		if a.currentID() == "" {
+		a.app.SyncKeepAwake()
+		if a.app.CurrentID == "" {
 			a.host.ShowSession("")
 			a.host.OnWorkspaceChanged()
 		} else {
@@ -43,7 +43,7 @@ func (a *view) executeSessionWindowCompact(sw *state.SessionPopoutWindow, note s
 	a.host.ExecuteCompactForSession(sw.SessionID, note, func() {
 		a.clearSessionWindowInput(sw, setText)
 	}, func(t ui.Toast) {
-		a.enqueueSessionWindowToast(sw, t)
+		a.app.EnqueueSessionWindowToast(sw, t)
 	})
 	if sw.Win != nil {
 		sw.Win.Update(func() {})
@@ -103,15 +103,15 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 	if sw.Expanding || draft.HasLoadingAttachments() {
 		return
 	}
-	view := a.viewByID(sw.SessionID)
+	view := a.app.Views[sw.SessionID]
 	if view == nil || view.Disposed || view.Loading || view.Truncating {
 		return
 	}
 	if view.Compacting {
-		a.enqueueSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+		a.app.EnqueueSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
 		return
 	}
-	if _, ok := a.host.ModelForSession(sw.SessionID); !ok || (a.rt == nil || a.rt.Agent == nil) {
+	if _, ok := a.host.ModelForSession(sw.SessionID); !ok || (a.app.RT == nil || a.app.RT.Agent == nil) {
 		return
 	}
 
@@ -137,19 +137,19 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 			return
 		}
 		if errMsg != "" {
-			a.enqueueSessionWindowToast(sw, ui.Toast{Title: errMsg, Type: "error"})
+			a.app.EnqueueSessionWindowToast(sw, ui.Toast{Title: errMsg, Type: "error"})
 			return
 		}
 		pendingChanged := draft.PendingDraftSet && (!initialPendingSet || draft.PendingDraft != initialPending)
 		if draft.Input != initialInput || pendingChanged || !slices.Equal(draft.Attachments, atts) || !state.DraftQuotesEqual(draft.Quotes, qs) {
 			return
 		}
-		v := a.viewByID(sw.SessionID)
+		v := a.app.Views[sw.SessionID]
 		if v != view || v.Disposed || v.Loading || v.Truncating {
 			return
 		}
 		if v.Compacting {
-			a.enqueueSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+			a.app.EnqueueSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
 			return
 		}
 		if _, ok := a.host.ModelForSession(sw.SessionID); !ok {
@@ -167,7 +167,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 	}
 	sw.Expanding = false
 	if syncErr != "" {
-		a.enqueueSessionWindowToast(sw, ui.Toast{Title: syncErr, Type: "error"})
+		a.app.EnqueueSessionWindowToast(sw, ui.Toast{Title: syncErr, Type: "error"})
 		return
 	}
 	if a.host.SendMessageToViewWithDelivery(view, false, syncText, atts, qs, syncDeliver, later) {

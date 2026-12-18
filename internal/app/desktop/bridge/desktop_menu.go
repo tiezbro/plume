@@ -17,14 +17,14 @@ func (v *view) triggerNewChatAction() bool {
 		return false
 	}
 	host := v.host
-	mainWin := v.mainWindow()
-	v.closeSettings()
+	mainWin := v.app.MainWindow()
+	v.app.CloseSettings()
 	mainWin.CmdK.Open = false
 	mainWin.SyncCmdKSignals()
 	mainWin.CloseTransientPopovers()
-	v.agentRuntime.LeaveExtensions()
-	v.leavePluginRailPage()
-	v.signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainChat, kit.DomainSidebar)
+	v.app.AgentRuntime.LeaveExtensions()
+	v.app.LeavePluginRailPage()
+	v.app.Signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainChat, kit.DomainSidebar)
 	if host.OpenLooseNewChat != nil {
 		host.OpenLooseNewChat()
 	} else if host.OpenSession != nil {

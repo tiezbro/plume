@@ -6,45 +6,16 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 )
 
 type view struct {
-	rt                   *state.Runtime
-	signals              *kit.UISignals
-	composer             *state.ComposerUIState
-	dataDir              string
-	draft                *state.SessionView
-	views                func() map[string]*state.SessionView
-	currentSessionCWD    func() string
-	currentProject       func() *project.Project
-	currentView          func() *state.SessionView
-	visitDraftMediaPaths func(func(string))
-	openMarkdownLocal    func(paneID, baseDir, mdText, clickedDest, clickedAlt string)
+	app *state.App
 }
 
 func newView(a *state.App) *view {
-	if a == nil {
-		return &view{}
-	}
-	return &view{
-		rt:                   a.RT,
-		signals:              &a.Signals,
-		composer:             &a.Composer,
-		dataDir:              a.DataDir,
-		draft:                a.Draft,
-		views:                func() map[string]*state.SessionView { return a.Views },
-		currentSessionCWD:    a.CurrentSessionCWD,
-		currentProject:       func() *project.Project { return a.ProjectForSession(a.CurrentID) },
-		currentView:          a.CurrentView,
-		visitDraftMediaPaths: a.VisitDraftMediaPaths,
-		openMarkdownLocal: func(paneID, baseDir, mdText, clickedDest, clickedAlt string) {
-			OpenMarkdownLocalImageLightbox(a, paneID, baseDir, mdText, clickedDest, clickedAlt)
-		},
-	}
+	return &view{app: a}
 }
 
 // FinishMediaBitmapLoad 将后台解码完成的媒体位图写回缓存并刷新界面。

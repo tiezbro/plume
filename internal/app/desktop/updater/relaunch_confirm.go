@@ -18,8 +18,8 @@ import (
 )
 
 func (a *view) currentMessages() locales.Messages {
-	if a.appHost != nil && a.appHost.ChosenLocale != nil {
-		if loc := strings.TrimSpace(a.appHost.ChosenLocale()); loc != "" {
+	if a.app.Host.ChosenLocale != nil {
+		if loc := strings.TrimSpace(a.app.Host.ChosenLocale()); loc != "" {
 			return locales.In(loc)
 		}
 	}
@@ -27,45 +27,42 @@ func (a *view) currentMessages() locales.Messages {
 }
 
 func (a *view) hasActiveUpdateTasks() bool {
-	return a.hasActiveTasks != nil && a.hasActiveTasks()
+	return a.app.HasActiveUpdateTasks()
 }
 
 func (a *view) isRelaunchConfirmOpen() bool {
-	return a.appHost != nil && a.appHost.Upd.RelaunchConfirmOpen
+	return a.app.Host.Upd.RelaunchConfirmOpen
 }
 
 func (a *view) requestRelaunchConfirm() {
-	if a.appHost == nil || a.appHost.Upd.Phase == state.UpdatePhaseInstalling {
+	if a.app.Host.Upd.Phase == state.UpdatePhaseInstalling {
 		return
 	}
-	a.appHost.Upd.HeaderPopoverOpen = false
-	a.appHost.Upd.DialogOpen = false
-	a.appHost.Upd.RelaunchConfirmOpen = true
-	a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+	a.app.Host.Upd.HeaderPopoverOpen = false
+	a.app.Host.Upd.DialogOpen = false
+	a.app.Host.Upd.RelaunchConfirmOpen = true
+	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 }
 
 func (a *view) closeRelaunchConfirm() {
-	if a.appHost == nil || !a.appHost.Upd.RelaunchConfirmOpen {
+	if !a.app.Host.Upd.RelaunchConfirmOpen {
 		return
 	}
-	a.appHost.Upd.RelaunchConfirmOpen = false
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.Host.Upd.RelaunchConfirmOpen = false
+	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) confirmRelaunchForUpdate() {
-	if a.appHost == nil {
-		return
-	}
-	a.appHost.Upd.RelaunchConfirmOpen = false
-	if deltaRel, ok := a.appHost.Upd.Release.(state.DeltaUpdateRelease); ok {
-		if a.appHost.Upd.Phase == state.UpdatePhaseInstalling {
-			a.signals.Notify(kit.DomainOverlays)
+	a.app.Host.Upd.RelaunchConfirmOpen = false
+	if deltaRel, ok := a.app.Host.Upd.Release.(state.DeltaUpdateRelease); ok {
+		if a.app.Host.Upd.Phase == state.UpdatePhaseInstalling {
+			a.app.Signals.Notify(kit.DomainOverlays)
 			return
 		}
-		a.appHost.Upd.Phase = state.UpdatePhaseInstalling
-		a.appHost.Upd.ErrText = ""
-		a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
-		rt := a.rt
+		a.app.Host.Upd.Phase = state.UpdatePhaseInstalling
+		a.app.Host.Upd.ErrText = ""
+		a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+		rt := a.app.RT
 		ctx := a.lifecycleContext()
 		go func() {
 			err := deltaRel.ApplyAndRelaunch(ctx)
@@ -73,22 +70,22 @@ func (a *view) confirmRelaunchForUpdate() {
 				rt.PostUI(func() {
 					m := a.currentMessages()
 					friendly := FormatFriendlyUpdateError(m, err)
-					a.appHost.Upd.Status = state.UpdateError
-					a.appHost.Upd.Phase = state.UpdatePhaseNone
-					a.appHost.Upd.ErrText = friendly
-					a.pushToast(ui.Toast{Title: m.UpdaterInstallFailedToast(friendly), Type: "error"})
-					a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+					a.app.Host.Upd.Status = state.UpdateError
+					a.app.Host.Upd.Phase = state.UpdatePhaseNone
+					a.app.Host.Upd.ErrText = friendly
+					a.app.PushToast(ui.Toast{Title: m.UpdaterInstallFailedToast(friendly), Type: "error"})
+					a.app.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 				})
 			}
 		}()
 		return
 	}
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainOverlays)
 	a.resolvedUpdater().Relaunch()
 }
 
 func (a *view) buildRelaunchConfirmDialog() {
-	if a.appHost == nil || ui.Current() == nil {
+	if ui.Current() == nil {
 		return
 	}
 	c := ui.Current()
@@ -134,16 +131,16 @@ func (a *view) buildRelaunchConfirmDialog() {
 					Tone:       primitive.TextMuted,
 					LineHeight: 1.55,
 					Value: func() string {
-						a.signals.Watch(kit.DomainOverlays)
+						a.app.Signals.Watch(kit.DomainOverlays)
 						targetVer := strings.TrimPrefix(strings.TrimSpace(a.targetVersion(curVer)), "v")
 						return msgsFn().UpdaterRelaunchConfirmDetail(curVer, targetVer)
 					},
 				})
 
 				ui.Show(func() bool {
-					a.signals.Watch(kit.DomainOverlays)
-					a.signals.Watch(kit.DomainChat)
-					a.signals.Watch(kit.DomainPanel)
+					a.app.Signals.Watch(kit.DomainOverlays)
+					a.app.Signals.Watch(kit.DomainChat)
+					a.app.Signals.Watch(kit.DomainPanel)
 					return a.hasActiveUpdateTasks()
 				}, func() {
 					ui.Row().Key("upd-relaunch-active-warning").Style(

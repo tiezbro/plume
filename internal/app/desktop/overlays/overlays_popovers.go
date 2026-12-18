@@ -21,12 +21,12 @@ import (
 
 func (a *view) buildNotifyMenu(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 
 	r := theme.Reader()
 	overlay.PopoverHost(func() bool {
-		a.signals.Watch(kit.DomainOverlays)
+		a.app.Signals.Watch(kit.DomainOverlays)
 		return win.NotifyOpen
 	}, overlay.PopoverHostOptions{}, func() {
 		c := ui.Current()
@@ -36,9 +36,9 @@ func (a *view) buildNotifyMenu(win *state.WindowScope) {
 			byKey   map[string]int
 		}
 		snapMemo := ui.NewMemoFunc(func() notifySnap {
-			a.signals.Watch(kit.DomainOverlays)
-			a.signals.Watch(kit.DomainSidebar)
-			a.signals.Watch(kit.DomainChat)
+			a.app.Signals.Watch(kit.DomainOverlays)
+			a.app.Signals.Watch(kit.DomainSidebar)
+			a.app.Signals.Watch(kit.DomainChat)
 			entries := a.notificationEntries(locales.In(c.Locale()))
 			keys := make([]string, len(entries))
 			byKey := make(map[string]int, len(entries))
@@ -66,7 +66,7 @@ func (a *view) buildNotifyMenu(win *state.WindowScope) {
 			OnClose: func() {
 				win.NotifyOpen = false
 				win.NotifyClosedAt = c.Now()
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 			},
 		}
 		if !win.NotifyBtnHandle.Valid() {
@@ -111,7 +111,7 @@ func (a *view) buildNotifyMenu(win *state.WindowScope) {
 							snap := snapMemo.Peek()
 							idx, ok := snap.byKey[rowKey]
 							win.NotifyOpen = false
-							a.signals.Notify(kit.DomainOverlays)
+							a.app.Signals.Notify(kit.DomainOverlays)
 							if !ok || idx >= len(snap.entries) {
 								return
 							}
@@ -151,7 +151,7 @@ func (a *view) buildNotifyMenu(win *state.WindowScope) {
 // buildQuotePreviewPopoverFor 点开指定窗格的行内引文芯片后在其正上方弹出 6 行完整引文及右上角移除图标按钮。
 func (a *view) buildQuotePreviewPopoverFor(win *state.WindowScope, ps *state.PaneScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	if ps == nil {
 		ps = win.ActivePaneScope()
@@ -159,14 +159,14 @@ func (a *view) buildQuotePreviewPopoverFor(win *state.WindowScope, ps *state.Pan
 
 	r := theme.Reader()
 	overlay.PopoverHostKeyed(func() string {
-		a.signals.Watch(kit.DomainOverlays)
-		a.signals.Watch(kit.DomainComposer)
+		a.app.Signals.Watch(kit.DomainOverlays)
+		a.app.Signals.Watch(kit.DomainComposer)
 		if ps != nil && ps.Pane != nil {
 			return ps.Pane.EnsureComposer().QuotePreviewID
 		}
-		return a.composer.QuotePreviewID
+		return a.app.Composer.QuotePreviewID
 	}, overlay.PopoverHostOptions{}, func(quoteID string) {
-		draft := &a.composer.ComposerDraftState
+		draft := &a.app.Composer.ComposerDraftState
 		if ps != nil && ps.Pane != nil {
 			draft = &ps.Pane.EnsureComposer().ComposerDraftState
 		}
@@ -199,7 +199,7 @@ func (a *view) buildQuotePreviewPopoverFor(win *state.WindowScope, ps *state.Pan
 				if ps != nil && win.AnchorPaneID == ps.PaneID {
 					win.ClearAnchorPane()
 				}
-				a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+				a.app.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
 			},
 			Body: func(_ ui.Element) {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(8, 8, 8, 12), s.Gap(8), s.Align(s.Start)).Children(func() {
@@ -236,7 +236,7 @@ func (a *view) buildQuotePreviewPopoverFor(win *state.WindowScope, ps *state.Pan
 							if ps != nil && win.AnchorPaneID == ps.PaneID {
 								win.ClearAnchorPane()
 							}
-							a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+							a.app.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
 						},
 						Children: func(_ primitive.InteractiveState) {
 							kit.AnimatedIconGroup("quote-preview-rm-ic", icons.Close, 12, s.Color{})

@@ -34,7 +34,7 @@ func (a *view) environmentProviderCtx(
 	envRt *envview.RuntimeState,
 	includeDetails bool,
 ) envreg.ProviderContext {
-	win := a.currentWindow()
+	win := a.app.CurrentWindow()
 	if envState == nil {
 		envState = &win.EnvCard
 	}
@@ -42,7 +42,7 @@ func (a *view) environmentProviderCtx(
 		envRt = &win.EnvRuntime
 	}
 	sid := host.SessionID
-	proj := a.projectForSession(sid)
+	proj := a.app.ProjectForSession(sid)
 	projectID := ""
 	if proj != nil {
 		projectID = proj.ID
@@ -54,15 +54,15 @@ func (a *view) environmentProviderCtx(
 		primary *corescripts.ProjectScript
 		runInfo *envview.RunningScriptInfo
 	)
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.BgJobs != nil && sid != "" {
-		jobs = a.rt.Ext.BgJobs.List(sid)
+	if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.BgJobs != nil && sid != "" {
+		jobs = a.app.RT.Ext.BgJobs.List(sid)
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Wakeups != nil && sid != "" {
-		wakes = a.rt.Ext.Wakeups.List(sid)
+	if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.Wakeups != nil && sid != "" {
+		wakes = a.app.RT.Ext.Wakeups.List(sid)
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Scripts != nil {
-		scList, _ = a.rt.Ext.Scripts.EffectiveForProject(projectID)
-		if p, ok := a.rt.Ext.Scripts.PrimaryForProject(projectID); ok {
+	if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.Scripts != nil {
+		scList, _ = a.app.RT.Ext.Scripts.EffectiveForProject(projectID)
+		if p, ok := a.app.RT.Ext.Scripts.PrimaryForProject(projectID); ok {
 			cp := p
 			primary = &cp
 		}
@@ -75,21 +75,21 @@ func (a *view) environmentProviderCtx(
 		}
 		importable = a.loadCachedImportableScripts(projectRoot, scList)
 	}
-	if a.agentRuntime.RunningScripts != nil && sid != "" {
-		runInfo = a.agentRuntime.RunningScripts[sid]
+	if a.app.AgentRuntime.RunningScripts != nil && sid != "" {
+		runInfo = a.app.AgentRuntime.RunningScripts[sid]
 	}
 	compCount := 0
 	if sid != "" {
-		if sv := a.viewByID(sid); sv != nil {
+		if sv := a.app.Views[sid]; sv != nil {
 			compCount = len(sv.CompactionRuns)
 		}
-	} else if sv := a.currentView(); sv != nil {
+	} else if sv := a.app.CurrentView(); sv != nil {
 		compCount = len(sv.CompactionRuns)
 	}
 	openExt := func(rawURL string) error {
 		err := mygo.Shell.OpenExternal(rawURL)
 		if err != nil {
-			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 		}
 		return err
 	}
@@ -99,7 +99,7 @@ func (a *view) environmentProviderCtx(
 			return openExt(rawURL)
 		}
 		if err := openURL(rawURL, targetSession, win.ShiftHeld); err != nil {
-			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+			a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			return err
 		}
 		return nil
@@ -108,7 +108,7 @@ func (a *view) environmentProviderCtx(
 		Messages: m,
 		EnvState: envState, Runtime: envRt, Host: host, ProjectID: projectID,
 		Scripts: scList, PrimaryScript: primary, ImportableScripts: importable, RunningScript: runInfo,
-		Jobs:    envreg.JobsContext{Items: jobs, Endpoints: a.agentRuntime.JobsPanel.Endpoints},
+		Jobs:    envreg.JobsContext{Items: jobs, Endpoints: a.app.AgentRuntime.JobsPanel.Endpoints},
 		Wakeups: wakes, CompactionCount: compCount,
 		Opener: envreg.URLOpenerFunc{Open: openRouted, OpenExternalFn: openExt},
 	}
@@ -119,7 +119,7 @@ func (a *view) environmentProviderCtx(
 	if len(jobs) > 0 && a.host.TriggerEndpointDiscovery != nil {
 		a.host.TriggerEndpointDiscovery(sid)
 	}
-	fromPopout := a.windowPopout() != nil
+	fromPopout := a.app.WindowPopout() != nil
 	ctx.OnRunScript = func(sc corescripts.ProjectScript) {
 		if a.host.RunProjectScript != nil {
 			a.host.RunProjectScript(sid, projectID, host.CWD, sc.ID)
@@ -148,14 +148,14 @@ func (a *view) environmentProviderCtx(
 		}
 	}
 	ctx.OnImportScript = func(cand corescripts.ProjectScript) {
-		if (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Scripts == nil) || strings.TrimSpace(projectID) == "" {
+		if (a.app.RT == nil || a.app.RT.Ext == nil || a.app.RT.Ext.Scripts == nil) || strings.TrimSpace(projectID) == "" {
 			return
 		}
-		cur, _ := a.rt.Ext.Scripts.EffectiveForProject(projectID)
+		cur, _ := a.app.RT.Ext.Scripts.EffectiveForProject(projectID)
 		filtered := corescripts.FilterImportableScripts(cur, []corescripts.ProjectScript{cand})
 		if len(filtered) > 0 {
-			if err := a.rt.Ext.Scripts.SetForProject(projectID, append(cur, filtered...), ""); err != nil {
-				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+			if err := a.app.RT.Ext.Scripts.SetForProject(projectID, append(cur, filtered...), ""); err != nil {
+				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
 		}
 	}
@@ -172,21 +172,21 @@ func (a *view) environmentProviderCtx(
 		}
 	}
 	ctx.Jobs.OnStop = func(_, jobID string) {
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.BgJobs != nil {
-			if err := a.rt.Ext.BgJobs.Kill(jobID, false); err != nil {
-				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+		if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.BgJobs != nil {
+			if err := a.app.RT.Ext.BgJobs.Kill(jobID, false); err != nil {
+				a.app.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
 		}
 	}
 	ctx.OnCancelWakeup = func(targetSID, wakeID string) {
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Wakeups != nil {
-			if _, ok := a.rt.Ext.Wakeups.Delete(targetSID, wakeID); !ok {
+		if a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.Wakeups != nil {
+			if _, ok := a.app.RT.Ext.Wakeups.Delete(targetSID, wakeID); !ok {
 				msg := "Failed to cancel scheduled wakeup: task not found or already finished"
 				lowLoc := strings.TrimSpace(strings.ToLower(loc))
 				if lowLoc == "" || strings.HasPrefix(lowLoc, "zh") {
 					msg = "取消定时唤醒失败：任务不存在或已结束"
 				}
-				a.pushToast(ui.Toast{Title: msg, Type: "error"})
+				a.app.PushToast(ui.Toast{Title: msg, Type: "error"})
 			}
 		}
 	}
@@ -203,7 +203,7 @@ func (a *view) populateEnvironmentOverviewCtx(ctx *envreg.ProviderContext, loc s
 	if ctx == nil {
 		return
 	}
-	fromPopout := a.windowPopout() != nil
+	fromPopout := a.app.WindowPopout() != nil
 	if a.host.OpenGitPanel != nil || a.host.OpenFilesPanel != nil || a.host.LaunchPanelKind != nil {
 		ctx.QuickPanelsEnabled = true
 	}
@@ -250,7 +250,7 @@ func (a *view) populateEnvironmentOverviewCtx(ctx *envreg.ProviderContext, loc s
 	ctx.SideQuestions = a.collectOverviewSideQuestions(sid)
 	var sv *state.SessionView
 	if sid != "" {
-		sv = a.viewByID(sid)
+		sv = a.app.Views[sid]
 	}
 	ctx.Skills = collectOverviewSkillsUsed(sv, host.CWD)
 
@@ -365,7 +365,7 @@ func (a *view) collectOverviewSubagents(sid string, plugSnap state.StartPanePlug
 		})
 	}
 	if sid != "" {
-		for _, s := range a.sessions() {
+		for _, s := range a.app.Sessions {
 			if s.Archived || s.ParentID() != sid || strings.TrimSpace(s.Owner) != "plume.subagents" {
 				continue
 			}
@@ -377,7 +377,7 @@ func (a *view) collectOverviewSubagents(sid string, plugSnap state.StartPanePlug
 			if title == "" {
 				title = s.ID
 			}
-			sv := a.viewByID(s.ID)
+			sv := a.app.Views[s.ID]
 			running := sv != nil && sv.Loading
 			out = append(out, envreg.SubagentItem{
 				SessionID: s.ID,
@@ -394,7 +394,7 @@ func (a *view) collectOverviewSideQuestions(sid string) []envreg.SideQuestionIte
 		return nil
 	}
 	var out []envreg.SideQuestionItem
-	for _, s := range a.sessions() {
+	for _, s := range a.app.Sessions {
 		if s.Archived || s.ParentID() != sid || strings.TrimSpace(s.Owner) != "plume.side-chat" {
 			continue
 		}
@@ -402,7 +402,7 @@ func (a *view) collectOverviewSideQuestions(sid string) []envreg.SideQuestionIte
 		if title == "" {
 			title = s.ID
 		}
-		sv := a.viewByID(s.ID)
+		sv := a.app.Views[s.ID]
 		running := sv != nil && sv.Loading
 		out = append(out, envreg.SideQuestionItem{
 			SessionID: s.ID,
@@ -414,11 +414,11 @@ func (a *view) collectOverviewSideQuestions(sid string) []envreg.SideQuestionIte
 }
 
 func (a *view) pluginEnvironmentSections(m locales.Messages, host envview.Host, projectID string) []envview.SectionSnapshot {
-	if a == nil || !a.ready || a.host.EnvironmentSections == nil {
+	if a == nil || a.host.EnvironmentSections == nil {
 		return nil
 	}
 	isChild := false
-	if s, ok := a.findSession(host.SessionID); ok {
+	if s, ok := a.app.FindSession(host.SessionID); ok {
 		isChild = isHiddenSubsessionSummary(s)
 	}
 	raw := a.host.EnvironmentSections(stateplugins.EnvironmentSectionReq{
@@ -466,18 +466,18 @@ func mergeEnvironmentSections(base, extra []envview.SectionSnapshot) []envview.S
 }
 
 func (a *view) buildEnvironmentToggle() {
-	mainWin := a.mainWindow()
-	a.buildEnvironmentToggleWithState(a.currentID(), "", true, &mainWin.EnvCard, &mainWin.EnvRuntime)
+	mainWin := a.app.MainWindow()
+	a.buildEnvironmentToggleWithState(a.app.CurrentID, "", true, &mainWin.EnvCard, &mainWin.EnvRuntime)
 }
 
 func (a *view) buildEnvironmentToggleFor(sessionID, keyPrefix string, focused bool) {
-	mainWin := a.mainWindow()
+	mainWin := a.app.MainWindow()
 	a.buildEnvironmentToggleWithState(sessionID, keyPrefix, focused, &mainWin.EnvCard, &mainWin.EnvRuntime)
 }
 
 func (a *view) buildEnvironmentToggleForPane(cp *state.ChatPane) {
 	if cp != nil && cp.SessionID != "" {
-		a.buildEnvironmentToggleWithState(cp.SessionID, cp.ID+"-", true, a.envCardStateFor(cp), a.envRuntimeStateFor(cp))
+		a.buildEnvironmentToggleWithState(cp.SessionID, cp.ID+"-", true, a.app.EnvCardStateFor(cp), a.app.EnvRuntimeStateFor(cp))
 	}
 }
 
@@ -485,7 +485,7 @@ func (a *view) buildEnvironmentToggleWithState(sessionID, keyPrefix string, focu
 	if sessionID == "" {
 		return
 	}
-	mainWin := a.mainWindow()
+	mainWin := a.app.MainWindow()
 	if envState == nil {
 		envState = &mainWin.EnvCard
 	}
@@ -494,7 +494,7 @@ func (a *view) buildEnvironmentToggleWithState(sessionID, keyPrefix string, focu
 	}
 	loc := ui.Untrack(ui.Current().Locale)
 	m := locales.In(loc)
-	sv := a.viewByID(sessionID)
+	sv := a.app.Views[sessionID]
 	host := a.environmentHostFor(m, sessionID, sv, envState, envRt, false)
 	ctx := a.environmentProviderCtx(loc, m, host, envState, envRt, false)
 	reg := a.ensureEnvRegistry()
@@ -518,10 +518,10 @@ func (a *view) buildEnvironmentToggleWithState(sessionID, keyPrefix string, focu
 }
 
 func (a *view) buildEnvironmentCard(sv *state.SessionView, width float32) {
-	curWin := a.currentWindow()
+	curWin := a.app.CurrentWindow()
 	renderPane := curWin.RenderPane
 	c := ui.Current()
-	win := a.windowForPane(renderPane)
+	win := a.app.WindowForPane(renderPane)
 	envState := &win.EnvCard
 	envRt := &win.EnvRuntime
 	dockSlot, hasPaneHost := envState.DockedActive, renderPane != nil
@@ -532,7 +532,7 @@ func (a *view) buildEnvironmentCard(sv *state.SessionView, width float32) {
 		a.buildDockedEnvironmentCardLive(c, renderPane, envState, envRt)
 		return
 	}
-	sid := a.currentID()
+	sid := a.app.CurrentID
 	if renderPane != nil && renderPane.SessionID != "" {
 		sid = renderPane.SessionID
 	} else if sv != nil && sv.Id != "" {
@@ -547,7 +547,7 @@ func (a *view) buildEnvironmentCard(sv *state.SessionView, width float32) {
 	}, func(sig uint64) {
 		if sig == 0 {
 			if !dockSlot && !envState.DockedActive {
-				envState.ResetForSession(sid, a.sessionCWD(sid))
+				envState.ResetForSession(sid, a.app.SessionCWD(sid))
 				envState.LastCardHeight = 0
 				envState.OverlayVisible = false
 				envRt.CloseMenus()
@@ -567,37 +567,37 @@ func (a *view) buildEnvironmentCard(sv *state.SessionView, width float32) {
 
 func (a *view) buildEnvironmentOverlays(win *state.WindowScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
-	if a.currentID() == "" {
+	if a.app.CurrentID == "" {
 		win.EnvCard.CloseMenus()
 		win.EnvRuntime.CloseMenus()
 		return
 	}
-	a.buildEnvironmentOverlaysFor(a.activePane())
+	a.buildEnvironmentOverlaysFor(a.app.ActivePane())
 }
 
 func (a *view) buildEnvironmentOverlaysFor(cp *state.ChatPane) {
-	sid := a.currentID()
+	sid := a.app.CurrentID
 	if cp != nil && cp.SessionID != "" {
 		sid = cp.SessionID
 	}
-	envState := a.envCardStateFor(cp)
-	envRt := a.envRuntimeStateFor(cp)
+	envState := a.app.EnvCardStateFor(cp)
+	envRt := a.app.EnvRuntimeStateFor(cp)
 	if sid == "" || envState == nil {
 		return
 	}
 	build := func() {
 		loc := ui.Untrack(ui.Current().Locale)
 		m := locales.In(loc)
-		host := a.environmentHostFor(m, sid, a.viewByID(sid), envState, envRt, true)
+		host := a.environmentHostFor(m, sid, a.app.Views[sid], envState, envRt, true)
 		ctx := a.environmentProviderCtx(loc, m, host, envState, envRt, true)
 		reg := a.ensureEnvRegistry()
 		sections := mergeEnvironmentSections(reg.BuildSections(ctx), a.pluginEnvironmentSections(m, host, ctx.ProjectID))
 		reg.BuildOverlays(ctx, sections)
 	}
 	if envState.OpenInMenu {
-		ui.DynamicOn(a.signals.Signal(kit.DomainEditors).Get, func(uint64) { build() })
+		ui.DynamicOn(a.app.Signals.Signal(kit.DomainEditors).Get, func(uint64) { build() })
 		return
 	}
 	build()
