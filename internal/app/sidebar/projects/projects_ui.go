@@ -51,11 +51,12 @@ func (a *view) scopeForSession(sessionID string) workspace.Scope {
 func (a *view) effectivePermission() (mode agent.PermissionMode, tightened bool, warnings []string) {
 	global := a.app.Prefs.ResolvedPermissionMode()
 	cwd := a.app.CurrentSessionCWD()
-	if cwd == "" || a.app.Workspace.ProjectCfgCWD != cwd || !a.app.Workspace.ProjectCfgLoaded {
+	cfg, ok := a.app.ProjectCfgFor(cwd)
+	if !ok {
 		return global, false, nil
 	}
-	eff, tight := project.EffectivePermission(string(global), a.app.Workspace.ProjectCfg.PermissionMode)
-	return agent.NormalizePermissionMode(agent.PermissionMode(eff)), tight, a.app.Workspace.ProjectCfg.Warnings
+	eff, tight := project.EffectivePermission(string(global), cfg.PermissionMode)
+	return agent.NormalizePermissionMode(agent.PermissionMode(eff)), tight, cfg.Warnings
 }
 
 func cloneProjects(list []project.Project) []project.Project {

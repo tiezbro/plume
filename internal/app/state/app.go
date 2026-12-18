@@ -88,17 +88,23 @@ type App struct {
 	toastOwners *toastOwnershipState
 }
 
-// WorkspaceCacheEntry 缓存单个工作目录的 Git 状态与项目级安全配置快照，避免分屏不同项目时互相覆盖。
+// WorkspaceCacheEntry 缓存单个工作目录的 Git 状态、分支列表与项目级安全配置快照，作为全仓唯一工作区事实源。
 type WorkspaceCacheEntry struct {
-	GitStatus                       gitutil.Status
-	HasGit, GitStatusLoading        bool
-	ProjectCfg                      project.ProjectConfig
-	HasCfg, CfgLoading              bool
-	CfgSnapSig                      uint64
-	Branches                        gitutil.BranchList
-	HasBranch, BranchLoading        bool
-	GitFiles                        []string
-	GitFilesLoaded, GitFilesLoading bool
+	GitStatus       gitutil.Status
+	HasGit          bool
+	GitStatusGen    int
+	GitStatusBusy   bool
+	ProjectCfg      project.ProjectConfig
+	HasCfg          bool
+	CfgLoading      bool
+	CfgSnapSig      uint64
+	ProjectCfgGen   int
+	Branches        gitutil.BranchList
+	HasBranch       bool
+	BranchLoadGen   int
+	GitFiles        []string
+	GitFilesLoaded  bool
+	GitFilesLoading bool
 }
 
 // HostBridgeState 封装主线程调用的宿主原生桌面回调（零并发原语）。
@@ -145,7 +151,7 @@ type HostBridgeState struct {
 	KeepAwakeDisplayActive                     bool
 }
 
-// WorkspaceUIState 封装项目菜单、多源目录、Git 分支状态、项目配置与按目录索引的 WorkspaceCache。
+// WorkspaceUIState 封装项目菜单、多源目录、分支菜单与按目录索引的唯一缓存 WorkspaceCache。
 type WorkspaceUIState struct {
 	ProjectMenu                                  *ProjectMenuState
 	ProjectMenuAnchorHandle, ProjectPickerHandle ui.Element
@@ -160,29 +166,7 @@ type WorkspaceUIState struct {
 	BranchMenuOpen, BranchSwitching              bool
 	BranchChipHandle, BranchSearchHandle         ui.Element
 	BranchMenuQuery, BranchLoadingCWD            string
-	BranchCache                                  map[string]gitutil.BranchList
-	BranchLoadGen, GitStatusGen, ProjectCfgGen   int
-	GitStatusPath, ProjectCfgCWD                 string
-	GitStatus                                    *gitutil.Status
-	GitStatusCache                               map[string]gitutil.Status
-	GitStatusBusy, ProjectCfgLoaded              bool
-	ProjectCfg                                   project.ProjectConfig
 	WorkspaceCache                               map[string]*WorkspaceCacheEntry
-}
-
-func (a *App) WorkspaceCacheEntryFor(cwd string) *WorkspaceCacheEntry {
-	if cwd == "" {
-		return nil
-	}
-	if a.Workspace.WorkspaceCache == nil {
-		a.Workspace.WorkspaceCache = map[string]*WorkspaceCacheEntry{}
-	}
-	e, ok := a.Workspace.WorkspaceCache[cwd]
-	if !ok {
-		e = &WorkspaceCacheEntry{}
-		a.Workspace.WorkspaceCache[cwd] = e
-	}
-	return e
 }
 
 // CommitActiveSession 在主线程发布当前会话，通知宿主前先同步后台读取的快照。

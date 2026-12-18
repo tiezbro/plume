@@ -45,8 +45,9 @@ func (a *view) loadGitHistory(st *TabState, force bool) {
 		return
 	}
 	st.HistoryLoading = true
+	tabCtx := a.tabLifeCtx(st)
 	go func() {
-		commits, err := gitutil.Log(context.Background(), root, 80)
+		commits, err := gitutil.Log(tabCtx, root, 80)
 		update(func() {
 			if st.disposed || st.HistoryGen != gen {
 				return
@@ -86,9 +87,9 @@ func (a *view) toggleGitHistoryCommit(st *TabState, sha string) {
 	}
 	st.CommitFilesLoading = true
 	a.app.Signals.Notify(kit.DomainPanel)
-	gen, root := st.CommitFilesGen, st.Status.Root
+	gen, root, tabCtx := st.CommitFilesGen, st.Status.Root, a.tabLifeCtx(st)
 	go func() {
-		files, err := gitutil.CommitFiles(context.Background(), root, sha)
+		files, err := gitutil.CommitFiles(tabCtx, root, sha)
 		update(func() {
 			if st.disposed || st.CommitFilesGen != gen || st.ExpandedCommit != sha {
 				return

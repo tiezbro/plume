@@ -40,8 +40,9 @@ func (a *view) loadGitBranches(st *TabState, force bool) {
 		return
 	}
 	st.BranchesLoading = true
+	tabCtx := a.tabLifeCtx(st)
 	go func() {
-		list, err := gitutil.ListBranches(context.Background(), root)
+		list, err := gitutil.ListBranches(tabCtx, root)
 		update(func() {
 			if st.disposed || st.BranchesGen != gen {
 				return
@@ -118,9 +119,9 @@ func (a *view) startGitBranchCompare(st *TabState, base, head string) {
 	}
 	st.CompareLoading = true
 	a.app.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
-	gen, root := st.CompareGen, st.Status.Root
+	gen, root, tabCtx := st.CompareGen, st.Status.Root, a.tabLifeCtx(st)
 	go func() {
-		files, err := gitutil.RefDiffFiles(context.Background(), root, base, head)
+		files, err := gitutil.RefDiffFiles(tabCtx, root, base, head)
 		update(func() {
 			if st.disposed || st.CompareGen != gen || st.CompareBase != base || st.CompareHead != head {
 				return
@@ -513,23 +514,6 @@ func (a *view) directCommitModelCandidates() []state.ComposerModel {
 	addByID(a.app.Prefs.TitleModel)
 	addByID(a.app.Prefs.Model)
 	return append(out, a.app.Models...)
-}
-
-func (a *view) finishCommitGenIntoDialog(st *TabState, msg string, err error) {
-	if st == nil || st.disposed {
-		return
-	}
-	st.Busy, st.CommitAction = false, ""
-	if err != nil || strings.TrimSpace(msg) == "" {
-		desc := ""
-		if err != nil {
-			desc = err.Error()
-		}
-		a.app.PushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: desc, Type: "error"})
-	} else {
-		st.CommitMsg = strings.TrimSpace(msg)
-	}
-	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 }
 
 func (a *view) buildGitCompareBranchPicker(tabID int, st *TabState, isBase bool, currentBranch string) {

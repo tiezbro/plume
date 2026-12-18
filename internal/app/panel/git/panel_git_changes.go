@@ -543,6 +543,8 @@ func (a *view) generateCommitMessageIntoDialog(st *TabState) {
 	st.Busy, st.CommitAction = true, "generating"
 	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 	root := st.Status.Root
+	startRepoGen := st.repoGen
+	tabCtx := a.tabLifeCtx(st)
 	sessionID := a.app.CurrentID
 	locale := cmp.Or(st.CommitLang, i18n.Locale())
 	runOneshot := a.host.RunOneshotText
@@ -552,23 +554,22 @@ func (a *view) generateCommitMessageIntoDialog(st *TabState) {
 		ag = rt.Agent
 	}
 	exec := func() (string, error) {
-		ctx := context.Background()
-		patch, ok, err := gitutil.CollectCommitPatch(ctx, root)
+		patch, ok, err := gitutil.CollectCommitPatch(tabCtx, root)
 		if err != nil || !ok {
 			return "", cmp.Or(err, errors.New(locales.EnvGitCleanReason()))
 		}
-		return generateCommitMessageThreeTier(ctx, ag, genPlan, runOneshot, sessionID, root, patch.Patch, string(patch.Source), locale)
+		return generateCommitMessageThreeTier(tabCtx, ag, genPlan, runOneshot, sessionID, root, patch.Patch, string(patch.Source), locale)
 	}
 	dispatch := rt.DispatchFn()
 	if dispatch == nil {
 		msg, err := exec()
-		a.finishCommitGenIntoDialog(st, msg, err)
+		a.finishCommitGenIntoDialog(st, startRepoGen, msg, err)
 		return
 	}
 	rt.Spawn(func() {
 		msg, err := exec()
 		dispatch(func() {
-			a.finishCommitGenIntoDialog(st, msg, err)
+			a.finishCommitGenIntoDialog(st, startRepoGen, msg, err)
 		})
 	})
 }

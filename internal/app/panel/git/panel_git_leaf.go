@@ -129,6 +129,7 @@ func (l *Leaf) Dispose(tabID int) {
 	st.BranchesGen++
 	st.CompareGen++
 	st.CommitFilesGen++
+	st.cancelLife(true)
 	if st.SyncCancel != nil {
 		st.SyncCancel()
 		st.SyncCancel = nil

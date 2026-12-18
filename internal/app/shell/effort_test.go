@@ -192,7 +192,8 @@ func TestThinkingEffortNewSessionInheritancePriorityAndSettingsReset(t *testing.
 	h.app.SelectDraftProject(proj.ID)
 	sidebarproj.RefreshProjectConfigFor(&h.app.App, &h.app.sidebar.projects, projDir)
 	h.applyUntil("加载项目思考配置", func() bool {
-		return h.app.Workspace.ProjectCfgLoaded && h.app.Workspace.ProjectCfgCWD == projDir
+		_, ok := h.app.ProjectCfgFor(projDir)
+		return ok
 	})
 	if got := h.app.ThinkingEffortForSession(""); got != llm.ThinkingLow {
 		t.Fatalf("项目 .plume/config.json 的 thinking=low 应优先于跨会话记忆，实际 %q", got)

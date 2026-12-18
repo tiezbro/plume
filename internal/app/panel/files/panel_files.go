@@ -158,8 +158,8 @@ func (a *view) startFilesWatchers(st *TabState) {
 							return
 						}
 						a.refreshFilesPanel(st)
-						if a.app.Workspace.GitStatusPath != "" && a.host.RefreshGitStatusFor != nil {
-							a.host.RefreshGitStatusFor(a.app.Workspace.GitStatusPath, true)
+						if cwd := a.app.CurrentSessionCWD(); cwd != "" && a.host.RefreshGitStatusFor != nil {
+							a.host.RefreshGitStatusFor(cwd, true)
 						}
 					})
 				})

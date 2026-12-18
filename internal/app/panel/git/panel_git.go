@@ -2,7 +2,6 @@
 package git
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -84,6 +83,10 @@ func (a *view) switchGitPanelCWD(st *TabState, cwd string) {
 	}
 	a.cancelGitRemoteSync(st)
 	a.cancelSilentGitFetch(st)
+	st.cancelLife(true)
+	st.Busy = false
+	st.CommitAction = ""
+	st.CommitDialogOpen = false
 	a.clearDiffDraftIfUnused(st)
 	st.RiskyRepoKind = gitutil.RiskyRepoNone
 	st.Cwd = cwd
@@ -141,16 +144,17 @@ func (a *view) refreshGitPanel(st *TabState) {
 		return
 	}
 	st.Loading = true
+	tabCtx := a.tabLifeCtx(st)
 	prevSubRepos := append([]string(nil), st.SubRepos...)
 	baseCWD := strings.TrimSpace(a.app.CurrentSessionCWD())
 	go func() {
-		res, err := gitutil.Inspect(context.Background(), cwd)
+		res, err := gitutil.Inspect(tabCtx, cwd)
 		var worktrees []gitutil.WorktreeRef
 		var subRepos []string
 		risky := gitutil.RiskyRepoNone
 		if err == nil && res.IsRepo && res.Root != "" {
 			risky = gitutil.DetectRiskyRepo(res.Root)
-			worktrees, _ = gitutil.ListWorktrees(context.Background(), res.Root)
+			worktrees, _ = gitutil.ListWorktrees(tabCtx, res.Root)
 			subRepos = resolveSiblingSubRepos(prevSubRepos, baseCWD, cwd, res.Root)
 		} else if err == nil && !res.IsRepo {
 			subRepos = gitutil.DiscoverSubRepos(cwd)
@@ -177,10 +181,7 @@ func (a *view) refreshGitPanel(st *TabState) {
 			st.Worktrees = worktrees
 			st.SubRepos = subRepos
 			st.RiskyRepoKind = risky
-			if a.app.Workspace.GitStatusPath == cwd {
-				cp := res
-				a.app.Workspace.GitStatus = &cp
-			}
+			a.app.SetGitStatusSnapshot(cwd, res)
 			a.reconcileGitOpenDiffs(st)
 			if st.View == ViewHistory {
 				a.loadGitHistory(st, true)
@@ -295,6 +296,9 @@ func (a *view) openEnvCommitDialog(cwd string) {
 	}
 	st := a.host.envCommit
 	if st.Cwd != cwd {
+		st.cancelLife(true)
+		st.Busy = false
+		st.CommitAction = ""
 		st.Cwd = cwd
 		st.BranchesLoaded = false
 		st.Branches = gitutil.BranchList{}
@@ -306,7 +310,7 @@ func (a *view) openEnvCommitDialog(cwd string) {
 		st.Status = *cached
 		st.StatusRev++
 	}
-	if list, ok := a.app.Workspace.BranchCache[cwd]; ok {
+	if list, ok := a.app.BranchesFor(cwd); ok {
 		st.Branches = list
 		st.BranchesLoaded = true
 	}
@@ -375,14 +379,14 @@ func (a *view) runEnvGitQuickAction(cwd string, action envview.GitActionKind) {
 	win.EnvCard.GitWork.ProgressLabel = progress
 	win.NotifyEnvCardChanged()
 	a.app.Signals.Notify(kit.DomainOverlays)
+	lifeCtx := a.appLifeCtx()
 	go func() {
-		ctx := context.Background()
-		st, err := gitutil.Inspect(ctx, cwd)
+		st, err := gitutil.Inspect(lifeCtx, cwd)
 		if err == nil && (!st.IsRepo || st.Root == "") {
 			err = errors.New(locales.GitNoRepoTitle())
 		}
 		if err == nil {
-			err = op(ctx, st.Root)
+			err = op(lifeCtx, st.Root)
 		}
 		update(func() {
 			win.EnvCard.GitWork.ProgressLabel = ""

@@ -69,8 +69,12 @@ func TestWorkspaceBarGitShortcutTooltipUsesR(t *testing.T) {
 		CurrentID: "s1",
 		Sessions:  []session.Summary{{ID: "s1", Title: "测试", ProjectID: "p1", CWD: "/tmp/plume"}},
 		Workspace: state.WorkspaceUIState{
-			GitStatusPath: "/tmp/plume",
-			GitStatus:     &gitutil.Status{IsRepo: true, Branch: "main", Added: 3, Removed: 1, Changes: []gitutil.FileChange{{Path: "a.go"}, {Path: "b.go"}}},
+			WorkspaceCache: map[string]*state.WorkspaceCacheEntry{
+				"/tmp/plume": {
+					HasGit:    true,
+					GitStatus: gitutil.Status{IsRepo: true, Branch: "main", Added: 3, Removed: 1, Changes: []gitutil.FileChange{{Path: "a.go"}, {Path: "b.go"}}},
+				},
+			},
 		},
 	}
 	h := &Host{OpenGitPanel: func(string) {}}

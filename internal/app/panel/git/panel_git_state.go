@@ -27,6 +27,7 @@ const (
 // DiffEntry 缓存 Git 改动、提交或分支对比中单个文件的文本/图片 Diff 加载态与可视化资源。
 type DiffEntry struct {
 	Loading       bool
+	LoadingRoot   string
 	ErrText       string
 	Binary        bool
 	SizeBytes     int64
@@ -76,6 +77,10 @@ type TabState struct {
 	Owner    statewf.PanelOwnerKey
 	Visible  bool
 	disposed bool
+
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+	repoGen    uint64
 
 	Cwd        string
 	View       PanelView
@@ -222,6 +227,8 @@ func (st *TabState) clearDiffCache() {
 		}
 		// 递增世代号确保仍在后台执行的单文件 Diff 回调忽略写回，并显式释放编辑器与位图引用。
 		entry.Gen++
+		entry.Loading = false
+		entry.LoadingRoot = ""
 		entry.DiffState = nil
 		entry.OldImage = nil
 		entry.NewImage = nil

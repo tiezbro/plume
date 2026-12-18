@@ -223,8 +223,7 @@ func RefreshWorkspaceAfterDiskChange(a *state.App, h *Host, scopeCWD, touchedPat
 	}
 
 	curCWD := canonicalWorkspaceDir(a.CurrentSessionCWD())
-	gitPath := canonicalWorkspaceDir(a.Workspace.GitStatusPath)
-	if a.RT.HasDispatch() && cleanScope != "" && (dirsOverlap(cleanScope, curCWD) || dirsOverlap(cleanScope, gitPath)) {
+	if a.RT.HasDispatch() && cleanScope != "" && dirsOverlap(cleanScope, curCWD) {
 		sidebarproj.RefreshGitStatusFor(a, scopeCWD, true)
 	}
 

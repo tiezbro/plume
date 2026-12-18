@@ -113,7 +113,8 @@ func TestEnvironmentGitInitRepoEndToEnd(t *testing.T) {
 	cwd := t.TempDir()
 	seedEnvProjectSession(t, h, "空目录项目会话", cwd, true)
 	h.applyUntil("等待非 Git 目录探测完成", func() bool {
-		return h.app.Workspace.GitStatusPath == cwd && !h.app.Workspace.GitStatusBusy && h.app.Workspace.GitStatus != nil && !h.app.Workspace.GitStatus.IsRepo
+		st, ok := h.app.GitStatusFor(cwd)
+		return !h.app.GitStatusBusyFor(cwd) && ok && !st.IsRepo
 	})
 	h.settle()
 
@@ -125,16 +126,17 @@ func TestEnvironmentGitInitRepoEndToEnd(t *testing.T) {
 		t.Fatalf("点击「初始化 Git」失败: %v", err)
 	}
 	h.applyUntil("等待 git init 与状态刷新完成", func() bool {
+		st, ok := h.app.GitStatusFor(cwd)
 		return !h.app.MainWindow().EnvCard.GitWork.Initializing &&
-			h.app.Workspace.GitStatusPath == cwd && !h.app.Workspace.GitStatusBusy &&
-			h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo
+			!h.app.GitStatusBusyFor(cwd) && ok && st.IsRepo
 	})
 	h.settle()
 
 	if _, ok := h.tester.Find(m.EnvGitInit()); ok {
 		t.Fatalf("初始化成功后「初始化 Git」应消失，画面=%q", h.tester.Texts())
 	}
-	branch := h.app.Workspace.GitStatus.Branch
+	initSt, _ := h.app.GitStatusFor(cwd)
+	branch := initSt.Branch
 	if branch == "" {
 		t.Fatalf("初始化后应识别当前默认分支名")
 	}
@@ -167,8 +169,8 @@ func TestEnvironmentGitNoModelFallbackCommitDialog(t *testing.T) {
 	}
 	seedEnvProjectSession(t, h, "无模型回退提交弹窗", cwd, true)
 	h.applyUntil("等待脏工作区状态加载", func() bool {
-		return h.app.Workspace.GitStatusPath == cwd && !h.app.Workspace.GitStatusBusy &&
-			h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo && len(h.app.Workspace.GitStatus.Changes) > 0
+		st, ok := h.app.GitStatusFor(cwd)
+		return !h.app.GitStatusBusyFor(cwd) && ok && st.IsRepo && len(st.Changes) > 0
 	})
 	h.settle()
 
@@ -212,8 +214,9 @@ func TestEnvironmentGitNoModelFallbackCommitDialog(t *testing.T) {
 	h.tester.ClickAt(ui.Point{X: cancelRect.X + cancelRect.W + 24, Y: cancelRect.Y + cancelRect.H/2})
 	h.applyUntil("等待手动提交完成且工作区变干净", func() bool {
 		st := panelgit.EnvCommitState(&h.app.panels.git)
+		gst, ok := h.app.GitStatusFor(cwd)
 		return (st == nil || !st.CommitDialogOpen) &&
-			!h.app.Workspace.GitStatusBusy && h.app.Workspace.GitStatus != nil && len(h.app.Workspace.GitStatus.Changes) == 0
+			!h.app.GitStatusBusyFor(cwd) && ok && len(gst.Changes) == 0
 	})
 	h.settle()
 
@@ -244,8 +247,8 @@ func TestEnvironmentGitFakeModelAutoCommit(t *testing.T) {
 	}
 	seedEnvProjectSession(t, h, "假模型一键提交", cwd, true)
 	h.applyUntil("等待仓库改动状态就绪", func() bool {
-		return h.app.Workspace.GitStatusPath == cwd && !h.app.Workspace.GitStatusBusy &&
-			h.app.Workspace.GitStatus != nil && len(h.app.Workspace.GitStatus.Changes) == 1
+		st, ok := h.app.GitStatusFor(cwd)
+		return !h.app.GitStatusBusyFor(cwd) && ok && len(st.Changes) == 1
 	})
 	h.settle()
 
@@ -254,9 +257,10 @@ func TestEnvironmentGitFakeModelAutoCommit(t *testing.T) {
 		t.Fatalf("点击主按钮「提交」失败: %v", err)
 	}
 	h.applyUntil("等待自动提交完成并展示行内成功反馈", func() bool {
+		st, ok := h.app.GitStatusFor(cwd)
 		return h.app.MainWindow().EnvCard.GitWork.ProgressLabel == "" &&
 			h.app.MainWindow().EnvCard.GitWork.InlineSuccess == m.EnvGitCommitted() &&
-			!h.app.Workspace.GitStatusBusy && h.app.Workspace.GitStatus != nil && len(h.app.Workspace.GitStatus.Changes) == 0
+			!h.app.GitStatusBusyFor(cwd) && ok && len(st.Changes) == 0
 	})
 	h.settle()
 
@@ -296,8 +300,8 @@ func TestEnvironmentGitDefaultBranchPushConfirm(t *testing.T) {
 
 	seedEnvProjectSession(t, h, "默认分支推送确认", cwd, true)
 	h.applyUntil("等待默认分支领先状态加载", func() bool {
-		return h.app.Workspace.GitStatusPath == cwd && !h.app.Workspace.GitStatusBusy &&
-			h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsDefaultBranch && h.app.Workspace.GitStatus.Ahead == 1
+		st, ok := h.app.GitStatusFor(cwd)
+		return !h.app.GitStatusBusyFor(cwd) && ok && st.IsDefaultBranch && st.Ahead == 1
 	})
 	h.settle()
 
@@ -335,9 +339,10 @@ func TestEnvironmentGitDefaultBranchPushConfirm(t *testing.T) {
 		t.Fatalf("点击确认推送失败: %v", err)
 	}
 	h.applyUntil("等待推送完成且领先数归零", func() bool {
+		st, ok := h.app.GitStatusFor(cwd)
 		return h.app.MainWindow().EnvCard.GitWork.ProgressLabel == "" &&
 			h.app.MainWindow().EnvCard.GitWork.InlineSuccess == m.EnvGitPushed() &&
-			!h.app.Workspace.GitStatusBusy && h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.Ahead == 0
+			!h.app.GitStatusBusyFor(cwd) && ok && st.Ahead == 0
 	})
 	h.settle()
 
@@ -360,8 +365,8 @@ func TestEnvironmentGitBranchCreateSyncsComposerChip(t *testing.T) {
 	cwd := initEnvTestRepo(t, "main")
 	seedEnvProjectSession(t, h, "分支新建与底条同步", cwd, true)
 	h.applyUntil("等待主分支状态就绪", func() bool {
-		return h.app.Workspace.GitStatusPath == cwd && !h.app.Workspace.GitStatusBusy &&
-			h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.Branch == "main"
+		st, ok := h.app.GitStatusFor(cwd)
+		return !h.app.GitStatusBusyFor(cwd) && ok && st.Branch == "main"
 	})
 	h.settle()
 
@@ -370,7 +375,7 @@ func TestEnvironmentGitBranchCreateSyncsComposerChip(t *testing.T) {
 		t.Fatalf("打开环境卡片分支菜单失败: %v", err)
 	}
 	h.applyUntil("等待分支列表加载完成", func() bool {
-		_, ok := h.app.Workspace.BranchCache[cwd]
+		_, ok := h.app.BranchesFor(cwd)
 		return ok && h.app.MainWindow().EnvCard.BranchMenu
 	})
 	h.settle()
@@ -388,8 +393,8 @@ func TestEnvironmentGitBranchCreateSyncsComposerChip(t *testing.T) {
 		t.Fatalf("点击创建并切换分支失败: %v", err)
 	}
 	h.applyUntil("等待新分支切换与共享状态同步", func() bool {
-		return !h.app.Workspace.BranchSwitching && !h.app.Workspace.GitStatusBusy &&
-			h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.Branch == newBranch
+		st, ok := h.app.GitStatusFor(cwd)
+		return !h.app.Workspace.BranchSwitching && !h.app.GitStatusBusyFor(cwd) && ok && st.Branch == newBranch
 	})
 	h.settle()
 
@@ -415,15 +420,16 @@ func TestEnvironmentGitSingleFlightAndFrameBudget(t *testing.T) {
 	cwd := initEnvTestRepo(t, "main")
 	seedEnvProjectSession(t, h, "单飞并发与帧时预算", cwd, true)
 	h.applyUntil("等待初始 Git 状态加载", func() bool {
-		return h.app.Workspace.GitStatusPath == cwd && !h.app.Workspace.GitStatusBusy &&
-			h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo
+		st, ok := h.app.GitStatusFor(cwd)
+		return !h.app.GitStatusBusyFor(cwd) && ok && st.IsRepo
 	})
 	h.settle()
 
-	// 模拟同目录正在刷新（gitStatusBusy == true），验证连续渲染、悬停与回调均不会递增 gitStatusGen。
-	h.app.Workspace.GitStatusBusy = true
+	// 模拟同目录正在刷新（GitStatusBusy == true），验证连续渲染、悬停与回调均不会递增 GitStatusGen。
+	cacheEntry := h.app.WorkspaceCacheEntryFor(cwd)
+	cacheEntry.GitStatusBusy = true
 	h.app.Signals.Notify()
-	genBefore := h.app.Workspace.GitStatusGen
+	genBefore := cacheEntry.GitStatusGen
 
 	m := locales.In("zh-Hans")
 	actRect, ok := h.tester.Find(m.EnvGitActionsLabel())
@@ -448,10 +454,10 @@ func TestEnvironmentGitSingleFlightAndFrameBudget(t *testing.T) {
 		host.OnRefreshGit(cwd)
 		host.OnRefreshGit(cwd)
 	}
-	if h.app.Workspace.GitStatusGen != genBefore {
-		t.Fatalf("gitStatusBusy=true 期间同一 cwd 触发了并发重复刷新: before=%d after=%d", genBefore, h.app.Workspace.GitStatusGen)
+	if cacheEntry.GitStatusGen != genBefore {
+		t.Fatalf("gitStatusBusy=true 期间同一 cwd 触发了并发重复刷新: before=%d after=%d", genBefore, cacheEntry.GitStatusGen)
 	}
-	h.app.Workspace.GitStatusBusy = false
+	cacheEntry.GitStatusBusy = false
 	h.app.Signals.Notify()
 	h.settle()
 

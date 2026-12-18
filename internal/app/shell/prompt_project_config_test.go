@@ -77,10 +77,11 @@ func TestPhase3AProjectConfigFullOverridesAndNoticeDedup(t *testing.T) {
 		}
 		h.app.PendingToasts = nil
 	}
-	sidebarproj.RefreshProjectConfigFor(&h.app.App, &h.app.sidebar.projects, projDir)
+	sidebarproj.RefreshProjectConfigFor(&h.app.App, &h.app.sidebar.projects, proj.Path)
 	h.applyUntil("首次加载项目配置", func() bool {
 		collectToasts()
-		return h.app.Workspace.ProjectCfgLoaded && h.app.Workspace.ProjectCfgCWD == projDir
+		_, ok := h.app.ProjectCfgFor(proj.Path)
+		return ok
 	})
 	collectToasts()
 	firstToastCount := len(captured)
@@ -88,10 +89,11 @@ func TestPhase3AProjectConfigFullOverridesAndNoticeDedup(t *testing.T) {
 		t.Fatalf("首进带 refused+loosened 的项目配置应弹出告警 Toast，got=%d (%+v)", firstToastCount, captured)
 	}
 
-	sidebarproj.RefreshProjectConfigFor(&h.app.App, &h.app.sidebar.projects, projDir)
+	sidebarproj.RefreshProjectConfigFor(&h.app.App, &h.app.sidebar.projects, proj.Path)
 	h.applyUntil("重复刷新项目配置", func() bool {
 		collectToasts()
-		return h.app.Workspace.ProjectCfgLoaded
+		_, ok := h.app.ProjectCfgFor(proj.Path)
+		return ok
 	})
 	collectToasts()
 	if len(captured) != firstToastCount {
@@ -126,7 +128,8 @@ func TestPhase3AProjectConfigFullOverridesAndNoticeDedup(t *testing.T) {
 	h.app.onMainWindowFocused()
 	h.applyUntil("修好配置后清除告警", func() bool {
 		collectToasts()
-		return h.app.Workspace.ProjectCfgLoaded && len(h.app.Workspace.ProjectCfg.Refused) == 0 && len(h.app.Workspace.ProjectCfg.Loosened) == 0
+		cfg, ok := h.app.ProjectCfgFor(proj.Path)
+		return ok && len(cfg.Refused) == 0 && len(cfg.Loosened) == 0
 	})
 	if err := os.WriteFile(cfgPath, []byte(`{"apiKey":"again"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -134,7 +137,8 @@ func TestPhase3AProjectConfigFullOverridesAndNoticeDedup(t *testing.T) {
 	h.app.onMainWindowFocused()
 	h.applyUntil("再次破坏配置后重新告警", func() bool {
 		collectToasts()
-		return h.app.Workspace.ProjectCfgLoaded && len(h.app.Workspace.ProjectCfg.Refused) == 1
+		cfg, ok := h.app.ProjectCfgFor(proj.Path)
+		return ok && len(cfg.Refused) == 1
 	})
 	collectToasts()
 	if len(captured) <= firstToastCount {

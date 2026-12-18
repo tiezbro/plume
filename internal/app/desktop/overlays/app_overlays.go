@@ -364,11 +364,7 @@ func (a *view) buildSessionWindowOverlays(win *state.WindowScope, ps *state.Pane
 }
 
 func (a *view) resolvedGitStatusForCWD(cwd string) *gitutil.Status {
-	if a.app.Workspace.GitStatusPath == cwd && a.app.Workspace.GitStatus != nil {
-		return a.app.Workspace.GitStatus
-	}
-	if cached, ok := a.app.Workspace.GitStatusCache[cwd]; ok {
-		st := cached
+	if st, ok := a.app.GitStatusFor(cwd); ok {
 		return &st
 	}
 	return nil
@@ -441,8 +437,8 @@ func (a *view) watchEnvBandHeadSig(c *ui.Context, win *state.WindowScope, sid, c
 	return h
 }
 
-// watchEnvBandVCSSig 仅订阅目录与 Git 仓库真实状态，刻意剔除易抖的 GitStatusBusy、会话 ID 与消息条数，
-// 确保同项目切会话命中 GitStatusCache 时 VCS 分区零重建、零闪烁。
+// watchEnvBandVCSSig 仅订阅目录与 Git 仓库真实状态，刻意剔除易抖的加载态、会话 ID 与消息条数，
+// 确保同项目切会话命中 WorkspaceCache 时 VCS 分区零重建、零闪烁。
 func (a *view) watchEnvBandVCSSig(c *ui.Context, win *state.WindowScope, cwd string, envState *envview.State) uint64 {
 	for _, d := range []kit.UIDomain{kit.DomainChat, kit.DomainComposer, kit.DomainSettings, kit.DomainSidebar, kit.DomainPanel, kit.DomainOverlays} {
 		_ = a.app.Signals.Watch(d)

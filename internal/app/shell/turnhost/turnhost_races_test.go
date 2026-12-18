@@ -174,7 +174,7 @@ func TestApplyToolDonePreservesUnrelatedWorkspaceCachesAndPanels(t *testing.T) {
 		filepath.Join(canonA, "keep.go"):   state.WorkspacePathFile,
 		filepath.Join(canonB, "change.go"): state.WorkspacePathFile,
 	}
-	a.Workspace.GitStatusPath = projA
+	a.WorkspaceCacheEntryFor(projA).GitStatusGen = 7
 
 	// 预置两个目录的工作区索引时间戳。
 	idx := &chatfilelink.MarkdownWorkspaceIndexes
@@ -193,7 +193,7 @@ func TestApplyToolDonePreservesUnrelatedWorkspaceCachesAndPanels(t *testing.T) {
 		idx.Mu.Unlock()
 	})
 
-	// 1. 后台会话 B 修改 projB 文件：绝不得清空 projA 的 FileExistCache 或劫持 GitStatusPath。
+	// 1. 后台会话 B 修改 projB 文件：绝不得清空 projA 的 FileExistCache 或扰动 projA 的 WorkspaceCache。
 	curReplyB := &state.ChatMessage{Id: 1}
 	depsB := CallbackDeps{
 		App:               a,
@@ -211,8 +211,8 @@ func TestApplyToolDonePreservesUnrelatedWorkspaceCachesAndPanels(t *testing.T) {
 	if len(a.Composer.FileExistCache) != 1 || a.Composer.FileExistCache["a.go"] != state.WorkspacePathFile || a.Composer.FileExistCWD != projA {
 		t.Fatalf("后台修改 projB 不得清空激活会话 projA 的 FileExistCache：cache=%v cwd=%q", a.Composer.FileExistCache, a.Composer.FileExistCWD)
 	}
-	if a.Workspace.GitStatusPath != projA {
-		t.Fatalf("后台修改 projB 不得劫持激活会话的 GitStatusPath：got=%q want=%q", a.Workspace.GitStatusPath, projA)
+	if a.WorkspaceCacheEntryFor(projA).GitStatusGen != 7 {
+		t.Fatalf("后台修改 projB 不得扰动激活会话 projA 的 WorkspaceCache：gen=%d want=7", a.WorkspaceCacheEntryFor(projA).GitStatusGen)
 	}
 	if _, still := a.Composer.ExtFileExistCache[filepath.Join(canonB, "change.go")]; still {
 		t.Fatal("ExtFileExistCache 中属于 projB 的被改文件条目应精准清除")

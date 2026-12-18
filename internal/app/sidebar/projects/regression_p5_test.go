@@ -114,8 +114,6 @@ func TestP5WorkspaceBarPreservesAnchorOnComposerNotify(t *testing.T) {
 			HasCfg:    true,
 		},
 	}
-	a.Workspace.GitStatusPath = repoDir
-	a.Workspace.GitStatus = &gitutil.Status{IsRepo: true, Root: repoDir, Branch: "main"}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 

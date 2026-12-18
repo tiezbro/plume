@@ -41,7 +41,10 @@ func TestPopoverComposerAnchoringAndNoOverlap(t *testing.T) {
 	}
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, repo)
 	h.applyUntil("项目配置与 Git 状态就绪", func() bool {
-		return h.app.Workspace.ProjectCfgLoaded && h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo
+		cwd := h.app.CurrentSessionCWD()
+		_, cfgOK := h.app.ProjectCfgFor(cwd)
+		st, gitOK := h.app.GitStatusFor(cwd)
+		return cfgOK && gitOK && st.IsRepo
 	})
 
 	// 种子一条带用量统计的会话，让上下文圆环按钮出现。
@@ -62,9 +65,12 @@ func TestPopoverComposerAnchoringAndNoOverlap(t *testing.T) {
 	h.applyUntil("会话与项目配置加载完成", func() bool {
 		v := h.app.Views[s.ID]
 		eff, tightened, _ := sidebarproj.EffectivePermission(&h.app.App)
+		cwd := h.app.CurrentSessionCWD()
+		_, cfgOK := h.app.ProjectCfgFor(cwd)
+		st, gitOK := h.app.GitStatusFor(cwd)
 		return v != nil && !v.Loading && len(v.Messages) == 2 &&
-			h.app.Workspace.ProjectCfgLoaded && tightened && eff == "ask" &&
-			h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo
+			cfgOK && tightened && eff == "ask" &&
+			gitOK && st.IsRepo
 	})
 	h.settle()
 
@@ -546,7 +552,8 @@ func TestPopoverCloseDoesNotFocusComposer(t *testing.T) {
 	runTempGit(t, repo, "branch", "feature-focus")
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, repo)
 	h.applyUntil("项目与 Git 状态就绪", func() bool {
-		return h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo
+		st, ok := h.app.GitStatusFor(h.app.CurrentSessionCWD())
+		return ok && st.IsRepo
 	})
 
 	now := time.Now().UnixMilli()

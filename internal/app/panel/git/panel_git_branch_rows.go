@@ -400,9 +400,16 @@ func (a *view) triggerSilentGitFetch(st *TabState, root string) {
 					st.Status.Unpushed = &v
 				}
 				st.StatusRev++
-				if a.app.Workspace.GitStatus != nil && filepath.Clean(a.app.Workspace.GitStatus.Root) == cleanRoot {
-					cp := st.Status
-					a.app.Workspace.GitStatus = &cp
+				for _, entry := range a.app.Workspace.WorkspaceCache {
+					if entry != nil && entry.HasGit && filepath.Clean(entry.GitStatus.Root) == cleanRoot {
+						entry.GitStatus.Upstream = dist.Upstream
+						entry.GitStatus.Ahead = dist.Ahead
+						entry.GitStatus.Behind = dist.Behind
+						if entry.GitStatus.Unpushed != nil {
+							v := dist.Ahead
+							entry.GitStatus.Unpushed = &v
+						}
+					}
 				}
 				a.notifyPopoutWindows()
 			}

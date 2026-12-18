@@ -85,8 +85,6 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	h.app.Projects = []project.Project{proj}
 	h.app.Prefs.SelectedProjectID = proj.ID
 	h.app.CurrentID = ""
-	h.app.Workspace.GitStatusPath = repo
-	h.app.Workspace.GitStatus = &gitutil.Status{IsRepo: true, Root: repo, Branch: "main"}
 	entry := h.app.WorkspaceCacheEntryFor(repo)
 	entry.HasGit = true
 	entry.GitStatus = gitutil.Status{IsRepo: true, Root: repo, Branch: "main"}
@@ -234,8 +232,6 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	wtEntry := h.app.WorkspaceCacheEntryFor(wtCWD)
 	wtEntry.HasGit = true
 	wtEntry.GitStatus = gitutil.Status{IsRepo: true, Root: wtCWD, Branch: wtBranch}
-	h.app.Workspace.GitStatusPath = wtCWD
-	h.app.Workspace.GitStatus = &wtEntry.GitStatus
 	h.app.Signals.Notify()
 	h.app.sessions.PublishSessionOpened(wtSID)
 

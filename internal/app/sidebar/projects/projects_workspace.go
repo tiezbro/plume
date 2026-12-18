@@ -281,7 +281,8 @@ func (a *view) archiveProjectSessions(projectID string) {
 // onWorkspaceChanged 在切换会话、切换项目或改项目目录后触发：刷新 Git 状态、项目配置和打开的文件/Git 面板。
 func (a *view) onWorkspaceChanged() {
 	cwd := a.app.CurrentSessionCWD()
-	if cwd != a.app.Workspace.GitStatusPath {
+	prevCWD := a.app.MainWindow().EnvCard.ActiveCWD
+	if cwd != prevCWD {
 		a.app.Workspace.BranchMenuOpen = false
 		a.app.Workspace.BranchSwitching = false
 	}
@@ -297,7 +298,8 @@ func (a *view) onWorkspaceChanged() {
 		cp.Composer.BubbleMD.ClearImages()
 		cp.Composer.ThinkingMD.ClearImages()
 	}
-	a.refreshGitStatusFor(cwd, false)
+	// 切入新目录且无在途刷新时在后台静默更新快照（已有缓存仍保留首帧零闪烁展示）；同目录切会话直接复用缓存。
+	a.refreshGitStatusFor(cwd, cwd != prevCWD && !a.app.GitStatusBusyFor(cwd))
 	a.refreshProjectConfigFor(cwd)
 	if a.host.SyncOpenPanelsWorkspace != nil {
 		a.host.SyncOpenPanelsWorkspace(false)
@@ -306,104 +308,73 @@ func (a *view) onWorkspaceChanged() {
 }
 
 func (a *view) refreshGitStatusFor(cwd string, force bool) {
+	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
-		a.app.Workspace.GitStatusPath = ""
-		a.app.Workspace.GitStatus = nil
-		a.app.Workspace.GitStatusBusy = false
-		a.app.Workspace.GitStatusGen++
 		return
 	}
-	if !force && a.app.Workspace.GitStatusPath == cwd && (a.app.Workspace.GitStatus != nil || a.app.Workspace.GitStatusBusy) {
+	e := a.app.WorkspaceCacheEntryFor(cwd)
+	if e == nil {
 		return
 	}
-	samePath := a.app.Workspace.GitStatusPath == cwd
-	a.app.Workspace.GitStatusPath = cwd
-	if !samePath {
-		// 切回已查过的目录时先用最近一次快照顶上，后台静默刷新，避免分支与改动行数晚一帧弹出。
-		if cached, ok := a.app.Workspace.GitStatusCache[cwd]; ok {
-			cp := cached
-			a.app.Workspace.GitStatus = &cp
-		} else {
-			a.app.Workspace.GitStatus = nil
-		}
+	if !force && (e.HasGit || e.GitStatusBusy) {
+		return
 	}
-	a.app.Workspace.GitStatusBusy = true
-	a.app.Workspace.GitStatusGen++
-	gen := a.app.Workspace.GitStatusGen
-	update := a.app.RT.Dispatch
+	update := a.app.RT.DispatchFn()
+	if update == nil {
+		return
+	}
+	e.GitStatusBusy = true
+	e.GitStatusGen++
+	gen := e.GitStatusGen
 	go func() {
 		st, err := gitutil.Inspect(context.Background(), cwd)
 		update(func() {
-			if err == nil {
-				if a.app.Workspace.GitStatusCache == nil {
-					a.app.Workspace.GitStatusCache = map[string]gitutil.Status{}
-				}
-				a.app.Workspace.GitStatusCache[cwd] = st
-				if e := a.app.WorkspaceCacheEntryFor(cwd); e != nil {
-					e.GitStatus, e.HasGit = st, true
-				}
-			} else if st.ErrReason != "" {
-				if e := a.app.WorkspaceCacheEntryFor(cwd); e != nil {
-					e.GitStatus, e.HasGit = st, true
-				}
-			}
-			if a.app.Workspace.GitStatusGen != gen || a.app.Workspace.GitStatusPath != cwd {
-				return
-			}
-			a.app.Workspace.GitStatusBusy = false
-			if err != nil {
-				delete(a.app.Workspace.GitStatusCache, cwd)
-				if st.ErrReason != "" {
-					cp := st
-					a.app.Workspace.GitStatus = &cp
-				} else {
-					if e := a.app.WorkspaceCacheEntryFor(cwd); e != nil {
-						e.HasGit = false
-					}
-					a.app.Workspace.GitStatus = nil
+			if err != nil && st.ErrReason == "" {
+				if !a.app.InvalidateGitStatus(cwd, gen) {
+					return
 				}
 				a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 				return
 			}
-			cp := st
-			a.app.Workspace.GitStatus = &cp
+			if !a.app.CommitGitStatus(cwd, gen, st) {
+				return
+			}
 			a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 		})
 	}()
 }
 
 func (a *view) refreshProjectConfigFor(cwd string) {
+	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
-		a.app.Workspace.ProjectCfgCWD = ""
-		a.app.Workspace.ProjectCfgLoaded = false
-		a.app.Workspace.ProjectCfg = project.ProjectConfig{}
-		a.app.Workspace.ProjectCfgGen++
 		if a.host.SyncSessionModelAndEffortOnSwitch != nil {
 			a.host.SyncSessionModelAndEffortOnSwitch()
 		}
 		return
 	}
-	// 入口即标记目标目录并清加载标志，避免后台读盘完成前每帧重复派发刷新。
-	a.app.Workspace.ProjectCfgCWD = cwd
-	a.app.Workspace.ProjectCfgLoaded = false
+	e := a.app.WorkspaceCacheEntryFor(cwd)
+	if e == nil {
+		return
+	}
+	// 入口即置 CfgLoading 并递增代际号，避免后台读盘完成前每帧重复派发刷新。
+	e.CfgLoading = true
+	e.HasCfg = false
 	snap := a.app.GlobalProjectSnapshot()
 	snapSig := snap.Signature()
-	a.app.Workspace.ProjectCfgGen++
-	gen := a.app.Workspace.ProjectCfgGen
+	e.ProjectCfgGen++
+	gen := e.ProjectCfgGen
 	update := a.app.RT.DispatchFn()
 	applyCfg := func(cfg project.ProjectConfig) {
-		if a.app.Workspace.ProjectCfgGen != gen || a.app.Workspace.ProjectCfgCWD != cwd {
+		cur := a.app.WorkspaceCacheEntryFor(cwd)
+		if cur == nil || cur.ProjectCfgGen != gen {
 			return
 		}
-		a.app.Workspace.ProjectCfgLoaded = true
-		a.app.Workspace.ProjectCfg = cfg
-		if e := a.app.WorkspaceCacheEntryFor(cwd); e != nil {
-			e.ProjectCfg = cfg
-			e.HasCfg = true
-			e.CfgSnapSig = snapSig
-		}
+		cur.CfgLoading = false
+		cur.ProjectCfg = cfg
+		cur.HasCfg = true
+		cur.CfgSnapSig = snapSig
 		a.emitProjectConfigNoticeIfChanged(cwd, cfg)
-		if a.host.SyncSessionModelAndEffortOnSwitch != nil {
+		if cwd == a.app.CurrentSessionCWD() && a.host.SyncSessionModelAndEffortOnSwitch != nil {
 			a.host.SyncSessionModelAndEffortOnSwitch()
 		}
 	}

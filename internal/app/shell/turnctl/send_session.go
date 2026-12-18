@@ -137,7 +137,8 @@ func (t *Controller) MakeSyncOpenPanelsWithBarrier(
 		}
 		a := t.App
 		cwd := a.CurrentSessionCWD()
-		if cur := a.Workspace.BranchCache[cwd].Current; cwd != "" && cur != "" {
+		if br, ok := a.BranchesFor(cwd); ok && br.Current != "" {
+			cur := br.Current
 			if prev, seen := lastBranch[cwd]; seen && prev != cur {
 				if notifyBranchMutated != nil {
 					notifyBranchMutated(cwd)

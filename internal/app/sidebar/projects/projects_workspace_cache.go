@@ -21,178 +21,64 @@ func paneScopedKey(cp *state.ChatPane, name string) string {
 	return name
 }
 
-// gitStatusForCWD 优先从 WorkspaceCache[cwd] 读取指定目录的 Git 状态，不污染或依赖激活窗格的 a.GitStatus。
+// gitStatusForCWD 从 WorkspaceCache[cwd] 读取指定目录的 Git 状态快照。
 func (a *view) gitStatusForCWD(cwd string) *gitutil.Status {
-	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
-		return nil
-	}
-	if a.app.Workspace.WorkspaceCache != nil {
-		if e := a.app.Workspace.WorkspaceCache[cwd]; e != nil && e.HasGit {
-			st := e.GitStatus
-			return &st
-		}
-	}
-	if a.app.Workspace.GitStatusPath == cwd && a.app.Workspace.GitStatus != nil {
-		return a.app.Workspace.GitStatus
-	}
-	if a.app.Workspace.GitStatusCache != nil {
-		if cached, ok := a.app.Workspace.GitStatusCache[cwd]; ok {
-			st := cached
-			return &st
-		}
+	if st, ok := a.app.GitStatusFor(cwd); ok {
+		return &st
 	}
 	return nil
 }
 
 func (a *view) branchesForCWD(cwd string) (gitutil.BranchList, bool) {
-	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
-		return gitutil.BranchList{}, false
-	}
-	if a.app.Workspace.WorkspaceCache != nil {
-		if e := a.app.Workspace.WorkspaceCache[cwd]; e != nil && e.HasBranch {
-			return e.Branches, true
-		}
-	}
-	if a.app.Workspace.BranchCache != nil {
-		if list, ok := a.app.Workspace.BranchCache[cwd]; ok {
-			return list, true
-		}
-	}
-	return gitutil.BranchList{}, false
+	return a.app.BranchesFor(cwd)
 }
 
-// ensureWorkspaceGitStatusFor 懒加载目标目录 Git 状态：当前激活目录走主槽位，其余目录直写 WorkspaceCache[cwd] 防双屏互相覆写。
+// ensureWorkspaceGitStatusFor 懒加载目标目录 Git 状态，统一落入 WorkspaceCache[cwd]。
 func (a *view) ensureWorkspaceGitStatusFor(cwd string) {
-	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
-		return
-	}
-	if cwd == a.app.CurrentSessionCWD() {
-		if a.app.Workspace.GitStatusPath != cwd && !a.app.Workspace.GitStatusBusy {
-			a.refreshGitStatusFor(cwd, false)
-		}
-		return
-	}
-	e := a.app.WorkspaceCacheEntryFor(cwd)
-	if e == nil || e.HasGit || e.GitStatusLoading {
-		return
-	}
-	if a.app.Workspace.GitStatusCache != nil {
-		if cached, ok := a.app.Workspace.GitStatusCache[cwd]; ok {
-			e.GitStatus = cached
-			e.HasGit = true
-			return
-		}
-	}
-	rt := a.app.RT
-	if !rt.HasDispatch() {
-		return
-	}
-	e.GitStatusLoading = true
-	go func() {
-		st, err := gitutil.Inspect(context.Background(), cwd)
-		rt.Dispatch(func() {
-			if entry := a.app.WorkspaceCacheEntryFor(cwd); entry != nil {
-				entry.GitStatusLoading = false
-				if err == nil || st.ErrReason != "" {
-					entry.GitStatus = st
-					entry.HasGit = true
-				}
-			}
-			if err != nil && st.ErrReason == "" {
-				return
-			}
-			if err == nil {
-				if a.app.Workspace.GitStatusCache == nil {
-					a.app.Workspace.GitStatusCache = map[string]gitutil.Status{}
-				}
-				a.app.Workspace.GitStatusCache[cwd] = st
-			}
-			if a.app.Workspace.GitStatusPath == cwd {
-				cp := st
-				a.app.Workspace.GitStatus = &cp
-			}
-			a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
-		})
-	}()
+	a.refreshGitStatusFor(cwd, false)
 }
 
-// ensureWorkspaceConfigFor 懒加载目标目录项目配置：当前激活目录走主槽位，其余目录直写 WorkspaceCache[cwd] 防双屏互相覆写。
+// ensureWorkspaceConfigFor 懒加载目标目录项目配置，统一落入 WorkspaceCache[cwd]。
 func (a *view) ensureWorkspaceConfigFor(cwd string) {
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
 		return
 	}
-	if cwd == a.app.CurrentSessionCWD() {
-		if a.app.Workspace.ProjectCfgCWD != cwd {
-			a.refreshProjectConfigFor(cwd)
-		}
-		return
-	}
-	snap := a.app.GlobalProjectSnapshot()
-	snapSig := snap.Signature()
+	snapSig := a.app.GlobalProjectSnapshot().Signature()
 	e := a.app.WorkspaceCacheEntryFor(cwd)
-	if e != nil && ((e.HasCfg && e.CfgSnapSig == snapSig) || e.CfgLoading) {
+	if e != nil && (e.CfgLoading || (e.HasCfg && e.CfgSnapSig == snapSig)) {
 		return
 	}
-	rt := a.app.RT
-	if !rt.HasDispatch() {
-		cfg := project.LoadProjectConfigWithGlobal(cwd, snap)
-		if e != nil {
-			e.ProjectCfg = cfg
-			e.HasCfg = true
-			e.CfgSnapSig = snapSig
-		}
-		return
-	}
-	if e != nil {
-		e.CfgLoading = true
-	}
-	go func() {
-		cfg := project.LoadProjectConfigWithGlobal(cwd, snap)
-		rt.Dispatch(func() {
-			if entry := a.app.WorkspaceCacheEntryFor(cwd); entry != nil {
-				entry.CfgLoading = false
-				entry.ProjectCfg = cfg
-				entry.HasCfg = true
-				entry.CfgSnapSig = snapSig
-			}
-			if a.app.Workspace.ProjectCfgCWD == cwd {
-				a.app.Workspace.ProjectCfg = cfg
-				a.app.Workspace.ProjectCfgLoaded = true
-			}
-			a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
-		})
-	}()
+	a.refreshProjectConfigFor(cwd)
 }
 
 func (a *view) loadBranchesFor(cwd string) {
+	cwd = strings.TrimSpace(cwd)
 	if cwd == "" || a.app.RT == nil || !a.app.RT.HasDispatch() {
 		return
 	}
+	e := a.app.WorkspaceCacheEntryFor(cwd)
+	if e == nil {
+		return
+	}
 	a.app.Workspace.BranchLoadingCWD = cwd
-	a.app.Workspace.BranchLoadGen++
-	gen := a.app.Workspace.BranchLoadGen
+	e.BranchLoadGen++
+	gen := e.BranchLoadGen
 	update := a.app.RT.Dispatch
 	go func() {
 		list, err := gitutil.ListBranches(context.Background(), cwd)
 		update(func() {
-			if a.app.Workspace.BranchLoadGen != gen {
+			cur := a.app.WorkspaceCacheEntryFor(cwd)
+			if cur == nil || cur.BranchLoadGen != gen {
 				return
 			}
-			a.app.Workspace.BranchLoadingCWD = ""
+			if a.app.Workspace.BranchLoadingCWD == cwd {
+				a.app.Workspace.BranchLoadingCWD = ""
+			}
 			if err != nil {
 				return
 			}
-			if a.app.Workspace.BranchCache == nil {
-				a.app.Workspace.BranchCache = map[string]gitutil.BranchList{}
-			}
-			a.app.Workspace.BranchCache[cwd] = list
-			if e := a.app.WorkspaceCacheEntryFor(cwd); e != nil {
-				e.Branches, e.HasBranch = list, true
-			}
+			cur.Branches, cur.HasBranch = list, true
 			a.app.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
 			if len(a.app.SessionWindows) > 0 && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
@@ -280,11 +166,8 @@ func (a *view) effectiveProjectConfigFor(cwd string) project.ProjectConfig {
 		return e.ProjectCfg
 	}
 	cfg := project.LoadProjectConfigWithGlobal(cwd, snap)
-	if e := a.app.WorkspaceCacheEntryFor(cwd); e != nil {
+	if e := a.app.WorkspaceCacheEntryFor(cwd); e != nil && !e.CfgLoading {
 		e.ProjectCfg, e.HasCfg, e.CfgSnapSig = cfg, true, snapSig
-	}
-	if a.app.Workspace.ProjectCfgCWD == cwd {
-		a.app.Workspace.ProjectCfg, a.app.Workspace.ProjectCfgLoaded = cfg, true
 	}
 	return cfg
 }

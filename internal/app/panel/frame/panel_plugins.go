@@ -130,10 +130,8 @@ func (c *Controller) isChatWorkspaceWithoutGit(cwd string) bool {
 	if c == nil || cwd == "" || !c.app.IsChatWorkspacePath(cwd) {
 		return false
 	}
-	if c.app.Workspace.WorkspaceCache != nil {
-		if entry := c.app.Workspace.WorkspaceCache[cwd]; entry != nil && entry.GitStatus.IsRepo {
-			return false
-		}
+	if st, ok := c.app.GitStatusFor(cwd); ok && st.IsRepo {
+		return false
 	}
 	return true
 }

@@ -200,7 +200,10 @@ func TestProjectConfigTighteningAndPermissionModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, projDir)
-	h.applyUntil("项目配置已加载", func() bool { return h.app.Workspace.ProjectCfgLoaded })
+	h.applyUntil("项目配置已加载", func() bool {
+		_, ok := h.app.ProjectCfgFor(h.app.CurrentSessionCWD())
+		return ok
+	})
 	h.settle()
 
 	// 默认是 auto，被项目 .plume/config.json 收紧为 ask。
@@ -218,7 +221,10 @@ func TestProjectConfigTighteningAndPermissionModes(t *testing.T) {
 	if err := h.tester.Click("确认开启"); err != nil {
 		t.Fatal(err)
 	}
-	h.applyUntil("项目配置重新计算", func() bool { return h.app.Workspace.ProjectCfgLoaded })
+	h.applyUntil("项目配置重新计算", func() bool {
+		_, ok := h.app.ProjectCfgFor(h.app.CurrentSessionCWD())
+		return ok
+	})
 	h.settle()
 	if h.app.Prefs.ResolvedPermissionMode() != agent.PermissionFull {
 		t.Fatalf("确认后全局偏好应为 full，实际 %q", h.app.Prefs.ResolvedPermissionMode())
@@ -234,7 +240,10 @@ func TestProjectConfigTighteningAndPermissionModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	chattools.RequestPermissionModeChange(&h.app.App, &h.app.chat.tools, agent.PermissionAsk)
-	h.applyUntil("项目配置重载完成", func() bool { return h.app.Workspace.ProjectCfgLoaded && len(h.app.Workspace.ProjectCfg.Warnings) > 0 })
+	h.applyUntil("项目配置重载完成", func() bool {
+		cfg, ok := h.app.ProjectCfgFor(h.app.CurrentSessionCWD())
+		return ok && len(cfg.Warnings) > 0
+	})
 	eff, tightened, warns := sidebarproj.EffectivePermission(&h.app.App)
 	if eff != agent.PermissionAsk || tightened || len(warns) == 0 {
 		t.Fatalf("项目配置不得放宽权限并应保留告警：eff=%q tightened=%v warns=%v", eff, tightened, warns)
@@ -353,12 +362,13 @@ func TestGitPanelInspectDiffStageAndCommit(t *testing.T) {
 
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, repo)
 	h.applyUntil("工作区 Git 分支签加载完", func() bool {
-		return h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo && len(h.app.Workspace.GitStatus.Changes) == 2
+		st, ok := h.app.GitStatusFor(h.app.CurrentSessionCWD())
+		return ok && st.IsRepo && len(st.Changes) == 2
 	})
 	h.settle()
 
-	if h.app.Workspace.GitStatus.Branch != "main" {
-		t.Fatalf("工作区 Git 分支应为 main，实际=%q", h.app.Workspace.GitStatus.Branch)
+	if st, _ := h.app.GitStatusFor(h.app.CurrentSessionCWD()); st.Branch != "main" {
+		t.Fatalf("工作区 Git 分支应为 main，实际=%q", st.Branch)
 	}
 
 	// ⇧⌘R 打开 Git 面板，校验工具栏、改动列表与手风琴内联 editor.DiffView 加载。
@@ -701,12 +711,13 @@ func TestComposerWorkspaceTrayProjectBranchAndChanges(t *testing.T) {
 
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, repo)
 	h.applyUntil("Git 状态与改动行数加载完", func() bool {
-		return h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo && h.app.Workspace.GitStatus.Added == 5 && h.app.Workspace.GitStatus.Removed == 1
+		st, ok := h.app.GitStatusFor(h.app.CurrentSessionCWD())
+		return ok && st.IsRepo && st.Added == 5 && st.Removed == 1
 	})
 	h.settle()
 
-	if h.app.Workspace.GitStatus.Branch != "main" {
-		t.Fatalf("当前仓库分支应为 main，实际 %q", h.app.Workspace.GitStatus.Branch)
+	if st, _ := h.app.GitStatusFor(h.app.CurrentSessionCWD()); st.Branch != "main" {
+		t.Fatalf("当前仓库分支应为 main，实际 %q", st.Branch)
 	}
 	if r, ok := h.tester.Find("项目：" + filepath.Base(repo)); ok && r.Y > kit.MainToolbarHeight {
 		t.Fatalf("极简单层输入框选中项目后也不应渲染顶部项目签，rect=%+v", r)
@@ -729,11 +740,13 @@ func TestComposerWorkspaceTrayProjectBranchAndChanges(t *testing.T) {
 	cwd := h.app.CurrentSessionCWD()
 	sidebarproj.LoadBranchesFor(&h.app.App, &h.app.sidebar.projects, cwd)
 	h.applyUntil("分支列表加载完", func() bool {
-		return len(h.app.Workspace.BranchCache[cwd].Local) == 2
+		br, ok := h.app.BranchesFor(cwd)
+		return ok && len(br.Local) == 2
 	})
 	sidebarproj.SwitchGitBranch(&h.app.App, &h.app.sidebar.projects, cwd, "dev")
 	h.applyUntil("切到 dev 分支完成", func() bool {
-		return !h.app.Workspace.BranchSwitching && h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.Branch == "dev"
+		st, ok := h.app.GitStatusFor(cwd)
+		return !h.app.Workspace.BranchSwitching && ok && st.Branch == "dev"
 	})
 
 	// 清除当前项目选择应恢复无项目态。

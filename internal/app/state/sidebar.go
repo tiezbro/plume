@@ -4,6 +4,7 @@ package state
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -11,6 +12,7 @@ import (
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace/gitutil"
 	"plume/internal/core/workspace/project"
 )
 
@@ -497,4 +499,110 @@ func (a *App) TryFlushPendingDoneNotify(sessionID, title, body string) bool {
 	}
 	a.Host.NotifyDesktop(targetID, title, body)
 	return true
+}
+
+// WorkspaceCacheEntryFor 返回指定工作目录在 WorkspaceCache 中的唯一条目，不存在时按需初始化。
+func (a *App) WorkspaceCacheEntryFor(cwd string) *WorkspaceCacheEntry {
+	cwd = strings.TrimSpace(cwd)
+	if a == nil || cwd == "" {
+		return nil
+	}
+	if a.Workspace.WorkspaceCache == nil {
+		a.Workspace.WorkspaceCache = map[string]*WorkspaceCacheEntry{}
+	}
+	e, ok := a.Workspace.WorkspaceCache[cwd]
+	if !ok || e == nil {
+		e = &WorkspaceCacheEntry{}
+		a.Workspace.WorkspaceCache[cwd] = e
+	}
+	return e
+}
+
+// GitStatusFor 从唯一缓存读取指定目录当前有效的 Git 状态快照。
+func (a *App) GitStatusFor(cwd string) (gitutil.Status, bool) {
+	cwd = strings.TrimSpace(cwd)
+	if a == nil || cwd == "" || a.Workspace.WorkspaceCache == nil {
+		return gitutil.Status{}, false
+	}
+	if e := a.Workspace.WorkspaceCache[cwd]; e != nil && e.HasGit {
+		return e.GitStatus, true
+	}
+	return gitutil.Status{}, false
+}
+
+// GitStatusBusyFor 报告指定工作目录当前是否有在途的 Git 状态刷新。
+func (a *App) GitStatusBusyFor(cwd string) bool {
+	cwd = strings.TrimSpace(cwd)
+	if a == nil || cwd == "" || a.Workspace.WorkspaceCache == nil {
+		return false
+	}
+	e := a.Workspace.WorkspaceCache[cwd]
+	return e != nil && e.GitStatusBusy
+}
+
+// CommitGitStatus 按目录代际校验并提交最新 Git 状态；若 gen 已过期则拒绝覆盖缓存。
+func (a *App) CommitGitStatus(cwd string, gen int, st gitutil.Status) bool {
+	e := a.WorkspaceCacheEntryFor(cwd)
+	if e == nil {
+		return false
+	}
+	// 先校验代际再写入，防止同目录重叠并发刷新中较早返回的旧快照倒灌覆盖较新结果。
+	if e.GitStatusGen != gen {
+		return false
+	}
+	e.GitStatusBusy = false
+	e.GitStatus = st
+	e.HasGit = true
+	return true
+}
+
+// SetGitStatusSnapshot 写入来自 Git 面板等新鲜探测的快照，并递增代际号使更早的异步刷新自动失效。
+func (a *App) SetGitStatusSnapshot(cwd string, st gitutil.Status) {
+	e := a.WorkspaceCacheEntryFor(cwd)
+	if e == nil {
+		return
+	}
+	e.GitStatusGen++
+	e.GitStatusBusy = false
+	e.GitStatus = st
+	e.HasGit = true
+}
+
+// InvalidateGitStatus 在刷新报错且无错误原因时清空有效标记并归零 GitStatus，杜绝下游误读过期 IsRepo。
+func (a *App) InvalidateGitStatus(cwd string, gen int) bool {
+	e := a.WorkspaceCacheEntryFor(cwd)
+	if e == nil {
+		return false
+	}
+	if e.GitStatusGen != gen {
+		return false
+	}
+	e.GitStatusBusy = false
+	e.HasGit = false
+	e.GitStatus = gitutil.Status{}
+	return true
+}
+
+// BranchesFor 从唯一缓存读取指定目录最近加载的 Git 分支列表。
+func (a *App) BranchesFor(cwd string) (gitutil.BranchList, bool) {
+	cwd = strings.TrimSpace(cwd)
+	if a == nil || cwd == "" || a.Workspace.WorkspaceCache == nil {
+		return gitutil.BranchList{}, false
+	}
+	if e := a.Workspace.WorkspaceCache[cwd]; e != nil && e.HasBranch {
+		return e.Branches, true
+	}
+	return gitutil.BranchList{}, false
+}
+
+// ProjectCfgFor 从唯一缓存读取指定目录已加载的项目级安全配置。
+func (a *App) ProjectCfgFor(cwd string) (project.ProjectConfig, bool) {
+	cwd = strings.TrimSpace(cwd)
+	if a == nil || cwd == "" || a.Workspace.WorkspaceCache == nil {
+		return project.ProjectConfig{}, false
+	}
+	if e := a.Workspace.WorkspaceCache[cwd]; e != nil && e.HasCfg {
+		return e.ProjectCfg, true
+	}
+	return project.ProjectConfig{}, false
 }

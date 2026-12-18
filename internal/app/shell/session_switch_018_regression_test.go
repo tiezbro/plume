@@ -28,11 +28,8 @@ func setup018WideProjectHarness(t *testing.T) (*harness, string) {
 	h.setPanelOpen(false)
 	cwd := "/repo/plume-018"
 	h.app.Projects = []project.Project{{ID: "proj-018", Name: "Plume018", Path: cwd}}
-	h.app.Workspace.GitStatusPath = cwd
-	h.app.Workspace.GitStatus = &gitutil.Status{IsRepo: true, Branch: "main", Upstream: "origin/main"}
-	h.app.Workspace.GitStatusCache = map[string]gitutil.Status{
-		cwd: {IsRepo: true, Branch: "main", Upstream: "origin/main"},
-	}
+	h.app.SetGitStatusSnapshot(cwd, gitutil.Status{IsRepo: true, Branch: "main", Upstream: "origin/main"})
+	h.app.MainWindow().EnvCard.ActiveCWD = cwd
 	h.tester.Resize(1480, 880)
 	h.settle()
 	return h, cwd

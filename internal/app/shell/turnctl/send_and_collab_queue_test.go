@@ -216,9 +216,9 @@ func TestMakeSyncOpenPanelsWithBarrierDetectsBranchMutation(t *testing.T) {
 	cwd := t.TempDir()
 	a.Sessions = []session.Summary{{ID: "s-br", CWD: cwd}}
 	a.CurrentID = "s-br"
-	a.Workspace.BranchCache = map[string]gitutil.BranchList{
-		cwd: {Current: "main"},
-	}
+	e := a.WorkspaceCacheEntryFor(cwd)
+	e.HasBranch = true
+	e.Branches = gitutil.BranchList{Current: "main"}
 
 	var (
 		syncForces []bool
@@ -240,7 +240,7 @@ func TestMakeSyncOpenPanelsWithBarrierDetectsBranchMutation(t *testing.T) {
 		t.Fatalf("同分支重复同步不应触发变更：forces=%v mutated=%v", syncForces, mutated)
 	}
 	// 分支切换到 feature/x 触发一次变更回调。
-	a.Workspace.BranchCache[cwd] = gitutil.BranchList{
+	e.Branches = gitutil.BranchList{
 		Current: "feature/x",
 	}
 	syncFn(false)

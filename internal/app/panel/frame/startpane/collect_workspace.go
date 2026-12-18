@@ -177,14 +177,9 @@ func collectModifiedFilesSection(
 	}
 
 	var gitChanges []gitutil.FileChange
-	if cwd != "" {
-		if workspace.WorkspaceCache != nil {
-			if ent := workspace.WorkspaceCache[cwd]; ent != nil && ent.GitStatus.IsRepo {
-				gitChanges = ent.GitStatus.Changes
-			}
-		}
-		if len(gitChanges) == 0 && workspace.GitStatus != nil && workspace.GitStatus.IsRepo && workspace.GitStatusPath == cwd {
-			gitChanges = workspace.GitStatus.Changes
+	if cwd != "" && workspace.WorkspaceCache != nil {
+		if ent := workspace.WorkspaceCache[cwd]; ent != nil && ent.HasGit && ent.GitStatus.IsRepo {
+			gitChanges = ent.GitStatus.Changes
 		}
 	}
 	for _, ch := range gitChanges {

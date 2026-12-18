@@ -134,8 +134,8 @@ func (d *Desktop) LiveStatuses(ctx context.Context, sessionIDs []string) map[str
 			v := d.app.Views[sid]
 			info := capext.PeerLiveInfo{Running: v != nil && (v.Cancel != nil || v.Loading)}
 			cwd := strings.TrimSpace(d.app.SessionCWD(sid))
-			if ent := d.app.Workspace.WorkspaceCache[cwd]; ent != nil && ent.GitStatus.IsRepo {
-				info.WorktreeBranch = strings.TrimSpace(ent.GitStatus.Branch)
+			if st, ok := d.app.GitStatusFor(cwd); ok && st.IsRepo {
+				info.WorktreeBranch = strings.TrimSpace(st.Branch)
 			}
 			if info.Running || info.WorktreeBranch != "" {
 				out[sid] = info

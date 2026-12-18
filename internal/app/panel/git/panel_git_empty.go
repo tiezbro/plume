@@ -330,20 +330,8 @@ func (a *view) buildGitDeleteBranchConfirmDialog(tabID int, st *TabState) {
 }
 
 func (a *view) cachedGitStatusFor(cwd string) (*gitutil.Status, bool) {
-	if cwd == "" {
-		return nil, false
-	}
-	if a.app.Workspace.GitStatusPath == cwd && a.app.Workspace.GitStatus != nil {
-		cp := *a.app.Workspace.GitStatus
-		return &cp, true
-	}
-	if e := a.app.Workspace.WorkspaceCache[cwd]; e != nil && e.HasGit {
-		cp := e.GitStatus
-		return &cp, true
-	}
-	if st, ok := a.app.Workspace.GitStatusCache[cwd]; ok {
-		cp := st
-		return &cp, true
+	if st, ok := a.app.GitStatusFor(cwd); ok {
+		return &st, true
 	}
 	return nil, false
 }
@@ -387,7 +375,7 @@ func (a *view) populateEnvironmentGitHost(host *envview.Host, cwd string) {
 		return
 	}
 	st, checked := a.cachedGitStatusFor(cwd)
-	if !checked && !a.app.Workspace.GitStatusBusy && a.host.RefreshGitStatusFor != nil {
+	if !checked && !a.app.GitStatusBusyFor(cwd) && a.host.RefreshGitStatusFor != nil {
 		a.host.RefreshGitStatusFor(cwd, false)
 	}
 	if checked && st != nil {
@@ -398,13 +386,8 @@ func (a *view) populateEnvironmentGitHost(host *envview.Host, cwd string) {
 		}
 	}
 	readBranches := func() *gitutil.BranchList {
-		if list, ok := a.app.Workspace.BranchCache[cwd]; ok {
-			cp := list
-			return &cp
-		}
-		if e := a.app.Workspace.WorkspaceCache[cwd]; e != nil && e.HasBranch {
-			cp := e.Branches
-			return &cp
+		if list, ok := a.app.BranchesFor(cwd); ok {
+			return &list
 		}
 		return nil
 	}
@@ -414,7 +397,7 @@ func (a *view) populateEnvironmentGitHost(host *envview.Host, cwd string) {
 		return readBranches()
 	}
 	host.OnRefreshGit = func(dir string) {
-		if a.app.Workspace.GitStatusBusy && a.app.Workspace.GitStatusPath == dir {
+		if a.app.GitStatusBusyFor(dir) {
 			return
 		}
 		if a.host.RefreshGitStatusFor != nil {
@@ -448,8 +431,9 @@ func (a *view) initEnvGitRepo(cwd string) {
 	win.EnvCard.GitWork.Initializing = true
 	win.NotifyEnvCardChanged()
 	a.app.Signals.Notify(kit.DomainOverlays)
+	lifeCtx := a.appLifeCtx()
 	go func() {
-		err := gitutil.InitRepo(context.Background(), cwd)
+		err := gitutil.InitRepo(lifeCtx, cwd)
 		update(func() {
 			win.EnvCard.GitWork.Initializing = false
 			if err != nil {

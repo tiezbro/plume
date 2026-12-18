@@ -101,7 +101,10 @@ func TestConcurrentBackgroundTurnUsesTargetWorkspacePermission(t *testing.T) {
 
 	// 加载激活会话 A 的项目配置，使 Bus.EffectivePermission() 返回 (ask, tightened=true)。
 	sidebarproj.RefreshProjectConfigFor(&h.app.App, &h.app.sidebar.projects, projA)
-	h.applyUntil("加载项目 A 配置", func() bool { return h.app.Workspace.ProjectCfgLoaded && h.app.Workspace.ProjectCfgCWD == projA })
+	h.applyUntil("加载项目 A 配置", func() bool {
+		_, ok := h.app.ProjectCfgFor(projA)
+		return ok
+	})
 	if mode, tight, _ := sidebarproj.EffectivePermission(&h.app.App); mode != agent.PermissionAsk || !tight {
 		t.Fatalf("前置条件：激活会话 A 应为收紧态 ask，got mode=%q tight=%v", mode, tight)
 	}

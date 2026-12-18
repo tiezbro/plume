@@ -27,23 +27,27 @@ func TestRefreshProjectConfigForDedupesInFlightCWD(t *testing.T) {
 	dir := t.TempDir()
 
 	sidebarproj.RefreshProjectConfigFor(&h.app.App, &h.app.sidebar.projects, dir)
-	if h.app.Workspace.ProjectCfgCWD != dir {
-		t.Fatalf("入口应立即登记 projectCfgCWD=%q，实际 %q", dir, h.app.Workspace.ProjectCfgCWD)
+	entry := h.app.WorkspaceCacheEntryFor(dir)
+	if entry == nil || !entry.CfgLoading {
+		t.Fatalf("入口应立即标记目录 CfgLoading=true，实际 %+v", entry)
 	}
-	if h.app.Workspace.ProjectCfgLoaded {
-		t.Fatal("后台读盘完成前 projectCfgLoaded 应为 false")
+	if entry.HasCfg {
+		t.Fatal("后台读盘完成前 HasCfg 应为 false")
 	}
-	gen := h.app.Workspace.ProjectCfgGen
-	// 模拟连续多帧 UI 检查逻辑：因 projectCfgCWD 已等于 dir，不应再次触发刷新。
+	gen := entry.ProjectCfgGen
+	// 模拟连续多帧 UI 检查逻辑：因目录 CfgLoading=true，不应再次触发刷新。
 	for range 10 {
-		if dir != "" && h.app.Workspace.ProjectCfgCWD != dir {
+		if !entry.CfgLoading && !entry.HasCfg {
 			sidebarproj.RefreshProjectConfigFor(&h.app.App, &h.app.sidebar.projects, dir)
 		}
 	}
-	if h.app.Workspace.ProjectCfgGen != gen {
-		t.Fatalf("同一目录进行中不应重复派发刷新：gen=%d, want %d", h.app.Workspace.ProjectCfgGen, gen)
+	if entry.ProjectCfgGen != gen {
+		t.Fatalf("同一目录进行中不应重复派发刷新：gen=%d, want %d", entry.ProjectCfgGen, gen)
 	}
-	h.applyUntil("加载项目配置", func() bool { return h.app.Workspace.ProjectCfgLoaded })
+	h.applyUntil("加载项目配置", func() bool {
+		_, ok := h.app.ProjectCfgFor(dir)
+		return ok
+	})
 }
 
 func TestWorkspacePanelSnapshotIsolatesDraftPopouts(t *testing.T) {

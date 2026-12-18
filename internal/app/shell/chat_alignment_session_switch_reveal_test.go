@@ -198,8 +198,10 @@ func TestSwitchFromNewSessionNoFlicker(t *testing.T) {
 			t.Fatal(err)
 		}
 		sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, repo)
+		repoKey := h.app.CurrentSessionCWD()
 		h.applyUntil("加载 Git 状态", func() bool {
-			return h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo && len(h.app.Workspace.GitStatus.Changes) == 1
+			st, ok := h.app.GitStatusFor(repoKey)
+			return ok && st.IsRepo && len(st.Changes) == 1
 		})
 
 		now := time.Now().UnixMilli()
@@ -211,10 +213,12 @@ func TestSwitchFromNewSessionNoFlicker(t *testing.T) {
 		h.app.sessions.OpenSession(s.ID)
 		h.applyUntil("加载仓库会话", func() bool {
 			v := h.app.CurrentView()
-			return v != nil && !v.Loading && len(v.Messages) == 2 && h.app.Workspace.GitStatus != nil
+			_, ok := h.app.GitStatusFor(repoKey)
+			return v != nil && !v.Loading && len(v.Messages) == 2 && ok
 		})
 		h.settle()
-		branch := h.app.Workspace.GitStatus.Branch
+		st0, _ := h.app.GitStatusFor(repoKey)
+		branch := st0.Branch
 		if branch == "" {
 			branch = "HEAD"
 		}
@@ -223,20 +227,21 @@ func TestSwitchFromNewSessionNoFlicker(t *testing.T) {
 		h.app.sessions.OpenSession("")
 		sidebarproj.SelectWorkspaceProject(&h.app.App, &h.app.sidebar.projects, "")
 		h.tester.Frame()
-		if h.app.Workspace.GitStatus != nil {
-			t.Fatalf("新对话无工作目录时 gitStatus 应为空，实际 %+v", h.app.Workspace.GitStatus)
+		if st, ok := h.app.GitStatusFor(h.app.CurrentSessionCWD()); ok {
+			t.Fatalf("新对话无工作目录时 gitStatus 应为空，实际 %+v", st)
 		}
 
 		// 切回仓库会话：在后台 gitutil.Inspect 尚未回报前，首帧即应命中缓存立即显示分支与改动，不闪空。
 		h.app.sessions.OpenSession(s.ID)
 		h.tester.Frame()
-		if h.app.Workspace.GitStatus == nil || !h.app.Workspace.GitStatus.IsRepo || h.app.Workspace.GitStatus.Branch != branch || len(h.app.Workspace.GitStatus.Changes) != 1 {
-			t.Fatalf("切回已查过的仓库目录时应立即命中缓存 Git 状态（含分支 %q 与改动数 1），实际 %+v", branch, h.app.Workspace.GitStatus)
+		if st, ok := h.app.GitStatusFor(repoKey); !ok || !st.IsRepo || st.Branch != branch || len(st.Changes) != 1 {
+			t.Fatalf("切回已查过的仓库目录时应立即命中缓存 Git 状态（含分支 %q 与改动数 1），实际 ok=%v %+v", branch, ok, st)
 		}
 
 		// 后台静默刷新仍应正常完成。
 		h.applyUntil("后台刷新 Git 状态完成", func() bool {
-			return !h.app.Workspace.GitStatusBusy && h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo
+			st, ok := h.app.GitStatusFor(repoKey)
+			return !h.app.GitStatusBusyFor(repoKey) && ok && st.IsRepo
 		})
 	})
 

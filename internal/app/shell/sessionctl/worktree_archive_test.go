@@ -384,28 +384,28 @@ func TestOnWorktreeCWDChangedIgnoresInvalidTargetsAndScopesWorkspaceSwitch(t *te
 		SyncOpenPanelsWorkspace: func(bool) { workspaceSwitches++ },
 	}
 
-	// 1. 失效目标（空 ID、未知会话、已弃置视图、已归档会话）均不得改写 GitStatusPath 或触发工作区切换。
+	// 1. 失效目标（空 ID、未知会话、已弃置视图、已归档会话）均不得写入 WorkspaceCache 或触发工作区切换。
 	for _, invalidSID := range []string{"", "deleted-or-unknown", "disposed", "archived"} {
 		ctrl.OnWorktreeCWDChanged(invalidSID, "p1", "/tmp/should-ignore")
 	}
-	if app.Workspace.GitStatusPath != "" || app.Workspace.GitStatusGen != 0 || workspaceSwitches != 0 {
-		t.Fatalf("invalid targets must be ignored: path=%q gen=%d switches=%d",
-			app.Workspace.GitStatusPath, app.Workspace.GitStatusGen, workspaceSwitches)
+	if len(app.Workspace.WorkspaceCache) != 0 || workspaceSwitches != 0 {
+		t.Fatalf("invalid targets must be ignored: cache=%v switches=%d",
+			app.Workspace.WorkspaceCache, workspaceSwitches)
 	}
 
-	// 2. 有效但非当前会话：刷新 Git 状态，但不触发 sidebarproj.OnWorkspaceChanged。
+	// 2. 有效但非当前会话：仅刷新目标目录缓存，不触发 sidebarproj.OnWorkspaceChanged。
 	ctrl.OnWorktreeCWDChanged("bg", "p1", "/tmp/bg-wt")
-	if app.Workspace.GitStatusPath != "/tmp/bg-wt" || app.Workspace.GitStatusGen != 1 || workspaceSwitches != 0 {
-		t.Fatalf("non-current valid target should refresh git only: path=%q gen=%d switches=%d",
-			app.Workspace.GitStatusPath, app.Workspace.GitStatusGen, workspaceSwitches)
+	if e := app.Workspace.WorkspaceCache["/tmp/bg-wt"]; e == nil || e.GitStatusGen != 1 || workspaceSwitches != 0 {
+		t.Fatalf("non-current valid target should refresh git only: entry=%+v switches=%d",
+			e, workspaceSwitches)
 	}
 
 	// 3. 当前活动会话：先落库更新摘要 CWD，再通知 OnWorktreeCWDChanged 刷新 Git 状态并触发 sidebarproj.OnWorkspaceChanged。
 	app.Sessions[0].CWD = "/tmp/active-wt"
 	ctrl.OnWorktreeCWDChanged("active", "p1", "/tmp/active-wt")
-	if app.Workspace.GitStatusPath != "/tmp/active-wt" || workspaceSwitches != 1 {
-		t.Fatalf("current active target must trigger workspace switch: path=%q switches=%d",
-			app.Workspace.GitStatusPath, workspaceSwitches)
+	if e := app.Workspace.WorkspaceCache["/tmp/active-wt"]; e == nil || e.GitStatusGen < 1 || workspaceSwitches != 1 {
+		t.Fatalf("current active target must trigger workspace switch: entry=%+v switches=%d",
+			e, workspaceSwitches)
 	}
 }
 

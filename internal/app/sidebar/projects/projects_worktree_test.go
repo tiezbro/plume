@@ -33,8 +33,6 @@ func TestWorkspaceBarWorktreeToggleAndDelegation(t *testing.T) {
 				gitDir:    {HasGit: true, GitStatus: gitutil.Status{IsRepo: true, Root: gitDir, Branch: "main"}},
 				nonGitDir: {HasGit: true, GitStatus: gitutil.Status{IsRepo: false}},
 			},
-			GitStatusPath: gitDir,
-			GitStatus:     &gitutil.Status{IsRepo: true, Root: gitDir, Branch: "main"},
 		},
 	}
 	a.Prefs.SelectedProjectID = "p-git"
@@ -159,8 +157,6 @@ func TestWorkspaceBarWorktreeCoordinatorDirectAndDisabledPluginSafeguard(t *test
 			WorkspaceCache: map[string]*state.WorkspaceCacheEntry{
 				gitDir: {HasGit: true, GitStatus: gitutil.Status{IsRepo: true, Root: gitDir, Branch: "main"}},
 			},
-			GitStatusPath: gitDir,
-			GitStatus:     &gitutil.Status{IsRepo: true, Root: gitDir, Branch: "main"},
 		},
 	}
 	a.Prefs.SelectedProjectID = "p-git"
