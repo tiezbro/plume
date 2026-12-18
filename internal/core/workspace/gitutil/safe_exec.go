@@ -43,8 +43,7 @@ func runGitSafeLimited(ctx context.Context, dir string, maxStdout int64, args ..
 
 // runGitMutation 执行用户显式触发的写操作 Git 命令（暂存/提交/切分支等）。
 func runGitMutation(ctx context.Context, dir string, args ...string) (string, error) {
-	prefix := []string{"-c", "core.quotepath=false", "-c", "gc.auto=0"}
-	return runGitExec(ctx, dir, 0, false, prefix, args...)
+	return runGitExec(ctx, dir, 0, false, safeMutationConfigArgs, args...)
 }
 
 // runGitWorktreeMutation 以完整安全隔离配置执行 worktree 与临时分支写操作，

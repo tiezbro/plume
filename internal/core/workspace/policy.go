@@ -76,17 +76,6 @@ var dataDirSecretRelPattern = regexp.MustCompile(`(?i)^(?:settings\.json|credent
 
 var envExampleSuffixes = []string{".example", ".sample", ".template", ".dist", ".defaults"}
 
-var shellStartupFiles = map[string]bool{
-	".zshrc":        true,
-	".zprofile":     true,
-	".zshenv":       true,
-	".bashrc":       true,
-	".bash_profile": true,
-	".bash_login":   true,
-	".profile":      true,
-	".login":        true,
-}
-
 func isDotEnvSecretPath(slash string) bool {
 	if !secretEnvPattern.MatchString(slash) {
 		return false
@@ -156,28 +145,18 @@ func IsSensitiveWritePath(cwd, target string) bool {
 func IsPersistenceOrCredWritePath(target string) bool {
 	t := Canonical(target)
 	slash := filepath.ToSlash(t)
-	if isGitHooksPath(t) || sshDirSegmentPattern.MatchString(slash) || agentCLICredPattern.MatchString(slash) {
+	if isGitAdminWritePath(t) || sshDirSegmentPattern.MatchString(slash) || agentCLICredPattern.MatchString(slash) {
 		return true
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		homeCanon := Canonical(home)
-		homeProtectedDirs := []string{
-			filepath.Join(homeCanon, ".ssh"), filepath.Join(homeCanon, ".aws"),
-			filepath.Join(homeCanon, ".gnupg"), filepath.Join(homeCanon, ".kube"),
-			filepath.Join(homeCanon, ".config", "gh"), filepath.Join(homeCanon, ".config", "gcloud"),
-			filepath.Join(homeCanon, ".config", "fish"), filepath.Join(homeCanon, ".azure"),
-			filepath.Join(homeCanon, ".config", "autostart"),
-			filepath.Join(homeCanon, ".config", "systemd", "user"),
-			filepath.Join(homeCanon, "Library", "LaunchAgents"),
-			filepath.Join(homeCanon, ".gemini", "antigravity-cli"),
-		}
-		for _, dir := range homeProtectedDirs {
-			if WithinOrIs(dir, t) {
+		for _, sub := range hostProtectedPaths.HomeDirs {
+			if WithinOrIs(filepath.Join(homeCanon, sub), t) {
 				return true
 			}
 		}
 		if rel, ok := relWithinCaseAware(homeCanon, t); ok && !strings.ContainsRune(rel, filepath.Separator) {
-			if shellStartupFiles[strings.ToLower(rel)] {
+			if isHomeStartupFile(rel) {
 				return true
 			}
 		}
@@ -202,11 +181,6 @@ func IsPersistenceOrCredWritePath(target string) bool {
 		}
 	}
 	return false
-}
-
-func isGitHooksPath(canon string) bool {
-	slash := strings.ToLower(filepath.ToSlash(canon))
-	return strings.Contains(slash, "/.git/hooks/") || strings.HasSuffix(slash, "/.git/hooks")
 }
 
 // IsSensitiveWritePathForRoots 对多根工作区（含 ExtraRoots）执行主目录敏感区与系统目录写入拦截。

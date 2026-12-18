@@ -523,6 +523,8 @@ func TestSSHMetaReadAllowedWhilePrivateKeysAndWritesStayBlocked(t *testing.T) {
 		`Get-Content $env:USERPROFILE\.ssh\id_rsa`,
 		`Get-Content %USERPROFILE%\.ssh\id_ed25519`,
 		"echo 'Host evil' >> ~/.ssh/config",
+		`python3 -c 'import sys; open(sys.argv[1],"a").write("ProxyCommand x\n")' ` + filepath.Join(sshDir, "config"),
+		`node -e 'require("fs").appendFileSync(process.argv[1],"x")' ~/.ssh/config`,
 	}
 	for _, cmd := range blockedBash {
 		dec := EvaluateBash(scope, cmd, PermissionFull, false, true, "try bypass")

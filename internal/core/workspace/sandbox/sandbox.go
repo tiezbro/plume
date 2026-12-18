@@ -214,19 +214,21 @@ func SeatbeltProfile(policy Policy) string {
 			if strings.TrimSpace(policy.DataDir) != "" {
 				denyParts = append(denyParts, fmt.Sprintf("(subpath %s)", sbplString(workspace.Canonical(policy.DataDir))))
 			}
+			if strings.TrimSpace(policy.WorkspaceRoot) != "" {
+				wsCanon := workspace.Canonical(policy.WorkspaceRoot)
+				denyParts = append(denyParts,
+					fmt.Sprintf("(literal %s)", sbplString(filepath.Join(wsCanon, ".git", "config"))),
+					fmt.Sprintf("(literal %s)", sbplString(filepath.Join(wsCanon, ".git", "config.worktree"))),
+					fmt.Sprintf("(subpath %s)", sbplString(filepath.Join(wsCanon, ".git", "hooks"))),
+				)
+			}
 			if home, err := os.UserHomeDir(); err == nil && home != "" {
 				hc := workspace.Canonical(home)
-				for _, sub := range []string{
-					".ssh", ".aws", ".gnupg",
-					filepath.Join(".config", "fish"),
-					filepath.Join(".config", "git"),
-					filepath.Join("Library", "LaunchAgents"),
-				} {
+				protected := workspace.HostProtectedPaths()
+				for _, sub := range protected.SandboxDenyHomeDirs() {
 					denyParts = append(denyParts, fmt.Sprintf("(subpath %s)", sbplString(filepath.Join(hc, sub))))
 				}
-				for _, file := range []string{
-					".gitconfig", ".zshrc", ".bashrc", ".bash_profile", ".zprofile", ".zshenv", ".profile",
-				} {
+				for _, file := range protected.SandboxDenyHomeFiles() {
 					denyParts = append(denyParts, fmt.Sprintf("(literal %s)", sbplString(filepath.Join(hc, file))))
 				}
 			}

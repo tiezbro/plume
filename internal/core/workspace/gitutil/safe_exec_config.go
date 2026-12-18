@@ -54,6 +54,18 @@ var (
 		"-c", "ssh.variant=ssh",
 	)
 
+	// safeMutationConfigArgs 用于用户主动触发的本地 Git 写操作：禁用后台监视器、隐式 SSH/代理、分页器与 ext 协议，
+	// 同时保留用户合法的本地 hooks 与 Git LFS（Agent 写入 .git/config 与 .git/hooks 已由写策略强拦）。
+	safeMutationConfigArgs = []string{
+		"-c", "core.quotepath=false",
+		"-c", "gc.auto=0",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.sshCommand=",
+		"-c", "core.gitProxy=",
+		"-c", "core.pager=cat",
+		"-c", "protocol.ext.allow=never",
+	}
+
 	// dangerousExecEnvKeys 为高危可执行/配置注入环境变量，在所有受控 Git 远程与隔离命令中强制剥离（保留 SSH_AUTH_SOCK 等）。
 	dangerousExecEnvKeys = map[string]struct{}{
 		"GIT_SSH":               {},

@@ -369,21 +369,22 @@ func ensureDirWriteDeny(target string, sid *windows.SID, inherit uint32) {
 
 func denyProtectedSubdirsForSID(wsRoot, dataDir string, scratchDirs []string, wsSID *windows.SID) {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		dirTargets := []string{
-			".ssh", ".aws", ".gnupg",
-			filepath.Join(".config", "git"),
+		protected := workspace.HostProtectedPaths()
+		dirTargets := append(protected.SandboxDenyHomeDirs(),
 			filepath.Join("Documents", "PowerShell"),
 			filepath.Join("Documents", "WindowsPowerShell"),
-		}
+		)
 		for _, sub := range dirTargets {
 			p := filepath.Join(home, sub)
 			if workspace.WithinOrIs(wsRoot, p) {
 				denyPathOrNearestParent(wsRoot, p, wsSID, winContainerObjectInh)
 			}
 		}
-		gitCfg := filepath.Join(home, ".gitconfig")
-		if workspace.WithinOrIs(wsRoot, gitCfg) {
-			denyPathOrNearestParent(wsRoot, gitCfg, wsSID, windows.NO_INHERITANCE)
+		for _, file := range protected.SandboxDenyHomeFiles() {
+			p := filepath.Join(home, file)
+			if workspace.WithinOrIs(wsRoot, p) {
+				denyPathOrNearestParent(wsRoot, p, wsSID, windows.NO_INHERITANCE)
+			}
 		}
 	}
 	if strings.TrimSpace(dataDir) == "" || !workspace.WithinOrIs(wsRoot, dataDir) {

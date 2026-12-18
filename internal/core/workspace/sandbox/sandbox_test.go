@@ -45,6 +45,29 @@ func TestSeatbeltProfileGeneration(t *testing.T) {
 	if idxAllow < 0 || idxDenyData < idxAllow || idxAllowScratch < idxDenyData {
 		t.Fatalf("SBPL 规则顺序应为 allow roots -> deny DataDir/.ssh -> allow scratch：%s", wwProtected)
 	}
+
+	// 验证 Seatbelt 同步覆盖统一宿主敏感凭据清单与工作区 .git/config。
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		hc := workspace.Canonical(home)
+		for _, mustDeny := range []string{
+			filepath.Join(hc, ".codex", "auth.json"),
+			filepath.Join(hc, ".claude", ".credentials.json"),
+			filepath.Join(hc, ".kube"),
+			filepath.Join(hc, ".docker", "config.json"),
+			filepath.Join(hc, ".git-credentials"),
+			filepath.Join(hc, ".npmrc"),
+			filepath.Join(hc, ".netrc"),
+			filepath.Join(hc, ".config", "gh"),
+			filepath.Join(hc, ".config", "gcloud"),
+			filepath.Join(hc, ".azure"),
+			filepath.Join(workspace.Canonical(ws), ".git", "config"),
+			filepath.Join(workspace.Canonical(ws), ".git", "hooks"),
+		} {
+			if !strings.Contains(wwProtected, mustDeny) {
+				t.Errorf("SeatbeltProfile 缺少对敏感路径 %q 的写入拦截：%s", mustDeny, wwProtected)
+			}
+		}
+	}
 }
 
 func TestWindowsEnvCaseInsensitiveDedup(t *testing.T) {

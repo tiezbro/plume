@@ -134,8 +134,8 @@ func assessSecretsAndDataDir(cmd string, scope workspace.Scope, perm PermissionM
 			if isFullAccessWorkspaceEnvToken(scope, perm, expanded, abs) {
 				continue
 			}
-			// 完全访问/帮我批准下允许只读读取 .ssh 非私钥元数据（config/known_hosts/*.pub）；任何写 .ssh 仍由 isMustAskWriteTarget 强拦。
-			if isAllowedSSHMetaReadToken(scope, perm, expanded, abs) {
+			// 因为解释器脚本可隐藏文件写入绕过静态写目标识别，所以仅对明确只读命令放行 .ssh 非私钥元数据。
+			if IsReadOnlyCommand(cmd) && isAllowedSSHMetaReadToken(scope, perm, expanded, abs) {
 				continue
 			}
 			return CommandRisk{
