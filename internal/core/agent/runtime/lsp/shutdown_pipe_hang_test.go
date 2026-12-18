@@ -1,10 +1,12 @@
+//go:build unix
+
+// shutdown_pipe_hang_test.go 验证脱离进程组的 Unix 孙进程持有 stdout/stderr 管道时 LSP 关停仍在预算内返回。
 package lsp
 
 import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -13,9 +15,6 @@ import (
 )
 
 func TestShutdownBoundedWhenDetachedGrandchildHoldsPipes(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("setsid grandchild pipe inheritance test is unix-specific")
-	}
 	ws := setupTSFixture(t)
 	cases := []struct {
 		name  string
@@ -88,5 +87,52 @@ func TestShutdownBoundedWhenDetachedGrandchildHoldsPipes(t *testing.T) {
 				t.Fatalf("CloseAll hung >3s while detached grandchild held pipe (%s)", tc.name)
 			}
 		})
+	}
+}
+
+func TestShutdownWithExpiredContextStillReapsProcess(t *testing.T) {
+	ws := setupTSFixture(t)
+	exited := make(chan struct{}, 1)
+	spec := ServerSpec{
+		Name:     "mock-expired-ctx",
+		Language: LangTypeScript,
+		Command:  "/bin/sh",
+		Args:     []string{"-c", "sleep 30"},
+	}
+	client, err := startClient(
+		context.Background(),
+		ws,
+		spec,
+		time.Now,
+		120*time.Millisecond,
+		300*time.Millisecond,
+		nil,
+		func(*Client) {
+			select {
+			case exited <- struct{}{}:
+			default:
+			}
+		},
+	)
+	if err != nil {
+		t.Fatalf("startClient failed: %v", err)
+	}
+
+	expiredCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := client.Shutdown(expiredCtx); err != nil {
+		t.Fatalf("Shutdown returned error: %v", err)
+	}
+
+	// Shutdown 返回后必须已完成 waitProcess 进程回收与 onExit，而非因外层 ctx 已取消 0ms 逃逸。
+	select {
+	case <-client.doneCh:
+	default:
+		t.Fatal("Shutdown returned before waitProcess closed doneCh on expired context")
+	}
+	select {
+	case <-exited:
+	default:
+		t.Fatal("Shutdown returned before onExit callback completed on expired context")
 	}
 }

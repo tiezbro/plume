@@ -411,7 +411,8 @@ func (c *Client) Shutdown(ctx context.Context) error {
 				}
 				c.procCancel()
 				c.closeReadPipes()
-				waitDoneBounded(c.waitDone, ctx, lspKillWaitCap)
+				// 强杀并关闭父端管道后，即使外层 ctx 已超时也必须给予独立有界回收宽限等待 cmd.Wait 收束，避免 0ms 逃逸。
+				waitDoneBounded(c.waitDone, nil, lspKillWaitCap)
 			}
 
 			timer := time.NewTimer(grace)
@@ -438,7 +439,8 @@ func (c *Client) Shutdown(ctx context.Context) error {
 				}
 			}
 		}
-		waitDoneBounded(c.doneCh, ctx, lspKillWaitCap)
+		// 无论正常退出还是强杀收尾，均使用独立短回收宽限等待 waitProcess 关闭 doneCh 与完成 onExit。
+		waitDoneBounded(c.doneCh, nil, lspKillWaitCap)
 	})
 	return finalErr
 }
