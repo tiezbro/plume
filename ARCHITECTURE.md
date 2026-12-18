@@ -32,7 +32,7 @@ Plume 现已全面切换为基于 Go 与 [MyGo](https://github.com/egoist/mygo) 
 | `internal/app/desktop/` | L3 桌面宿主 | 10 | `annotate`、`bridge/{.,web}`、`media`、`onboarding`、`overlays/{.,environment}`、`stage`（内建双会话分屏舞台与顶行渲染）、`updater`、`windows`（独立会话副窗与纯身份化 `PanelPopoutWindow`，仅持 `WindowID`、`PanelTabRef` 与 OS 窗口句柄，经窄回调与 `frame.Controller` 协同 `Detach`/`Dock`/`MountSeq` 跨窗移交） |
 | `internal/app/sidebar/` | L3 侧栏与市场 | 6 | `sessions` → `projects` → `rail/{.,meters}` + `extensions/{.,market}` |
 | `internal/app/chat/` | L3 对话引擎 | 8 | 无环 DAG：`filelink`、`modelmenu` → `markdown` → `tools` → `running` → `composer` → `transcript/{.,cards}` |
-| `internal/app/shell/` | L3 应用主壳 | 15 | 唯一全仓组合根与宿主分层：`shell` 根包收敛为 12 个生产文件（仅保留启动/退出、构造/注入、主窗组合、`wire_builtin_views.go` 唯一 27 项内置原生视图静态注册与全局 LIFO 生命周期）；`pluginops/` 容器目录（无 Go 文件）下设 5 个零互引、零互斥锁的插件宿主叶子包（`capabilities` 纯后端/桌面/Steward 与单次提交 `Bind`、`actions` 动作路由/命令提及缓存/PR/图库/用量导出、`collab` 角色策略/父子协作/任务投影/`Scheduled` 定时调度、`ssh` 租约与复用 `pluginui.Manager` 的终端挂载、`web` `deskweb.Service`/单顶栏浏览器控制器/预览/元素检视轮询）；`appearancehost`（外观与壁纸缓存）；`pluginui/{.,nativeslots}`（静态 `(PluginID, Slot, SlotID)` 绑定与 `ValidateBuiltinViewBindings` 双向核验、统一 `MountSeq`/`InstanceGeneration` 挂载表、宿主单次手势登记表、不可变槽位快照、受管终端 PTY 读泵与外置隔离 HTML WebView 宿主，私有 `RWMutex` 锁外调 WebView/RPC）；`screenhost`（跨线程有状态原生采屏与热键服务）；`sessionctl`（会话导航/草稿/归档恢复/删除收尾/工作树异步）；`turnctl`（消息受理/队列/轮次/编辑器直调与 Diff 评论统一投递）；`turnhost/{.,marketops,sessionops}`（Agent 运行环境/工作目录准备与写库/媒体解析/只读面板快照） |
+| `internal/app/shell/` | L3 应用主壳 | 15 | 唯一全仓组合根与宿主分层：`shell` 根包收敛为 14 个生产文件（仅保留启动/退出、构造/分域装配、主窗组合、`wire_builtin_views.go` 唯一 27 项内置原生视图静态注册与全局 LIFO 生命周期）；`pluginops/` 容器目录（无 Go 文件）下设 5 个零互引、零互斥锁的插件宿主叶子包（`capabilities` 纯后端/桌面/Steward 与单次提交 `Bind`、`actions` 动作路由/命令提及缓存/PR/图库/用量导出、`collab` 角色策略/父子协作/任务投影/`Scheduled` 定时调度、`ssh` 租约与复用 `pluginui.Manager` 的终端挂载、`web` `deskweb.Service`/单顶栏浏览器控制器/预览/元素检视轮询）；`appearancehost`（外观与壁纸缓存）；`pluginui/{.,nativeslots}`（静态 `(PluginID, Slot, SlotID)` 绑定与 `ValidateBuiltinViewBindings` 双向核验、统一 `MountSeq`/`InstanceGeneration` 挂载表、宿主单次手势登记表、不可变槽位快照、受管终端 PTY 读泵与外置隔离 HTML WebView 宿主，私有 `RWMutex` 锁外调 WebView/RPC）；`screenhost`（跨线程有状态原生采屏与热键服务）；`sessionctl`（会话导航/草稿/归档恢复/删除收尾/工作树异步）；`turnctl`（消息受理/队列/轮次/编辑器直调与 Diff 评论统一投递）；`turnhost/{.,marketops,sessionops}`（Agent 运行环境/工作目录准备与写库/媒体解析/只读面板快照） |
 | `scripts/ci/`、`.github/workflows/` | 工程治理 | — | 并发静态红线（含 Darwin/Linux/Windows 三端并发采集与 Tier A/B 两级默认拒绝依赖门禁 `check-imports.sh`、内置原生视图清旧与直接导入隔离门禁 `check_builtin_views.py`、以及共用 `lib/run_ast_checker.sh` 构建的 `check-code-readability.sh` R1–R5、`check-ui-composition.sh` U1–U7 与 `check-backend-contracts.sh` B1–B7 零豁免 AST 门禁）、`shell` 多进程分片、`race-changed.sh` 定向竞态与仓库外 SDK 反例 |
 
 ## 严格单向无环依赖边界（由 `scripts/ci/check-imports.sh` 机械强制）
@@ -40,7 +40,7 @@ Plume 现已全面切换为基于 Go 与 [MyGo](https://github.com/egoist/mygo) 
 ```text
 L3 入口与主壳装配：
 plume (main.go + automation_e2e.go)
-  └──→ internal/app/shell (唯一组合根，12 生产文件，严禁直引 plugin/host 或 pkg/pluginsdk)
+  └──→ internal/app/shell (唯一组合根，14 生产文件，严禁直引 plugin/host 或 pkg/pluginsdk)
         ├──→ internal/app/shell/pluginops/{capabilities,actions,collab,ssh,web}
         │         (5 个零互引、零互斥锁宿主叶子，容器目录无 Go 文件；17 条同域 DAG 边单向指向 pluginui/sessionctl/turnctl/turnhost{,/sessionops}，严禁反向引用根包)
         ├──→ internal/app/shell/{appearancehost,pluginui/{.,nativeslots},screenhost,sessionctl,turnctl,turnhost/{.,marketops,sessionops}}

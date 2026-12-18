@@ -2207,6 +2207,63 @@ func (v *view) badIndirectFromGoroutine() {
             "internal/app/chat/composer/bad_view_indirect_method.go:7:",
             False,
         ),
+        (
+            "R4y-goroutine-newview-call-state-app",
+            "internal/app/chat/composer/bad_newview_call.go",
+            """package composer
+import "plume/internal/app/state"
+type view struct {
+	app *state.App
+}
+func newView(a *state.App) *view {
+	return &view{app: a}
+}
+func BadEntryFromNewView(a *state.App) {
+	v := newView(a)
+	go func() {
+		v.app.SavePreferences()
+	}()
+}
+""",
+            "调用主线程方法 .SavePreferences()",
+            "internal/app/chat/composer/bad_newview_call.go:12:",
+            False,
+        ),
+        (
+            "R4z-goroutine-composite-lit-view-method",
+            "internal/app/chat/composer/bad_complit_view_method.go",
+            """package composer
+import "plume/internal/app/state"
+type view struct {
+	app *state.App
+}
+func (v *view) helper() {
+	v.app.SavePreferences()
+}
+func BadEntryFromCompLit(a *state.App) {
+	v := &view{app: a}
+	go v.helper()
+}
+""",
+            "调用主线程方法 .SavePreferences()",
+            "internal/app/chat/composer/bad_complit_view_method.go:7:",
+            False,
+        ),
+        (
+            "R4aa-goroutine-stage-controller-direct",
+            "internal/app/shell/bad_stage_ctrl.go",
+            """package shell
+import "plume/internal/app/desktop/stage"
+func badStageInGoroutine(c *stage.Controller) {
+	go func() {
+		c.SyncFocus()
+	}()
+}
+""",
+            "调用主线程 UI 状态方法 .SyncFocus()",
+            "internal/app/shell/bad_stage_ctrl.go:5:",
+            False,
+        ),
         # Rule 5: state.App 非 app.go 匿名嵌入、总线回流与 CurrentID 单写入口
         (
             "R5a-state-app-anonymous-embed-any-file",

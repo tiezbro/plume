@@ -38,6 +38,7 @@ Plume 采用纯契约内置插件与外部插件同构 v2（Node/Go 双轨、双
 ### 4. 分层依赖边界
 
 - 独立契约子模块 `pkg/`（`pluginapi`、`uischema`、`pluginsdk/{.,plugintest}`、`internal/*`）必须保持纯 Go 标准库、零第三方、零 cgo、无 `replace`/`tool`。
+- **单插件私有交互走插件私有 `ui.rpc`，公共契约严格守住跨 `≥ 2` 插件准入门槛**：仅单一插件使用的探测、配置预填或私有表单动作（如 `plume.ssh` 的 `ssh.test_host`、`ssh.ui_prefs`）统一通过该插件自带的 `ui.rpc` 承接，严禁在 `pkg/pluginapi`、`pkg/uischema` 或通用动作字段（如 `DraftText`）里为单插件塞入私有字段或 JSON 偷渡；新增公共能力或协议字段须先证明跨 `≥ 2` 个不同插件的通用复用价值。
 - `internal/plugin/host/**` 严禁引用 `mygo/ui`、`internal/core/agent`、`internal/core/session`、`internal/app/**` 或 `pkg/pluginsdk`。
 - `internal/app/**` 与根包严禁直引 `internal/plugin/host`、`pkg/pluginsdk` 或 `internal/plugin/cli`，外部插件统一经 `internal/plugin/runtime` 装配；桌面普通与 `-tags=e2e` 构建在三端均严禁直接或传递引入 `github.com/evanw/esbuild`。
 - `internal/app/state/extensions/views/**`（13 个内置原生视图叶子包，目录根不建 Go 包）仅允许直接导入 MyGo、`internal/ui/**`、`internal/infra/locales`、`pkg/pluginapi` 及纯计算标准库，严禁直接导入 `internal/core/**`、`internal/infra/{storage,netguard,platform}/**`、`internal/app/state`（根包或其他子包）、五大业务域、`internal/app/shell`、`internal/plugin/**`、`pkg/pluginsdk`、`pkg/uischema` 或 IO 标准库（`os`/`net`/`os/exec`/`syscall` 等），严禁叶子包横向互引或新增 `sync.Mutex`/`sync.RWMutex`，由 `scripts/ci/check_builtin_views.py` 机械强制。

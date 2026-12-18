@@ -157,6 +157,7 @@ var knownUISubstatePtrTypes = map[string]bool{
 	"WindowScope":               true,
 	"PaneScope":                 true,
 	"panel/frame.Controller":    true,
+	"desktop/stage.Controller":  true,
 }
 
 // valKind 描述变量或表达式在线程所有权与调度分析中的语义类别。
@@ -781,6 +782,8 @@ func (c *checker) resolveStateTypeName(pf *parsedFile, expr ast.Expr) (pkgCatego
 			return "pane", x.Sel.Name, isPtr
 		case impPath == "plume/internal/app/panel/frame" || isImportPathMatch(impPath, "internal/app/panel/frame"):
 			return "panelframe", x.Sel.Name, isPtr
+		case impPath == "plume/internal/app/desktop/stage" || isImportPathMatch(impPath, "internal/app/desktop/stage"):
+			return "desktopstage", x.Sel.Name, isPtr
 		case impPath == "github.com/egoist/mygo":
 			return "mygo", x.Sel.Name, isPtr
 		case impPath == "github.com/egoist/mygo/ui":
@@ -798,6 +801,8 @@ func (c *checker) resolveStateTypeName(pf *parsedFile, expr ast.Expr) (pkgCatego
 			return "pane", x.Name, isPtr
 		case pf.pkgDir == "internal/app/panel/frame" || pf.hasDotImport("internal/app/panel/frame"):
 			return "panelframe", x.Name, isPtr
+		case pf.pkgDir == "internal/app/desktop/stage" || pf.hasDotImport("internal/app/desktop/stage"):
+			return "desktopstage", x.Name, isPtr
 		case pf.hasDotImport("github.com/egoist/mygo/ui"):
 			return "mygoui", x.Name, isPtr
 		case pf.hasDotImport("sync"):
@@ -829,6 +834,10 @@ func (c *checker) isUIPtrTypeExpr(pf *parsedFile, expr ast.Expr) (string, bool) 
 		if knownUISubstatePtrTypes["panel/frame."+name] {
 			return "*frame." + name, true
 		}
+	case "desktopstage":
+		if knownUISubstatePtrTypes["desktop/stage."+name] {
+			return "*stage." + name, true
+		}
 	}
 	// 同包内指向嵌入 state.App 或受控 UI 子状态指针的结构体指针（如 *view / *app）同样是 UI 指针
 	pf2, inner := c.resolveTypeAlias(pf, expr, nil)
@@ -855,6 +864,10 @@ func (c *checker) isTopLevelHostPtr(pf *parsedFile, expr ast.Expr) (string, bool
 	case "panelframe":
 		if knownUISubstatePtrTypes["panel/frame."+name] {
 			return "*frame." + name, true
+		}
+	case "desktopstage":
+		if knownUISubstatePtrTypes["desktop/stage."+name] {
+			return "*stage." + name, true
 		}
 	case "stateplugins":
 		if name == "Registry" {
@@ -923,6 +936,13 @@ func (c *checker) classifyTypeExpr(pf *parsedFile, expr ast.Expr) (valKind, stri
 		if isPtr && knownUISubstatePtrTypes["panel/frame."+name] {
 			// 同包内保留结构体名，使 c.rt 等已知并发通道字段仍可经 structInfo 精确识别。
 			if pf.pkgDir == "internal/app/panel/frame" {
+				return kindUISubstatePtr, name
+			}
+			return kindUISubstatePtr, ""
+		}
+	case "desktopstage":
+		if isPtr && knownUISubstatePtrTypes["desktop/stage."+name] {
+			if pf.pkgDir == "internal/app/desktop/stage" {
 				return kindUISubstatePtr, name
 			}
 			return kindUISubstatePtr, ""
@@ -4634,10 +4654,22 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 		}
 		return kindUnknown, ""
 
+	case *ast.CompositeLit:
+		// 局部值结构体本身不是共享 UI 指针，但需保留结构体名以追踪其内部持有的 *state.App 等字段与方法调用。
+		if x.Type != nil {
+			_, sname := c.classifyTypeExpr(pf, x.Type)
+			return kindUnknown, sname
+		}
+		return kindUnknown, ""
+
 	case *ast.UnaryExpr:
 		if x.Op == token.AND {
-			if _, ok := stripParens(x.X).(*ast.CompositeLit); ok {
-				// 函数内新构造的局部复合字面量指针，不是共享 UI 指针
+			if cl, ok := stripParens(x.X).(*ast.CompositeLit); ok {
+				// 函数内新构造的局部复合字面量指针本身不是共享 UI 指针，但仍需保留结构体名以追踪 v.app 与方法调用。
+				if cl.Type != nil {
+					_, sname := c.classifyTypeExpr(pf, cl.Type)
+					return kindUnknown, sname
+				}
 				return kindUnknown, ""
 			}
 			if c.exprRootsInAppMainField(pf, sc, x.X) {
@@ -4667,7 +4699,8 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 			if sel.Sel.Name == "NewController" {
 				if pkgIdent, ok := stripParens(sel.X).(*ast.Ident); ok {
 					impPath := pf.resolvePkgPath(pkgIdent.Name)
-					if impPath == "plume/internal/app/panel/frame" || isImportPathMatch(impPath, "internal/app/panel/frame") {
+					if impPath == "plume/internal/app/panel/frame" || isImportPathMatch(impPath, "internal/app/panel/frame") ||
+						impPath == "plume/internal/app/desktop/stage" || isImportPathMatch(impPath, "internal/app/desktop/stage") {
 						return kindUISubstatePtr, ""
 					}
 				}
@@ -4700,6 +4733,27 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 					return kindUISubstatePtr, ""
 				}
 			}
+		}
+		// 推导同包或 internal/app 跨包单返回值函数（如 newView(a, h)）的返回类型与结构体名，消除入口拆包盲区。
+		fi := c.resolvePkgFuncCall(pf, sc, x)
+		if fi == nil {
+			if sel, ok := stripParens(x.Fun).(*ast.SelectorExpr); ok {
+				if pkgIdent, ok := stripParens(sel.X).(*ast.Ident); ok {
+					impPath := pf.resolvePkgPath(pkgIdent.Name)
+					if strings.HasPrefix(impPath, "plume/internal/app/") {
+						targetDir := strings.TrimPrefix(impPath, "plume/")
+						fi = c.pkgFuncs[targetDir][sel.Sel.Name]
+					}
+				}
+			}
+		}
+		if fi != nil && fi.decl != nil && fi.decl.Type != nil && fi.decl.Type.Results != nil &&
+			len(fi.decl.Type.Results.List) == 1 && len(fi.decl.Type.Results.List[0].Names) <= 1 {
+			k, sname := c.classifyTypeExpr(fi.pf, fi.decl.Type.Results.List[0].Type)
+			if sname != "" && fi.pf.pkgDir != pf.pkgDir && !strings.Contains(sname, "#") {
+				sname = fi.pf.pkgDir + "#" + sname
+			}
+			return k, sname
 		}
 		return kindUnknown, ""
 	}
