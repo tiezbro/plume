@@ -337,10 +337,20 @@ func (a *view) appendPluginDollarCommandItems(out []state.AcItem, m locales.Mess
 }
 
 func composerPlaceholderFor(m locales.Messages, running bool, cp *pane.ChatPane) string {
+	return composerPlaceholderWithApprovalFor(m, running, false, cp, 0)
+}
+
+func composerPlaceholderWithApprovalFor(m locales.Messages, running, waitingApproval bool, cp *pane.ChatPane, cardW float32) string {
 	if cp != nil && cp.Child.SteerMode && cp.Composer.PlaceholderOverride != "" {
 		return cp.Composer.PlaceholderOverride
 	}
+	if waitingApproval {
+		return m.ChatComposerPlaceholderApproval()
+	}
 	if running {
+		if (cp == nil || !cp.Child.SteerMode) && cardW > 0 && cardW < 460 {
+			return m.ChatComposerPlaceholderSteerCompact()
+		}
 		return m.ChatComposerPlaceholderSteerFull()
 	}
 	if cp != nil && cp.Composer.PlaceholderOverride != "" {

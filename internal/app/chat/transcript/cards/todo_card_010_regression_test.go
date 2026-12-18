@@ -178,7 +178,12 @@ func TestRequirement010PlanDoneAutoHidesZeroDockHeightAndNoRightPanelLink(t *tes
 	if ShouldEmbedPlanInTranscript(a, view, sid) || HasDockedComposerPlan(a, view, sid) || HasVisiblePlanCard(a, view, sid) {
 		t.Fatal("PhaseDone 后 ShouldEmbedPlanInTranscript / HasDockedComposerPlan / HasVisiblePlanCard 必须全部为 false")
 	}
-	tt.Advance(260 * time.Millisecond)
+	tt.Advance(55 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("2/2") {
+		t.Fatalf("PhaseDone 完成确认停留期内应先展示 2/2 完成态，画面=%q", tt.Texts())
+	}
+	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 
 	for _, banned := range []string{
@@ -257,7 +262,12 @@ func TestRequirement010LegacyTodoWriteAllDoneHidesAndZeroesDockHeight(t *testing
 	view.Cancel = nil
 	a.Signals.Notify(kit.DomainChat)
 	tt.Frame()
-	tt.Advance(260 * time.Millisecond)
+	tt.Advance(55 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("2/2") {
+		t.Fatalf("纯 todo_write 全完成停留期内应先展示 2/2 完成态，画面=%q", tt.Texts())
+	}
+	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 
 	if HasOpenSessionTodos(a, view) || ShouldEmbedPlanInTranscript(a, view, sid) {
@@ -271,4 +281,89 @@ func TestRequirement010LegacyTodoWriteAllDoneHidesAndZeroesDockHeight(t *testing
 	}
 	_ = statewf.DetailTabNode
 	assertCleanReactive(t, tt)
+}
+
+func TestTodoCardDurationRoundingAndPendingFenceAndBareTool(t *testing.T) {
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	d1, _ := json.Marshal(workflow.TodoDetails{Todos: []workflow.TodoItem{
+		{ID: "1", Content: "第一步", Status: workflow.TodoInProgress},
+		{ID: "2", Content: "第二步", Status: workflow.TodoPending},
+	}})
+	d2, _ := json.Marshal(workflow.TodoDetails{Todos: []workflow.TodoItem{
+		{ID: "1", Content: "第一步", Status: workflow.TodoCompleted},
+		{ID: "2", Content: "第二步", Status: workflow.TodoInProgress},
+	}})
+	d3, _ := json.Marshal(workflow.TodoDetails{Todos: []workflow.TodoItem{
+		{ID: "1", Content: "第一步", Status: workflow.TodoCompleted},
+		{ID: "2", Content: "第二步", Status: workflow.TodoCompleted},
+	}})
+	// 1. 并发未完成 todo_write 栅栏：其后 edit 不得误归入步骤 1；裸 pending edit 也不应出现。
+	a := &state.App{CurrentID: "s-fence"}
+	v := &state.SessionView{
+		Id: "s-fence",
+		Messages: []*state.ChatMessage{{
+			Id: 1,
+			ToolCalls: []*state.ToolCallEntry{
+				{Id: "tw1", Name: "todo_write", Done: true, Details: d1, FinishedAt: t0},
+				{Id: "bare", Name: "edit", Done: false, Pending: true},
+				{Id: "tw2", Name: "todo_write", Done: false, Details: d2},
+				{Id: "e2", Name: "edit", Done: true, Input: json.RawMessage(`{"path":"step2.go"}`)},
+			},
+		}},
+	}
+	tl := ExtractSessionTodoTimelineCached(a, v)
+	if len(tl.StepMeta["1"].Substeps) != 0 {
+		t.Fatalf("裸 pending edit 与未完成 todo_write 后的工具均不应归入步骤 1，got=%+v", tl.StepMeta["1"].Substeps)
+	}
+
+	// 2. 完成态四舍五入与缓存写入：1.77s -> 2s，0.45s -> 1s，TotalDoneSec = 3s。
+	v.Messages[0].ToolCalls[2].Done = true
+	v.Messages[0].ToolCalls[2].FinishedAt = t0.Add(1770 * time.Millisecond)
+	v.Messages[0].ToolCalls = append(v.Messages[0].ToolCalls, &state.ToolCallEntry{
+		Id: "tw3", Name: "todo_write", Done: true, Details: d3, FinishedAt: t0.Add(2220 * time.Millisecond),
+	})
+	tlDone := ExtractSessionTodoTimelineCached(a, v)
+	if tlDone.StepMeta["1"].DurationSec != 2 || tlDone.StepMeta["2"].DurationSec != 1 || tlDone.TotalDoneSec != 3 {
+		t.Fatalf("四舍五入与总耗时不符：s1=%d s2=%d total=%d", tlDone.StepMeta["1"].DurationSec, tlDone.StepMeta["2"].DurationSec, tlDone.TotalDoneSec)
+	}
+
+	// 3. BuildDockedTodoCardForPane 切入完成态时，必须先刷新 TodoCache 写入最后一步 DurationSec。
+	sid := "s-dock-flush"
+	a2 := &state.App{CurrentID: sid}
+	a2.AgentRuntime.Workflow.EnsureInit()
+	v2 := &state.SessionView{
+		Id: sid,
+		Messages: []*state.ChatMessage{{
+			Id: 1,
+			ToolCalls: []*state.ToolCallEntry{
+				{Id: "tw1", Name: "todo_write", Done: true, Details: d1, FinishedAt: t0},
+				{Id: "tw2", Name: "todo_write", Done: true, Details: d2, FinishedAt: t0.Add(2 * time.Second)},
+			},
+		}},
+	}
+	a2.AgentRuntime.Workflow.Plans.SyncTodos(sid, "右栏完成刷新", []workflow.TodoItem{
+		{ID: "1", Content: "第一步", Status: workflow.TodoCompleted},
+		{ID: "2", Content: "第二步", Status: workflow.TodoInProgress},
+	})
+	p := theme.Compute(false, theme.AccentBlue, 0.5)
+	tt := ui.NewTester(func() {
+		theme.With(p, func() {
+			BuildDockedTodoCardForPane(a2, nil, nil, func() *state.SessionView { return v2 }, func() float32 { return 720 }, func() bool { return true })
+		})
+	}, 320, 480)
+	defer tt.Close()
+	tt.Frame()
+	v2.Messages[0].ToolCalls = append(v2.Messages[0].ToolCalls, &state.ToolCallEntry{
+		Id: "tw3", Name: "todo_write", Done: true, Details: d3, FinishedAt: t0.Add(4800 * time.Millisecond),
+	})
+	a2.AgentRuntime.Workflow.Plans.SyncTodos(sid, "右栏完成刷新", []workflow.TodoItem{
+		{ID: "1", Content: "第一步", Status: workflow.TodoCompleted},
+		{ID: "2", Content: "第二步", Status: workflow.TodoCompleted},
+	})
+	a2.Signals.Notify(kit.DomainChat)
+	tt.Frame()
+	cached := a2.AgentRuntime.Workflow.TodoCache[v2.UiKey()].Timeline
+	if cached.StepMeta["2"].DurationSec != 3 {
+		t.Fatalf("右栏完成态应先刷新 TodoCache 写入最后一步 3s 耗时，got=%d", cached.StepMeta["2"].DurationSec)
+	}
 }

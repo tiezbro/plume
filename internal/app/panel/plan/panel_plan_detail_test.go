@@ -735,3 +735,69 @@ func TestPlanExecActivitySubstepOpensTaskAndFallsBackToSubagent(t *testing.T) {
 		assertNoReactiveIssues(t, tt)
 	})
 }
+
+func TestPlanExecFallbackLastStepDurationAndDedupSubsteps(t *testing.T) {
+	sid := "sess-dur-fallback"
+	t0 := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
+	d1, _ := json.Marshal(corewf.TodoDetails{Todos: []corewf.TodoItem{
+		{ID: "s1", Content: "步一", Status: corewf.TodoInProgress},
+		{ID: "s2", Content: "步二", Status: corewf.TodoPending},
+	}})
+	d2, _ := json.Marshal(corewf.TodoDetails{Todos: []corewf.TodoItem{
+		{ID: "s1", Content: "步一", Status: corewf.TodoCompleted},
+		{ID: "s2", Content: "步二", Status: corewf.TodoCompleted},
+	}})
+	a := &state.App{
+		CurrentID: sid,
+		Views: map[string]*state.SessionView{
+			sid: {
+				Id: sid,
+				Messages: []*state.ChatMessage{{
+					Id: 1,
+					ToolCalls: []*state.ToolCallEntry{
+						{Id: "tw1", Name: "todo_write", Done: true, Details: d1, FinishedAt: t0},
+						{Id: "tw2", Name: "todo_write", Done: true, Details: d2, FinishedAt: t0.Add(3600 * time.Millisecond)},
+					},
+				}},
+			},
+		},
+	}
+	a.AgentRuntime.Workflow.EnsureInit()
+	a.AgentRuntime.Workflow.Plans.SyncTodos(sid, "回填耗时验证", []corewf.TodoItem{
+		{ID: "s1", Content: "步一", Status: corewf.TodoCompleted},
+		{ID: "s2", Content: "步二", Status: corewf.TodoCompleted},
+	})
+	a.AgentRuntime.Workflow.Plans.SelectStep(sid, "s2")
+	// 模拟过期 TodoCache（仅有 s1 的 2s，缺失 s2 的耗时，且 s2 有两条同名编辑记录）。
+	a.AgentRuntime.Workflow.TodoCache[sid] = statewf.TodoCacheEntry{
+		Timeline: statewf.TodoTimelineSnap{
+			StepMeta: map[string]statewf.TodoStepMeta{
+				"s1": {DurationSec: 2},
+				"s2": {
+					DurationSec: 0,
+					Substeps: []statewf.TodoSubstepMeta{
+						{ID: "e1", Kind: "edit", Target: "App.tsx", FilePath: "App.tsx", State: statewf.TodoSubstepDone},
+						{ID: "e2", Kind: "edit", Target: "App.tsx", FilePath: "App.tsx", State: statewf.TodoSubstepDone, DurationSec: 2},
+					},
+				},
+			},
+		},
+	}
+	v := newView(a, &Host{})
+	sn := v.readExecStepSnap(sid, "s2", func() uint64 { return 0 })
+	if sn.step.DurationSec != 4 || sn.totalDoneSec != 6 {
+		t.Fatalf("应从消息流回填最后一步 4s 并计入总耗时 6s，got step=%d total=%d", sn.step.DurationSec, sn.totalDoneSec)
+	}
+	ref := statewf.PanelTabRef{ID: 95, Kind: "plan", Owner: statewf.PanelOwnerKey{SessionID: sid}}
+	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.5)
+	tt := ui.NewTester(func() {
+		theme.With(p, func() { BuildPlanPane(a, &Host{}, ref) })
+	}, 460, 760)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("#1") || !tt.HasText("#2 · 2s") {
+		t.Fatalf("同名执行记录应带序号区分，画面=%q", tt.Texts())
+	}
+	assertNoReactiveIssues(t, tt)
+}

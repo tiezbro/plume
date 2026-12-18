@@ -26,20 +26,22 @@ import (
 type ModelBrand string
 
 const (
-	BrandOther    ModelBrand = "other"
-	BrandOpenAI   ModelBrand = "openai"
-	BrandClaude   ModelBrand = "claude"
-	BrandDeepSeek ModelBrand = "deepseek"
-	BrandGemini   ModelBrand = "gemini"
-	BrandQwen     ModelBrand = "qwen"
-	BrandGrok     ModelBrand = "grok"
-	BrandMistral  ModelBrand = "mistral"
-	BrandHunyuan  ModelBrand = "hunyuan"
-	BrandMiniMax  ModelBrand = "minimax"
-	BrandStepFun  ModelBrand = "stepfun"
-	BrandGLM      ModelBrand = "glm"
-	BrandOpenCode ModelBrand = "opencode"
-	BrandKiro     ModelBrand = "kiro"
+	BrandOther       ModelBrand = "other"
+	BrandOpenAI      ModelBrand = "openai"
+	BrandClaude      ModelBrand = "claude"
+	BrandDeepSeek    ModelBrand = "deepseek"
+	BrandGemini      ModelBrand = "gemini"
+	BrandQwen        ModelBrand = "qwen"
+	BrandGrok        ModelBrand = "grok"
+	BrandMistral     ModelBrand = "mistral"
+	BrandHunyuan     ModelBrand = "hunyuan"
+	BrandMiniMax     ModelBrand = "minimax"
+	BrandStepFun     ModelBrand = "stepfun"
+	BrandGLM         ModelBrand = "glm"
+	BrandOpenCode    ModelBrand = "opencode"
+	BrandKiro        ModelBrand = "kiro"
+	BrandAntigravity ModelBrand = "antigravity"
+	BrandPi          ModelBrand = "pi"
 )
 
 // BrandSpec 描述单个模型厂商的展示名、单色标记与 SVG 资源。
@@ -59,19 +61,21 @@ func mustBrandSVG(key string) *ui.SVG {
 
 // BrandMarks 映射已知厂商键到对应内嵌图标规格。
 var BrandMarks = map[ModelBrand]BrandSpec{
-	BrandOpenAI:   {Name: "OpenAI", Mono: true, SVG: mustBrandSVG("openai")},
-	BrandClaude:   {Name: "Claude", SVG: mustBrandSVG("claude")},
-	BrandDeepSeek: {Name: "DeepSeek", SVG: mustBrandSVG("deepseek")},
-	BrandGemini:   {Name: "Gemini", SVG: mustBrandSVG("gemini")},
-	BrandQwen:     {Name: "Qwen", SVG: mustBrandSVG("qwen")},
-	BrandGrok:     {Name: "Grok", Mono: true, SVG: mustBrandSVG("grok")},
-	BrandMistral:  {Name: "Mistral", SVG: mustBrandSVG("mistral")},
-	BrandHunyuan:  {Name: "Hunyuan", SVG: mustBrandSVG("hunyuan")},
-	BrandMiniMax:  {Name: "MiniMax", SVG: mustBrandSVG("minimax")},
-	BrandStepFun:  {Name: "StepFun", SVG: mustBrandSVG("stepfun")},
-	BrandGLM:      {Name: "GLM", Mono: true, SVG: mustBrandSVG("glm")},
-	BrandOpenCode: {Name: "OpenCode", Mono: true, SVG: mustBrandSVG("opencode")},
-	BrandKiro:     {Name: "Kiro", SVG: mustBrandSVG("kiro")},
+	BrandOpenAI:      {Name: "OpenAI", Mono: true, SVG: mustBrandSVG("openai")},
+	BrandClaude:      {Name: "Claude", SVG: mustBrandSVG("claude")},
+	BrandDeepSeek:    {Name: "DeepSeek", SVG: mustBrandSVG("deepseek")},
+	BrandGemini:      {Name: "Gemini", SVG: mustBrandSVG("gemini")},
+	BrandQwen:        {Name: "Qwen", SVG: mustBrandSVG("qwen")},
+	BrandGrok:        {Name: "Grok", Mono: true, SVG: mustBrandSVG("grok")},
+	BrandMistral:     {Name: "Mistral", SVG: mustBrandSVG("mistral")},
+	BrandHunyuan:     {Name: "Hunyuan", SVG: mustBrandSVG("hunyuan")},
+	BrandMiniMax:     {Name: "MiniMax", SVG: mustBrandSVG("minimax")},
+	BrandStepFun:     {Name: "StepFun", SVG: mustBrandSVG("stepfun")},
+	BrandGLM:         {Name: "GLM", Mono: true, SVG: mustBrandSVG("glm")},
+	BrandOpenCode:    {Name: "OpenCode", Mono: true, SVG: mustBrandSVG("opencode")},
+	BrandKiro:        {Name: "Kiro", SVG: mustBrandSVG("kiro")},
+	BrandAntigravity: {Name: "Antigravity", Mono: true, SVG: mustBrandSVG("antigravity")},
+	BrandPi:          {Name: "Pi", Mono: true, SVG: mustBrandSVG("pi")},
 }
 
 var brandRules = []struct {
@@ -91,6 +95,8 @@ var brandRules = []struct {
 	{BrandOpenAI, regexp.MustCompile(`openai|chatgpt|\bgpt|codex|davinci|\bo[1345](?:-[a-z]+)*\b`)},
 	{BrandOpenCode, regexp.MustCompile(`opencode`)},
 	{BrandKiro, regexp.MustCompile(`\bkiro\b|kiro[-_/]`)},
+	{BrandAntigravity, regexp.MustCompile(`antigravity`)},
+	{BrandPi, regexp.MustCompile(`(?:^|[\s._/-])pi(?:[\s._/-](?:coding|agent|mono)|$)|pi-coding-agent`)},
 }
 
 // BrandOfModel 根据模型 ID 与展示名识别所属厂商键。

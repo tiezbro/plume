@@ -70,6 +70,7 @@ type SessionPlanState struct {
 	Plan           *corewf.UnifiedPlan
 	GoalUserEdited bool
 	SelectedStepID string
+	UserPinnedStep bool // 用户手动选中非当前进行中步骤时为 true，避免执行推进时抢走阅读焦点
 	DetailTab      PlanDetailTab
 	ExpandedSteps  map[string]bool
 	ReportExpanded bool
@@ -303,7 +304,9 @@ func (m *UnifiedPlanManager) SyncExecutionPlan(sid string, exec *corewf.UnifiedP
 		if existing != nil {
 			st.Revision = existing.Revision
 		}
-		if len(cp.Steps) > 0 {
+		if activeID := firstInProgressStepID(cp.Steps); activeID != "" {
+			st.SelectedStepID = activeID
+		} else if len(cp.Steps) > 0 {
 			st.SelectedStepID = cp.Steps[0].ID
 		}
 		m.sessions[sid] = st
@@ -311,9 +314,17 @@ func (m *UnifiedPlanManager) SyncExecutionPlan(sid string, exec *corewf.UnifiedP
 		return st
 	}
 
+	prevGoal := strings.TrimSpace(existing.Plan.Goal)
+	prevTitle := strings.TrimSpace(existing.Plan.Title)
+	lockGoal := (existing.Baseline != nil || existing.GoalUserEdited) && (prevGoal != "" || prevTitle != "")
 	merged := corewf.MergePlanWithExecution(existing.Plan, exec)
 	merged.SessionID = sid
 	merged.PlanID = existing.Plan.PlanID // 原地演化绝不重置实例 ID
+	// 已批准或用户手改过目标的计划在执行期保持主标题稳定，避免后续 todo_write 附带简短 goal 造成左右/前后标题突变。
+	if lockGoal {
+		merged.Goal = prevGoal
+		merged.Title = prevTitle
+	}
 	if merged.Phase == corewf.PhaseDraft {
 		merged.Phase = corewf.PhaseRunning
 	}
@@ -322,6 +333,11 @@ func (m *UnifiedPlanManager) SyncExecutionPlan(sid string, exec *corewf.UnifiedP
 	}
 	existing.Plan = merged
 	existing.RequestID = ""
+	if !existing.UserPinnedStep {
+		if activeID := firstInProgressStepID(merged.Steps); activeID != "" {
+			existing.SelectedStepID = activeID
+		}
+	}
 	ensureValidSelection(existing)
 	m.emit(existing, PlanChangeExecutionSync, existing.SelectedStepID)
 	return existing
@@ -360,6 +376,15 @@ func (m *UnifiedPlanManager) CleanupSession(sessionID, uiKey string) {
 			m.onChange(ev)
 		}
 	}
+}
+
+func firstInProgressStepID(steps []corewf.PlanStep) string {
+	for _, step := range steps {
+		if step.State == corewf.TodoInProgress {
+			return step.ID
+		}
+	}
+	return ""
 }
 
 func ensureValidSelection(st *SessionPlanState) {

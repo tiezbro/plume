@@ -577,3 +577,64 @@ func TestMidTurnDeliveryDoesNotSplitTranscriptRound(t *testing.T) {
 	}
 	t.Fatalf("expected Delivery item in transcript items, got %+v", items)
 }
+
+func TestDeliveryItemHiddenUntilLastReplyRevealedAndSettleHelpers(t *testing.T) {
+	items := []state.TranscriptItem{
+		{Kind: state.ItemReply, Key: "reply-1"},
+		{Kind: state.ItemDelivery, Key: "delivery-t1-1"},
+	}
+	if hidden := visibleTranscriptListItems(items, false); len(hidden) != 1 || hidden[0].Kind != state.ItemReply {
+		t.Fatalf("lastReplyRevealed=false 时应过滤 ItemDelivery，got=%+v", hidden)
+	}
+	if shown := visibleTranscriptListItems(items, true); len(shown) != 2 || shown[1].Kind != state.ItemDelivery {
+		t.Fatalf("lastReplyRevealed=true 时应保留 ItemDelivery，got=%+v", shown)
+	}
+
+	app := newWiringTestApp()
+	cp := app.Composer.Panes.Primary
+	cp.SessionID = "sess-delivery-gate"
+	sv := &state.SessionView{Id: cp.SessionID}
+	v := newView(app, &Host{})
+	rendered := 0
+	v.buildDeliveryCard = func(_ *state.SessionView, _ string, _ []*state.ChatMessage) {
+		rendered++
+		ui.Text("DELIVERY-CARD-SENTINEL")
+	}
+	revealed := ui.NewSignal(false)
+	rc := &transcriptRowCtx{
+		view: sv, cp: cp, readSnap: func() transcriptSnap { return transcriptSnap{} },
+		readCols:          func() transcriptColMetrics { return transcriptColMetrics{bubbleMaxW: 520} },
+		lastReplyRevealed: revealed,
+	}
+	it := state.TranscriptItem{Kind: state.ItemDelivery, Key: "delivery-t1-2"}
+	tt := ui.NewTester(func() {
+		theme.Bind(ui.NewSignal(kit.PlumePalette(false, s.Hex("#3b82f6"), 0)))
+		v.renderTranscriptRow(rc, it, 8, false)
+	}, 640, 200)
+	defer tt.Close()
+	tt.Frame()
+	if rendered != 0 || tt.HasText("DELIVERY-CARD-SENTINEL") {
+		t.Fatalf("lastReplyRevealed=false 时不应渲染交付卡：rendered=%d texts=%q", rendered, tt.Texts())
+	}
+	revealed.Set(true)
+	tt.Frame()
+	if rendered != 1 || !tt.HasText("DELIVERY-CARD-SENTINEL") {
+		t.Fatalf("lastReplyRevealed 变为 true 后应渲染交付卡：rendered=%d texts=%q", rendered, tt.Texts())
+	}
+	assertCleanReactive(t, tt)
+
+	// 等效刚度未显著提档（>1.8x）时，从 Duration 切入 Stiffness 不得放行以免重置滑行触发跳追。
+	prev := ui.Animation{Spring: ui.SpringOptions{Duration: 180 * time.Millisecond}}
+	if shouldEscalateFollowAnim(&prev, ui.Animation{Spring: ui.SpringOptions{Stiffness: 1111, Damping: 66}}) {
+		t.Fatal("较低等效刚度不得触发 FollowAnimation 升级重置")
+	}
+	if !shouldEscalateFollowAnim(&prev, ui.Animation{Spring: ui.SpringOptions{Stiffness: 4000, Damping: 126}}) {
+		t.Fatal("显著高于 1.8x 等效刚度应放行 FollowAnimation 升级")
+	}
+	// 回合刚结算且 SlackHoldUntil 已过期时应回收残留 Slack。
+	now := time.Now()
+	vp := &state.TranscriptViewport{Slack: 200, SlackHoldUntil: now.Add(-time.Second)}
+	if !shouldTrimSlackOnSettle(vp, now, transcriptSnap{tail: liveTailState{running: true}}, transcriptSnap{}) {
+		t.Fatal("回合结算且 Slack 已过期时应触发回收")
+	}
+}

@@ -303,7 +303,16 @@ func (a *view) buildPreviewHeader(tabID int, st *TabState) {
 			Radius:     pal.Peek().RSM,
 			ShrinkZero: true,
 			OnClick: func() {
-				keep := st.Mode != ModeLoading && st.Mode != ModeError
+				isMedia := st.Mode == ModeVideo || st.Mode == ModeAudio
+				if isMedia {
+					if st.VideoPlayer != nil {
+						st.VideoPlayer.Pause()
+					}
+					if st.AudioPlayer != nil {
+						st.AudioPlayer.Pause()
+					}
+				}
+				keep := !isMedia && st.Mode != ModeLoading && st.Mode != ModeError
 				if keep {
 					capturePreviewScroll(st)
 				}

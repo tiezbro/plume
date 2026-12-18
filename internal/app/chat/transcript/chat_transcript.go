@@ -3,7 +3,6 @@ package transcript
 
 import (
 	"fmt"
-	"math"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -23,7 +22,10 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-type transcriptColMetrics struct{ padLeft, padRight, bubbleMaxW float32 }
+type transcriptColMetrics struct {
+	padLeft, padRight, bubbleMaxW, colMaxW float32
+	sliding                                bool
+}
 
 type transcriptRowCtx struct {
 	view              *state.SessionView
@@ -77,20 +79,35 @@ func (a *view) bindTranscriptScrollAndMenu(
 ) {
 	bindTranscriptHoldGuard(c, vp, listEl, readRed, bumpWindow, stopHoldTimer, setHoldTimer)
 	followReleaseGen := uint64(0)
-	ui.WatchFunc(snapMemo.Get, func(sn, _ transcriptSnap) {
+	ui.WatchFunc(snapMemo.Get, func(sn, prev transcriptSnap) {
 		if sn.holding {
 			stopHoldTimer()
 			if rem := vp.HoldUntil.Sub(c.Now()); rem > 0 {
 				setHoldTimer(rem)
 			}
 		}
-		if !vp.PendingScrollToEnd && (sn.holding || sn.slack > 0 || sn.hasLater) {
+		if shouldTrimSlackOnSettle(vp, c.Now(), prev, sn) {
+			vp.Slack = 0
+			c.Post(bumpWindow)
+		}
+		if !vp.PendingScrollToEnd && (sn.holding || vp.Slack > 0 || sn.hasLater) {
 			listEl.HoldPlace()
 		}
 		if vp.PendingScrollToEnd {
 			kit.SetSignalIfChanged(followReleasedSig, false)
 		}
+		wasPendingScroll := vp.PendingScrollToEnd
 		applyTranscriptWindowPendingScroll(vp, sn.items, func() uint64 { return followReleaseGen })
+		if !wasPendingScroll && shouldSnapFollowOnInsert(vp, listEl, scrollSt, prev, sn, userDragging.Peek(), followReleasedSig.Peek()) {
+			// snapMemo 监听早于 ui.List 内部 bindItems（经 listItemsMemo）更新 v.n；
+			// 同步 ScrollToEnd 会把 v.want 锁在旧末尾并短路 followEnd 导致脱底，必须延后到 c.Post。
+			startGen := followReleaseGen
+			c.Post(func() {
+				if canSnapInsertedTranscript(c, vp, listEl, scrollSt, snapMemo, followReleaseGen == startGen, userDragging.Peek(), followReleasedSig.Peek()) {
+					listEl.ScrollToEnd()
+				}
+			})
+		}
 		a.syncVisiblePluginCardsForSnap(cp, sid, view, listEl, sn.items)
 	}, nil)
 	listEl.DrawOver(func(_ *ui.Painter, r ui.Rect) { vp.SelQuote.ListRect = r }).ObserveInput(func(ev ui.InputEvent) {
@@ -146,7 +163,7 @@ func (a *view) bindTranscriptScrollAndMenu(
 		}
 		if now.Before(vp.HoldUntil) || vp.Slack > 0 || sn.hasLater {
 			listEl.HoldPlace()
-			if !now.Before(vp.SlackHoldUntil) && vp.Slack > 0 && dist > 0.5 {
+			if !now.Before(vp.SlackHoldUntil) && vp.Slack > 0 && (dist > 0.5 || cur[1] <= 0.5) {
 				c.Post(bumpWindow)
 			}
 		}
@@ -292,16 +309,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 		}
 		cp.SetEffDockH(v)
 	})
-	colMetrics := ui.NewMemo(func() transcriptColMetrics {
-		a.watchDomains(kit.DomainLayout, kit.DomainPanel)
-		_ = stageWSig.Get()
-		w := a.paneInitialWidth(cp, 0)
-		if w <= 0 {
-			w = listW.Get()
-		}
-		pl, pr, bw := kit.ComputeTranscriptColumnMetrics(w, safeDockWidth(readDockW), maxWMemo.Get(), isChild)
-		return transcriptColMetrics{pl, pr, bw}
-	})
+	colMetrics, reflowAlpha := a.newTranscriptColMetricsMemo(cp, stageWSig, listW, readDockW, maxWMemo, isChild, readRed)
 	wrap := ui.Box().Key(paneScopedKey(cp, "transcript-wrap")).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 	initialMsgIDs := make(map[int]bool, len(view.Messages))
 	seenToolGroups := make(map[string]bool)
@@ -320,7 +328,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 		}
 	}
 	wrap.Children(func() {
-		sessionHost := ui.Box().Key(paneScopedKey(cp, "transcript-session-"+sessionKey)).Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip))
+		sessionHost := ui.Box().Key(paneScopedKey(cp, "transcript-session-"+sessionKey)).Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip), ui.LiveOpacity(reflowAlpha))
 		sessionHost.Children(func() {
 			var listEl *ui.ListElement[state.TranscriptItem, string]
 			followReleasedSig := ui.NewSignal(false)
@@ -336,7 +344,9 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 				initialMsgIDs: initialMsgIDs, arriveTracker: arriveTracker, tailHandoff: tailHandoff, chipCopyMap: chipCopyMap, bumpWindow: bumpWindow,
 			}
 			selectHost := ui.Box().Key(paneScopedKey(cp, "transcript-sel-"+sessionKey)).Style(s.Width(s.Fill), s.Height(s.Fill)).Selectable()
-			listItemsMemo := ui.NewMemoFunc(func() []state.TranscriptItem { return snapMemo.Get().listItems }, transcriptItemsEqual)
+			listItemsMemo := ui.NewMemoFunc(func() []state.TranscriptItem {
+				return visibleTranscriptListItems(snapMemo.Get().listItems, lastReplyRevealed.Get())
+			}, transcriptItemsEqual)
 			selectHost.Children(func() {
 				listEl = ui.List(listItemsMemo.Get, func(it state.TranscriptItem) string { return it.Key }, func(it state.TranscriptItem, r ui.ListRow) {
 					resizeAnchor.TrackRow(r.Index, r.Element())
@@ -374,13 +384,20 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 					)
 					bindTranscriptRowFocusHover(rowEl, it, hoveredTurn, focusedFrom, focusedRowRect)
 					rowEl.Children(func() {
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(func() s.Length { return s.Px(maxWMemo.Get()) })).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(func() s.Length {
+							if cw := colMetrics.Get().colMaxW; cw > 0 {
+								return s.Px(cw)
+							}
+							return s.Px(maxWMemo.Get())
+						})).Children(func() {
 							inScope(func() { a.renderTranscriptRow(rowCtx, it, topGap, enterToolGroup) })
 						})
 					})
 				}).RowStyle(s.Of(s.Radius(0), s.Padding(0))).Overscan(2).FollowEnd().OnWidth(func(w float32) {
 					if w > 0 {
-						resizeAnchor.OnWidth(w)
+						if !colMetrics.Peek().sliding {
+							resizeAnchor.OnWidth(w)
+						}
 						kit.SetSignalIfChanged(listW, w)
 					}
 				}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(func() s.Edges {
@@ -432,9 +449,12 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 				bumpWindow, stopHoldTimer, setHoldTimer, setFollowAnim, sid, sessionKey,
 				func() float32 { return transcriptScrollbarBottomInset(floatingComposer, dockHSig.Get()) },
 			)
-			watchTranscriptDockGrowth(effDockH, listEl, scrollSt, func() bool {
+			followBlocked := func() bool {
 				return followReleasedSig.Peek() || vp.Returning || userDragging.Peek() || c.Now().Before(vp.HoldUntil) || vp.Slack > 0 || ui.Untrack(snapMemo.Get).hasLater
-			})
+			}
+			syncDockH := ui.NewMemo(func() float32 { return max(effDockH.Get(), dockHSig.Get()) })
+			watchTranscriptDockGrowth(syncDockH, listEl, scrollSt, followBlocked)
+			watchTranscriptRevealSettle(c, vp, listEl, scrollSt, lastReplyRevealed, snapMemo, bumpWindow, followBlocked)
 			buildTranscriptEdgeFades(paneScopedKey(cp, "transcript"), listEl, scrollSt, floatingComposer, dockHSig)
 			a.buildSelectionQuoteHostFor(view, cp, selectHost, listEl, scrollSt, focusedRowRect, focusedFrom, quoteTick, chipCopyMap, pal)
 			a.buildQuestionNavFor(view, cp, snapMemo.Get, listW.Get, scrollSt, bumpWindow,
@@ -564,7 +584,9 @@ func (a *view) renderTranscriptRow(rc *transcriptRowCtx, it state.TranscriptItem
 			})
 		}
 	case state.ItemDelivery:
-		a.buildDeliveryCard(view, it.Key, it.TurnMessages)
+		ui.Show(func() bool { return lastReplyRevealed == nil || lastReplyRevealed.Get() }, func() {
+			a.buildDeliveryCard(view, it.Key, it.TurnMessages)
+		})
 	case state.ItemTodoCard:
 		ui.Column().Key(paneScopedKey(cp, "unified-plan-wrap-"+view.UiKey())).Style(
 			s.Width(s.Fill),
@@ -588,63 +610,36 @@ func (a *view) renderTranscriptRow(rc *transcriptRowCtx, it state.TranscriptItem
 	})
 }
 
-// 用 GPU 渐变代替整层遮罩；输入框下方补实底，避免消息从圆角底缝漏出。
-func buildTranscriptEdgeFades(keyPrefix string, list *ui.ListElement[state.TranscriptItem, string], scroll *ui.ScrollState, floating bool, dock *ui.Signal[float32]) {
-	pal := theme.Reader()
-	topHeight := ui.NewMemo(func() float32 {
-		offset := scroll.Y()
-		if offset <= 0.5 {
-			return 0
+func watchTranscriptRevealSettle(
+	c *ui.Context,
+	vp *state.TranscriptViewport,
+	listEl *ui.ListElement[state.TranscriptItem, string],
+	scrollSt *ui.ScrollState,
+	revealed *ui.Signal[bool],
+	snapMemo *ui.Memo[transcriptSnap],
+	bumpWindow func(),
+	blocked func() bool,
+) {
+	first := true
+	ui.Watch(revealed.Get, func(rev, prev bool) {
+		if first {
+			first = false
+			return
 		}
-		return float32(math.Round(float64(min(20, offset))))
-	})
-	ui.Show(func() bool { return topHeight.Get() > 0.5 }, func() {
-		topBox := ui.Box().Key(keyPrefix+"-edge-fade-top").Style(
-			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.ZIndex(10),
-			s.Height(func() s.Length { return s.Px(topHeight.Get()) }),
-		).IgnoreInput(true)
-		topBox.Draw(func(painter *ui.Painter, rect ui.Rect) {
-			painter.FillGradient(rect, anim.PlumeEdgeFadeGradient(pal.Peek().Shell, 180), 0)
-		})
-		theme.RepaintOn(topBox, pal)
-	})
-
-	type bottomEdge struct{ fade, solid float32 }
-	bottom := ui.NewMemo(func() bottomEdge {
-		distance := max(0, scroll.MaxY()-scroll.Y())
-		away := !list.AtEnd() && distance > 1
-		var edge bottomEdge
-		if floating && dock.Get() > 24 {
-			edge.solid = float32(math.Round(float64(dock.Get() - 6)))
-			edge.fade = 12
-			if away {
-				edge.fade = float32(math.Round(float64(min(72, 24+distance*0.75))))
-			}
-		} else if away {
-			edge.fade = float32(math.Round(float64(min(26, distance))))
+		if !rev || prev {
+			return
 		}
-		return edge
-	})
-	bottomHeight := func() float32 {
-		edge := bottom.Get()
-		return edge.fade + edge.solid
-	}
-	ui.Show(func() bool { return bottomHeight() > 0.5 }, func() {
-		bottomBox := ui.Box().Key(keyPrefix+"-edge-fade-bot").Style(
-			s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.ZIndex(10),
-			s.Height(func() s.Length { return s.Px(bottomHeight()) }),
-		).IgnoreInput(true)
-		bottomBox.Draw(func(painter *ui.Painter, rect ui.Rect) {
-			shell := pal.Peek().Shell
-			fadeHeight := min(rect.H, bottom.Peek().fade)
-			if fadeHeight > 0.5 {
-				painter.FillGradient(ui.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: fadeHeight}, anim.PlumeEdgeFadeGradient(shell, 0), 0)
-			}
-			if solidHeight := rect.H - fadeHeight; solidHeight > 0.5 {
-				painter.Fill(ui.Rect{X: rect.X, Y: rect.Y + fadeHeight, W: rect.W, H: solidHeight}, shell, 0)
-			}
-		})
-		ui.Watch(bottom.Get, func(_, _ bottomEdge) { bottomBox.Repaint() })
-		theme.RepaintOn(bottomBox, pal)
+		sn := ui.Untrack(snapMemo.Get)
+		if vp != nil && !sn.holding && vp.Slack > 0 && !c.Now().Before(vp.SlackHoldUntil) {
+			vp.Slack = 0
+			c.Post(bumpWindow)
+		}
+		if !blocked() && (scrollSt == nil || !scrollSt.Scrolling()) && listEl.AtEnd() && snapHasKind(sn.items, state.ItemDelivery) {
+			c.Post(func() {
+				if listEl.Valid() && !blocked() && listEl.AtEnd() {
+					listEl.ScrollToEnd()
+				}
+			})
+		}
 	})
 }

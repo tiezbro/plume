@@ -2153,6 +2153,14 @@
       }
     }
   },
+  "toolGroupCallsOnly": "{count} 个调用",
+  "@toolGroupCallsOnly": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "toolGroupFailedSuffix": "（{count} 个失败）",
   "@toolGroupFailedSuffix": {
     "placeholders": {
@@ -7199,7 +7207,7 @@
   "planNodeModePreview": "预览",
   "planNodeFilesHeading": "目标文件",
   "planNodeFilesEmpty": "暂未指定目标文件",
-  "planNodeAddFilePlaceholder": "添加文件路径，如 internal/app/panel/plan/entry.go",
+  "planNodeAddFilePlaceholder": "添加文件路径，如 src/app/main.ts",
   "planNodeAddFileButton": "添加",
   "planNodeRemoveFileTip": "移除文件路径",
   "planNodeOpenFileTip": "打开文件",
@@ -9584,5 +9592,20 @@
   "settingsReadingLinkNever": "隐藏",
   "settingsReadingSampleDense": "### 1. 上游 `cdn` 字段兼容校验\n\n在 `chat_markdown.go` 中读取 `Profile` 与 `InlineSurface`，当 `InlineStyle` 为 `none` 时跳过背景绘制，同时保持 `contrastRatio >= 4.5` 与 **加粗语境 `cdnUrl`** 的清晰连贯。\n\n- 合并 `prefs.json` 中的 `inlineCodeMode` 与 `inlineCodeBorder` 到单轨 `markdownStyle`。\n  - 保留 `inlineTintPct: 0`、`inlineRadius: 0` 等边界值，详情见 [排版契约](https://example.com/spec)。",
   "settingsReadingSampleDoc": "## 阅读节奏与层次预览\n\n> 好的排版让视线自然流动，减少密集标记带来的视觉噪音。\n\n---\n\n| 参数项 | 推荐范围 | 说明 |\n| :--- | :--- | :--- |\n| `lineHeight` | `1.60–1.72` | 兼顾长段透气感与一屏密度 |\n| `inlineTint` | `4%–6%` | 暖色画布采用前景同色系微底 |\n| `codeRadius` | `6–10 px` | 与外层卡片形成柔和同心圆角 |",
-  "settingsReadingSampleCode": "```python\ndef resolve_profile(params: Parameters) -> Profile:\n    # 自动收敛边界并执行对比度保护\n    return build_profile(params.normalized())\n```\n\n```\nexport GOWORK=off && make check-fast\n```"
+  "settingsReadingSampleCode": "```python\ndef resolve_profile(params: Parameters) -> Profile:\n    # 自动收敛边界并执行对比度保护\n    return build_profile(params.normalized())\n```\n\n```\nexport GOWORK=off && make check-fast\n```",
+  "planCollapseLabel": "收起计划",
+  "planExpandLabel": "展开计划",
+  "chatComposerPlaceholderApproval": "等待确认上方计划或请求，Esc 取消",
+  "previewVideoPlayerLabel": "视频播放器",
+  "previewVideoFullscreen": "全屏",
+  "previewVideoExitFullscreen": "退出全屏",
+  "previewVideoVolumeLabel": "音量",
+  "previewVideoMutedReducedHint": "减弱动态效果下静音可能暂停画面",
+  "previewVideoLoadFailed": "视频加载失败",
+  "previewVideoRetry": "重试",
+  "previewVideoSeekBack": "后退 5 秒",
+  "previewVideoSeekForward": "前进 5 秒",
+  "previewVideoMuted": "已静音",
+  "previewVideoUnmuted": "已取消静音",
+  "previewVideoKeySpace": "空格"
 }

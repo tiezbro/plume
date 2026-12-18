@@ -183,7 +183,7 @@ func buildDeliveryCardContent(a *state.App, host *Host, view *state.SessionView,
 	diffCacheKey := ""
 
 	ui.Column().Key("delivery-card-"+cacheKey).Style(
-		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
+		s.Width(s.Fill), s.NoShrink(true), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card.Alpha(0.30)), s.BorderColor(cur.Line))
 		}),
@@ -254,7 +254,7 @@ func buildDeliveryHeader(ctx *deliveryCardCtx, sum filechanges.Summary, allCanUn
 				s.FontSize(detailSize), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(pal)),
 				s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
 			)
-			buildDeliveryCounts(sum.TotalAdded, sum.TotalRemoved, captionSize)
+			buildDeliveryCardCounts(sum.TotalAdded, sum.TotalRemoved, captionSize)
 		})
 		ui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(4)).Children(func() {
 			if allCanUndo && len(undoableIDs) > 0 && h.RequestDeliveryUndo != nil {
@@ -402,7 +402,7 @@ func buildDeliveryFileRow(ctx *deliveryCardCtx, idx int, f filechanges.ChangedFi
 
 	row.Children(func() {
 		buildDeliveryFileName(f.DisplayPath, detailSize)
-		buildDeliveryCounts(f.Added, f.Removed, captionSize)
+		buildDeliveryCardCounts(f.Added, f.Removed, captionSize)
 	})
 }
 
@@ -475,6 +475,22 @@ func SpliceAgentStatusGroups(
 		func(rowKey, groupKey string, roundIdx int) state.TranscriptItem {
 			return state.TranscriptItem{Kind: state.ItemAgentStatus, Key: rowKey, GroupKey: groupKey, TopGap: 8, Turn: -1, RoundIdx: roundIdx}
 		})
+}
+
+// buildDeliveryCardCounts 与工具胶囊保持一致的增删行展示规则：仅在数值大于 0 时显示 +N / −N，省略 0 值噪声。
+func buildDeliveryCardCounts(added, removed int, fontSize float32) {
+	if added <= 0 && removed <= 0 {
+		return
+	}
+	pal := theme.Reader()
+	ui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(5)).Children(func() {
+		if added > 0 {
+			ui.Text(fmt.Sprintf("+%d", added)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palOk(pal)), s.SingleLine(true))
+		}
+		if removed > 0 {
+			ui.Text(fmt.Sprintf("−%d", removed)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palDanger(pal)), s.SingleLine(true))
+		}
+	})
 }
 
 // hydrateRestoredReviewPanels 将异步水合完成的交付摘要通过宿主回调同步回已恢复的审核面板标签。

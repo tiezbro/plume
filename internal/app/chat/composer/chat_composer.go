@@ -14,6 +14,7 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/richinput"
 	"plume/internal/ui/tokens/theme"
@@ -53,10 +54,27 @@ func (pc paneComposer) scoped(name string) string {
 	return name
 }
 func composerLivePlaceholderFor(m locales.Messages, running bool, cp *pane.ChatPane, cardW float32) string {
-	if running && (cp == nil || !cp.Child.SteerMode) && cardW > 0 && cardW < 460 {
-		return m.ChatComposerPlaceholderSteerCompact()
+	return composerPlaceholderWithApprovalFor(m, running, false, cp, cardW)
+}
+
+func (a *view) waitingApprovalForPane(pc paneComposer) bool {
+	if a == nil {
+		return false
 	}
-	return composerPlaceholderFor(m, running, cp)
+	a.watchDomains(kit.DomainOverlays, kit.DomainChat)
+	if a.approvalBannerSuppressesInlineCard != nil && a.approvalBannerSuppressesInlineCard(pc.cp) {
+		return true
+	}
+	if a.agentRuntime == nil || len(a.agentRuntime.Approvals) == 0 {
+		return false
+	}
+	sid := pc.sid()
+	for _, pa := range a.agentRuntime.Approvals {
+		if pa != nil && pa.Kind == statewf.RequestKindPlan && (pa.Req.SessionID == "" || (sid != "" && pa.Req.SessionID == sid)) {
+			return true
+		}
+	}
+	return false
 }
 func (a *view) composerBinding(cp *pane.ChatPane) paneComposer {
 	if cp == nil && a.activePane != nil {
@@ -338,7 +356,11 @@ func (a *view) buildComposerFor(centered bool, cp *pane.ChatPane) {
 				})
 				_, fontSize, lineH := a.composerChipMetrics(0)
 				if pc.cp.Child.ComposerDisabled {
-					a.buildDisabledComposerInput(pc, composerPlaceholderFor(initM, ui.Untrack(runningFn), pc.cp), fontSize, lineH)
+					waitingApproval := ui.Untrack(func() bool {
+						return a.waitingApprovalForPane(pc)
+					})
+					ph := composerPlaceholderWithApprovalFor(initM, ui.Untrack(runningFn), waitingApproval, pc.cp, 0)
+					a.buildDisabledComposerInput(pc, ph, fontSize, lineH)
 				} else {
 					a.buildComposerRichInput(composerRichInputParams{
 						c:               c,
@@ -444,7 +466,7 @@ func (a *view) buildComposerRichInput(p composerRichInputParams) {
 		Label: locales.ChatComposerLabel,
 		Placeholder: func() string {
 			a.watchDomains(kit.DomainComposer)
-			return composerLivePlaceholderFor(locales.In(c.Locale()), runningFn(), pc.cp, resolveCardW())
+			return composerPlaceholderWithApprovalFor(locales.In(c.Locale()), runningFn(), a.waitingApprovalForPane(pc), pc.cp, resolveCardW())
 		},
 		GhostSuggestion: func() string {
 			a.watchDomains(kit.DomainChat, kit.DomainComposer, kit.DomainPlugins)

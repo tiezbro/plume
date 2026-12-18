@@ -102,6 +102,7 @@ func (c *Controller) openPanel() {
 	if c == nil {
 		return
 	}
+	c.flushClosingGhost()
 	layout := c.ensureHydratedLayout(c.activeScope)
 	layout.Open = true
 	tab, ok := c.activeTabInLayout(layout)

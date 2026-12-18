@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/panel/preview"
 	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -34,9 +35,100 @@ type panelShellMode struct {
 }
 
 type panelLiveMetrics struct {
-	innerPanelW, panelProgress, maxProgress, toggleRightPad float32
-	fullInnerW, width, bodyW                                float32
-	fullyMaximized, maxMoving, collapsed, compact           bool
+	innerPanelW, panelProgress, maxProgress, toggleRightPad  float32
+	fullInnerW, width, bodyW                                 float32
+	panelOpen, fullyMaximized, maxMoving, collapsed, compact bool
+}
+
+func smoothstep01(t float32) float32 {
+	u := min(float32(1), max(float32(0), t))
+	return u * u * (3 - 2*u)
+}
+
+func panelTopClipAlpha(clipW, pp float32, open bool) float32 {
+	if pp >= 0.999 {
+		return 1
+	}
+	// 宽度不足以完整容纳「+」与右端「[↗□]/[⤢]」时不显影，杜绝按钮被右缘竖切腰斩。
+	wAlpha := smoothstep01((clipW - 76) / 72)
+	if wAlpha <= 0 {
+		return 0
+	}
+	if open {
+		return min(wAlpha, smoothstep01((pp-0.18)/0.56))
+	}
+	// 关闭前半程提前整体淡隐，避免缩窄后挤压或裁切标签与右端按钮。
+	return min(wAlpha, smoothstep01((pp-0.42)/0.50))
+}
+
+func panelBodySlideAlpha(width, pp float32, open, fluid, builtin bool) float32 {
+	if pp >= 0.999 || !builtin {
+		return 1
+	}
+	if !open {
+		return smoothstep01((pp - 0.35) / 0.55)
+	}
+	pAlpha := smoothstep01((pp - 0.24) / 0.52)
+	if fluid {
+		return min(pAlpha, smoothstep01((width-140)/140))
+	}
+	return pAlpha
+}
+
+func (c *Controller) flushClosingGhost() {
+	if c == nil || c.closingGhost == nil {
+		return
+	}
+	g := c.closingGhost
+	c.closingGhost = nil
+	if g.cancelFlush != nil {
+		g.cancelFlush()
+		g.cancelFlush = nil
+	}
+	c.disposeTab(g.tab)
+	delete(c.tabShell, g.tab.ID)
+}
+
+func (c *Controller) scheduleFlushClosingGhost() {
+	if c == nil || c.closingGhost == nil {
+		return
+	}
+	if uiCtx := currentUIContext(); uiCtx != nil {
+		uiCtx.Post(c.flushClosingGhost)
+		return
+	}
+	c.flushClosingGhost()
+}
+
+func (c *Controller) activeClosingGhost() *panelClosingGhost {
+	if c == nil || c.closingGhost == nil || c.IsPanelOpen() {
+		return nil
+	}
+	if c.closingGhost.sessionID != c.activeScope.SessionID {
+		return nil
+	}
+	return c.closingGhost
+}
+
+func (c *Controller) displayActiveTab() (statewf.PanelTabRef, bool) {
+	if tab, ok := c.ActiveTab(); ok {
+		return tab, true
+	}
+	if g := c.activeClosingGhost(); g != nil {
+		return g.tab, true
+	}
+	return statewf.PanelTabRef{}, false
+}
+
+func (c *Controller) isFluidMediaTab(ref statewf.PanelTabRef) bool {
+	if c == nil || c.host == nil || c.host.Preview == nil || !ref.Valid() {
+		return false
+	}
+	if state.PanelTabKind(ref.Kind) != state.PanelPreview {
+		return false
+	}
+	snap, ok := preview.InspectTab(c.host.Preview, ref.ID)
+	return ok && (snap.Mode == preview.ModeVideo || snap.Mode == preview.ModeImage)
 }
 
 // buildPanelLive 按响应式几何源渲染右侧并排面板：展开、折叠与拖拽改宽期间壳层与正文子树零重建，
@@ -77,6 +169,7 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 			fullInnerW:     fullInnerW,
 			width:          width,
 			bodyW:          bodyW,
+			panelOpen:      panelOpen,
 			fullyMaximized: fullyMax,
 			maxMoving:      maxMoving,
 			collapsed:      collapsed,
@@ -100,11 +193,17 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 	ui.DynamicOn(modeMemo.Get, func(mode panelShellMode) {
 		if mode.collapsed {
 			c.panelLastBodyW = 0
+			c.scheduleFlushClosingGhost()
 			ui.Box().Key("panel-shell").Ref(&c.panelHandle).Style(
 				s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip),
 			)
 			return
 		}
+		ui.OnCleanup(func() {
+			if !c.IsPanelOpen() {
+				c.scheduleFlushClosingGhost()
+			}
+		})
 		shellAttrs := []s.Attr{
 			s.Height(s.Fill), s.Align(s.Stretch), s.Background(shellBg), s.Overflow(s.Clip),
 			s.Width(func() s.Length { return s.Px(metricsMemo.Get().width) }), s.NoShrink(true),
@@ -165,9 +264,30 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 		}
 
 		shell.Children(func() {
+			// 视频/图片预览在普通面板开合期间实时跟随 panel-shell 实宽并配合柔和淡入淡出，
+			// 避免固定终态宽被外层硬竖切「拉门帘」（大播放键与控制条削半）；文本/代码/终端仍保持定宽防逐帧重排。
+			bodyModeMemo := ui.NewMemo(func() [2]bool {
+				_ = c.signals.Watch(kit.DomainPanel)
+				tab, ok := c.displayActiveTab()
+				if !ok {
+					return [2]bool{false, true}
+				}
+				return [2]bool{c.isFluidMediaTab(tab), isBuiltinPanelKind(state.PanelTabKind(tab.Kind))}
+			})
 			body := ui.Column().Key("panel-body").Style(
 				s.Height(s.Fill), s.Background(shellBg),
-				s.Width(func() s.Length { return s.Px(metricsMemo.Get().bodyW) }), s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					m := metricsMemo.Get()
+					if m.panelProgress < 0.999 && bodyModeMemo.Get()[0] {
+						return s.Of(s.Width(s.Px(max(float32(1), m.width))), s.NoShrink(true))
+					}
+					return s.Of(s.Width(s.Px(m.bodyW)), s.NoShrink(true))
+				}),
+				ui.LiveOpacity(func() float32 {
+					m := metricsMemo.Get()
+					bm := bodyModeMemo.Get()
+					return panelBodySlideAlpha(m.width, m.panelProgress, m.panelOpen, bm[0], bm[1])
+				}),
 			).IgnoreInput(func() bool {
 				_ = c.signals.Watch(kit.DomainPanel)
 				return !c.IsPanelOpen()
@@ -189,11 +309,12 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 							s.NoShrink(true), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
 						).Children(func() {
 							ui.Row().Key("panel-top-inner").Style(
-								s.Width(func() s.Length {
+								s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 0, 0, 10),
+								ui.LiveOpacity(func() float32 {
 									m := metricsMemo.Get()
-									return s.Px(max(float32(0), m.bodyW-m.toggleRightPad))
+									cw := max(float32(0), max(float32(0), m.width-1)-m.toggleRightPad)
+									return panelTopClipAlpha(cw, m.panelProgress, m.panelOpen)
 								}),
-								s.NoShrink(true), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 0, 0, 10),
 							).Children(func() {
 								c.buildPanelHeaderControls(mode.compact, true, animatingFn)
 							})
@@ -319,7 +440,7 @@ func (c *Controller) buildPanelPane(bodyW, frozenTermW func() float32) {
 		_ = c.signals.Watch(kit.DomainPanel)
 		_ = c.signals.Watch(kit.DomainPlugins)
 		panelOpen := c.IsPanelOpen()
-		tab, ok := c.ActiveTab()
+		tab, ok := c.displayActiveTab()
 		if !ok {
 			if !panelOpen {
 				return panelPaneIdentity{open: false}
@@ -334,8 +455,9 @@ func (c *Controller) buildPanelPane(bodyW, frozenTermW func() float32) {
 			}
 		}
 		kind := state.PanelTabKind(tab.Kind)
+		// 有可展示标签（含收起过渡期 closingGhost）时固定 open=true，避免 open true→false 首帧重建视频/终端子树导致闪白。
 		id := panelPaneIdentity{
-			open:     panelOpen,
+			open:     true,
 			tabID:    tab.ID,
 			kind:     kind,
 			pluginOK: true,
@@ -361,7 +483,7 @@ func (c *Controller) buildPanelPane(bodyW, frozenTermW func() float32) {
 			ui.Box().Key("panel-empty").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 			return
 		}
-		tab, ok := c.ActiveTab()
+		tab, ok := c.displayActiveTab()
 		if !ok {
 			if !c.IsPanelOpen() {
 				ui.Box().Key("panel-empty").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))

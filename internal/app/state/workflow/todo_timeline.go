@@ -7,10 +7,118 @@ import (
 	"encoding/json"
 	"hash"
 	"hash/fnv"
+	"math"
 	"strings"
+	"time"
 
 	"plume/internal/core/agent/workflow"
 )
+
+// RoundTodoDurationSec 将步骤或工具耗时按四舍五入转为秒数；达到 300ms 时至少计为 1s，避免短步骤归零或被截断。
+func RoundTodoDurationSec(d time.Duration) int {
+	if d < 300*time.Millisecond {
+		return 0
+	}
+	return max(1, int(math.Round(d.Seconds())))
+}
+
+// FirstNonZeroTime 返回参数序列中首个非零时间戳，全为零时返回零值。
+func FirstNonZeroTime(ts ...time.Time) time.Time {
+	for _, t := range ts {
+		if !t.IsZero() {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// TodoDurationEvent 描述消息流中一次成功的 submit_plan 或 todo_write 时间点，供多处复用同一套步骤耗时推导规则。
+type TodoDurationEvent struct {
+	IsSubmitPlan bool
+	Timestamp    time.Time
+	Goal         string
+	Items        []workflow.TodoItem
+	NewUserTurn  bool
+}
+
+// ComputeTodoStepDurations 从按时间排序的计划事件流推导每个最终步骤的耗时秒数；
+// 若某步直接从 pending 跳至 completed 未经历 in_progress，则回退使用上一步完成时间或上一计划事件时间估算。
+func ComputeTodoStepDurations(events []TodoDurationEvent) map[string]int {
+	var (
+		latestItems   []workflow.TodoItem
+		todoGoal      string
+		prevEventTime time.Time
+		prevDoneTime  time.Time
+	)
+	startAt, doneAt := map[string]time.Time{}, map[string]time.Time{}
+	reset := func() {
+		startAt, doneAt = map[string]time.Time{}, map[string]time.Time{}
+		todoGoal = ""
+		prevEventTime, prevDoneTime = time.Time{}, time.Time{}
+	}
+	for _, ev := range events {
+		if ev.IsSubmitPlan {
+			if ev.NewUserTurn || len(latestItems) > 0 {
+				reset()
+				latestItems = nil
+			}
+			if !ev.Timestamp.IsZero() {
+				prevEventTime = ev.Timestamp
+			}
+			continue
+		}
+		if ev.Items == nil {
+			continue
+		}
+		if ShouldResetTodoCycle(latestItems, ev.Items, todoGoal, ev.Goal, ev.NewUserTurn) {
+			reset()
+		}
+		if g := strings.TrimSpace(ev.Goal); g != "" {
+			todoGoal = g
+		}
+		ts := ev.Timestamp
+		completedAny := false
+		for _, it := range ev.Items {
+			switch it.Status {
+			case workflow.TodoInProgress:
+				if startAt[it.ID].IsZero() && !ts.IsZero() {
+					startAt[it.ID] = ts
+				}
+			case workflow.TodoCompleted:
+				if doneAt[it.ID].IsZero() && !ts.IsZero() {
+					if startAt[it.ID].IsZero() {
+						if fb := FirstNonZeroTime(prevDoneTime, prevEventTime); !fb.IsZero() && ts.After(fb) {
+							startAt[it.ID] = fb
+						}
+					}
+					doneAt[it.ID] = ts
+					completedAny = true
+				}
+			}
+		}
+		if !ts.IsZero() {
+			prevEventTime = ts
+			if completedAny {
+				prevDoneTime = ts
+			}
+		}
+		latestItems = ev.Items
+	}
+	if len(latestItems) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(latestItems))
+	for _, it := range latestItems {
+		if it.DurationSec > 0 {
+			out[it.ID] = it.DurationSec
+			continue
+		}
+		if t0, t1 := startAt[it.ID], doneAt[it.ID]; !t0.IsZero() && !t1.IsZero() && t1.After(t0) {
+			out[it.ID] = RoundTodoDurationSec(t1.Sub(t0))
+		}
+	}
+	return out
+}
 
 // TodoToolPos 表示某次工具调用在消息流中的位置索引。
 type TodoToolPos struct {

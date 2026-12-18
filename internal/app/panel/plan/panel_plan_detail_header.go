@@ -26,6 +26,8 @@ type planContentViewKey struct {
 type planHeaderSnap struct {
 	sessionID  string
 	title      string
+	phase      corewf.PlanPhase
+	isDraft    bool
 	stepIdx    int
 	totalSteps int
 	prevStepID string
@@ -77,9 +79,16 @@ func (a *view) buildUnifiedPlanPane(
 			strings.TrimSpace(up.MarkdownFallback) != "" ||
 			len(up.Steps) > 0 ||
 			(tabSt != nil && (strings.TrimSpace(tabSt.FilePath) != "" || strings.TrimSpace(tabSt.Markdown) != ""))
+		title := strings.TrimSpace(up.DisplayGoal())
+		if title == "" {
+			title = strings.TrimSpace(a.lookupTodoTimeline(sid).FullGoal)
+		}
+		isDraft := up.Phase == corewf.PhaseDraft || up.Phase == corewf.PhaseReviewing
 		return planHeaderSnap{
 			sessionID:  sid,
-			title:      up.DisplayGoal(),
+			title:      title,
+			phase:      up.Phase,
+			isDraft:    isDraft,
 			stepIdx:    stepIdx,
 			totalSteps: len(up.Steps),
 			prevStepID: prevID,
@@ -117,7 +126,43 @@ func (a *view) buildUnifiedPlanPane(
 		}
 	})
 
-	// 极简常驻顶栏：纯净文档标题 + 步骤步进 + 原文入口（零三 Tab 监控后台与完成总报告）。
+	// 当右侧计划面板展示同会话 Draft 操作栏时登记引用计数，使左侧草案卡平滑收起重复的继续规划/批准执行按钮。
+	if a.host.OnKeepPlanning != nil || a.host.OnApprovePlan != nil {
+		c := ui.Current()
+		trackedDraftSID := ""
+		updateDraftOwner := func(nextSID string) {
+			if trackedDraftSID == nextSID {
+				return
+			}
+			if trackedDraftSID != "" {
+				a.agentRuntime.Workflow.AddPlanPanelDraftOpen(trackedDraftSID, -1)
+			}
+			trackedDraftSID = nextSID
+			if trackedDraftSID != "" {
+				a.agentRuntime.Workflow.AddPlanPanelDraftOpen(trackedDraftSID, 1)
+			}
+		}
+		firstDraftOwner := true
+		ui.Watch(func() string {
+			k := viewKeyMemo.Get()
+			if k.isDraft && k.sessionID != "" && k.stepID != "" {
+				return k.sessionID
+			}
+			return ""
+		}, func(nextSID, _ string) {
+			if firstDraftOwner {
+				firstDraftOwner = false
+				if nextSID != "" && c != nil {
+					c.Post(func() { updateDraftOwner(nextSID) })
+				}
+				return
+			}
+			updateDraftOwner(nextSID)
+		})
+		ui.OnCleanup(func() { updateDraftOwner("") })
+	}
+
+	// 极简常驻顶栏：纯净文档标题/阶段微标 + 步骤步进 + 原文入口（零三 Tab 监控后台与完成总报告）。
 	a.buildUnifiedPlanHeader(tabID, headerSnapMemo, onOpenRawDoc)
 
 	enterSpec := ui.Animation{
@@ -201,15 +246,31 @@ func (a *view) buildUnifiedPlanHeader(
 	).Children(func() {
 		ui.Icon(icons.FileText).Style(s.Width(13), s.Height(13), s.TextColor(inkMuted), s.NoShrink(true))
 
-		ui.Text(func() string {
-			if t := strings.TrimSpace(snapMemo.Get().title); t != "" {
-				return t
-			}
-			return msgsFn().PlanPanelTab()
-		}).Style(
-			s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium),
-			s.TextColor(ink), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
-		)
+		ui.Show(func() bool { return snapMemo.Get().isDraft }, func() {
+			ui.Text(func() string {
+				if t := strings.TrimSpace(snapMemo.Get().title); t != "" {
+					return t
+				}
+				return msgsFn().PlanPanelTab()
+			}).Style(
+				s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium),
+				s.TextColor(ink), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
+			)
+		}, func() {
+			// 执行态主视图顶部的 buildPlanProgressBanner 已完整展示多行计划标题，次顶栏仅保留简洁标签与阶段微标避免重复两遍。
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Text(func() string { return msgsFn().PlanPanelTab() }).Style(
+					s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium),
+					s.TextColor(ink), s.SingleLine(true), s.NoShrink(true),
+				)
+				planPillBadge(
+					fmt.Sprintf("plan-header-phase-%d", tabID),
+					func() string { return planPhaseLabel(snapMemo.Get().phase, msgsFn()) },
+					true,
+					func(cur theme.Palette) planBadgeColors { return planPhaseColors(snapMemo.Get().phase, cur) },
+				)
+			})
+		})
 
 		// 右侧：步骤步进（< 1 / 3 >）+ 查看计划原文入口。
 		ui.Show(func() bool {

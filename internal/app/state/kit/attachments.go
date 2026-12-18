@@ -47,7 +47,7 @@ var attachmentKindByExt = map[string]AttachmentKind{
 	"mp4": AttachmentKindVideo, "mov": AttachmentKindVideo, "avi": AttachmentKindVideo,
 	"mkv": AttachmentKindVideo, "webm": AttachmentKindVideo, "flv": AttachmentKindVideo,
 	"wmv": AttachmentKindVideo, "m4v": AttachmentKindVideo, "mpeg": AttachmentKindVideo,
-	"mpg": AttachmentKindVideo,
+	"mpg": AttachmentKindVideo, "3gp": AttachmentKindVideo, "m2ts": AttachmentKindVideo,
 
 	"mp3": AttachmentKindAudio, "wav": AttachmentKindAudio, "flac": AttachmentKindAudio,
 	"aac": AttachmentKindAudio, "ogg": AttachmentKindAudio, "m4a": AttachmentKindAudio,

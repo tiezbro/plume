@@ -8,13 +8,16 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/chat/transcript/cards"
 	"plume/internal/app/state"
+	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
+	"plume/internal/ui/tokens/theme"
 )
 
 // SessionTranscriptItemsCached 返回按签名缓存的对话流虚拟化条目列表。
@@ -508,4 +511,140 @@ func snapHasOtherTurnTailReply(sn transcriptSnap, excludeKey string) bool {
 		}
 	}
 	return false
+}
+
+func snapHasKind(items []state.TranscriptItem, kind state.TranscriptItemKind) bool {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// visibleTranscriptListItems 在末段流式回复尚未完全显现时过滤 ItemDelivery，
+// 避免交付卡提前占位或与仍在追高的正文重叠穿模。
+func visibleTranscriptListItems(items []state.TranscriptItem, lastReplyRevealed bool) []state.TranscriptItem {
+	if lastReplyRevealed || !snapHasKind(items, state.ItemDelivery) {
+		return items
+	}
+	out := make([]state.TranscriptItem, 0, len(items))
+	for _, it := range items {
+		if it.Kind != state.ItemDelivery {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// shouldTrimSlackOnSettle 判断回合刚结算或交付卡刚出现时是否应清理已过期的末尾垫底 Slack，
+// 同时保留读者主动收起折叠块后的静置防突坠窗口。
+func shouldTrimSlackOnSettle(vp *state.TranscriptViewport, now time.Time, prev, sn transcriptSnap) bool {
+	if vp == nil || vp.Slack <= 0 || sn.holding || now.Before(vp.SlackHoldUntil) {
+		return false
+	}
+	settled := prev.tail.running && !sn.tail.running
+	deliveryAppeared := len(prev.items) > 0 && !snapHasKind(prev.items, state.ItemDelivery) && snapHasKind(sn.items, state.ItemDelivery)
+	return settled || deliveryAppeared
+}
+
+// shouldSnapFollowOnInsert 在用户处于底端跟底态且列表新插入工具组/尾槽/交付卡时立即贴底，
+// 避免新增行被 180ms 弹簧滞后推入底部输入区背面吞没多帧。
+func shouldSnapFollowOnInsert(
+	vp *state.TranscriptViewport,
+	listEl *ui.ListElement[state.TranscriptItem, string],
+	scrollSt *ui.ScrollState,
+	prev, sn transcriptSnap,
+	userDragging, followReleased bool,
+) bool {
+	if len(prev.listItems) == 0 || len(sn.listItems) <= len(prev.listItems) {
+		return false
+	}
+	if vp == nil || vp.PendingScrollToEnd || vp.Returning || sn.holding || sn.slack > 0 || sn.hasLater {
+		return false
+	}
+	if userDragging || followReleased || listEl == nil || !listEl.AtEnd() || (scrollSt != nil && scrollSt.Scrolling()) {
+		return false
+	}
+	last := sn.listItems[len(sn.listItems)-1]
+	return sn.tail.running && last.Kind != state.ItemSlack ||
+		last.Kind == state.ItemToolGroup || last.Kind == state.ItemTail || last.Kind == state.ItemDelivery
+}
+
+func canSnapInsertedTranscript(
+	c *ui.Context,
+	vp *state.TranscriptViewport,
+	listEl *ui.ListElement[state.TranscriptItem, string],
+	scrollSt *ui.ScrollState,
+	snapMemo *ui.Memo[transcriptSnap],
+	sameGen, userDragging, followReleased bool,
+) bool {
+	if !sameGen || userDragging || followReleased || listEl == nil || !listEl.Valid() || vp == nil {
+		return false
+	}
+	if vp.Returning || c.Now().Before(vp.HoldUntil) || vp.Slack > 0 || ui.Untrack(snapMemo.Get).hasLater {
+		return false
+	}
+	return scrollSt == nil || !scrollSt.Scrolling()
+}
+
+// 用 GPU 渐变代替整层遮罩；输入框下方补实底避免消息从圆角底缝漏出，
+// 且仅在滚离底部（away）时开启底部渐隐，避免停留在底端时腰斩状态行与工具胶囊。
+func buildTranscriptEdgeFades(keyPrefix string, list *ui.ListElement[state.TranscriptItem, string], scroll *ui.ScrollState, floating bool, dock *ui.Signal[float32]) {
+	pal := theme.Reader()
+	topHeight := ui.NewMemo(func() float32 {
+		offset := scroll.Y()
+		if offset <= 0.5 {
+			return 0
+		}
+		return float32(math.Round(float64(min(20, offset))))
+	})
+	ui.Show(func() bool { return topHeight.Get() > 0.5 }, func() {
+		topBox := ui.Box().Key(keyPrefix+"-edge-fade-top").Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.ZIndex(10),
+			s.Height(func() s.Length { return s.Px(topHeight.Get()) }),
+		).IgnoreInput(true)
+		topBox.Draw(func(painter *ui.Painter, rect ui.Rect) {
+			painter.FillGradient(rect, anim.PlumeEdgeFadeGradient(pal.Peek().Shell, 180), 0)
+		})
+		theme.RepaintOn(topBox, pal)
+	})
+
+	type bottomEdge struct{ fade, solid float32 }
+	bottom := ui.NewMemo(func() bottomEdge {
+		distance := max(0, scroll.MaxY()-scroll.Y())
+		away := !list.AtEnd() && distance > 1
+		var edge bottomEdge
+		if floating && dock.Get() > 24 {
+			edge.solid = float32(math.Round(float64(dock.Get() - 6)))
+			if away {
+				edge.fade = float32(math.Round(float64(min(72, 24+distance*0.75))))
+			}
+		} else if away {
+			edge.fade = float32(math.Round(float64(min(26, distance))))
+		}
+		return edge
+	})
+	bottomHeight := func() float32 {
+		edge := bottom.Get()
+		return edge.fade + edge.solid
+	}
+	ui.Show(func() bool { return bottomHeight() > 0.5 }, func() {
+		bottomBox := ui.Box().Key(keyPrefix+"-edge-fade-bot").Style(
+			s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.ZIndex(10),
+			s.Height(func() s.Length { return s.Px(bottomHeight()) }),
+		).IgnoreInput(true)
+		bottomBox.Draw(func(painter *ui.Painter, rect ui.Rect) {
+			shell := pal.Peek().Shell
+			fadeHeight := min(rect.H, bottom.Peek().fade)
+			if fadeHeight > 0.5 {
+				painter.FillGradient(ui.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: fadeHeight}, anim.PlumeEdgeFadeGradient(shell, 0), 0)
+			}
+			if solidHeight := rect.H - fadeHeight; solidHeight > 0.5 {
+				painter.Fill(ui.Rect{X: rect.X, Y: rect.Y + fadeHeight, W: rect.W, H: solidHeight}, shell, 0)
+			}
+		})
+		ui.Watch(bottom.Get, func(_, _ bottomEdge) { bottomBox.Repaint() })
+		theme.RepaintOn(bottomBox, pal)
+	})
 }

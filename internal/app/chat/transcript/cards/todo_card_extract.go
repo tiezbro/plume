@@ -94,8 +94,12 @@ func computeTodoTimelineSignature(a *state.App, view *state.SessionView) string 
 		if m.ModelID != "" {
 			lastModelID = m.ModelID
 		}
-		if len(m.Text) > 0 {
-			h.WriteInt(int64(len(m.Text)))
+		if m.Done {
+			if len(m.Text) > 0 {
+				h.WriteInt(int64(len(m.Text)))
+			}
+		} else if len(m.Text) > 0 {
+			h.WriteInt(-1)
 		}
 		for ci, tc := range m.ToolCalls {
 			if tc == nil {
@@ -103,7 +107,7 @@ func computeTodoTimelineSignature(a *state.App, view *state.SessionView) string 
 			}
 			if tc.Name == "todo_write" && !tc.IsError && tc.Done {
 				latestTodo, todoMsgIdx, todoCallIdx = tc, mi, ci
-				for _, n := range [5]int64{1, int64(mi), int64(ci), tc.StartedAt.Unix(), tc.FinishedAt.Unix()} {
+				for _, n := range [5]int64{1, int64(mi), int64(ci), tc.StartedAt.UnixMilli(), tc.FinishedAt.UnixMilli()} {
 					h.WriteInt(n)
 				}
 				h.WriteStr(tc.Id)
@@ -116,7 +120,16 @@ func computeTodoTimelineSignature(a *state.App, view *state.SessionView) string 
 				h.WriteBytes(tc.Details)
 				continue
 			}
-			if tc.Name == "todo_write" || tc.Name == "ask_user" {
+			if tc.Name == "todo_write" {
+				// 未完成的 todo_write 会作为栅栏阻断其后并发工具归入上一开放步骤，需写入签名确保出现即刷新缓存。
+				if !tc.Done && !tc.IsError {
+					for _, n := range [3]int64{5, int64(mi), int64(ci)} {
+						h.WriteInt(n)
+					}
+				}
+				continue
+			}
+			if tc.Name == "ask_user" {
 				continue
 			}
 			toolCount++
@@ -174,14 +187,13 @@ func buildTodoTimelineSnapEx(a *state.App, view *state.SessionView, sig string) 
 		cycleReset        bool
 	)
 	addedByAgent := map[string]bool{}
-	startAt, doneAt := map[string]time.Time{}, map[string]time.Time{}
 	donePos := map[string]statewf.TodoToolPos{}
+	var durEvents []statewf.TodoDurationEvent
 	tracker := statewf.NewStepSpanTracker()
 	planCycleMsgIdx := -1
 	resetCycle := func(mi int) {
 		initialIDs = nil
 		addedByAgent = map[string]bool{}
-		startAt, doneAt = map[string]time.Time{}, map[string]time.Time{}
 		donePos = map[string]statewf.TodoToolPos{}
 		tracker = statewf.NewStepSpanTracker()
 		approvedPlanTitle, todoGoal = "", ""
@@ -205,6 +217,11 @@ func buildTodoTimelineSnapEx(a *state.App, view *state.SessionView, sig string) 
 				continue
 			}
 			if tc.Name == "submit_plan" {
+				durEvents = append(durEvents, statewf.TodoDurationEvent{
+					IsSubmitPlan: true,
+					Timestamp:    todoEventTime(tc, m),
+					NewUserTurn:  sawNewUserTurn,
+				})
 				if sawNewUserTurn || len(latestItems) > 0 {
 					resetCycle(mi)
 					latestItems = nil
@@ -223,6 +240,13 @@ func buildTodoTimelineSnapEx(a *state.App, view *state.SessionView, sig string) 
 				continue
 			}
 			items := det.Todos
+			ts, roundActive := todoEventTime(tc, m), ""
+			durEvents = append(durEvents, statewf.TodoDurationEvent{
+				Timestamp:   ts,
+				Goal:        det.Goal,
+				Items:       items,
+				NewUserTurn: sawNewUserTurn,
+			})
 			if statewf.ShouldResetTodoCycle(latestItems, items, todoGoal, det.Goal, sawNewUserTurn) {
 				resetCycle(mi)
 			}
@@ -233,7 +257,6 @@ func buildTodoTimelineSnapEx(a *state.App, view *state.SessionView, sig string) 
 			if planCycleMsgIdx < 0 {
 				planCycleMsgIdx = mi
 			}
-			ts, roundActive := todoEventTime(tc, m), ""
 			if initialIDs == nil && len(items) > 0 {
 				initialIDs = make(map[string]bool, len(items))
 				for _, it := range items {
@@ -246,13 +269,7 @@ func buildTodoTimelineSnapEx(a *state.App, view *state.SessionView, sig string) 
 				}
 				if it.Status == workflow.TodoInProgress {
 					roundActive = it.ID
-					if startAt[it.ID].IsZero() && !ts.IsZero() {
-						startAt[it.ID] = ts
-					}
-				} else if it.Status == workflow.TodoCompleted && doneAt[it.ID].IsZero() {
-					if !ts.IsZero() {
-						doneAt[it.ID] = ts
-					}
+				} else if it.Status == workflow.TodoCompleted {
 					if _, seen := donePos[it.ID]; !seen {
 						donePos[it.ID] = statewf.TodoToolPos{Msg: mi, Call: ci}
 					}
@@ -272,14 +289,13 @@ func buildTodoTimelineSnapEx(a *state.App, view *state.SessionView, sig string) 
 	snap.FullGoal = resolveTodoFullGoal(a, view, approvedPlanTitle, planCycleMsgIdx)
 	snap.PlanTitle = statewf.TrimTodoLine(snap.FullGoal, todoMaxGoalRunes)
 	snap.ModelID, snap.ModelName = resolveTodoModelBrand(a, lastModelID)
+	stepDurs := statewf.ComputeTodoStepDurations(durEvents)
 	stepMeta := make(map[string]statewf.TodoStepMeta, len(latestItems))
 	prevFallbackPos := statewf.TodoToolPos{Msg: max(0, planCycleMsgIdx), Call: -1}
 	for _, it := range latestItems {
 		meta := statewf.TodoStepMeta{AddedByAgent: addedByAgent[it.ID], Note: strings.TrimSpace(it.Note), Error: strings.TrimSpace(it.Error), DurationSec: it.DurationSec}
 		if meta.DurationSec <= 0 {
-			if t0, t1 := startAt[it.ID], doneAt[it.ID]; !t0.IsZero() && !t1.IsZero() && t1.After(t0) {
-				meta.DurationSec = int(t1.Sub(t0).Seconds())
-			}
+			meta.DurationSec = stepDurs[it.ID]
 		}
 		if it.Status == workflow.TodoCompleted && meta.DurationSec > 0 {
 			snap.TotalDoneSec += meta.DurationSec
@@ -358,12 +374,28 @@ func collectStepSpansTrace(view *state.SessionView, spans []statewf.TodoToolSpan
 			if sp.End.Msg >= 0 && mi == sp.End.Msg && sp.End.Call < ciEnd {
 				ciEnd = sp.End.Call
 			}
+			hitPendingTodo := false
 			for ci := ciStart; ci < ciEnd; ci++ {
 				tc := m.ToolCalls[ci]
-				if tc == nil || tc.Name == "todo_write" || tc.Name == "ask_user" || tc.Name == "submit_plan" {
+				if tc == nil || tc.Name == "ask_user" || tc.Name == "submit_plan" {
+					continue
+				}
+				if tc.Name == "todo_write" {
+					// 开放区间遇到尚未完成的 todo_write 时，暂不把其后的并发工具归入上一活跃步，避免跨步短暂误归属跳动。
+					if sp.End.Msg < 0 && !tc.Done && !tc.IsError {
+						hitPendingTodo = true
+						break
+					}
+					continue
+				}
+				if isBareStreamingToolCall(tc) {
 					continue
 				}
 				if sub, ok := buildSubstepFromToolCall(tc, fmt.Sprintf("m%d-c%d", mi, ci)); ok {
+					if !tc.Done && sub.Kind != "agent" && sub.FilePath == "" && sub.Target == "" &&
+						strings.TrimSpace(tc.Summary) == "" && len(tc.Input) == 0 {
+						continue
+					}
 					all = append(all, sub)
 					if sub.FilePath != "" && (sub.Kind == "create" || sub.Kind == "edit") {
 						addFile(sub.FilePath)
@@ -379,6 +411,9 @@ func collectStepSpansTrace(view *state.SessionView, spans []statewf.TodoToolSpan
 						lastErr = statewf.TrimTodoLine(sum, todoMaxErrRunes)
 					}
 				}
+			}
+			if hitPendingTodo {
+				break
 			}
 			if txt := strings.TrimSpace(m.SpokenText()); txt != "" {
 				proseParts = append(proseParts, txt)
@@ -410,20 +445,21 @@ func compactStepSummary(parts []string) string {
 	}
 	return joined
 }
+func isBareStreamingToolCall(tc *state.ToolCallEntry) bool {
+	return !tc.Done && tc.Pending && len(tc.Input) == 0 &&
+		strings.TrimSpace(tc.PartialInput) == "" &&
+		strings.TrimSpace(tc.StreamedPath) == "" &&
+		strings.TrimSpace(tc.Summary) == ""
+}
+
 func todoEventTime(tc *state.ToolCallEntry, m *state.ChatMessage) time.Time {
 	if tc != nil {
-		for _, ts := range [2]time.Time{tc.FinishedAt, tc.StartedAt} {
-			if !ts.IsZero() {
-				return ts
-			}
+		if ts := statewf.FirstNonZeroTime(tc.FinishedAt, tc.StartedAt); !ts.IsZero() {
+			return ts
 		}
 	}
 	if m != nil {
-		for _, ts := range [3]time.Time{m.FinishedAt, m.StartedAt, m.CreatedAt} {
-			if !ts.IsZero() {
-				return ts
-			}
-		}
+		return statewf.FirstNonZeroTime(m.FinishedAt, m.StartedAt, m.CreatedAt)
 	}
 	return time.Time{}
 }

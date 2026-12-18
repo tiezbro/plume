@@ -79,10 +79,10 @@ func IsPreviewImageExt(ext string) bool {
 	}
 }
 
-// IsPreviewVideoExt 判断扩展名是否支持内建视频预览。
+// IsPreviewVideoExt 判断扩展名是否支持内建视频预览（刻意排除 .ts 以免与 TypeScript 源码混淆）。
 func IsPreviewVideoExt(ext string) bool {
 	switch strings.ToLower(ext) {
-	case ".mp4", ".mov", ".m4v", ".webm", ".mkv":
+	case ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".flv", ".wmv", ".mpeg", ".mpg", ".3gp", ".m2ts":
 		return true
 	default:
 		return false
@@ -288,12 +288,13 @@ func RelativeDisplayPath(cwd, rawPath string) string {
 	return ShortenHomePath(rawPath)
 }
 
-// ChatColumnInsets 给出对话列宽 width 下消息流与输入框共用的左右留白，确保两者始终对齐。
+// ChatColumnInsets 给出对话列宽 width 下消息流与输入框共用的左右对称留白，确保两者始终对齐且居中。
 func ChatColumnInsets(width, maxW float32) (left, right float32) {
 	if width < 520 {
 		return 28, 28
 	}
-	return 48, min(max(width-maxW-48, 24), 48)
+	pad := min(max((width-maxW)/2, 24), 48)
+	return pad, pad
 }
 
 // LiveThinkingWord 返回实时思考态的阶梯提示词（使用当前全局语言）。

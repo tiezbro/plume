@@ -9,6 +9,7 @@ import (
 
 	extmarket "plume/internal/app/sidebar/extensions/market"
 	stateext "plume/internal/app/state/extensions"
+	"plume/internal/app/state/kit"
 	coremarket "plume/internal/core/commands/market"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
@@ -48,6 +49,25 @@ func joinSearchMeta(parts ...string) string {
 	return strings.Join(out, " · ")
 }
 
+func resolveSearchItemIcon(st *stateext.HubState, id, name, iconURL string, fallback *ui.SVG) (*ui.SVG, *ui.Bitmap) {
+	if bmp := st.Market.IconForEntryOrID(id, "", iconURL); bmp != nil {
+		return fallback, bmp
+	}
+	if svg := st.Market.IconSVGForEntryOrID(id, "", iconURL); svg != nil {
+		return svg, nil
+	}
+	if brand := kit.BrandOfModel(id, name); brand != kit.BrandOther {
+		if spec, ok := kit.BrandMarks[brand]; ok && spec.SVG != nil {
+			// form.ExpandingSearchItem 仅提供单色 Icon 与位图 Bitmap，命中已知品牌时优先返回矢量 SVG 避免落回粗糙占位图。
+			return spec.SVG, nil
+		}
+	}
+	if bmp := extmarket.OfficialPluginBitmapFor(name); bmp != nil {
+		return fallback, bmp
+	}
+	return fallback, nil
+}
+
 func buildHubSearchItems(st *stateext.HubState, host HubHost, tab stateext.HubTab) []form.ExpandingSearchItem {
 	if st == nil {
 		return nil
@@ -62,15 +82,12 @@ func buildHubSearchItems(st *stateext.HubState, host HubHost, tab stateext.HubTa
 		})
 		items := make([]form.ExpandingSearchItem, 0, len(sorted))
 		for _, e := range sorted {
-			bmp := st.Market.IconForEntryOrID(e.ID, "", e.IconURL)
-			if bmp == nil {
-				bmp = extmarket.OfficialPluginBitmapFor(e.Name)
-			}
+			icon, bmp := resolveSearchItemIcon(st, e.ID, e.Name, e.IconURL, fallbackIcon)
 			items = append(items, form.ExpandingSearchItem{
 				ID:       e.ID,
 				Title:    e.Name,
 				Meta:     joinSearchMeta(e.Author, e.EffectiveCategory()),
-				Icon:     fallbackIcon,
+				Icon:     icon,
 				Bitmap:   bmp,
 				Keywords: []string{e.ID, e.Description, e.Author, e.EffectiveCategory()},
 			})
@@ -101,12 +118,13 @@ func buildHubSearchItems(st *stateext.HubState, host HubHost, tab stateext.HubTa
 			if name == "" {
 				name = cn.Config.ID
 			}
+			icon, bmp := resolveSearchItemIcon(st, cn.Config.Plugin, name, "", fallbackIcon)
 			items = append(items, form.ExpandingSearchItem{
 				ID:       "local-conn:" + cn.Config.ID,
 				Title:    name,
 				Meta:     joinSearchMeta(string(cn.Config.Transport), cn.Config.URL),
-				Icon:     fallbackIcon,
-				Bitmap:   extmarket.OfficialPluginBitmapFor(name),
+				Icon:     icon,
+				Bitmap:   bmp,
 				Keywords: []string{cn.Config.ID, cn.Config.URL, cn.ExternalLabel},
 			})
 		}
@@ -114,11 +132,12 @@ func buildHubSearchItems(st *stateext.HubState, host HubHost, tab stateext.HubTa
 	default:
 		items := make([]form.ExpandingSearchItem, 0, len(host.Plugins))
 		for _, pl := range host.Plugins {
+			icon, bmp := resolveSearchItemIcon(st, pl.PluginID, pl.PluginID, "", fallbackIcon)
 			items = append(items, form.ExpandingSearchItem{
 				ID:       pl.PluginID,
 				Title:    pl.PluginID,
-				Icon:     fallbackIcon,
-				Bitmap:   extmarket.OfficialPluginBitmapFor(pl.PluginID),
+				Icon:     icon,
+				Bitmap:   bmp,
 				Keywords: append([]string{pl.PluginID}, pl.ExtraKeys...),
 			})
 		}

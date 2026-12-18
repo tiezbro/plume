@@ -278,3 +278,18 @@ func TestHydrateRestoredReviewPanelsForwardsDeliverySummaryToHost(t *testing.T) 
 		t.Fatalf("水合完成应转发给 Host.SyncDeliveryReviewSummary，got sid=%q key=%q files=%d undoing=%v", gotSID, gotTurnKey, len(gotSum.Files), gotUndoing)
 	}
 }
+
+func TestDeliveryCardCountsOmitZero(t *testing.T) {
+	p := kit.PlumePalette(false, theme.AccentBlue, 0)
+	tt := ui.NewTester(func() {
+		theme.With(p, func() {
+			buildDeliveryCardCounts(1, 0, 12)
+		})
+	}, 200, 40)
+	defer tt.Close()
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), " ")
+	if !strings.Contains(joined, "+1") || strings.Contains(joined, "0") {
+		t.Fatalf("交付卡增删行统计应省略 −0：got=%q", tt.Texts())
+	}
+}

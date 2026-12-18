@@ -237,7 +237,7 @@ func buildMarketAutoUpdateRow(m locales.Messages, st *State, host Host) {
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	ui.Row().Key("plugins-market-autoupdate-row").Style(pluginRowAttrs()...).Children(func() {
 		ui.Row().Style(s.Grow(1), s.Basis(220), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
-			buildPluginLeadingIcon(icons.RefreshCw)
+			buildPluginLeadingIcon(stateplugins.PluginOverview{Icon: icons.RefreshCw})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
 				ui.Text(m.SettingsPluginsAutoUpdateTitle()).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
 				ui.Text(m.SettingsPluginsAutoUpdateDetail()).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))

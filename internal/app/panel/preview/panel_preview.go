@@ -269,22 +269,20 @@ func (a *view) loadFilePreviewForTab(tabID int, st *TabState, opts previewLoadOp
 		modTime := info.ModTime()
 		ext := strings.ToLower(filepath.Ext(filePath))
 
-		// 视频预览（mygo/ui/video 硬件解码；失败则回落系统打开提示卡）
+		// 视频预览：video.Open 自身异步加载且 Windows 依赖主线程 COM STA，因此后台仅完成 os.Stat，
+		// 实际打开在 commit（UI 主线程）中执行，既避免跨线程初始化，也防止过期加载泄漏播放器句柄。
 		if kit.IsPreviewVideoExt(ext) {
-			vp, vpErr := openVideoPreview(filePath)
-			closeVP := func() {
-				if vp != nil {
-					vp.Close()
-				}
-			}
 			if ctx.Err() != nil {
-				closeVP()
 				return
 			}
-			commit(closeVP, func() {
+			commit(nil, func() {
 				st.SizeBytes = size
 				st.ModTime = modTime
-				if vpErr == nil && vp != nil {
+				vp, vpErr := openVideoPreview(filePath)
+				if vpErr != nil {
+					st.MediaErr = vpErr.Error()
+				} else if vp != nil {
+					vp.SetVolume(defaultVideoVolume)
 					st.VideoPlayer = vp
 				}
 				st.Mode = ModeVideo

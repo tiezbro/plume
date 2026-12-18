@@ -3,6 +3,7 @@ package plan
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -137,9 +138,21 @@ func buildPlanStepActivitySection(
 		return "Activity"
 	}, fmt.Sprintf("%d", len(subs)), nil)
 
+	subDupKey := func(sub statewf.TodoSubstepMeta) string {
+		return sub.Kind + "\x00" + strings.TrimSpace(sub.Target) + "\x00" + strings.TrimSpace(sub.Literal)
+	}
+	subCounts := make(map[string]int, len(subs))
+	for _, sItem := range subs {
+		subCounts[subDupKey(sItem)]++
+	}
+	subSeen := make(map[string]int, len(subCounts))
+
 	ui.Column().Key(key+"-list").Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 		for idx, raw := range visible {
 			sub := raw
+			dk := subDupKey(sub)
+			subSeen[dk]++
+			occIdx, dupTotal := subSeen[dk], subCounts[dk]
 			textFn := func() string { return formatPlanSubstepLabel(sub, msgsFn()) }
 			fp := strings.TrimSpace(sub.FilePath)
 			taskTarget := planSubstepTaskTarget(sub)
@@ -186,8 +199,16 @@ func buildPlanStepActivitySection(
 							return cur.InkMuted
 						})),
 					)
-					if dur := formatPlanDuration(sub.DurationSec); dur != "" {
-						ui.Text(dur).Style(
+					metaTxt := formatPlanDuration(sub.DurationSec)
+					if dupTotal > 1 {
+						if metaTxt != "" {
+							metaTxt = fmt.Sprintf("#%d · %s", occIdx, metaTxt)
+						} else {
+							metaTxt = fmt.Sprintf("#%d", occIdx)
+						}
+					}
+					if metaTxt != "" {
+						ui.Text(metaTxt).Style(
 							s.FontSize(theme.FontMicro), s.FontFeatures("tnum"),
 							s.TextColor(rc.inkFaint), s.SingleLine(true), s.NoShrink(true),
 						)
@@ -299,33 +320,66 @@ func buildPlanEmptyStepHint(
 func buildPlanAllStepsOutline(
 	key string,
 	rc planReactiveColors,
-	steps []execOutlineStep,
-	selectedID string,
+	snapMemo *ui.Memo[execStepSnap],
 	zhFn func() bool,
 	reducedFn func() bool,
 	onSelect func(string),
 ) {
-	planSectionHeading(func() string {
-		if zhFn() {
-			return "全部步骤"
-		}
-		return "All Steps"
-	}, fmt.Sprintf("%d", len(steps)), nil)
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+		ui.Text(func() string {
+			if zhFn() {
+				return "全部步骤"
+			}
+			return "All Steps"
+		}).Style(
+			s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightSemibold), s.SingleLine(true),
+			s.TextColor(rc.inkMuted),
+		)
+		ui.Text(func() string { return fmt.Sprintf("%d", len(snapMemo.Get().outline)) }).Style(
+			s.FontSize(theme.FontMicro), s.FontFeatures("tnum"), s.FontWeight(theme.WeightMedium), s.Padding(1, 6), s.SingleLine(true), s.NoShrink(true),
+			theme.StyleOf(rc.pal, func(cur theme.Palette) s.Attr {
+				fg := cur.Ink.Alpha(theme.Lerp(0.58, 0.78, cur.DarkMix))
+				return s.Of(s.TextColor(fg), s.Radius(999), s.Background(cur.Elevated))
+			}),
+		)
+	})
 
+	outlineIDsMemo := ui.NewMemoFunc(func() []string {
+		steps := snapMemo.Get().outline
+		ids := make([]string, len(steps))
+		for i, st := range steps {
+			ids[i] = st.id
+		}
+		return ids
+	}, slices.Equal)
+
+	type outlineRowSnap struct {
+		idx    int
+		step   execOutlineStep
+		active bool
+	}
+
+	// 按 step.id 稳定挂载每一行，避免状态/耗时刷新时重建行节点导致悬停 hover 态闪灭。
 	ui.Column().Key(key+"-list").Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-		for idx, raw := range steps {
-			it := raw
-			active := it.id == selectedID
-			stepStatus := it.state
-			rowKey := fmt.Sprintf("%s-step-%s", key, it.id)
+		ui.For(outlineIDsMemo, func(id string) string { return id }, func(itemID string) {
+			rowMemo := ui.NewMemo(func() outlineRowSnap {
+				sn := snapMemo.Get()
+				for i, st := range sn.outline {
+					if st.id == itemID {
+						return outlineRowSnap{idx: i, step: st, active: st.id == sn.step.ID}
+					}
+				}
+				return outlineRowSnap{step: execOutlineStep{id: itemID}}
+			})
+			rowKey := fmt.Sprintf("%s-step-%s", key, itemID)
 			var onClick func()
 			if onSelect != nil {
-				targetID := it.id
+				targetID := itemID
 				onClick = func() { onSelect(targetID) }
 			}
 			action.RowSurface(primitive.ClickableBoxSpec{
 				Key:       rowKey,
-				Label:     func() string { return it.title },
+				Label:     func() string { return rowMemo.Get().step.title },
 				Tone:      primitive.ToneBare,
 				Radius:    primitive.RadiusSM,
 				MinHeight: 30,
@@ -333,7 +387,7 @@ func buildPlanAllStepsOutline(
 				ExtraStyle: []s.Attr{
 					theme.StyleOf(rc.pal, func(cur theme.Palette) s.Attr {
 						bg := s.Transparent
-						if active {
+						if rowMemo.Get().active {
 							bg = cur.Accent.Alpha(theme.Lerp(0.08, 0.14, cur.DarkMix))
 						}
 						return s.Of(
@@ -350,45 +404,48 @@ func buildPlanAllStepsOutline(
 						ui.Box().Style(
 							s.Width(2), s.Height(14), s.Radius(1), s.NoShrink(true),
 							s.Background(theme.ColorOf(rc.pal, func(cur theme.Palette) s.Color {
-								if active {
+								if rowMemo.Get().active {
 									return cur.Accent
 								}
 								return s.Transparent
 							})),
 						)
-						planStatusGlyphStatic(rowKey+"-st", stepStatus, reducedFn)
-						ui.Text(fmt.Sprintf("%02d", idx+1)).Style(
+						planStatusGlyph(rowKey+"-st", func() corewf.TodoStatus { return rowMemo.Get().step.state }, reducedFn)
+						ui.Text(func() string { return fmt.Sprintf("%02d", rowMemo.Get().idx+1) }).Style(
 							s.FontSize(theme.FontMicro), s.FontFeatures("tnum"),
 							s.TextColor(rc.inkFaint), s.SingleLine(true), s.NoShrink(true),
 						)
-						titleWeight := theme.WeightRegular
-						if active || stepStatus == corewf.TodoInProgress {
-							titleWeight = theme.WeightMedium
-						}
-						ui.Text(it.title).Style(
+						ui.Text(func() string { return rowMemo.Get().step.title }).Style(
 							s.FontSize(theme.FontCaption),
-							s.FontWeight(titleWeight),
+							s.FontWeight(func() s.Weight {
+								rs := rowMemo.Get()
+								if rs.active || rs.step.state == corewf.TodoInProgress {
+									return theme.WeightMedium
+								}
+								return theme.WeightRegular
+							}),
 							s.TextColor(theme.ColorOf(rc.pal, func(cur theme.Palette) s.Color {
-								if active || stepStatus == corewf.TodoInProgress {
+								rs := rowMemo.Get()
+								if rs.active || rs.step.state == corewf.TodoInProgress {
 									return cur.Ink
 								}
-								if stepStatus == corewf.TodoCompleted || stepStatus == corewf.TodoSkipped {
+								if rs.step.state == corewf.TodoCompleted || rs.step.state == corewf.TodoSkipped {
 									return cur.InkMuted
 								}
 								return cur.Ink.Alpha(0.88)
 							})),
 							s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
 						)
-						if dur := formatPlanDuration(it.durationSec); dur != "" {
-							ui.Text(dur).Style(
+						ui.Show(func() bool { return formatPlanDuration(rowMemo.Get().step.durationSec) != "" }, func() {
+							ui.Text(func() string { return formatPlanDuration(rowMemo.Get().step.durationSec) }).Style(
 								s.FontSize(theme.FontMicro), s.FontFeatures("tnum"),
 								s.TextColor(rc.inkFaint), s.SingleLine(true), s.NoShrink(true),
 							)
-						}
+						})
 					})
 				},
 			})
-		}
+		})
 	})
 }
 

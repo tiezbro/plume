@@ -306,3 +306,36 @@ func TestUnifiedPlanKeepPlanningIDCollisionAndNewExecutionClearsStaleReport(t *t
 		t.Fatalf("ProjectLegacyTodos 应将 TodoFailed 映射为 ProjectedPlanFailed 且 CanAct=true: %+v", proj)
 	}
 }
+
+func TestUnifiedPlanApprovePromotesFirstPendingAndAutoFollows(t *testing.T) {
+	mgr := NewUnifiedPlanManager()
+	mgr.LoadDraft("sess-ap", "req-ap", &corewf.UnifiedPlan{
+		PlanID: "plan-ap",
+		Goal:   "原始草案完整目标",
+		Steps: []corewf.PlanStep{
+			{ID: "s1", Title: "第一步", State: corewf.TodoPending},
+			{ID: "s2", Title: "第二步", State: corewf.TodoPending},
+		},
+	})
+	res, ok := mgr.ApprovePlan("sess-ap")
+	if !ok || res.Plan.Steps[0].State != corewf.TodoInProgress {
+		t.Fatalf("ApprovePlan 应将首个 pending 步骤置为 TodoInProgress，got=%+v", res.Plan)
+	}
+	// 执行期 todo_write 携带简短 goal 时，已批准计划主标题保持稳定；未钉选时自动跟随推进到 s2。
+	mgr.SyncTodos("sess-ap", "简短临时标题", []corewf.TodoItem{
+		{ID: "s1", Content: "第一步", Status: corewf.TodoCompleted},
+		{ID: "s2", Content: "第二步", Status: corewf.TodoInProgress},
+	})
+	st := mgr.Get("sess-ap")
+	if st.Plan.DisplayGoal() != "原始草案完整目标" {
+		t.Fatalf("已批准计划主标题不应被 todo_write 覆盖突变，got=%q", st.Plan.DisplayGoal())
+	}
+	if st.SelectedStepID != "s2" {
+		t.Fatalf("未手动钉选时应自动跟随当前进行中步骤 s2，got=%q", st.SelectedStepID)
+	}
+	// 手动点回已完成步骤 s1 后应钉选，后续推进不抢焦。
+	mgr.SelectStep("sess-ap", "s1")
+	if !st.UserPinnedStep || st.SelectedStepID != "s1" {
+		t.Fatalf("手动选中历史步 s1 应置位 UserPinnedStep，got pinned=%v sel=%q", st.UserPinnedStep, st.SelectedStepID)
+	}
+}

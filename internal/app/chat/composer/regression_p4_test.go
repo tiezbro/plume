@@ -11,6 +11,8 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
+	"plume/internal/core/agent"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
@@ -208,5 +210,44 @@ func TestComposerSteerPlaceholdersLocaleRoundTrip(t *testing.T) {
 				t.Fatalf("英文态运行占位残留中文字符: %q", txt)
 			}
 		}
+	}
+}
+
+func TestComposerPlaceholderShowsApprovalPromptWhenWaiting(t *testing.T) {
+	zh := locales.In("zh-Hans")
+	if got := composerPlaceholderWithApprovalFor(zh, true, true, nil, 640); got != zh.ChatComposerPlaceholderApproval() {
+		t.Fatalf("等待审批且运行中应优先显示审批占位符：got=%q want=%q", got, zh.ChatComposerPlaceholderApproval())
+	}
+	if got := composerPlaceholderWithApprovalFor(zh, true, true, nil, 320); got != zh.ChatComposerPlaceholderApproval() {
+		t.Fatalf("窄屏等待审批也应显示审批占位符：got=%q want=%q", got, zh.ChatComposerPlaceholderApproval())
+	}
+
+	a := newP4ComposerTestApp()
+	a.CurrentID = "s-ap"
+	a.Views["s-ap"] = &state.SessionView{Id: "s-ap", Cancel: func() {}}
+	cp := a.EnsurePanes().Primary
+	cp.SessionID = "s-ap"
+	v := newView(a, nil)
+	pc := v.composerBinding(cp)
+
+	if v.waitingApprovalForPane(pc) {
+		t.Fatal("无挂起审批时 waitingApprovalForPane 应为 false")
+	}
+	// 普通审批请求（由 approvalBannerSuppressesInlineCard 捕获）。
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
+		Kind: statewf.RequestKindApproval,
+		Req:  agent.ApprovalRequest{ID: "ap-1", SessionID: "s-ap", ToolName: "bash"},
+	}}
+	if !v.waitingApprovalForPane(pc) {
+		t.Fatal("存在挂起审批请求时 waitingApprovalForPane 应为 true")
+	}
+	// 主窗格计划审批请求（由对话流计划卡承接，也应返回 true）。
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
+		Kind:        statewf.RequestKindPlan,
+		Req:         agent.ApprovalRequest{ID: "plan-1", SessionID: "s-ap"},
+		PlanPayload: &statewf.PlanPayload{Title: "计划"},
+	}}
+	if !v.waitingApprovalForPane(pc) {
+		t.Fatal("存在主窗格挂起计划审批时 waitingApprovalForPane 应为 true")
 	}
 }

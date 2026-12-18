@@ -133,3 +133,87 @@ func renderRunningTail(sp runningTailSpec) {
 		})
 	})
 }
+
+// renderRunningPhraseSwap 以错峰净滚出/滚入（SwapStyleSwap）渲染运行状态短语，
+// 避免并行交叉叠字，并在变宽过渡期以 Shell 底色软渐隐右缘、窄宽时按 maxW 单行截断。
+func renderRunningPhraseSwap(
+	key string,
+	readKey, readText func() string,
+	baseCol, litCol func() s.Color,
+	pal ui.Reader[theme.Palette],
+	reduced bool,
+	readMaxW func() float32,
+) {
+	c := ui.Current()
+	fontStyle := s.Of(s.FontSize(13), s.FontFeatures("tnum"))
+	initStr := ui.Untrack(readText)
+	boxH := anim.OpticalSingleLineBoxHeight(c, 13, initStr)
+	opticalMargin := anim.OpticalSingleLineMarginAttr(c, 13)
+	lastText := initStr
+	readSafeText := func() string {
+		if txt := readText(); txt != "" {
+			lastText = txt
+			return txt
+		}
+		return lastText
+	}
+	textW := ui.NewMemo(func() float32 {
+		str := readSafeText()
+		if str == "" {
+			return 0
+		}
+		return c.ShapeText(str, fontStyle, 0).Width
+	})
+	clampedW := ui.NewMemo(func() float32 {
+		w := textW.Get()
+		if readMaxW != nil {
+			if capW := readMaxW(); capW > 0 && w > capW {
+				return capW
+			}
+		}
+		return w
+	})
+	isCapped := func() bool {
+		if readMaxW == nil {
+			return false
+		}
+		capW := readMaxW()
+		return capW > 0 && textW.Get() > capW
+	}
+	fadeBg := func() s.Color { return pal.Peek().Shell }
+	anim.PlumeSwapContentOnBg(key, readKey, clampedW, boxH, anim.SwapStyleSwap, reduced, fadeBg, func(moving ui.Reader[bool]) {
+		ownKey := ui.Untrack(readKey)
+		frozen := ui.Untrack(readSafeText)
+		scopedText := func() string {
+			if readKey() == ownKey {
+				if cur := readSafeText(); cur != "" {
+					frozen = cur
+				}
+			}
+			return frozen
+		}
+		primitive.Text(primitive.TextSpec{
+			Value:         scopedText,
+			FontSize:      13,
+			Color:         baseCol,
+			GlideLitColor: litCol,
+			TabularNums:   true,
+			SingleLine:    true,
+			Glide:         func() bool { return !reduced },
+			ExtraStyle: []s.Attr{
+				opticalMargin,
+				s.Dynamic(func() s.Attr {
+					if readMaxW != nil {
+						if capW := readMaxW(); capW > 0 && isCapped() {
+							return s.Of(s.MaxWidth(s.Px(capW)), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+						}
+					}
+					if moving.Get() {
+						return s.NoWrap(true)
+					}
+					return s.Of(s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+				}),
+			},
+		})
+	})
+}

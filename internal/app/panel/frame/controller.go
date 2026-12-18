@@ -117,6 +117,17 @@ type tabShellMeta struct {
 	MountSeq    uint64
 }
 
+// panelClosingGhost 暂存关闭最后一个停靠标签页后、面板收起动画期间用于平滑退场的展示快照，
+// 防止第 1 帧蒸发变白与顶栏标签/+ 号闪灭瞬移；待折叠完成、重开、切会话或兜底定时器触发时幂等释放。
+type panelClosingGhost struct {
+	sessionID   string
+	tab         statewf.PanelTabRef
+	slots       []panelHeaderSlot
+	activeKey   panelHeaderSlotKey
+	showPopout  bool
+	cancelFlush func()
+}
+
 type startSectionsCollector func(
 	*state.StartPaneState,
 	*startpane.HarvestCache,
@@ -188,6 +199,7 @@ type Controller struct {
 	leaves             map[state.PanelTabKind]statewf.LeafPanel
 	panelHandle        ui.Element
 	panelLastBodyW     float32
+	closingGhost       *panelClosingGhost
 	maxMovingFn        func() bool
 	maxMovingSeq       uint64
 	resizer            kit.EdgeResizerState

@@ -137,7 +137,7 @@ func toolKindCategory(name string, raw json.RawMessage) string {
 // ToolCategoryMerges 控制连续工具调用是否聚合为同一颗高质感工具胶囊。
 func ToolCategoryMerges(cat string) bool {
 	switch cat {
-	case "", "ask_user", "submit_plan", "todo_write", "skin_studio_theme":
+	case "", "ask_user", "submit_plan", "skin_studio_theme":
 		return false
 	default:
 		return true

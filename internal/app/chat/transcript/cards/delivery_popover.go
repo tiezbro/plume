@@ -284,7 +284,7 @@ func buildDeliveryDiffPopover(
 					s.BorderWidth(0, 0, 1, 0), s.BorderColor(palLineSoft(pal)),
 				).Children(func() {
 					buildDeliveryFileName(f.DisplayPath, detailSize)
-					buildDeliveryCounts(f.Added, f.Removed, captionSize)
+					buildDeliveryCardCounts(f.Added, f.Removed, captionSize)
 					if h.RequestDeliveryUndo != nil {
 						tipFn := func() string {
 							if !f.CanUndo && f.UndoReason != "" {
@@ -472,15 +472,6 @@ func buildDeliveryFileName(displayPath string, fontSize float32) {
 		} else {
 			ui.Text(name).Style(s.FontSize(fontSize), s.TextColor(palInk(pal)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 		}
-	})
-}
-
-// buildDeliveryCounts 按旧版 Counts 渲染界面字体 + tnum 的 +added / −removed 统计。
-func buildDeliveryCounts(added, removed int, fontSize float32) {
-	pal := theme.Reader()
-	ui.Row().Style(s.Shrink(0), s.Align(s.Center), s.Gap(5)).Children(func() {
-		ui.Text(fmt.Sprintf("+%d", added)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palOk(pal)), s.SingleLine(true))
-		ui.Text(fmt.Sprintf("−%d", removed)).Style(s.FontSize(fontSize), s.FontFeatures("tnum"), s.TextColor(palDanger(pal)), s.SingleLine(true))
 	})
 }
 

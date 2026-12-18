@@ -159,6 +159,13 @@ func ClearIconNegativeCache(s *state.App, clearLocalFiles bool) {
 			}
 		}
 	}
+	if clearLocalFiles && mkt.IconSVGs != nil {
+		for k := range mkt.IconSVGs {
+			if strings.HasPrefix(k, "file:") {
+				delete(mkt.IconSVGs, k)
+			}
+		}
+	}
 	notifyAppSignals(s)
 }
 
@@ -211,10 +218,10 @@ func RunUpdateAllAsync(s *state.App, deps Deps) {
 	})
 }
 
-// EnsureCatalogAsync 异步拉取或静默增量校验市场目录，并补全缺失条目 PNG 图标。
+// EnsureCatalogAsync 异步拉取或静默增量校验市场目录，并补全缺失条目图标。
 // 冷启动未加载时置 CatalogLoading=true 呈现 1:1 骨架屏；已加载状态下非强制重进则走后台 ETag/SHA-256 增量校验，
 // 绝不闪回骨架屏，仅当远端条目或本机已安装映射发生实质变化时才刷新界面并拉取新增图标。
-func EnsureCatalogAsync(s *state.App, force bool) {
+func EnsureCatalogAsync(s *state.App, force bool, syncHub func()) {
 	if s == nil || s.RT == nil || s.RT.Ext == nil || s.RT.Ext.MarketClient == nil || s.AgentRuntime.ExtensionsHub.Market.CatalogLoading {
 		return
 	}
@@ -242,7 +249,7 @@ func EnsureCatalogAsync(s *state.App, force bool) {
 				snap.Installed = installed
 				s.AgentRuntime.ExtensionsHub.Market.Catalog = snap
 				notifyAppSignals(s)
-				EnsureMissingIconsAsync(s, snap.Entries)
+				EnsureMissingIconsAsync(s, snap.Entries, syncHub)
 			})
 		})
 		return
@@ -254,7 +261,7 @@ func EnsureCatalogAsync(s *state.App, force bool) {
 		}
 		s.AgentRuntime.ExtensionsHub.Market.Catalog = snap
 		notifyAppSignals(s)
-		EnsureMissingIconsAsync(s, snap.Entries)
+		EnsureMissingIconsAsync(s, snap.Entries, syncHub)
 		return
 	}
 	if force {
@@ -271,7 +278,7 @@ func EnsureCatalogAsync(s *state.App, force bool) {
 			s.AgentRuntime.ExtensionsHub.Market.CatalogLoading = false
 			s.AgentRuntime.ExtensionsHub.Market.Catalog = snap
 			notifyAppSignals(s)
-			EnsureMissingIconsAsync(s, snap.Entries)
+			EnsureMissingIconsAsync(s, snap.Entries, syncHub)
 		})
 	})
 }

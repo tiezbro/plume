@@ -585,3 +585,40 @@ func TestApprovalCardNarrowSidebarNoTitleWrapOrButtonClip(t *testing.T) {
 		})
 	}
 }
+
+func TestToolGroupCallsOnlyAndTodoWriteMerge(t *testing.T) {
+	zh, en := locales.In("zh-Hans"), locales.In("en")
+	onlyOther := []*state.ToolCallEntry{
+		{Id: "1", Name: "custom_a"},
+		{Id: "2", Name: "custom_b"},
+		{Id: "3", Name: "custom_c"},
+		{Id: "4", Name: "custom_d"},
+	}
+	if got := ToolGroupHeadlineWithThoughtsFor(zh, onlyOther, 0, false); got != "4 个调用" {
+		t.Fatalf("纯 other 调用中文应显示「4 个调用」，got=%q", got)
+	}
+	if got := ToolGroupHeadlineWithThoughtsFor(en, onlyOther, 0, false); got != "4 calls" {
+		t.Fatalf("纯 other 调用英文应显示「4 calls」，got=%q", got)
+	}
+	if got := DescribeRunningCallsFor(zh, onlyOther[:2], ""); strings.Contains(got, "另外") {
+		t.Fatalf("纯 other 并行运行文案不应包含「另外」，got=%q", got)
+	}
+	mixed := append([]*state.ToolCallEntry{{Id: "r1", Name: "read", Input: json.RawMessage(`{"path":"a.go"}`)}}, onlyOther[0])
+	if got := ToolGroupHeadlineWithThoughtsFor(zh, mixed, 0, false); got != "查看 1 个文件，另外 1 个调用" {
+		t.Fatalf("混排 other 调用应保留「另外」与中文逗号，got=%q", got)
+	}
+	if !ToolCategoryMerges("todo_write") {
+		t.Fatal("todo_write 应允许并入相邻工具组，避免打散连续文件胶囊")
+	}
+	withTodo := []*state.ToolCallEntry{
+		{Id: "r1", Name: "read", Input: json.RawMessage(`{"path":"a.go"}`)},
+		{Id: "t1", Name: "todo_write"},
+		{Id: "e1", Name: "edit", Input: json.RawMessage(`{"path":"b.go"}`)},
+	}
+	if got := ToolGroupHeadlineWithThoughtsFor(zh, withTodo, 0, false); got != "查看 1 个文件，修改 1 个文件" {
+		t.Fatalf("todo_write 与文件操作混排应静默归并并使用中文逗号，got=%q", got)
+	}
+	if got := ToolGroupHeadlineWithThoughtsFor(zh, []*state.ToolCallEntry{{Id: "t1", Name: "todo_write"}}, 0, false); got != zh.ToolVerbTodoWrite() {
+		t.Fatalf("仅含 todo_write 时应显示更新待办，got=%q", got)
+	}
+}

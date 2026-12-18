@@ -1,4 +1,4 @@
-// panel_preview_media_view.go 渲染视频/纯音频播放控制条与全平台多页 PDF（WebView / 首帧降级）预览界面。
+// panel_preview_media_view.go 渲染纯音频播放控制条与全平台多页 PDF（WebView / 首帧降级）预览界面。
 package preview
 
 import (
@@ -34,54 +34,19 @@ type mediaControlSpec struct {
 	onRate   func(float64)
 }
 
-func (a *view) buildVideoPreviewPane(tabID int, st *TabState) {
-	vp := st.VideoPlayer
-	if vp == nil {
-		a.buildMediaFallbackPane(tabID, st, icons.Film)
-		return
+type mediaSliderKey struct {
+	hasDur bool
+	maxSec float64
+}
+
+func clampMediaSeekSeconds(pos, dur time.Duration) float64 {
+	if dur <= 0 || pos <= 0 {
+		return 0
 	}
-	// 视图卸载时（折叠面板、切走标签页、切会话、关 Tab、弹出/收回）立即暂停视频解码与音频输出，杜绝后台续播。
-	ui.OnCleanup(func() { vp.Pause() })
-	ui.Column().Key(fmt.Sprintf("prev-video-wrap-%d", tabID)).Style(
-		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
-	).Children(func() {
-		ui.Box().Key(fmt.Sprintf("prev-video-stage-%d", tabID)).Style(
-			s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(s.RGB(10, 10, 12)),
-			s.Align(s.Center), s.Justify(s.Center),
-		).Children(func() {
-			ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
-			ui.Show(func() bool { return !vp.Ready() && vp.Err() == nil }, func() {
-				ui.Box().Style(
-					s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-					s.Align(s.Center), s.Justify(s.Center),
-				).IgnoreInput(true).Children(func() {
-					ui.Text(locales.PreviewVideoLoading).Style(s.FontSize(12.5), s.TextColor(s.RGB(210, 210, 214)))
-				})
-			})
-		})
-		a.buildMediaControlBar(fmt.Sprintf("vctrl-%d", tabID), mediaControlSpec{
-			playing: vp.Playing,
-			pos:     vp.Position,
-			dur:     vp.Duration,
-			muted:   vp.Muted,
-			loop:    vp.Loop,
-			rate:    vp.Rate,
-			onToggle: func() {
-				if vp.Playing() {
-					vp.Pause()
-				} else {
-					if vp.Ended() {
-						vp.Seek(0)
-					}
-					vp.Play()
-				}
-			},
-			onSeek: func(d time.Duration) { vp.Seek(d) },
-			onMute: func() { vp.SetMuted(!vp.Muted()) },
-			onLoop: func() { vp.SetLoop(!vp.Loop()) },
-			onRate: func(r float64) { vp.SetRate(r) },
-		})
-	})
+	if pos > dur {
+		pos = dur
+	}
+	return pos.Seconds()
 }
 
 func (a *view) buildAudioPreviewPane(tabID int, st *TabState) {
@@ -214,37 +179,37 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 	playingMemo := ui.NewMemo(ms.playing)
 	mutedMemo := ui.NewMemo(ms.muted)
 	loopMemo := ui.NewMemo(ms.loop)
-	durSecMemo := ui.NewMemo(func() float64 {
+	sliderKeyMemo := ui.NewMemo(func() mediaSliderKey {
 		d := ms.dur().Seconds()
 		if d <= 0 {
-			return 1
+			return mediaSliderKey{hasDur: false, maxSec: 1}
 		}
-		return d
+		return mediaSliderKey{hasDur: true, maxSec: d}
 	})
 	seekSig := ui.NewSignal(0.0)
 	draggingSig := ui.NewSignal(false)
 	var dragGen uint64
 	alive := true
 	ui.OnCleanup(func() { alive = false })
-	ui.Effect(func() {
-		posSec := ms.pos().Seconds()
-		maxSec := durSecMemo.Get()
-		if posSec > maxSec {
-			posSec = maxSec
-		}
-		if posSec < 0 {
-			posSec = 0
-		}
-		if draggingSig.Peek() {
-			return
-		}
-		gen := dragGen
+	postSyncSeek := func(gen uint64) {
 		cur.Post(func() {
 			// 拖动期间及已过期的异步进度回填一律丢弃，防止播放时钟把把手拉回旧位置。
-			if alive && !draggingSig.Peek() && dragGen == gen && seekSig.Peek() != posSec {
+			if !alive || draggingSig.Peek() || dragGen != gen {
+				return
+			}
+			posSec := clampMediaSeekSeconds(ui.Untrack(ms.pos), ui.Untrack(ms.dur))
+			if seekSig.Peek() != posSec {
 				seekSig.Set(posSec)
 			}
 		})
+	}
+	ui.Effect(func() {
+		_ = ms.pos()
+		_ = sliderKeyMemo.Get()
+		if draggingSig.Peek() {
+			return
+		}
+		postSyncSeek(dragGen)
 	})
 
 	mediaToggleBtn := func(btnKey string, labelFn func() string, iconFn func() *ui.SVG, onClick func()) {
@@ -294,17 +259,24 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 			s.TextColor(theme.ColorOf(pal, func(cp theme.Palette) s.Color { return cp.InkMuted })),
 		)
 		ui.Box().Style(s.Grow(1), s.MinWidth(40)).Children(func() {
-			ui.DynamicOn(durSecMemo.Get, func(maxSec float64) {
+			// form.SliderSpec.Max 与 Disabled 为静态标量，仅在有效时长或可用态变化时按键重建。
+			ui.DynamicOn(sliderKeyMemo.Get, func(cfg mediaSliderKey) {
 				form.Slider(form.SliderSpec{
 					Key:          key + "-seek",
 					Label:        locales.MediaSeekSliderLabel(),
 					Value:        seekSig,
 					Min:          0,
-					Max:          maxSec,
+					Max:          cfg.maxSec,
+					Disabled:     !cfg.hasDur,
 					CancelPolicy: form.SliderCancelRevert,
 					OnDragState: func(dragging bool) {
 						dragGen++
 						draggingSig.Set(dragging)
+						if !dragging {
+							// SliderInteraction 先触发 OnDragState(false) 再同步执行 OnCommit，
+							// 通过 cur.Post 延后回同步，避免提前覆盖 OnCommit 待读取的拖动值。
+							postSyncSeek(dragGen)
+						}
 					},
 					OnCommit: func(v float64) {
 						if ms.dur() > 0 {
@@ -333,15 +305,16 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 
 		speedTipFn := locales.PreviewMediaSpeed
 		primitive.ClickableBox(primitive.ClickableBoxSpec{
-			Key:     key + "-rate",
-			Label:   speedTipFn,
-			Tooltip: speedTipFn,
-			Tone:    primitive.ToneGhost,
-			Radius:  primitive.RadiusSM,
-			Height:  24,
-			Padding: s.Padding(0, 6),
-			Align:   s.Center,
-			Justify: s.Center,
+			Key:        key + "-rate",
+			Label:      speedTipFn,
+			Tooltip:    speedTipFn,
+			Tone:       primitive.ToneGhost,
+			Radius:     primitive.RadiusSM,
+			Height:     24,
+			ShrinkZero: true,
+			Padding:    s.Padding(0, 6),
+			Align:      s.Center,
+			Justify:    s.Center,
 			OnClick: func() {
 				r := ms.rate()
 				next := 1.0
@@ -372,7 +345,7 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 			Tooltip:  loopLabelFn,
 			Size:     24,
 			IconSize: 13,
-			Radius:   pal.Peek().RSM,
+			Radius:   pal.Peek().RSM, // action.IconSpec.Radius 为静态 float32，此处读取当前圆角令牌
 			Active:   loopMemo.Get,
 			OnClick:  ms.onLoop,
 		})

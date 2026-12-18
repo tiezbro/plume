@@ -291,7 +291,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		if ls.winH > 0 {
 			stageH = max(float32(1), ls.winH-ls.topInsetH-kit.CardInset-2)
 		}
-		chatPadRight := 14 + (1-panelP)*(ls.panelTogglePad-14)
+		chatPadRight := max(float32(14), ls.panelTogglePad-geom.CurPanelW)
 		titlePadLeft, panelTopLeftPad := 10+(1-inlineOpen)*(ls.collapsedPad-10), float32(10)
 		if stacked {
 			chatPadRight = ls.panelTogglePad

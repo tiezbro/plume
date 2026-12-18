@@ -1,5 +1,5 @@
 // market_gallery_card.go 实现复刻 Arc UI Agent gallery 风格的垂直三段式呼吸感画廊卡片外壳、
-// 22×22 精致小图标、右上无框微标、右下 160ms EaseEnter + 2px 悬停/聚焦浮现动作容器与 1:1 6 卡骨架网格。
+// 24×24 精致小图标、右上无框微标、右下 160ms EaseEnter + 2px 悬停/聚焦浮现动作容器与 1:1 6 卡骨架网格。
 package market
 
 import (
@@ -9,6 +9,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	stateext "plume/internal/app/state/extensions"
+	"plume/internal/app/state/kit"
 	coremarket "plume/internal/core/commands/market"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -22,7 +24,7 @@ import (
 const (
 	// ArcGalleryCardH 统一市场与已安装插件/连接器画廊卡片高度，保证多列等高与窗口化滚动精准无漂移。
 	ArcGalleryCardH float32 = 166
-	arcGalleryIconS float32 = 22
+	arcGalleryIconS float32 = 24
 	arcGalleryTitle float32 = 14.5
 )
 
@@ -60,9 +62,39 @@ func ArcGalleryCardStyle(selectedFn func() bool) s.Attr {
 	})
 }
 
-// BuildGalleryIcon 渲染 Arc UI 画廊卡片左上角 22×22 精致小图标（有位图时 6px 圆角极淡细描边，无位图时裸露轻线形矢量图标）。
-func BuildGalleryIcon(name string, bmp *ui.Bitmap, dimmedFn func() bool) {
+// BuildLiveGalleryIcon 订阅 HubSignals.Rev，仅在目标位图或 SVG 指针变化时原地重建 24×24 画廊图标槽，不重建整张卡片。
+func BuildLiveGalleryIcon(st *stateext.HubState, sig *HubSignals, id, name, root, iconURL string, dimmedFn func() bool) {
+	if st == nil {
+		BuildGalleryIcon(id, name, nil, nil, dimmedFn)
+		return
+	}
+	if sig == nil {
+		sig, _ = AcquireHubSignals(st)
+	}
+	ui.DynamicOn(func() entryIconKey {
+		_ = sig.Rev.Get()
+		return resolveLiveIconKey(st, id, root, iconURL)
+	}, func(k entryIconKey) {
+		BuildGalleryIcon(id, name, k.bmp, k.svg, dimmedFn)
+	})
+}
+
+// BuildGalleryIcon 渲染 Arc UI 画廊卡片左上角 24×24 精致小图标：
+// 优先真实位图 → 真实 SVG → 官方品牌矢量 SVG（无边框与硬白底板） → 23 枚官方 PNG → 语义线形图标。
+func BuildGalleryIcon(id, name string, bmp *ui.Bitmap, svg *ui.SVG, dimmedFn func() bool) {
+	if bmp == nil && svg != nil {
+		buildVectorIconContainer(arcGalleryIconS, 0, false, dimmedFn, 0.45, func(iconSide float32) {
+			ui.Image(svg).Fit(ui.Contain).Style(s.Width(iconSide), s.Height(iconSide), s.NoShrink(true))
+		})
+		return
+	}
 	if bmp == nil {
+		if brand, _, ok := resolveBrandSpec(id, name); ok {
+			buildVectorIconContainer(arcGalleryIconS, 0, false, dimmedFn, 0.45, func(iconSide float32) {
+				kit.BuildModelBrandIcon(brand, iconSide)
+			})
+			return
+		}
 		bmp = OfficialPluginBitmapFor(name)
 	}
 	r := theme.Reader()
@@ -126,10 +158,14 @@ func BuildGalleryMetaTag(
 		if icon != nil {
 			ui.Icon(icon).Style(s.Width(12), s.Height(12), s.TextColor(col), s.NoShrink(true))
 		}
-		ui.Text(labelFn).Style(
+		textAttrs := []s.Attr{
 			s.FontSize(11.5), s.FontWeight(theme.WeightRegular), s.FontFeatures("tnum"),
-			s.TextColor(col), s.SingleLine(true),
-		)
+			s.TextColor(col), s.SingleLine(true), s.Ellipsis("…"),
+		}
+		if shrink {
+			textAttrs = append(textAttrs, s.MinWidth(0), s.Shrink(1))
+		}
+		ui.Text(labelFn).Style(textAttrs...)
 	})
 }
 
@@ -289,7 +325,7 @@ func buildArcGalleryFooterAction(
 func buildArcGalleryCatalogCard(
 	r ui.Reader[theme.Palette],
 	item coremarket.Entry,
-	logo *ui.Bitmap,
+	renderIcon func(),
 	otherLabel string,
 	cb CatalogCallbacks,
 	readState func() (CatalogItemState, bool),
@@ -313,7 +349,7 @@ func buildArcGalleryCatalogCard(
 		ArcGalleryCardStyle(nil),
 	)
 	card.Children(func() {
-		// Band 1：顶部行（左 22×22 精致小图标，右仅在已安装态按需展示轻量状态微标）。
+		// Band 1：顶部行（左 24×24 精致小图标，右仅在已安装态按需展示轻量状态微标）。
 		ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {
 			primitive.ClickableBox(primitive.ClickableBoxSpec{
 				Key:        "market-card-ico-" + item.ID,
@@ -322,7 +358,9 @@ func buildArcGalleryCatalogCard(
 				ShrinkZero: true,
 				OnClick:    openDetail,
 				Children: func(_ primitive.InteractiveState) {
-					BuildGalleryIcon(item.Name, logo, nil)
+					if renderIcon != nil {
+						renderIcon()
+					}
 				},
 			})
 			ui.DynamicOn(func() cardStateKey {
@@ -345,7 +383,7 @@ func buildArcGalleryCatalogCard(
 				Children: func(_ primitive.InteractiveState) {
 					ui.Text(item.Name).Style(
 						s.FontSize(arcGalleryTitle), s.FontWeight(theme.WeightSemibold),
-						s.TextColor(ink), s.SingleLine(true), s.Width(s.Fill),
+						s.TextColor(ink), s.SingleLine(true), s.Ellipsis("…"), s.Width(s.Fill),
 					)
 				},
 			})
@@ -358,7 +396,7 @@ func buildArcGalleryCatalogCard(
 				Align:     s.Stretch,
 				OnClick:   openDetail,
 				Children: func(_ primitive.InteractiveState) {
-					descStyle := []s.Attr{s.FontSize(marketFontDetail), s.LineHeight(1.48), s.TextColor(inkMuted), s.MaxLines(2), s.Width(s.Fill)}
+					descStyle := []s.Attr{s.FontSize(marketFontDetail), s.LineHeight(1.48), s.TextColor(inkMuted), s.MaxLines(2), s.Ellipsis("…"), s.Width(s.Fill)}
 					if rawDesc != "" {
 						ui.Text(rawDesc).Style(descStyle...)
 					} else {
@@ -403,7 +441,7 @@ func BuildGallerySkeletonGrid(key string, cols, count int) {
 			cardStyle,
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				feedback.Skeleton(feedback.SkeletonSpec{Key: prefix + "-ico", Shape: feedback.SkeletonRect, Width: s.Px(22), Height: 22, Radius: 6})
+				feedback.Skeleton(feedback.SkeletonSpec{Key: prefix + "-ico", Shape: feedback.SkeletonRect, Width: s.Px(arcGalleryIconS), Height: arcGalleryIconS, Radius: 6})
 			})
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 0, 0), s.Gap(8)).Children(func() {
 				titleW := float32(58 + (idx%3)*12)

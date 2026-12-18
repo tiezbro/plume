@@ -2,10 +2,14 @@
 package transcript
 
 import (
+	"math"
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/session"
 	"plume/internal/ui/tokens/motion"
@@ -93,6 +97,99 @@ func setupTranscriptReveal(
 		reveal.Trigger(dir, ui.Untrack(readRed))
 	})
 	return reveal
+}
+
+// newTranscriptColMetricsMemo 计算对话流列宽与左右内边距；在右侧面板普通开合滑行期间（0 < PanelProgress < 1）
+// 锁定正文折行宽为 min(当前宽, 终态宽) 并保持水平居中跟随，消除每帧重排换行与上下剧跳，仅在真正变宽/收窄那 1 帧轻呼吸淡入。
+func (a *view) newTranscriptColMetricsMemo(
+	cp *pane.ChatPane,
+	stageWSig, listW *ui.Signal[float32],
+	readDockW func() float32,
+	maxWMemo *ui.Memo[float32],
+	isChild bool,
+	readRed func() bool,
+) (*ui.Memo[transcriptColMetrics], *ui.Animated) {
+	var handoverSig *ui.Signal[pane.PanelHandoverState]
+	if cp != nil && !isChild && !cp.IsPopout() && !a.composer.Panes.IsSplit() {
+		handoverSig = cp.EnsurePanelHandover()
+	}
+	var (
+		wasSliding     bool
+		lockedColW     float32
+		lastSteadyColW float32
+	)
+	colMetrics := ui.NewMemo(func() transcriptColMetrics {
+		a.watchDomains(kit.DomainLayout, kit.DomainPanel)
+		_ = stageWSig.Get()
+		w := a.paneInitialWidth(cp, 0)
+		if w <= 0 {
+			w = listW.Get()
+		}
+		dockW := safeDockWidth(readDockW)
+		maxW := maxWMemo.Get()
+		pl, pr, bw := kit.ComputeTranscriptColumnMetrics(w, dockW, maxW, isChild)
+		availW := max(float32(0), w-dockW)
+		minColW := float32(240)
+		curColW := min(maxW, max(minColW, availW-pl-(pr-dockW)))
+		if handoverSig == nil || w <= 0 {
+			return transcriptColMetrics{padLeft: pl, padRight: pr, bubbleMaxW: bw, colMaxW: maxW}
+		}
+		ho := handoverSig.Get()
+		sliding := ho.Active && ho.PanelProgress > 0.001 && ho.PanelProgress < 0.999
+		if !sliding {
+			wasSliding = false
+			lockedColW = 0
+			lastSteadyColW = curColW
+			return transcriptColMetrics{padLeft: pl, padRight: pr, bubbleMaxW: bw, colMaxW: maxW}
+		}
+		if !wasSliding {
+			wasSliding = true
+			// 使用滑行前最后稳态列宽 lastSteadyColW，避免首帧因 stageW 已推进一小步导致列宽突增 +1 帧跳行。
+			startColW := curColW
+			if lastSteadyColW > 0 {
+				startColW = lastSteadyColW
+			}
+			lockedColW = startColW
+			if ho.PanelOpen && ho.TargetStageW > 0 {
+				tPL, tPR, _ := kit.ComputeTranscriptColumnMetrics(ho.TargetStageW, 0, maxW, isChild)
+				tColW := min(maxW, max(minColW, ho.TargetStageW-tPL-tPR))
+				lockedColW = min(startColW, tColW)
+			}
+		}
+		if lockedColW <= 0 || lockedColW >= maxW-0.5 {
+			return transcriptColMetrics{padLeft: pl, padRight: pr, bubbleMaxW: bw, colMaxW: maxW, sliding: true}
+		}
+		useColW := min(lockedColW, max(minColW, availW-32))
+		side := max(float32(16), (availW-useColW)*0.5)
+		return transcriptColMetrics{
+			padLeft:    side,
+			padRight:   side + dockW,
+			bubbleMaxW: useColW,
+			colMaxW:    useColW,
+			sliding:    true,
+		}
+	})
+
+	reflowAlpha := ui.NewAnimated(float32(1), ui.Animation{Duration: 160 * time.Millisecond, Ease: motion.EaseOut})
+	first := true
+	ui.Watch(func() [2]float32 {
+		cm := colMetrics.Get()
+		sFlag := float32(0)
+		if cm.sliding {
+			sFlag = 1
+		}
+		return [2]float32{cm.bubbleMaxW, sFlag}
+	}, func(cur, prev [2]float32) {
+		if first {
+			first = false
+			return
+		}
+		if (cur[1] > 0.5 || prev[1] > 0.5) && math.Abs(float64(cur[0]-prev[0])) > 12 && !ui.Untrack(readRed) {
+			reflowAlpha.Jump(0.76)
+			reflowAlpha.Animate(1, ui.Animation{Duration: 160 * time.Millisecond, Ease: motion.EaseOut})
+		}
+	})
+	return colMetrics, reflowAlpha
 }
 
 func (a *view) buildWelcomeWithReveal(cp *pane.ChatPane, animate bool, pal ui.Reader[theme.Palette]) {

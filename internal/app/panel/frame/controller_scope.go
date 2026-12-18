@@ -18,6 +18,7 @@ func (c *Controller) ActivateScope(scope statewf.PanelOwnerKey) {
 	if c == nil {
 		return
 	}
+	c.flushClosingGhost()
 	target := normalizeMainScope(scope)
 	prevSID := c.activeScope.SessionID
 	if prevLayout := c.layouts[prevSID]; prevLayout != nil && (prevSID != target.SessionID || !prevLayout.Hydrated) {
@@ -306,6 +307,7 @@ func (c *Controller) DeleteSession(sessionID string) {
 	if c == nil {
 		return
 	}
+	c.flushClosingGhost()
 	sid := strings.TrimSpace(sessionID)
 	if layout := c.layouts[sid]; layout != nil {
 		c.disposeLayoutTabs(layout)

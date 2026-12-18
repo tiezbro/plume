@@ -116,7 +116,7 @@ func (a *view) resolveGroupHead(
 		glide = !cur.Done || (sn.single && sn.singleBgLive)
 		lbl = FormatToolCallLabelFor(m, cur, glide, cwd)
 		if strings.TrimSpace(lbl.plainText()) == "" {
-			lbl = ToolCallLabel{Verb: cmp.Or(toolDisplayNameFor(m, cur.Name), m.ToolGroupOtherCalls(1))}
+			lbl = ToolCallLabel{Verb: cmp.Or(toolDisplayNameFor(m, cur.Name), m.ToolGroupCallsOnly(1))}
 		}
 		headline, swKey = lbl.plainText(), toolSwapKey(cur.Id, glide, lbl)
 		if glide {
@@ -128,7 +128,7 @@ func (a *view) resolveGroupHead(
 	headline = ToolGroupHeadlineWithThoughtsFor(m, sn.calls, sn.completedThoughts, len(sn.members) > 0 && sn.members[0].ThinkingMsg != nil)
 	if strings.TrimSpace(headline) == "" {
 		fb := FormatToolCallLabelFor(m, sn.calls[len(sn.calls)-1], glide, cwd).plainText()
-		headline = cmp.Or(strings.TrimSpace(fb), m.ToolGroupOtherCalls(len(sn.calls)))
+		headline = cmp.Or(strings.TrimSpace(fb), m.ToolGroupCallsOnly(len(sn.calls)))
 	}
 	if sn.stoppedCount > 0 && sn.stoppedCount == len(sn.calls) {
 		marks.status = "stopped"

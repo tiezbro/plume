@@ -9413,6 +9413,18 @@ func (msgs Messages) ToolGroupOtherCalls(count int) string {
 	return Catalog.Format(msgs.locale, "toolGroupOtherCalls", map[string]any{"count": count})
 }
 
+// ToolGroupCallsOnly says "{count} 个调用"
+// in the language the app shows.
+func ToolGroupCallsOnly(count int) string {
+	return i18n.Say(func(l string) string { return In(l).ToolGroupCallsOnly(count) })
+}
+
+// ToolGroupCallsOnly says "{count} 个调用"
+// in the language of msgs.
+func (msgs Messages) ToolGroupCallsOnly(count int) string {
+	return Catalog.Format(msgs.locale, "toolGroupCallsOnly", map[string]any{"count": count})
+}
+
 // ToolGroupFailedSuffix says "（{count} 个失败）"
 // in the language the app shows.
 func ToolGroupFailedSuffix(count int) string {
@@ -33745,13 +33757,13 @@ func (msgs Messages) PlanNodeFilesEmpty() string {
 	return Catalog.Format(msgs.locale, "planNodeFilesEmpty", nil)
 }
 
-// PlanNodeAddFilePlaceholder says "添加文件路径，如 internal/app/panel/plan/entry.go"
+// PlanNodeAddFilePlaceholder says "添加文件路径，如 src/app/main.ts"
 // in the language the app shows.
 func PlanNodeAddFilePlaceholder() string {
 	return i18n.Say(func(l string) string { return In(l).PlanNodeAddFilePlaceholder() })
 }
 
-// PlanNodeAddFilePlaceholder says "添加文件路径，如 internal/app/panel/plan/entry.go"
+// PlanNodeAddFilePlaceholder says "添加文件路径，如 src/app/main.ts"
 // in the language of msgs.
 func (msgs Messages) PlanNodeAddFilePlaceholder() string {
 	return Catalog.Format(msgs.locale, "planNodeAddFilePlaceholder", nil)
@@ -49175,4 +49187,184 @@ func SettingsReadingSampleCode() string {
 // in the language of msgs.
 func (msgs Messages) SettingsReadingSampleCode() string {
 	return Catalog.Format(msgs.locale, "settingsReadingSampleCode", nil)
+}
+
+// PlanCollapseLabel says "收起计划"
+// in the language the app shows.
+func PlanCollapseLabel() string {
+	return i18n.Say(func(l string) string { return In(l).PlanCollapseLabel() })
+}
+
+// PlanCollapseLabel says "收起计划"
+// in the language of msgs.
+func (msgs Messages) PlanCollapseLabel() string {
+	return Catalog.Format(msgs.locale, "planCollapseLabel", nil)
+}
+
+// PlanExpandLabel says "展开计划"
+// in the language the app shows.
+func PlanExpandLabel() string {
+	return i18n.Say(func(l string) string { return In(l).PlanExpandLabel() })
+}
+
+// PlanExpandLabel says "展开计划"
+// in the language of msgs.
+func (msgs Messages) PlanExpandLabel() string {
+	return Catalog.Format(msgs.locale, "planExpandLabel", nil)
+}
+
+// ChatComposerPlaceholderApproval says "等待确认上方计划或请求，Esc 取消"
+// in the language the app shows.
+func ChatComposerPlaceholderApproval() string {
+	return i18n.Say(func(l string) string { return In(l).ChatComposerPlaceholderApproval() })
+}
+
+// ChatComposerPlaceholderApproval says "等待确认上方计划或请求，Esc 取消"
+// in the language of msgs.
+func (msgs Messages) ChatComposerPlaceholderApproval() string {
+	return Catalog.Format(msgs.locale, "chatComposerPlaceholderApproval", nil)
+}
+
+// PreviewVideoPlayerLabel says "视频播放器"
+// in the language the app shows.
+func PreviewVideoPlayerLabel() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoPlayerLabel() })
+}
+
+// PreviewVideoPlayerLabel says "视频播放器"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoPlayerLabel() string {
+	return Catalog.Format(msgs.locale, "previewVideoPlayerLabel", nil)
+}
+
+// PreviewVideoFullscreen says "全屏"
+// in the language the app shows.
+func PreviewVideoFullscreen() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoFullscreen() })
+}
+
+// PreviewVideoFullscreen says "全屏"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoFullscreen() string {
+	return Catalog.Format(msgs.locale, "previewVideoFullscreen", nil)
+}
+
+// PreviewVideoExitFullscreen says "退出全屏"
+// in the language the app shows.
+func PreviewVideoExitFullscreen() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoExitFullscreen() })
+}
+
+// PreviewVideoExitFullscreen says "退出全屏"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoExitFullscreen() string {
+	return Catalog.Format(msgs.locale, "previewVideoExitFullscreen", nil)
+}
+
+// PreviewVideoVolumeLabel says "音量"
+// in the language the app shows.
+func PreviewVideoVolumeLabel() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoVolumeLabel() })
+}
+
+// PreviewVideoVolumeLabel says "音量"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoVolumeLabel() string {
+	return Catalog.Format(msgs.locale, "previewVideoVolumeLabel", nil)
+}
+
+// PreviewVideoMutedReducedHint says "减弱动态效果下静音可能暂停画面"
+// in the language the app shows.
+func PreviewVideoMutedReducedHint() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoMutedReducedHint() })
+}
+
+// PreviewVideoMutedReducedHint says "减弱动态效果下静音可能暂停画面"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoMutedReducedHint() string {
+	return Catalog.Format(msgs.locale, "previewVideoMutedReducedHint", nil)
+}
+
+// PreviewVideoLoadFailed says "视频加载失败"
+// in the language the app shows.
+func PreviewVideoLoadFailed() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoLoadFailed() })
+}
+
+// PreviewVideoLoadFailed says "视频加载失败"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoLoadFailed() string {
+	return Catalog.Format(msgs.locale, "previewVideoLoadFailed", nil)
+}
+
+// PreviewVideoRetry says "重试"
+// in the language the app shows.
+func PreviewVideoRetry() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoRetry() })
+}
+
+// PreviewVideoRetry says "重试"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoRetry() string {
+	return Catalog.Format(msgs.locale, "previewVideoRetry", nil)
+}
+
+// PreviewVideoSeekBack says "后退 5 秒"
+// in the language the app shows.
+func PreviewVideoSeekBack() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoSeekBack() })
+}
+
+// PreviewVideoSeekBack says "后退 5 秒"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoSeekBack() string {
+	return Catalog.Format(msgs.locale, "previewVideoSeekBack", nil)
+}
+
+// PreviewVideoSeekForward says "前进 5 秒"
+// in the language the app shows.
+func PreviewVideoSeekForward() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoSeekForward() })
+}
+
+// PreviewVideoSeekForward says "前进 5 秒"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoSeekForward() string {
+	return Catalog.Format(msgs.locale, "previewVideoSeekForward", nil)
+}
+
+// PreviewVideoMuted says "已静音"
+// in the language the app shows.
+func PreviewVideoMuted() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoMuted() })
+}
+
+// PreviewVideoMuted says "已静音"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoMuted() string {
+	return Catalog.Format(msgs.locale, "previewVideoMuted", nil)
+}
+
+// PreviewVideoUnmuted says "已取消静音"
+// in the language the app shows.
+func PreviewVideoUnmuted() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoUnmuted() })
+}
+
+// PreviewVideoUnmuted says "已取消静音"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoUnmuted() string {
+	return Catalog.Format(msgs.locale, "previewVideoUnmuted", nil)
+}
+
+// PreviewVideoKeySpace says "空格"
+// in the language the app shows.
+func PreviewVideoKeySpace() string {
+	return i18n.Say(func(l string) string { return In(l).PreviewVideoKeySpace() })
+}
+
+// PreviewVideoKeySpace says "空格"
+// in the language of msgs.
+func (msgs Messages) PreviewVideoKeySpace() string {
+	return Catalog.Format(msgs.locale, "previewVideoKeySpace", nil)
 }

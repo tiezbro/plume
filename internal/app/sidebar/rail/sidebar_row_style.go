@@ -443,7 +443,9 @@ func (a *view) sessionStatusMark(summary session.Summary, r ui.Reader[theme.Pale
 			return
 		}
 		slot.Children(func() {
-			reactiveStatusDot(7, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineFloat }), true)
+			reactiveStatusDot(7, theme.ColorOf(r, func(cur theme.Palette) s.Color {
+				return cur.InkFaint.Alpha(theme.Lerp(0.58, 0.52, cur.DarkMix))
+			}), true)
 		})
 	}
 }

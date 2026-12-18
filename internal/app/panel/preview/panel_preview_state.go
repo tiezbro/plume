@@ -124,6 +124,7 @@ type TabState struct {
 	TextShownBytes         int64          // 大文本当前窗口实际载入的字节数
 	TextForceFull          bool           // 用户是否显式请求全量加载（仅 ≤ MaxPreviewForceFullTextBytes 生效）
 	VideoPlayer            *ui.VideoPlayer
+	MediaErr               string // 音视频同步打开失败时的错误摘要，随 ClearMediaResources 清零
 	AudioPlayer            *audio.Player
 	AudioFile              *os.File
 	PdfWebView             *mygo.WebView
@@ -192,6 +193,7 @@ func (st *TabState) ClearMediaResources() {
 		st.VideoPlayer.Close()
 		st.VideoPlayer = nil
 	}
+	st.MediaErr = ""
 	if st.AudioPlayer != nil {
 		st.AudioPlayer.Close()
 		st.AudioPlayer = nil
@@ -318,6 +320,7 @@ type TabInspectSnapshot struct {
 	ImgDragging        bool
 	ImgOffsetX         float32
 	ImgOffsetY         float32
+	HasVideoPlayer     bool
 	HasAudioPlayer     bool
 	HasAudioFile       bool
 	HasCodeLink        bool
@@ -382,6 +385,7 @@ func InspectTab(h *Host, tabID int) (TabInspectSnapshot, bool) {
 		ImgDragging:        st.ImgView.Dragging,
 		ImgOffsetX:         st.ImgView.OffsetX,
 		ImgOffsetY:         st.ImgView.OffsetY,
+		HasVideoPlayer:     st.VideoPlayer != nil,
 		HasAudioPlayer:     st.AudioPlayer != nil,
 		HasAudioFile:       st.AudioFile != nil,
 		HasCodeLink:        st.Md.CodeLink != nil,

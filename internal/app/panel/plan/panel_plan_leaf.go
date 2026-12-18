@@ -288,22 +288,38 @@ func (l *Leaf) Dispose(tabID int) {
 	delete(l.v.host.tabs, tabID)
 }
 
-// TabLabel 返回指定计划标签页的显示标题；未设置标题时回落本地化默认名称。
+func liveTabTitle(h *Host, st *TabState) string {
+	if st == nil {
+		return ""
+	}
+	if h != nil && h.plans != nil {
+		if sid := tabSessionID(st); sid != "" {
+			if pst := h.plans.Get(sid); pst != nil && pst.Plan != nil {
+				if goal := strings.TrimSpace(pst.Plan.DisplayGoal()); goal != "" {
+					return goal
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(st.Title)
+}
+
+// TabLabel 返回指定计划标签页的显示标题；优先读取当前会话活跃计划的 DisplayGoal，未设置时回落本地化默认名称。
 func TabLabel(h *Host, tabID int, m locales.Messages) string {
-	if st := h.tabState(tabID); st != nil && strings.TrimSpace(st.Title) != "" {
-		return st.Title
+	if title := liveTabTitle(h, h.tabState(tabID)); title != "" {
+		return title
 	}
 	return m.PlanPanelTab()
 }
 
-// TabTooltip 返回指定计划标签页的悬停提示（优先展示精简文件路径，其次标题或默认名称）。
+// TabTooltip 返回指定计划标签页的悬停提示（优先展示精简文件路径，其次活跃计划标题或默认名称）。
 func TabTooltip(h *Host, tabID int, m locales.Messages) string {
 	if st := h.tabState(tabID); st != nil {
 		if strings.TrimSpace(st.FilePath) != "" {
 			return kit.ShortenHomePath(st.FilePath)
 		}
-		if strings.TrimSpace(st.Title) != "" {
-			return st.Title
+		if title := liveTabTitle(h, st); title != "" {
+			return title
 		}
 	}
 	return m.PlanPanelTab()
