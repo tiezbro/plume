@@ -86,7 +86,7 @@ func (a *view) buildInlineAttachmentChipsFor(draft *pane.ComposerDraftState, m l
 }
 
 func (a *view) composerChipMetrics(cardW float32) (availW, fontSize, lineH float32) {
-	fontSize = a.prefs.FontSizeValue()
+	fontSize = a.app.Prefs.FontSizeValue()
 	if fontSize <= 0 {
 		fontSize = 14
 	}
@@ -153,7 +153,7 @@ func (a *view) attachPendingAttachmentsFor(cp *pane.ChatPane, added []state.Pend
 	draft.AttachmentChips.LastLocale = locale
 	draft.AttachmentChips.Version++
 	a.syncDraftCrossWindow(pc)
-	a.signals.Notify(kit.DomainComposer)
+	a.app.Signals.Notify(kit.DomainComposer)
 }
 
 // insertClipboardMessageFor 将从剪贴板解码出的 Plume 图文消息插入目标窗格当前光标/选区：
@@ -204,7 +204,7 @@ func (a *view) insertClipboardMessageFor(cp *pane.ChatPane, text string, added [
 	// 若本次粘贴覆盖了选区内原有芯片，立即对账卸载被覆盖附件并原地顺延编号。
 	a.reconcileAttachmentsFromEditorFor(locale, pc, 0)
 	a.syncDraftCrossWindow(pc)
-	a.signals.Notify(kit.DomainComposer)
+	a.app.Signals.Notify(kit.DomainComposer)
 }
 
 func rewritePastedChipPlaceholders(text string, oldLabels []string, newChips []richinput.InlineChip) string {
@@ -360,7 +360,7 @@ func (a *view) reconcileAttachmentsFromEditorFor(locale string, pc paneComposer,
 	chips := a.buildComposerInlineChipsFor(draft, m)
 	draft.ComposerField.SyncChipsInDoc(chips, false, availW, fontSize, lineH, &draft.Input)
 	a.syncDraftCrossWindow(pc)
-	a.signals.Notify(kit.DomainComposer)
+	a.app.Signals.Notify(kit.DomainComposer)
 }
 
 func stashDetachedAttachmentFor(draft *pane.ComposerDraftState, att state.PendingAttachment) {
@@ -399,7 +399,7 @@ func (a *view) detachAttachmentFor(locale string, pc paneComposer, cardW float32
 	draft.ComposerField.SyncChipsInDoc(chips, true, availW, fontSize, lineH, &draft.Input)
 	syncInsertedChipSetFor(draft)
 	a.syncDraftCrossWindow(pc)
-	a.signals.Notify(kit.DomainComposer)
+	a.app.Signals.Notify(kit.DomainComposer)
 }
 
 // syncAttachmentLocaleOnChangeFor 在界面语言切换时重算自动编号占位名并原地改写正文芯片。
@@ -438,7 +438,7 @@ func (a *view) checkSentPathExists(m locales.Messages, label, name, srcPath stri
 		if label == "" {
 			label = name
 		}
-		a.pushToast(ui.Toast{Title: m.ChatAttachmentGoneToast(label), Type: "warning"})
+		a.app.PushToast(ui.Toast{Title: m.ChatAttachmentGoneToast(label), Type: "warning"})
 		return false
 	}
 	return true
@@ -495,7 +495,7 @@ func (a *view) previewImageAttachmentFor(paneID string, atts []state.PendingAtta
 		lb = append(lb, state.LightboxImage{Title: item.Name, Path: item.MediaPath, FromBubble: true})
 	}
 	if idx >= 0 {
-		a.openImageLightboxFor(paneID, lb, idx)
+		a.app.OpenImageLightboxFor(paneID, lb, idx)
 	}
 }
 func (a *view) buildDisabledComposerInput(pc paneComposer, placeholder string, fontSize, lineH float32) {
@@ -523,10 +523,10 @@ func (a *view) isPathInWorkspaceFor(sid, target string) bool {
 	if target == "" {
 		return false
 	}
-	if cwd := a.sessionCWD(sid); cwd != "" && pathWithinDir(target, cwd) {
+	if cwd := a.app.SessionCWD(sid); cwd != "" && pathWithinDir(target, cwd) {
 		return true
 	}
-	if proj := a.projectForSession(sid); proj != nil {
+	if proj := a.app.ProjectForSession(sid); proj != nil {
 		for _, extra := range proj.ExtraFolders() {
 			if pathWithinDir(target, extra) {
 				return true

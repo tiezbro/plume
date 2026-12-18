@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/chat/transcript/cards"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
@@ -100,12 +101,12 @@ func (a *view) buildDeliveryMessageFor(view *state.SessionView, cp *pane.ChatPan
 	}
 	specs := cards.ExtractSpawnedReportSpecs(spec, rawBody)
 	for i := range specs {
-		if specs[i].SourceSession == "" && a.sessions != nil {
+		if specs[i].SourceSession == "" {
 			matchTitle := strings.TrimSpace(specs[i].Title)
 			if matchTitle == "" {
 				matchTitle = strings.TrimSpace(specs[i].Summary)
 			}
-			for _, sum := range a.sessions() {
+			for _, sum := range a.app.Sessions {
 				if matchTitle == "" || sum.SpawnOriginID() != sid {
 					continue
 				}
@@ -120,18 +121,18 @@ func (a *view) buildDeliveryMessageFor(view *state.SessionView, cp *pane.ChatPan
 	}
 	ui.DynamicOn(ui.Current().Locale, func(loc string) {
 		if len(specs) == 1 {
-			a.buildDeliveryRow(locales.In(loc), specs[0])
+			cards.BuildDeliveryRow(a.app, effectiveCardsHost(a.host), locales.In(loc), specs[0])
 			return
 		}
 		ui.Column().Key(spec.Key+"-multi").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			for _, sp := range specs {
-				a.buildDeliveryRow(locales.In(loc), sp)
+				cards.BuildDeliveryRow(a.app, effectiveCardsHost(a.host), locales.In(loc), sp)
 			}
 		})
 	})
 }
 func (a *view) buildToolCardReqFor(cp *pane.ChatPane, sid string, tc *state.ToolCallEntry, width float32) stateplugins.ToolCardReq {
-	popout, windowID, newWebView := a.resolveWebViewTarget(cp)
+	popout, windowID, newWebView := state.ResolveSessionWebViewTarget(a.app, cp)
 	return stateplugins.ToolCardReq{
 		PaneID: paneID(cp), SessionID: sid, CallID: tc.Id, ToolName: tc.Name,
 		Input: tc.EffectiveInput(), Partial: tc.PartialInput, LiveOutput: tc.LiveOutput,
@@ -183,14 +184,14 @@ func (a *view) buildToolGroupOrPluginCardsLiveFor(
 	})
 	ui.DynamicOn(specialMemo.Get, func(isSpecial bool) {
 		if !isSpecial {
-			a.buildToolGroupForLive(view, cp, groupKey, readMembers, readTailLive)
+			chattools.BuildToolGroupForLive(a.app, a.host.Tools, view, cp, groupKey, readMembers, readTailLive)
 			mediaSig := ui.NewMemo(func() string {
 				a.watchDomains(kit.DomainChat)
 				return cards.ToolMediaStripSignature(view, readMembers(), nil)
 			})
 			ui.DynamicOn(mediaSig.Get, func(sig string) {
 				if sig != "" {
-					a.buildToolMediaStripForGroup(view, cp, sid, groupKey, ui.Untrack(readMembers))
+					cards.BuildToolMediaStripForGroup(a.app, a.host.Cards, view, cp, sid, groupKey, ui.Untrack(readMembers))
 				}
 			})
 			return
@@ -215,7 +216,7 @@ func (a *view) buildToolGroupOrPluginCardsLiveFor(
 						subKey = fmt.Sprintf("%s-seg-%d", groupKey, segIdx)
 					}
 					segIdx++
-					a.buildToolGroupFor(view, cp, subKey, pending, isTail)
+					chattools.BuildToolGroupFor(a.app, a.host.Tools, view, cp, subKey, pending, isTail)
 					for _, pmb := range pending {
 						if pmb.Call != nil && strings.TrimSpace(pmb.Call.AnsweredBy) != "" {
 							ui.DynamicOn(c.Locale, func(loc string) { cards.BuildAnsweredBy(locales.In(loc), pmb.Call.AnsweredBy) })
@@ -232,12 +233,12 @@ func (a *view) buildToolGroupOrPluginCardsLiveFor(
 							singleMember := []state.ToolGroupMember{mb}
 							fbKey := fmt.Sprintf("%s-fb-%d", groupKey, idx)
 							req.BuildFallback = func() {
-								a.buildToolGroupFor(view, cp, fbKey, singleMember, false)
+								chattools.BuildToolGroupFor(a.app, a.host.Tools, view, cp, fbKey, singleMember, false)
 							}
 							cardKey := fmt.Sprintf("tcard-%s-%d-%s", groupKey, idx, mb.Call.Id)
 							ui.Column().Key(paneScopedKey(cp, cardKey)).Style(s.Width(s.Fill)).Children(func() {
 								ui.DynamicOn(c.Locale, func(loc string) {
-									a.tryBuildPluginToolCard(locales.In(loc), req)
+									cards.TryBuildPluginToolCard(effectiveCardsHost(a.host), locales.In(loc), req)
 									if strings.TrimSpace(mb.Call.AnsweredBy) != "" {
 										cards.BuildAnsweredBy(locales.In(loc), mb.Call.AnsweredBy)
 									}
@@ -251,7 +252,7 @@ func (a *view) buildToolGroupOrPluginCardsLiveFor(
 				}
 				flushPending(tailLive)
 				if len(nonPluginMembers) > 0 {
-					a.buildToolMediaStripForGroupExcluding(view, cp, sid, groupKey, nonPluginMembers, pluginMembers)
+					cards.BuildToolMediaStripForGroupExcluding(a.app, a.host.Cards, view, cp, sid, groupKey, nonPluginMembers, pluginMembers)
 				}
 			})
 		})
@@ -429,7 +430,7 @@ func (a *view) buildConversationCardsFor(view *state.SessionView, cp *pane.ChatP
 		return
 	}
 	sid := paneSessionID(cp, view)
-	popout, windowID, newWebView := a.resolveWebViewTarget(cp)
+	popout, windowID, newWebView := state.ResolveSessionWebViewTarget(a.app, cp)
 	cardID := sid
 	if cardID == "" && view != nil {
 		cardID = view.UiKey()
@@ -512,11 +513,11 @@ func (a *view) buildMemoryUpdateHintBanner(cp *pane.ChatPane, readMsgs func() lo
 	}
 	hintMemo := ui.NewMemo(func() memHintSnap {
 		a.watchDomains(kit.DomainChat, kit.DomainPlugins)
-		sid := paneSessionID(cp, a.currentView())
+		sid := paneSessionID(cp, a.app.CurrentView())
 		if sid == "" {
 			return memHintSnap{}
 		}
-		hint, ok := a.agentRuntime.MemoryPreview.SessionHint(sid)
+		hint, ok := a.app.AgentRuntime.MemoryPreview.SessionHint(sid)
 		return memHintSnap{sid: sid, summaryPath: hint.SummaryPath, fileName: hint.FileName, ok: ok}
 	})
 	ui.Show(func() bool { return hintMemo.Get().ok }, func() {
@@ -562,8 +563,8 @@ func (a *view) buildMemoryUpdateHintBanner(cp *pane.ChatPane, readMsgs func() lo
 							OnClick: func() {
 								sn := hintMemo.Peek()
 								if sn.sid != "" {
-									a.agentRuntime.MemoryPreview.DismissSessionHint(sn.sid)
-									a.signals.Notify(kit.DomainChat, kit.DomainPlugins)
+									a.app.AgentRuntime.MemoryPreview.DismissSessionHint(sn.sid)
+									a.app.Signals.Notify(kit.DomainChat, kit.DomainPlugins)
 								}
 							},
 						})

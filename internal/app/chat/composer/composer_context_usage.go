@@ -21,19 +21,19 @@ import (
 )
 
 func (a *view) currentContextUsage() (state.ContextUsageInfo, bool) {
-	return a.contextUsageForSession(a.currentID())
+	return a.contextUsageForSession(a.app.CurrentID)
 }
 func (a *view) contextUsageForPane(pc paneComposer) (state.ContextUsageInfo, bool) {
-	if sid := pc.sid(); sid != "" || (pc.cp != nil && pc.cp.IsPrimary() && !a.composer.Panes.IsSplit()) {
+	if sid := pc.sid(); sid != "" || (pc.cp != nil && pc.cp.IsPrimary() && !a.app.Composer.Panes.IsSplit()) {
 		return a.contextUsageForSession(sid)
 	}
 	return state.ContextUsageInfo{}, false
 }
 func (a *view) contextUsageForSession(sessionID string) (state.ContextUsageInfo, bool) {
 	if sessionID == "" {
-		sessionID = a.currentID()
+		sessionID = a.app.CurrentID
 	}
-	view := a.sessionView(sessionID)
+	view := a.app.Views[sessionID]
 	if view == nil || len(view.Messages) == 0 {
 		return state.ContextUsageInfo{}, false
 	}
@@ -94,11 +94,11 @@ func (a *view) contextUsageForSession(sessionID string) (state.ContextUsageInfo,
 // contextTargetModel 始终以「下一轮将发送的目标模型」窗口作分母，换小窗口模型时立刻反映真实压力。
 func (a *view) contextTargetModel(sessionID string) (state.ComposerModel, bool) {
 	if sessionID != "" {
-		if m, ok := a.modelForSession(sessionID); ok {
+		if m, ok := a.app.ModelForSession(sessionID); ok {
 			return m, true
 		}
 	}
-	return a.activeModel()
+	return a.app.ActiveModel()
 }
 
 func latestMeasuredUsage(messages []*state.ChatMessage) (int, *llm.Usage) {
@@ -171,7 +171,7 @@ type ctxRingSnap struct {
 // buildContextRingTriggerFor 对齐旧 Plume ContextMeter.tsx：14px 圆环，hover 不铺灰底，>=80% 切红；弧度与文案全响应式绑定 + Repaint。
 func (a *view) buildContextRingTriggerFor(pc paneComposer, snapMemo *ui.Memo[ctxRingSnap], pal ui.Reader[theme.Palette], readMsgs func() locales.Messages) {
 	disabled, hovered := pc.cp.Child.ComposerDisabled, ui.NewSignal(false)
-	win := a.windowForPane(pc.cp)
+	win := a.app.WindowForPane(pc.cp)
 	ps := win.EnsurePane(pc.cp)
 	paneSig := ps.PaneSignals()
 	menuOpenHere := func() bool {
@@ -309,7 +309,7 @@ func (a *view) activeCommandArgHintFor(m locales.Messages, pc paneComposer) (str
 	if invName == "" {
 		return "", "", false
 	}
-	wantKey := pc.cwd() + "\x00" + a.dataDir()
+	wantKey := pc.cwd() + "\x00" + a.app.DataDir
 	if invName != "clear" && invName != "commands" && invName != "compact" && invName != "plan" && (pc.ac.ExtCacheKey != wantKey || pc.ac.ExtCacheAt.IsZero()) {
 		a.ensureLocalExtensionsLoadedFor(pc)
 	}
@@ -335,15 +335,15 @@ func (a *view) handleComposerHistoryKeyFor(pc paneComposer, targetView *state.Se
 		if len(entry.Attachments) > 0 {
 			restored := make([]state.PendingAttachment, len(entry.Attachments))
 			for i, att := range entry.Attachments {
-				a.composer.NextAttachmentID++
-				att.Id = fmt.Sprintf("att-%d", a.composer.NextAttachmentID)
+				a.app.Composer.NextAttachmentID++
+				att.Id = fmt.Sprintf("att-%d", a.app.Composer.NextAttachmentID)
 				restored[i] = att
 			}
 			pc.draft.Attachments = restored
 		}
 		pc.draft.ComposerField.SetMarkdown(entry.Text, &pc.draft.Input)
 		a.syncDraftCrossWindow(pc)
-		a.signals.Notify(kit.DomainComposer)
+		a.app.Signals.Notify(kit.DomainComposer)
 	}
 	if key == ui.KeyUp && mods == 0 && (*pc.histCursor >= 0 || (len(pc.draft.Attachments) == 0 && len(pc.draft.Quotes) == 0 && strings.TrimSpace(curText) == "")) {
 		if hist := a.userInputHistoryFor(targetView); len(hist) > 0 {
@@ -388,9 +388,9 @@ func (a *view) mountExternalComposerSlot(pc paneComposer, hasSlot bool, render f
 		hasPlugins bool
 	}
 	ui.DynamicOn(func() extComposerSlotKey {
-		_ = a.signals.Watch(kit.DomainChat)
+		_ = a.app.Signals.Watch(kit.DomainChat)
 		return extComposerSlotKey{
-			pluginVer:  a.signals.Watch(kit.DomainPlugins),
+			pluginVer:  a.app.Signals.Watch(kit.DomainPlugins),
 			sid:        pc.sid(),
 			hasPlugins: hasSlot,
 		}

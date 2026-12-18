@@ -486,7 +486,7 @@ func TestPendingToolsWithoutPathsNeverProduceBlankHeadline(t *testing.T) {
 }
 
 func TestIsProtectedRequestCardBlocksMustAskHuman(t *testing.T) {
-	v := &view{dataDir: t.TempDir()}
+	v := newView(&state.App{DataDir: t.TempDir()}, nil)
 	mustAsk := &state.PendingApproval{
 		Kind: statewf.RequestKindApproval,
 		Req: agent.ApprovalRequest{

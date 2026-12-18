@@ -8,10 +8,13 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/chat/composer"
+	"plume/internal/app/chat/transcript/cards"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
+	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
@@ -83,8 +86,8 @@ func (a *view) paneInitialWidth(cp *pane.ChatPane, fallback float32) float32 {
 	if cp.StageW > 0 {
 		return cp.StageW
 	}
-	if cp.IsPrimary() && !a.composer.Panes.IsSplit() && a.chatSplit.StageW > 0 {
-		return a.chatSplit.StageW
+	if cp.IsPrimary() && !a.app.Composer.Panes.IsSplit() && a.app.ChatSplit.StageW > 0 {
+		return a.app.ChatSplit.StageW
 	}
 	if cp.PaneRect.W > 0 {
 		return cp.PaneRect.W
@@ -95,7 +98,7 @@ func (a *view) paneInitialWidth(cp *pane.ChatPane, fallback float32) float32 {
 // buildChatPaneFor 为目标 ChatPane 渲染对话卡片：单/双屏空态进欢迎页，子会话模式跳过欢迎大卡直接进对话与输入框。
 func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 	if cp == nil {
-		if cp = a.activePane(); cp == nil {
+		if cp = a.app.ActivePane(); cp == nil {
 			cp = pane.NewChatPane(pane.PrimaryID, pane.ModeFull)
 		}
 	}
@@ -105,7 +108,7 @@ func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 	isPopout := cp.IsPopout()
 	isModalOpen := func() bool {
 		if isPopout {
-			return a.hasPopoutModalOpen(cp.ID)
+			return a.app.HasPopoutModalOpen(cp.ID)
 		}
 		return a.host.HasModalBackdropOpen != nil && a.host.HasModalBackdropOpen()
 	}
@@ -119,7 +122,7 @@ func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 		s.Background(palShell(pal)),
 	)
 	cp.PaneHandle = paneEl
-	if cp.IsPrimary() && !a.composer.Panes.IsSplit() {
+	if cp.IsPrimary() && !a.app.Composer.Panes.IsSplit() {
 		a.setChatPaneHandle(paneEl)
 	}
 	paneEl.DrawOver(func(_ *ui.Painter, r ui.Rect) {
@@ -135,13 +138,13 @@ func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 			return
 		}
 		if !isChild && !isPopout {
-			if win := a.windowForPane(cp); win != nil {
+			if win := a.app.WindowForPane(cp); win != nil {
 				win.SetConfirmTarget(cp.ID, cp.SessionID)
 			}
 			if a.host.FocusPane != nil {
 				a.host.FocusPane(cp)
 			}
-			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 		}
 		if a.host.AttachFilePaths != nil {
 			a.host.AttachFilePaths(cp, files)
@@ -149,10 +152,10 @@ func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 	})
 	stageMemo := ui.NewMemo(func() chatPaneStageKey {
 		a.watchDomains(kit.DomainChat, kit.DomainLayout)
-		if cp.IsPrimary() && !a.composer.Panes.IsSplit() {
-			a.ensurePanes()
+		if cp.IsPrimary() && !a.app.Composer.Panes.IsSplit() {
+			a.app.EnsurePanes()
 		}
-		sv, key := a.viewForPane(cp), ""
+		sv, key := a.app.ViewForPane(cp), ""
 		if sv != nil {
 			key = sv.UiKey()
 		}
@@ -197,11 +200,11 @@ func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 			switch sk.mode {
 			case 0:
 				a.buildEmptyPanePlaceholder(cp, isPopout, locales.WindowLoadingSession, pal)
-				a.buildComposerFor(cp)
+				composer.BuildComposerFor(a.app, a.host.Composer, cp)
 			case 1:
 				if isChild || isPopout {
 					a.buildEmptyPanePlaceholder(cp, isPopout, locales.WindowNoMessages, pal)
-					a.buildComposerFor(cp)
+					composer.BuildComposerFor(a.app, a.host.Composer, cp)
 				} else {
 					animateWelcome := wasInit && (prevMode == 2 || (prevMode == 1 && sk.sessionKey != prevKey))
 					a.buildWelcomeWithReveal(cp, animateWelcome, pal)
@@ -209,7 +212,7 @@ func (a *view) buildChatPaneFor(cp *pane.ChatPane) {
 			default:
 				// 仅从欢迎页切入已有历史会话（paneSessionID 非空）时触发入场微升；
 				// 欢迎页直接发送首条消息时草稿尚无正式 ID，保持气泡与布局零位移直出。
-				curSID := paneSessionID(cp, a.viewForPane(cp))
+				curSID := paneSessionID(cp, a.app.ViewForPane(cp))
 				a.buildChatStageWithDock(cp, stageBuildOpts{
 					isChild:      isChild,
 					isPopout:     isPopout,
@@ -246,7 +249,7 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 				Label: func() string { return readMsgs().CommonDismissToast() },
 				OnClick: func() {
 					a.clearErrorText()
-					a.signals.Notify(kit.DomainChat, kit.DomainOverlays)
+					a.app.Signals.Notify(kit.DomainChat, kit.DomainOverlays)
 				},
 				Children: func(_ primitive.InteractiveState) {
 					ui.Icon(icons.Close).Style(s.Width(12), s.Height(12), s.TextColor(palDanger(pal)))
@@ -256,13 +259,13 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 	})
 	stewardMemo := ui.NewMemo(func() string {
 		a.watchDomains(kit.DomainChat, kit.DomainPlugins)
-		if st := a.agentRuntime.Steward; st.Active {
+		if st := a.app.AgentRuntime.Steward; st.Active {
 			if st.RelayNotice != "" {
 				return st.RelayNotice
 			}
 			return readMsgs().StewardActiveNotice(st.DisplayName)
 		}
-		if summary, ok := a.findSession(paneSessionID(cp, a.currentView())); ok && summary.Steward != "" {
+		if summary, ok := a.app.FindSession(paneSessionID(cp, a.app.CurrentView())); ok && summary.Steward != "" {
 			return readMsgs().SessionStewardActiveNotice(summary.Steward)
 		}
 		return ""
@@ -282,9 +285,9 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 				Radius: primitive.RadiusSM, Height: 24, Padding: s.Padding(0, 10), Justify: s.Center,
 				Label: func() string { return readMsgs().StewardStopButton() },
 				OnClick: func() {
-					if a.agentRuntime.Steward.Active && a.host.StopSteward != nil {
+					if a.app.AgentRuntime.Steward.Active && a.host.StopSteward != nil {
 						a.host.StopSteward()
-					} else if summary, ok := a.findSession(paneSessionID(cp, a.currentView())); ok && summary.Steward != "" && a.host.StopSessionSteward != nil {
+					} else if summary, ok := a.app.FindSession(paneSessionID(cp, a.app.CurrentView())); ok && summary.Steward != "" && a.host.StopSessionSteward != nil {
 						a.host.StopSessionSteward(summary.ID)
 					}
 				},
@@ -317,7 +320,7 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, opts stageBuildOpts, pa
 	epochSig := cp.EnsureSessionEpoch()
 	sessionMemo := ui.NewMemo(func() stageSessionKey {
 		a.watchDomains(kit.DomainChat, kit.DomainLayout)
-		sv := a.viewForPane(cp)
+		sv := a.app.ViewForPane(cp)
 		sk := ""
 		if sv != nil {
 			sk = sv.UiKey()
@@ -347,19 +350,19 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, opts stageBuildOpts, pa
 		if cp.StageW > 0 {
 			return cp.StageW
 		}
-		useSplitStageW := cp.IsPrimary() && !a.composer.Panes.IsSplit()
-		if useSplitStageW && a.chatSplit.StageW > 0 {
-			return a.chatSplit.StageW
+		useSplitStageW := cp.IsPrimary() && !a.app.Composer.Panes.IsSplit()
+		if useSplitStageW && a.app.ChatSplit.StageW > 0 {
+			return a.app.ChatSplit.StageW
 		}
 		if w := paneW.Get(); w > 0 {
 			return w
 		}
 		return a.paneInitialWidth(cp, 0)
 	}
-	envState := a.envCardStateFor(cp)
+	envState := a.app.EnvCardStateFor(cp)
 	panelHandoverSig := cp.EnsurePanelHandover()
 	readDockJudgeW := func() float32 {
-		if !isChild && !isPopout && !a.composer.Panes.IsSplit() && panelHandoverSig != nil {
+		if !isChild && !isPopout && !a.app.Composer.Panes.IsSplit() && panelHandoverSig != nil {
 			if ho := panelHandoverSig.Get(); ho.Active && ho.TargetStageW > 0 {
 				return ho.TargetStageW
 			}
@@ -368,8 +371,8 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, opts stageBuildOpts, pa
 	}
 	ownsEnvMemo := ui.NewMemo(func() bool {
 		a.watchDomains(kit.DomainLayout, kit.DomainPanel)
-		ap := a.activePane()
-		return !isChild && envState != nil && (isPopout || !a.composer.Panes.IsSplit() || ap == nil || ap.ID == cp.ID)
+		ap := a.app.ActivePane()
+		return !isChild && envState != nil && (isPopout || !a.app.Composer.Panes.IsSplit() || ap == nil || ap.ID == cp.ID)
 	})
 	canDockMemo := ui.NewMemo(func() bool { return ownsEnvMemo.Get() && envState.CanDockWidth(readDockJudgeW()) })
 	firstWidthSync := true
@@ -387,16 +390,16 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, opts stageBuildOpts, pa
 		}
 		firstWidthSync = false
 	})
-	a.agentRuntime.Workflow.EnsureInit()
+	a.app.AgentRuntime.Workflow.EnsureInit()
 	envOpenMemo := ui.NewMemo(func() bool {
 		a.watchDomains(kit.DomainSettings, kit.DomainOverlays, kit.DomainLayout)
-		return canDockMemo.Get() && a.prefs.EnvironmentCardPrefs().Open
+		return canDockMemo.Get() && a.app.Prefs.EnvironmentCardPrefs().Open
 	})
 	planDockWantMemo := ui.NewMemo(func() bool {
 		a.watchDomains(kit.DomainSettings, kit.DomainChat, kit.DomainOverlays, kit.DomainLayout)
 		sk := sessionMemo.Get()
-		_ = a.agentRuntime.Workflow.Plans.SessionSignal(sk.sid).Get()
-		return canDockMemo.Get() && sk.sv != nil && a.hasRightDockedPlan(sk.sv, "")
+		_ = a.app.AgentRuntime.Workflow.Plans.SessionSignal(sk.sid).Get()
+		return canDockMemo.Get() && sk.sv != nil && cards.HasRightDockedPlan(a.app, sk.sv, "")
 	})
 	dockWantMemo := ui.NewMemo(func() bool {
 		return envOpenMemo.Get() || planDockWantMemo.Get()
@@ -498,7 +501,7 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, opts stageBuildOpts, pa
 	reveal := setupTranscriptReveal(cp, opts.enterOnMount, func() (string, *state.SessionView) {
 		sk := sessionMemo.Get()
 		return sk.sid, sk.sv
-	}, a.sessions, readRed)
+	}, func() []session.Summary { return a.app.Sessions }, readRed)
 	stage.Children(func() {
 		ui.Box().Key(paneScopedKey(cp, "transcript-reveal-clip")).Style(
 			s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
@@ -539,17 +542,17 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, opts stageBuildOpts, pa
 					).PassThrough(true).IgnoreInput(func() bool { return !dockWantMemo.Get() }).Children(func() {
 						ui.Show(envDockedShownMemo.Get, func() {
 							if a.host.BuildEnvironmentCard != nil {
-								curWin := a.currentWindow()
+								curWin := a.app.CurrentWindow()
 								pPrev := curWin.RenderPane
 								curWin.RenderPane = cp
 								a.host.BuildEnvironmentCard(ui.Untrack(sessionMemo.Get).sv, ui.Untrack(readDockJudgeW))
 								curWin.RenderPane = pPrev
 							}
 						})
-						curWin := a.currentWindow()
+						curWin := a.app.CurrentWindow()
 						pPrev := curWin.RenderPane
 						curWin.RenderPane = cp
-						a.buildDockedTodoCardForPane(cp, func() *state.SessionView {
+						cards.BuildDockedTodoCardForPane(a.app, a.host.Cards, cp, func() *state.SessionView {
 							return sessionMemo.Get().sv
 						}, func() float32 {
 							return max(paneH.Get(), cp.PaneRect.H)
@@ -566,10 +569,10 @@ func (a *view) buildChatStageWithDock(cp *pane.ChatPane, opts stageBuildOpts, pa
 			s.ZIndex(28),
 			s.Right(func() s.Length { return s.Px(curDockWMemo.Get()) }),
 		).PassThrough(true).Children(func() {
-			curWin := a.currentWindow()
+			curWin := a.app.CurrentWindow()
 			prev := curWin.RenderPane
 			curWin.RenderPane = cp
-			a.buildComposerFor(cp)
+			composer.BuildComposerFor(a.app, a.host.Composer, cp)
 			curWin.RenderPane = prev
 		})
 		a.buildFloatingApprovalOverlay(cp, curDockWMemo.Get)
@@ -632,19 +635,4 @@ func (a *view) syncReturnToBottom(vp *state.TranscriptViewport, now time.Time) {
 			scrollSt.ScrollTo(0, math.MaxFloat32, ui.Animation{Duration: rem, Ease: anim.EaseOutCubic})
 		}
 	}
-}
-
-// BuildTranscriptItems 按回合规则组织消息流（时间分隔、连续工作归并、重试留痕、收尾页脚、最末已结算回合交付卡与末尾状态槽）。
-func BuildTranscriptItems(messages []*state.ChatMessage, running, showThinking bool) []state.TranscriptItem {
-	return buildTranscriptItemsInternal(messages, nil, transcriptBuildOpts{Running: running, ShowThinking: showThinking, WinEnd: -1})
-}
-
-// BuildTranscriptItemsForView 在保留原分组规则的同时感知会话持久化的停机状态与压缩分隔行。
-func BuildTranscriptItemsForView(view *state.SessionView, running, showThinking bool) []state.TranscriptItem {
-	return BuildTranscriptItemsForViewWithOptions(view, running, showThinking, false)
-}
-
-// BuildTranscriptItemsForViewWithOptions 额外感知阻塞性后台任务以控制末轮交付卡延后挂出。
-func BuildTranscriptItemsForViewWithOptions(view *state.SessionView, running, showThinking, blockingBg bool) []state.TranscriptItem {
-	return buildTranscriptItemsForViewEx(view, transcriptBuildOpts{Running: running, ShowThinking: showThinking, BlockingBg: blockingBg, WinEnd: -1})
 }

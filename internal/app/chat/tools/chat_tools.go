@@ -310,19 +310,16 @@ func paneScopedKey(cp *state.ChatPane, name string) string {
 }
 func (a *view) paneSessionID(cp *state.ChatPane) string {
 	if cp != nil {
-		if a != nil && cp.IsPrimary() && a.composer != nil && !a.composer.Panes.IsSplit() && a.ensurePanes != nil {
-			a.ensurePanes()
+		if cp.IsPrimary() && !a.app.Composer.Panes.IsSplit() {
+			_ = a.app.EnsurePanes()
 		}
 		return cp.SessionID
 	}
-	if a != nil && a.currentID != nil {
-		return a.currentID()
-	}
-	return ""
+	return a.app.CurrentID
 }
 func (a *view) paneCollapsedApprovalPtr(cp *state.ChatPane) *string {
-	if cp == nil && a != nil && a.activePane != nil {
-		cp = a.activePane()
+	if cp == nil {
+		cp = a.app.ActivePane()
 	}
 	if cp != nil {
 		return &cp.CollapsedApprovalID
@@ -330,34 +327,29 @@ func (a *view) paneCollapsedApprovalPtr(cp *state.ChatPane) *string {
 	return nil
 }
 func (a *view) clearPaneCollapsedApproval(id string) {
-	if a != nil && a.clearCollapsedApprovalID != nil {
-		a.clearCollapsedApprovalID(id)
-	}
+	a.app.ClearCollapsedApprovalID(id)
 }
 func (a *view) focusPaneComposerInput(cp *state.ChatPane) {
 	if cp != nil && cp.EnsureComposer().InputHandle != (ui.Element{}) {
 		cp.EnsureComposer().InputHandle.Focus()
-	} else if a != nil && a.composer != nil && a.composer.InputHandle != (ui.Element{}) {
-		a.composer.InputHandle.Focus()
+	} else if a.app.Composer.InputHandle != (ui.Element{}) {
+		a.app.Composer.InputHandle.Focus()
 	}
 }
 func (a *view) paneColumnHandle(cp *state.ChatPane) ui.Element {
 	if cp != nil && cp.PaneHandle != (ui.Element{}) {
 		return cp.PaneHandle
 	}
-	if a != nil && a.chatPaneHandle != nil {
-		return *a.chatPaneHandle
-	}
-	return ui.Element{}
+	return a.app.ChatPaneHandle
 }
 
 func (a *view) planCardViewportCompactAndHeight(cp *state.ChatPane, winSize ui.Size) (compact bool, maxCardH, stageW float32) {
 	winW, winH := winSize.Width, winSize.Height
-	stageW = a.chatSplit.StageW
+	stageW = a.app.ChatSplit.StageW
 	if cp != nil && cp.StageW > 0 {
 		stageW = cp.StageW
 	}
-	compact = (winW > 0 && winW < kit.CompactWindowWidth) || (a.composer.Panes.IsSplit() && stageW > 0 && stageW < kit.CompactWindowWidth)
+	compact = (winW > 0 && winW < kit.CompactWindowWidth) || (a.app.Composer.Panes.IsSplit() && stageW > 0 && stageW < kit.CompactWindowWidth)
 	maxCardH = planCardMaxHeight
 	if winH > 0 {
 		maxCardH = min(planCardMaxHeight, max(float32(240), winH-planCardViewportMargin))
@@ -367,7 +359,7 @@ func (a *view) planCardViewportCompactAndHeight(cp *state.ChatPane, winSize ui.S
 
 func (a *view) planCardActionMetrics(winW, cardW, stageW float32) (actionsW float32, showKeys bool) {
 	if cardW <= 0 && stageW > 0 {
-		pl, pr := kit.ChatColumnInsets(stageW, a.chatMaxWidth())
+		pl, pr := kit.ChatColumnInsets(stageW, a.app.ChatMaxWidth())
 		cardW = min(planCardMaxWidth, max(0, stageW-pl-pr))
 	} else if cardW <= 0 && winW > 0 {
 		cardW = min(planCardMaxWidth, max(0, winW-96))

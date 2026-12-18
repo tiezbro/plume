@@ -43,7 +43,7 @@ type transcriptRowCtx struct {
 }
 
 func (a *view) buildTranscriptMarkdownOpts(cp *pane.ChatPane, pal ui.Reader[theme.Palette], cwd string, initRed bool) *markdown.Options {
-	mdOpts := a.markdownOptionsForPane(cp, pal.Peek(), cwd, 0, chatmd.KindReply)
+	mdOpts := chatmd.OptionsForPane(a.app, a.host.Markdown, cp, pal.Peek(), cwd, 0, chatmd.KindReply)
 	revealFade := anim.PaceFade
 	if initRed {
 		revealFade = -1
@@ -56,10 +56,7 @@ func (a *view) buildTranscriptMarkdownOpts(cp *pane.ChatPane, pal ui.Reader[them
 		Direct:       true,
 		CompleteTail: true,
 		StreamEffect: func() markdown.StreamTextConfig {
-			if a.prefs == nil {
-				return markdown.DefaultStreamTextConfig()
-			}
-			return a.prefs.ResolvedStreamText()
+			return a.app.Prefs.ResolvedStreamText()
 		},
 	}
 	syncPaneMarkdownOptions(&cp.EnsureComposer().Md, mdOpts)
@@ -188,7 +185,7 @@ func (a *view) bindTranscriptScrollAndMenu(
 
 func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.ChatPane, readDockW func() float32, floatingComposer bool) {
 	if cp == nil {
-		if cp = a.activePane(); cp == nil {
+		if cp = a.app.ActivePane(); cp == nil {
 			cp = pane.NewChatPane(pane.PrimaryID, pane.ModeFull)
 		}
 	}
@@ -205,10 +202,10 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 
 	maxWMemo := ui.NewMemo(func() float32 {
 		a.watchDomains(kit.DomainSettings, kit.DomainLayout)
-		return a.chatMaxWidth()
+		return a.app.ChatMaxWidth()
 	})
 	mdOpts := a.buildTranscriptMarkdownOpts(cp, pal, a.paneCWD(cp, view), initRed)
-	vp := a.transcriptViewportFor(cp, view)
+	vp := a.app.TranscriptViewportFor(cp, view)
 	scrollSt := kit.EnsureScroll(&vp.ScrollState)
 	vpTick := ui.NewSignal[uint64](0)
 	quoteTick := ui.NewSignal[uint64](0)
@@ -234,7 +231,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 	}
 	ui.OnCleanup(stopHoldTimer)
 
-	a.agentRuntime.Workflow.EnsureInit()
+	a.app.AgentRuntime.Workflow.EnsureInit()
 	planKey := sid
 	if planKey == "" && view != nil {
 		if view.Id != "" {
@@ -243,7 +240,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 			planKey = view.UiKey()
 		}
 	}
-	planSig := a.agentRuntime.Workflow.Plans.SessionSignal(planKey)
+	planSig := a.app.AgentRuntime.Workflow.Plans.SessionSignal(planKey)
 	var taskGroupCache *TaskCapsuleGroupCache
 	var taskProjVerSig *ui.Signal[uint64]
 	if !isChild && a.host.TaskProjection != nil {
@@ -593,13 +590,13 @@ func (a *view) renderTranscriptRow(rc *transcriptRowCtx, it state.TranscriptItem
 			})
 		}
 	case state.ItemDelivery:
-		a.buildDeliveryCard(view, it.Key, it.TurnMessages)
+		cards.BuildDeliveryCard(a.app, a.host.Cards, view, it.Key, it.TurnMessages)
 	case state.ItemTodoCard:
 		ui.Column().Key(paneScopedKey(cp, "unified-plan-wrap-"+view.UiKey())).Style(
 			s.Width(s.Fill),
 			s.Padding(10, 0, 6, 0),
 		).Children(func() {
-			a.buildTranscriptTodoCard(view)
+			cards.BuildTranscriptTodoCard(a.app, a.host.Cards, view)
 		})
 	case state.ItemConversationCard:
 		a.buildConversationCardsFor(view, cp, ui.Untrack(readBubbleW))

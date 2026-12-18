@@ -52,7 +52,7 @@ func (a *view) handleAutocompleteKeyFor(pc paneComposer, key ui.Key, mods ui.Mod
 	}
 	switch key {
 	case ui.KeyEscape:
-		a.dismissAcFor(a.windowForPane(pc.cp), a.paneScopeFor(pc.cp), ac)
+		a.dismissAcFor(a.app.WindowForPane(pc.cp), a.app.PaneScopeFor(pc.cp), ac)
 		return true
 	case ui.KeyUp, ui.KeyDown:
 		if n := len(ac.Items); n > 0 {
@@ -62,7 +62,7 @@ func (a *view) handleAutocompleteKeyFor(pc paneComposer, key ui.Key, mods ui.Mod
 			}
 			ac.Active = (ac.Active + delta) % n
 			scrollAutocompleteActiveIntoViewFor(ac)
-			a.signals.Notify(kit.DomainOverlays)
+			a.app.Signals.Notify(kit.DomainOverlays)
 			return true
 		}
 	case ui.KeyTab, ui.KeyEnter:
@@ -92,7 +92,7 @@ func (a *view) applyAutocompleteInsertRichFor(pc paneComposer, trig state.Compos
 	if nextTrig := ParseComposerTrigger(pc.draft.ComposerField.PlainText(), cur); nextTrig.Kind != state.TriggerNone {
 		pc.ac.Dismissed = nextTrig
 	}
-	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) clearTriggerForPickFileFor(pc paneComposer, trig state.ComposerTrigger) {
@@ -101,14 +101,14 @@ func (a *view) clearTriggerForPickFileFor(pc paneComposer, trig state.ComposerTr
 	start := min(max(trig.StartRune, 0), n)
 	pc.draft.ComposerField.ReplacePlainRange(start, min(max(trig.EndRune, start), n), "", start, &pc.draft.Input)
 	a.syncDraftCrossWindow(pc)
-	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) applyAutocompleteFromRichKeyFor(pc paneComposer, key ui.Key, item state.AcItem) {
 	ac, trig := pc.ac, pc.ac.Trigger
 	ac.Open, ac.Items, ac.SlashWasActive = false, nil, false
 	a.clearPaneAnchor(pc.cp)
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainOverlays)
 	if item.Kind == state.AcKindPickFile {
 		a.clearTriggerForPickFileFor(pc, trig)
 		a.openAttachmentsDialogFor(pc)
@@ -125,7 +125,7 @@ func (a *view) applyAutocompleteFromRichKeyFor(pc paneComposer, key ui.Key, item
 		if resolved, ok := commands.ResolveEntry(entries, trig.Query); ok && strings.EqualFold(resolved.Name, cmdName) {
 			ac.Dismissed = trig
 			pc.draft.ComposerField.SyncExternal(&pc.draft.Input)
-			a.submitComposerForPane(pc, a.viewForPane(pc.cp), false)
+			a.submitComposerForPane(pc, a.app.ViewForPane(pc.cp), false)
 			return
 		}
 	}
@@ -146,7 +146,7 @@ func (a *view) applyAutocompleteFromClickFor(pc paneComposer, item state.AcItem)
 	if pc.inputEl != nil && pc.inputEl.Valid() {
 		pc.inputEl.Focus()
 	}
-	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) dismissAcFor(win *state.WindowScope, ps *state.PaneScope, ac *state.ComposerAutocompleteState) {
@@ -157,7 +157,7 @@ func (a *view) dismissAcFor(win *state.WindowScope, ps *state.PaneScope, ac *sta
 	if win != nil {
 		win.SyncAnyPanePopoverSignal()
 	}
-	a.signals.Notify(kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) resolveAcPopoverPaneFor(win *state.WindowScope, ps *state.PaneScope) paneComposer {
@@ -169,14 +169,14 @@ func (a *view) resolveAcPopoverPaneFor(win *state.WindowScope, ps *state.PaneSco
 			return a.composerBinding(cp)
 		}
 	}
-	return a.composerBinding(a.activePane())
+	return a.composerBinding(a.app.ActivePane())
 }
 
 func (a *view) resolveAcAnchorEl(pc paneComposer) ui.Element {
 	if pc.compEl != nil && pc.compEl.Valid() {
 		return *pc.compEl
 	}
-	return a.composer.ComposerHandle
+	return a.app.Composer.ComposerHandle
 }
 
 func (a *view) bindAcCardEscapeFor(win *state.WindowScope, ps *state.PaneScope, pc paneComposer, ac *state.ComposerAutocompleteState) func(ui.Element) {
@@ -189,7 +189,7 @@ func (a *view) bindAcCardEscapeFor(win *state.WindowScope, ps *state.PaneScope, 
 
 func (a *view) buildComposerAutocompletePopoverFor(win *state.WindowScope, ps *state.PaneScope) {
 	if win == nil {
-		win = a.mainWindow()
+		win = a.app.MainWindow()
 	}
 	if ps == nil && win != nil {
 		ps = win.ActivePaneScope()
@@ -324,7 +324,7 @@ func (a *view) buildAutocompleteMenuPopoverFor(win *state.WindowScope, ps *state
 
 	firstWatch := true
 	ui.Watch(func() [3]uint64 {
-		return [3]uint64{a.signals.Watch(kit.DomainOverlays), a.signals.Watch(kit.DomainComposer), kit.FnvMixString(0, c.Locale())}
+		return [3]uint64{a.app.Signals.Watch(kit.DomainOverlays), a.app.Signals.Watch(kit.DomainComposer), kit.FnvMixString(0, c.Locale())}
 	}, func(_, _ [3]uint64) {
 		if firstWatch {
 			firstWatch = false

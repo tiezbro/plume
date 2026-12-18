@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
@@ -131,9 +132,9 @@ func (a *view) buildGrowingReply(vp *state.TranscriptViewport, key string, readL
 		settled, pinned, pending := true, false, natural-st.ramp.At
 		active := output || (st.catching && pending >= 0.5 && pending <= followJumpMax)
 		// 流式输出期间 Markdown 临时块重排导致高度小幅回缩（<=48px）时维持单调高水位防整屏下坠抖动，待输出结束再贴合真实高。
-		if st.measured && live && !a.reduceMotion() && pending < 0 && -pending <= 48 {
+		if st.measured && live && !a.app.ReduceMotion() && pending < 0 && -pending <= 48 {
 			pinned = true
-		} else if !st.measured || !active || a.reduceMotion() || pending < 0 || pending > followJumpMax {
+		} else if !st.measured || !active || a.app.ReduceMotion() || pending < 0 || pending > followJumpMax {
 			resetGrowth(!output)
 		} else {
 			rate := st.outputRate(now)
@@ -538,7 +539,7 @@ func (a *view) buildFloatingApprovalOverlay(cp *pane.ChatPane, readDockW func() 
 	colWFn := cp.MainColWidthReader(nil)
 	maxWMemo := ui.NewMemo(func() float32 {
 		a.watchDomains(kit.DomainSettings, kit.DomainLayout)
-		return a.chatMaxWidth()
+		return a.app.ChatMaxWidth()
 	})
 	isCompactPad := cp.Mode == pane.ModeChild || cp.IsPopout()
 	if toolsHost == nil && a.host.Composer != nil {
@@ -572,7 +573,7 @@ func (a *view) buildFloatingApprovalOverlay(cp *pane.ChatPane, readDockW func() 
 				minH.Set(0)
 			}
 		})
-		cardCol.Style(s.MinHeight(func() s.Length { return s.Px(minH.Get()) })).Children(func() { a.buildApprovalBannerFor(toolsHost, cp) })
+		cardCol.Style(s.MinHeight(func() s.Length { return s.Px(minH.Get()) })).Children(func() { chattools.BuildApprovalBannerFor(a.app, toolsHost, cp) })
 		ui.Watch(colSize.Get, func(sz, _ ui.Size) { cp.SetApprovalFloatH(sz.Height) })
 		ui.OnCleanup(func() {
 			cp.SetApprovalFloatH(0)

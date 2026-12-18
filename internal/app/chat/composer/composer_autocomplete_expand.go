@@ -46,17 +46,17 @@ type ComposerExpandResult struct {
 }
 
 func (a *view) captureComposerExpandSnapshotForSession(sessionID, raw string) (ComposerExpandSnapshot, bool) {
-	cwd, dataDir := a.sessionCWD(sessionID), a.dataDir()
+	cwd, dataDir := a.app.SessionCWD(sessionID), a.app.DataDir
 	extKey := cwd + "\x00" + dataDir
-	extLoaded := a.composer.Ac.ExtCacheKey == extKey && !a.composer.Ac.ExtCacheAt.IsZero()
+	extLoaded := a.app.Composer.Ac.ExtCacheKey == extKey && !a.app.Composer.Ac.ExtCacheAt.IsZero()
 	var cmds []commands.DiskCommand
 	var skills []state.LocalSkill
 	if extLoaded {
-		cmds = slices.Clone(a.composer.Ac.Commands)
-		skills = slices.Clone(a.composer.Ac.Skills)
+		cmds = slices.Clone(a.app.Composer.Ac.Commands)
+		skills = slices.Clone(a.app.Composer.Ac.Skills)
 	}
 	var store *session.Store
-	if rt := a.runtime(); rt != nil {
+	if rt := a.app.RT; rt != nil {
 		store = rt.Data.Store
 	}
 	snap := ComposerExpandSnapshot{
@@ -93,7 +93,7 @@ func (a *view) captureComposerExpandSnapshotForSession(sessionID, raw string) (C
 			if _, exists := snap.sessionTitles[sid]; exists {
 				continue
 			}
-			if summary, ok := a.findSession(sid); ok {
+			if summary, ok := a.app.FindSession(sid); ok {
 				if snap.sessionTitles == nil {
 					snap.sessionTitles = map[string]string{}
 				}
@@ -232,7 +232,7 @@ func (a *view) expandComposerForSessionAsync(
 	onDone func(text string, deliver commands.Delivery, errMsg string),
 ) (syncText string, syncDeliver commands.Delivery, syncErr string, async bool) {
 	snap, needsIO := a.captureComposerExpandSnapshotForSession(sessionID, raw)
-	if rt := a.runtime(); needsIO && rt != nil && rt.HasDispatch() {
+	if rt := a.app.RT; needsIO && rt != nil && rt.HasDispatch() {
 		savedRaw := raw
 		rt.Spawn(func() {
 			res := ExpandComposerTextWithSnapshot(savedRaw, snap)
@@ -255,14 +255,19 @@ func (a *view) expandComposerForSessionAsync(
 }
 
 func (a *view) applyScannedLocalExtensions(extKey string, cmds []commands.DiskCommand, skills []state.LocalSkill) {
-	wantKey := a.currentSessionCWD() + "\x00" + a.dataDir()
+	wantKey := a.app.CurrentSessionCWD() + "\x00" + a.app.DataDir
 	if extKey != wantKey {
 		return
 	}
-	a.composer.Ac.ExtCacheKey, a.composer.Ac.ExtCacheAt, a.composer.Ac.ExtCacheLoading = extKey, time.Now(), false
-	a.composer.Ac.Commands, a.composer.Ac.Skills, a.composer.Ac.CachedItemsValid = cmds, skills, false
-	a.composer.Ac.ExtCacheGen++
-	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	ac := &a.app.Composer.Ac
+	ac.ExtCacheKey = extKey
+	ac.ExtCacheAt = time.Now()
+	ac.ExtCacheLoading = false
+	ac.Commands = cmds
+	ac.Skills = skills
+	ac.CachedItemsValid = false
+	ac.ExtCacheGen++
+	a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) applySessionProjectForClear(sessionID string) {
@@ -270,26 +275,26 @@ func (a *view) applySessionProjectForClear(sessionID string) {
 		return
 	}
 	targetProjID := ""
-	if proj := a.projectForSession(sessionID); proj != nil {
+	if proj := a.app.ProjectForSession(sessionID); proj != nil {
 		targetProjID = proj.ID
 	}
-	if a.prefs.SelectedProjectID != targetProjID {
-		a.selectDraftProject(targetProjID)
-		a.savePreferences()
+	if a.app.Prefs.SelectedProjectID != targetProjID {
+		a.app.SelectDraftProject(targetProjID)
+		a.app.SavePreferences()
 	}
 }
 
 func (a *view) executeBuiltinClear(rest string, setText func(string)) bool {
-	if problem := a.activePane().EnsureComposer().LocalCommandError(commands.ActionClear, rest); problem != nil {
-		a.pushToast(*problem)
+	if problem := a.app.ActivePane().EnsureComposer().LocalCommandError(commands.ActionClear, rest); problem != nil {
+		a.app.PushToast(*problem)
 		return false
 	}
-	curID := a.currentID()
+	curID := a.app.CurrentID
 	a.applySessionProjectForClear(curID)
-	a.resetDraftModelSelection()
+	a.app.ResetDraftModelSelection()
 	a.clearComposerDraft(setText)
 	a.host.DiscardDraft()
-	a.syncKeepAwake()
+	a.app.SyncKeepAwake()
 	if curID == "" {
 		if a.host.ShowSession != nil {
 			a.host.ShowSession("")
@@ -301,8 +306,8 @@ func (a *view) executeBuiltinClear(rest string, setText func(string)) bool {
 }
 
 func (a *view) executeBuiltinManage(rest string, setText func(string)) bool {
-	if problem := a.activePane().EnsureComposer().LocalCommandError(commands.ActionManage, rest); problem != nil {
-		a.pushToast(*problem)
+	if problem := a.app.ActivePane().EnsureComposer().LocalCommandError(commands.ActionManage, rest); problem != nil {
+		a.app.PushToast(*problem)
 		return false
 	}
 	a.clearComposerTextOnly(setText)

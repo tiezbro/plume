@@ -173,7 +173,7 @@ func (a *view) syncComposerAutocompleteFor(pc paneComposer) bool {
 		ac.Active = min(max(ac.Active, 0), len(items)-1)
 	}
 	ac.Open = true
-	win := a.windowForPane(pc.cp)
+	win := a.app.WindowForPane(pc.cp)
 	win.SetAnchorPane(pc.cp)
 	win.SyncAnyPanePopoverSignal()
 	return changed()
@@ -254,7 +254,7 @@ func (a *view) buildAutocompleteItemsFor(pc paneComposer, m locales.Messages, tr
 	case state.TriggerAt:
 		type scoredFile struct{ idx, score int }
 		fileHits := make([]scoredFile, 0, min(len(ac.Files), 64))
-		view := a.viewForPane(pc.cp)
+		view := a.app.ViewForPane(pc.cp)
 		for idx, f := range ac.Files {
 			sc, ok := acMatchScore(q, f.Rel)
 			if !ok {
@@ -292,7 +292,7 @@ func (a *view) buildAutocompleteItemsFor(pc paneComposer, m locales.Messages, tr
 		}
 		sessCount := 0
 		sid := pc.sid()
-		for _, s := range a.sessions() {
+		for _, s := range a.app.Sessions {
 			if s.Archived || s.ID == sid || s.SessionKind() != session.SessionKindTop {
 				continue
 			}
@@ -351,17 +351,17 @@ func clearAutocompleteState(ac *state.ComposerAutocompleteState) {
 
 // clearComposerTextOnly 仅清空当前激活窗格输入文本、历史游标与补全浮层，保留当前已挂接的附件与引文。
 func (a *view) clearComposerTextOnly(setText func(string)) {
-	pc := a.composerBinding(a.activePane())
+	pc := a.composerBinding(a.app.ActivePane())
 	pc.cp.EnsureComposer().ClearText(setText)
-	a.savePaneDraft(pc.cp)
-	if curID := a.currentID(); curID != "" && a.host.PushDraftToSessionWindow != nil {
+	a.app.SavePaneDraft(pc.cp)
+	if curID := a.app.CurrentID; curID != "" && a.host.PushDraftToSessionWindow != nil {
 		a.host.PushDraftToSessionWindow(curID, "")
 	}
-	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) clearComposerDraft(setText func(string)) {
-	pc := a.composerBinding(a.activePane())
+	pc := a.composerBinding(a.app.ActivePane())
 	pc.draft.ClearMedia()
 	a.clearComposerTextOnly(setText)
 }
@@ -371,14 +371,14 @@ func (a *view) activeFollowupSuggestionFor(view *state.SessionView, pc *paneComp
 	if pc == nil || view == nil || running || pc.cp == nil || pc.cp.IsChild() {
 		return ""
 	}
-	if !a.nativeUIEnabled() || len(view.Messages) == 0 {
+	if !a.app.NativeUIEnabled() || len(view.Messages) == 0 {
 		return ""
 	}
 	if pc.draft.Input != "" || len(pc.draft.Attachments) > 0 || len(pc.draft.Quotes) > 0 {
 		return ""
 	}
 	if sid := pc.sid(); sid != "" {
-		if sum, ok := a.findSession(sid); ok && (sum.IsSubsession() || sum.IsChild()) {
+		if sum, ok := a.app.FindSession(sid); ok && (sum.IsSubsession() || sum.IsChild()) {
 			return ""
 		}
 	}

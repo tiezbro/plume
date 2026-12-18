@@ -228,7 +228,7 @@ func (a *view) buildReplyChunkSegmentFor(
 	col.Children(func() {
 		suppressed := cp != nil && cp.Child.FilterReplyText != nil && strings.TrimSpace(cp.Child.FilterReplyText(m.Id, isLastAssistantMsg(view, m.Id), m.Text)) == ""
 		if !suppressed {
-			msgOpts := a.markdownOptionsForPane(cp, theme.Peek(), cwd, m.Id, chatmd.KindReply)
+			msgOpts := chatmd.OptionsForPane(a.app, a.host.Markdown, cp, theme.Peek(), cwd, m.Id, chatmd.KindReply)
 			markdown.ViewChunk(doc, chunkIdx, msgOpts).Key(paneScopedKey(cp, fmt.Sprintf("md-%d-c%d", m.Id, chunkIdx)))
 			if strings.TrimSpace(m.Text) != "" {
 				ui.DynamicOn(func() replyActionSig { return replyActionSigOf(snapReplyMeta(readSnap(), rowKey)) }, func(sig replyActionSig) {
@@ -300,11 +300,11 @@ func hasTurnFileChanges(turnMsgs []*state.ChatMessage) bool {
 }
 
 func (a *view) canUseNativeUIFor(view *state.SessionView, cp *pane.ChatPane, m *state.ChatMessage) bool {
-	if m == nil || m.Mine || !a.nativeUIEnabled() || (cp != nil && cp.IsChild()) {
+	if m == nil || m.Mine || !a.app.NativeUIEnabled() || (cp != nil && cp.IsChild()) {
 		return false
 	}
 	if sid := paneSessionID(cp, view); sid != "" {
-		if sum, ok := a.findSession(sid); ok && (sum.IsSubsession() || sum.IsChild()) {
+		if sum, ok := a.app.FindSession(sid); ok && (sum.IsSubsession() || sum.IsChild()) {
 			return false
 		}
 	}
@@ -471,7 +471,7 @@ func (a *view) computeTranscriptSnapWithCache(
 	taskGroupCache *TaskCapsuleGroupCache,
 	anchorIn turnAnchorInputs,
 ) transcriptSnap {
-	items, startRound, endRound, totalRounds, roundWeights := a.transcriptItemsWindowed(view, vp, view.Cancel != nil, a.prefs.ShowThinking, isChild)
+	items, startRound, endRound, totalRounds, roundWeights := sessionTranscriptItemsWindowedForApp(a.app, view, vp, view.Cancel != nil, a.app.Prefs.ShowThinking, isChild)
 	if isChild && cp != nil && cp.Child.FilterReplyText != nil {
 		items = filterChildSuppressedTranscriptItems(view, cp, items)
 	}
@@ -496,7 +496,7 @@ func (a *view) computeTranscriptSnapWithCache(
 			}
 		}
 	}
-	if !hasLater && !isChild && a.shouldEmbedPlanInTranscript(view, sid) {
+	if !hasLater && !isChild && cards.ShouldEmbedPlanInTranscript(a.app, view, sid) {
 		items = cards.SpliceUnifiedPlanInContext(items, state.TranscriptItem{Kind: state.ItemTodoCard, Key: "unified-plan-" + sessionKey, RoundIdx: -1})
 	}
 	holding := now.Before(vp.HoldUntil)

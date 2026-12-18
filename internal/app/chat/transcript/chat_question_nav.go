@@ -10,6 +10,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
@@ -146,7 +147,7 @@ func (a *view) buildQuestionNavFor(
 	bumpWindow func(), bottomInset func() float32,
 ) {
 	c, pal := ui.Current(), theme.Reader()
-	vp := a.transcriptViewportFor(cp, view)
+	vp := a.app.TranscriptViewportFor(cp, view)
 	readRed := a.reducedReader(pal)
 	readMsgs := localeMsgsReader(c)
 	questionsMemo := ui.NewMemoFunc(func() []navQuestion {
@@ -417,7 +418,7 @@ func (a *view) buildBackToLatestButton(
 		if paneSessionID(cp, nil) != boundSID {
 			return false
 		}
-		if a.approvalBannerSuppressesInlineCard(cp) {
+		if chattools.ApprovalBannerSuppressesInlineCard(a.app, cp) {
 			return false
 		}
 		if readSnap().hasLater {

@@ -8,6 +8,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/chat/composer"
+	chatrun "plume/internal/app/chat/running"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit/pane"
@@ -113,7 +115,7 @@ func (a *view) buildWelcomeWithReveal(cp *pane.ChatPane, animate bool, pal ui.Re
 		ui.Column().Key(paneScopedKey(cp, "welcome-reveal-host")).Style(
 			s.Grow(1), s.MinHeight(0), s.Width(s.Fill), revealAttr,
 		).Children(func() {
-			a.buildWelcomeFor(cp, func() { a.buildComposerCenteredFor(true, cp) })
+			chatrun.BuildWelcomeFor(a.app, a.host.Running, cp, func() { composer.BuildComposerCenteredFor(a.app, a.host.Composer, true, cp) })
 		})
 	})
 }

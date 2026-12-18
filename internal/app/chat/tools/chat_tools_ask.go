@@ -102,7 +102,7 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 	openReader := func() bool { return !collapsedSig.Get() }
 	card.Children(func() {
 		a.buildAskHeader(cp, reqID, strings.TrimSpace(ap.Question), isMulti, readExtra, expiryReader, collapsedSig, collapsedPtr, pa.Answering, pal)
-		anim.PlumeCollapsibleBlockOnSurface(paneScopedKey(cp, "ask-collapse-"+reqID), openReader, a.reduceMotion(), pal.Peek().Float, func() {
+		anim.PlumeCollapsibleBlockOnSurface(paneScopedKey(cp, "ask-collapse-"+reqID), openReader, a.app.ReduceMotion(), pal.Peek().Float, func() {
 			if strings.TrimSpace(ap.ActionURL) != "" {
 				ui.Box().Style(s.Width(s.Fill), s.Padding(2, 16, 4, 16)).Children(func() { buildAskActionURLRow(cp, a, pa) })
 			}
@@ -141,7 +141,7 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 		})
 		// MyGo 1.0 ui.Shortcut 命中即消费按键截断 IME：必须通过响应式门控在任意输入框获焦或弹层开启时整组卸载。
 		canConsumeMemo := ui.NewMemo(func() bool {
-			_, _ = a.signals.Watch(kit.DomainLayout), a.signals.Watch(kit.DomainOverlays)
+			_, _ = a.app.Signals.Watch(kit.DomainLayout), a.app.Signals.Watch(kit.DomainOverlays)
 			_, _ = card.FocusWithin(), c.Root().FocusWithin()
 			customFocused := st.customFocused.Get() || st.focusTarget.Get() == "custom" || (st.customInput != (ui.Element{}) && st.customInput.Focused())
 			return !collapsedSig.Get() && !customFocused && a.canConsumeHumanCardShortcutForPane(cp) && !c.FocusTakesText()
@@ -172,7 +172,7 @@ func (a *view) buildAskHeader(
 			}
 		}
 		collapsedSig.Set(next)
-		a.signals.Notify(kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainOverlays)
 	}
 	hdrHovered, toggleHovered := ui.NewSignal(false), ui.NewSignal(false)
 	caretCol := cardChevronColor(pal, func() bool { return hdrHovered.Get() || toggleHovered.Get() })
@@ -239,7 +239,7 @@ func (a *view) buildAskHeader(
 					OnHover:  toggleHovered.Set,
 					OnClick:  toggleCollapse,
 					Children: func(_ primitive.InteractiveState) {
-						anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion())
+						anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.app.ReduceMotion())
 					},
 				})
 				dismissFn := func() string { return readMsgs().AskUserDismissButton() }

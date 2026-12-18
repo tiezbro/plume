@@ -8,6 +8,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/chat/modelmenu"
+	chatrun "plume/internal/app/chat/running"
 	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
@@ -116,7 +118,7 @@ func (a *view) measureComposerFitMetricsFor(c *ui.Context, m locales.Messages, p
 		return ComposerFitMetrics{}
 	}
 	measureW := func(str string) float32 { return c.ShapeText(str, s.FontSize(theme.FontControl), 0).Width }
-	permLabel := chattools.PermissionModeLabelFor(m, a.prefs.ResolvedPermissionMode())
+	permLabel := chattools.PermissionModeLabelFor(m, a.app.Prefs.ResolvedPermissionMode())
 	if a.host.EffectivePermissionLabelFor != nil {
 		permLabel = a.host.EffectivePermissionLabelFor(m, pc.cwd())
 	}
@@ -131,10 +133,10 @@ func (a *view) measureComposerFitMetricsFor(c *ui.Context, m locales.Messages, p
 		ThinkingIconW:       ComposerBarButtonSize,
 	}
 	if hasModel {
-		model, modelLabel := a.composerModelTriggerLabelFor(pc.cp)
+		model, modelLabel := modelmenu.ComposerModelTriggerLabelFor(a.app, a.host.ModelMenu, pc.cp)
 		metrics.ModelNameW = measureW(modelLabel)
 		options := kit.ThinkingOptionsForModel(model.SupportsThinking, model.ThinkingOptions)
-		metrics.ThinkingW = 44 + measureW(options[kit.ThinkingOptionIndex(a.thinkingEffortForPane(pc.cp), options)].Label(m))
+		metrics.ThinkingW = 44 + measureW(options[kit.ThinkingOptionIndex(modelmenu.ThinkingEffortForPane(a.app, a.host.ModelMenu, pc.cp), options)].Label(m))
 	} else {
 		metrics.ConnectMagpieW = 34 + measureW(m.ChatConnectMagpie())
 	}
@@ -251,7 +253,7 @@ func (a *view) buildComposerToolbarFor(pc paneComposer, cardW func() float32, ha
 		mt.InnerW = cardW() - 30 // 内卡片左右各 1px 边框 + 工具栏 Padding(2, 16, 10, 12) 左右共 28px。
 		return ComposerFitSettle(mt)
 	})
-	ps := a.paneScopeFor(pc.cp)
+	ps := a.app.PaneScopeFor(pc.cp)
 	ui.Watch(fitMemo.Get, func(level, _ int) {
 		if level >= ComposerFitNoMeter && ps != nil && ps.ContextOpen {
 			ps.ContextOpen = false
@@ -275,11 +277,11 @@ func (a *view) buildComposerToolbarFor(pc paneComposer, cardW func() float32, ha
 			ui.DynamicOn(modelSlotMemo.Get, func(mk modelSlotKey) {
 				if mk.hasModel && pc.cp.Child.ReadOnlyModelBadge {
 					if pc.sid() != "" {
-						a.buildReadOnlyModelBadgeFor(pc.cp, pc.cp.Child.ModelBadgeTip)
+						modelmenu.BuildReadOnlyModelBadgeFor(a.app, a.host.ModelMenu, pc.cp, pc.cp.Child.ModelBadgeTip)
 					}
 				} else if mk.hasModel && !steer {
-					a.buildModelTriggerFor(mk.thinkIconOnly, pc.cp)
-					a.buildThinkingTriggerFor(mk.thinkIconOnly, pc.cp)
+					modelmenu.BuildModelTriggerFor(a.app, a.host.ModelMenu, mk.thinkIconOnly, pc.cp)
+					chatrun.BuildThinkingTriggerFor(a.app, a.host.Running, mk.thinkIconOnly, pc.cp)
 				} else if !steer {
 					a.buildConnectMagpieButtonFor(pc)
 				}
@@ -289,7 +291,7 @@ func (a *view) buildComposerToolbarFor(pc paneComposer, cardW func() float32, ha
 			if !steer {
 				permMemo := ui.NewMemo(func() bool { return fitMemo.Get() >= ComposerFitNoPermLabel })
 				ui.DynamicOn(permMemo.Get, func(iconOnly bool) {
-					a.buildPermissionTriggerFor(iconOnly, pc.cp)
+					chattools.BuildPermissionTriggerFor(a.app, a.host.Tools, iconOnly, pc.cp)
 				})
 			}
 			ctxRingMemo := ui.NewMemo(func() ctxRingSnap {
@@ -411,7 +413,7 @@ func (a *view) applyComposerDockFlight(outer ui.Element, pc paneComposer, center
 		pc.draft.ComposerFlightActive, pc.draft.ComposerFlightPending = false, false
 		return
 	}
-	c, reduced := ui.Current(), a.reduceMotion()
+	c, reduced := ui.Current(), a.app.ReduceMotion()
 	if !pc.draft.ComposerFlightActive && pc.compEl != nil && pc.compEl.Valid() {
 		if prev := pc.compEl.Bounds(); prev.H > 0 {
 			pc.draft.ComposerLastCardY, pc.draft.ComposerLastCardH = prev.Y, prev.H

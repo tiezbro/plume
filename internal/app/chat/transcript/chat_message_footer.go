@@ -126,8 +126,8 @@ func (a *view) buildTranscriptTailLiveWithHandoffFor(
 		a.watchDomains(kit.DomainChat, kit.DomainOverlays)
 		m := readMsgs()
 		last, running, revealed := readLast(), readRunning != nil && readRunning(), readRevealed == nil || readRevealed()
-		hideTodoNote := (cp == nil || !cp.IsChild()) && a.hasVisiblePlanCard(view, sid)
-		hasBgWork, aborted := a.hasBlockingBackgroundWork(sid), isTurnAbortedOrCanceled(view, last)
+		hideTodoNote := (cp == nil || !cp.IsChild()) && cards.HasVisiblePlanCard(a.app, view, sid)
+		hasBgWork, aborted := cards.HasBlockingBackgroundWork(a.app, sid), isTurnAbortedOrCanceled(view, last)
 		stopReason := session.StopReasonDone
 		if view != nil && view.LastStop != nil {
 			stopReason = view.LastStop.Reason
@@ -157,7 +157,7 @@ func (a *view) buildTranscriptTailLiveWithHandoffFor(
 		case 0:
 			return
 		case 1:
-			a.buildRunningIndicator(view, cp, readTurnMsgs, readLast, handoff)
+			chatrun.BuildRunningIndicatorForLiveWithHandoff(a.app, view, cp, readTurnMsgs, readLast, handoff)
 			return
 		}
 		var continueAction, retryAction func()
@@ -172,7 +172,7 @@ func (a *view) buildTranscriptTailLiveWithHandoffFor(
 		}
 		if !tk.aborted {
 			retryAction = func() {
-				a.requestRetryConfirmation(paneID(cp), sid)
+				a.app.RequestRetryConfirmation(paneID(cp), sid)
 			}
 		}
 		if tk.mode == 2 {
@@ -193,7 +193,7 @@ func (a *view) buildTranscriptTailLiveWithHandoffFor(
 							return locales.ChatOpenSettingsCheckKey()
 						}
 						a.quietIconButton(paneScopedKey(cp, fmt.Sprintf("fail-settings-%d", tk.msgID)), icons.Settings, locales.ChatGoToSettings, tipFn, func() {
-							a.openSettings(state.SecModels)
+							a.app.OpenSettings(state.SecModels)
 							a.focusMainIfPopout(cp)
 						})
 					}
@@ -213,11 +213,11 @@ func (a *view) buildTranscriptTailLiveWithHandoffFor(
 
 func (a *view) focusMainIfPopout(cp *pane.ChatPane) {
 	if cp != nil && cp.IsPopout() {
-		if a.rt != nil && a.rt.HasDispatch() {
-			a.rt.Dispatch(func() {})
+		if a.app.RT != nil && a.app.RT.HasDispatch() {
+			a.app.RT.Dispatch(func() {})
 		}
-		if a.hostBridge != nil && a.hostBridge.FocusMainWindow != nil {
-			a.hostBridge.FocusMainWindow()
+		if a.app.Host.FocusMainWindow != nil {
+			a.app.Host.FocusMainWindow()
 		}
 	}
 }
@@ -415,7 +415,7 @@ func (a *view) buildUserMessageActionsFor(
 					Radius:   theme.Peek().RBtn,
 					Disabled: func() bool { return sessionRunning },
 					OnClick: func() {
-						a.windowForPane(cp).SetConfirmTarget(paneID(cp), sid)
+						a.app.WindowForPane(cp).SetConfirmTarget(paneID(cp), sid)
 						if a.host.RequestRevertMessage != nil {
 							a.host.RequestRevertMessage(cp, m, isLastUser)
 						}
@@ -434,7 +434,7 @@ func (a *view) buildUserMessageActionsFor(
 						if a.host.BeginInlineEdit != nil {
 							a.host.BeginInlineEdit(cp, m)
 						}
-						a.signals.Notify(kit.DomainChat)
+						a.app.Signals.Notify(kit.DomainChat)
 					},
 				})
 			})
@@ -517,11 +517,11 @@ func (a *view) buildReplyActionsFor(
 	).Children(func() {
 		a.buildArcReplyCoreControlsFor(view, cp, m, sid, userSeq, isLastRound, sessionRunning, metaTipFn, copiedSig)
 		hookSID := sid
-		if hookSID == "" && a.currentID != nil {
-			hookSID = a.currentID()
+		if hookSID == "" {
+			hookSID = a.app.CurrentID
 		}
-		if a.host.OpenHookRunsModal != nil && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil && a.rt.Ext.ExtBundle.Hooks != nil &&
-			a.rt.Ext.ExtBundle.Hooks.Records() != nil && len(a.rt.Ext.ExtBundle.Hooks.Records().RecentBySession(hookSID)) > 0 {
+		if a.host.OpenHookRunsModal != nil && a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.ExtBundle != nil && a.app.RT.Ext.ExtBundle.Hooks != nil &&
+			a.app.RT.Ext.ExtBundle.Hooks.Records() != nil && len(a.app.RT.Ext.ExtBundle.Hooks.Records().RecentBySession(hookSID)) > 0 {
 			action.IconButton(action.IconSpec{
 				Key:      paneScopedKey(cp, fmt.Sprintf("hooks-%d", m.Id)),
 				Icon:     icons.Webhook,

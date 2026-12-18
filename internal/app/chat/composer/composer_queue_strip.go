@@ -379,7 +379,7 @@ func (a *view) bindQueueRowDrag(
 				bumpDrag()
 				if from != to && from >= sn.steeredCount && from < sn.totalCount && a.host.MoveQueueItem != nil {
 					a.host.MoveQueueItem(view, itemID, resolveHumanMoveDelta(view.Queue, from, to))
-					a.signals.Notify(kit.DomainChat, kit.DomainComposer)
+					a.app.Signals.Notify(kit.DomainChat, kit.DomainComposer)
 				}
 			}
 		case ui.PointerCancel:
@@ -389,7 +389,7 @@ func (a *view) bindQueueRowDrag(
 	moveBy := func(delta int) {
 		if a.host.MoveQueueItem != nil {
 			a.host.MoveQueueItem(view, itemID, delta)
-			a.signals.Notify(kit.DomainChat, kit.DomainComposer)
+			a.app.Signals.Notify(kit.DomainChat, kit.DomainComposer)
 		}
 	}
 	el.OnShortcut(0, ui.KeyUp, func() {
@@ -416,7 +416,7 @@ func (a *view) buildQueueRowActions(
 		return func() {
 			if fn != nil {
 				fn(view, itemID)
-				a.signals.Notify(kit.DomainChat, kit.DomainComposer)
+				a.app.Signals.Notify(kit.DomainChat, kit.DomainComposer)
 			}
 		}
 	}

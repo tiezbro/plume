@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	chatmd "plume/internal/app/chat/markdown"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
@@ -31,12 +32,10 @@ func (a *view) enqueueApproval(req agent.ApprovalRequest, respCh chan agent.Appr
 	if req.DiffPath != "" && (req.DiffOld != "" || req.DiffNew != "") {
 		pa.DiffState, pa.DiffFits = buildInlineDiffState(req.DiffPath, req.DiffOld, req.DiffNew)
 	}
-	a.agentRuntime.Approvals = append(a.agentRuntime.Approvals, pa)
-	if a.syncHumanWaitMetrics != nil {
-		a.syncHumanWaitMetrics(req.SessionID, time.Now())
-	}
-	a.signals.Notify(kit.DomainOverlays, kit.DomainChat)
-	a.notifyApprovalDesktop(
+	a.app.AgentRuntime.Approvals = append(a.app.AgentRuntime.Approvals, pa)
+	a.app.SyncHumanWaitMetrics(req.SessionID, time.Now())
+	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
+	a.app.NotifyApprovalDesktop(
 		req.SessionID,
 		cmp.Or(strings.TrimSpace(req.CallID), strings.TrimSpace(req.ID)),
 		locales.NotifyDesktopApprovalTitle(),
@@ -45,20 +44,18 @@ func (a *view) enqueueApproval(req agent.ApprovalRequest, respCh chan agent.Appr
 }
 
 func (a *view) removeApprovalAt(i int, id string) {
-	reqSID := a.agentRuntime.Approvals[i].Req.SessionID
-	a.agentRuntime.Approvals = append(a.agentRuntime.Approvals[:i], a.agentRuntime.Approvals[i+1:]...)
-	if a.syncHumanWaitMetrics != nil {
-		a.syncHumanWaitMetrics(reqSID, time.Now())
-	}
+	reqSID := a.app.AgentRuntime.Approvals[i].Req.SessionID
+	a.app.AgentRuntime.Approvals = append(a.app.AgentRuntime.Approvals[:i], a.app.AgentRuntime.Approvals[i+1:]...)
+	a.app.SyncHumanWaitMetrics(reqSID, time.Now())
 	a.clearPaneCollapsedApproval(id)
 	if a.host.CleanupRequestCard != nil {
 		a.host.CleanupRequestCard(id)
 	}
-	a.signals.Notify(kit.DomainOverlays, kit.DomainChat)
+	a.app.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 }
 
 func (a *view) cancelApproval(id string) {
-	for i, pa := range a.agentRuntime.Approvals {
+	for i, pa := range a.app.AgentRuntime.Approvals {
 		if pa.Req.ID != id {
 			continue
 		}
@@ -74,11 +71,11 @@ func (a *view) cancelApproval(id string) {
 }
 func (a *view) resolveApproval(id string, dec agent.ApprovalDecision) {
 	// 后端硬门禁：Steward 代管期间严禁任何路径沉淀 DecisionAlwaysAllow 永久白名单。
-	for i, pa := range a.agentRuntime.Approvals {
+	for i, pa := range a.app.AgentRuntime.Approvals {
 		if pa.Req.ID != id {
 			continue
 		}
-		if dec == agent.DecisionAlwaysAllow && a.isSessionStewardActive(pa.Req.SessionID) {
+		if dec == agent.DecisionAlwaysAllow && a.app.IsSessionStewardActive(pa.Req.SessionID) {
 			dec = agent.DecisionAllowOnce
 		}
 		settled := false
@@ -96,10 +93,10 @@ func (a *view) resolveApproval(id string, dec agent.ApprovalDecision) {
 }
 
 func (a *view) hasPendingApprovalForSession(sessionID string) bool {
-	return sessionID != "" && slices.ContainsFunc(a.agentRuntime.Approvals, func(pa *state.PendingApproval) bool { return pa.Req.SessionID == sessionID })
+	return sessionID != "" && slices.ContainsFunc(a.app.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool { return pa.Req.SessionID == sessionID })
 }
 func (a *view) hasPendingApprovalForCall(callID string) bool {
-	return callID != "" && slices.ContainsFunc(a.agentRuntime.Approvals, func(pa *state.PendingApproval) bool { return pa.Req.CallID == callID })
+	return callID != "" && slices.ContainsFunc(a.app.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool { return pa.Req.CallID == callID })
 }
 
 func approvalKindLabelFn(toolName string) func() string {
@@ -140,10 +137,10 @@ func ApprovalBannerSuppressesInlineCard(a *state.App, cp *state.ChatPane) bool {
 }
 
 func (a *view) computeApprovalBannerKey(cp *state.ChatPane, checkPlugin bool) approvalBannerKey {
-	if len(a.agentRuntime.Approvals) == 0 {
+	if len(a.app.AgentRuntime.Approvals) == 0 {
 		return approvalBannerKey{}
 	}
-	sid, isActive := a.paneSessionID(cp), a.isActivePane(cp)
+	sid, isActive := a.paneSessionID(cp), a.app.IsActivePane(cp)
 	current, other := a.collectPaneApprovals(cp, sid, isActive)
 	if len(current) == 0 {
 		if other != nil && isActive && (cp == nil || !cp.IsChild()) {
@@ -158,21 +155,21 @@ func (a *view) computeApprovalBannerKey(cp *state.ChatPane, checkPlugin bool) ap
 // buildApprovalBannerFor 按目标窗格会话隔离渲染审批/问答卡，并以受控入退场容器替代 flagExiting 防父槽坍塌下坠。
 func (a *view) buildApprovalBannerFor(cp *state.ChatPane) {
 	pal := theme.Reader()
-	readRed := func() bool { return a.reduceMotion() || theme.ReducedOf(pal)() }
+	readRed := func() bool { return a.app.ReduceMotion() || theme.ReducedOf(pal)() }
 	targetMemo := ui.NewMemo(func() approvalBannerKey {
-		_, _ = a.signals.Watch(kit.DomainOverlays), a.signals.Watch(kit.DomainChat)
+		_, _ = a.app.Signals.Watch(kit.DomainOverlays), a.app.Signals.Watch(kit.DomainChat)
 		return a.computeApprovalBannerKey(cp, true)
 	})
 	extraMemo := ui.NewMemo(func() int {
-		_, _ = a.signals.Watch(kit.DomainOverlays), a.signals.Watch(kit.DomainChat)
+		_, _ = a.app.Signals.Watch(kit.DomainOverlays), a.app.Signals.Watch(kit.DomainChat)
 		return a.paneApprovalExtraCount(cp)
 	})
 	instantExit := func(prev approvalBannerKey) bool {
-		return prev.reqID != "" && slices.ContainsFunc(a.agentRuntime.Approvals, func(pa *state.PendingApproval) bool { return pa != nil && pa.Req.ID == prev.reqID })
+		return prev.reqID != "" && slices.ContainsFunc(a.app.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool { return pa != nil && pa.Req.ID == prev.reqID })
 	}
 	anim.FloatCardPresence(paneScopedKey(cp, "approval-presence"), targetMemo, func(k approvalBannerKey) bool { return k.mode != 0 },
 		readRed, instantExit, func(exiting bool) { cp.SetApprovalExiting(exiting) }, func(key approvalBannerKey) {
-			sid, isActive := a.paneSessionID(cp), a.isActivePane(cp)
+			sid, isActive := a.paneSessionID(cp), a.app.IsActivePane(cp)
 			current, other := a.collectPaneApprovals(cp, sid, isActive)
 			if key.mode == 1 && other != nil {
 				a.renderOtherSessionApprovalBanner(paneScopedKey(cp, "approval-other-banner"), paneScopedKey(cp, "approval-jump"), other, pal)
@@ -302,7 +299,7 @@ func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingAppro
 					}
 				}
 				collapsedSig.Set(next)
-				a.signals.Notify(kit.DomainOverlays)
+				a.app.Signals.Notify(kit.DomainOverlays)
 			},
 			Children: func(_ primitive.InteractiveState) {
 				ui.DynamicOn(isNarrow.Get, func(narrow bool) {
@@ -319,7 +316,7 @@ func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingAppro
 							)
 							renderMetaItems()
 							ui.Box().Style(s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-								anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion())
+								anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.app.ReduceMotion())
 							})
 						})
 						return
@@ -337,7 +334,7 @@ func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingAppro
 								s.TextColor(palInk(pal)), s.MaxLines(2), s.Grow(1), s.MinWidth(0),
 							)
 							ui.Box().Style(s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-								anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion())
+								anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.app.ReduceMotion())
 							})
 						})
 						ui.Show(func() bool { return hasMeta || readExtra() > 0 }, func() {
@@ -350,7 +347,7 @@ func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingAppro
 		anim.PlumeCollapsibleBlockOnSurface(
 			paneScopedKey(cp, "approval-collapse-"+req.ID),
 			openReader,
-			a.reduceMotion(),
+			a.app.ReduceMotion(),
 			pal.Peek().Float,
 			func() { a.buildApprovalCardBody(cp, pa, sid, pal, isNarrow) },
 		)
@@ -381,18 +378,22 @@ func (a *view) buildApprovalCardBody(cp *state.ChatPane, pa *state.PendingApprov
 			}
 			if pa.DiffState != nil {
 				curP := pal.Peek()
-				pa.DiffState.Indicators, pa.DiffState.Theme = a.prefs.DiffIndicators(), a.plumeEditorTheme(curP, curP.Shell)
-				pa.DiffState.Font, pa.DiffState.LineHeight = editor.Font{Family: a.resolvedCodeFont(), Size: max(float32(11.5), a.prefs.CodeFontSizeValue()-1)}, a.prefs.CodeLineHeightValue()
+				pa.DiffState.Indicators, pa.DiffState.Theme = a.app.Prefs.DiffIndicators(), chatmd.PlumeEditorTheme(a.app, curP, curP.Shell)
+				pa.DiffState.Font = editor.Font{
+					Family: a.app.ResolvedCodeFont(),
+					Size:   max(float32(11.5), a.app.Prefs.CodeFontSizeValue()-1),
+				}
+				pa.DiffState.LineHeight = a.app.Prefs.CodeLineHeightValue()
 				ds := kit.AcquireDiffState(paneScopedKey(cp, "approval-"+req.ID), pa.DiffState)
 				if theme.IsBound() {
 					ui.Watch(pal.Get, func(cur, _ theme.Palette) {
-						th := a.plumeEditorTheme(cur, cur.Shell)
+						th := chatmd.PlumeEditorTheme(a.app, cur, cur.Shell)
 						pa.DiffState.Theme, ds.Theme = th, th
 						ds.Refresh()
 					})
 				}
 				boxAttrs, dvAttrs := []s.Attr{s.Width(s.Fill), s.Overflow(s.Clip), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RBtn), s.Background(a.plumeEditorTheme(cur, cur.Shell).Background))
+					return s.Of(s.Radius(cur.RBtn), s.Background(chatmd.PlumeEditorTheme(a.app, cur, cur.Shell).Background))
 				})}, []s.Attr{s.Width(s.Fill)}
 				if !pa.DiffFits {
 					boxAttrs, dvAttrs = append(boxAttrs, s.Height(200)), append(dvAttrs, s.Height(s.Fill))
@@ -414,7 +415,7 @@ func (a *view) buildApprovalCardBody(cp *state.ChatPane, pa *state.PendingApprov
 							return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card))
 						}),
 					).Children(func() {
-						ui.Text(d).Style(s.Width(s.Fill), s.MinWidth(0), s.Font(a.resolvedCodeFont()), s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(mutedCol)).Selectable()
+						ui.Text(d).Style(s.Width(s.Fill), s.MinWidth(0), s.Font(a.app.ResolvedCodeFont()), s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(mutedCol)).Selectable()
 					})
 				}
 			}
@@ -424,7 +425,7 @@ func (a *view) buildApprovalCardBody(cp *state.ChatPane, pa *state.PendingApprov
 
 	decide := func(dec agent.ApprovalDecision) {
 		a.resolveApproval(reqID, dec)
-		if (!a.hasPendingApprovalForSession(sid) && len(a.agentRuntime.Approvals) == 0) || (sid != "" && !a.hasPendingApprovalForSession(sid)) {
+		if (!a.hasPendingApprovalForSession(sid) && len(a.app.AgentRuntime.Approvals) == 0) || (sid != "" && !a.hasPendingApprovalForSession(sid)) {
 			a.focusPaneComposerInput(cp)
 		}
 	}
@@ -449,8 +450,8 @@ func (a *view) buildApprovalCardBody(cp *state.ChatPane, pa *state.PendingApprov
 					alwaysTipFn = func() string { return locales.ApprovalAllowAlwaysSubjectTooltip(subject) }
 				}
 				ui.Show(func() bool {
-					_, _ = a.signals.Watch(kit.DomainPlugins), a.signals.Watch(kit.DomainChat)
-					return !a.isSessionStewardActive(sid)
+					_, _ = a.app.Signals.Watch(kit.DomainPlugins), a.app.Signals.Watch(kit.DomainChat)
+					return !a.app.IsSessionStewardActive(sid)
 				}, func() {
 					a.approvalButton(
 						paneScopedKey(cp, "approve-always-"+reqID), icons.ShieldCheck, nil,
@@ -568,12 +569,9 @@ func (a *view) renderOtherSessionApprovalBanner(rowKey, btnKey string, other *st
 // 避免用户在非聊天页停留时漏掉后台会话发出的 ask_user 提问或权限审批。
 func (a *view) buildNonChatApprovalBanner() {
 	pal := theme.Reader()
-	readRed := func() bool { return a.reduceMotion() || theme.ReducedOf(pal)() }
+	readRed := func() bool { return a.app.ReduceMotion() || theme.ReducedOf(pal)() }
 	pickPending := func() *state.PendingApproval {
-		if a == nil || a.agentRuntime == nil {
-			return nil
-		}
-		for _, pa := range a.agentRuntime.Approvals {
+		for _, pa := range a.app.AgentRuntime.Approvals {
 			if pa == nil || pa.Req.ID == "" {
 				continue
 			}
@@ -589,7 +587,7 @@ func (a *view) buildNonChatApprovalBanner() {
 		kind  statewf.HumanRequestKind
 	}
 	targetMemo := ui.NewMemo(func() bannerKey {
-		_, _ = a.signals.Watch(kit.DomainOverlays), a.signals.Watch(kit.DomainChat)
+		_, _ = a.app.Signals.Watch(kit.DomainOverlays), a.app.Signals.Watch(kit.DomainChat)
 		if pa := pickPending(); pa != nil {
 			return bannerKey{reqID: pa.Req.ID, kind: pa.Kind}
 		}
@@ -597,10 +595,10 @@ func (a *view) buildNonChatApprovalBanner() {
 	})
 	anim.FloatCardPresence("non-chat-approval-presence", targetMemo, func(k bannerKey) bool { return k.reqID != "" },
 		readRed, nil, nil, func(k bannerKey) {
-			for _, pa := range a.agentRuntime.Approvals {
+			for _, pa := range a.app.AgentRuntime.Approvals {
 				if pa != nil && pa.Req.ID == k.reqID {
 					if a.isUnopenableStandaloneApproval(pa.Req.SessionID) {
-						a.renderApprovalHeadCard(nil, pa, a.approvalSourceLabel("", pa.Req.SessionID), func() int { return max(0, len(a.agentRuntime.Approvals)-1) }, "", pal)
+						a.renderApprovalHeadCard(nil, pa, a.approvalSourceLabel("", pa.Req.SessionID), func() int { return max(0, len(a.app.AgentRuntime.Approvals)-1) }, "", pal)
 						return
 					}
 					a.renderOtherSessionApprovalBanner("non-chat-approval-banner", "non-chat-approval-jump", pa, pal)

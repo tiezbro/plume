@@ -255,15 +255,15 @@ func (a *view) activeBgJobForCall(sessionID string, tc *state.ToolCallEntry) (bg
 	return bgjobs.JobSnapshot{}, false
 }
 func (a *view) bgJobSnapshotForCall(sessionID string, tc *state.ToolCallEntry) (bgjobs.JobSnapshot, bool) {
-	if tc == nil || !tc.Done || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.BgJobs == nil {
+	if tc == nil || !tc.Done || a.app.RT == nil || a.app.RT.Ext == nil || a.app.RT.Ext.BgJobs == nil {
 		return bgjobs.JobSnapshot{}, false
 	}
 	if tc.Name == "bash" || tc.Name == "monitor" {
-		return a.rt.Ext.BgJobs.JobByToolCall(sessionID, tc.Id)
+		return a.app.RT.Ext.BgJobs.JobByToolCall(sessionID, tc.Id)
 	}
 	if tc.Name == "bash_output" {
 		jobID := cmp.Or(strings.TrimSpace(ExtractToolJSONString(tc.Details, "jobId")), strings.TrimSpace(ExtractToolJSONString(tc.EffectiveInput(), "job_id")))
-		for _, snap := range a.rt.Ext.BgJobs.List(sessionID) {
+		for _, snap := range a.app.RT.Ext.BgJobs.List(sessionID) {
 			if jobID != "" && snap.ID == jobID {
 				return snap, true
 			}
@@ -287,7 +287,9 @@ func (a *view) effectiveToolCallStatus(sessionID string, tc *state.ToolCallEntry
 		return "stopped"
 	}
 	canon := canonicalBuiltinToolName(tc.Name)
-	if (canon == "cron_create" || canon == "schedule_wakeup") && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Wakeups != nil && a.rt.Ext.Wakeups.IsCallDropped(sessionID, tc.Id) {
+	if (canon == "cron_create" || canon == "schedule_wakeup") &&
+		a.app.RT != nil && a.app.RT.Ext != nil && a.app.RT.Ext.Wakeups != nil &&
+		a.app.RT.Ext.Wakeups.IsCallDropped(sessionID, tc.Id) {
 		return "stopped"
 	}
 	return ""
@@ -353,25 +355,25 @@ func (a *view) buildSingleBgJobBadge(cp *state.ChatPane, groupKey string, snap b
 }
 
 func (a *view) approvalClaimed(sessionID string) bool {
-	return a != nil && sessionID != "" && a.rt != nil && a.rt.Collab != nil && a.rt.Collab.ApprovalClaims != nil && a.rt.Collab.ApprovalClaims.IsClaimed(sessionID)
+	return sessionID != "" && a.app.RT != nil && a.app.RT.Collab != nil && a.app.RT.Collab.ApprovalClaims != nil && a.app.RT.Collab.ApprovalClaims.IsClaimed(sessionID)
 }
 func (a *view) isUnclaimedDirectChildApproval(parentSID, reqSID string) bool {
-	if a == nil || a.findSession == nil || parentSID == "" || reqSID == "" || parentSID == reqSID || a.approvalClaimed(reqSID) {
+	if parentSID == "" || reqSID == "" || parentSID == reqSID || a.approvalClaimed(reqSID) {
 		return false
 	}
-	child, ok := a.findSession(reqSID)
+	child, ok := a.app.FindSession(reqSID)
 	return ok && child.IsSubsession() && child.ParentID() == parentSID
 }
 func (a *view) isUnopenableStandaloneApproval(reqSID string) bool {
-	if a == nil || a.findSession == nil || reqSID == "" || a.approvalClaimed(reqSID) {
+	if reqSID == "" || a.approvalClaimed(reqSID) {
 		return false
 	}
-	sum, ok := a.findSession(reqSID)
+	sum, ok := a.app.FindSession(reqSID)
 	return ok && !sum.IsSubsession() && strings.TrimSpace(sum.Owner) != ""
 }
 func (a *view) approvalJumpTarget(reqSID string) string {
-	if a != nil && a.findSession != nil && reqSID != "" {
-		if sum, ok := a.findSession(reqSID); ok && sum.IsSubsession() && sum.ParentID() != "" {
+	if reqSID != "" {
+		if sum, ok := a.app.FindSession(reqSID); ok && sum.IsSubsession() && sum.ParentID() != "" {
 			return sum.ParentID()
 		}
 	}
@@ -381,10 +383,8 @@ func (a *view) approvalSourceLabel(paneSID, reqSID string) string {
 	if reqSID == "" || reqSID == paneSID {
 		return ""
 	}
-	if a != nil && a.findSession != nil {
-		if sum, ok := a.findSession(reqSID); ok {
-			return cmp.Or(strings.TrimSpace(sum.Title), reqSID)
-		}
+	if sum, ok := a.app.FindSession(reqSID); ok {
+		return cmp.Or(strings.TrimSpace(sum.Title), reqSID)
 	}
 	return reqSID
 }
@@ -408,13 +408,13 @@ func buildApprovalSourceBadge(key, label string) {
 // 并过滤已被 ChildPane 认领或已在其他可见分屏中展示的审批以避免误报「其他会话待审批」。
 func (a *view) collectPaneApprovals(cp *state.ChatPane, sid string, isActive bool) (current []*state.PendingApproval, other *state.PendingApproval) {
 	isChild, isPopout := cp != nil && cp.IsChild(), cp != nil && cp.IsPopout()
-	visibleIDs := a.composer.Panes.VisibleSessionIDs()
-	for _, pa := range a.agentRuntime.Approvals {
+	visibleIDs := a.app.Composer.Panes.VisibleSessionIDs()
+	for _, pa := range a.app.AgentRuntime.Approvals {
 		reqSID := pa.Req.SessionID
-		belongsHere := (reqSID == "" && !isPopout && (!a.composer.Panes.IsSplit() || isActive)) ||
+		belongsHere := (reqSID == "" && !isPopout && (!a.app.Composer.Panes.IsSplit() || isActive)) ||
 			(reqSID != "" && reqSID == sid) ||
 			(!isChild && a.isUnclaimedDirectChildApproval(sid, reqSID)) ||
-			(!isChild && !isPopout && (!a.composer.Panes.IsSplit() || isActive) && a.isUnopenableStandaloneApproval(reqSID))
+			(!isChild && !isPopout && (!a.app.Composer.Panes.IsSplit() || isActive) && a.isUnopenableStandaloneApproval(reqSID))
 		if belongsHere {
 			if pa.Kind == statewf.RequestKindPlan && pa.PlanPayload != nil {
 				// 主窗格本会话计划由对话流 ItemTodoCard 承接（严禁浮于输入框上方）；
@@ -434,10 +434,10 @@ func (a *view) collectPaneApprovals(cp *state.ChatPane, sid string, isActive boo
 }
 
 func (a *view) paneApprovalExtraCount(cp *state.ChatPane) int {
-	if a == nil || a.agentRuntime == nil || len(a.agentRuntime.Approvals) <= 1 {
+	if len(a.app.AgentRuntime.Approvals) <= 1 {
 		return 0
 	}
-	sid, isActive := a.paneSessionID(cp), a.isActivePane(cp)
+	sid, isActive := a.paneSessionID(cp), a.app.IsActivePane(cp)
 	current, _ := a.collectPaneApprovals(cp, sid, isActive)
 	return max(0, len(current)-1)
 }
@@ -476,12 +476,12 @@ func (a *view) isHumanCardPaneActive(cp *state.ChatPane) bool {
 	if cp.IsChild() {
 		return cp.PaneHandle != (ui.Element{}) && cp.PaneHandle.FocusWithin()
 	}
-	return a.isActivePane(cp)
+	return a.app.IsActivePane(cp)
 }
 func (a *view) canConsumeHumanCardShortcutForPane(cp *state.ChatPane) bool {
 	return a.isHumanCardPaneActive(cp) && (cp == nil || !cp.EnsureApprovalExiting().Peek()) && (a.host.HasModalBackdropOpen == nil || !a.host.HasModalBackdropOpen()) &&
 		(a.host.HasAnyOverlayOpen == nil || !a.host.HasAnyOverlayOpen()) &&
-		(a.composer.InputHandle == (ui.Element{}) || !a.composer.InputHandle.Focused()) &&
+		(a.app.Composer.InputHandle == (ui.Element{}) || !a.app.Composer.InputHandle.Focused()) &&
 		(cp == nil || cp.Composer.InputHandle == (ui.Element{}) || !cp.Composer.InputHandle.Focused()) &&
 		(a.host.PanelFocusWithin == nil || !a.host.PanelFocusWithin())
 }

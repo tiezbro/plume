@@ -127,14 +127,14 @@ func (a *view) syncDraftCrossWindow(pc paneComposer) {
 	if pc.cp.IsPopout() {
 		if a.host.SyncSessionWindowDraft != nil {
 			a.host.SyncSessionWindowDraft(sid)
-			a.signals.Notify(kit.DomainComposer)
+			a.app.Signals.Notify(kit.DomainComposer)
 		}
 		return
 	}
 	if a.host.PushDraftToSessionWindow != nil {
 		a.host.PushDraftToSessionWindow(sid, pc.draft.Input)
-		if sw := a.sessionWindows()[sid]; sw != nil && !sw.Closing {
-			a.signals.Notify(kit.DomainComposer)
+		if sw := a.app.SessionWindows[sid]; sw != nil && !sw.Closing {
+			a.app.Signals.Notify(kit.DomainComposer)
 		}
 	}
 }
@@ -151,11 +151,11 @@ func (a *view) tryPasteClipboardImageFor(pc paneComposer) bool {
 }
 
 func (a *view) hasModelForPane(pc paneComposer) bool {
-	if pc.cp != nil && pc.cp.IsPrimary() && !a.composer.Panes.IsSplit() {
-		_, ok := a.activeModel()
+	if pc.cp != nil && pc.cp.IsPrimary() && !a.app.Composer.Panes.IsSplit() {
+		_, ok := a.app.ActiveModel()
 		return ok
 	}
-	_, ok := a.modelForPane(pc.cp)
+	_, ok := modelmenu.ModelForPane(a.app, a.host.ModelMenu, pc.cp)
 	return ok
 }
 
@@ -189,7 +189,7 @@ func (a *view) submitComposerForPane(pc paneComposer, targetView *state.SessionV
 	clearDraft := func() {
 		pc.draft.ClearMedia()
 		pc.cp.EnsureComposer().ClearText(func(s string) { pc.draft.ComposerField.SetMarkdown(s, &pc.draft.Input) })
-		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+		a.app.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 	}
 	if inv, ok := commands.ParseInvocation(strings.TrimSpace(raw)); ok {
 		slashHit := inv.Trigger == '/' && a.host.ExecuteSlashCommand != nil && a.host.ExecuteSlashCommand(sid, inv.Name, inv.Rest)
@@ -203,10 +203,10 @@ func (a *view) submitComposerForPane(pc paneComposer, targetView *state.SessionV
 		return
 	}
 	if targetView.Compacting {
-		a.pushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+		a.app.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
 		return
 	}
-	if (pc.cp.Child.SteerMode && targetView.Cancel == nil) || a.host.SendMessageToViewWithDelivery == nil || !a.canSubmitToSession(sid) {
+	if (pc.cp.Child.SteerMode && targetView.Cancel == nil) || a.host.SendMessageToViewWithDelivery == nil || !a.app.CanSubmitToSession(sid) {
 		return
 	}
 	atts, qs := append([]state.PendingAttachment(nil), pc.draft.Attachments...), append([]state.DraftQuote(nil), pc.draft.Quotes...)
@@ -338,7 +338,7 @@ func palAccent(r ui.Reader[theme.Palette]) func() s.Color {
 }
 func (a *view) composerSessionRole(pc paneComposer) (isSubsession, isSidechat bool) {
 	if sid := pc.sid(); sid != "" {
-		if sum, ok := a.findSession(sid); ok {
+		if sum, ok := a.app.FindSession(sid); ok {
 			return sum.SessionKind() != session.SessionKindTop || (pc.cp != nil && pc.cp.IsChild()), strings.TrimSpace(sum.Owner) == "plume.side-chat"
 		}
 	}
@@ -388,7 +388,7 @@ func (a *view) buildComposerAuxSlot(
 		a.watchDomains(kit.DomainChat, kit.DomainLayout)
 		return currentView()
 	})
-	suppressTodo := func() bool { return a.approvalBannerSuppressesInlineCard(pc.cp) }
+	suppressTodo := func() bool { return chattools.ApprovalBannerSuppressesInlineCard(a.app, pc.cp) }
 	type auxFlags struct{ handedOff, planOrTodo, queue bool }
 	auxFlagsMemo := ui.NewMemo(func() auxFlags {
 		ho, pt, q := a.composerAuxFlags(pc, centered, isChild, currentView, suppressTodo)
@@ -530,23 +530,23 @@ func (a *view) buildComposerAuxSlot(
 							}
 							return s.Attr{}
 						})).Children(func() {
-							a.buildHandedOffStripForSession(locales.In(k.loc), pc.cp.ID, k.sid)
+							cards.BuildHandedOffStripForSession(a.app, a.host.Cards, locales.In(k.loc), pc.cp.ID, k.sid)
 						})
 						anim.InlineRelayFade(
 							pc.scoped("plan-dock-relay"),
 							suppressTodo,
 							func() bool { return a.hasDockedPlanForPane(pc.cp, k.sv) },
 							readRed,
-							func() { a.buildDockedComposerPlanLive(k.sv, suppressTodo) },
+							func() { cards.BuildDockedComposerPlanLive(a.app, a.host.Cards, k.sv, suppressTodo) },
 						)
 					}
 					anim.InlineRelayFade(
 						pc.scoped("todo-inline-relay"),
 						suppressTodo,
-						func() bool { return a.hasOpenSessionTodos(k.sv) },
+						func() bool { return cards.HasOpenSessionTodos(a.app, k.sv) },
 						readRed,
 						func() {
-							a.buildInlineTodoCardLive(k.sv, colWFn, suppressTodo)
+							cards.BuildInlineTodoCardLive(a.app, a.host.Cards, k.sv, colWFn, suppressTodo)
 						},
 					)
 				})

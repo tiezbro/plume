@@ -167,13 +167,13 @@ func (a *view) invalidateAutocompleteCaches() {
 		ac.FileCacheGen++
 		ac.ExtCacheGen++
 	}
-	resetAc(&a.composer.Ac)
-	for _, cp := range a.visiblePanes() {
+	resetAc(&a.app.Composer.Ac)
+	for _, cp := range a.app.VisiblePanes() {
 		if cp != nil {
 			resetAc(&cp.Composer.Ac)
 		}
 	}
-	for _, sw := range a.sessionWindows() {
+	for _, sw := range a.app.SessionWindows {
 		if sw != nil && sw.Pane != nil {
 			resetAc(&sw.Pane.Composer.Ac)
 		}
@@ -187,7 +187,7 @@ func acSourceLabel(m locales.Messages, sourceKind string) string {
 }
 func (a *view) computeAtAutocompleteSigs(pc paneComposer) (sessionsSig, touchedSig uint64) {
 	sessionsSig, sid := uint64(14695981039346656037), pc.sid()
-	for _, s := range a.sessions() {
+	for _, s := range a.app.Sessions {
 		if !s.Archived && s.ID != sid && s.SessionKind() == session.SessionKindTop {
 			sessionsSig = kit.FnvMixUint64(kit.FnvMixString(kit.FnvMixString(sessionsSig, s.ID), s.Title), uint64(s.UpdatedAt))
 		}
@@ -195,7 +195,7 @@ func (a *view) computeAtAutocompleteSigs(pc paneComposer) (sessionsSig, touchedS
 	if a.host.MentionRevision != nil {
 		sessionsSig = kit.FnvMixUint64(sessionsSig, a.host.MentionRevision())
 	}
-	if sv := a.viewForPane(pc.cp); sv != nil {
+	if sv := a.app.ViewForPane(pc.cp); sv != nil {
 		for p := range sv.TouchedFiles {
 			touchedSig ^= kit.FnvMixString(14695981039346656037, p)
 		}
@@ -236,7 +236,7 @@ func (a *view) appendPluginMentionItems(pc paneComposer, m locales.Messages, que
 	return out
 }
 func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk []commands.DiskCommand) []commands.Entry {
-	targetSID := cmp.Or(sessionID, a.currentID())
+	targetSID := cmp.Or(sessionID, a.app.CurrentID)
 	model, hasModel := a.contextTargetModel(targetSID)
 	all := kit.SlashCommandEntries(m, disk)
 	if hasModel && !model.EngineMeta().SupportsCompact() {
@@ -262,7 +262,7 @@ func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk
 	if a.host.EngineSlashCommands != nil && hasModel && model.EngineMeta().IsExternalEngine() {
 		cwd := ""
 		if model.EngineMeta().SupportsCWDCommands() {
-			cwd = a.sessionCWD(targetSID)
+			cwd = a.app.SessionCWD(targetSID)
 		}
 		raw := a.host.EngineSlashCommands(cmp.Or(strings.TrimSpace(model.AgentID), strings.TrimSpace(model.ProviderID)), cwd)
 		specs := make([]kit.EngineSlashCommandSpec, len(raw))
@@ -274,7 +274,7 @@ func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk
 	return all
 }
 func (a *view) mcpManager() *mcp.Manager {
-	rt := a.runtime()
+	rt := a.app.RT
 	if rt == nil || rt.Ext == nil || rt.Ext.ExtBundle == nil {
 		return nil
 	}
@@ -300,7 +300,7 @@ func (a *view) mcpPromptsSignature(kind state.ComposerTriggerKind) uint64 {
 }
 
 func (a *view) skillManager() *skills.SkillManager {
-	rt := a.runtime()
+	rt := a.app.RT
 	if rt == nil || rt.Ext == nil || rt.Ext.ExtBundle == nil {
 		return nil
 	}

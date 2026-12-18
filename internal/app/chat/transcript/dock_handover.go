@@ -192,7 +192,7 @@ func bindDockHandoverController(
 }
 
 func (a *view) buildTranscriptFloatEnvCard(view *state.SessionView, cp *pane.ChatPane, floatingComposer bool, dockHSig, listW *ui.Signal[float32]) {
-	envState := a.envCardStateFor(cp)
+	envState := a.app.EnvCardStateFor(cp)
 	ui.Box().Key(paneScopedKey(cp, "transcript-float-cards")).Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
 		floatingDockBottom(floatingComposer, dockHSig, 0, 0), s.ZIndex(25),
@@ -202,14 +202,14 @@ func (a *view) buildTranscriptFloatEnvCard(view *state.SessionView, cp *pane.Cha
 			if envState != nil {
 				_ = envState.Version()
 			}
-			ap := a.activePane()
-			owns := envState != nil && (cp.IsPopout() || !a.composer.Panes.IsSplit() || ap == nil || ap.ID == cp.ID)
+			ap := a.app.ActivePane()
+			owns := envState != nil && (cp.IsPopout() || !a.app.Composer.Panes.IsSplit() || ap == nil || ap.ID == cp.ID)
 			return [3]bool{owns, owns && envState.DockedActive, owns && envState.OverlayOpen}
 		}, func(st [3]bool) {
 			if st[1] {
 				return
 			}
-			curWin := a.currentWindow()
+			curWin := a.app.CurrentWindow()
 			prev := curWin.RenderPane
 			curWin.RenderPane = cp
 			if st[0] && a.host.BuildEnvironmentCard != nil {
