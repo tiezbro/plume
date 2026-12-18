@@ -36,14 +36,39 @@ type CallbackDeps struct {
 	OnSteeredRemoveItem     func(itemID string)
 }
 
+// isBackendSessionStewardActive 在后台审批协程通过原子探针与限时单行 SQLite 查询权威复核代管态；
+// 遇库查询报错或超时时 fail-closed 返回 true，且绝不触碰 state.App 任何主线程 UI 字段。
+func isBackendSessionStewardActive(rt *state.Runtime, sessionID string) bool {
+	if rt == nil {
+		return false
+	}
+	if rt.Ext != nil && rt.Ext.IsStewardActive() {
+		return true
+	}
+	if rt.Data == nil || rt.Data.Store == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	qctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	steward, err := rt.Data.Store.SessionSteward(qctx, sessionID)
+	if err != nil {
+		return true
+	}
+	return steward != ""
+}
+
 // BuildApprover 构造阻塞等待人工审批卡片回复或超时的 Approver 回调。
 func BuildApprover(d CallbackDeps) agent.Approver {
+	var rt *state.Runtime
+	if d.App != nil {
+		rt = d.App.RT
+	}
 	return func(actx context.Context, req agent.ApprovalRequest) (agent.ApprovalDecision, error) {
 		if req.SessionID == "" {
 			req.SessionID = d.SessionID
 		}
 		// 后端硬门禁：Steward 代管激活期强制剥离 AllowAlways，并在结算时二次复核降级。
-		if d.App != nil && d.App.IsSessionStewardActive(req.SessionID) {
+		if isBackendSessionStewardActive(rt, req.SessionID) {
 			req.AllowAlways = false
 		}
 		respCh, timeout := make(chan agent.ApprovalDecision, 1), d.ApprovalTimeout
@@ -55,7 +80,7 @@ func BuildApprover(d CallbackDeps) agent.Approver {
 		defer timer.Stop()
 		select {
 		case dec := <-respCh:
-			if dec == agent.DecisionAlwaysAllow && d.App != nil && d.App.IsSessionStewardActive(req.SessionID) {
+			if dec == agent.DecisionAlwaysAllow && isBackendSessionStewardActive(rt, req.SessionID) {
 				dec = agent.DecisionAllowOnce
 			}
 			return dec, nil

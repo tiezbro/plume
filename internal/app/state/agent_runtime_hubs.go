@@ -4,6 +4,7 @@ package state
 import (
 	"context"
 	"log"
+	"sync/atomic"
 	"time"
 
 	statewf "plume/internal/app/state/workflow"
@@ -157,10 +158,43 @@ type ExtensionHub struct {
 	MarketClient       *market.Client
 	MarketStore        *market.Store
 	MarketAutoUpdater  *market.AutoUpdater
-	IsStewardActiveFn  func() bool
+	stewardActiveFn    atomic.Pointer[func() bool]
 	OnSessionTruncated func(sessionID string)
 	OnSessionForked    func(sourceSessionID, forkedSessionID string)
 	ShutdownPlugins    func(ctx context.Context) error
+}
+
+// SetStewardActiveFn 原子替换插件运行时的全局 Steward 激活探针，并返回旧回调以便幂等解绑恢复。
+func (e *ExtensionHub) SetStewardActiveFn(fn func() bool) func() bool {
+	if e == nil {
+		return nil
+	}
+	var next *func() bool
+	if fn != nil {
+		cp := fn
+		next = &cp
+	}
+	prev := e.stewardActiveFn.Swap(next)
+	if prev == nil {
+		return nil
+	}
+	return *prev
+}
+
+// HasStewardActiveFn 线程安全地报告当前是否已绑定实时插件 Steward 激活探针。
+func (e *ExtensionHub) HasStewardActiveFn() bool {
+	return e != nil && e.stewardActiveFn.Load() != nil
+}
+
+// IsStewardActive 线程安全地读取插件运行时的全局 Steward 激活态（无锁原子读）。
+func (e *ExtensionHub) IsStewardActive() bool {
+	if e == nil {
+		return false
+	}
+	if ptr := e.stewardActiveFn.Load(); ptr != nil && *ptr != nil {
+		return (*ptr)()
+	}
+	return false
 }
 
 // Close 按序关停外部/内置插件宿主进程树、后台任务、定时唤醒及扩展子系统。

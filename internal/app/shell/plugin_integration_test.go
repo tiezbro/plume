@@ -163,7 +163,7 @@ func TestStewardBannerAndForbidAlwaysAllowInApprovalCard(t *testing.T) {
 	// 后端硬门禁回归（P0-2）：即使绕过 UI 按钮直接向 resolveApproval 投递 DecisionAlwaysAllow，
 	// 只要宿主处于 Steward 代管态，必须强制降级为 DecisionAllowOnce。
 	respCh := make(chan agent.ApprovalDecision, 1)
-	h.app.RT.Ext.IsStewardActiveFn = func() bool { return true }
+	h.app.RT.Ext.SetStewardActiveFn(func() bool { return true })
 	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req: agent.ApprovalRequest{
 			ID:          "req-steward-backend",

@@ -106,11 +106,10 @@ func (s *Steward) AttachRuntime(pluginRT *pluginruntime.Runtime) func() {
 	var prevActiveFn func() bool
 	hasPrevActiveFn := false
 	if appRT != nil && appRT.Ext != nil {
-		prevActiveFn = appRT.Ext.IsStewardActiveFn
-		hasPrevActiveFn = true
-		appRT.Ext.IsStewardActiveFn = func() bool {
+		prevActiveFn = appRT.Ext.SetStewardActiveFn(func() bool {
 			return pluginRT.StewardState().Active
-		}
+		})
+		hasPrevActiveFn = true
 	}
 
 	return func() {
@@ -120,7 +119,7 @@ func (s *Steward) AttachRuntime(pluginRT *pluginruntime.Runtime) func() {
 		s.pluginRT.CompareAndSwap(pluginRT, nil)
 		pluginRT.SetStewardSummaryCallback(nil)
 		if hasPrevActiveFn && appRT != nil && appRT.Ext != nil {
-			appRT.Ext.IsStewardActiveFn = prevActiveFn
+			appRT.Ext.SetStewardActiveFn(prevActiveFn)
 		}
 	}
 }

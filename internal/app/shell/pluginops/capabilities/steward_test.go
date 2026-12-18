@@ -83,13 +83,26 @@ func TestStewardBoundariesClaimStopAndRequestResolution(t *testing.T) {
 		t.Fatal("Stop without pluginRT must clear Steward banner state")
 	}
 
-	// 2. AttachRuntime 接入 IsStewardActiveFn 与 SyncBannerFromRuntime，解绑后恢复原值且幂等。
+	// 2. AttachRuntime 接入原子 Steward 探针与 SyncBannerFromRuntime，并发读取解绑无竞态且幂等恢复。
 	pluginRT := pluginruntime.New(dataDir, rt.Dispatch)
 	t.Cleanup(func() { _ = pluginRT.Close(ctx) })
 	detach := steward.AttachRuntime(pluginRT)
-	if rt.Ext.IsStewardActiveFn == nil || rt.Ext.IsStewardActiveFn() {
-		t.Fatal("AttachRuntime must bind IsStewardActiveFn reflecting inactive state")
+	if !rt.Ext.HasStewardActiveFn() || rt.Ext.IsStewardActive() {
+		t.Fatal("AttachRuntime must bind atomic steward active probe reflecting inactive state")
 	}
+	stopProbe := make(chan struct{})
+	probeDone := make(chan struct{})
+	go func() {
+		defer close(probeDone)
+		for {
+			select {
+			case <-stopProbe:
+				return
+			default:
+				_ = rt.Ext.IsStewardActive()
+			}
+		}
+	}()
 	steward.SyncBannerFromRuntime()
 	// 未注册插件认领必须透传底层错误而非静默吞错。
 	if err := steward.Claim("com.example.missing"); err == nil {
@@ -98,8 +111,10 @@ func TestStewardBoundariesClaimStopAndRequestResolution(t *testing.T) {
 	steward.Stop()
 	detach()
 	detach()
-	if rt.Ext.IsStewardActiveFn != nil {
-		t.Fatal("detach must restore previous nil IsStewardActiveFn")
+	close(stopProbe)
+	<-probeDone
+	if rt.Ext.HasStewardActiveFn() {
+		t.Fatal("detach must restore previous nil steward active probe")
 	}
 	if err := steward.Claim("com.example.missing"); err == nil {
 		t.Fatal("Claim after detach must fail")

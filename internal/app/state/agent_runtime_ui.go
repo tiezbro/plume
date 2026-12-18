@@ -81,13 +81,13 @@ func (r *AgentRuntimeState) LeaveExtensions() {
 	}
 }
 
-// IsStewardActiveNow 实时判断宿主当前是否处于插件代管会话状态（优先直查线程安全 Runtime 回调，回退 UI 快照）。
+// IsStewardActiveNow 实时判断宿主当前是否处于插件代管会话状态（优先直查线程安全原子探针，回退主线程 UI 快照）。
 func (a *App) IsStewardActiveNow() bool {
 	if a == nil {
 		return false
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.IsStewardActiveFn != nil {
-		return a.RT.Ext.IsStewardActiveFn()
+	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.HasStewardActiveFn() {
+		return a.RT.Ext.IsStewardActive()
 	}
 	return a.AgentRuntime.Steward.Active
 }

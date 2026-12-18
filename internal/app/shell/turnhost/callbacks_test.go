@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -345,4 +346,118 @@ func TestBuildApproverTimeoutWrapsDeadlineExceeded(t *testing.T) {
 	if canceledID != "apr-timeout-1" {
 		t.Fatalf("expected CancelApproval called for apr-timeout-1, got %q", canceledID)
 	}
+}
+
+func TestBuildApproverStewardFailClosedAndNoUIRace(t *testing.T) {
+	ctx := context.Background()
+	store, err := session.Open(ctx, filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ses, err := store.CreateWithOptions(ctx, session.CreateOptions{Title: "steward-ses", Steward: "com.demo.st"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 当后台 DB 报错（关闭 Store）时，DecisionAlwaysAllow 必须 fail-closed 降级为 DecisionAllowOnce。
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app := &state.App{
+		RT: &state.Runtime{
+			Data: &state.DataHub{Store: store},
+			Ext:  &state.ExtensionHub{},
+		},
+	}
+	var observedAllowAlways bool
+	approver := BuildApprover(CallbackDeps{
+		App:             app,
+		SessionID:       ses.ID,
+		ApprovalTimeout: time.Second,
+		UpdateAndNotify: func(fn func()) {
+			fn()
+			if len(app.AgentRuntime.Approvals) > 0 {
+				pa := app.AgentRuntime.Approvals[len(app.AgentRuntime.Approvals)-1]
+				observedAllowAlways = pa.Req.AllowAlways
+				pa.RespCh <- agent.DecisionAlwaysAllow
+			}
+		},
+	})
+	dec, err := approver(ctx, agent.ApprovalRequest{
+		ID:          "apr-failclosed",
+		SessionID:   ses.ID,
+		ToolName:    "bash",
+		AllowAlways: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if observedAllowAlways {
+		t.Fatal("DB 查验失败时应 fail-closed 剥离 AllowAlways")
+	}
+	if dec != agent.DecisionAllowOnce {
+		t.Fatalf("DB 查验失败时 DecisionAlwaysAllow 必须 fail-closed 降级为 DecisionAllowOnce，got=%v", dec)
+	}
+
+	// 2. 并发改写主线程 UI Steward.Active 横幅态时，后台 BuildApprover 绝不得触碰 UI 字段导致 -race 竞态。
+	store2, err := session.Open(ctx, filepath.Join(t.TempDir(), "sessions2.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store2.Close() })
+	plainSes, err := store2.CreateWithOptions(ctx, session.CreateOptions{Title: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app2 := &state.App{
+		RT: &state.Runtime{
+			Data: &state.DataHub{Store: store2},
+			Ext:  &state.ExtensionHub{},
+		},
+	}
+	uiCh := make(chan func(), 16)
+	stopUI := make(chan struct{})
+	uiDone := make(chan struct{})
+	go func() {
+		defer close(uiDone)
+		for {
+			select {
+			case fn := <-uiCh:
+				fn()
+			case <-stopUI:
+				return
+			default:
+				// 模拟主线程持续刷新 Steward 横幅 UI 字段。
+				app2.AgentRuntime.Steward.Active = !app2.AgentRuntime.Steward.Active
+			}
+		}
+	}()
+	approver2 := BuildApprover(CallbackDeps{
+		App:             app2,
+		SessionID:       plainSes.ID,
+		ApprovalTimeout: time.Second,
+		UpdateAndNotify: func(fn func()) {
+			uiCh <- func() {
+				fn()
+				if len(app2.AgentRuntime.Approvals) > 0 {
+					pa := app2.AgentRuntime.Approvals[len(app2.AgentRuntime.Approvals)-1]
+					pa.RespCh <- agent.DecisionAlwaysAllow
+				}
+			}
+		},
+	})
+	for i := 0; i < 10; i++ {
+		if _, err := approver2(ctx, agent.ApprovalRequest{
+			ID:          "apr-norace",
+			SessionID:   plainSes.ID,
+			ToolName:    "bash",
+			AllowAlways: true,
+		}); err != nil {
+			close(stopUI)
+			<-uiDone
+			t.Fatalf("approver2 failed: %v", err)
+		}
+	}
+	close(stopUI)
+	<-uiDone
 }

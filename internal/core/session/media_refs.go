@@ -395,6 +395,30 @@ func (s *Store) ListWithChildren(ctx context.Context, rootID string) ([]Summary,
 	return scanSummaryRows(rows.Values), nil
 }
 
+// SessionSteward 经无锁只读 WAL 句柄按主键查询单行 summary 的 steward 标识，
+// 不扫描子会话也不统计 records COUNT(*)，供后台审批权威复核使用。
+func (s *Store) SessionSteward(ctx context.Context, id string) (string, error) {
+	sid := strings.TrimSpace(id)
+	if s == nil || s.eng == nil || sid == "" {
+		return "", nil
+	}
+	rows, err := s.eng.QueryRowsRO(ctx, `SELECT summary FROM sessions WHERE id = ? LIMIT 1`, sid)
+	if err != nil {
+		return "", err
+	}
+	if len(rows.Values) == 0 {
+		return "", nil
+	}
+	raw := sqlitedb.RowOf(rows.Values[0]).String(0)
+	var meta struct {
+		Steward string `json:"steward"`
+	}
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(meta.Steward), nil
+}
+
 // ListLiveIDs 经无锁只读 WAL 句柄轻量返回 sessions 表中全部存活会话 ID，供插件启动期孤儿对账使用。
 func (s *Store) ListLiveIDs(ctx context.Context) ([]string, error) {
 	rows, err := s.eng.QueryRowsRO(ctx, "SELECT id FROM sessions ORDER BY rowid ASC")
