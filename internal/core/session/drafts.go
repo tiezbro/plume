@@ -17,6 +17,10 @@ import (
 const (
 	// DraftFlushInterval 为流式草稿增量合并落盘的最大等待间隔（与旧版 DRAFT_FLUSH_MS 对齐）。
 	DraftFlushInterval = 80 * time.Millisecond
+	// DraftMaxFlushRetries 限制非外键持久化错误下的自动退避重试次数，防止磁盘满/只读时无限争锁。
+	DraftMaxFlushRetries = 5
+	// DraftMaxRetryBackoff 限制自动重试的最大退避间隔。
+	DraftMaxRetryBackoff = 2 * time.Second
 	// DraftBatchChars 为流式草稿缓冲达到该字符数时提前触发落盘（与旧版 DRAFT_BATCH_CHARS 对齐）。
 	DraftBatchChars = 8192
 	// DraftGrowthTail 为快速判定文本追加而非中途改写的尾部比对窗口。
@@ -33,6 +37,7 @@ type sessionDraft struct {
 	pending     []DraftPiece
 	updatedAt   int64
 	timer       *time.Timer
+	retryCount  int
 }
 
 type draftManager struct {
@@ -113,6 +118,7 @@ func (s *Store) UpdateDraft(ctx context.Context, sessionID string, head DraftHea
 	d.updatedAt = now
 	if len(pieces) > 0 {
 		d.pending = mergeDraftPieces(d.pending, pieces)
+		d.retryCount = 0
 	}
 
 	needFlushNow := !d.headWritten || pendingRuneCount(d.pending) >= DraftBatchChars
@@ -279,6 +285,7 @@ func (s *Store) flushDraftLocked(ctx context.Context, rw *sqlitedb.DB, sessionID
 	s.drafts.mu.Lock()
 	if cur, exists := s.drafts.entries[sessionID]; exists && cur == d {
 		d.headWritten = true
+		d.retryCount = 0
 		if len(inflight) > 0 {
 			d.nextN = chunkN + 1
 		}
@@ -294,14 +301,31 @@ func (s *Store) restorePending(sessionID string, target *sessionDraft, inflight 
 	s.drafts.mu.Lock()
 	if cur, ok := s.drafts.entries[sessionID]; ok && cur == target {
 		cur.pending = mergeDraftPieces(inflight, cur.pending)
-		if !s.drafts.closed && cur.timer == nil {
+		cur.retryCount++
+		// 因为持久磁盘故障（如磁盘满/只读）下反复 80ms 刷盘会造成写锁风暴，超过重试上限后停止自动重排，
+		// 保留内存 pending 供后续显式 UpdateDraft / FlushDraft 恢复。
+		if !s.drafts.closed && cur.timer == nil && cur.retryCount <= DraftMaxFlushRetries {
 			sid := sessionID
-			cur.timer = time.AfterFunc(DraftFlushInterval, func() {
+			delay := draftRetryDelay(cur.retryCount)
+			cur.timer = time.AfterFunc(delay, func() {
+				// 后台退避重试失败由下次退避或上限兜底收敛，避免无界错误刷屏。
 				_ = s.FlushDraft(context.Background(), sid)
 			})
 		}
 	}
 	s.drafts.mu.Unlock()
+}
+
+func draftRetryDelay(attempt int) time.Duration {
+	if attempt <= 1 {
+		return DraftFlushInterval
+	}
+	shift := min(attempt-1, 6)
+	delay := DraftFlushInterval << shift
+	if delay > DraftMaxRetryBackoff {
+		return DraftMaxRetryBackoff
+	}
+	return delay
 }
 
 const (

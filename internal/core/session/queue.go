@@ -262,17 +262,82 @@ func (s *Store) MoveQueueItem(ctx context.Context, sessionID, itemID string, del
 	})
 }
 
-// PushSteered 将一条步骤边界插话消息排在所有已有 Steered 项之后、所有普通 followUp 项之前。
+// PushSteered 在单次写事务内将步骤边界插话消息排在所有已有 Steered 项之后、普通 followUp 项之前，
+// 防止两阶段提交在并发读或中途失败时暴露队尾 Steered 孤儿项而破坏 MoveQueueItem 的 pinnedCount 不变量。
 func (s *Store) PushSteered(ctx context.Context, sessionID string, item QueueItem) (QueueItem, error) {
 	item.Steered = true
-	saved, err := s.Enqueue(ctx, sessionID, item)
+	if item.ID == "" {
+		item.ID = newID()
+	}
+	if item.CreatedAt == 0 {
+		item.CreatedAt = time.Now().UnixMilli()
+	}
+	body, err := json.Marshal(item)
 	if err != nil {
 		return QueueItem{}, err
 	}
-	if err := s.PromoteQueueItem(ctx, sessionID, saved.ID, true); err != nil {
-		return saved, err
+	err = s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
+		rows, qErr := rw.Query(ctx, "SELECT id, seq, body FROM queue WHERE session_id = ? ORDER BY seq", sessionID)
+		if qErr != nil {
+			return locales.Wrap(locales.SessionErrReadQueue(sessionID, qErr.Error()), qErr)
+		}
+		type activeRow struct {
+			id      string
+			seq     int
+			steered bool
+		}
+		var list []activeRow
+		maxSeq := -1
+		for _, r := range rows.Values {
+			row := sqlitedb.RowOf(r)
+			seq := row.Int(1)
+			if seq > maxSeq {
+				maxSeq = seq
+			}
+			id := row.String(0)
+			if id == "" {
+				continue
+			}
+			var existing QueueItem
+			if err := json.Unmarshal([]byte(row.String(2)), &existing); err != nil {
+				continue
+			}
+			if existing.AcceptedPendingPersist {
+				continue
+			}
+			list = append(list, activeRow{id: id, seq: seq, steered: existing.Steered})
+		}
+
+		insertAt := 0
+		for insertAt < len(list) && list[insertAt].steered {
+			insertAt++
+		}
+		slotSeqs := make([]int, len(list)+1)
+		for i, e := range list {
+			slotSeqs[i] = e.seq
+		}
+		slotSeqs[len(list)] = maxSeq + 1
+
+		stmts := make([]sqlitedb.Statement, 0, len(list)-insertAt+1)
+		stmts = append(stmts, sqlitedb.Statement{
+			SQL:  "INSERT INTO queue (id, session_id, seq, body, created_at) VALUES (?, ?, ?, ?, ?)",
+			Args: []any{item.ID, sessionID, slotSeqs[insertAt], string(body), item.CreatedAt},
+		})
+		for i := insertAt; i < len(list); i++ {
+			stmts = append(stmts, sqlitedb.Statement{
+				SQL:  "UPDATE queue SET seq = ? WHERE id = ? AND session_id = ?",
+				Args: []any{slotSeqs[i+1], list[i].id, sessionID},
+			})
+		}
+		if _, txErr := rw.Transaction(ctx, stmts); txErr != nil {
+			return locales.Wrap(locales.SessionErrWriteQueue(txErr.Error()), txErr)
+		}
+		return nil
+	})
+	if err != nil {
+		return QueueItem{}, err
 	}
-	return saved, nil
+	return item, nil
 }
 
 // PeekSteered 查看队首第一条 Steered 插话项而不移除，确保“先落库推转录、再撤排队条”。

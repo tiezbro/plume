@@ -535,3 +535,64 @@ func TestDraftResetNoDuplicationBlockShrinkAndPurgeCleanup(t *testing.T) {
 		t.Fatalf("SessionSpend 不应重复拼接 provider/ 前缀：%+v err=%v", sum.ByModel, err)
 	}
 }
+
+func TestPushSteeredAtomicOrderAndDraftRetryCap(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	sess, err := store.Create(ctx)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := store.Enqueue(ctx, sess.ID, QueueItem{ID: "n1", Text: "normal-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Enqueue(ctx, sess.ID, QueueItem{ID: "n2", Text: "normal-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PushSteered(ctx, sess.ID, QueueItem{ID: "s1", Text: "steer-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PushSteered(ctx, sess.ID, QueueItem{ID: "s2", Text: "steer-2"}); err != nil {
+		t.Fatal(err)
+	}
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := store.PushSteered(canceledCtx, sess.ID, QueueItem{ID: "s3", Text: "steer-canceled"}); err == nil {
+		t.Fatal("expected canceled PushSteered to fail")
+	}
+
+	items, err := store.ListQueue(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := make([]string, len(items))
+	for i, it := range items {
+		gotIDs[i] = it.ID
+	}
+	wantIDs := []string{"s1", "s2", "n1", "n2"}
+	if strings.Join(gotIDs, ",") != strings.Join(wantIDs, ",") {
+		t.Fatalf("queue order = %v, want %v", gotIDs, wantIDs)
+	}
+
+	// 验证退避间隔单调递增且封顶，超过 DraftMaxFlushRetries 后停止重排 timer。
+	if draftRetryDelay(1) != DraftFlushInterval || draftRetryDelay(2) != 2*DraftFlushInterval || draftRetryDelay(10) != DraftMaxRetryBackoff {
+		t.Fatalf("unexpected retry delays: %v %v %v", draftRetryDelay(1), draftRetryDelay(2), draftRetryDelay(10))
+	}
+	d := &sessionDraft{retryCount: DraftMaxFlushRetries}
+	store.drafts.mu.Lock()
+	store.drafts.entries["cap-sid"] = d
+	store.drafts.mu.Unlock()
+	store.restorePending("cap-sid", d, []DraftPiece{{Type: "text", Text: "x"}})
+	store.drafts.mu.Lock()
+	timerAfterCap := d.timer
+	retries := d.retryCount
+	store.drafts.mu.Unlock()
+	if timerAfterCap != nil || retries != DraftMaxFlushRetries+1 {
+		t.Fatalf("expected no timer after retry cap: timer=%v retries=%d", timerAfterCap, retries)
+	}
+}

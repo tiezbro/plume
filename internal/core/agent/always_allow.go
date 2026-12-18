@@ -3,7 +3,6 @@ package agent
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,20 +55,43 @@ func sameGrant(a, b AlwaysAllowGrant) bool {
 
 // AlwaysAllowStore 管理本机永久授权名单，落盘于 dataDir/always_allow.json（0600 原子替换）。
 // 项目级 .plume/config.json 严禁写入或覆盖本存储。
+// 写路径按 writeMu 串行化且“先原子落盘成功再提交内存并锁外回调”，避免写盘失败污染内存或阻塞并发读。
 type AlwaysAllowStore struct {
 	dataDir  string
+	store    *jsonstore.Store[[]AlwaysAllowGrant]
+	writeMu  sync.Mutex
 	mu       sync.RWMutex
 	grants   []AlwaysAllowGrant
+	loadErr  error
 	onChange func()
 }
 
-// NewAlwaysAllowStore 创建并加载本机永久授权存储；文件不存在时初始化为空列表。
+// NewAlwaysAllowStore 创建并加载本机永久授权存储；文件不存在时初始化为空列表，损坏文件由 jsonstore 自动隔离留证。
 func NewAlwaysAllowStore(dataDir string) *AlwaysAllowStore {
-	s := &AlwaysAllowStore{dataDir: strings.TrimSpace(dataDir)}
-	if s.dataDir != "" {
-		_ = s.load()
+	dir := strings.TrimSpace(dataDir)
+	s := &AlwaysAllowStore{dataDir: dir}
+	if dir != "" {
+		s.store = jsonstore.New[[]AlwaysAllowGrant](jsonstore.Options[[]AlwaysAllowGrant]{
+			Path:          s.path(),
+			Default:       func() []AlwaysAllowGrant { return []AlwaysAllowGrant{} },
+			BackupCorrupt: true,
+			Indent:        true,
+		})
+		if err := s.load(); err != nil {
+			s.loadErr = err
+		}
 	}
 	return s
+}
+
+// LoadErr 返回启动加载 always_allow.json 时遇到的最近错误（损坏文件已被隔离备份为 .corrupt-*.bak）。
+func (s *AlwaysAllowStore) LoadErr() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loadErr
 }
 
 // SetOnChange 注册列表变更回调（例如通知桌面 UI 刷新常规页授权列表）。
@@ -87,13 +109,15 @@ func (s *AlwaysAllowStore) path() string {
 }
 
 func (s *AlwaysAllowStore) load() error {
-	var loaded []AlwaysAllowGrant
-	raw, err := os.ReadFile(s.path())
-	if err == nil {
-		if uerr := json.Unmarshal(raw, &loaded); uerr != nil {
-			return uerr
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
+	if s.store == nil {
+		return nil
+	}
+	res, err := s.store.LoadWithStatus()
+	if err != nil {
+		return err
+	}
+	loaded := res.Value
+	if !res.Existed {
 		// 仅在独立 always_allow.json 尚未建立时，从旧版 preferences.json 一次性兼容迁移（避免撤销后复活）。
 		if prefRaw, perr := os.ReadFile(filepath.Join(s.dataDir, prefsFileName)); perr == nil {
 			var wrapper struct {
@@ -103,8 +127,6 @@ func (s *AlwaysAllowStore) load() error {
 				loaded = append(loaded, wrapper.AlwaysAllow...)
 			}
 		}
-	} else {
-		return err
 	}
 	dedup := make([]AlwaysAllowGrant, 0, len(loaded))
 	for _, rawItem := range loaded {
@@ -163,7 +185,7 @@ func (s *AlwaysAllowStore) Has(g AlwaysAllowGrant) bool {
 	return false
 }
 
-// Grant 添加一条永久授权并原子落盘。
+// Grant 添加一条永久授权并原子落盘；写盘失败时不提交内存态也不触发变更回调。
 func (s *AlwaysAllowStore) Grant(g AlwaysAllowGrant) error {
 	if s == nil {
 		return nil
@@ -172,25 +194,37 @@ func (s *AlwaysAllowStore) Grant(g AlwaysAllowGrant) error {
 	if !ok {
 		return nil
 	}
-	s.mu.Lock()
+	s.writeMu.Lock()
+	s.mu.RLock()
 	for _, item := range s.grants {
 		if sameGrant(item, norm) {
-			s.mu.Unlock()
+			s.mu.RUnlock()
+			s.writeMu.Unlock()
 			return nil
 		}
 	}
-	s.grants = append(s.grants, norm)
-	snapshot := append([]AlwaysAllowGrant(nil), s.grants...)
+	next := make([]AlwaysAllowGrant, len(s.grants)+1)
+	copy(next, s.grants)
+	next[len(s.grants)] = norm
+	s.mu.RUnlock()
+
+	if err := s.writeAtomic(next); err != nil {
+		s.writeMu.Unlock()
+		return err
+	}
+	s.mu.Lock()
+	s.grants = next
+	s.loadErr = nil
 	cb := s.onChange
-	err := s.writeAtomic(snapshot)
 	s.mu.Unlock()
+	s.writeMu.Unlock()
 	if cb != nil {
 		cb()
 	}
-	return err
+	return nil
 }
 
-// Revoke 撤销单条永久授权并原子落盘。
+// Revoke 撤销单条永久授权并原子落盘；写盘失败时不提交内存态也不触发变更回调。
 func (s *AlwaysAllowStore) Revoke(g AlwaysAllowGrant) error {
 	if s == nil {
 		return nil
@@ -199,7 +233,8 @@ func (s *AlwaysAllowStore) Revoke(g AlwaysAllowGrant) error {
 	if !ok {
 		return nil
 	}
-	s.mu.Lock()
+	s.writeMu.Lock()
+	s.mu.RLock()
 	idx := -1
 	for i, item := range s.grants {
 		if sameGrant(item, norm) {
@@ -208,52 +243,69 @@ func (s *AlwaysAllowStore) Revoke(g AlwaysAllowGrant) error {
 		}
 	}
 	if idx < 0 {
-		s.mu.Unlock()
+		s.mu.RUnlock()
+		s.writeMu.Unlock()
 		return nil
 	}
-	s.grants = append(s.grants[:idx], s.grants[idx+1:]...)
-	snapshot := append([]AlwaysAllowGrant(nil), s.grants...)
+	next := make([]AlwaysAllowGrant, 0, len(s.grants)-1)
+	next = append(next, s.grants[:idx]...)
+	next = append(next, s.grants[idx+1:]...)
+	s.mu.RUnlock()
+
+	if err := s.writeAtomic(next); err != nil {
+		s.writeMu.Unlock()
+		return err
+	}
+	s.mu.Lock()
+	s.grants = next
+	s.loadErr = nil
 	cb := s.onChange
-	err := s.writeAtomic(snapshot)
 	s.mu.Unlock()
+	s.writeMu.Unlock()
 	if cb != nil {
 		cb()
 	}
-	return err
+	return nil
 }
 
-// Clear 清空本机全部永久授权并原子落盘。
+// Clear 清空本机全部永久授权并原子落盘；写盘失败时不提交内存态也不触发变更回调。
 func (s *AlwaysAllowStore) Clear() error {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
+	s.writeMu.Lock()
+	s.mu.RLock()
 	if len(s.grants) == 0 {
-		s.mu.Unlock()
+		s.mu.RUnlock()
+		s.writeMu.Unlock()
 		return nil
 	}
+	s.mu.RUnlock()
+
+	if err := s.writeAtomic([]AlwaysAllowGrant{}); err != nil {
+		s.writeMu.Unlock()
+		return err
+	}
+	s.mu.Lock()
 	s.grants = nil
+	s.loadErr = nil
 	cb := s.onChange
-	err := s.writeAtomic([]AlwaysAllowGrant{})
 	s.mu.Unlock()
+	s.writeMu.Unlock()
 	if cb != nil {
 		cb()
 	}
-	return err
+	return nil
 }
 
 func (s *AlwaysAllowStore) writeAtomic(grants []AlwaysAllowGrant) error {
-	if s.dataDir == "" {
+	if s.store == nil {
 		return nil
 	}
 	if grants == nil {
 		grants = []AlwaysAllowGrant{}
 	}
-	store := jsonstore.New[[]AlwaysAllowGrant](jsonstore.Options[[]AlwaysAllowGrant]{
-		Path:   s.path(),
-		Indent: true,
-	})
-	return store.Save(grants)
+	return s.store.Save(grants)
 }
 
 // SetAlwaysAllowStore 注入本机持久化永久授权存储，供工具审批与设置页撤销实时共享。

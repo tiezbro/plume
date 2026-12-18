@@ -250,3 +250,35 @@ func TestFormatPluginGrantNamespaceAndEngineIsolation(t *testing.T) {
 		t.Fatalf("mem gemini must not borrow antigravity grant: err=%v asked=%d", err, memAsked)
 	}
 }
+
+func TestAlwaysAllowStoreCorruptBackupAndWriteFailureDoesNotMutateMemory(t *testing.T) {
+	// 1. 损坏 always_allow.json 应隔离备份为 .corrupt-*.bak 并记录 LoadErr。
+	corruptDir := t.TempDir()
+	target := filepath.Join(corruptDir, alwaysAllowFileName)
+	if err := os.WriteFile(target, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewAlwaysAllowStore(corruptDir)
+	if s.LoadErr() == nil {
+		t.Fatal("expected non-nil LoadErr for corrupt always_allow.json")
+	}
+	matches, err := filepath.Glob(filepath.Join(corruptDir, alwaysAllowFileName+".corrupt-*.bak"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("expected 1 corrupt backup file, got %v err=%v", matches, err)
+	}
+
+	// 2. 写盘失败时不得污染内存态，也不得触发 onChange。
+	failDir := t.TempDir()
+	failStore := NewAlwaysAllowStore(failDir)
+	changed := 0
+	failStore.SetOnChange(func() { changed++ })
+	if err := os.Mkdir(filepath.Join(failDir, alwaysAllowFileName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := failStore.Grant(AlwaysAllowGrant{Subject: "bash:rm"}); err == nil {
+		t.Fatal("expected Grant write failure when target path is a directory")
+	}
+	if failStore.Has(AlwaysAllowGrant{Subject: "bash:rm"}) || changed != 0 {
+		t.Fatalf("failed Grant must not mutate memory or fire onChange: has=%v changed=%d", failStore.Has(AlwaysAllowGrant{Subject: "bash:rm"}), changed)
+	}
+}
