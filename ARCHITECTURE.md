@@ -45,7 +45,7 @@ plume (main.go + automation_e2e.go)
         │         (5 个零互引、零互斥锁宿主叶子，容器目录无 Go 文件；17 条同域 DAG 边单向指向 pluginui/sessionctl/turnctl/turnhost{,/sessionops}，严禁反向引用根包)
         ├──→ internal/app/shell/{appearancehost,pluginui/{.,nativeslots},screenhost,sessionctl,turnctl,turnhost/{.,marketops,sessionops}}
         ├──→ internal/app/{panel,settings,desktop,sidebar,chat}/*
-        │         (五大垂直业务域彼此零横向 import，生产结构体零 state.App 持有，仅消费窄子状态与 *WindowScope/*PaneScope；跨域回调由 shell/wire*.go 装配到各域 Host)
+        │         (五大垂直业务域彼此零横向 import；跨域回调由 shell/wire*.go 装配到各域 Host)
         ├──→ internal/app/state/{.,anim,diagnostics,environment,extensions/{.,plugins,views/*},kit/*,prefs,workflow}
         │         (extensions/views/* 含 13 个内置原生视图叶子包，零互引、零互斥锁、仅直引 MyGo/ui/locales/P:pluginapi 与纯计算标准库，由 check_builtin_views.py 强制隔离)
         ├──→ internal/plugin/{engine,runtime} ──→ internal/plugin/{host/*,launcher} ──→ P/{pluginapi,uischema}
@@ -81,7 +81,7 @@ plume (main.go + automation_e2e.go)
 | 删除 | 侧栏和设置页保留各自的写库时序，经 `shell/sessionctl` 统一清理 | 关闭独立窗和处理分屏事件后再释放草稿，归档不取消运行中的轮次。 |
 | 插件宿主与资源 | 组合根 `shell` 在发布内置目录前校验整批清单与视图，通过 `wirePluginRuntimeV2` 单次接线。具体运行态与资源分别由 `pluginops/{capabilities,actions,collab,ssh,web}`、`appearancehost`、`pluginui`、`screenhost` 各自唯一持有 | 重复调用 `wirePluginRuntimeV2` 先幂等摘除旧接线再注册新接线；启动或绑定中途失败按 LIFO 逆序回滚（`rollbackPluginUIManager`、`capabilities.Bind` 清理栈）；由 `newApp` 绑定唯一关停入口，依次关闭插件运行时、解除接线、关闭 UI 挂载管理器和设备宿主，重复关闭幂等。 |
 | 设置 | `App.OpenSettings` / `CloseSettings` 管理浮层互斥和信号，`settings/dialog` 管理分组生命周期 | 命令、插件详情和项目脚本入口仍由对应分组初始化。 |
-| 窗口与窗格浮层 | `App` 经 `MainWindow` / `EnsureWindow` / `DisposeWindow` 对称管理三类窗口（主窗 `main`、独立面板副窗、独立会话副窗）的 `WindowScope`，窗格经 `EnsurePane` / `DisposePane` 绑定持久 `PaneScope`/`ChatPane` | 窗口级 `CmdK`/`Confirms`/`Lightbox`/`EnvCard` 与窗格级 `ModelMenu`/补全/思考/权限/上下文弹层零重叠、各持独立细粒度信号；五大业务域生产结构体禁持具名/匿名 `state.App`，`*WindowScope`/`*PaneScope` 纳入 AST 并发所有权守护。 |
+| 窗口与窗格浮层 | `App` 经 `MainWindow` / `EnsureWindow` / `DisposeWindow` 对称管理三类窗口（主窗 `main`、独立面板副窗、独立会话副窗）的 `WindowScope`，窗格经 `EnsurePane` / `DisposePane` 绑定持久 `PaneScope`/`ChatPane` | 窗口级 `CmdK`/`Confirms`/`Lightbox`/`EnvCard` 与窗格级 `ModelMenu`/补全/思考/权限/上下文弹层零重叠、各持独立细粒度信号；`*WindowScope`/`*PaneScope` 纳入 AST 并发所有权守护。 |
 
 ## 核心能力全景
 

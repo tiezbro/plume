@@ -26,8 +26,8 @@
 2. **禁止白名单外私加锁**：覆盖全 `internal/app/**`（含 `state` 与 `shell` 子包；已退役的 `state/extensions/plugins/registry.go` 已从白名单物理移除，文件级锁白名单收紧至 8 个），主线程状态收敛在 `state.App` 及 UI 视图（**零互斥锁**），并发状态收敛在 `state.Runtime`；严禁白名单外私加 `sync.Mutex`/`sync.RWMutex`（含类型别名、多字段同声明、`new(sync.Mutex)`）、严禁 `uiMu`/`prefsMu`/`syncersMu` 或新增包级锁。跨线程宿主服务（`pluginui.Manager`、`screenhost.Service`）采用精确结构体私有字段白名单（逐文件、结构体名、非导出字段名与锁类型严格匹配，禁止目录通配、导出字段、匿名嵌入及包级/局部锁）。
 3. **禁止 `sync.Cond`**：严禁声明 `sync.Cond` 值/指针或调用 `sync.NewCond`；异步队列与串行化统一使用 `internal/infra/storage/actor`。
 4. **后台协程严禁越界碰 UI 状态**：后台 `go func`、`Spawn`、`AfterFunc` 沿调用链（含局部闭包、同包函数与方法接收者）严禁在受控 UI 调度器回调（`RT.Dispatch` / `Window.Update` / `c.Post`）之外读写 `*state.App`、`*state.SessionView`、`*state.WindowScope`、`*state.PaneScope`、`*frame.Controller`（`panel/frame.Controller`）等主线程 UI 状态（含窄 `view` 与包装结构体持有或嵌入的作用域/控制器指针字段）或调用其 UI 方法与 `Prefs().Load`/`Save`；慢 I/O 放后台，状态变更统一经受控调度器回到主线程。
-5. **`state.App` 形状、业务域禁持、核心共享字段写入边界与新增字段提醒**：
-   - **形状与业务域禁持**：`state.App` 严禁匿名嵌入及回添 `Bus` 文件或类型。`internal/app/{chat,desktop,panel,settings,sidebar}/**` 五大垂直业务域的生产结构体（含具名 `struct` 与函数内联匿名 `struct`）严禁通过匿名嵌入或具名字段持有 `state.App` / `*state.App`（含 import 别名与包内类型别名），须改为显式窄子状态与 `*state.WindowScope` / `*state.PaneScope`（`internal/app/shell/**`、`internal/app/state/**`、`*_test.go` 及普通函数参数不受限）。
+5. **`state.App` 形状、业务域使用边界、核心共享字段写入边界与新增字段提醒**：
+   - **形状与业务域使用边界**：`state.App` 严禁匿名嵌入及回添 `Bus`。五大业务域通过入口参数或短生命周期 `view{app, host}` 直接使用 `*state.App`；后台访问由 Rule 4 约束，核心字段写入由 Rule 5d 约束；禁止把 `*state.App` 拆成闭包字段转发。
    - **六项核心共享字段单点写入边界**（仅对生产代码生效，测试夹具不受限；缺失 `state.App` 或任一受保护字段直接报错）：
      - `App.CurrentID`：仅允许 `internal/app/state` 的 `(*App).CommitActiveSession` 对当前接收者赋值。调用方先绑定目标窗格再提交会话；后台只读 `Runtime.CurrentSessionID()`；同 ID 不重复通知插件，定向更新草稿不得切焦。
      - `App.Draft` 的视图指针只允许 `CreateDraftView` 和 `DetachDraftView` 写入。转正及拒启回滚须按实例摘除，主动丢弃通过 `DiscardDraftView` 先摘除再释放。业务域只持有所需操作，禁止持有 `&a.Draft`。
@@ -53,7 +53,7 @@
 
 ## 检查点
 
-- 改动 `internal/app/**` 未引入五大业务域间横向 `import`，未在五大业务域生产结构体中引入具名或匿名 `state.App` 字段，未把新逻辑直接塞进 `internal/app/shell`。
+- 改动 `internal/app/**` 未引入五大业务域间横向 `import`，未把新逻辑直接塞进 `internal/app/shell`。
 - 后台协程均在启动前捕获 `c := ui.Current()`（或受控调度器）并通过 `c.Post` / `Window.Update` 回到主线程修改 UI 状态，并支持取消或忽略过期回调（如递增世代号 `gen`/`OpGen`）。
 - 生产代码修改 `state.App.{CurrentID,Sessions,Views,Draft,History,HistoryIdx}` 全部经 `internal/app/state` 唯一授权原语提交；新增 `state.App` 共享字段若触发 `WARN [APP_FIELD]`，须确认读者、所属模块、写入规则与失败恢复。
 - 校验命令：`GOWORK=off bash scripts/ci/check-app-concurrency.sh`、`PLUME_RACE_INCLUDE_SHELL=1 make race-changed`；改动门禁脚本或模板时补跑 `GOWORK=off bash scripts/ci/check-app-concurrency.sh --self-test`。

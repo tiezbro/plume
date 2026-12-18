@@ -1078,6 +1078,21 @@ func (d *dialogView) goodReadCallbacks() int {
 """,
             },
         ),
+        (
+            "POS-R4-domain-view-state-app-main-thread",
+            "internal/app/state/app.go",
+            {
+                "internal/app/chat/composer/good_view_state_app.go": """package composer
+import "plume/internal/app/state"
+type view struct {
+	a *state.App
+}
+func (v *view) saveOnMainThread() {
+	v.a.SavePreferences()
+}
+""",
+            },
+        ),
     ]
     for name, app_file, extra_files in pos_cases:
         tmp = tempfile.mkdtemp(prefix=f"plume-ast-{name}-")
@@ -2153,6 +2168,45 @@ func bad(a *state.App) {
             "internal/app/desktop/overlays/bad_mainwin_var.go:6:",
             False,
         ),
+        (
+            "R4w-goroutine-domain-view-state-app-method",
+            "internal/app/chat/composer/bad_view_state_app.go",
+            """package composer
+import "plume/internal/app/state"
+type view struct {
+	a *state.App
+}
+func (v *view) badSaveFromGoroutine() {
+	go func() {
+		v.a.SavePreferences()
+	}()
+}
+""",
+            "调用主线程方法 .SavePreferences()",
+            "internal/app/chat/composer/bad_view_state_app.go:8:",
+            False,
+        ),
+        (
+            "R4x-goroutine-domain-view-indirect-method",
+            "internal/app/chat/composer/bad_view_indirect_method.go",
+            """package composer
+import "plume/internal/app/state"
+type view struct {
+	app *state.App
+}
+func (v *view) helper() {
+	v.app.SavePreferences()
+}
+func (v *view) badIndirectFromGoroutine() {
+	go func() {
+		v.helper()
+	}()
+}
+""",
+            "调用主线程方法 .SavePreferences()",
+            "internal/app/chat/composer/bad_view_indirect_method.go:7:",
+            False,
+        ),
         # Rule 5: state.App 非 app.go 匿名嵌入、总线回流与 CurrentID 单写入口
         (
             "R5a-state-app-anonymous-embed-any-file",
@@ -2246,110 +2300,19 @@ func bad() { unknownHost().CurrentID = "id" }
             False,
         ),
         (
-            "R5h-domain-embed-ptr-state-app",
-            "internal/app/chat/composer/bad_embed_ptr.go",
+            "R5h-current-id-domain-view-app-field",
+            "internal/app/chat/composer/bad_view_current_id.go",
             """package composer
 import "plume/internal/app/state"
-type badView struct {
-	*state.App
-}
-""",
-            "业务域生产结构体禁止匿名嵌入 state.App / *state.App",
-            "internal/app/chat/composer/bad_embed_ptr.go:4:",
-            False,
-        ),
-        (
-            "R5i-domain-embed-val-state-app",
-            "internal/app/panel/terminal/bad_embed_val.go",
-            """package terminal
-import "plume/internal/app/state"
-type badView struct {
-	state.App
-}
-""",
-            "业务域生产结构体禁止匿名嵌入 state.App / *state.App",
-            "internal/app/panel/terminal/bad_embed_val.go:4:",
-            False,
-        ),
-        (
-            "R5j-domain-named-ptr-state-app",
-            "internal/app/desktop/bridge/bad_named_ptr.go",
-            """package bridge
-import "plume/internal/app/state"
-type badBridge struct {
+type view struct {
 	app *state.App
 }
-""",
-            "业务域生产结构体禁止通过字段 app 持有 state.App / *state.App",
-            "internal/app/desktop/bridge/bad_named_ptr.go:4:",
-            False,
-        ),
-        (
-            "R5k-domain-named-val-state-app",
-            "internal/app/settings/dialog/bad_named_val.go",
-            """package dialog
-import "plume/internal/app/state"
-type badDialog struct {
-	App state.App
+func (v *view) bad() {
+	v.app.CurrentID = "x"
 }
 """,
-            "业务域生产结构体禁止通过字段 App 持有 state.App / *state.App",
-            "internal/app/settings/dialog/bad_named_val.go:4:",
-            False,
-        ),
-        (
-            "R5l-domain-import-alias-embed",
-            "internal/app/sidebar/rail/bad_alias_embed.go",
-            """package rail
-import st "plume/internal/app/state"
-type badRail struct {
-	*st.App
-}
-""",
-            "业务域生产结构体禁止匿名嵌入 state.App / *state.App",
-            "internal/app/sidebar/rail/bad_alias_embed.go:4:",
-            False,
-        ),
-        (
-            "R5m-domain-import-alias-named",
-            "internal/app/chat/transcript/cards/bad_alias_named.go",
-            """package cards
-import st "plume/internal/app/state"
-type badCard struct {
-	host st.App
-}
-""",
-            "业务域生产结构体禁止通过字段 host 持有 state.App / *state.App",
-            "internal/app/chat/transcript/cards/bad_alias_named.go:4:",
-            False,
-        ),
-        (
-            "R5n-domain-local-type-alias",
-            "internal/app/panel/files/bad_type_alias.go",
-            """package files
-import "plume/internal/app/state"
-type aliasApp = state.App
-type badFiles struct {
-	a *aliasApp
-}
-""",
-            "业务域生产结构体禁止通过字段 a 持有 state.App / *state.App",
-            "internal/app/panel/files/bad_type_alias.go:5:",
-            False,
-        ),
-        (
-            "R5o-domain-inline-anon-struct",
-            "internal/app/desktop/overlays/bad_inline_struct.go",
-            """package overlays
-import "plume/internal/app/state"
-func bad(a *state.App) {
-	_ = struct {
-		app *state.App
-	}{app: a}
-}
-""",
-            "业务域生产结构体禁止通过字段 app 持有 state.App / *state.App",
-            "internal/app/desktop/overlays/bad_inline_struct.go:5:",
+            "state.App.CurrentID 只能在 (*App).CommitActiveSession 中写入",
+            "internal/app/chat/composer/bad_view_current_id.go:7:",
             False,
         ),
         # Rule 6: 旧符号拆分单责
@@ -3013,6 +2976,22 @@ func bad(a *state.App) {
 """,
             "state.App.Views 禁止直接取址",
             "internal/app/shell/bad_views_addr.go:4:",
+            False,
+        ),
+        (
+            "R5q14-views-domain-view-app-field",
+            "internal/app/chat/composer/bad_view_views_write.go",
+            """package composer
+import "plume/internal/app/state"
+type view struct {
+	app *state.App
+}
+func (v *view) bad() {
+	v.app.Views["x"] = nil
+}
+""",
+            "state.App.Views 禁止直接按键赋值",
+            "internal/app/chat/composer/bad_view_views_write.go:7:",
             False,
         ),
         # Rule 5 扩展：R5 来源、别名、授权伪造与 ReplaceSessionList 调用点（单责反例）

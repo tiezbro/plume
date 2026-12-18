@@ -159,24 +159,6 @@ var knownUISubstatePtrTypes = map[string]bool{
 	"panel/frame.Controller":    true,
 }
 
-// businessDomainRoots 列出五大垂直业务域根目录；其生产结构体严禁以匿名嵌入或具名字段持有 state.App / *state.App。
-var businessDomainRoots = []string{
-	"internal/app/chat",
-	"internal/app/desktop",
-	"internal/app/panel",
-	"internal/app/settings",
-	"internal/app/sidebar",
-}
-
-func isBusinessDomainPkg(pkgDir string) bool {
-	for _, root := range businessDomainRoots {
-		if pkgDir == root || strings.HasPrefix(pkgDir, root+"/") {
-			return true
-		}
-	}
-	return false
-}
-
 // valKind 描述变量或表达式在线程所有权与调度分析中的语义类别。
 type valKind uint8
 
@@ -1326,8 +1308,6 @@ func (c *checker) checkProdRules(pf *parsedFile) {
 	if pf.pkgDir == "internal/app/state" {
 		c.checkNoBusType(pf)
 	}
-	// Rule 5c: 五大垂直业务域生产结构体严禁持有 state.App / *state.App（覆盖匿名嵌入、具名字段、内联匿名 struct 与别名）
-	c.checkNoBusinessDomainStateAppStructs(pf)
 	// Rule 1: 包级 UI 指针外挂表（含别名/命名 map/嵌套结构体，放行包级函数值内局部 map）+ 全文件顶层宿主指针键 map
 	c.checkUIPtrMaps(pf)
 	// Rule 2 & 3: 互斥锁白名单/配额/包级锁禁令/禁用名 + 独立拦截 sync.Cond 与 sync.NewCond
@@ -1350,34 +1330,6 @@ func (c *checker) checkNoBusType(pf *parsedFile) {
 			}
 		}
 	}
-}
-
-// checkNoBusinessDomainStateAppStructs 禁止五大业务域生产结构体（具名或函数内联匿名）
-// 通过匿名嵌入或具名字段持有 state.App / *state.App（支持 import 别名与包内类型别名）。
-func (c *checker) checkNoBusinessDomainStateAppStructs(pf *parsedFile) {
-	if pf.isTest || !isBusinessDomainPkg(pf.pkgDir) {
-		return
-	}
-	ast.Inspect(pf.file, func(n ast.Node) bool {
-		st, ok := n.(*ast.StructType)
-		if !ok || st.Fields == nil {
-			return true
-		}
-		for _, field := range st.Fields.List {
-			cat, name, _ := c.resolveStateTypeName(pf, field.Type)
-			if cat != "state" || name != "App" {
-				continue
-			}
-			if len(field.Names) == 0 {
-				c.addErr(field.Pos(), pf.rel, "业务域生产结构体禁止匿名嵌入 state.App / *state.App，请改为显式窄子状态与 *state.WindowScope / *state.PaneScope")
-				continue
-			}
-			for _, id := range field.Names {
-				c.addErr(id.Pos(), pf.rel, fmt.Sprintf("业务域生产结构体禁止通过字段 %s 持有 state.App / *state.App，请改为显式窄子状态与 *state.WindowScope / *state.PaneScope", id.Name))
-			}
-		}
-		return true
-	})
 }
 
 // --- Rule 5d: state.App.{CurrentID,Sessions,Views,Draft,History,HistoryIdx} 统一写入门禁与 ReplaceSessionList 调用点校验 ---
