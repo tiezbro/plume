@@ -19,7 +19,7 @@ import (
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
-	"plume/internal/plugin/runtime/capext"
+	"plume/internal/plugin/runtime/capext/scheduled"
 )
 
 type noopScheduledTimer struct{}
@@ -137,9 +137,9 @@ func TestScheduledLaunchCancelRaceDoesNotDeleteStartedSession(t *testing.T) {
 				cancel()
 				return true
 			},
-			SchedulerOptions: capext.ScheduledSchedulerOptions{
+			SchedulerOptions: scheduled.SchedulerOptions{
 				StartupCatchupDelay: time.Hour,
-				AfterFunc:           func(time.Duration, func()) capext.ScheduledTimerStopper { return noopScheduledTimer{} },
+				AfterFunc:           func(time.Duration, func()) scheduled.TimerStopper { return noopScheduledTimer{} },
 				TickCh:              make(chan time.Time),
 			},
 		})
@@ -200,9 +200,9 @@ func TestScheduledLaunchCancelRaceDoesNotDeleteStartedSession(t *testing.T) {
 				startedCalls.Add(1)
 				return true
 			},
-			SchedulerOptions: capext.ScheduledSchedulerOptions{
+			SchedulerOptions: scheduled.SchedulerOptions{
 				StartupCatchupDelay: time.Hour,
-				AfterFunc:           func(time.Duration, func()) capext.ScheduledTimerStopper { return noopScheduledTimer{} },
+				AfterFunc:           func(time.Duration, func()) scheduled.TimerStopper { return noopScheduledTimer{} },
 				TickCh:              make(chan time.Time),
 			},
 		})
@@ -294,9 +294,9 @@ func TestScheduledLaunchCancelRaceDoesNotDeleteStartedSession(t *testing.T) {
 			StartTurn: func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 				return false
 			},
-			SchedulerOptions: capext.ScheduledSchedulerOptions{
+			SchedulerOptions: scheduled.SchedulerOptions{
 				StartupCatchupDelay: time.Hour,
-				AfterFunc:           func(time.Duration, func()) capext.ScheduledTimerStopper { return noopScheduledTimer{} },
+				AfterFunc:           func(time.Duration, func()) scheduled.TimerStopper { return noopScheduledTimer{} },
 				TickCh:              make(chan time.Time),
 			},
 		})
@@ -359,9 +359,9 @@ func TestScheduledLifecycleHotDisableTurnFinishAndNotifications(t *testing.T) {
 		NotifyPageChange: func(payload json.RawMessage) {
 			pageEventJSON.Store(string(payload))
 		},
-		SchedulerOptions: capext.ScheduledSchedulerOptions{
+		SchedulerOptions: scheduled.SchedulerOptions{
 			StartupCatchupDelay: time.Hour,
-			AfterFunc:           func(time.Duration, func()) capext.ScheduledTimerStopper { return noopScheduledTimer{} },
+			AfterFunc:           func(time.Duration, func()) scheduled.TimerStopper { return noopScheduledTimer{} },
 			TickCh:              make(chan time.Time),
 		},
 	})
@@ -471,7 +471,7 @@ func TestScheduledLifecycleHotDisableTurnFinishAndNotifications(t *testing.T) {
 	driver.runSync(t, func() {
 		a.MainWindow().ActivePluginRailPage = ScheduledRailPageKey
 	})
-	sched.OnPluginDisabled(capext.ScheduledPluginID)
+	sched.OnPluginDisabled(scheduled.PluginID)
 	if sched.Enabled() || sched.Scheduler().IsRunning() {
 		t.Fatal("OnPluginDisabled 后调度循环必须停止且 enabled 为 false")
 	}

@@ -14,27 +14,28 @@ import (
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"plume/internal/plugin/runtime/capext/scheduled"
 	"plume/internal/plugin/runtime/capimpl"
 )
 
 func TestParseScheduledDailyTimeAndValidateScheduledTask(t *testing.T) {
 	for _, raw := range []string{"00:00", "09:30", "23:59", " 07:05 "} {
-		h, m, norm, err := ParseScheduledDailyTime(raw)
+		h, m, norm, err := scheduled.ParseDailyTime(raw)
 		if err != nil {
-			t.Fatalf("ParseScheduledDailyTime(%q) 意外失败: %v", raw, err)
+			t.Fatalf("scheduled.ParseDailyTime(%q) 意外失败: %v", raw, err)
 		}
 		if norm != fmt.Sprintf("%02d:%02d", h, m) {
-			t.Fatalf("ParseScheduledDailyTime(%q) normalized=%q 与 %02d:%02d 不一致", raw, norm, h, m)
+			t.Fatalf("scheduled.ParseDailyTime(%q) normalized=%q 与 %02d:%02d 不一致", raw, norm, h, m)
 		}
 	}
 	for _, bad := range []string{"", "9:00", "24:00", "12:60", "-1:00", "ab:cd", "12:30:00", "12-30"} {
-		if _, _, _, err := ParseScheduledDailyTime(bad); !errors.Is(err, ErrScheduledInvalidDailyTime) {
-			t.Fatalf("ParseScheduledDailyTime(%q) 期望 ErrScheduledInvalidDailyTime，实际 %v", bad, err)
+		if _, _, _, err := scheduled.ParseDailyTime(bad); !errors.Is(err, scheduled.ErrInvalidDailyTime) {
+			t.Fatalf("scheduled.ParseDailyTime(%q) 期望 scheduled.ErrInvalidDailyTime，实际 %v", bad, err)
 		}
 	}
 
-	if err := ValidateScheduledTask(nil); !errors.Is(err, ErrScheduledEmptyName) {
-		t.Fatalf("ValidateScheduledTask(nil) 期望 ErrScheduledEmptyName，实际 %v", err)
+	if err := scheduled.ValidateTask(nil); !errors.Is(err, scheduled.ErrEmptyName) {
+		t.Fatalf("scheduled.ValidateTask(nil) 期望 scheduled.ErrEmptyName，实际 %v", err)
 	}
 
 	cases := []struct {
@@ -45,37 +46,37 @@ func TestParseScheduledDailyTimeAndValidateScheduledTask(t *testing.T) {
 		{
 			name: "empty name",
 			task: pluginapi.ScheduledTask{Prompt: "hi", Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "09:00"},
-			want: ErrScheduledEmptyName,
+			want: scheduled.ErrEmptyName,
 		},
 		{
 			name: "empty prompt",
 			task: pluginapi.ScheduledTask{Name: "t", Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "09:00"},
-			want: ErrScheduledEmptyPrompt,
+			want: scheduled.ErrEmptyPrompt,
 		},
 		{
 			name: "invalid kind",
 			task: pluginapi.ScheduledTask{Name: "t", Prompt: "hi", Kind: "weekly"},
-			want: ErrScheduledInvalidKind,
+			want: scheduled.ErrInvalidKind,
 		},
 		{
 			name: "invalid daily time",
 			task: pluginapi.ScheduledTask{Name: "t", Prompt: "hi", Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "25:00"},
-			want: ErrScheduledInvalidDailyTime,
+			want: scheduled.ErrInvalidDailyTime,
 		},
 		{
 			name: "zero interval",
 			task: pluginapi.ScheduledTask{Name: "t", Prompt: "hi", Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 0},
-			want: ErrScheduledInvalidInterval,
+			want: scheduled.ErrInvalidInterval,
 		},
 		{
 			name: "negative interval",
 			task: pluginapi.ScheduledTask{Name: "t", Prompt: "hi", Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: -5},
-			want: ErrScheduledInvalidInterval,
+			want: scheduled.ErrInvalidInterval,
 		},
 	}
 	for _, tc := range cases {
 		task := tc.task
-		if err := ValidateScheduledTask(&task); !errors.Is(err, tc.want) {
+		if err := scheduled.ValidateTask(&task); !errors.Is(err, tc.want) {
 			t.Fatalf("%s: got err=%v, want %v", tc.name, err, tc.want)
 		}
 	}
@@ -89,7 +90,7 @@ func TestParseScheduledDailyTimeAndValidateScheduledTask(t *testing.T) {
 		DailyTime:  " 08:15 ",
 		LastStatus: " done ",
 	}
-	if err := ValidateScheduledTask(&valid); err != nil {
+	if err := scheduled.ValidateTask(&valid); err != nil {
 		t.Fatalf("合法任务校验失败: %v", err)
 	}
 	if valid.ID != "t-1" || valid.Name != "晨间巡检" || valid.Prompt != "检查构建状态" ||
@@ -99,7 +100,7 @@ func TestParseScheduledDailyTimeAndValidateScheduledTask(t *testing.T) {
 
 	weird := valid
 	weird.LastStatus = "weird-status"
-	if err := ValidateScheduledTask(&weird); err != nil || weird.LastStatus != pluginapi.ScheduledTaskStatusIdle {
+	if err := scheduled.ValidateTask(&weird); err != nil || weird.LastStatus != pluginapi.ScheduledTaskStatusIdle {
 		t.Fatalf("非法 LastStatus 应归一化为 idle: err=%v status=%q", err, weird.LastStatus)
 	}
 
@@ -110,7 +111,7 @@ func TestParseScheduledDailyTimeAndValidateScheduledTask(t *testing.T) {
 		Kind:            pluginapi.ScheduledTaskKindInterval,
 		IntervalMinutes: 2880,
 	}
-	if err := ValidateScheduledTask(&longInterval); err != nil {
+	if err := scheduled.ValidateTask(&longInterval); err != nil {
 		t.Fatalf("宿主应接受 IntervalMinutes > 1440 的计划: %v", err)
 	}
 }
@@ -135,9 +136,9 @@ func TestScheduledDailyAndIntervalDisplayExecutionParity(t *testing.T) {
 			}
 
 			host := &stubScheduledHost{busy: map[string]bool{}}
-			sched, err := NewScheduledTaskScheduler(t.TempDir(), host, ScheduledSchedulerOptions{Clock: clock})
+			sched, err := scheduled.NewScheduler(t.TempDir(), host, scheduled.SchedulerOptions{Clock: clock})
 			if err != nil {
-				t.Fatalf("NewScheduledTaskScheduler: %v", err)
+				t.Fatalf("scheduled.NewScheduler: %v", err)
 			}
 
 			// 1. 每日 09:00 任务：触发前、正好到点、跨日后、跨年边界。
@@ -241,11 +242,11 @@ func TestScheduledDailyAndIntervalDisplayExecutionParity(t *testing.T) {
 			// 跨年边界（12/31 23:30 -> 次年 01/01 09:00）。
 			dec31 := time.Date(2026, 12, 31, 23, 30, 0, 0, tz)
 			wantJan1 := time.Date(2027, 1, 1, 9, 0, 0, 0, tz)
-			gotDec, ok := ScheduledNextRunAt(dailyRes.Task, dec31)
+			gotDec, ok := scheduled.NextRunAt(dailyRes.Task, dec31)
 			if !ok || !gotDec.Equal(wantJan1) {
 				t.Fatalf("跨年边界计算异常: got=%v ok=%v want=%v", gotDec, ok, wantJan1)
 			}
-			if _, ok := ScheduledNextRunAt(dailyRes.Task, time.Time{}); ok {
+			if _, ok := scheduled.NextRunAt(dailyRes.Task, time.Time{}); ok {
 				t.Fatal("零值参考时刻应返回 false")
 			}
 
@@ -322,7 +323,7 @@ func TestScheduledDailyAndIntervalDisplayExecutionParity(t *testing.T) {
 func TestScheduledRestartCatchupDisabledBusyAndCapRouteConsistency(t *testing.T) {
 	tz := time.FixedZone("UTC+8", 8*3600)
 	dataDir := t.TempDir()
-	storePath := ScheduledTasksStorePath(dataDir)
+	storePath := scheduled.StorePath(dataDir)
 	if err := os.MkdirAll(filepath.Dir(storePath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -384,9 +385,9 @@ func TestScheduledRestartCatchupDisabledBusyAndCapRouteConsistency(t *testing.T)
 	host := &stubScheduledHost{
 		busy: map[string]bool{"sess-waiting-approval": true},
 	}
-	sched, err := NewScheduledTaskScheduler(dataDir, host, ScheduledSchedulerOptions{Clock: clock})
+	sched, err := scheduled.NewScheduler(dataDir, host, scheduled.SchedulerOptions{Clock: clock})
 	if err != nil {
-		t.Fatalf("重启加载 ScheduledTaskScheduler 失败: %v", err)
+		t.Fatalf("重启加载 scheduled.Scheduler 失败: %v", err)
 	}
 
 	loaded := sched.ListTasks()
@@ -434,7 +435,7 @@ func TestScheduledRestartCatchupDisabledBusyAndCapRouteConsistency(t *testing.T)
 	// 验证 wakeups.schedule 路由各动作返回的 NextRunAt 与 UnseenFailureCount 一致。
 	router := capimpl.New(capimpl.Config{})
 	RegisterAll(router, Deps{ScheduledOps: sched})
-	caller := testWorktreeCollabCaller(ScheduledPluginID)
+	caller := testWorktreeCollabCaller(scheduled.PluginID)
 
 	toggleOn := true
 	rawToggle, err := invokeSess(t, router, caller, pluginapi.CapWakeupsSchedule, pluginapi.WakeupActionSave, "", pluginapi.ScheduledTaskSaveRequest{
@@ -521,9 +522,9 @@ func TestScheduledAnchorResetOnEnableAndPlanEditPreservedOnRenameAndRestart(t *t
 	}
 
 	host := &stubScheduledHost{busy: map[string]bool{}}
-	sched, err := NewScheduledTaskScheduler(dataDir, host, ScheduledSchedulerOptions{Clock: clock})
+	sched, err := scheduled.NewScheduler(dataDir, host, scheduled.SchedulerOptions{Clock: clock})
 	if err != nil {
-		t.Fatalf("NewScheduledTaskScheduler: %v", err)
+		t.Fatalf("scheduled.NewScheduler: %v", err)
 	}
 
 	// 1. 08:00 新建默认停用的每日 09:00 任务，11:00 才启用：展示次日 09:00，11:00:15 绝不偷跑，重启后仍不偷跑。
@@ -573,7 +574,7 @@ func TestScheduledAnchorResetOnEnableAndPlanEditPreservedOnRenameAndRestart(t *t
 	}); err != nil {
 		t.Fatalf("rename task: %v", err)
 	}
-	restarted, err := NewScheduledTaskScheduler(dataDir, host, ScheduledSchedulerOptions{Clock: clock})
+	restarted, err := scheduled.NewScheduler(dataDir, host, scheduled.SchedulerOptions{Clock: clock})
 	if err != nil {
 		t.Fatalf("restart scheduler: %v", err)
 	}

@@ -1,5 +1,5 @@
 // worktree_collab_ops_test.go 覆盖 workspace.worktree 9 动作真实 Git 仓库闭环、
-// ScheduledTaskStore 兼容落盘/回滚、ScheduledTaskScheduler 零休眠单飞调度与 wakeups.schedule 5 动作路由。
+// scheduled.Store 兼容落盘/回滚、scheduled.Scheduler 零休眠单飞调度与 wakeups.schedule 5 动作路由。
 package capext
 
 import (
@@ -21,6 +21,7 @@ import (
 	"plume/internal/core/workspace/gitutil"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/plugin/host/capgate"
+	"plume/internal/plugin/runtime/capext/scheduled"
 	"plume/internal/plugin/runtime/capimpl"
 )
 
@@ -395,7 +396,7 @@ func (h *stubScheduledHost) launchCount() int {
 
 func TestScheduledTaskStoreLegacyCompatAndAtomicRollback(t *testing.T) {
 	dataDir := t.TempDir()
-	path := ScheduledTasksStorePath(dataDir)
+	path := scheduled.StorePath(dataDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -429,9 +430,9 @@ func TestScheduledTaskStoreLegacyCompatAndAtomicRollback(t *testing.T) {
 	}
 
 	now := time.Date(2026, 4, 10, 8, 0, 0, 0, time.Local)
-	store, err := NewScheduledTaskStore(dataDir, func() time.Time { return now })
+	store, err := scheduled.NewStore(dataDir, func() time.Time { return now })
 	if err != nil {
-		t.Fatalf("NewScheduledTaskStore: %v", err)
+		t.Fatalf("scheduled.NewStore: %v", err)
 	}
 	list := store.ListTasks()
 	if len(list) != 1 {
@@ -489,10 +490,10 @@ func TestScheduledTaskSchedulerSingleFlightZeroSleepAndPluginIndependent(t *test
 	host := &stubScheduledHost{busy: map[string]bool{}}
 
 	// 独立宿主调度器：未加载/未冷启动任何插件。
-	sched, err := NewScheduledTaskScheduler(t.TempDir(), host, ScheduledSchedulerOptions{
+	sched, err := scheduled.NewScheduler(t.TempDir(), host, scheduled.SchedulerOptions{
 		Clock:               nowFn,
 		StartupCatchupDelay: 5 * time.Second,
-		AfterFunc: func(_ time.Duration, fn func()) ScheduledTimerStopper {
+		AfterFunc: func(_ time.Duration, fn func()) scheduled.TimerStopper {
 			afterMu.Lock()
 			catchupFn = fn
 			afterMu.Unlock()
@@ -502,7 +503,7 @@ func TestScheduledTaskSchedulerSingleFlightZeroSleepAndPluginIndependent(t *test
 		OnCheckDone: func(n int) { checkDoneCh <- n },
 	})
 	if err != nil {
-		t.Fatalf("NewScheduledTaskScheduler: %v", err)
+		t.Fatalf("scheduled.NewScheduler: %v", err)
 	}
 
 	created, err := sched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
@@ -553,8 +554,8 @@ func TestScheduledTaskSchedulerSingleFlightZeroSleepAndPluginIndependent(t *test
 	if n := <-checkDoneCh; n != 0 {
 		t.Fatalf("busy session should skip trigger, got %d", n)
 	}
-	if _, err := sched.RunNow(context.Background(), taskID); !errors.Is(err, ErrScheduledTaskAlreadyRunning) {
-		t.Fatalf("RunNow on busy session should return ErrScheduledTaskAlreadyRunning, got %v", err)
+	if _, err := sched.RunNow(context.Background(), taskID); !errors.Is(err, scheduled.ErrTaskAlreadyRunning) {
+		t.Fatalf("RunNow on busy session should return scheduled.ErrTaskAlreadyRunning, got %v", err)
 	}
 
 	// 3. 并发 RunNow + CheckDue 同 TaskID 严格单飞互斥（用通道精确同步，零 sleep）。
@@ -580,8 +581,8 @@ func TestScheduledTaskSchedulerSingleFlightZeroSleepAndPluginIndependent(t *test
 		_, firstErr = sched.RunNow(context.Background(), taskID)
 	}()
 	<-entered
-	if _, err := sched.RunNow(context.Background(), taskID); !errors.Is(err, ErrScheduledTaskAlreadyRunning) {
-		t.Fatalf("concurrent RunNow must fail with ErrScheduledTaskAlreadyRunning, got %v", err)
+	if _, err := sched.RunNow(context.Background(), taskID); !errors.Is(err, scheduled.ErrTaskAlreadyRunning) {
+		t.Fatalf("concurrent RunNow must fail with scheduled.ErrTaskAlreadyRunning, got %v", err)
 	}
 	if got := sched.CheckDue(context.Background()); got != 0 {
 		t.Fatalf("concurrent CheckDue must skip in-flight task, got %d", got)
@@ -738,9 +739,9 @@ func TestScheduledTaskSchedulerSingleFlightZeroSleepAndPluginIndependent(t *test
 	// 7. 模拟重启重载磁盘遗留 running 状态：旧进程会话的后续轮次不得误结算，重启后新发起的调度仍可正常单次结算。
 	restartDir := t.TempDir()
 	restartHost := &stubScheduledHost{busy: map[string]bool{}}
-	preRestart, err := NewScheduledTaskScheduler(restartDir, restartHost, ScheduledSchedulerOptions{Clock: nowFn})
+	preRestart, err := scheduled.NewScheduler(restartDir, restartHost, scheduled.SchedulerOptions{Clock: nowFn})
 	if err != nil {
-		t.Fatalf("NewScheduledTaskScheduler preRestart: %v", err)
+		t.Fatalf("scheduled.NewScheduler preRestart: %v", err)
 	}
 	savedRestart, err := preRestart.SaveTask(pluginapi.ScheduledTaskSaveRequest{
 		Task: pluginapi.ScheduledTask{
@@ -758,9 +759,9 @@ func TestScheduledTaskSchedulerSingleFlightZeroSleepAndPluginIndependent(t *test
 	if _, err := preRestart.RunNow(context.Background(), savedRestart.Task.ID); err != nil {
 		t.Fatalf("RunNow preRestart: %v", err)
 	}
-	postRestart, err := NewScheduledTaskScheduler(restartDir, restartHost, ScheduledSchedulerOptions{Clock: nowFn})
+	postRestart, err := scheduled.NewScheduler(restartDir, restartHost, scheduled.SchedulerOptions{Clock: nowFn})
 	if err != nil {
-		t.Fatalf("NewScheduledTaskScheduler postRestart: %v", err)
+		t.Fatalf("scheduled.NewScheduler postRestart: %v", err)
 	}
 	if _, matched, err := postRestart.OnTurnFinished("sess-pre-restart", true, "manual after restart"); err != nil || matched {
 		t.Fatalf("stale running task reloaded from disk must not settle on post-restart turn: matched=%v err=%v", matched, err)
@@ -790,7 +791,7 @@ func TestScheduledTaskSchedulerSingleFlightZeroSleepAndPluginIndependent(t *test
 func TestCapWakeupsScheduleFiveTaskActionsAndLegacySessionWakeupCompat(t *testing.T) {
 	now := time.Date(2026, 4, 10, 10, 0, 0, 0, time.Local)
 	host := &stubScheduledHost{busy: map[string]bool{}}
-	sched, err := NewScheduledTaskScheduler(t.TempDir(), host, ScheduledSchedulerOptions{
+	sched, err := scheduled.NewScheduler(t.TempDir(), host, scheduled.SchedulerOptions{
 		Clock: func() time.Time { return now },
 	})
 	if err != nil {
@@ -800,7 +801,7 @@ func TestCapWakeupsScheduleFiveTaskActionsAndLegacySessionWakeupCompat(t *testin
 	// 1. 即使 SessionOps 为 nil，5 个持久化任务动作仍正常工作。
 	routerTasksOnly := capimpl.New(capimpl.Config{})
 	RegisterAll(routerTasksOnly, Deps{ScheduledOps: sched})
-	caller := testWorktreeCollabCaller(ScheduledPluginID)
+	caller := testWorktreeCollabCaller(scheduled.PluginID)
 
 	// save (create)
 	raw, err := invokeSess(t, routerTasksOnly, caller, pluginapi.CapWakeupsSchedule, pluginapi.WakeupActionSave, "", pluginapi.ScheduledTaskSaveRequest{
@@ -933,7 +934,7 @@ func TestScheduledTaskCheckDueTOCTOUAndEditPreservesProjectID(t *testing.T) {
 
 	dataDir := t.TempDir()
 	host := &stubScheduledHost{busy: map[string]bool{}}
-	sched, err := NewScheduledTaskScheduler(dataDir, host, ScheduledSchedulerOptions{Clock: nowFn})
+	sched, err := scheduled.NewScheduler(dataDir, host, scheduled.SchedulerOptions{Clock: nowFn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -958,7 +959,7 @@ func TestScheduledTaskCheckDueTOCTOUAndEditPreservesProjectID(t *testing.T) {
 		t.Fatalf("editing task with unchanged CWD must preserve ProjectID, got %+v err=%v", editedSameCWD.Task, err)
 	}
 	// 重载磁盘确认 ProjectID 已真实持久化。
-	reloaded, err := NewScheduledTaskStore(dataDir, nowFn)
+	reloaded, err := scheduled.NewStore(dataDir, nowFn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1174,7 +1175,7 @@ func TestWorktreeMustFixStatusHooksStartupCleanDirtyPayloadAndScheduledEnvSessio
 	captureCalls := 0
 	now := time.Date(2026, 6, 10, 9, 0, 0, 0, time.Local)
 	host := &stubScheduledHost{busy: map[string]bool{}}
-	sched, err := NewScheduledTaskScheduler(t.TempDir(), host, ScheduledSchedulerOptions{
+	sched, err := scheduled.NewScheduler(t.TempDir(), host, scheduled.SchedulerOptions{
 		Clock: func() time.Time { return now },
 		CaptureNewTaskEnv: func() (string, string, string) {
 			captureCalls++
@@ -1193,7 +1194,7 @@ func TestWorktreeMustFixStatusHooksStartupCleanDirtyPayloadAndScheduledEnvSessio
 	}
 	schedRouter := capimpl.New(capimpl.Config{})
 	RegisterAll(schedRouter, Deps{ScheduledOps: sched})
-	schedCaller := testWorktreeCollabCaller(ScheduledPluginID)
+	schedCaller := testWorktreeCollabCaller(scheduled.PluginID)
 
 	created, err := sched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
 		Task: pluginapi.ScheduledTask{

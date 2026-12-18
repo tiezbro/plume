@@ -19,7 +19,7 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/core/workspace/project"
-	"plume/internal/plugin/runtime/capext"
+	"plume/internal/plugin/runtime/capext/scheduled"
 )
 
 func TestScheduledTaskUndoRejectionCleansEmptySessionAndPreservesFastFail(t *testing.T) {
@@ -50,7 +50,7 @@ func TestScheduledTaskUndoRejectionCleansEmptySessionAndPreservesFastFail(t *tes
 			mu.Unlock()
 			return true
 		}
-		if err := h.app.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{}, func(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) bool {
+		if err := h.app.collab.ConfigureScheduled(scheduled.SchedulerOptions{}, func(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) bool {
 			return startTurnOverride(view, text, imgs, isContinue, mdl, files...)
 		}); err != nil {
 			t.Fatalf("ConfigureScheduled: %v", err)
@@ -142,7 +142,7 @@ func TestScheduledTaskUndoRejectionCleansEmptySessionAndPreservesFastFail(t *tes
 		h.app.Prefs.Model = ""
 
 		// 模拟本轮已启动并在 LaunchScheduledTask 返回前极速失败结算，核验预登记保护不被回滚或覆写。
-		if err := h.app.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{}, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+		if err := h.app.collab.ConfigureScheduled(scheduled.SchedulerOptions{}, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 			view.Messages = append(view.Messages, &state.ChatMessage{Mine: false, Failed: "fast upstream error"})
 			h.app.publishTurnFinished(view.Id, "failed")
 			return true

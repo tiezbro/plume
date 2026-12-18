@@ -213,6 +213,36 @@ class TestTwoTierImportRules(unittest.TestCase):
                 errs = ci.check_dependency_edge(src, dst)
                 self.assertTrue(errs, f"期望拒绝越界/逆向/GUI 边 {src} -> {dst}，但被放行")
 
+    def test_capext_scheduled_boundary_and_zero_gui(self):
+        sched = "plume/internal/plugin/runtime/capext/scheduled"
+        self.assertTrue(ci.is_zero_gui_package(sched))
+        self.assertEqual(ci.classify_package(sched), ("B", "plugin/runtime", "capext/scheduled"))
+
+        positive = [
+            ("plume/internal/plugin/runtime/capext", sched),
+            ("plume/internal/app/shell/pluginops/collab", sched),
+            (sched, f"{ci.P}/pluginapi"),
+            (sched, "plume/internal/infra/storage/jsonstore"),
+        ]
+        for src, dst in positive:
+            with self.subTest(positive=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertEqual(errs, [], f"期望放行合法边 {src} -> {dst}，却报错: {errs}")
+
+        negative = [
+            (sched, "plume/internal/plugin/runtime"),
+            (sched, "plume/internal/plugin/runtime/capext"),
+            (sched, "plume/internal/plugin/runtime/capimpl"),
+            (sched, "plume/internal/app/state"),
+            (sched, "plume/internal/app/shell"),
+            (sched, "github.com/egoist/mygo/ui"),
+            ("plume/internal/plugin/builtin/scheduled", sched),
+        ]
+        for src, dst in negative:
+            with self.subTest(negative=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertTrue(errs, f"期望拒绝越界/逆向/GUI 边 {src} -> {dst}，但被放行")
+
     def test_retired_shell_builtin_permanently_forbidden(self):
         # 1. TIER_B_SAME_DOMAIN_DAG["app/shell"] 严禁残留 builtin 节点或边。
         shell_dag = ci.TIER_B_SAME_DOMAIN_DAG["app/shell"]

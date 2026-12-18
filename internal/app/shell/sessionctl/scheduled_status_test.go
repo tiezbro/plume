@@ -25,7 +25,7 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/core/workspace/scratch"
-	"plume/internal/plugin/runtime/capext"
+	"plume/internal/plugin/runtime/capext/scheduled"
 )
 
 type stubPendingWaiters struct {
@@ -355,7 +355,7 @@ func TestMeasureInspectScheduledSessionsPerf(t *testing.T) {
 			curUIDur += time.Since(start)
 		})
 
-		sched, err := capext.NewScheduledTaskScheduler("", nil, capext.ScheduledSchedulerOptions{
+		sched, err := scheduled.NewScheduler("", nil, scheduled.SchedulerOptions{
 			InspectTaskSessions: func(c context.Context, ids []string) map[string]pluginapi.ScheduledTaskSessionStatus {
 				return InspectScheduledSessions(c, a, nil, ids, func(err error) { t.Errorf("store err: %v", err) })
 			},

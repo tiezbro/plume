@@ -28,7 +28,7 @@ import (
 	"plume/internal/infra/locales"
 	scheduleddomain "plume/internal/plugin/builtin/scheduled"
 	pluginruntime "plume/internal/plugin/runtime"
-	"plume/internal/plugin/runtime/capext"
+	"plume/internal/plugin/runtime/capext/scheduled"
 	"plume/internal/ui/tokens/icons"
 )
 
@@ -98,7 +98,7 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	var turnMu sync.Mutex
 	var launchedSID string
 	var launchedPrompt string
-	if err := h.app.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{}, func(view *state.SessionView, text string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+	if err := h.app.collab.ConfigureScheduled(scheduled.SchedulerOptions{}, func(view *state.SessionView, text string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 		turnMu.Lock()
 		launchedSID = view.Id
 		launchedPrompt = text
@@ -405,7 +405,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 			started.Add(1)
 			return true
 		}
-		if err := h.app.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{}, func(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) bool {
+		if err := h.app.collab.ConfigureScheduled(scheduled.SchedulerOptions{}, func(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) bool {
 			return startTurnOverride(view, text, imgs, isContinue, mdl, files...)
 		}); err != nil {
 			t.Fatalf("ConfigureScheduled: %v", err)
@@ -710,7 +710,7 @@ func TestScheduledFollowUpTurnsDoNotOverwriteScheduledResult(t *testing.T) {
 		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
 		h.app.ModelIdx = 0
 		h.app.Prefs.Model = ""
-		if err := h.app.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{}, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
+		if err := h.app.collab.ConfigureScheduled(scheduled.SchedulerOptions{}, func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {
 			return true
 		}); err != nil {
 			t.Fatalf("ConfigureScheduled: %v", err)

@@ -25,6 +25,7 @@ import (
 	scheduledplugin "plume/internal/plugin/builtin/scheduled"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
+	"plume/internal/plugin/runtime/capext/scheduled"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -37,28 +38,30 @@ type ScheduledDeps struct {
 	Runtime          *state.Runtime
 	DataDir          string
 	Sessions         *sessionctl.Controller
+	ReloadSessions   func()
 	PluginRuntime    func() *pluginruntime.Runtime
 	StartTurn        StartTurnFunc
-	SchedulerOptions capext.ScheduledSchedulerOptions
+	SchedulerOptions scheduled.SchedulerOptions
 	OpenRailPage     func(pageID string)
 	NotifyPageChange func(payload json.RawMessage)
 }
 
-// Scheduled 唯一持有定时任务持久化调度器、启用态与运行中会话索引，实现 capext.ScheduledTurnHost（零互斥锁）。
+// Scheduled 唯一持有定时任务持久化调度器、启用态与运行中会话索引，实现 scheduled.TurnHost（零互斥锁）。
 type Scheduled struct {
 	app              *state.App
 	rt               *state.Runtime
 	sessions         *sessionctl.Controller
+	reloadSessions   func()
 	pluginRuntimeFn  func() *pluginruntime.Runtime
 	startTurn        StartTurnFunc
 	openRailPage     func(pageID string)
 	notifyPageChange func(payload json.RawMessage)
-	sched            *capext.ScheduledTaskScheduler
+	sched            *scheduled.Scheduler
 	enabled          atomic.Bool
 	running          sync.Map // sessionID(string) -> bool
 }
 
-var _ capext.ScheduledTurnHost = (*Scheduled)(nil)
+var _ scheduled.TurnHost = (*Scheduled)(nil)
 
 // NewScheduled 构造并按当前偏好启动持久化定时任务调度器；存储读取失败时返回明确错误。
 func NewScheduled(deps ScheduledDeps) (*Scheduled, error) {
@@ -77,7 +80,7 @@ func NewScheduled(deps ScheduledDeps) (*Scheduled, error) {
 	if dataDir == "" && s.rt != nil && s.rt.Data != nil {
 		dataDir = strings.TrimSpace(s.rt.Data.DataDir)
 	}
-	sched, err := capext.NewScheduledTaskScheduler(dataDir, s, opts)
+	sched, err := scheduled.NewScheduler(dataDir, s, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -93,10 +96,15 @@ func newInactiveScheduled(deps ScheduledDeps) *Scheduled {
 	if rt == nil && deps.App != nil {
 		rt = deps.App.RT
 	}
+	reloadSessions := deps.ReloadSessions
+	if reloadSessions == nil && deps.Sessions != nil {
+		reloadSessions = deps.Sessions.ReloadSessions
+	}
 	s := &Scheduled{
 		app:              deps.App,
 		rt:               rt,
 		sessions:         deps.Sessions,
+		reloadSessions:   reloadSessions,
 		pluginRuntimeFn:  deps.PluginRuntime,
 		startTurn:        deps.StartTurn,
 		openRailPage:     deps.OpenRailPage,
@@ -104,14 +112,14 @@ func newInactiveScheduled(deps ScheduledDeps) *Scheduled {
 	}
 	enabled := true
 	if deps.App != nil {
-		enabled = deps.App.Prefs.PluginEnabled(capext.ScheduledPluginID, true)
+		enabled = deps.App.Prefs.PluginEnabled(scheduled.PluginID, true)
 	}
 	s.enabled.Store(enabled)
 	return s
 }
 
 // Scheduler 返回底层持久化单飞调度器实例，供能力绑定与调用方读写任务状态。
-func (s *Scheduled) Scheduler() *capext.ScheduledTaskScheduler {
+func (s *Scheduled) Scheduler() *scheduled.Scheduler {
 	if s == nil {
 		return nil
 	}
@@ -241,7 +249,7 @@ func (s *Scheduled) CaptureNewTaskEnv() (projectID, cwd, agentID string) {
 
 // OnPluginDisabled 在定时任务插件被停用时立即停止后台调度循环并退出独立活动栏页。
 func (s *Scheduled) OnPluginDisabled(pluginID string) {
-	if s != nil && strings.TrimSpace(pluginID) == capext.ScheduledPluginID {
+	if s != nil && strings.TrimSpace(pluginID) == scheduled.PluginID {
 		s.ApplyEnabledState(false)
 	}
 }
@@ -252,7 +260,7 @@ func (s *Scheduled) SyncEnabledState(pluginRT *pluginruntime.Runtime) {
 		return
 	}
 	enabled := s.enabled.Load()
-	if entry, ok := pluginCatalogEntry(pluginRT, capext.ScheduledPluginID); ok {
+	if entry, ok := pluginCatalogEntry(pluginRT, scheduled.PluginID); ok {
 		enabled = entry.Status == "enabled"
 	}
 	s.ApplyEnabledState(enabled)
@@ -375,7 +383,7 @@ func (s *Scheduled) NotifyAndSync(pluginRT *pluginruntime.Runtime, focusTaskID s
 		actionID = "focus"
 		payload = json.RawMessage(fmt.Sprintf(`{"focusTaskId":%q}`, fid))
 	}
-	if entry, ok := pluginCatalogEntry(pluginRT, capext.ScheduledPluginID); ok && entry.Status == "enabled" && (entry.Phase == "ready" || actionID == "focus") {
+	if entry, ok := pluginCatalogEntry(pluginRT, scheduled.PluginID); ok && entry.Status == "enabled" && (entry.Phase == "ready" || actionID == "focus") {
 		args, _ := json.Marshal(map[string]any{
 			"slotId":   "alert",
 			"slotKind": "composer_above",
@@ -387,12 +395,12 @@ func (s *Scheduled) NotifyAndSync(pluginRT *pluginruntime.Runtime, focusTaskID s
 				ctx, cancel := context.WithTimeout(cmp.Or(rt.LifeCtx, context.Background()), 5*time.Second)
 				defer cancel()
 				// 通过静态 slot.invoke(refresh/focus) 同步声明式提醒与聚焦目标，不再借重复 MountUI 刷新（D38）。
-				_, err := pluginRT.InvokeUIRPC(ctx, capext.ScheduledPluginID, "", 0, pluginapi.UIRPCRequest{
+				_, err := pluginRT.InvokeUIRPC(ctx, scheduled.PluginID, "", 0, pluginapi.UIRPCRequest{
 					SurfaceID: scheduledplugin.AlertSlotID,
 					Method:    "slot.invoke",
 					Args:      args,
 				})
-				logCollabErr("scheduled alert sync", capext.ScheduledPluginID, err)
+				logCollabErr("scheduled alert sync", scheduled.PluginID, err)
 			})
 		}
 	}
@@ -401,7 +409,7 @@ func (s *Scheduled) NotifyAndSync(pluginRT *pluginruntime.Runtime, focusTaskID s
 	}
 }
 
-// IsSessionBusy 实现 capext.ScheduledTurnHost：判断目标会话当前是否正在运行或等待审批。
+// IsSessionBusy 实现 scheduled.TurnHost：判断目标会话当前是否正在运行或等待审批。
 func (s *Scheduled) IsSessionBusy(ctx context.Context, sessionID string) bool {
 	if s == nil {
 		return false
@@ -410,12 +418,12 @@ func (s *Scheduled) IsSessionBusy(ctx context.Context, sessionID string) bool {
 	return running || waiting
 }
 
-// LaunchScheduledTask 实现 capext.ScheduledTurnHost：解析绑定引擎与工作区、建会话、预登记运行态并在主线程启动首轮。
+// LaunchScheduledTask 实现 scheduled.TurnHost：解析绑定引擎与工作区、建会话、预登记运行态并在主线程启动首轮。
 // 若发轮已在主线程成功启动，即使并发收到迟到取消信号也绝不回滚误删已启动会话（A010）；
 // 未启动前拒启或取消则回滚新建空会话与引用，并独立暴露清理失败错误。
 func (s *Scheduled) LaunchScheduledTask(ctx context.Context, task pluginapi.ScheduledTask) (string, string, error) {
 	if s == nil || s.app == nil || s.rt == nil || s.rt.Data == nil || s.rt.Data.Store == nil {
-		return "", "", capext.ErrScheduledHostUnavailable
+		return "", "", scheduled.ErrHostUnavailable
 	}
 	store := s.rt.Data.Store
 	ctx = cmp.Or(ctx, context.Background())
@@ -451,7 +459,7 @@ func (s *Scheduled) LaunchScheduledTask(ctx context.Context, task pluginapi.Sche
 		}
 		model, modelErr = state.ResolveScheduledModel(s.app.Models, modelIn)
 	}) {
-		return "", "", cmp.Or(ctx.Err(), capext.ErrScheduledHostUnavailable)
+		return "", "", cmp.Or(ctx.Err(), scheduled.ErrHostUnavailable)
 	}
 	if modelErr != nil && (hasTurnFn || errors.Is(modelErr, state.ErrScheduledBoundEngineMissing)) {
 		return "", "", modelErr
@@ -472,16 +480,14 @@ func (s *Scheduled) LaunchScheduledTask(ctx context.Context, task pluginapi.Sche
 		s.rt.Collab.Causes().SetCause(sum.ID, delivery.TurnCause{
 			By:       delivery.CauseRuntime,
 			SourceID: task.ID,
-			PluginID: capext.ScheduledPluginID,
+			PluginID: scheduled.PluginID,
 		})
 	}
 	rollback := func() error {
 		delErr := store.DeleteOrphan(ctx, sum.ID)
 		s.rt.Dispatch(func() {
-			if s.sessions != nil {
-				s.sessions.ReloadSessions()
-			} else if s.app != nil && s.app.Host.ReloadSessions != nil {
-				s.app.Host.ReloadSessions()
+			if s.reloadSessions != nil {
+				s.reloadSessions()
 			}
 		})
 		if delErr != nil {
@@ -524,7 +530,7 @@ func (s *Scheduled) LaunchScheduledTask(ctx context.Context, task pluginapi.Sche
 		return sum.ID, harnessID, nil
 	}
 	if !called || startErr != nil {
-		primaryErr := cmp.Or(startErr, ctx.Err(), capext.ErrScheduledHostUnavailable)
+		primaryErr := cmp.Or(startErr, ctx.Err(), scheduled.ErrHostUnavailable)
 		if cleanErr := rollback(); cleanErr != nil {
 			return "", "", errors.Join(primaryErr, fmt.Errorf("scheduled rollback cleanup: %w", cleanErr))
 		}
@@ -533,7 +539,7 @@ func (s *Scheduled) LaunchScheduledTask(ctx context.Context, task pluginapi.Sche
 	return sum.ID, harnessID, nil
 }
 
-// OnTasksChanged 实现 capext.ScheduledTurnHost：任务存储变化后异步通知主线程刷新相关信号域。
+// OnTasksChanged 实现 scheduled.TurnHost：任务存储变化后异步通知主线程刷新相关信号域。
 func (s *Scheduled) OnTasksChanged() {
 	if s != nil && s.rt != nil {
 		s.rt.Dispatch(func() {

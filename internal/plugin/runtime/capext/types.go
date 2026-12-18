@@ -29,6 +29,7 @@ import (
 	"plume/internal/core/workspace/resources"
 	"plume/internal/infra/storage/atomicfile"
 	"plume/internal/plugin/runtime/capext/appearancehost"
+	"plume/internal/plugin/runtime/capext/scheduled"
 	"plume/internal/plugin/runtime/capext/sshhost"
 	"plume/internal/plugin/runtime/capimpl"
 	"plume/internal/plugin/runtime/extproviders"
@@ -623,7 +624,7 @@ type Deps struct {
 	RegisterInstanceCleanup func(pluginID string, instanceGen uint64, key string, cleanup func()) bool
 	DataDir                 string
 	WorktreeOps             WorktreeOps
-	ScheduledOps            ScheduledTaskOps
+	ScheduledOps            scheduled.Ops
 	TaskLedger              *delivery.TaskLedger
 	SpawnedReports          *delivery.SpawnedReportTracker
 	CollabSubsessionOps     CollabSubsessionOps

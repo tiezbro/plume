@@ -647,9 +647,10 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
             "noderuntime",
             "procstdio",
         }),
-        "capext": frozenset({"capext/sshhost", "capext/appearancehost", "capimpl", "extproviders"}),
+        "capext": frozenset({"capext/sshhost", "capext/appearancehost", "capext/scheduled", "capimpl", "extproviders"}),
         "capext/sshhost": frozenset(),
         "capext/appearancehost": frozenset({"capimpl"}),
+        "capext/scheduled": frozenset(),
         "mcpbridge": frozenset({"procstdio"}),
     },
     "app/state/*": {

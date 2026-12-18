@@ -28,6 +28,7 @@ import (
 	"plume/internal/plugin/builtin/vcs/worktree"
 	pluginhost "plume/internal/plugin/host"
 	"plume/internal/plugin/runtime/capext"
+	capsched "plume/internal/plugin/runtime/capext/scheduled"
 	"plume/internal/ui/engines/pluginsurface"
 )
 
@@ -775,7 +776,7 @@ func main() {
 		scheduledMainSrc,
 	)
 
-	// 2. 初始化真实 session.Store、真实 capext.ScheduledTaskScheduler（虚拟时钟 + <DataDir>/plugins/plume.scheduled/tasks.json）
+	// 2. 初始化真实 session.Store、真实 scheduled.Scheduler（虚拟时钟 + <DataDir>/plugins/plume.scheduled/tasks.json）
 	//    与真实 SandboxLauncher；将市场包安装根目录与持久化数据目录分离，同时把 <DataDir>/plugins 加入扫描根以覆盖数据目录跳过守卫。
 	dataDir := e2eEvalDir(t.TempDir())
 	marketPluginsDir := filepath.Join(dataDir, "market-plugins")
@@ -789,11 +790,11 @@ func main() {
 
 	clock := newPortabilityVirtualClock(time.Date(2026, 6, 15, 9, 0, 0, 0, time.UTC))
 	schedHost := newPortabilityScheduledHost(store, workDir)
-	sched, err := capext.NewScheduledTaskScheduler(dataDir, schedHost, capext.ScheduledSchedulerOptions{
+	sched, err := capsched.NewScheduler(dataDir, schedHost, capsched.SchedulerOptions{
 		Clock: clock.Now,
 	})
 	e2eMust(t, err, "NewScheduledTaskScheduler")
-	tasksPath := capext.ScheduledTasksStorePath(dataDir)
+	tasksPath := capsched.StorePath(dataDir)
 	wantTasksPath := filepath.Join(dataDir, "plugins", scheduled.PluginID, "tasks.json")
 	if tasksPath != wantTasksPath {
 		t.Fatalf("unexpected tasks store path: got=%q want=%q", tasksPath, wantTasksPath)
@@ -1210,7 +1211,7 @@ func main() {
 	}
 
 	// 从磁盘重载全新 ScheduledTaskStore，证明 <DataDir>/plugins/plume.scheduled/tasks.json 零丢失持久化。
-	reloadedStore, err := capext.NewScheduledTaskStore(dataDir, clock.Now)
+	reloadedStore, err := capsched.NewStore(dataDir, clock.Now)
 	e2eMust(t, err, "reload ScheduledTaskStore from tasks.json")
 	if gotA, okA := reloadedStore.Get(taskAID); !okA || gotA.Name != "内置定时巡检" {
 		t.Fatalf("reloaded tasks.json missing taskA %q: ok=%v got=%+v", taskAID, okA, gotA)

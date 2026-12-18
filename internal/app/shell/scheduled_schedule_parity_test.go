@@ -18,7 +18,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
-	"plume/internal/plugin/runtime/capext"
+	"plume/internal/plugin/runtime/capext/scheduled"
 )
 
 func formatScheduledLocalDisplay(ms int64) string {
@@ -38,10 +38,10 @@ func TestScheduledUnifiedRulesDisplayExecutionAndClosedPageRun(t *testing.T) {
 	var turnMu sync.Mutex
 	var launchedSIDs []string
 	h, pluginRT := setupPlan09Harness(t, func(a *app) error {
-		return a.collab.ConfigureScheduled(capext.ScheduledSchedulerOptions{
+		return a.collab.ConfigureScheduled(scheduled.SchedulerOptions{
 			Clock:               clock,
 			StartupCatchupDelay: -1,
-			AfterFunc:           func(time.Duration, func()) capext.ScheduledTimerStopper { return noopTimerStopper{} },
+			AfterFunc:           func(time.Duration, func()) scheduled.TimerStopper { return noopTimerStopper{} },
 			TickCh:              tickCh,
 			OnCheckDone:         func(n int) { checkDoneCh <- n },
 		}, func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) bool {

@@ -1,5 +1,5 @@
 // worktree_collab_ops.go 注册并实现受管工作树能力（workspace.worktree）全部 9 个动作、
-// 持久化定时唤醒能力（wakeups.schedule）5 个动作路由、调度时间校验以及基于 *wt.Coordinator 的默认适配器。
+// 持久化定时唤醒能力（wakeups.schedule）5 个动作路由以及基于 *wt.Coordinator 的默认适配器。
 package capext
 
 import (
@@ -8,32 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/core/session"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/plugin/host/capgate"
+	"plume/internal/plugin/runtime/capext/scheduled"
 	"plume/internal/plugin/runtime/capimpl"
-)
-
-// ScheduledPluginID、DefaultScheduledTickInterval 与 DefaultScheduledStartupCatchupDelay 定义定时任务目录与默认调度周期。
-const (
-	ScheduledPluginID                   = "plume.scheduled"
-	DefaultScheduledTickInterval        = 15 * time.Second
-	DefaultScheduledStartupCatchupDelay = 5 * time.Second
-)
-
-// ErrScheduledEmptyName 等哨兵错误描述定时任务校验、查找、单飞互斥与宿主不可用失败原因。
-var (
-	ErrScheduledEmptyName          = errors.New("scheduled: task name is required")
-	ErrScheduledEmptyPrompt        = errors.New("scheduled: task prompt is required")
-	ErrScheduledInvalidKind        = errors.New("scheduled: invalid schedule kind")
-	ErrScheduledInvalidDailyTime   = errors.New("scheduled: daily time must be HH:MM (00:00..23:59)")
-	ErrScheduledInvalidInterval    = errors.New("scheduled: interval minutes must be >= 1")
-	ErrScheduledTaskNotFound       = errors.New("scheduled: task not found")
-	ErrScheduledTaskAlreadyRunning = errors.New("scheduled: previous run is still active")
-	ErrScheduledHostUnavailable    = errors.New("scheduled: host unavailable")
 )
 
 // WorktreeOps 抽象宿主侧受管工作树能力（workspace.worktree）的全部 9 个领域操作。
@@ -47,17 +28,6 @@ type WorktreeOps interface {
 	Merge(ctx context.Context, req pluginapi.WorktreeMergeRequest) (pluginapi.WorktreeMergeResponse, error)
 	Remove(ctx context.Context, req pluginapi.WorktreeRemoveRequest) (pluginapi.WorktreeRemoveResponse, error)
 	Clean(ctx context.Context, req pluginapi.WorktreeCleanRequest) (pluginapi.WorktreeCleanResponse, error)
-}
-
-// ScheduledTaskOps 抽象宿主侧持久化定时唤醒任务管理能力（wakeups.schedule 任务作用域）。
-type ScheduledTaskOps interface {
-	ListTasks() []pluginapi.ScheduledTask
-	SaveTask(req pluginapi.ScheduledTaskSaveRequest) (pluginapi.ScheduledTaskSaveResponse, error)
-	RemoveTask(taskID string) error
-	RunNow(ctx context.Context, taskID string) (pluginapi.ScheduledTask, error)
-	CheckDue(ctx context.Context) int
-	UnseenFailures() []pluginapi.ScheduledTask
-	Now() time.Time
 }
 
 // CoordinatorWorktreeHooks 配置基于 *wt.Coordinator 的默认 WorktreeOps 适配器所需的运行态回调。
@@ -218,7 +188,7 @@ func isScheduledTasksListPayload(raw json.RawMessage) bool {
 	return DecodePayload(raw, &probe) == nil && strings.EqualFold(strings.TrimSpace(probe.Scope), pluginapi.WakeupScopeTasks)
 }
 
-func handleScheduledWakeupAction(ctx context.Context, ops ScheduledTaskOps, action string, req capgate.Request) (json.RawMessage, error) {
+func handleScheduledWakeupAction(ctx context.Context, ops scheduled.Ops, action string, req capgate.Request) (json.RawMessage, error) {
 	if err := capgate.ContextError(ctx); err != nil {
 		return nil, err
 	}
@@ -231,11 +201,11 @@ func handleScheduledWakeupAction(ctx context.Context, ops ScheduledTaskOps, acti
 			if !strings.EqualFold(strings.TrimSpace(in.Scope), pluginapi.WakeupScopeTasks) {
 				return pluginapi.ScheduledTaskListResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, `wakeups.schedule tasks list requires scope "tasks"`)
 			}
-			tasks, statuses := nonNilScheduledTasks(ops.ListTasks()), map[string]pluginapi.ScheduledTaskSessionStatus(nil)
+			tasks, statuses := scheduled.NonNilTasks(ops.ListTasks()), map[string]pluginapi.ScheduledTaskSessionStatus(nil)
 			if p, ok := ops.(scheduledSessionStatusProvider); ok {
 				statuses = p.InspectTaskSessions(c, tasks)
 			}
-			unseen := countScheduledUnseenFailures(tasks)
+			unseen := scheduled.CountUnseenFailures(tasks)
 			return pluginapi.ScheduledTaskListResponse{Tasks: tasks, UnseenFailureCount: unseen, ServerNowUnixMs: ops.Now().UnixMilli(), SessionStatuses: statuses}, nil
 		})
 	case pluginapi.WakeupActionSave:
@@ -267,8 +237,8 @@ func handleScheduledWakeupAction(ctx context.Context, ops ScheduledTaskOps, acti
 		})
 	case pluginapi.WakeupActionCheckDue:
 		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, _ pluginapi.ScheduledTaskCheckDueRequest) (pluginapi.ScheduledTaskCheckDueResponse, error) {
-			triggered, tasks := ops.CheckDue(c), nonNilScheduledTasks(ops.ListTasks())
-			return pluginapi.ScheduledTaskCheckDueResponse{Triggered: triggered, Tasks: tasks, UnseenFailureCount: countScheduledUnseenFailures(tasks)}, nil
+			triggered, tasks := ops.CheckDue(c), scheduled.NonNilTasks(ops.ListTasks())
+			return pluginapi.ScheduledTaskCheckDueResponse{Triggered: triggered, Tasks: tasks, UnseenFailureCount: scheduled.CountUnseenFailures(tasks)}, nil
 		})
 	default:
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown wakeups.schedule action %q", action))
@@ -279,15 +249,15 @@ func mapWorktreeCollabErr(ctx context.Context, err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, ErrScheduledEmptyName), errors.Is(err, ErrScheduledEmptyPrompt),
-		errors.Is(err, ErrScheduledInvalidKind), errors.Is(err, ErrScheduledInvalidDailyTime),
-		errors.Is(err, ErrScheduledInvalidInterval):
+	case errors.Is(err, scheduled.ErrEmptyName), errors.Is(err, scheduled.ErrEmptyPrompt),
+		errors.Is(err, scheduled.ErrInvalidKind), errors.Is(err, scheduled.ErrInvalidDailyTime),
+		errors.Is(err, scheduled.ErrInvalidInterval):
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
-	case errors.Is(err, ErrScheduledTaskNotFound), errors.Is(err, wt.ErrWorktreeMissing), errors.Is(err, wt.ErrBaseMissing):
+	case errors.Is(err, scheduled.ErrTaskNotFound), errors.Is(err, wt.ErrWorktreeMissing), errors.Is(err, wt.ErrBaseMissing):
 		return pluginapi.NewError(pluginapi.CodeNotFound, err.Error())
-	case errors.Is(err, ErrScheduledTaskAlreadyRunning), errors.Is(err, wt.ErrSessionRunning), errors.Is(err, wt.ErrMainRepoBusy):
+	case errors.Is(err, scheduled.ErrTaskAlreadyRunning), errors.Is(err, wt.ErrSessionRunning), errors.Is(err, wt.ErrMainRepoBusy):
 		return pluginapi.NewError(pluginapi.CodeBusy, err.Error())
-	case errors.Is(err, ErrScheduledHostUnavailable), errors.Is(err, wt.ErrGitTooOldForMergeTree):
+	case errors.Is(err, scheduled.ErrHostUnavailable), errors.Is(err, wt.ErrGitTooOldForMergeTree):
 		return pluginapi.NewError(pluginapi.CodeUnsupported, err.Error())
 	default:
 		return MapErr(ctx, err)
@@ -551,87 +521,4 @@ func (o *coordinatorWorktreeOps) notifyChanged(ctx context.Context, sessionID st
 	if o.hooks.OnChanged != nil {
 		o.hooks.OnChanged(ctx, sessionID)
 	}
-}
-
-// ParseScheduledDailyTime 严格解析 24 小时制 HH:MM（00:00..23:59），返回时、分与规范化文本。
-func ParseScheduledDailyTime(raw string) (hour, minute int, normalized string, err error) {
-	s := strings.TrimSpace(raw)
-	parsed, parseErr := time.Parse("15:04", s)
-	if parseErr != nil || len(s) != 5 || parsed.Format("15:04") != s {
-		return 0, 0, "", fmt.Errorf("%w: %q", ErrScheduledInvalidDailyTime, raw)
-	}
-	return parsed.Hour(), parsed.Minute(), s, nil
-}
-
-// ValidateScheduledTask 归一化并严格校验持久化定时任务的必填字段与调度参数。
-func ValidateScheduledTask(task *pluginapi.ScheduledTask) error {
-	if task == nil {
-		return ErrScheduledEmptyName
-	}
-	for _, f := range []*string{
-		&task.ID, &task.Name, &task.Prompt, &task.ProjectID, &task.CWD,
-		&task.AgentID, &task.Kind, &task.DailyTime, &task.LastSessionID, &task.LastStatus, &task.LastError,
-	} {
-		*f = strings.TrimSpace(*f)
-	}
-	if task.Name == "" {
-		return ErrScheduledEmptyName
-	}
-	if task.Prompt == "" {
-		return ErrScheduledEmptyPrompt
-	}
-	switch task.Kind {
-	case pluginapi.ScheduledTaskKindDaily:
-		_, _, norm, err := ParseScheduledDailyTime(task.DailyTime)
-		if err != nil {
-			return err
-		}
-		task.DailyTime = norm
-	case pluginapi.ScheduledTaskKindInterval:
-		if task.IntervalMinutes < 1 {
-			return fmt.Errorf("%w: %d", ErrScheduledInvalidInterval, task.IntervalMinutes)
-		}
-	default:
-		return fmt.Errorf("%w: %q", ErrScheduledInvalidKind, task.Kind)
-	}
-	switch task.LastStatus {
-	case pluginapi.ScheduledTaskStatusIdle, pluginapi.ScheduledTaskStatusRunning, pluginapi.ScheduledTaskStatusDone, pluginapi.ScheduledTaskStatusFailed:
-	default:
-		task.LastStatus = pluginapi.ScheduledTaskStatusIdle
-	}
-	return nil
-}
-
-// ScheduledNextRunAt 计算任务在参考时刻 from 之后严格到来的下一次触发时间。
-func ScheduledNextRunAt(task pluginapi.ScheduledTask, from time.Time) (time.Time, bool) {
-	if from.IsZero() {
-		return time.Time{}, false
-	}
-	switch task.Kind {
-	case pluginapi.ScheduledTaskKindDaily:
-		hour, minute, _, err := ParseScheduledDailyTime(task.DailyTime)
-		if err != nil {
-			return time.Time{}, false
-		}
-		cand := time.Date(from.Year(), from.Month(), from.Day(), hour, minute, 0, 0, from.Location())
-		if !cand.After(from) {
-			cand = time.Date(from.Year(), from.Month(), from.Day()+1, hour, minute, 0, 0, from.Location())
-		}
-		return cand, true
-	case pluginapi.ScheduledTaskKindInterval:
-		if task.IntervalMinutes >= 1 {
-			return from.Add(time.Duration(task.IntervalMinutes) * time.Minute), true
-		}
-	}
-	return time.Time{}, false
-}
-
-// ScheduledWasMissedSince 判断启用中的任务在当前时刻 now 是否已到达或错过触发周期。
-func ScheduledWasMissedSince(task pluginapi.ScheduledTask, now time.Time) bool {
-	return scheduledWasMissedWithAnchor(task, 0, now)
-}
-
-// ComputeScheduledNextRunAt 返回启用任务相对当前时刻 now 的下一次计划运行时间。
-func ComputeScheduledNextRunAt(task pluginapi.ScheduledTask, now time.Time) (time.Time, bool) {
-	return computeScheduledNextRunWithAnchor(task, 0, now)
 }
