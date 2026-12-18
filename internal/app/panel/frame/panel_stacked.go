@@ -69,8 +69,8 @@ func (c *Controller) singleStackedPanelHeight(stageH float32) float32 {
 }
 
 func (c *Controller) computeStackedStageSnap(cfg MainStageLayout) stackedStageSnap {
-	_ = c.signals.Watch(kit.DomainPanel)
-	_ = c.signals.Watch(kit.DomainLayout)
+	_ = c.app.Signals.Watch(kit.DomainPanel)
+	_ = c.app.Signals.Watch(kit.DomainLayout)
 	var snap stackedStageSnap
 	if cfg.StageH != nil {
 		snap.stageH = cfg.StageH()
@@ -121,7 +121,7 @@ func (c *Controller) computeStackedStageSnap(cfg MainStageLayout) stackedStageSn
 // BuildMainStageLayout 在主卡片内维护稳定的「对话舞台 + 可选底部堆叠面板」槽位树：
 // 无论横排与上下排切换、面板开合还是窄窗竖向全屏展开/折叠，chatContent 始终留在同一父节点路径下，避免重挂载导致入场动效重播或输入框丢焦。
 func BuildMainStageLayout(a *state.App, h *Host, cfg MainStageLayout, chatContent func()) {
-	c := h.Controller(a)
+	c := h.Ctrl
 	pal := theme.Reader()
 	snapMemo := ui.NewMemo(func() stackedStageSnap {
 		return c.computeStackedStageSnap(cfg)
@@ -132,8 +132,8 @@ func BuildMainStageLayout(a *state.App, h *Host, cfg MainStageLayout, chatConten
 		if snap.stacked {
 			c.panelLastBodyW = 0
 		}
-		if (snap.stacked || snap.chatStageH > 0) && c.chatSplit != nil {
-			c.chatSplit.StageH = snap.chatStageH
+		if snap.stacked || snap.chatStageH > 0 {
+			c.app.ChatSplit.StageH = snap.chatStageH
 		}
 		if !snap.canVertResize {
 			if layout := c.layouts[c.activeScope.SessionID]; layout != nil {
@@ -198,17 +198,12 @@ func BuildMainStageLayout(a *state.App, h *Host, cfg MainStageLayout, chatConten
 				})
 				theme.RepaintOn(chatInner, pal)
 				initSnap := snapMemo.Peek()
-				var prevStageH float32
-				if c.chatSplit != nil {
-					prevStageH = c.chatSplit.StageH
-					if initSnap.stacked || initSnap.chatStageH > 0 {
-						c.chatSplit.StageH = initSnap.chatStageH
-					}
+				prevStageH := c.app.ChatSplit.StageH
+				if initSnap.stacked || initSnap.chatStageH > 0 {
+					c.app.ChatSplit.StageH = initSnap.chatStageH
 				}
 				chatInner.Children(chatContent)
-				if c.chatSplit != nil {
-					c.chatSplit.StageH = prevStageH
-				}
+				c.app.ChatSplit.StageH = prevStageH
 			})
 
 			ui.Show(func() bool { return snapMemo.Get().showPanel }, func() {
@@ -295,7 +290,7 @@ func (c *Controller) buildStackedVertResizer(snapMemo *ui.Memo[stackedStageSnap]
 				st.VertDragDeltaY = 0
 				st.VerticalShare = paneDefaultShare
 				dragLayout = nil
-				c.signals.Notify(kit.DomainLayout)
+				c.app.Signals.Notify(kit.DomainLayout)
 				return
 			}
 			dragLayout = st
@@ -314,7 +309,7 @@ func (c *Controller) buildStackedVertResizer(snapMemo *ui.Memo[stackedStageSnap]
 				maxH := max(paneStackedPanelMin, stageH-paneStackedChatMin-paneStackedGap)
 				nextH := min(maxH, max(paneStackedPanelMin, st.VertDragStartH-st.VertDragDeltaY))
 				st.VerticalShare = min(paneMaxShare, max(paneMinShare, nextH/stageH))
-				c.signals.Notify(kit.DomainLayout)
+				c.app.Signals.Notify(kit.DomainLayout)
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if dragLayout != nil && dragLayout.VertDragActive {

@@ -216,7 +216,7 @@ func (c *Controller) TabTooltipFor(ref statewf.PanelTabRef, m locales.Messages) 
 // panelWidthFor 给出当前窗口和侧栏宽度下面板实际显示的宽度与拖拽上下限；严格按会话独立记忆，
 // 未拖过宽度时按不随侧栏开合变化的窗口基准宽取单屏 40% / 双分屏 30%（上限 420px），仅在触碰当前可用空间上限时钳制。
 func (c *Controller) panelWidthFor(windowWidth, sidebarWidth float32) (width, minWidth, maxWidth float32) {
-	splitActive := c.isSplitStageActive()
+	splitActive := c.app.IsSplitStageActive()
 	sid := c.activeScope.SessionID
 	if windowWidth <= 0 {
 		preferred := c.sessionPanelPreferredWidth(sid, 0, splitActive)
@@ -266,14 +266,14 @@ func (c *Controller) buildPanelResizer(
 		}
 	}
 	liveSideW := func(ww float32) float32 {
-		if !c.sidebarOpen() || (ww > 0 && ww < kit.CompactWindowWidth) {
+		if !c.app.SidebarOpen || (ww > 0 && ww < kit.CompactWindowWidth) {
 			return 0
 		}
 		mw := kit.SidebarMaxWidth
 		if ww > 0 {
 			mw = max(kit.SidebarMinWidth, min(kit.SidebarMaxWidth, ww-kit.ContentMinWidth-kit.CardInset))
 		}
-		return min(max(state.NormalizeSidebarWidth(c.prefs.SidebarWidth), kit.SidebarMinWidth), mw)
+		return min(max(state.NormalizeSidebarWidth(c.app.Prefs.SidebarWidth), kit.SidebarMinWidth), mw)
 	}
 	if widthSig == nil {
 		widthSig = ui.NewSignal(panelW)
@@ -281,22 +281,22 @@ func (c *Controller) buildPanelResizer(
 	resetting := false
 	defW := kit.PanelDefaultWidth
 	if c.activeScope.SessionID != "" {
-		splitActive := c.isSplitStageActive()
+		splitActive := c.app.IsSplitStageActive()
 		defW = min(maxPanelW, max(minPanelW, defaultSessionPanelWidth(winW, splitActive)))
 	}
 	onCommit := func() {
 		c.PersistScope(c.activeScope.SessionID)
-		c.signals.Notify(kit.DomainLayout, kit.DomainPanel)
+		c.app.Signals.Notify(kit.DomainLayout, kit.DomainPanel)
 	}
 	onReset := func() {
 		resetting = true
 		sid := c.activeScope.SessionID
 		c.ensureLayout(sid).Width = 0
 		if sid == "" {
-			c.prefs.PanelWidth = kit.PanelDefaultWidth
+			c.app.Prefs.PanelWidth = kit.PanelDefaultWidth
 		}
 		c.PersistScope(sid)
-		c.signals.Notify(kit.DomainLayout)
+		c.app.Signals.Notify(kit.DomainLayout)
 	}
 	return kit.BuildEdgeResizer(&c.resizer, kit.EdgeResizerSpec{
 		Key:          "panel-resizer",
@@ -311,12 +311,12 @@ func (c *Controller) buildPanelResizer(
 		Active:       activeSig,
 		InvertDelta:  true,
 		DynamicBounds: func() (float32, float32, float32, float32) {
-			_ = c.signals.Watch(kit.DomainLayout)
+			_ = c.app.Signals.Watch(kit.DomainLayout)
 			ww := liveWinW()
 			pw, minW, maxW := c.panelWidthFor(ww, liveSideW(ww))
 			dw := kit.PanelDefaultWidth
 			if c.activeScope.SessionID != "" {
-				splitActive := c.isSplitStageActive()
+				splitActive := c.app.IsSplitStageActive()
 				dw = min(maxW, max(minW, defaultSessionPanelWidth(ww, splitActive)))
 			}
 			return pw, minW, maxW, dw
@@ -330,7 +330,7 @@ func (c *Controller) buildPanelResizer(
 			sid := c.activeScope.SessionID
 			c.ensureLayout(sid).Width = next
 			if sid == "" {
-				c.prefs.PanelWidth = next
+				c.app.Prefs.PanelWidth = next
 			}
 		},
 		OnReset:  onReset,

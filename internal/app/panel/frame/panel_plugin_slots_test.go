@@ -16,6 +16,7 @@ func TestPanelWidthForReservesDualSplitWidthWithoutAffectingSingleScreen(t *test
 		Prefs: state.Preferences{PanelWidth: 500},
 	}
 	h := &Host{}
+	NewController(a, h)
 
 	avail1500 := float32(1500) - kit.RailWidth - kit.CardInset - 248
 

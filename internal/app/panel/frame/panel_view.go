@@ -8,6 +8,10 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	panelfiles "plume/internal/app/panel/files"
+	"plume/internal/app/panel/git"
+	"plume/internal/app/panel/plan"
+	"plume/internal/app/panel/preview"
 	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -55,7 +59,7 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 		return fn != nil && fn()
 	}
 	metricsMemo := ui.NewMemo(func() panelLiveMetrics {
-		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
 		innerW := readF(live.InnerPanelW)
 		pp := readF(live.PanelProgress)
 		mp := readF(live.MaxProgress)
@@ -122,12 +126,12 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 		}
 		shell := ui.Row().Key("panel-shell").Ref(&c.panelHandle).Style(shellAttrs...)
 		shellSize := shell.Size()
-		layoutRev := c.signals.Signal(kit.DomainLayout)
+		layoutRev := c.app.Signals.Signal(kit.DomainLayout)
 		ui.Effect(func() {
 			_ = shellSize.Get()
 			_ = layoutRev.Get()
 			m := metricsMemo.Get()
-			dragging := c.resizer.IsDragging() || c.sidebarResizer.IsDragging()
+			dragging := c.resizer.IsDragging() || c.app.SidebarResizer.IsDragging()
 			if shell.Valid() {
 				if boundsW := shell.Bounds().W; boundsW > 0 && !dragging && !m.maxMoving {
 					if m.fullyMaximized {
@@ -170,7 +174,7 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 				s.Height(s.Fill), s.Background(shellBg),
 				s.Width(func() s.Length { return s.Px(metricsMemo.Get().bodyW) }), s.NoShrink(true),
 			).IgnoreInput(func() bool {
-				_ = c.signals.Watch(kit.DomainPanel)
+				_ = c.app.Signals.Watch(kit.DomainPanel)
 				return !c.IsPanelOpen()
 			}).OnFileDrop(c.handlePanelChromeDrop)
 			theme.RepaintOn(body, pal)
@@ -208,7 +212,7 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 					kind  state.PanelTabKind
 				}
 				readSwitchKey := func() panelTabSwitchKey {
-					_ = c.signals.Watch(kit.DomainPanel)
+					_ = c.app.Signals.Watch(kit.DomainPanel)
 					open := c.IsPanelOpen()
 					tab, ok := c.ActiveTab()
 					if !ok {
@@ -281,16 +285,16 @@ func (c *Controller) sessionPanelPreferredWidth(sid string, windowWidth float32,
 		if layout := c.layouts[""]; layout != nil && layout.Width > 0 {
 			return max(layout.Width, minW)
 		}
-		if c.prefs != nil && c.prefs.PanelWidth > 0 {
-			return max(c.prefs.PanelWidth, minW)
+		if c.app.Prefs.PanelWidth > 0 {
+			return max(c.app.Prefs.PanelWidth, minW)
 		}
 		return kit.PanelDefaultWidth
 	}
 	if layout := c.layouts[sid]; layout != nil && layout.Width > 0 {
 		return max(layout.Width, minW)
 	}
-	if c.prefs != nil && c.prefs.PanelSessions != nil {
-		if saved, ok := c.prefs.PanelSessions[sid]; ok && saved.Width > 0 {
+	if c.app.Prefs.PanelSessions != nil {
+		if saved, ok := c.app.Prefs.PanelSessions[sid]; ok && saved.Width > 0 {
 			return max(saved.Width, minW)
 		}
 	}
@@ -310,15 +314,15 @@ func (c *Controller) startCatalogSignature(sid string) string {
 }
 
 func (c *Controller) buildPanelPane(bodyW, frozenTermW func() float32) {
-	pluginsRev := c.signals.Signal(kit.DomainPlugins)
+	pluginsRev := c.app.Signals.Signal(kit.DomainPlugins)
 	ui.Effect(func() {
 		_ = pluginsRev.Get()
 		// 仅经帧外 UI 队列调度目录对账，严禁在渲染或键函数内同步执行关窗、写信号或落盘副作用。
 		c.scheduleReconcileCatalog()
 	})
 	ui.DynamicOn(func() panelPaneIdentity {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPlugins)
 		panelOpen := c.IsPanelOpen()
 		tab, ok := c.ActiveTab()
 		if !ok {
@@ -330,7 +334,7 @@ func (c *Controller) buildPanelPane(bodyW, frozenTermW func() float32) {
 				open:       true,
 				kind:       state.PanelStart,
 				startSID:   sid,
-				startCWD:   c.sessionCWD(sid),
+				startCWD:   c.app.SessionCWD(sid),
 				catalogSig: c.startCatalogSignature(sid),
 			}
 		}
@@ -345,10 +349,10 @@ func (c *Controller) buildPanelPane(bodyW, frozenTermW func() float32) {
 		case state.PanelStart:
 			sid := c.currentPanelSessionID()
 			id.startSID = sid
-			id.startCWD = c.sessionCWD(sid)
+			id.startCWD = c.app.SessionCWD(sid)
 			id.catalogSig = c.startCatalogSignature(sid)
 		case state.PanelTasks:
-			id.diagSID = c.currentID()
+			id.diagSID = c.app.CurrentID
 		case state.PanelTrace:
 			id.diagSID = c.traceSessionID()
 		default:
@@ -380,33 +384,21 @@ func (c *Controller) buildSinglePanelTabContent(ref statewf.PanelTabRef, bodyW, 
 	case state.PanelStart:
 		c.buildPanelStartPane(ref)
 	case state.PanelFiles:
-		if c.buildFilesPane != nil {
-			c.buildFilesPane(ref)
-		}
+		panelfiles.BuildFilesPane(c.app, c.host.Files, ref)
 	case state.PanelPreview:
-		if c.buildPreviewPane != nil {
-			c.buildPreviewPane(ref)
-		}
+		preview.BuildPreviewPane(c.app, c.host.Preview, ref)
 	case state.PanelGit:
-		if c.buildGitPane != nil {
-			c.buildGitPane(ref)
-		}
+		git.BuildGitPane(c.app, c.host.Git, ref)
 	case state.PanelReview:
-		if c.buildReviewPane != nil {
-			c.buildReviewPane(ref)
-		}
+		preview.BuildReviewPane(c.app, c.host.Preview, ref)
 	case state.PanelPlan:
-		if c.buildPlanPane != nil {
-			c.buildPlanPane(ref)
-		}
+		plan.BuildPlanPane(c.app, c.host.Plan, ref)
 	case state.PanelTasks:
 		c.buildTasksPane()
 	case state.PanelTrace:
 		c.buildTracePane(bodyW)
 	case state.PanelTerminal, "":
-		if c.buildTerminalPaneLive != nil {
-			c.buildTerminalPaneLive(ref, frozenTermW)
-		}
+		terminal.BuildTerminalPaneLive(c.app, c.host.Terminal, ref, frozenTermW)
 	default:
 		c.buildPluginPanelTabContent(ref, bodyW)
 	}
@@ -423,8 +415,8 @@ func (c *Controller) handlePanelChromeDrop(files []string) {
 	}
 	act, ok := c.ActiveTab()
 	if !ok {
-		if c.host.AttachFilePaths != nil && c.activePane != nil {
-			c.host.AttachFilePaths(c.activePane(), files)
+		if c.host.AttachFilePaths != nil {
+			c.host.AttachFilePaths(c.app.ActivePane(), files)
 		}
 		return
 	}
@@ -435,20 +427,18 @@ func (c *Controller) handlePanelChromeDrop(files []string) {
 		}
 		return
 	case state.PanelFiles:
-		if c.handleFilesDropForTab != nil {
-			c.handleFilesDropForTab(act.ID, files)
-		}
+		panelfiles.HandleDropCopyForTab(c.app, c.host.Files, act.ID, files)
 		return
 	case state.PanelTabKind("side-chat"), state.PanelTabKind("subagents"),
 		state.PanelTabKind(stateprefs.CanonicalPanelKindSideChat), state.PanelTabKind(stateprefs.CanonicalPanelKindSubagents):
-		if c.childPaneWithinRect != nil && c.panelHandle.Valid() {
-			if child := c.childPaneWithinRect(c.panelHandle.Bounds()); child != nil && c.host.AttachFilePaths != nil {
+		if c.panelHandle.Valid() {
+			if child := c.app.ChildPaneWithinRect(c.panelHandle.Bounds()); child != nil && c.host.AttachFilePaths != nil {
 				c.host.AttachFilePaths(child, files)
 			}
 		}
 		return
 	}
-	if c.host.AttachFilePaths != nil && c.activePane != nil {
-		c.host.AttachFilePaths(c.activePane(), files)
+	if c.host.AttachFilePaths != nil {
+		c.host.AttachFilePaths(c.app.ActivePane(), files)
 	}
 }

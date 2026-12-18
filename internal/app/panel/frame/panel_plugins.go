@@ -99,26 +99,26 @@ func formatPanelShortcutHint(hint string) string {
 }
 
 func (c *Controller) currentPanelSessionID() string {
-	if c == nil || !c.bound {
+	if c == nil {
 		return ""
 	}
-	if win := c.currentWindow(); win != nil && win.RenderPane != nil {
+	if win := c.app.CurrentWindow(); win != nil && win.RenderPane != nil {
 		return strings.TrimSpace(win.RenderPane.SessionID)
 	}
-	if sid := strings.TrimSpace(c.activeStageSessionID()); sid != "" {
+	if sid := strings.TrimSpace(c.app.ActiveStageSessionID()); sid != "" {
 		return sid
 	}
 	if sid := strings.TrimSpace(c.activeScope.SessionID); sid != "" {
 		return sid
 	}
-	return strings.TrimSpace(c.activeSessionID())
+	return strings.TrimSpace(c.app.ActiveSessionID())
 }
 
 func (c *Controller) panelAvailabilityContextFor(sid string) stateplugins.PanelAvailabilityContext {
 	cleanID := strings.TrimSpace(sid)
 	cwd := ""
-	if c != nil && c.bound {
-		cwd = strings.TrimSpace(c.sessionCWD(cleanID))
+	if c != nil {
+		cwd = strings.TrimSpace(c.app.SessionCWD(cleanID))
 	}
 	return stateplugins.PanelAvailabilityContext{
 		Session: cleanID != "",
@@ -127,11 +127,11 @@ func (c *Controller) panelAvailabilityContextFor(sid string) stateplugins.PanelA
 }
 
 func (c *Controller) isChatWorkspaceWithoutGit(cwd string) bool {
-	if c == nil || !c.bound || cwd == "" || !c.isChatWorkspacePath(cwd) {
+	if c == nil || cwd == "" || !c.app.IsChatWorkspacePath(cwd) {
 		return false
 	}
-	if c.workspace != nil && c.workspace.WorkspaceCache != nil {
-		if entry := c.workspace.WorkspaceCache[cwd]; entry != nil && entry.GitStatus.IsRepo {
+	if c.app.Workspace.WorkspaceCache != nil {
+		if entry := c.app.Workspace.WorkspaceCache[cwd]; entry != nil && entry.GitStatus.IsRepo {
 			return false
 		}
 	}
@@ -230,7 +230,7 @@ func (c *Controller) fallbackPluginPanelIcon(ref statewf.PanelTabRef) *ui.SVG {
 
 func (c *Controller) listedPanelCatalog(m locales.Messages) []panelCatalogEntry {
 	entries := listedPanelCatalog(m)
-	if c == nil || !c.bound || c.host == nil || c.host.PluginPanelSpecs == nil {
+	if c == nil || c.host == nil || c.host.PluginPanelSpecs == nil {
 		return entries
 	}
 	seen := make(map[state.PanelTabKind]struct{}, len(entries))
@@ -270,7 +270,7 @@ func (c *Controller) listedPanelCatalog(m locales.Messages) []panelCatalogEntry 
 }
 
 func (c *Controller) findPluginPanelSpec(kind string, m locales.Messages) (stateplugins.PluginPanelSpec, bool) {
-	if c == nil || !c.bound || c.host == nil || c.host.PluginPanelSpecs == nil || strings.TrimSpace(kind) == "" {
+	if c == nil || c.host == nil || c.host.PluginPanelSpecs == nil || strings.TrimSpace(kind) == "" {
 		return stateplugins.PluginPanelSpec{}, false
 	}
 	for _, spec := range c.host.PluginPanelSpecs(m) {
@@ -283,7 +283,7 @@ func (c *Controller) findPluginPanelSpec(kind string, m locales.Messages) (state
 }
 
 func (c *Controller) hasPluginPanelKind(kind string) bool {
-	if c == nil || !c.bound || strings.TrimSpace(kind) == "" {
+	if c == nil || strings.TrimSpace(kind) == "" {
 		return false
 	}
 	if c.host != nil && c.host.HasPluginPanelKind != nil {
@@ -294,7 +294,7 @@ func (c *Controller) hasPluginPanelKind(kind string) bool {
 }
 
 func (c *Controller) panelTabMeta(ref statewf.PanelTabRef, m locales.Messages) (stateplugins.PanelTabMeta, bool) {
-	if !ref.Valid() || isBuiltinPanelKind(state.PanelTabKind(ref.Kind)) || c == nil || !c.bound || c.host == nil || c.host.PanelTabMeta == nil {
+	if !ref.Valid() || isBuiltinPanelKind(state.PanelTabKind(ref.Kind)) || c == nil || c.host == nil || c.host.PanelTabMeta == nil {
 		return stateplugins.PanelTabMeta{}, false
 	}
 	return c.host.PanelTabMeta(ref.ID, ref.Kind, m)
@@ -369,7 +369,7 @@ func (c *Controller) buildPanelTabIconWithBadge(ref statewf.PanelTabRef, fg s.Co
 }
 
 func (c *Controller) interceptPluginPanelClose(ref statewf.PanelTabRef) bool {
-	if !ref.Valid() || isBuiltinPanelKind(state.PanelTabKind(ref.Kind)) || c == nil || !c.bound || c.host == nil || c.host.InterceptClosePanelTab == nil {
+	if !ref.Valid() || isBuiltinPanelKind(state.PanelTabKind(ref.Kind)) || c == nil || c.host == nil || c.host.InterceptClosePanelTab == nil {
 		return false
 	}
 	tabID := ref.ID
@@ -384,7 +384,7 @@ func (c *Controller) interceptPluginPanelClose(ref statewf.PanelTabRef) bool {
 }
 
 func (c *Controller) buildPluginPanelOverlays() {
-	if c == nil || !c.bound || c.host == nil || c.host.BuildPluginPanelOverlays == nil {
+	if c == nil || c.host == nil || c.host.BuildPluginPanelOverlays == nil {
 		return
 	}
 	type overlayKey struct {
@@ -393,7 +393,7 @@ func (c *Controller) buildPluginPanelOverlays() {
 	}
 	ui.DynamicOn(func() overlayKey {
 		return overlayKey{
-			pluginVer: c.signals.Watch(kit.DomainPlugins),
+			pluginVer: c.app.Signals.Watch(kit.DomainPlugins),
 			locale:    locales.ActiveLocale(),
 		}
 	}, func(k overlayKey) {
@@ -403,14 +403,14 @@ func (c *Controller) buildPluginPanelOverlays() {
 
 // focusActivePaneComposer 将焦点归还当前激活窗格的输入框。
 func (c *Controller) focusActivePaneComposer() {
-	if cp := c.activePane(); cp != nil {
+	if cp := c.app.ActivePane(); cp != nil {
 		if h := cp.EnsureComposer().InputHandle; h.Valid() {
 			h.Focus()
 		}
 		return
 	}
-	if c.composer != nil && c.composer.InputHandle.Valid() {
-		c.composer.InputHandle.Focus()
+	if c.app.Composer.InputHandle.Valid() {
+		c.app.Composer.InputHandle.Focus()
 	}
 }
 
@@ -423,7 +423,7 @@ func (c *Controller) resolvePanelSessionContext(ref statewf.PanelTabRef) (
 	popout, windowID, ownerSessionID, newWebView = c.ResolveWebViewTarget(ref.ID, nil)
 	sessionID = ownerSessionID
 	if !popout {
-		if win := c.currentWindow(); win != nil && win.RenderPane != nil && strings.TrimSpace(win.RenderPane.SessionID) != "" {
+		if win := c.app.CurrentWindow(); win != nil && win.RenderPane != nil && strings.TrimSpace(win.RenderPane.SessionID) != "" {
 			sessionID = strings.TrimSpace(win.RenderPane.SessionID)
 		}
 		if sessionID == "" {
@@ -462,7 +462,7 @@ func (c *Controller) launchPluginPanelKind(kind state.PanelTabKind) {
 
 func (c *Controller) buildPluginPanelTabContent(ref statewf.PanelTabRef, bodyW func() float32) {
 	sessionID, ownerSessionID, popout, windowID, newWebView := c.resolvePanelSessionContext(ref)
-	cwd := c.sessionCWD(sessionID)
+	cwd := c.app.SessionCWD(sessionID)
 
 	host := ui.Column().Key(fmt.Sprintf("panel-plugin-host-%d", ref.ID)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.MinWidth(0),
@@ -490,7 +490,7 @@ func (c *Controller) buildPluginPanelTabContent(ref statewf.PanelTabRef, bodyW f
 			} else if c.panelHandle.Valid() && c.panelHandle.Bounds().W > 0 {
 				panelW = max(float32(0), c.panelHandle.Bounds().W-1)
 			} else {
-				panelW = state.NormalizePanelWidth(c.prefs.PanelWidth)
+				panelW = state.NormalizePanelWidth(c.app.Prefs.PanelWidth)
 			}
 		}
 		if popout {
@@ -529,7 +529,7 @@ func (c *Controller) buildPluginPanelTabContent(ref statewf.PanelTabRef, bodyW f
 			if title := strings.TrimSpace(spec.Title); title != "" {
 				c.updateTabShellMeta(ref.ID, title, nil)
 			}
-			curWin := c.currentWindow()
+			curWin := c.app.CurrentWindow()
 			req := stateplugins.PanelBodyReq{
 				TabID:          ref.ID,
 				TabKey:         ref.Key,

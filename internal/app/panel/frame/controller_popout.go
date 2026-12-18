@@ -212,7 +212,7 @@ func (c *Controller) ReconcileCatalog() bool {
 
 // needsCatalogReconcile 以纯只读方式检测是否存在待清理的停用插件标签或待水合的延迟插件，绝不修改状态或发信号。
 func (c *Controller) needsCatalogReconcile() bool {
-	if c == nil || !c.bound {
+	if c == nil {
 		return false
 	}
 	for _, layout := range c.layouts {
@@ -261,7 +261,7 @@ func (c *Controller) scheduleReconcileCatalog() {
 }
 
 func (c *Controller) reconcileCatalog(notify bool) bool {
-	if c == nil || !c.bound {
+	if c == nil {
 		return false
 	}
 	c.reconcileScheduled = false
@@ -483,7 +483,7 @@ func (c *Controller) rehydrateScopeDeferred(sid string, layout *scopeLayout, m l
 		return false
 	}
 
-	if len(layout.Tabs) > 0 && (wasDeferredOpen || (c.prefs != nil && c.prefs.PanelSessions[sid].Open)) {
+	if len(layout.Tabs) > 0 && (wasDeferredOpen || c.app.Prefs.PanelSessions[sid].Open) {
 		layout.Open = true
 	}
 	for _, ev := range pendingMounts {
@@ -539,8 +539,8 @@ func (c *Controller) ResolveWebViewTarget(
 	}
 	sessionID = c.currentPanelSessionID()
 	rawFactory := fallback
-	if rawFactory == nil && c != nil && c.hostBridge != nil {
-		rawFactory = c.hostBridge.NewWebView
+	if rawFactory == nil && c != nil {
+		rawFactory = c.app.Host.NewWebView
 	}
 	return false, state.MainWindowID, sessionID, wrapWebViewFactory(rawFactory)
 }

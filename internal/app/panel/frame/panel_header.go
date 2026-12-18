@@ -21,7 +21,7 @@ import (
 // buildPanelToggle 画钉在工作区右上角的单颗面板开关，开合时留在原处，图标右侧那格随开合淡入淡出。
 func (c *Controller) buildPanelToggle(top, right float32) {
 	openFn := func() bool {
-		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
 		return c.IsPanelOpen()
 	}
 	labelFn := func() string {
@@ -54,7 +54,7 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 		return fn != nil && fn()
 	}
 	metricsMemo := ui.NewMemo(func() panelTopRowMetrics {
-		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
 		pw := readF(live.PanelW)
 		pp := readF(live.PanelProgress)
 		mp := readF(live.MaxProgress)
@@ -157,7 +157,7 @@ func (c *Controller) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 					}),
 					s.Padding(func() s.Edges { return s.Pad(0, 0, 0, metricsMemo.Get().leftPad) }),
 				).IgnoreInput(func() bool {
-					_ = c.signals.Watch(kit.DomainPanel)
+					_ = c.app.Signals.Watch(kit.DomainPanel)
 					return !c.IsPanelOpen()
 				}).Children(func() {
 					c.buildPanelHeaderControls(mode.compact, false, animatingFn)
@@ -179,13 +179,13 @@ func (c *Controller) buildPanelHeaderControls(compact, inCardHeader bool, maxMov
 func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool, maxMoving func() bool) {
 	pal := theme.Reader()
 	reducedFn := theme.ReducedOf(pal)
-	isReduced := func() bool { return reducedFn() || c.reduceMotion() }
+	isReduced := func() bool { return reducedFn() || c.app.ReduceMotion() }
 	scrollSt := kit.EnsureScroll(&c.tabScroll)
 	animatingMemo := ui.NewMemo(func() bool { return maxMoving != nil && maxMoving() })
 	inlineVer := ui.NewSignal(uint64(0))
 
 	pluginWatchSigMemo := ui.NewMemo(func() uint64 {
-		_, _ = c.signals.Watch(kit.DomainPanel), c.signals.Watch(kit.DomainPlugins)
+		_, _ = c.app.Signals.Watch(kit.DomainPanel), c.app.Signals.Watch(kit.DomainPlugins)
 		h := uint64(14695981039346656037)
 		if layout := c.layouts[c.activeScope.SessionID]; layout != nil {
 			for _, ref := range layout.Tabs {
@@ -243,7 +243,7 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 		locale                         string
 	}
 	slotsMemo := ui.NewMemoFunc(func() []panelHeaderSlot {
-		_, _, _ = c.signals.Watch(kit.DomainPanel), c.signals.Watch(kit.DomainPlugins), inlineVer.Get()
+		_, _, _ = c.app.Signals.Watch(kit.DomainPanel), c.app.Signals.Watch(kit.DomainPlugins), inlineVer.Get()
 		layout := c.layouts[c.activeScope.SessionID]
 		if layout == nil || len(layout.Tabs) == 0 {
 			return nil
@@ -273,7 +273,7 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 		return out
 	}, func(x, y []panelHeaderSlot) bool { return slices.Equal(x, y) })
 	activeKeyMemo := ui.NewMemo(func() panelHeaderSlotKey {
-		_, _, _ = c.signals.Watch(kit.DomainPanel), c.signals.Watch(kit.DomainPlugins), inlineVer.Get()
+		_, _, _ = c.app.Signals.Watch(kit.DomainPanel), c.app.Signals.Watch(kit.DomainPlugins), inlineVer.Get()
 		act, ok := c.ActiveTab()
 		if !ok {
 			return panelHeaderSlotKey{}
@@ -297,8 +297,8 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 	firstReveal := true
 	ui.Watch(func() revealTrigger {
 		return revealTrigger{
-			panelVer:  c.signals.Watch(kit.DomainPanel),
-			pluginVer: c.signals.Watch(kit.DomainPlugins),
+			panelVer:  c.app.Signals.Watch(kit.DomainPanel),
+			pluginVer: c.app.Signals.Watch(kit.DomainPlugins),
 			inlineVer: inlineVer.Get(),
 			activeKey: activeKeyMemo.Get(),
 			animating: animatingMemo.Get(),
@@ -378,17 +378,17 @@ func (c *Controller) buildPanelHeaderControlsLive(compactFn func() bool, _ bool,
 	ui.Spacer().Style(s.MinWidth(4), s.Height(s.Fill)).DragWindow()
 
 	showPopout := ui.NewMemo(func() bool {
-		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
 		active, ok := c.ActiveTab()
 		return ok && active.Kind != string(state.PanelStart)
 	})
 	showFullScreen := ui.NewMemo(func() bool {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainLayout)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainLayout)
 		return (compactFn == nil || !compactFn()) || c.header.Maximized
 	})
 	maximizedMemo := ui.NewMemo(func() bool {
-		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
 		return c.header.Maximized
 	})
 	ui.Show(func() bool { return showPopout.Get() || showFullScreen.Get() }, func() {

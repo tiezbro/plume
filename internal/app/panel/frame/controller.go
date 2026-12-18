@@ -19,8 +19,6 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
-	"plume/internal/core/session"
-	"plume/internal/core/workspace/project"
 )
 
 const (
@@ -117,70 +115,10 @@ type tabShellMeta struct {
 	MountSeq    uint64
 }
 
-type startSectionsCollector func(
-	*state.StartPaneState,
-	*startpane.HarvestCache,
-	string,
-	string,
-	state.StartPanePluginSnapshot,
-	startpane.CollectCallbacks,
-) []startpane.SectionSnapshot
-
-// Controller 是右侧多标签面板容器的唯一运行态编排器（主线程独占，零锁，不持有 *state.App）。
+// Controller 是右侧多标签面板容器的唯一运行态编排器（主线程独占，零锁）。
 type Controller struct {
-	bound          bool
-	rt             *state.Runtime
-	signals        *kit.UISignals
-	prefs          *state.Preferences
-	agentRuntime   *state.AgentRuntimeState
-	hostBridge     *state.HostBridgeState
-	settings       *state.SettingsUIState
-	composer       *state.ComposerUIState
-	workspace      *state.WorkspaceUIState
-	sidebarResizer *kit.EdgeResizerState
-	chatSplit      *state.ChatSplitState
-	mainWin        *state.WindowScope
-	host           *Host
-
-	currentID            func() string
-	sidebarOpen          func() bool
-	sessions             func() []session.Summary
-	views                func() map[string]*state.SessionView
-	currentWindow        func() *state.WindowScope
-	activePane           func() *state.ChatPane
-	childPaneWithinRect  func(ui.Rect) *state.ChatPane
-	activeSessionID      func() string
-	activeStageSessionID func() string
-	currentProject       func() *project.Project
-	currentSessionCWD    func() string
-	findSession          func(string) (session.Summary, bool)
-	hasProjectDialog     func() bool
-	isChatWorkspacePath  func(string) bool
-	isSplitStageActive   func() bool
-	pushToast            func(ui.Toast)
-	reduceMotion         func() bool
-	savePreferences      func()
-	sessionCWD           func(string) string
-
-	openFilesPanel            func()
-	buildFilesPane            func(statewf.PanelTabRef)
-	rebindFilesTab            func(tabID int, cwd string, extra []string, force bool)
-	handleFilesDropForTab     func(tabID int, paths []string) bool
-	openGitPanel              func()
-	buildGitPane              func(statewf.PanelTabRef)
-	refreshGitTab             func(tabID int, cwd string, force bool)
-	openFilePreview           func(string)
-	buildPreviewPane          func(statewf.PanelTabRef)
-	buildReviewPane           func(statewf.PanelTabRef)
-	refreshPreviewTab         func(tabID int)
-	openPlanPanel             func(string, string, string, string, string)
-	buildPlanPane             func(statewf.PanelTabRef)
-	startTerminalTab          func(statewf.PanelTabRef, string)
-	focusTerminalTabFn        func(tabID int) bool
-	terminalNeedsCloseConfirm func(tabID int) bool
-	openTerminalRenameDialog  func(tabID int)
-	buildTerminalPaneLive     func(statewf.PanelTabRef, func() float32)
-	collectStartSections      startSectionsCollector
+	app  *state.App
+	host *Host
 
 	activeScope        statewf.PanelOwnerKey
 	layouts            map[string]*scopeLayout
@@ -211,13 +149,10 @@ type Controller struct {
 func NewController(a *state.App, h *Host) *Controller {
 	host := h.orEmpty()
 	ensureLeafHosts(host)
-	initSID := ""
-	if a != nil {
-		initSID = strings.TrimSpace(a.CurrentID)
-	}
 	ctrl := &Controller{
+		app:         a,
 		host:        host,
-		activeScope: statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: initSID},
+		activeScope: statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: strings.TrimSpace(a.CurrentID)},
 		layouts:     map[string]*scopeLayout{},
 		detached:    map[int]*detachedTab{},
 		tabShell:    map[int]*tabShellMeta{},
@@ -228,127 +163,9 @@ func NewController(a *state.App, h *Host) *Controller {
 	if h != nil {
 		h.Ctrl = ctrl
 	}
-	ctrl.bindApp(a)
 	ctrl.registerBuiltinLeaves(a)
 	ctrl.wireLeafHosts(a)
 	return ctrl
-}
-
-func (c *Controller) bindApp(a *state.App) {
-	if a == nil {
-		c.signals = &kit.UISignals{}
-		c.prefs = &state.Preferences{}
-		c.agentRuntime = &state.AgentRuntimeState{}
-		c.hostBridge = &state.HostBridgeState{}
-		c.settings = &state.SettingsUIState{}
-		c.composer = &state.ComposerUIState{}
-		c.workspace = &state.WorkspaceUIState{}
-		c.sidebarResizer = &kit.EdgeResizerState{}
-		c.chatSplit = &state.ChatSplitState{}
-		c.currentID = func() string { return "" }
-		c.sidebarOpen = func() bool { return false }
-		c.sessions = func() []session.Summary { return nil }
-		c.views = func() map[string]*state.SessionView { return nil }
-		c.currentWindow = func() *state.WindowScope { return nil }
-		c.activePane = func() *state.ChatPane { return nil }
-		c.activeSessionID = func() string { return "" }
-		c.activeStageSessionID = func() string { return "" }
-		c.currentProject = func() *project.Project { return nil }
-		c.currentSessionCWD = func() string { return "" }
-		c.findSession = func(string) (session.Summary, bool) { return session.Summary{}, false }
-		c.hasProjectDialog = func() bool { return false }
-		c.isChatWorkspacePath = func(string) bool { return false }
-		c.isSplitStageActive = func() bool { return false }
-		c.pushToast = func(ui.Toast) {}
-		c.reduceMotion = func() bool { return false }
-		c.savePreferences = func() {}
-		c.sessionCWD = func(string) string { return "" }
-		return
-	}
-
-	c.bound = true
-	c.rt = a.RT
-	c.signals = &a.Signals
-	c.prefs = &a.Prefs
-	c.agentRuntime = &a.AgentRuntime
-	c.hostBridge = &a.Host
-	c.settings = &a.Settings
-	c.composer = &a.Composer
-	c.workspace = &a.Workspace
-	c.sidebarResizer = &a.SidebarResizer
-	c.chatSplit = &a.ChatSplit
-	c.mainWin = a.MainWindow()
-	c.activeScope = statewf.PanelOwnerKey{
-		WindowID:  state.MainWindowID,
-		SessionID: strings.TrimSpace(a.CurrentID),
-	}
-
-	c.currentID = func() string { return a.CurrentID }
-	c.sidebarOpen = func() bool { return a.SidebarOpen }
-	c.sessions = func() []session.Summary { return a.Sessions }
-	c.views = func() map[string]*state.SessionView { return a.Views }
-	c.currentWindow = a.CurrentWindow
-	c.activePane = a.ActivePane
-	c.childPaneWithinRect = a.ChildPaneWithinRect
-	c.activeSessionID = a.ActiveSessionID
-	c.activeStageSessionID = a.ActiveStageSessionID
-	c.currentProject = a.CurrentProject
-	c.currentSessionCWD = a.CurrentSessionCWD
-	c.findSession = a.FindSession
-	c.hasProjectDialog = a.HasProjectDialog
-	c.isChatWorkspacePath = a.IsChatWorkspacePath
-	c.isSplitStageActive = a.IsSplitStageActive
-	c.pushToast = a.PushToast
-	c.reduceMotion = a.ReduceMotion
-	c.savePreferences = a.SavePreferences
-	c.sessionCWD = a.SessionCWD
-
-	host := c.host
-	c.openFilesPanel = func() { files.OpenFilesPanel(a, host.Files) }
-	c.buildFilesPane = func(ref statewf.PanelTabRef) { files.BuildFilesPane(a, host.Files, ref) }
-	c.rebindFilesTab = func(tabID int, cwd string, extra []string, force bool) {
-		files.RebindTab(a, host.Files, tabID, cwd, extra, force)
-	}
-	c.handleFilesDropForTab = func(tabID int, paths []string) bool {
-		return files.HandleDropCopyForTab(a, host.Files, tabID, paths)
-	}
-	c.openGitPanel = func() { git.OpenGitPanel(a, host.Git) }
-	c.buildGitPane = func(ref statewf.PanelTabRef) { git.BuildGitPane(a, host.Git, ref) }
-	c.refreshGitTab = func(tabID int, cwd string, force bool) {
-		git.RefreshTab(a, host.Git, tabID, cwd, force)
-	}
-	c.openFilePreview = func(path string) { preview.OpenFilePreview(a, host.Preview, path) }
-	c.buildPreviewPane = func(ref statewf.PanelTabRef) { preview.BuildPreviewPane(a, host.Preview, ref) }
-	c.buildReviewPane = func(ref statewf.PanelTabRef) { preview.BuildReviewPane(a, host.Preview, ref) }
-	c.refreshPreviewTab = func(tabID int) { preview.RefreshTabIfChanged(a, host.Preview, tabID) }
-	c.openPlanPanel = func(sid, reqID, title, fp, md string) {
-		plan.OpenPlanPanel(a, host.Plan, sid, reqID, title, fp, md)
-	}
-	c.buildPlanPane = func(ref statewf.PanelTabRef) { plan.BuildPlanPane(a, host.Plan, ref) }
-	c.startTerminalTab = func(ref statewf.PanelTabRef, dir string) {
-		terminal.StartTab(a, host.Terminal, ref, dir)
-	}
-	c.focusTerminalTabFn = func(tabID int) bool {
-		return terminal.FocusTab(a, host.Terminal, tabID)
-	}
-	c.terminalNeedsCloseConfirm = func(tabID int) bool {
-		return terminal.NeedsCloseConfirm(a, host.Terminal, tabID)
-	}
-	c.openTerminalRenameDialog = func(tabID int) {
-		terminal.OpenRenameDialog(a, host.Terminal, tabID)
-	}
-	c.buildTerminalPaneLive = func(ref statewf.PanelTabRef, frozenW func() float32) {
-		terminal.BuildTerminalPaneLive(a, host.Terminal, ref, frozenW)
-	}
-	c.collectStartSections = func(
-		sp *state.StartPaneState,
-		cache *startpane.HarvestCache,
-		sid, cwd string,
-		snap state.StartPanePluginSnapshot,
-		cb startpane.CollectCallbacks,
-	) []startpane.SectionSnapshot {
-		return startpane.CollectAllSections(a, sp, cache, sid, cwd, snap, cb)
-	}
 }
 
 func ensureLeafHosts(h *Host) {

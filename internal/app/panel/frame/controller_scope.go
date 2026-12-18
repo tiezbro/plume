@@ -61,10 +61,10 @@ func (c *Controller) ensureHydratedLayout(scope statewf.PanelOwnerKey) *scopeLay
 		return layout
 	}
 	layout.Hydrated = true
-	if c.prefs == nil || c.prefs.PanelSessions == nil {
+	if c.app.Prefs.PanelSessions == nil {
 		return layout
 	}
-	saved, ok := c.prefs.PanelSessions[sid]
+	saved, ok := c.app.Prefs.PanelSessions[sid]
 	if !ok {
 		return layout
 	}
@@ -285,13 +285,13 @@ func (c *Controller) AdoptDraft(newSessionID string) {
 	}
 
 	hadDraftPref := false
-	if c.prefs != nil && c.prefs.PanelSessions != nil {
-		if savedDraft, ok := c.prefs.PanelSessions[""]; ok {
+	if c.app.Prefs.PanelSessions != nil {
+		if savedDraft, ok := c.app.Prefs.PanelSessions[""]; ok {
 			hadDraftPref = true
-			delete(c.prefs.PanelSessions, "")
+			delete(c.app.Prefs.PanelSessions, "")
 			if c.layouts[newSID] == nil {
-				c.prefs.PanelSessions[newSID] = savedDraft
-				c.savePreferences()
+				c.app.Prefs.PanelSessions[newSID] = savedDraft
+				c.app.SavePreferences()
 				return
 			}
 		}
@@ -326,10 +326,10 @@ func (c *Controller) DeleteSession(sessionID string) {
 		}
 	}
 
-	if c.prefs != nil && c.prefs.PanelSessions != nil {
-		delete(c.prefs.PanelSessions, sid)
+	if c.app.Prefs.PanelSessions != nil {
+		delete(c.app.Prefs.PanelSessions, sid)
 	}
-	c.savePreferences()
+	c.app.SavePreferences()
 
 	if c.activeScope.SessionID == sid {
 		c.CloseAddMenu()
@@ -341,16 +341,16 @@ func (c *Controller) DeleteSession(sessionID string) {
 
 // PersistScope 作为唯一写 Owner 将指定会话的停靠面板布局与叶子快照落盘到 preferences.json。
 func (c *Controller) PersistScope(sessionID string) {
-	if c == nil || c.prefs == nil {
+	if c == nil {
 		return
 	}
 	sid := strings.TrimSpace(sessionID)
 	layout := c.layouts[sid]
 	if layout == nil {
-		if c.prefs.PanelSessions != nil {
-			delete(c.prefs.PanelSessions, sid)
+		if c.app.Prefs.PanelSessions != nil {
+			delete(c.app.Prefs.PanelSessions, sid)
 		}
-		c.savePreferences()
+		c.app.SavePreferences()
 		return
 	}
 
@@ -471,15 +471,15 @@ func (c *Controller) PersistScope(sessionID string) {
 		ActiveKey: activeKey,
 		Tabs:      savedTabs,
 	}
-	if c.prefs.PanelSessions == nil {
-		c.prefs.PanelSessions = map[string]state.SavedPanelState{}
+	if c.app.Prefs.PanelSessions == nil {
+		c.app.Prefs.PanelSessions = map[string]state.SavedPanelState{}
 	}
 	if !saved.Open && len(saved.Tabs) == 0 && saved.Width <= 0 {
-		delete(c.prefs.PanelSessions, sid)
+		delete(c.app.Prefs.PanelSessions, sid)
 	} else {
-		c.prefs.PanelSessions[sid] = saved
+		c.app.Prefs.PanelSessions[sid] = saved
 	}
-	c.savePreferences()
+	c.app.SavePreferences()
 }
 
 // PreserveSplitOpenState 在双分屏形态下稳定右侧单面板的展开态：

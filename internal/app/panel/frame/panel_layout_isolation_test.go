@@ -98,6 +98,7 @@ func TestPanelDefaultWidthInvariantAcrossSidebarToggle(t *testing.T) {
 		CurrentID: "sess-undragged",
 	}
 	h := &Host{}
+	NewController(a, h)
 
 	const winW float32 = 1508
 	wOpenDefault, _, _ := PanelWidthFor(a, h, winW, kit.SidebarDefaultWidth)

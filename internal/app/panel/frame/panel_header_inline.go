@@ -199,8 +199,8 @@ func (c *Controller) buildPanelInlineTabChip(
 		return locales.In("")
 	}
 	readInline := func() (stateplugins.PanelInlineTab, bool) {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPlugins)
 		if inlineVer != nil {
 			_ = inlineVer.Get()
 		}

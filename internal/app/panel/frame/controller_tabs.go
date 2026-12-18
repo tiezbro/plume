@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	stateprefs "plume/internal/app/state/prefs"
@@ -287,13 +288,13 @@ func (c *Controller) Close(tabID int, force bool) bool {
 
 	c.CloseAddMenu()
 	if !force {
-		if ref.Kind == string(state.PanelTerminal) && c.terminalNeedsCloseConfirm != nil && c.terminalNeedsCloseConfirm(tabID) {
-			if c.mainWin != nil {
-				c.mainWin.Confirms.TerminalClose = &state.TerminalCloseConfirmState{
+		if ref.Kind == string(state.PanelTerminal) && terminal.NeedsCloseConfirm(c.app, c.host.Terminal, tabID) {
+			if mainWin := c.app.MainWindow(); mainWin != nil {
+				mainWin.Confirms.TerminalClose = &state.TerminalCloseConfirmState{
 					TabID: tabID,
 					Title: c.TabLabelFor(ref, locales.In(currentLocale())),
 				}
-				c.mainWin.SyncConfirmDialogSignals()
+				mainWin.SyncConfirmDialogSignals()
 			}
 			c.notifyPanelOverlay()
 			return false
@@ -377,20 +378,20 @@ func (c *Controller) syncStageGeometry() {
 }
 
 func (c *Controller) notifyPanelLayout() {
-	if c != nil && c.signals != nil {
-		c.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
+	if c != nil {
+		c.app.Signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
 	}
 }
 
 func (c *Controller) notifyPanelOverlay() {
-	if c != nil && c.signals != nil {
-		c.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+	if c != nil {
+		c.app.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 	}
 }
 
 func (c *Controller) notifyPlugins() {
-	if c != nil && c.signals != nil {
-		c.signals.Notify(kit.DomainPlugins)
+	if c != nil {
+		c.app.Signals.Notify(kit.DomainPlugins)
 	}
 }
 
@@ -418,8 +419,8 @@ func (c *Controller) ensureLayout(sessionID string) *scopeLayout {
 		return layout
 	}
 	var width float32
-	if c.prefs != nil && c.prefs.PanelSessions != nil {
-		width = c.prefs.PanelSessions[sid].Width
+	if c.app.Prefs.PanelSessions != nil {
+		width = c.app.Prefs.PanelSessions[sid].Width
 	}
 	layout := &scopeLayout{
 		Width:         width,

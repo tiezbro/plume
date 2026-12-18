@@ -81,7 +81,7 @@ func (a *panelTestApp) setThemeSource(src mygo.ThemeSource) {
 }
 
 func (h *panelHarness) ctrl() *panelframe.Controller {
-	return h.app.frameHost.Controller(&h.app.App)
+	return h.app.frameHost.Ctrl
 }
 
 func newPanelHarness(t *testing.T) *panelHarness {

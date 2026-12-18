@@ -8,6 +8,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/panel/frame/startpane"
+	"plume/internal/app/panel/git"
+	"plume/internal/app/panel/plan"
+	"plume/internal/app/panel/preview"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	stateprefs "plume/internal/app/state/prefs"
@@ -60,7 +63,7 @@ type startOverlayKey struct {
 
 func (c *Controller) buildStartPaneOverlays() {
 	ui.DynamicOn(func() startOverlayKey {
-		_ = c.signals.Watch(kit.DomainOverlays)
+		_ = c.app.Signals.Watch(kit.DomainOverlays)
 		if !c.startPane.HasOpenMenu() || !c.IsPanelOpen() {
 			return startOverlayKey{}
 		}
@@ -97,7 +100,7 @@ func (c *Controller) prepareStartPaneView(
 	onLaunch func(state.PanelTabKind),
 	m locales.Messages,
 ) (startpane.ViewData, startpane.Host) {
-	cwd := strings.TrimSpace(c.sessionCWD(sid))
+	cwd := strings.TrimSpace(c.app.SessionCWD(sid))
 	var pluginSnap state.StartPanePluginSnapshot
 	if c.host != nil && c.host.CollectStartPanePlugins != nil {
 		pluginSnap = c.host.CollectStartPanePlugins(sid, cwd, m)
@@ -162,18 +165,14 @@ func (c *Controller) prepareStartPaneView(
 			c.host.OpenFilePreview(path)
 			return
 		}
-		if c.openFilePreview != nil {
-			c.openFilePreview(path)
-		}
+		preview.OpenFilePreview(c.app, c.host.Preview, path)
 	}
 	openPlan := func(targetSID, reqID, title, filePath, md string) {
 		if c.host != nil && c.host.OpenPlanPanel != nil {
 			c.host.OpenPlanPanel(targetSID, reqID, title, filePath, md)
 			return
 		}
-		if c.openPlanPanel != nil {
-			c.openPlanPanel(targetSID, reqID, title, filePath, md)
-		}
+		plan.OpenPlanPanel(c.app, c.host.Plan, targetSID, reqID, title, filePath, md)
 	}
 	launchKind := func(kind state.PanelTabKind) {
 		if onLaunch != nil {
@@ -217,26 +216,23 @@ func (c *Controller) prepareStartPaneView(
 		launchKind(state.PanelTabKind(extKey))
 	}
 
-	var sections []startpane.SectionSnapshot
-	if c.collectStartSections != nil {
-		sections = c.collectStartSections(&c.startPane, &c.startHarvest, sid, cwd, pluginSnap, startpane.CollectCallbacks{
-			LaunchKind:          launchKind,
-			OpenTasksPanel:      c.openTasksPanel,
-			OpenGitPanel:        func() { c.openGitPanel() },
-			OpenFilePreview:     openFile,
-			OpenPlanPanel:       openPlan,
-			OpenImagesLightbox:  c.host.OpenImagesLightbox,
-			OpenURL:             c.host.OpenURL,
-			OpenBrowserOmnibox:  c.host.OpenBrowserOmnibox,
-			OpenPullRequest:     c.host.OpenPullRequest,
-			OpenSubagentTask:    c.host.OpenSubagentTask,
-			OpenSideChatSession: c.host.OpenSideChatSession,
-			OpenPreviewArtifact: c.host.OpenPreviewArtifact,
-			OpenSession:         c.host.OpenSession,
-			OpenPluginSlot:      openPluginSlot,
-			CanOpenGitPanel:     cwd != "" && !c.isChatWorkspaceWithoutGit(cwd),
-		})
-	}
+	sections := startpane.CollectAllSections(c.app, &c.startPane, &c.startHarvest, sid, cwd, pluginSnap, startpane.CollectCallbacks{
+		LaunchKind:          launchKind,
+		OpenTasksPanel:      c.openTasksPanel,
+		OpenGitPanel:        func() { git.OpenGitPanel(c.app, c.host.Git) },
+		OpenFilePreview:     openFile,
+		OpenPlanPanel:       openPlan,
+		OpenImagesLightbox:  c.host.OpenImagesLightbox,
+		OpenURL:             c.host.OpenURL,
+		OpenBrowserOmnibox:  c.host.OpenBrowserOmnibox,
+		OpenPullRequest:     c.host.OpenPullRequest,
+		OpenSubagentTask:    c.host.OpenSubagentTask,
+		OpenSideChatSession: c.host.OpenSideChatSession,
+		OpenPreviewArtifact: c.host.OpenPreviewArtifact,
+		OpenSession:         c.host.OpenSession,
+		OpenPluginSlot:      openPluginSlot,
+		CanOpenGitPanel:     cwd != "" && !c.isChatWorkspaceWithoutGit(cwd),
+	})
 
 	data := startpane.ViewData{
 		KeyPrefix:   keyPrefix,
@@ -245,36 +241,36 @@ func (c *Controller) prepareStartPaneView(
 		Quick:       quick,
 		PluginItems: plugins,
 		Sections:    sections,
-		Reduced:     c.reduceMotion(),
+		Reduced:     c.app.ReduceMotion(),
 	}
 	host := startpane.Host{
-		Revision: c.signals.Signal(kit.DomainPanel),
+		Revision: c.app.Signals.Signal(kit.DomainPanel),
 		OnNotify: func() {
-			c.signals.Notify(kit.DomainPanel)
+			c.app.Signals.Notify(kit.DomainPanel)
 			// 延后到同帧 Post 通知浮层域，确保 startpane 内按钮因 active 态重建写回新 Ref 后再挂载 Popover 锚点。
 			if uiCtx := currentUIContext(); uiCtx != nil {
-				uiCtx.Post(func() { c.signals.Notify(kit.DomainOverlays) })
+				uiCtx.Post(func() { c.app.Signals.Notify(kit.DomainOverlays) })
 			} else {
-				c.signals.Notify(kit.DomainOverlays)
+				c.app.Signals.Notify(kit.DomainOverlays)
 			}
 		},
 		IsSectionHidden: func(id startpane.SectionID) bool {
-			return c.prefs.StartPanePrefs().IsSectionHidden(string(id))
+			return c.app.Prefs.StartPanePrefs().IsSectionHidden(string(id))
 		},
 		ToggleSectionHidden: func(id startpane.SectionID) {
-			next := c.prefs.StartPanePrefs().ToggleSectionHidden(string(id))
-			c.prefs.StartPane = &next
-			c.savePreferences()
-			c.signals.Notify(kit.DomainPanel)
+			next := c.app.Prefs.StartPanePrefs().ToggleSectionHidden(string(id))
+			c.app.Prefs.StartPane = &next
+			c.app.SavePreferences()
+			c.app.Signals.Notify(kit.DomainPanel)
 		},
 		ShowAllSections: func() {
-			next := c.prefs.StartPanePrefs().ShowAllSections()
-			c.prefs.StartPane = &next
-			c.savePreferences()
-			c.signals.Notify(kit.DomainPanel)
+			next := c.app.Prefs.StartPanePrefs().ShowAllSections()
+			c.app.Prefs.StartPane = &next
+			c.app.SavePreferences()
+			c.app.Signals.Notify(kit.DomainPanel)
 		},
 		HiddenCount: func() int {
-			return c.prefs.StartPanePrefs().HiddenCount()
+			return c.app.Prefs.StartPanePrefs().HiddenCount()
 		},
 		OpenBrowserOmnibox: func(raw string) {
 			if c.host != nil && c.host.OpenBrowserOmnibox != nil {

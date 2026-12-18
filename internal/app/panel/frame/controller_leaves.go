@@ -112,9 +112,7 @@ func (c *Controller) focusTerminalByID(tabID int) {
 		return
 	}
 	c.pendingTermFocusID = tabID
-	if c.focusTerminalTabFn != nil {
-		c.focusTerminalTabFn(tabID)
-	}
+	terminal.FocusTab(c.app, c.host.Terminal, tabID)
 }
 
 func (c *Controller) persistForTabID(tabID int) {
@@ -562,25 +560,23 @@ func (c *Controller) SyncOpenPanelsWorkspace(force bool) {
 	if c == nil {
 		return
 	}
-	cwd := c.currentSessionCWD()
+	cwd := c.app.CurrentSessionCWD()
 	var extra []string
-	if proj := c.currentProject(); proj != nil {
+	if proj := c.app.CurrentProject(); proj != nil {
 		extra = proj.ExtraFolders()
 	}
 	syncRef := func(ref statewf.PanelTabRef) {
 		switch state.PanelTabKind(ref.Kind) {
 		case state.PanelFiles:
-			if cwd != "" && c.rebindFilesTab != nil {
-				c.rebindFilesTab(ref.ID, cwd, extra, force)
+			if cwd != "" {
+				files.RebindTab(c.app, c.host.Files, ref.ID, cwd, extra, force)
 			}
 		case state.PanelGit:
-			if cwd != "" && c.refreshGitTab != nil {
-				c.refreshGitTab(ref.ID, cwd, force)
+			if cwd != "" {
+				git.RefreshTab(c.app, c.host.Git, ref.ID, cwd, force)
 			}
 		case state.PanelPreview:
-			if c.refreshPreviewTab != nil {
-				c.refreshPreviewTab(ref.ID)
-			}
+			preview.RefreshTabIfChanged(c.app, c.host.Preview, ref.ID)
 		}
 	}
 	activeSID := c.activeScope.SessionID
@@ -613,11 +609,11 @@ func (c *Controller) hasFocusBlocker() bool {
 	if c == nil {
 		return false
 	}
-	if c.settings != nil && c.settings.SettingsOpen {
+	if c.app.Settings.SettingsOpen {
 		return true
 	}
-	if c.mainWin != nil && (c.mainWin.HasAnyPaneModelMenuOpen() || c.mainWin.HasSessionDialog()) {
+	if mainWin := c.app.MainWindow(); mainWin != nil && (mainWin.HasAnyPaneModelMenuOpen() || mainWin.HasSessionDialog()) {
 		return true
 	}
-	return c.hasProjectDialog != nil && c.hasProjectDialog()
+	return c.app.HasProjectDialog()
 }

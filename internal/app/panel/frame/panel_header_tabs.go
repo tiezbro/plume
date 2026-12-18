@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
@@ -281,18 +282,18 @@ func (c *Controller) buildPanelTabChip(
 		return locales.In("")
 	}
 	labelFn := func() string {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPlugins)
 		return c.TabLabelFor(ref, msgsFn())
 	}
 	tooltipFn := func() string {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPlugins)
 		return c.TabTooltipFor(ref, msgsFn())
 	}
 	unreadFn := func() bool {
-		_ = c.signals.Watch(kit.DomainPanel)
-		_ = c.signals.Watch(kit.DomainPlugins)
+		_ = c.app.Signals.Watch(kit.DomainPanel)
+		_ = c.app.Signals.Watch(kit.DomainPlugins)
 		return c.panelTabUnread(ref, msgsFn())
 	}
 	tabID := ref.ID
@@ -378,9 +379,7 @@ func (c *Controller) buildPanelTabChip(
 		if ref.Kind == string(state.PanelTerminal) {
 			sel.ContextMenu(func(menu *ui.Menu) {
 				menu.Item(locales.TerminalRenameAction()).OnClick(func() {
-					if c.openTerminalRenameDialog != nil {
-						c.openTerminalRenameDialog(tabID)
-					}
+					terminal.OpenRenameDialog(c.app, c.host.Terminal, tabID)
 				})
 			})
 		}
