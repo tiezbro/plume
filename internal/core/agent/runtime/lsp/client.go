@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +36,10 @@ type fileDiagState struct {
 // DiagnosticsListener 在语言服务器推送新诊断时被回调（供编辑器侧实时刷新）。
 type DiagnosticsListener func(workspaceRoot string, lang Language, filePath string, diags []Diagnostic)
 
-const sigtermGracePeriod = 300 * time.Millisecond
+const (
+	sigtermGracePeriod = 300 * time.Millisecond
+	lspKillWaitCap     = 2 * time.Second
+)
 
 // Client 表示单个语言服务器子进程及其 JSON-RPC 2.0 会话状态。
 type Client struct {
@@ -52,6 +56,8 @@ type Client struct {
 	cmd        *exec.Cmd
 	proc       *transport.ProcHandle
 	conn       *transport.Conn
+	stdoutR    io.Closer
+	stderrR    io.Closer
 	procCancel context.CancelFunc
 	initCtx    context.Context
 	initCancel context.CancelFunc
@@ -61,7 +67,8 @@ type Client struct {
 	stderrDone chan struct{}
 	doneCh     chan struct{}
 
-	shutdownOnce sync.Once
+	shutdownOnce   sync.Once
+	closePipesOnce sync.Once
 
 	mu         sync.Mutex
 	ready      bool
@@ -139,6 +146,8 @@ func startClient(
 		onExit:          onExit,
 		cmd:             cmd,
 		proc:            proc,
+		stdoutR:         stdout,
+		stderrR:         stderr,
 		procCancel:      procCancel,
 		initCtx:         initCtx,
 		initCancel:      initCancel,
@@ -342,8 +351,37 @@ func (c *Client) PID() int {
 	return 0
 }
 
-// Shutdown 优雅发送 shutdown + exit 并关闭 stdin；若在宽限期内未退出，强杀整个进程组并等待全部协程退出。
+func (c *Client) closeReadPipes() {
+	c.closePipesOnce.Do(func() {
+		// 因为脱离进程组的 setsid 孙进程可能继续持有标准输出/错误写端，所以强杀后必须主动关闭父端读句柄以解除阻塞。
+		if c.stdoutR != nil {
+			_ = c.stdoutR.Close()
+		}
+		if c.stderrR != nil {
+			_ = c.stderrR.Close()
+		}
+	})
+}
+
+func waitDoneBounded(ch <-chan struct{}, ctx context.Context, capDur time.Duration) {
+	timer := time.NewTimer(capDur)
+	defer timer.Stop()
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	select {
+	case <-ch:
+	case <-ctxDone:
+	case <-timer.C:
+	}
+}
+
+// Shutdown 优雅发送 shutdown + exit 并关闭 stdin；若在宽限期内未退出，强杀整个进程组、关闭父端管道并在有限时间内等待收束。
 func (c *Client) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var finalErr error
 	c.shutdownOnce.Do(func() {
 		c.initCancel()
@@ -367,10 +405,22 @@ func (c *Client) Shutdown(ctx context.Context) error {
 			}
 			_ = c.conn.CloseWriter()
 
+			forceKill := func() {
+				if err := c.proc.Kill(c.cmd, true); err != nil && !errors.Is(err, os.ErrProcessDone) {
+					finalErr = err
+				}
+				c.procCancel()
+				c.closeReadPipes()
+				waitDoneBounded(c.waitDone, ctx, lspKillWaitCap)
+			}
+
 			timer := time.NewTimer(grace)
 			select {
 			case <-c.waitDone:
 				timer.Stop()
+			case <-ctx.Done():
+				timer.Stop()
+				forceKill()
 			case <-timer.C:
 				// 先发 SIGTERM 给予短宽限（300ms）让服务器落盘清理，仍未退出再发 SIGKILL 强杀进程组。
 				if err := c.proc.Kill(c.cmd, false); err != nil && !errors.Is(err, os.ErrProcessDone) {
@@ -380,16 +430,15 @@ func (c *Client) Shutdown(ctx context.Context) error {
 				select {
 				case <-c.waitDone:
 					termTimer.Stop()
+				case <-ctx.Done():
+					termTimer.Stop()
+					forceKill()
 				case <-termTimer.C:
-					if err := c.proc.Kill(c.cmd, true); err != nil && !errors.Is(err, os.ErrProcessDone) {
-						finalErr = err
-					}
-					c.procCancel()
-					<-c.waitDone
+					forceKill()
 				}
 			}
 		}
-		<-c.doneCh
+		waitDoneBounded(c.doneCh, ctx, lspKillWaitCap)
 	})
 	return finalErr
 }

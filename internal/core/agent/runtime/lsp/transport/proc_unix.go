@@ -5,6 +5,7 @@ package transport
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -47,7 +48,11 @@ func (h *ProcHandle) Kill(cmd *exec.Cmd, force bool) error {
 		sig = syscall.SIGKILL
 	}
 	err := syscall.Kill(-cmd.Process.Pid, sig)
-	if errors.Is(err, syscall.ESRCH) {
+	if err == nil || errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	// 因为 macOS 对已成僵尸状态的进程组调用 kill(-pgid, sig) 会返回 EPERM，所以回退直发子进程信号确认回收结果。
+	if pErr := cmd.Process.Signal(sig); pErr == nil || errors.Is(pErr, os.ErrProcessDone) || errors.Is(pErr, syscall.ESRCH) {
 		return nil
 	}
 	return err

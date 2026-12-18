@@ -120,7 +120,7 @@ func TestSlowStartupFirstQueryDegradesThenBecomesReady(t *testing.T) {
 		},
 	})
 	defer func() {
-		if err := mgr.CloseAll(); err != nil {
+		if err := mgr.CloseAll(context.Background()); err != nil {
 			t.Fatalf("CloseAll: %v", err)
 		}
 	}()
@@ -208,7 +208,7 @@ func TestIdleTenMinuteEvictionWithFakeClock(t *testing.T) {
 			stoppedCh <- reason
 		},
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 
 	if _, err := mgr.Acquire(context.Background(), ws, LangTypeScript); err != nil {
 		t.Fatalf("Acquire: %v", err)
@@ -259,7 +259,7 @@ func TestLastSessionDetachStopsWorkspaceServers(t *testing.T) {
 			stoppedCh <- reason
 		},
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 
 	mgr.AttachSession("sess-parent", ws1)
 	mgr.AttachSession("sess-sub", ws1)
@@ -323,7 +323,7 @@ func TestShutdownForceKillsUnresponsiveServerGroup(t *testing.T) {
 	}
 
 	start := time.Now()
-	if err := mgr.CloseAll(); err != nil {
+	if err := mgr.CloseAll(context.Background()); err != nil {
 		t.Fatalf("CloseAll failed on hung server: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 4*time.Second {
@@ -375,11 +375,11 @@ func TestConcurrentAcquireAndCloseAllRaceFree(t *testing.T) {
 	if len(mgr.ActiveServers()) != 1 {
 		t.Fatalf("expected single pooled server for workspace+language, got %d", len(mgr.ActiveServers()))
 	}
-	if err := mgr.CloseAll(); err != nil {
+	if err := mgr.CloseAll(context.Background()); err != nil {
 		t.Fatalf("CloseAll: %v", err)
 	}
 	// 幂等二次 CloseAll 不报错也不死锁。
-	if err := mgr.CloseAll(); err != nil {
+	if err := mgr.CloseAll(context.Background()); err != nil {
 		t.Fatalf("second CloseAll: %v", err)
 	}
 }

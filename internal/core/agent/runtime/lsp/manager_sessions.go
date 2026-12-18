@@ -2,6 +2,7 @@
 package lsp
 
 import (
+	"context"
 	"sort"
 	"strings"
 
@@ -49,7 +50,7 @@ func (m *Manager) AttachSession(sessionID, workspaceRoot string) {
 	}
 	m.workspaceSessions[canon][sid] = struct{}{}
 	m.mu.Unlock()
-	m.reportErr(m.shutdownClients(toStop, "last_session_detached"))
+	m.reportErr(m.shutdownClients(context.Background(), toStop, "last_session_detached"))
 }
 
 // DetachSession 解除会话绑定；当对应工作区最后一个绑定会话结束时立即关闭并释放该工作区的全部 LSP 进程。
@@ -61,7 +62,7 @@ func (m *Manager) DetachSession(sessionID string) {
 	m.mu.Lock()
 	toStop := m.detachSessionLocked(sid)
 	m.mu.Unlock()
-	m.reportErr(m.shutdownClients(toStop, "last_session_detached"))
+	m.reportErr(m.shutdownClients(context.Background(), toStop, "last_session_detached"))
 }
 
 // SessionCount 返回当前绑定到指定工作区的活跃会话数。

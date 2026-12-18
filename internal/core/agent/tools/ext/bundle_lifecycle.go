@@ -68,7 +68,7 @@ func (b *Bundle) Close(ctx context.Context) error {
 
 		// 4. 释放 LSP 进程池与空闲巡检协程。
 		if b.LSP != nil {
-			if err := b.LSP.CloseAll(); err != nil {
+			if err := b.LSP.CloseAll(ctx); err != nil {
 				errs = append(errs, fmt.Errorf("close lsp: %w", err))
 			}
 		}

@@ -21,7 +21,7 @@ func TestMissingTypeScriptServerDegradesSearchAndRefusesRename(t *testing.T) {
 		LookPath: func(string, Language, ServerCandidate, []string) (string, bool) { return "", false },
 		EnvFunc:  func() []string { return []string{"PATH="} },
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 
 	// 查询类 references 降级为同语言文件文本搜索，并明确说明可能漏掉别名导入与给出安装指引。
 	refRes := mgr.ExecuteTool(context.Background(), ToolRequest{
@@ -87,7 +87,7 @@ func TestAllNineOperationsAndRenamePreviewVsApply(t *testing.T) {
 			LangTypeScript: mockServerSpec(t, LangTypeScript, ws),
 		},
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 
 	opts := ExecuteOptions{WorkspaceRoot: ws}
 	ctx := context.Background()
@@ -189,7 +189,7 @@ func TestPermissionAlignmentAndPlanReadOnly(t *testing.T) {
 			LangTypeScript: mockServerSpec(t, LangTypeScript, ws),
 		},
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 
 	// 1. 计划模式（EffectiveReadOnly=true）放行只读查询，但坚决拦截 rename。
 	planAuth := &ScopeAuthorizer{
@@ -245,7 +245,7 @@ func TestPostWriteDiagnosticsHookRulesAndLimits(t *testing.T) {
 			LangTypeScript: mockServerSpec(t, LangTypeScript, ws),
 		},
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 
 	// 1. 服务器尚未启动时：零阻塞直接返回空，绝不触发冷启动！
 	idleRes, err := mgr.CollectPostWriteDiagnostics(context.Background(), ws, corePath)
@@ -297,7 +297,7 @@ func TestPostWriteDiagnosticsHookRulesAndLimits(t *testing.T) {
 			LangTypeScript: mockServerSpec(t, LangTypeScript, ws, "MOCK_LSP_SILENT_DIAG=1"),
 		},
 	})
-	defer func() { _ = silentMgr.CloseAll() }()
+	defer func() { _ = silentMgr.CloseAll(context.Background()) }()
 	if _, err := silentMgr.Acquire(context.Background(), ws, LangTypeScript); err != nil {
 		t.Fatalf("Acquire silent: %v", err)
 	}
@@ -345,7 +345,7 @@ func TestEditorBridgeUTF16AndURI(t *testing.T) {
 			LangTypeScript: mockServerSpec(t, LangTypeScript, ws),
 		},
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 	unsub := mgr.SubscribeDiagnostics(func(_ string, _ Language, _ string, diags []Diagnostic) {
 		diagCh <- diags
 	})

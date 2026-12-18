@@ -212,7 +212,7 @@ func TestReadOnlyModeBlocksProjectLocalBinaryExecution(t *testing.T) {
 		EnvFunc:              func() []string { return []string{"PATH="} },
 		StartupTimeout:       200 * time.Millisecond,
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 
 	roAuth := &ScopeAuthorizer{
 		Scope:             workspace.Scope{CWD: ws},
@@ -252,7 +252,7 @@ func TestSweepIdleEvictsStuckInitializingClient(t *testing.T) {
 			stoppedCh <- reason
 		},
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 
 	cli, err := mgr.Acquire(context.Background(), ws, LangTypeScript)
 	if !errors.Is(err, ErrServerStarting) || cli == nil {
@@ -306,7 +306,7 @@ func TestPostWriteDiagnosticsNoStaleErrorsOnTimeoutAndSkipLargeFile(t *testing.T
 			LangTypeScript: mockServerSpec(t, LangTypeScript, ws),
 		},
 	})
-	defer func() { _ = mgr.CloseAll() }()
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
 
 	cli, err := mgr.Acquire(context.Background(), ws, LangTypeScript)
 	if err != nil {
@@ -331,7 +331,7 @@ func TestPostWriteDiagnosticsNoStaleErrorsOnTimeoutAndSkipLargeFile(t *testing.T
 			LangTypeScript: mockServerSpec(t, LangTypeScript, ws, "MOCK_LSP_SILENT_DIAG=1"),
 		},
 	})
-	defer func() { _ = silentMgr.CloseAll() }()
+	defer func() { _ = silentMgr.CloseAll(context.Background()) }()
 	scli, err := silentMgr.Acquire(context.Background(), ws, LangTypeScript)
 	if err != nil {
 		t.Fatalf("Acquire silent: %v", err)
@@ -383,7 +383,7 @@ func TestResolveSymbolPositionCRLFAlignmentAndRenameSingleApproval(t *testing.T)
 		LookPath: func(string, Language, ServerCandidate, []string) (string, bool) { return "", false },
 		EnvFunc:  func() []string { return []string{"PATH="} },
 	})
-	defer func() { _ = missingMgr.CloseAll() }()
+	defer func() { _ = missingMgr.CloseAll(context.Background()) }()
 	missingAuth := &ScopeAuthorizer{
 		Scope:      workspace.Scope{CWD: ws},
 		Permission: approval.PermissionAsk,
@@ -409,7 +409,7 @@ func TestResolveSymbolPositionCRLFAlignmentAndRenameSingleApproval(t *testing.T)
 			LangTypeScript: mockServerSpec(t, LangTypeScript, ws),
 		},
 	})
-	defer func() { _ = readyMgr.CloseAll() }()
+	defer func() { _ = readyMgr.CloseAll(context.Background()) }()
 	writeCounts := map[string]int{}
 	askAuth := &ScopeAuthorizer{
 		Scope:      workspace.Scope{CWD: ws},

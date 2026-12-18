@@ -246,13 +246,16 @@ func (m *Manager) SweepIdle() int {
 		}
 	}
 	m.mu.Unlock()
-	m.reportErr(m.shutdownClients(idleExpired, "idle_timeout"))
-	m.reportErr(m.shutdownClients(stuckExpired, "init_timeout"))
+	m.reportErr(m.shutdownClients(context.Background(), idleExpired, "idle_timeout"))
+	m.reportErr(m.shutdownClients(context.Background(), stuckExpired, "init_timeout"))
 	return len(idleExpired) + len(stuckExpired)
 }
 
-// CloseAll 停止空闲巡检协程并优雅关闭全部 LSP 子进程（超时强杀进程组），确保零协程泄漏。
-func (m *Manager) CloseAll() error {
+// CloseAll 停止空闲巡检协程并在 ctx 预算内关闭全部 LSP 子进程（超时强杀进程组并关闭管道），确保零无限阻塞。
+func (m *Manager) CloseAll(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -271,7 +274,7 @@ func (m *Manager) CloseAll() error {
 	clear(m.workspaceSessions)
 	m.mu.Unlock()
 	<-m.doneCh
-	return m.shutdownClients(clients, "manager_closed")
+	return m.shutdownClients(ctx, clients, "manager_closed")
 }
 
 func (m *Manager) evictClient(key poolKey, cli *Client, reason string) {
@@ -280,7 +283,7 @@ func (m *Manager) evictClient(key poolKey, cli *Client, reason string) {
 		delete(m.clients, key)
 	}
 	m.mu.Unlock()
-	m.reportErr(m.shutdownClients([]*Client{cli}, reason))
+	m.reportErr(m.shutdownClients(context.Background(), []*Client{cli}, reason))
 }
 
 func (m *Manager) reportErr(err error) {
@@ -303,9 +306,12 @@ func (m *Manager) removeExitedClient(key poolKey, exited *Client) {
 	}
 }
 
-func (m *Manager) shutdownClients(clients []*Client, reason string) error {
+func (m *Manager) shutdownClients(parentCtx context.Context, clients []*Client, reason string) error {
 	if len(clients) == 0 {
 		return nil
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
 	}
 	var wg sync.WaitGroup
 	var errMu sync.Mutex
@@ -315,7 +321,7 @@ func (m *Manager) shutdownClients(clients []*Client, reason string) error {
 		target := cli
 		go func() {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), m.opts.ShutdownTimeout*2)
+			ctx, cancel := context.WithTimeout(parentCtx, m.opts.ShutdownTimeout*2)
 			err := target.Shutdown(ctx)
 			cancel()
 			if err != nil {

@@ -31,7 +31,7 @@ func TestBundledTypeScriptBareEnvironmentDiagnosticsAndDefinition(t *testing.T) 
 		TypeScriptNodeResolver: func(context.Context) (string, error) { return node, nil },
 	})
 	defer func() {
-		if err := manager.CloseAll(); err != nil {
+		if err := manager.CloseAll(context.Background()); err != nil {
 			t.Error(err)
 		}
 	}()
