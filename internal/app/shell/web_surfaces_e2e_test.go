@@ -626,10 +626,11 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	if err := h.app.actions.OpenURL("split-guide.html", sess2.ID, false); err != nil {
 		t.Fatalf("非活跃分屏会话 sid2 本地 .html routeOpenURL 失败: %v", err)
 	}
-	sid2Tabs := svc.BrowserManager().ListTabs(sess2.ID)
-	if len(sid2Tabs) != 1 || sid2Tabs[0].LocalPath != localHTML2 {
-		t.Fatalf("sid2 本地 .html 标签未按 sid2 CWD 解析，got=%+v wantPath=%s", sid2Tabs, localHTML2)
-	}
+	var sid2Tabs []deskweb.TabInfo
+	h.applyUntil("等待 sid2 本地 .html 标签创建", func() bool {
+		sid2Tabs = svc.BrowserManager().ListTabs(sess2.ID)
+		return len(sid2Tabs) == 1 && sid2Tabs[0].LocalPath == localHTML2
+	})
 	if len(svc.BrowserManager().ListTabs(sid)) != sidTabsBefore {
 		t.Fatalf("非活跃分屏会话 sid2 外链不得写入当前活跃会话 sid 标签页")
 	}
@@ -1185,10 +1186,11 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 	if err := h.app.actions.OpenURL("https://inspect-leak.test/p1", sid, false); err != nil {
 		t.Fatalf("routeOpenURL p1: %v", err)
 	}
-	tabs := svc.BrowserManager().ListTabs(sid)
-	if len(tabs) == 0 {
-		t.Fatal("期望创建 p1 标签页")
-	}
+	var tabs []deskweb.TabInfo
+	h.applyUntil("等待 p1 标签页创建", func() bool {
+		tabs = svc.BrowserManager().ListTabs(sid)
+		return len(tabs) > 0
+	})
 	waitPanel()
 	toggleArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "toggle_inspect", ResourceID: tabs[0].ID, Params: map[string]string{"active": "true"},
@@ -1208,10 +1210,11 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 	if err := h.app.actions.OpenURL("https://inspect-leak.test/p2", sid, false); err != nil {
 		t.Fatalf("routeOpenURL p2: %v", err)
 	}
-	tabs2 := svc.BrowserManager().ListTabs(sid)
-	if len(tabs2) == 0 {
-		t.Fatal("期望创建 p2 标签页")
-	}
+	var tabs2 []deskweb.TabInfo
+	h.applyUntil("等待 p2 标签页创建", func() bool {
+		tabs2 = svc.BrowserManager().ListTabs(sid)
+		return len(tabs2) > 0
+	})
 	waitPanel()
 	toggleArgs2, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "toggle_inspect", ResourceID: tabs2[0].ID, Params: map[string]string{"active": "true"},
