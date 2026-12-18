@@ -263,3 +263,36 @@ func TestPreloadScriptSPARouteHooksAndMacScrollbarGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchRunnerEngineIdentityDistinguishesNamedCustomEngineFromBing(t *testing.T) {
+	svc := NewService(ServiceOptions{DataDir: t.TempDir()})
+	defer svc.Close()
+
+	runner := NewSearchRunner(svc)
+	defer runner.Close()
+
+	if gotID, gotName := runner.EngineID(), runner.EngineName(); gotID != "bing" || gotName != "Bing" {
+		t.Fatalf("default engine = (%q, %q), want (bing, Bing)", gotID, gotName)
+	}
+
+	updated, err := svc.browserSettings.Update(func(ds *BrowserSettings) {
+		ds.CustomSearchEngines = append(ds.CustomSearchEngines, SearchEnginePreset{
+			ID:       "eng-kagi",
+			Name:     "Kagi",
+			Template: "https://kagi.com/search?q=%s",
+		})
+		ds.SearchEngine = "eng-kagi"
+	})
+	if err != nil {
+		t.Fatalf("browserSettings.Update: %v", err)
+	}
+	if updated.SearchEngine != "eng-kagi" {
+		t.Fatalf("expected active search engine eng-kagi, got %q", updated.SearchEngine)
+	}
+	if gotID := runner.EngineID(); gotID != "eng-kagi" {
+		t.Fatalf("runner.EngineID() = %q, want eng-kagi", gotID)
+	}
+	if gotName := runner.EngineName(); gotName != "Kagi" {
+		t.Fatalf("runner.EngineName() = %q, want Kagi (must not fall back to Bing)", gotName)
+	}
+}

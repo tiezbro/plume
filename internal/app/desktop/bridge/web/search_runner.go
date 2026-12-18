@@ -124,12 +124,33 @@ func (r *SearchRunner) Available() bool {
 	return r.resolveFactory() != nil
 }
 
-// EngineName 返回当前内置浏览器配置生效的搜索引擎显示名称（默认 "Bing"）。
+// EngineID 返回当前内置浏览器配置生效的稳定搜索引擎标识（默认 "bing"）。
+func (r *SearchRunner) EngineID() string {
+	if r == nil || r.svc == nil || r.svc.browserSettings == nil {
+		return defaultSearchEngineID
+	}
+	id := strings.TrimSpace(r.svc.browserSettings.Get().SearchEngine)
+	if id == "" {
+		return defaultSearchEngineID
+	}
+	return id
+}
+
+// EngineName 返回当前内置浏览器配置生效的搜索引擎显示名称（优先匹配具名自定义引擎，默认 "Bing"）。
 func (r *SearchRunner) EngineName() string {
 	if r == nil || r.svc == nil || r.svc.browserSettings == nil {
 		return "Bing"
 	}
-	return SearchEngineLabel(r.svc.browserSettings.Get().SearchEngine)
+	st := r.svc.browserSettings.Get()
+	for _, c := range st.CustomSearchEngines {
+		if c.ID == st.SearchEngine {
+			if name := strings.TrimSpace(c.Name); name != "" {
+				return name
+			}
+			return "Custom URL"
+		}
+	}
+	return SearchEngineLabel(st.SearchEngine)
 }
 
 // Close 停止空闲清理协程并销毁全部后台搜索 WebView 槽位。

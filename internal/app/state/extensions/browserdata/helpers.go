@@ -1,4 +1,4 @@
-// helpers.go 提供内置浏览器纯数据模型与无副作用辅助逻辑（视口预设、检视格式化、动作脱敏、
+// helpers.go 提供内置浏览器纯数据模型与无副作用辅助逻辑（视口预设、动作脱敏、
 // 搜索引擎清洗、重定向循环熔断判定、Favicon PNG 解码与页面内联脚本常量），零互斥锁且零 GUI 依赖。
 package browserdata
 
@@ -9,10 +9,8 @@ import (
 	"fmt"
 	"image"
 	"image/png"
-	"maps"
 	"net/url"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
@@ -238,36 +236,6 @@ type InspectCapture struct {
 	Text      string            `json:"text"`
 	OuterHTML string            `json:"outerHTML"`
 	Styles    map[string]string `json:"styles"`
-}
-
-// FormatInspectPrompt 将元素检视捕获结果格式化为紧凑 Markdown 上下文块。
-func FormatInspectPrompt(cap *InspectCapture) string {
-	if cap == nil {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("请参考我在内置浏览器中选中的页面元素：\n")
-	if cap.URL != "" {
-		fmt.Fprintf(&b, "- 页面地址：%s\n", cap.URL)
-	}
-	if cap.Selector != "" {
-		fmt.Fprintf(&b, "- CSS 选择器：`%s`\n", cap.Selector)
-	}
-	if len(cap.Styles) > 0 {
-		var pairs []string
-		for _, k := range slices.Sorted(maps.Keys(cap.Styles)) {
-			if v := strings.TrimSpace(cap.Styles[k]); v != "" {
-				pairs = append(pairs, fmt.Sprintf("%s: %s", k, v))
-			}
-		}
-		if len(pairs) > 0 {
-			fmt.Fprintf(&b, "- 计算样式：`%s`\n", strings.Join(pairs, "; "))
-		}
-	}
-	if html := strings.TrimSpace(cap.OuterHTML); html != "" {
-		fmt.Fprintf(&b, "\n```html\n%s\n```\n", html)
-	}
-	return b.String()
 }
 
 // ViewportPreset 定义内置浏览器支持的视口预设名称。

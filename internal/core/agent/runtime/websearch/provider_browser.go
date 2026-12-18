@@ -26,6 +26,7 @@ const (
 // BrowserSearchBackend 由 L3 桌面壳层内置浏览器注入，使用原生 WebView 执行免配置真实搜索。
 type BrowserSearchBackend interface {
 	Available() bool
+	EngineID() string
 	EngineName() string
 	Search(ctx context.Context, req SearchRequest) (SearchResult, error)
 }
@@ -97,7 +98,9 @@ func (p *browserSearchProvider) Search(ctx context.Context, req SearchRequest) (
 
 	topic := NormalizeSearchTopic(req.Topic)
 	wantNews := topic == TopicNews || LooksLikeNewsQuery(req.Query)
-	useBing := strings.EqualFold(strings.TrimSpace(p.backend.EngineName()), "bing") || strings.TrimSpace(p.backend.EngineName()) == ""
+	// 因为具名自定义引擎的展示名称不可靠且可能与预置名冲突，所以仅凭稳定 EngineID 判定是否走 Bing News RSS。
+	engineID := strings.TrimSpace(p.backend.EngineID())
+	useBing := engineID == "" || strings.EqualFold(engineID, "bing")
 
 	// 1. 新闻/近期热点类查询且默认使用必应时，先尝试极速 Bing News RSS（~0.8s，带精确发布时间）；
 	// 命中足够条数即刻返回，无需启动或等待整页 DOM 渲染。

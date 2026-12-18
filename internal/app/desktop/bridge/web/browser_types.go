@@ -355,9 +355,6 @@ func AgentColorIndex(agentID string) int { return browserdata.AgentColorIndex(ag
 // DetectWall 根据页面信号判定是否命中验证墙或登录墙（验证墙优先于登录墙）。
 func DetectWall(sig WallSignals) WallResult { return browserdata.DetectWall(sig) }
 
-// FormatInspectPrompt 将元素检视捕获结果格式化为紧凑 Markdown 上下文块。
-func FormatInspectPrompt(cap *InspectCapture) string { return browserdata.FormatInspectPrompt(cap) }
-
 // NormalizeViewport 归一化视口预设与缩放倍率（缩放 0.25..3.0，自定义宽高 320..3840 × 240..2160）。
 func NormalizeViewport(v ViewportSpec) ViewportSpec { return browserdata.NormalizeViewport(v) }
 

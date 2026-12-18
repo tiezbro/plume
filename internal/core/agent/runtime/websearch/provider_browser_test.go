@@ -11,6 +11,7 @@ import (
 
 type stubBrowserBackend struct {
 	available  bool
+	engineID   string
 	engineName string
 	calls      int
 	res        SearchResult
@@ -18,6 +19,7 @@ type stubBrowserBackend struct {
 }
 
 func (s *stubBrowserBackend) Available() bool    { return s.available }
+func (s *stubBrowserBackend) EngineID() string   { return s.engineID }
 func (s *stubBrowserBackend) EngineName() string { return s.engineName }
 func (s *stubBrowserBackend) Search(_ context.Context, _ SearchRequest) (SearchResult, error) {
 	s.calls++
@@ -190,5 +192,56 @@ func TestWebFetchBrowserFallbackFor403AndSPAAndNeverOnSSRF(t *testing.T) {
 	}
 	if renderer.calls != 2 {
 		t.Fatalf("SSRF refusal must NEVER call browser renderer, calls=%d", renderer.calls)
+	}
+}
+
+func TestBrowserProviderUsesEngineIDInsteadOfDisplayNameForBingNewsRSS(t *testing.T) {
+	rssHits := 0
+	rssSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rssHits++
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <item><title>N1</title><link>https://example.com/1</link><description>d1</description></item>
+  <item><title>N2</title><link>https://example.com/2</link><description>d2</description></item>
+  <item><title>N3</title><link>https://example.com/3</link><description>d3</description></item>
+</channel></rss>`))
+	}))
+	defer rssSrv.Close()
+
+	// 1. 具名自定义搜索引擎即使展示名被错误回落为 "Bing"，也绝不得将新闻查询发往 Bing News RSS。
+	customBackend := &stubBrowserBackend{
+		available:  true,
+		engineID:   "eng-kagi-custom",
+		engineName: "Bing",
+		res: SearchResult{
+			Sources: []SearchSource{{URL: "https://kagi.example/news", Title: "Kagi News", Snippet: "ok"}},
+		},
+	}
+	pCustom := newBrowserSearchProvider(customBackend, rssSrv.Client(), rssSrv.URL)
+	res, err := pCustom.Search(context.Background(), SearchRequest{Query: "latest AI news", Topic: TopicNews, MaxResults: 5})
+	if err != nil {
+		t.Fatalf("custom engine search failed: %v", err)
+	}
+	if rssHits != 0 || customBackend.calls != 1 {
+		t.Fatalf("named custom engine must not hit Bing News RSS: rssHits=%d backendCalls=%d", rssHits, customBackend.calls)
+	}
+	if len(res.Sources) != 1 || res.Sources[0].URL != "https://kagi.example/news" {
+		t.Fatalf("unexpected custom engine result: %+v", res)
+	}
+
+	// 2. 真实必应引擎 ID 在新闻查询时正常命中 Bing News RSS 极速通道。
+	bingBackend := &stubBrowserBackend{
+		available:  true,
+		engineID:   "bing",
+		engineName: "Bing",
+	}
+	pBing := newBrowserSearchProvider(bingBackend, rssSrv.Client(), rssSrv.URL)
+	bingRes, err := pBing.Search(context.Background(), SearchRequest{Query: "latest AI news", Topic: TopicNews, MaxResults: 5})
+	if err != nil {
+		t.Fatalf("bing engine search failed: %v", err)
+	}
+	if rssHits != 1 || bingBackend.calls != 0 || len(bingRes.Sources) != 3 {
+		t.Fatalf("bing engine should hit RSS fast path: rssHits=%d backendCalls=%d sources=%d", rssHits, bingBackend.calls, len(bingRes.Sources))
 	}
 }
