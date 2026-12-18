@@ -337,7 +337,7 @@ func TestHarnessStubsInterceptUIAndEvents(t *testing.T) {
 		t.Fatalf("expected 1 notify HostAction, got %+v", actions)
 	}
 
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{SurfaceID: "env1", SlotID: "env_section", ActionID: "refresh"}); err != nil {
+	if err := h.TriggerUIAction(pluginapi.UIActionRequest{SurfaceID: "env1", SlotID: "environment_section", ActionID: "refresh"}); err != nil {
 		t.Fatalf("TriggerUIAction failed: %v", err)
 	}
 	if pubs := h.PublishedUIs(); len(pubs) != 1 || pubs[0].SurfaceID != "env1" || pubs[0].Revision != 1 {

@@ -43,7 +43,7 @@
       "then": {"required": ["title", "nodes"], "properties": {"nodes": {"minItems": 1}}}
     },
     {
-      "if": {"properties": {"slot": {"not": {"const": "env_section"}}}},
+      "if": {"properties": {"slot": {"not": {"const": "environment_section"}}}},
       "then": {"not": {"required": ["position"]}}
     },
     {
@@ -84,7 +84,7 @@
     "nativeSlot": {
       "enum": [
         "composer_item", "composer_chip", "composer_above", "session_toolbar",
-        "turn_footer", "reply_action", "env_section", "session_mark",
+        "turn_footer", "reply_action", "environment_section", "session_mark",
         "welcome_line", "composer_hint", "delete_note", "native_settings", "general_settings",
         "rail_meter", "page_sidebar", "start_pane_item",
         "sidebar_footer_item", "modal"

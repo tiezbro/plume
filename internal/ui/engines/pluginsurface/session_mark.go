@@ -78,7 +78,7 @@ type SurfaceChange struct {
 }
 
 // SetSurfacesWithChange 替换快照并返回 session_mark、start_pane 与非空轻槽位变更标记。
-// 因为 rail_meter、env_section、session_badge、composer_* 与 native_settings 等槽位
+// 因为 rail_meter、environment_section、session_badge、composer_* 与 native_settings 等槽位
 // 经 ExternalUIAdapter.surfaceSnapshot(RevPeek) 缓存并由 DomainPlugins 驱动重绘，
 // 所以非空快照更新或清空后须把 AnySurfaceChanged 置为 true，避免宿主漏发刷新信号。
 func (st *State) SetSurfacesWithChange(surfaces []Surface) SurfaceChange {

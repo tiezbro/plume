@@ -1,4 +1,4 @@
-// ui_docs.go 构造双语界面文案以及 env_section、start_pane_item 声明式轻槽位文档。
+// ui_docs.go 构造双语界面文案以及 environment_section、start_pane_item 声明式轻槽位文档。
 package pullrequests
 
 import (

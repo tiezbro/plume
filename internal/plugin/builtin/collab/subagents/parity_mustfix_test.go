@@ -396,7 +396,7 @@ func TestEnvironmentSectionDeliverySlotAndCommands(t *testing.T) {
 	})
 	h, _ := newTestHarness(t, fake)
 
-	// 1. 环境区槽位挂载发布合法 uischema.Document（Slot=env_section, Priority=20），点击停止按钮立即终止任务。
+	// 1. 环境区槽位挂载发布合法 uischema.Document（Slot=environment_section, Priority=20），点击停止按钮立即终止任务。
 	envSurf := sessionScopedSurfaceID("parent-slot", EnvSectionSlotID)
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: envSurf,

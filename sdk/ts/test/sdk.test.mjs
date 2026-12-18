@@ -4249,11 +4249,11 @@ test("ui.publish mountSeq auto-fill, explicit override, active mount tracking, a
         if (req.docOnly) {
           await ctx.publishUI({
             surfaceId: req.surfaceId,
-            slotId: "env_section",
+            slotId: "environment_section",
             revision: 1,
             document: {
               schemaVersion: 2,
-              slot: "env_section",
+              slot: "environment_section",
               id: req.surfaceId,
               title: "Light Slot",
             },

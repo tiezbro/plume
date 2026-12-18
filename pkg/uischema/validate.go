@@ -304,7 +304,7 @@ func (d Document) Validate() error {
 	}
 	if d.Position != "" {
 		if d.Slot != SlotEnvSection {
-			return fmt.Errorf("position is only valid for env_section slot, got %q", d.Slot)
+			return fmt.Errorf("position is only valid for environment_section slot, got %q", d.Slot)
 		}
 		if !d.Position.Valid() {
 			return fmt.Errorf("unsupported env position %q", d.Position)

@@ -57,7 +57,7 @@ const (
 	SlotSessionToolbar  SlotKind = "session_toolbar"
 	SlotTurnFooter      SlotKind = "turn_footer"
 	SlotReplyAction     SlotKind = "reply_action"
-	SlotEnvSection      SlotKind = "env_section"
+	SlotEnvSection      SlotKind = "environment_section"
 	SlotSessionMark     SlotKind = "session_mark"
 	SlotWelcomeLine     SlotKind = "welcome_line"
 	SlotComposerHint    SlotKind = "composer_hint"
@@ -100,7 +100,7 @@ func (s SlotKind) Valid() bool {
 	return s.IsHTMLSurface() || s.IsNativeSlot()
 }
 
-// EnvPosition 表示 env_section 原生轻槽位在会话环境卡片中的插入位置。
+// EnvPosition 表示 environment_section 原生轻槽位在会话环境卡片中的插入位置。
 type EnvPosition string
 
 // EnvPositionTop 等常量定义插件环境卡片在环境栏中的相对停靠位置。

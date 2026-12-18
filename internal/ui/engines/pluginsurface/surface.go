@@ -285,7 +285,7 @@ func (st *State) SurfacesForSlot(slot uischema.SlotKind) []Surface {
 	return cloneSurfaces(st.bySlot[slot])
 }
 
-// EnvSectionsForPosition 返回挂载在指定会话环境卡片位置（EnvPosition）的 env_section 快照副本。
+// EnvSectionsForPosition 返回挂载在指定会话环境卡片位置（EnvPosition）的 environment_section 快照副本。
 // 文档未显式指定 Position 时按 EffectivePosition() 归入 EnvPositionAfterTools。
 func (st *State) EnvSectionsForPosition(pos uischema.EnvPosition) []Surface {
 	if st == nil || !pos.Valid() {

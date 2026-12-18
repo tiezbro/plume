@@ -163,14 +163,14 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 		Kind:      pluginapi.UISlotEnvironmentSection,
 		SessionID: "sess-src",
 	}); err != nil {
-		t.Fatalf("MountUI env_section failed: %v", err)
+		t.Fatalf("MountUI environment_section failed: %v", err)
 	}
 	envDoc, ok := decodeLatestDocument(t, h.PublishedUIs(), srcEnvSurf)
 	if !ok || envDoc.Disabled || envDoc.Slot != uischema.SlotEnvSection || envDoc.Position != uischema.EnvPositionAfterTools {
 		t.Fatalf("unexpected environment_section doc: ok=%v doc=%+v", ok, envDoc)
 	}
 	if envDoc.Title != zhTexts.envSectionTitle || envDoc.Badge != "1" {
-		t.Fatalf("unexpected env_section header: title=%q badge=%q", envDoc.Title, envDoc.Badge)
+		t.Fatalf("unexpected environment_section header: title=%q badge=%q", envDoc.Title, envDoc.Badge)
 	}
 
 	openChildRaw, _ := json.Marshal(uischema.ActionEvent{
@@ -266,7 +266,7 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 	waitForPublishedDoc(t, h, GeneralSettingsSlotID, "English general_settings label after locale.changed", func(doc uischema.Document) bool {
 		return len(doc.Nodes) == 1 && doc.Nodes[0].Label == enTexts.settingsOffersLabel
 	})
-	waitForPublishedDoc(t, h, srcEnvSurf, "English env_section title after locale.changed", func(doc uischema.Document) bool {
+	waitForPublishedDoc(t, h, srcEnvSurf, "English environment_section title after locale.changed", func(doc uischema.Document) bool {
 		return doc.Title == enTexts.envSectionTitle
 	})
 

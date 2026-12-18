@@ -204,7 +204,7 @@ type Document struct {
 	SubDialog     *SubDialogSpec   `json:"subDialog,omitempty"`
 }
 
-// EffectivePosition 返回 env_section 文档的生效位置（缺省为 after_tools）。
+// EffectivePosition 返回 environment_section 文档的生效位置（缺省为 after_tools）。
 func (d Document) EffectivePosition() EnvPosition {
 	if d.Position == "" {
 		return EnvPositionAfterTools

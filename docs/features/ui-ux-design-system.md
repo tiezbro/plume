@@ -443,7 +443,7 @@ Plume 将所有脱离常规文档流的弹出界面严格划分为 **5 大类别
   - **零注入与 8 项硬门限**：`forbiddenProps` 硬拒 `innerHTML`、`onclick`、`script`、`href`、`src`、`style` 等一切脚本或外部资源注入属性；安全表达式求值器强制校验 `MaxSourceBytes (256KiB)`、`MaxTotalNodes (4000)`、`MaxNestDepth (32)`、`MaxEachItems (200)`、`MaxTableRows (500)`、`MaxTableCols (30)`、`MaxChartPoints (500)`、`MaxChartSeries (6)` 八大硬门限——任一越界一律整块安全退回源码并生成 `Diagnostic`；复制消息时经 `RenderMarkdownForCopy` 自动降级为可读 Markdown。
 - **插件 v2 原生轻槽位引擎 `engines/pluginsurface`（消费 `pkg/uischema`）**：
   - 仅依赖纯标准库契约包 `pkg/uischema` 与 L2 `tokens/atoms/molecules`（与 `plugin/host` 和 `pkg/pluginsdk` 编译期彻底隔离）。
-  - `State.SetSurfaces` 接收宿主 60Hz 合批器投递的不可变快照，按 `Priority + Owner + Document.ID` 稳定排序构建槽位索引（`env_section`、`native_settings`、`page_sidebar`、输入框周边轻槽位等），独立托管插件表单草稿态（插件退出或换代自动回收，绝不污染 `preferences.json`），并提供 `EvalToolLine` 零 IPC 本地工具行摘要求值器。
+  - `State.SetSurfaces` 接收宿主 60Hz 合批器投递的不可变快照，按 `Priority + Owner + Document.ID` 稳定排序构建槽位索引（`environment_section`、`native_settings`、`page_sidebar`、输入框周边轻槽位等），独立托管插件表单草稿态（插件退出或换代自动回收，绝不污染 `preferences.json`），并提供 `EvalToolLine` 零 IPC 本地工具行摘要求值器。
 
 ---
 

@@ -301,7 +301,7 @@ func main() {
 
 func buildFixtureDoc(slot, docID string, rev uint64) uischema.Document {
 	switch slot {
-	case "env_section", "environment_section":
+	case "environment_section":
 		return uischema.Document{
 			SchemaVersion: uischema.SchemaVersion,
 			Slot:          uischema.SlotEnvSection,

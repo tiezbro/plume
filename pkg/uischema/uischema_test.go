@@ -97,7 +97,7 @@ func TestDecodeDocumentAllNativeSlotsAndNodes(t *testing.T) {
 		t.Fatal("Document.Clone shared Options slice with original")
 	}
 
-	// 验证 env_section 支持 position，以及其余全部原生轻槽位可作为最小文档解码。
+	// 验证 environment_section 支持 position，以及其余全部原生轻槽位可作为最小文档解码。
 	nativeSlots := []SlotKind{
 		SlotComposerItem, SlotComposerChip, SlotComposerAbove, SlotSessionToolbar,
 		SlotTurnFooter, SlotReplyAction, SlotEnvSection, SlotSessionMark,
@@ -133,14 +133,14 @@ func TestDecodeDocumentRejectsV1AndInvalidCases(t *testing.T) {
 	for i := 0; i < MaxNodeDepth; i++ {
 		deepNodes = `{"kind":"stack","children":[` + deepNodes + `]}`
 	}
-	deepDoc := `{"schemaVersion":2,"slot":"env_section","id":"deep","title":"深","nodes":[` + deepNodes + `]}`
+	deepDoc := `{"schemaVersion":2,"slot":"environment_section","id":"deep","title":"深","nodes":[` + deepNodes + `]}`
 
 	// 构造恰好深度 = 8 的文档，确认边界允许。
 	okDeepNodes := `{"kind":"text","text":"leaf"}`
 	for i := 0; i < MaxNodeDepth-1; i++ {
 		okDeepNodes = `{"kind":"stack","children":[` + okDeepNodes + `]}`
 	}
-	okDeepDoc := `{"schemaVersion":2,"slot":"env_section","id":"ok_deep","title":"边界","nodes":[` + okDeepNodes + `]}`
+	okDeepDoc := `{"schemaVersion":2,"slot":"environment_section","id":"ok_deep","title":"边界","nodes":[` + okDeepNodes + `]}`
 	if _, err := DecodeDocument([]byte(okDeepDoc)); err != nil {
 		t.Fatalf("depth %d should be valid, got error: %v", MaxNodeDepth, err)
 	}
@@ -150,11 +150,11 @@ func TestDecodeDocumentRejectsV1AndInvalidCases(t *testing.T) {
 	for i := range node128 {
 		node128[i] = `{"kind":"divider"}`
 	}
-	okCountDoc := `{"schemaVersion":2,"slot":"env_section","id":"n128","title":"上限","nodes":[` + strings.Join(node128, ",") + `]}`
+	okCountDoc := `{"schemaVersion":2,"slot":"environment_section","id":"n128","title":"上限","nodes":[` + strings.Join(node128, ",") + `]}`
 	if _, err := DecodeDocument([]byte(okCountDoc)); err != nil {
 		t.Fatalf("count %d should be valid, got error: %v", MaxNodes, err)
 	}
-	tooManyDoc := `{"schemaVersion":2,"slot":"env_section","id":"n129","title":"超限","nodes":[` + strings.Join(append(node128, `{"kind":"divider"}`), ",") + `]}`
+	tooManyDoc := `{"schemaVersion":2,"slot":"environment_section","id":"n129","title":"超限","nodes":[` + strings.Join(append(node128, `{"kind":"divider"}`), ",") + `]}`
 
 	cases := []struct {
 		name string
@@ -166,6 +166,7 @@ func TestDecodeDocumentRejectsV1AndInvalidCases(t *testing.T) {
 		{"reject_v1_kind_field", `{"schemaVersion":2,"kind":"card","slot":"composer_chip","id":"old","title":"旧"}`},
 		{"reject_html_slot_in_doc", `{"schemaVersion":2,"slot":"panel","id":"p1","title":"面板"}`},
 		{"reject_unknown_slot", `{"schemaVersion":2,"slot":"sidebar","id":"p1","title":"未知"}`},
+		{"reject_legacy_env_section", `{"schemaVersion":2,"slot":"env_section","id":"es","title":"旧槽位"}`},
 		{"too_large", `{"schemaVersion":2,"slot":"welcome_line","id":"big","title":"大","nodes":[{"kind":"text","text":"` + strings.Repeat("a", MaxDocumentBytes) + `"}]}`},
 		{"invalid_utf8", "{\"schemaVersion\":2,\"slot\":\"welcome_line\",\"id\":\"u\",\"title\":\"\xff\"}"},
 		{"duplicate_key", `{"schemaVersion":2,"schemaVersion":2,"slot":"welcome_line","id":"u","title":"x"}`},
@@ -173,7 +174,7 @@ func TestDecodeDocumentRejectsV1AndInvalidCases(t *testing.T) {
 		{"unknown_field", `{"schemaVersion":2,"slot":"welcome_line","id":"u","title":"x","extra":true}`},
 		{"null_field", `{"schemaVersion":2,"slot":"welcome_line","id":"u","title":"x","nodes":null}`},
 		{"position_on_non_env_slot", `{"schemaVersion":2,"slot":"turn_footer","id":"tf","title":"尾","position":"top"}`},
-		{"invalid_env_position", `{"schemaVersion":2,"slot":"env_section","id":"es","title":"环","position":"left"}`},
+		{"invalid_env_position", `{"schemaVersion":2,"slot":"environment_section","id":"es","title":"环","position":"left"}`},
 		{"empty_content_doc", `{"schemaVersion":2,"slot":"composer_chip","id":"empty"}`},
 		{"native_settings_without_nodes", `{"schemaVersion":2,"slot":"native_settings","id":"ns","title":"设置"}`},
 		{"control_char_in_title", `{"schemaVersion":2,"slot":"welcome_line","id":"c","title":"bad\u0007title"}`},
@@ -423,5 +424,66 @@ func TestSessionMarkSpecDecodeCloneAndValidation(t *testing.T) {
 		SessionMark:   &SessionMarkSpec{RefreshAfterMs: MaxSessionMarkRefreshMs + 1},
 	}).Validate(); err == nil {
 		t.Fatal("expected struct with out-of-range RefreshAfterMs to fail Validate")
+	}
+}
+
+func TestRejectLegacyEnvSectionSlot(t *testing.T) {
+	// 确认线协议槽位名已统一为 environment_section，且旧名 env_section 零兼容直接拒绝。
+	if SlotEnvSection != "environment_section" {
+		t.Fatalf("SlotEnvSection wire value = %q, want %q", SlotEnvSection, "environment_section")
+	}
+	legacy := SlotKind("env_section")
+	if legacy.Valid() || legacy.IsNativeSlot() || legacy.IsHTMLSurface() {
+		t.Fatalf("legacy slot %q must not be accepted as a valid slot", legacy)
+	}
+
+	validRaw := `{"schemaVersion":2,"slot":"environment_section","id":"es","title":"环境","position":"after_tools"}`
+	doc, err := DecodeDocument([]byte(validRaw))
+	if err != nil {
+		t.Fatalf("DecodeDocument environment_section failed: %v", err)
+	}
+	if doc.Slot != SlotEnvSection || doc.Position != EnvPositionAfterTools {
+		t.Fatalf("unexpected decoded environment_section doc: %+v", doc)
+	}
+
+	rejectedDocs := []struct {
+		name string
+		raw  string
+	}{
+		{"legacy_env_section_minimal", `{"schemaVersion":2,"slot":"env_section","id":"es","title":"旧槽位"}`},
+		{"legacy_env_section_with_position", `{"schemaVersion":2,"slot":"env_section","id":"es","title":"旧槽位","position":"top"}`},
+	}
+	for _, tc := range rejectedDocs {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := DecodeDocument([]byte(tc.raw)); err == nil {
+				t.Fatalf("DecodeDocument must reject %s", tc.name)
+			}
+		})
+	}
+
+	if err := (Document{
+		SchemaVersion: SchemaVersion,
+		Slot:          legacy,
+		ID:            "es",
+		Title:         "旧槽位",
+		Position:      EnvPositionTop,
+	}).Validate(); err == nil {
+		t.Fatal("Document.Validate must reject legacy env_section slot")
+	}
+
+	legacyActionRaw := `{"documentId":"es","slot":"env_section","revision":1,"actionId":"refresh","values":{}}`
+	if _, err := DecodeActionEvent([]byte(legacyActionRaw)); err == nil {
+		t.Fatal("DecodeActionEvent must reject legacy env_section slot")
+	}
+
+	posErr := (Document{
+		SchemaVersion: SchemaVersion,
+		Slot:          SlotTurnFooter,
+		ID:            "tf",
+		Title:         "尾",
+		Position:      EnvPositionTop,
+	}).Validate()
+	if posErr == nil || !strings.Contains(posErr.Error(), "environment_section") {
+		t.Fatalf("expected position error referencing environment_section, got %v", posErr)
 	}
 }
